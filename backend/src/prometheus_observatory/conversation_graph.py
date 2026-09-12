@@ -44,6 +44,7 @@ from .models import (
 )
 from .ontology import PrivacyPolicy
 from .text import normalize_text
+from .validity import provisional_validity_report
 from .workspace import sender_display_name
 
 ANALYSIS_VERSION = "conversation-graph-rules-ru@0.2.0"
@@ -381,8 +382,19 @@ class ConversationGraphService:
             [edge.annotation_id for edge in responses if edge.annotation_id]
             + [edge.annotation_id for edge in discourse]
         )
+        optional_failures = [
+            task["error"] or task["status"]
+            for task in self.run_payload(run.id)["tasks"]
+            if task["task_key"] == "encoder_challenger" and task["status"] == "failed"
+        ]
         return {
             "run": self.run_payload(run.id),
+            "validity_report": provisional_validity_report(
+                run_id=run.id,
+                execution_status=run.status,
+                sample_size=len(responses),
+                unavailable_reasons=optional_failures,
+            ),
             "messages": messages,
             "explicit_replies": explicit,
             "response_candidates": [
@@ -1124,9 +1136,8 @@ class ConversationGraphService:
             )
             if not eligible:
                 continue
-            for relation_type in self._discourse_labels(
-                source.text, candidate.row.text, candidate.score
-            ):
+            for proposal in self._discourse_proposals(source, candidate.row, candidate.score):
+                relation_type = proposal["relation_type"]
                 annotation = Annotation(
                     id=new_id(),
                     snapshot_id=run.snapshot_id,
@@ -1141,8 +1152,13 @@ class ConversationGraphService:
                         "method": ANALYSIS_VERSION,
                         "accepted_edge": False,
                         "eligibility_reasons": eligibility_reasons,
+                        "structural_basis": proposal["structural_basis"],
+                        "context_evidence": [
+                            self._row_evidence(source),
+                            self._row_evidence(candidate.row),
+                        ],
                     },
-                    evidence=[self._row_evidence(source), self._row_evidence(candidate.row)],
+                    evidence=proposal["evidence"],
                     status="provisional",
                     raw_confidence=None,
                     calibrated_confidence=None,
@@ -1254,6 +1270,68 @@ class ConversationGraphService:
             labels.append("ELABORATES")
         return sorted(set(labels))
 
+    @classmethod
+    def _discourse_proposals(
+        cls, source: MessageRow, target: MessageRow, lexical_score: float
+    ) -> list[dict[str, Any]]:
+        proposals: dict[str, dict[str, Any]] = {}
+        for relation_type, pattern in DISCOURSE_PATTERNS.items():
+            matches = list(pattern.finditer(source.text))
+            if relation_type == "ACCEPTS":
+                matches = [
+                    match
+                    for match in matches
+                    if not re.search(r"\bне\s+$", source.text[: match.start()], re.I)
+                ]
+            if matches:
+                proposals[relation_type] = {
+                    "relation_type": relation_type,
+                    "evidence": [
+                        cls._cue_evidence(source, match.start(), match.end(), "source_cue")
+                        for match in matches
+                    ],
+                    "structural_basis": [],
+                }
+        if "?" in target.text and "?" not in source.text and len(source.text.split()) >= 2:
+            proposals["ANSWERS"] = {
+                "relation_type": "ANSWERS",
+                "evidence": [
+                    cls._cue_evidence(target, index, index + 1, "target_interrogative")
+                    for index, character in enumerate(target.text)
+                    if character == "?"
+                ],
+                "structural_basis": [
+                    "target_contains_question_mark",
+                    "source_contains_no_question_mark",
+                    "source_has_at_least_two_tokens",
+                ],
+            }
+        if lexical_score > 0 and len(source.text.split()) > len(target.text.split()):
+            proposals["ELABORATES"] = {
+                "relation_type": "ELABORATES",
+                "evidence": [],
+                "structural_basis": [
+                    "positive_lexical_overlap",
+                    "source_token_count_exceeds_target",
+                ],
+            }
+        return [proposals[key] for key in sorted(proposals)]
+
+    @staticmethod
+    def _cue_evidence(
+        row: MessageRow, start: int, end: int, role: str
+    ) -> dict[str, Any]:
+        exact = row.text[start:end]
+        return {
+            "object_type": "message_revision",
+            "object_id": row.message_id,
+            "revision_id": row.revision_id,
+            "start_codepoint": start,
+            "end_codepoint": end,
+            "exact_text_hash": hashlib.sha256(exact.encode()).hexdigest(),
+            "role": role,
+        }
+
     def _rows(self, snapshot_id: str, offset: int, limit: int) -> list[MessageRow]:
         return [
             MessageRow(
@@ -1332,6 +1410,10 @@ class ConversationGraphService:
                 "target_message_id": target_id,
                 "relation_type": "REPLIES_TO",
                 "source_native": True,
+                "markup_certainty": 1,
+                "semantic_response_confidence": None,
+                "score_semantics": "source_markup_certainty",
+                "legacy_confidence": 1,
                 "confidence": 1,
             }
             for source_id, target_id, _external in self.session.execute(

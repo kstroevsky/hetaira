@@ -36,6 +36,7 @@ from .models import (
 )
 from .ontology import PrivacyPolicy
 from .text import normalize_text
+from .validity import provisional_validity_report
 
 ANALYSIS_VERSION = "linguistic-features-ru@0.1.0"
 TOKEN_PATTERN = re.compile(r"[\w-]+|[^\w\s]", re.UNICODE)
@@ -324,6 +325,16 @@ class LinguisticAnalysisService:
         )
         return {
             "run": self.run_payload(run.id),
+            "validity_report": provisional_validity_report(
+                run_id=run.id,
+                execution_status=run.status,
+                sample_size=len(annotations),
+                unavailable_reasons=[
+                    task.error or "optional_local_parser_unavailable"
+                    for task in self._tasks(run.id).values()
+                    if task.task_key == "local_parser" and task.status in {"failed", "unavailable"}
+                ],
+            ),
             "message_id": message_id,
             "revision_id": membership.revision_id,
             "annotations": [

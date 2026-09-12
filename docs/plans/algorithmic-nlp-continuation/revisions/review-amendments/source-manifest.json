@@ -1,0 +1,30 @@
+{
+  "base.md": {
+    "sha256": "b3ef2110e2d7f077f72df726e85a0f1d81069fded809b005a9d43c78a6cc0711",
+    "source": "/Users/kstroevsky/Desktop/dev/hetaira/docs/algorithmic-nlp-continuation-plan.md"
+  },
+  "previous-target-ledger.json": {
+    "sha256": "e59072051600678ec6213e347fc693c4ff1f644d08d99bbd135c0bc7a0fbe27e",
+    "source": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/target-ledger.json"
+  },
+  "previous-verification.json": {
+    "sha256": "7c7868135fd8208fafdf4f64d98cdae615dde9a6e6c8d6feb0ad46461268cae5",
+    "source": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/verification.json"
+  },
+  "previous-independent-verification.json": {
+    "sha256": "f5a9e770a9de7ca712675378f0acc24bc57db72aeaab3915f81035daf362fa69",
+    "source": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/independent-verification.json"
+  },
+  "higher-roadmap-base.md": {
+    "sha256": "b9449d15676b46753a710c125ba8530a10d9f74b39381fb2923198d185b8eea7",
+    "source": "/Users/kstroevsky/Desktop/dev/hetaira/docs/architecture.md"
+  },
+  "base-ledger.json": {
+    "sha256": "16bab1ee865d36e8f7ecf2a9904f9baefcfccbd92e6fe6115eab625a2ebedbe4",
+    "source": "previous-target-ledger.json with envelope re-bound to this revision base; all requirement records unchanged"
+  },
+  "feedback.md": {
+    "sha256": "fac749879a5dfa240fb0e7d6e77f869762cd4cc22ebc84520938181a6f12e7b6",
+    "source": "Verbatim normative excerpts of user review in current task; non-normative assessment omitted as noted."
+  }
+}

@@ -25,6 +25,7 @@ from .models import (
     SnapshotMessageRevision,
     new_id,
 )
+from .validity import provisional_validity_report, resolved_validity_report
 
 ANALYSIS_VERSION = "interaction-dynamics@0.1.0"
 FUNCTION_WORDS = {"и", "а", "но", "что", "как", "если", "то", "же", "ли", "бы", "не"}
@@ -122,6 +123,14 @@ class InteractionDynamicsService:
                 "configuration": run.configuration,
             },
             "measurements": {result.definition_id: result.result for result in results},
+            "validity_reports": {
+                result.definition_id: resolved_validity_report(
+                    result.validity_report,
+                    run_id=run.id,
+                    execution_status=run.status,
+                )
+                for result in results
+            },
             "guardrail": (
                 "Outputs are descriptive or associational and do not establish "
                 "influence or causality."
@@ -273,7 +282,11 @@ class InteractionDynamicsService:
             "sample_size": len(observations),
             "denominator": len(observations),
             "numerator": sum(observed for _duration, observed in observations),
-            "uncertainty": {"method": "kaplan_meier_greenwood", "level": 0.95},
+            "uncertainty": {
+                "status": "unavailable",
+                "method": None,
+                "reason": "pointwise_interval_fields_not_implemented",
+            },
             "missingness": {"messages_without_sender_or_text": len(messages) - len(observations)},
             "controls": ["right_censor_at_conversation_end", "first_explicit_reply_only"],
             "null_model": None,
@@ -446,6 +459,19 @@ class InteractionDynamicsService:
                 "run_id": run.id,
                 "analysis_version": ANALYSIS_VERSION,
             },
+            validity_report=provisional_validity_report(
+                run_id=run.id,
+                execution_status="completed",
+                sample_size=payload.get("sample_size"),
+                uncertainty_available=bool(
+                    payload.get("uncertainty", {}).get("status") == "available"
+                ),
+                unavailable_reasons=(
+                    [str(payload["uncertainty"]["reason"])]
+                    if payload.get("uncertainty", {}).get("reason")
+                    else []
+                ),
+            ),
         )
         self.session.add(result)
         self.session.flush()

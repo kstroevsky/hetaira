@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+from enum import StrEnum
+
+from pydantic import BaseModel, Field
+
+
+class PlanDisposition(StrEnum):
+    ACTIVE = "active"
+    DEFERRED = "deferred"
+    SUPERSEDED = "superseded"
+
+
+class ImplementationState(StrEnum):
+    PLANNED = "PLANNED"
+    PARTIAL = "PARTIAL"
+    IMPLEMENTED = "IMPLEMENTED"
+
+
+class MethodRole(StrEnum):
+    BASELINE = "BASELINE"
+    CHALLENGER = "CHALLENGER"
+    PRODUCTION = "PRODUCTION"
+
+
+class EvaluationState(StrEnum):
+    UNEVALUATED = "UNEVALUATED"
+    REFERENCE_EVALUATED = "REFERENCE_EVALUATED"
+    VALIDATED = "VALIDATED"
+
+
+class PromotionState(StrEnum):
+    PROVISIONAL = "PROVISIONAL"
+    PROMOTED = "PROMOTED"
+    RETIRED = "RETIRED"
+
+
+class ContractState(StrEnum):
+    UNSPECIFIED = "UNSPECIFIED"
+    CONTRACT_DEFINED = "CONTRACT_DEFINED"
+
+
+class CapabilityRecord(BaseModel):
+    id: str
+    parent_id: str | None = None
+    source_reference: str
+    audit_ids: list[str] = Field(default_factory=list)
+    intended_behavior: str
+    implementation_evidence: list[str] = Field(default_factory=list)
+    implementation_commit: str | None = None
+    tests: list[str] = Field(default_factory=list)
+    producer: str
+    configuration: str
+    dependencies: list[str] = Field(default_factory=list)
+    tranche: str
+    disposition: PlanDisposition
+    deferral_reason: str | None = None
+    unlock_condition: str | None = None
+    implementation_state: ImplementationState
+    method_role: MethodRole
+    evaluation_state: EvaluationState
+    promotion_state: PromotionState
+    contract_state: ContractState
+
+
+class CapabilityInventory(BaseModel):
+    schema_version: str = "hetaira.capability-inventory.v1"
+    parent_ids: list[str]
+    children: list[CapabilityRecord]
+    counts: dict[str, dict[str, int]]
+
+
+def capability_inventory() -> CapabilityInventory:
+    records = [
+        CapabilityRecord(
+            id="GOV-01-A",
+            source_reference="algorithmic-nlp-continuation-plan.md#GOV-01",
+            audit_ids=["AUD-02", "AUD-18"],
+            intended_behavior="Track lifecycle dimensions independently from plan disposition.",
+            implementation_evidence=["capabilities.py", "GET /api/capabilities"],
+            tests=["test_capabilities.py"],
+            producer="hetaira.capability-inventory.v1",
+            configuration="22 source-area parents; tranche-A child ledger",
+            dependencies=[],
+            tranche="A",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.IMPLEMENTED,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
+            id="FIX-01-A",
+            parent_id="NLP-01",
+            source_reference="algorithmic-nlp-continuation-plan.md#FIX-01",
+            audit_ids=["AUD-03"],
+            intended_behavior="Typed native-reply semantics and exact discourse-cue evidence.",
+            implementation_evidence=["conversation_graph.py"],
+            tests=["test_conversation_graph.py"],
+            producer="conversation-graph-rules-ru@0.2.0",
+            configuration="native precedence; 40 messages; 8 hours; 5 alternatives; rank-1 0.15",
+            dependencies=["GOV-02"],
+            tranche="A",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.IMPLEMENTED,
+            method_role=MethodRole.BASELINE,
+            evaluation_state=EvaluationState.REFERENCE_EVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
+            id="FIX-02-A",
+            parent_id="NLP-06",
+            source_reference="algorithmic-nlp-continuation-plan.md#FIX-02",
+            audit_ids=["AUD-04", "AUD-05"],
+            intended_behavior="Discourse-only and quoted cues abstain from argument edges.",
+            implementation_evidence=["reasoning_graph.py"],
+            tests=["test_reasoning_graph.py"],
+            producer="argument-relation-rules@0.3.0",
+            configuration="single proposition endpoints; unquoted target-bound lexical cue",
+            dependencies=["FIX-01-A"],
+            tranche="A",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.IMPLEMENTED,
+            method_role=MethodRole.BASELINE,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
+            id="FIX-03-A",
+            parent_id="NLP-08",
+            source_reference="algorithmic-nlp-continuation-plan.md#FIX-03",
+            audit_ids=["AUD-08", "AUD-09"],
+            intended_behavior="Do not claim Greenwood intervals while interval fields are absent.",
+            implementation_evidence=["interaction_dynamics.py"],
+            tests=["test_interaction_dynamics.py"],
+            producer="interaction-dynamics@0.1.0",
+            configuration="point estimate only; right censor at observed conversation end",
+            dependencies=[],
+            tranche="A",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.IMPLEMENTED,
+            method_role=MethodRole.BASELINE,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
+            id="UI-01-A",
+            source_reference="algorithmic-nlp-continuation-plan.md#UI-01",
+            audit_ids=["AUD-40"],
+            intended_behavior="Typed validity metadata with explicit legacy unassessed state.",
+            implementation_evidence=["validity.py", "ArtifactDetails.tsx"],
+            tests=["test_validity.py", "InteractionDynamicsWorkbench.test.tsx"],
+            producer="hetaira.validity-report.v1",
+            configuration="tranche-A validity contract",
+            dependencies=["GOV-01"],
+            tranche="A",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
+            id="REL-01-A",
+            source_reference="algorithmic-nlp-continuation-plan.md#REL-01",
+            intended_behavior="Run unit, lint, build and two-database migration replay in CI.",
+            implementation_evidence=[".github/workflows/ci.yml", "f2a1c3d4e5f6"],
+            tests=["SQLite upgrade-downgrade-upgrade", "PostgreSQL CI migration replay"],
+            producer="github-actions-ci",
+            configuration="Python 3.12; Node 22; PostgreSQL 17; synthetic/public fixtures",
+            dependencies=["UI-01-A"],
+            tranche="A",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+    ]
+    dimensions = (
+        "implementation_state",
+        "method_role",
+        "evaluation_state",
+        "promotion_state",
+        "contract_state",
+        "disposition",
+    )
+    counts = {
+        dimension: {
+            value: sum(str(getattr(record, dimension).value) == value for record in records)
+            for value in sorted({str(getattr(record, dimension).value) for record in records})
+        }
+        for dimension in dimensions
+    }
+    return CapabilityInventory(
+        parent_ids=[f"NLP-{index:02d}" for index in range(1, 23)],
+        children=records,
+        counts=counts,
+    )

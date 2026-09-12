@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "status": "PASS",
+  "base": {
+    "path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/revisions/review-amendments/higher-roadmap-base.md",
+    "sha256": "b9449d15676b46753a710c125ba8530a10d9f74b39381fb2923198d185b8eea7"
+  },
+  "candidate": {
+    "path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/revisions/review-amendments/higher-roadmap-candidate.md",
+    "sha256": "ee2b905aad70b42adc1f866fa1ec42aa9ebe01ae1ab7f9cc1fbaf4ec51018e34"
+  },
+  "delta": {
+    "path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/revisions/review-amendments/higher-delta.json",
+    "feedback_ids": [
+      "AMEND-10"
+    ]
+  },
+  "changed_sections": [
+    "Architecture / Deferred interpretation and model-routing roadmap",
+    "Architecture / Source-backed participant identity"
+  ],
+  "added_sections": [
+    "Architecture / Deferred interpretation and model-routing roadmap"
+  ],
+  "removed_sections": [],
+  "allowed_sections": [
+    "Architecture / Deferred interpretation and model-routing roadmap",
+    "Architecture / Source-backed participant identity"
+  ],
+  "contract_signal_deltas": {
+    "Architecture / Source-backed participant identity": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    }
+  },
+  "ledger_counts": {
+    "active": 2,
+    "deferred": 1,
+    "superseded": 0,
+    "other": 0
+  },
+  "base_ledger": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/revisions/review-amendments/higher-base-ledger.json",
+  "errors": [],
+  "warnings": []
+}

@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.annotation_workbench import AnnotationWorkbenchService
-from prometheus_observatory.conversation_graph import ConversationGraphService
+from prometheus_observatory.conversation_graph import ConversationGraphService, MessageRow
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.model_gateway import (
     EmbeddingResult,
@@ -59,7 +59,13 @@ def test_corpus_graph_keeps_source_reply_and_provisional_rankings_separate(
 
     assert run.status == "completed"
     assert len(result["explicit_replies"]) == 1
-    assert result["explicit_replies"][0]["relation_type"] == "REPLIES_TO"
+    explicit = result["explicit_replies"][0]
+    assert explicit["relation_type"] == "REPLIES_TO"
+    assert explicit["source_native"] is True
+    assert explicit["markup_certainty"] == 1
+    assert explicit["semantic_response_confidence"] is None
+    assert explicit["score_semantics"] == "source_markup_certainty"
+    assert explicit["legacy_confidence"] == explicit["confidence"] == 1
     assert len(result["response_candidates"]) == 1
     candidate = result["response_candidates"][0]
     assert candidate["method"].startswith("lexical-cosine")
@@ -72,9 +78,91 @@ def test_corpus_graph_keeps_source_reply_and_provisional_rankings_separate(
     assert {item["revision_id"] for item in annotation.evidence}
     assert db_session.scalar(select(ResponseRelation).where(ResponseRelation.run_id == run.id))
     assert db_session.scalar(select(DiscourseRelation).where(DiscourseRelation.run_id == run.id))
+    discourse_annotation = db_session.scalar(
+        select(Annotation).where(
+            Annotation.run_id == run.id,
+            Annotation.kind == "discourse_relation",
+        )
+    )
+    assert discourse_annotation is not None
+    for evidence in discourse_annotation.evidence:
+        revision = db_session.get(MessageRevision, evidence["revision_id"])
+        assert revision is not None
+        exact = revision.text[evidence["start_codepoint"] : evidence["end_codepoint"]]
+        assert text_hash(exact) == evidence["exact_text_hash"]
+        assert len(exact) < len(revision.text) or exact == "?"
     assert (
         ConversationGraphService(db_session).create(corpus.id, include_encoder=False).id == run.id
     )
+
+
+def test_discourse_rule_evidence_keeps_repeated_unicode_cues_minimal() -> None:
+    source = MessageRow(
+        message_id="source",
+        conversation_id="conversation",
+        external_id="2",
+        revision_id="source-revision",
+        sender_id="sender",
+        sent_at=datetime.now(UTC),
+        text="Ок 👍, потом ОК — deploy готов.",
+        text_hash="source-hash",
+        reply_to_external_id="1",
+    )
+    target = MessageRow(
+        message_id="target",
+        conversation_id="conversation",
+        external_id="1",
+        revision_id="target-revision",
+        sender_id="target-sender",
+        sent_at=datetime.now(UTC) - timedelta(minutes=1),
+        text="Deploy готов?",
+        text_hash="target-hash",
+        reply_to_external_id=None,
+    )
+
+    proposals = ConversationGraphService._discourse_proposals(source, target, 0.5)
+    acknowledgment = next(item for item in proposals if item["relation_type"] == "ACKNOWLEDGES")
+
+    assert [
+        source.text[item["start_codepoint"] : item["end_codepoint"]]
+        for item in acknowledgment["evidence"]
+    ] == ["Ок", "ОК"]
+    answer = next(item for item in proposals if item["relation_type"] == "ANSWERS")
+    evidence = answer["evidence"][0]
+    assert target.text[evidence["start_codepoint"] : evidence["end_codepoint"]] == "?"
+
+
+def test_negative_agreement_is_not_also_an_acceptance_relation() -> None:
+    source = MessageRow(
+        message_id="source",
+        conversation_id="conversation",
+        external_id="2",
+        revision_id="source-revision",
+        sender_id="sender",
+        sent_at=datetime.now(UTC),
+        text="Не согласен: это неверно.",
+        text_hash="source-hash",
+        reply_to_external_id="1",
+    )
+    target = MessageRow(
+        message_id="target",
+        conversation_id="conversation",
+        external_id="1",
+        revision_id="target-revision",
+        sender_id="target-sender",
+        sent_at=datetime.now(UTC) - timedelta(minutes=1),
+        text="Это верно.",
+        text_hash="target-hash",
+        reply_to_external_id=None,
+    )
+
+    labels = {
+        item["relation_type"]
+        for item in ConversationGraphService._discourse_proposals(source, target, 0.2)
+    }
+
+    assert "REJECTS" in labels
+    assert "ACCEPTS" not in labels
 
 
 def test_graph_run_can_cancel_before_execution_and_resume_idempotently(

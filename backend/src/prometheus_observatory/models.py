@@ -692,6 +692,7 @@ class MeasurementResult(Base, Timestamped):
     subject_id: Mapped[str] = mapped_column(String(36), index=True)
     result: Mapped[dict[str, Any]] = mapped_column(JSON)
     provenance: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    validity_report: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     superseded_by: Mapped[str | None] = mapped_column(
         ForeignKey("measurement_results.id"), index=True
     )
@@ -757,6 +758,7 @@ class AnalyticalArtifact(Base, Timestamped):
     fingerprint: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     content_hash: Mapped[str] = mapped_column(String(64), index=True)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    validity_report: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
 IMMUTABLE_MODELS = (SourceArtifact, Message, MessageRevision)

@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "status": "PASS",
+  "base": {
+    "path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/revisions/review-amendments/base.md",
+    "sha256": "b3ef2110e2d7f077f72df726e85a0f1d81069fded809b005a9d43c78a6cc0711"
+  },
+  "candidate": {
+    "path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/revisions/review-amendments/candidate.md",
+    "sha256": "05df592257be09b4b027c7e05b390ee271598fadf5028ccddb887ff64e089a96"
+  },
+  "delta": {
+    "path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/revisions/review-amendments/delta.json",
+    "feedback_ids": [
+      "AMEND-01",
+      "AMEND-02",
+      "AMEND-03",
+      "AMEND-04",
+      "AMEND-05",
+      "AMEND-06",
+      "AMEND-07",
+      "AMEND-08",
+      "AMEND-09",
+      "AMEND-FREEZE"
+    ]
+  },
+  "changed_sections": [
+    "Algorithmic and statistical NLP roadmap",
+    "Algorithmic and statistical NLP roadmap / Continuation objective and delivery gates",
+    "Algorithmic and statistical NLP roadmap / Domain identity, stance, outcomes and knowledge flow",
+    "Algorithmic and statistical NLP roadmap / Explicitly deferred interpretations",
+    "Algorithmic and statistical NLP roadmap / Improve the linguistic and semantic primitives",
+    "Algorithmic and statistical NLP roadmap / Reference acquisition, validity UI and release",
+    "Algorithmic and statistical NLP roadmap / Shared run, observation and provenance contracts"
+  ],
+  "added_sections": [],
+  "removed_sections": [],
+  "allowed_sections": [
+    "Algorithmic and statistical NLP roadmap",
+    "Algorithmic and statistical NLP roadmap / Continuation objective and delivery gates",
+    "Algorithmic and statistical NLP roadmap / Domain identity, stance, outcomes and knowledge flow",
+    "Algorithmic and statistical NLP roadmap / Explicitly deferred interpretations",
+    "Algorithmic and statistical NLP roadmap / Improve the linguistic and semantic primitives",
+    "Algorithmic and statistical NLP roadmap / Reference acquisition, validity UI and release",
+    "Algorithmic and statistical NLP roadmap / Shared run, observation and provenance contracts"
+  ],
+  "contract_signal_deltas": {
+    "Algorithmic and statistical NLP roadmap": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Algorithmic and statistical NLP roadmap / Continuation objective and delivery gates": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 2,
+      "display_math_delta": 0
+    },
+    "Algorithmic and statistical NLP roadmap / Domain identity, stance, outcomes and knowledge flow": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Algorithmic and statistical NLP roadmap / Explicitly deferred interpretations": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Algorithmic and statistical NLP roadmap / Improve the linguistic and semantic primitives": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Algorithmic and statistical NLP roadmap / Reference acquisition, validity UI and release": {
+      "numeric_removed": [],
+      "numeric_added": [
+        "03",
+        "04",
+        "05"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 2,
+      "display_math_delta": 0
+    },
+    "Algorithmic and statistical NLP roadmap / Shared run, observation and provenance contracts": {
+      "numeric_removed": [],
+      "numeric_added": [
+        "04"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 2,
+      "display_math_delta": 0
+    }
+  },
+  "ledger_counts": {
+    "active": 100,
+    "deferred": 25,
+    "superseded": 0,
+    "other": 0
+  },
+  "base_ledger": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/revisions/review-amendments/base-ledger.json",
+  "errors": [],
+  "warnings": []
+}

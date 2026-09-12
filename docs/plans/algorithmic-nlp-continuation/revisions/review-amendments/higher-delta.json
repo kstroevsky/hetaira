@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "base_sha256": "b9449d15676b46753a710c125ba8530a10d9f74b39381fb2923198d185b8eea7",
+  "changes": [
+    {
+      "feedback_id": "AMEND-10",
+      "operation": "ADD",
+      "requirement_ids": [
+        "ARCH-LLM-TRACK"
+      ],
+      "payload_source": "feedback.md: Separate higher-level LLM track; Sequencing and freeze",
+      "allowed_sections": [
+        [
+          "Architecture",
+          "Deferred interpretation and model-routing roadmap"
+        ],
+        [
+          "Architecture",
+          "Source-backed participant identity"
+        ]
+      ],
+      "required_literals": [
+        "## Deferred interpretation and model-routing roadmap\n\nThis is a separate eventual Hetaira track, outside the algorithmic/statistical NLP continuation's A–F delivery scope. Existing deterministic retrieval and bounded evidence planning continue under their current contracts. Their later model-assisted extensions cover retrieval, evidence-set planning, local open-weight/frontier API routing, adjudication, interpretation and hypothesis generation over traceable primitives, validated measurements and domain events. Model proposals never replace source evidence, human reference judgments or the applicable scientific/causal identification gates.\n\nThe local/frontier dual route is a deferred design objective, not permission to activate a remote adapter or send corpus content outside this deployment. The current literal-loopback, local-only, zero-cost runtime policy remains in force. Any future API-enabled track needs its own explicit privacy, routing, cost and evaluation contract and authorization before activation; model adjudication does not count as an independent human reference. Complete A–F, inspect real corpus results and their failure modes, and evaluate the applicable validation gates before advancing influence, power, persuasion or other composite interpretation work."
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Append the requested separate track; existing architecture text is an exact unchanged prefix (only a section-separator newline changes the final old section)."
+    }
+  ]
+}

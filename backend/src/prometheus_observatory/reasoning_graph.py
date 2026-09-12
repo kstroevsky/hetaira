@@ -40,12 +40,14 @@ from .models import (
     new_id,
 )
 from .ontology import PrivacyPolicy
+from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "reasoning-graph-ru@0.2.0"
+ANALYSIS_VERSION = "reasoning-graph-ru@0.3.0"
 PREMISE = re.compile(r"\b(потому что|так как|поскольку|ведь|поэтому|следовательно)\b", re.I)
 EVIDENCE = re.compile(r"\b(по данным|исследовани\w*|показыва\w*|наблюдени\w*|согласно)\b", re.I)
 SUPPORT = re.compile(r"\b(соглас\w*|верно|поддержива\w*|именно|да[, ])\b", re.I)
 ATTACK = re.compile(r"\b(не соглас\w*|неверно|нет[, :]|ошиб\w*|против|однако|но )\b", re.I)
+QUOTED_TEXT = re.compile(r"«[^»]*»|“[^”]*”|\"[^\"]*\"|'[^']*'", re.DOTALL)
 
 
 class ReasoningGraphService:
@@ -237,6 +239,14 @@ class ReasoningGraphService:
         )
         return {
             "run": self.run_payload(run.id),
+            "validity_report": provisional_validity_report(
+                run_id=run.id,
+                execution_status=run.status,
+                sample_size=len(relations),
+                unavailable_reasons=[
+                    "argument_edges_are_provisional_and_not_scientifically_promoted"
+                ],
+            ),
             "propositions": [
                 {
                     "id": item.id,
@@ -409,29 +419,15 @@ class ReasoningGraphService:
             source_propositions[message_pair].add(source["proposition"].id)
             target_propositions[message_pair].add(target["proposition"].id)
         for index, (source, target) in enumerate(pairs, start=1):
-            relation_type = None
             message_pair = (source["message_id"], target["message_id"])
             discourse_types = discourse.get(message_pair, set())
             ambiguous_endpoints = (
                 len(source_propositions[message_pair]) > 1
                 or len(target_propositions[message_pair]) > 1
             )
-            if not ambiguous_endpoints and (
-                ATTACK.search(source["text"])
-                or discourse_types
-                & {
-                    "REJECTS",
-                    "CORRECTS",
-                    "CONTRASTS",
-                }
-            ):
-                relation_type = "ATTACKS"
-            elif not ambiguous_endpoints and (
-                SUPPORT.search(source["text"])
-                or PREMISE.search(source["text"])
-                or discourse_types & {"ACCEPTS", "ANSWERS", "ELABORATES"}
-            ):
-                relation_type = "SUPPORTS"
+            relation_type, abstention_reasons, lexical_cues = self._relation_signal(
+                source["text"], discourse_types, ambiguous_endpoints
+            )
             candidate = self._annotation(
                 run,
                 source["proposition"].id,
@@ -440,15 +436,21 @@ class ReasoningGraphService:
                     "source_proposition_id": source["proposition"].id,
                     "target_proposition_id": target["proposition"].id,
                     "accepted_relation": None,
-                    "proposal_eligible": not ambiguous_endpoints,
+                    "candidate_relation": relation_type,
+                    "candidate_features": {
+                        "discourse_relations": sorted(discourse_types),
+                        "unquoted_lexical_cues": lexical_cues,
+                    },
+                    "proposal_eligible": relation_type is not None,
                     "eligibility_reasons": (
-                        ["single_proposition_endpoints"]
-                        if not ambiguous_endpoints
-                        else ["ambiguous_multi_proposition_endpoints"]
+                        ["single_proposition_endpoints", "target_bound_unquoted_lexical_cue"]
+                        if relation_type
+                        else []
                     ),
+                    "abstention_reasons": abstention_reasons,
                 },
                 source["annotation"].evidence + target["annotation"].evidence,
-                "argument-pair-candidates@0.2.0",
+                "argument-pair-candidates@0.3.0",
             )
             self.session.add(candidate)
             if relation_type:
@@ -463,7 +465,7 @@ class ReasoningGraphService:
                         "accepted_edge": False,
                     },
                     source["annotation"].evidence + target["annotation"].evidence,
-                    "argument-relation-rules@0.2.0",
+                    "argument-relation-rules@0.3.0",
                 )
                 self.session.add(annotation)
                 self.session.flush()
@@ -477,7 +479,7 @@ class ReasoningGraphService:
                         relation_type=relation_type,
                         annotation_id=annotation.id,
                         confidence=None,
-                        scoring_method="argument-relation-rules@0.2.0",
+                        scoring_method="argument-relation-rules@0.3.0",
                         status="provisional",
                     )
                 )
@@ -485,6 +487,48 @@ class ReasoningGraphService:
         task.status = "completed"
         task.progress = 1
         self.session.commit()
+
+    @staticmethod
+    def _relation_signal(
+        text: str, discourse_types: set[str], ambiguous_endpoints: bool
+    ) -> tuple[str | None, list[str], list[dict[str, Any]]]:
+        visible = list(text)
+        for quoted in QUOTED_TEXT.finditer(text):
+            visible[quoted.start() : quoted.end()] = " " * (quoted.end() - quoted.start())
+        unquoted = "".join(visible)
+        support = [
+            {"kind": kind, "start_codepoint": match.start(), "end_codepoint": match.end()}
+            for kind, pattern in (("support", SUPPORT), ("premise", PREMISE))
+            for match in pattern.finditer(unquoted)
+        ]
+        attack = [
+            {"kind": "attack", "start_codepoint": match.start(), "end_codepoint": match.end()}
+            for match in ATTACK.finditer(unquoted)
+        ]
+        attack_spans = {
+            (int(item["start_codepoint"]), int(item["end_codepoint"])) for item in attack
+        }
+        support = [
+            item
+            for item in support
+            if not any(
+                int(item["start_codepoint"]) >= attack_start
+                and int(item["end_codepoint"]) <= attack_end
+                for attack_start, attack_end in attack_spans
+            )
+        ]
+        cues = sorted([*support, *attack], key=lambda item: int(item["start_codepoint"]))
+        if ambiguous_endpoints:
+            return None, ["ambiguous_multi_proposition_endpoints"], cues
+        if support and attack:
+            return None, ["conflicting_support_and_attack_cues"], cues
+        if attack:
+            return "ATTACKS", [], cues
+        if support:
+            return "SUPPORTS", [], cues
+        if discourse_types:
+            return None, ["discourse_features_insufficient_for_argument_edge"], cues
+        return None, ["no_target_bound_argument_cue"], cues
 
     def _nli(
         self,

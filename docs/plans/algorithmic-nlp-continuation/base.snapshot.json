@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/base.md",
+  "sha256": "fa299bc0de0acf5f0c9e0bc373321b4b5552d96f8543424efbb26cf23df5706c",
+  "bytes": 8887,
+  "lines": 121,
+  "sections": [
+    {
+      "path": "Algorithmic and statistical NLP roadmap",
+      "level": 1,
+      "heading": "Algorithmic and statistical NLP roadmap",
+      "start_line": 1,
+      "end_line": 6,
+      "sha256": "2edbaab89f445d679dbf47ea8612bd9b6da3de0f94b1d36cb40e3cbcf5e76603",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "256",
+        "8"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Algorithmic and statistical NLP roadmap / First implemented slice",
+      "level": 2,
+      "heading": "First implemented slice",
+      "start_line": 7,
+      "end_line": 34,
+      "sha256": "59fa572d32b81a5238a00f6e8115c77c5354eb05aa9ad248e4e1304fd49fb974",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0.15",
+        "1",
+        "2",
+        "40"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Algorithmic and statistical NLP roadmap / Staged roadmap",
+      "level": 2,
+      "heading": "Staged roadmap",
+      "start_line": 35,
+      "end_line": 46,
+      "sha256": "bbd6d4d7a6e7237da692ac765c6b69170fa8b8d636c8196c5d67d20d1102cbe1",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "01",
+        "02",
+        "03",
+        "04",
+        "05",
+        "06",
+        "07",
+        "08",
+        "09",
+        "10",
+        "11",
+        "14",
+        "15",
+        "17",
+        "18",
+        "19",
+        "20",
+        "21",
+        "22"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Algorithmic and statistical NLP roadmap / Linguistic expansion implemented slice",
+      "level": 2,
+      "heading": "Linguistic expansion implemented slice",
+      "start_line": 47,
+      "end_line": 114,
+      "sha256": "c9689fa1e0146b8fd1d4471a93b785ecfedff5862bc687b9dfc27c3ee4751506",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "01",
+        "02",
+        "03",
+        "05",
+        "06",
+        "07",
+        "08",
+        "09",
+        "10",
+        "100",
+        "11",
+        "14",
+        "15",
+        "17",
+        "18",
+        "19",
+        "20",
+        "21",
+        "22",
+        "24",
+        "50"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Algorithmic and statistical NLP roadmap / Validation boundary",
+      "level": 2,
+      "heading": "Validation boundary",
+      "start_line": 115,
+      "end_line": 121,
+      "sha256": "bd0b98ad5417a1a6f7863ed4a8184f2f4a5fb2f10de0b2edbc16c3482cc26eda",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "24",
+        "80"
+      ],
+      "versioned_tokens": []
+    }
+  ]
+}

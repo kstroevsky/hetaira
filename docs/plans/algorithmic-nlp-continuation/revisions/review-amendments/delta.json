@@ -1,0 +1,257 @@
+{
+  "schema_version": 1,
+  "base_sha256": "b3ef2110e2d7f077f72df726e85a0f1d81069fded809b005a9d43c78a6cc0711",
+  "changes": [
+    {
+      "feedback_id": "AMEND-03",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "GOV-01"
+      ],
+      "payload_source": "feedback.md; exact implementation payloads in revision-input.json",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Continuation objective and delivery gates"
+        ]
+      ],
+      "required_literals": [
+        "Encode the capability lifecycle in five independent typed fields, replacing the previous mixed vocabulary:\n\n```yaml\nimplementation_state: [PLANNED, PARTIAL, IMPLEMENTED]\nmethod_role: [BASELINE, CHALLENGER, PRODUCTION]\nevaluation_state: [UNEVALUATED, REFERENCE_EVALUATED, VALIDATED]\npromotion_state: [PROVISIONAL, PROMOTED, RETIRED]\ncontract_state: [UNSPECIFIED, CONTRACT_DEFINED]\n```\n\nPlan disposition remains the separate active/deferred/superseded field. For example, an IMPLEMENTED BASELINE can be REFERENCE_EVALUATED and still PROVISIONAL, with CONTRACT_DEFINED. Method role, implementation and contract definition do not imply validation or promotion. Record these fields on capability records; parent area coverage and preservation-ledger roles are separate metadata. Populate lifecycle values from recorded evidence rather than inferring evaluation from a completed test run or changing every record merely because the schema exists."
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Narrow user-approved amendment; all unrelated requirements and text are NO_CHANGE."
+    },
+    {
+      "feedback_id": "AMEND-01",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "RUN-04",
+        "REL-01"
+      ],
+      "payload_source": "feedback.md; exact implementation payloads in revision-input.json",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Shared run, observation and provenance contracts"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reference acquisition, validity UI and release"
+        ]
+      ],
+      "required_literals": [
+        "**RUN-04 — Execution environment provenance.**\n\nEvery new execution in B and later records an immutable `ExecutionEnvironmentManifest` alongside its logical dependency manifest; run attempts/resumptions retain the environment that actually executed them. The required fields are:\n\n```text\nExecutionEnvironmentManifest {\n  git_commit\n  dependency_lock_hash\n  python_version\n  os\n  architecture\n  numeric_backend\n  thread_configuration\n  hardware\n  model_runtime_versions\n  deterministic_expected\n  determinism_notes\n}\n```\n\nRecord resolved NumPy, SciPy, sklearn, igraph and Leiden implementation versions with the dependency environment, BLAS/backend and compiler/runtime details in numeric_backend, effective thread counts/settings in thread_configuration, CPU/GPU identity in hardware, and model-serving runtime versions in model_runtime_versions. Retain the resolved dependency inventory behind dependency_lock_hash; if no lock or an environment detail is available, record missing provenance and its reason rather than inventing it. A git commit identifies the checked-out source; any executed uncommitted changes also require their content identity in the execution record. Legacy executions with unrecoverable environment details remain explicitly unknown.\n\nKeep analysis identity, execution provenance and bitwise reproducibility distinct. RUN-01's logical dependency identity is unchanged: the environment manifest gets its own content identity and is always attached to the execution, but harmless environment metadata changes do not automatically invalidate every logical analysis. Declare the relevant environment compatibility/determinism conditions per method before comparing or reusing numerical results; an incompatible environment requests a separate execution under the same logical specification, preserving both outputs and their provenance. A cache hit cites the producing execution's environment, not the requester's environment. If expected deterministic replay differs bitwise, report that discrepancy; scientific/numerical equivalence uses predeclared comparison tolerances and never masquerades as bitwise equality. Test changed threads/backends/dependencies and missing metadata while retaining logical identity when the declared compatibility policy allows it.",
+        "B's execution records and subsequent CI/nightly reproducibility reports attach RUN-04's ExecutionEnvironmentManifest and distinguish logical-analysis replay, numerical agreement and bitwise reproducibility. The existing A first-PR scope remains unchanged; environment capture extends the B run contracts rather than becoming a new prerequisite for A."
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "01",
+        "04"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Narrow user-approved amendment; all unrelated requirements and text are NO_CHANGE."
+    },
+    {
+      "feedback_id": "AMEND-02",
+      "operation": "ADD",
+      "requirement_ids": [
+        "DEFER-CAUSAL"
+      ],
+      "payload_source": "feedback.md; exact implementation payloads in revision-input.json",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Explicitly deferred interpretations"
+        ]
+      ],
+      "required_literals": [
+        "**DEFER-CAUSAL — Identification requirements.**\n\n**Deferred; no causal implementation in A–F.** Before any later claim using caused, persuaded or influenced in a causal sense, require an explicit estimand; treatment/exposure and outcome definitions; causal DAG or identification argument; pre-treatment covariate policy; temporal ordering; positivity/overlap; interference/spillover and missingness assumptions; alternative exposure sources; unmeasured-confounding sensitivity; and negative controls/placebos.\n\nRecord identification strength as `descriptive`, `associational`, `quasi-causal`, or `causal`. This classification describes the supported claim, not a promotion ladder or an automatic result of satisfying a form. Preserve the existing identification_design_id requirement for quasi-causal/causal research and the L4 requirement for a causal finding. Explicitly model or justify the relevant interference structure in group conversations: exposure to one actor can change others' behavior and their subsequent exposures, so participant treatments cannot silently be assumed independent. Specify the exposure mapping and direct/spillover estimand under that argument, using the observation/opportunity substrate rather than treating it as sufficient identification.\n\nMissing overlap, unresolved spillovers, unsupported temporal/covariate policy or inadequate sensitivity evidence withholds the causal interpretation and retains only the supported descriptive/associational result. Validated primitives, temporal prediction, a reply coefficient or a successful placebo alone do not establish causality. This reserves the future scientific contract and leaves influence/power/persuasion and all causal work outside the continuation's implementation tranches."
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Narrow user-approved amendment; all unrelated requirements and text are NO_CHANGE."
+    },
+    {
+      "feedback_id": "AMEND-04",
+      "operation": "ADD",
+      "requirement_ids": [
+        "REF-03"
+      ],
+      "payload_source": "feedback.md; exact implementation payloads in revision-input.json",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reference acquisition, validity UI and release"
+        ]
+      ],
+      "required_literals": [
+        "**REF-03 — Blinded reviewer and codebook drift checks.**\n\nImplement a small sentinel reannotation protocol in D's reference workflow using `ReferenceDriftCheck`:\n\n```text\nReferenceDriftCheck {\n  original_judgment\n  repeated_judgment\n  washout_period\n  codebook_version\n  annotator_identity\n  exact_match\n  endpoint_match\n  disagreement_reason\n}\n```\n\nFreeze a sentinel sample from development/reference-workflow material, its sampling manifest, repetition cadence and washout period before the first check; choose and record the actual values during the protocol pilot rather than inventing universal sample sizes or durations. Periodically reinsert these units into the ordinary blind annotation queue without revealing that they are repeats, the earlier answer, model suggestions or a sentinel flag. Keep the same source revision, endpoints and context for within-codebook comparisons. Record a new immutable judgment; do not reopen or overwrite the original A/B/FINAL judgment or frozen reference manifest. Reveal paired results and collect disagreement reasons only after the repeat is independently submitted; a missed washout/repetition is recorded as ineligible or incomplete.\n\nRetain both original and repeated codebook version identities and annotator identities. Report within-annotator, within-codebook exact/endpoint stability separately from before/after-codebook-revision comparisons; never silently pool judgments from different codebooks or reviewers. Expose disagreements and the actual number of eligible repeated units without claiming attribution of drift to a single cause. Sentinel material used to diagnose or revise a codebook stays outside the untouched held-out model evaluation population. This measures intra-rater/codebook stability only: repeated judgments from one person do not count as two independent humans, inter-rater agreement, extra gold units, or scientific validation."
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "03"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Narrow user-approved amendment; all unrelated requirements and text are NO_CHANGE."
+    },
+    {
+      "feedback_id": "AMEND-05",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "REF-04",
+        "REF-02"
+      ],
+      "payload_source": "feedback.md; exact implementation payloads in revision-input.json",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reference acquisition, validity UI and release"
+        ]
+      ],
+      "required_literals": [
+        "**REF-04 — Required split independence policy for new references.**\n\nRequire a typed `SplitUnitPolicy` in every new task-specific reference/evaluation manifest, naming the task and generalization target, independence unit, grouping keys, frozen group-to-split assignment and source/identity versions used to build groups. Freeze it before model training, acquisition-based selection or evaluation. Reject an absent policy or cross-split group leakage for a new reference; do not silently fall back to episode assignment. The frozen Foundation pilot retains its exact whole-episode 60/20/20 policy and memberships, and existing frozen reference manifests are not resplit retroactively.\n\nUse conversation as the default reply/discourse unit; session grouping is an explicitly justified within-conversation evaluation and cannot be presented as unseen-conversation generalization. For semantic identity group concept families and conversation context; for stance group target proposition/cluster plus conversation; for participant models declare whether the claim requires participant-held-out or whole-corpus-held-out evaluation. Forecasting uses forward chronological blocks under OBS-03. Freeze the actual grouping and identity versions: revisions of the same message, linked endpoints or the same selected semantic family cannot leak into different splits through different IDs. When multiple grouping constraints apply, form their connected groups before assignment; if too few independent groups remain, report that limitation or withhold the intended generalization claim rather than weakening isolation. Diagnostic transductive/within-domain results are labeled with their narrower claim.",
+        "For new task-specific references, REF-04's SplitUnitPolicy is a required typed manifest field rather than an optional prose declaration. The Foundation pilot's frozen population, splits and promotion gates above remain unchanged."
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "0.70",
+        "0.80",
+        "0.90",
+        "02",
+        "03",
+        "04",
+        "1",
+        "20",
+        "200",
+        "300",
+        "60"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Narrow user-approved amendment; all unrelated requirements and text are NO_CHANGE."
+    },
+    {
+      "feedback_id": "AMEND-06",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "SEM-01"
+      ],
+      "payload_source": "feedback.md; exact implementation payloads in revision-input.json",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Improve the linguistic and semantic primitives"
+        ]
+      ],
+      "required_literals": [
+        "Each compared window must independently pass a predeclared eligibility policy with minimum occurrences, minimum distinct messages and minimum distinct participants. Select/version the thresholds on development evidence using LAB-01's eligibility procedure, appropriate to the target conversation/estimand, and freeze them before evaluated comparisons. Show observed counts and failed criteria; insufficient support yields unavailable for that specification. Adjacent calendar months remain the baseline. Quarterly, rolling and occurrence-balanced windows are separately predeclared SpecificationFamily members with frozen boundary construction and the same support checks, never automatic fallbacks for a failed month. Their boundaries retain observation coverage and as-of restrictions; outcome-dependent or future-informed balancing cannot become an as-of predictor."
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "01"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Narrow user-approved amendment; all unrelated requirements and text are NO_CHANGE."
+    },
+    {
+      "feedback_id": "AMEND-07",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "DOM-01"
+      ],
+      "payload_source": "feedback.md; exact implementation payloads in revision-input.json",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Domain identity, stance, outcomes and knowledge flow"
+        ]
+      ],
+      "required_literals": [
+        "Preserve three distinct identity levels:\n\n- Exact identity: deterministic identical-normalized propositions under a versioned exact-identity key that preserves the predicate arguments, resolved referents/context, attribution, negation, modality, time and numeric qualifiers required above. Matching surface text with unresolved context is not sufficient semantic identity. Normalization does not drop these distinctions, and original mentions remain immutable.\n- Reviewed semantic identity: reviewed equivalence can enter baseline accepted grouping and is eligible for validated downstream use only after the independent validation gates below pass.\n- Provisional semantic neighborhood: similarity-based neighborhoods are explorable and can feed explicitly exploratory sensitivity runs, including knowledge-flow inspection, but do not become accepted clusters or established adoption/stance claims.\n\nBaseline accepted grouping admits exact identity under the complete exact-identity key or reviewed semantic equivalence; a deterministic exact match is not itself scientific promotion. Refinement/revision/contradiction/relatedness never unions identity. All downstream artifacts record the identity level and cluster/key version used; they cannot silently substitute a neighborhood for an accepted group."
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Narrow user-approved amendment; all unrelated requirements and text are NO_CHANGE."
+    },
+    {
+      "feedback_id": "AMEND-08",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "REF-02"
+      ],
+      "payload_source": "feedback.md; exact implementation payloads in revision-input.json",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reference acquisition, validity UI and release"
+        ]
+      ],
+      "required_literals": [
+        "When deferred probabilistic classifiers are evaluated, add risk–coverage curves and accuracy/F1 versus abstention alongside ECE/Brier. Define risk, accepted-prediction coverage and task/endpoint matching on the frozen eligible population; show accepted and abstained counts, per-class results and unavailable classes so abstention cannot hide failures by changing the denominator. Select abstention thresholds on development data, freeze the operating policy before held-out evaluation, and report the curve without choosing a new operating point on the test set. No new universal coverage target is imposed."
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "0.70",
+        "0.80",
+        "0.90",
+        "02",
+        "1",
+        "20",
+        "200",
+        "300"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Narrow user-approved amendment; all unrelated requirements and text are NO_CHANGE."
+    },
+    {
+      "feedback_id": "AMEND-09",
+      "operation": "ADD",
+      "requirement_ids": [
+        "REF-05"
+      ],
+      "payload_source": "feedback.md; exact implementation payloads in revision-input.json",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reference acquisition, validity UI and release"
+        ]
+      ],
+      "required_literals": [
+        "**REF-05 — Chronological primitive-performance drift.**\n\nEvaluate primitive classifiers on predeclared chronological slices as well as whole-corpus holdouts, using fixed model/producer, codebook and SplitUnitPolicy identities. Calendar-year slices are a baseline reporting option; freeze boundaries and minimum-support rules before seeing errors. Report per-slice sample/endpoint/class support, accuracy/F1, error and abstention/coverage, uncertainty and calibration where the model is probabilistic, alongside aggregate metrics. Unsupported slices remain visible as insufficient evidence rather than disappearing into an acceptable aggregate score.\n\nSeparate model-performance change from reference/codebook drift using REF-03 and report changes of participant or terminology composition. A fixed-model retrospective slice report is not proof of prospective performance: historical prediction claims must obey the fitting and feature-availability boundary in OBS-03, and later slices cannot tune earlier models or thresholds. This extends D's evaluation contract; it does not activate deferred supervised training, forecasting or promotion."
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "03",
+        "05"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Narrow user-approved amendment; all unrelated requirements and text are NO_CHANGE."
+    },
+    {
+      "feedback_id": "AMEND-FREEZE",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "BASE-00-00"
+      ],
+      "payload_source": "feedback.md; exact implementation payloads in revision-input.json",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap"
+        ]
+      ],
+      "required_literals": [
+        "Status: canonical continuation plan, frozen after the requested review amendments and verification.\nThe original source proposal has SHA-256\n`8fb13ae85939bafea092b90c8a19242f4d383731c35f1faf10fe428532db0c60`; it is design input,\nnot a frozen scientific specification. The original roadmap base has SHA-256\n`fa299bc0de0acf5f0c9e0bc373321b4b5552d96f8543424efbb26cf23df5706c`.\nThe inherited sections record the implemented baseline; the continuation sections specify the next work.\nSource payloads, ledgers, deltas and verification are retained in `plans/algorithmic-nlp-continuation/`.\nThe reviewed continuation used as this revision base has SHA-256\n`b3ef2110e2d7f077f72df726e85a0f1d81069fded809b005a9d43c78a6cc0711`.\nThe amendment ledger and verification are in `plans/algorithmic-nlp-continuation/revisions/review-amendments/`.\nCanonical status freezes implementation direction; it makes no implementation-completion or scientific-promotion claim."
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "256",
+        "8"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Narrow user-approved amendment; all unrelated requirements and text are NO_CHANGE."
+    }
+  ]
+}

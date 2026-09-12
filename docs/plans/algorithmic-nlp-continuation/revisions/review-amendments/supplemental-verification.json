@@ -1,0 +1,55 @@
+{
+  "status": "PASS",
+  "base_sha256": "b3ef2110e2d7f077f72df726e85a0f1d81069fded809b005a9d43c78a6cc0711",
+  "candidate_sha256": "05df592257be09b4b027c7e05b390ee271598fadf5028ccddb887ff64e089a96",
+  "higher_roadmap_candidate_sha256": "ee2b905aad70b42adc1f866fa1ec42aa9ebe01ae1ab7f9cc1fbaf4ec51018e34",
+  "checks": {
+    "locked_source_hashes": true,
+    "reviewed_base_hash": true,
+    "exact_base_plus_declared_delta": true,
+    "higher_roadmap_exact_unchanged_prefix_and_append": true,
+    "unamended_records_structurally_identical": true,
+    "no_inherited_requirement_removed": true,
+    "all_full_anchors_present": true,
+    "all_original_audit_ids_retained": true,
+    "new_deferred_causal_not_activated": true,
+    "preserved_PLAN-01": true,
+    "preserved_GOV-02": true,
+    "preserved_REF-01": true,
+    "preserved_FIX-01": true,
+    "preserved_FIX-02": true,
+    "preserved_FIX-03": true,
+    "preserved_TEST-01": true,
+    "preserved_DEFER-LLM": true,
+    "preserved_DEFER-CALIBRATION": true,
+    "all_source_area_inventory_unchanged": true,
+    "exact_five_orthogonal_schema_axes": true,
+    "exact_environment_manifest_fields": true,
+    "exact_drift_manifest_fields": true,
+    "all_ten_feedback_items_mapped": true,
+    "dependencies_resolve": true,
+    "dependencies_acyclic": true
+  },
+  "ledger_counts": {
+    "active": 100,
+    "deferred": 25,
+    "superseded": 0
+  },
+  "unchanged_base_requirement_records": 114,
+  "modified_base_requirement_records": [
+    "BASE-00-00",
+    "GOV-01",
+    "SEM-01",
+    "DOM-01",
+    "REF-02",
+    "REL-01"
+  ],
+  "added_requirements": [
+    "DEFER-CAUSAL",
+    "REF-03",
+    "REF-04",
+    "REF-05",
+    "RUN-04"
+  ],
+  "limitation": "Document preservation/schema check, not implementation validation."
+}

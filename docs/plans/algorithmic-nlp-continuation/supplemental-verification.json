@@ -1,0 +1,26 @@
+{
+  "status": "PASS",
+  "checks": {
+    "source_copies_match_frozen_hashes": true,
+    "original_repository_roadmap_unchanged": true,
+    "original_repository_ledger_unchanged": true,
+    "original_repository_verification_unchanged": true,
+    "candidate_equals_exact_base_plus_declared_payload": true,
+    "all_40_numbered_audits_have_disposition": true,
+    "every_source_area_has_baseline_and_deferred_child": true,
+    "dependencies_resolve": true,
+    "dependencies_acyclic": true,
+    "base_records_unchanged_outside_delta": true,
+    "all_exact_payloads_anchored": true
+  },
+  "candidate_sha256": "b3ef2110e2d7f077f72df726e85a0f1d81069fded809b005a9d43c78a6cc0711",
+  "base_sha256": "fa299bc0de0acf5f0c9e0bc373321b4b5552d96f8543424efbb26cf23df5706c",
+  "counts": {
+    "active": 96,
+    "deferred": 24
+  },
+  "implemented_baseline_children": 22,
+  "source_areas": 22,
+  "audit_items_mapped": 40,
+  "interpretation": "Artifact coverage and proposed plan verification, not implementation or scientific validation."
+}

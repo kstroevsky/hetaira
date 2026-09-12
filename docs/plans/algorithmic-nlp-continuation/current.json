@@ -1,0 +1,9 @@
+{
+  "status": "CANONICAL_FROZEN",
+  "plan": "docs/algorithmic-nlp-continuation-plan.md",
+  "plan_sha256": "05df592257be09b4b027c7e05b390ee271598fadf5028ccddb887ff64e089a96",
+  "revision_bundle": "docs/plans/algorithmic-nlp-continuation/revisions/review-amendments",
+  "ledger": "docs/plans/algorithmic-nlp-continuation/revisions/review-amendments/target-ledger.json",
+  "verification": "docs/plans/algorithmic-nlp-continuation/revisions/review-amendments/verification.json",
+  "previous_verified_revision_sha256": "b3ef2110e2d7f077f72df726e85a0f1d81069fded809b005a9d43c78a6cc0711"
+}

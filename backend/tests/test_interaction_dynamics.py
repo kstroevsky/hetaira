@@ -42,6 +42,16 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
     assert survival["numerator"] == 1
     assert survival["denominator"] == 2
     assert survival["estimate"]["survival_curve"]
+    assert survival["uncertainty"] == {
+        "status": "unavailable",
+        "method": None,
+        "reason": "pointwise_interval_fields_not_implemented",
+    }
+    assert "greenwood" not in str(survival["uncertainty"]).casefold()
+    validity = result["validity_reports"]["response-survival@0.1.0"]
+    assert validity["schema"] == "hetaira.validity-report.v1"
+    assert validity["scientific_validity"] == "provisional"
+    assert "pointwise_interval_fields_not_implemented" in validity["unavailable_reasons"]
     relational = result["measurements"]["relational-event-choice@0.1.0"]
     assert relational["causal_status"] == "associational"
     assert relational["uncertainty"]["reason"] == "fewer_than_10_informative_risk_sets"

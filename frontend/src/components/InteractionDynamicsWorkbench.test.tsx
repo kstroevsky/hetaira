@@ -25,6 +25,12 @@ it('renders coordination, censoring, relational-event gates, and full diagnostic
         missingness: { uninformative: 2 }, controls: ['risk_set'], causal_status: 'associational',
       },
     },
+    validity_reports: {
+      'response-survival@0.1.0': {
+        scientific_validity: 'provisional',
+        unavailable_reasons: ['pointwise_interval_fields_not_implemented'],
+      },
+    },
     guardrail: 'No causal claim.',
   }
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(payload), {
@@ -36,6 +42,8 @@ it('renders coordination, censoring, relational-event gates, and full diagnostic
   expect(await screen.findByText('Направленная языковая координация')).toBeVisible()
   expect(screen.getByText(/S\(t\) 0.500/)).toBeVisible()
   expect(screen.getByText('fewer_than_10_informative_risk_sets')).toBeVisible()
+  expect(screen.getByText('Валидность: предварительная')).toBeVisible()
+  expect(screen.getByText('pointwise_interval_fields_not_implemented')).toBeVisible()
   fireEvent.click(screen.getByText('Полный технический результат'))
   expect(screen.getByText(/interaction-dynamics@0.1.0/)).toBeVisible()
 })

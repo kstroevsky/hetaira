@@ -70,6 +70,36 @@ export type Run = {
   error: string | null
 }
 
+export type ValidityCheck = {
+  name: string
+  state: 'passed' | 'failed' | 'unavailable' | 'unassessed' | 'not_applicable'
+  reason: string | null
+  evidence_refs: Array<Record<string, unknown>>
+  run_refs: string[]
+}
+
+export type ValidityReport = {
+  schema: 'hetaira.validity-report.v1'
+  execution_status: string
+  source_review_status: string
+  scientific_validity: string
+  input_provenance_checks: ValidityCheck[]
+  statistical_eligibility: ValidityCheck
+  temporal_eligibility: ValidityCheck
+  generalization_domains: string[]
+  effective_sample_size: number | null
+  effective_cluster_count: number | null
+  missing_controls: string[]
+  uncertainty: ValidityCheck
+  multiplicity: ValidityCheck
+  stability: ValidityCheck
+  sensitivity: ValidityCheck
+  promotion_disposition: string
+  evidence_refs: Array<Record<string, unknown>>
+  run_refs: string[]
+  unavailable_reasons: string[]
+}
+
 export type ConversationGraphTask = {
   id: string
   task_key: string
@@ -136,12 +166,17 @@ export type DiscourseRelation = {
 
 export type ConversationGraph = {
   run: ConversationGraphRun
+  validity_report: ValidityReport
   messages: ConversationGraphMessage[]
   explicit_replies: Array<{
     source_message_id: string
     target_message_id: string
     relation_type: 'REPLIES_TO'
     source_native: true
+    markup_certainty: 1
+    semantic_response_confidence: null
+    score_semantics: 'source_markup_certainty'
+    legacy_confidence: 1
     confidence: 1
   }>
   response_candidates: ResponseCandidate[]
@@ -405,6 +440,7 @@ export type InteractionDynamicsArtifact = {
       causal_status: string
     }
   }
+  validity_reports: Record<string, ValidityReport>
   guardrail: string
 }
 

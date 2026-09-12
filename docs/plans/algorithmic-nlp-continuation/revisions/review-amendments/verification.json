@@ -1,0 +1,72 @@
+{
+  "status": "CANONICAL_FROZEN",
+  "acceptance": "User review accepted the plan subject to the requested narrow amendments; all checks now pass.",
+  "base_sha256": "b3ef2110e2d7f077f72df726e85a0f1d81069fded809b005a9d43c78a6cc0711",
+  "candidate_sha256": "05df592257be09b4b027c7e05b390ee271598fadf5028ccddb887ff64e089a96",
+  "higher_roadmap_base_sha256": "b9449d15676b46753a710c125ba8530a10d9f74b39381fb2923198d185b8eea7",
+  "higher_roadmap_candidate_sha256": "ee2b905aad70b42adc1f866fa1ec42aa9ebe01ae1ab7f9cc1fbaf4ec51018e34",
+  "delta_ids": [
+    "AMEND-01",
+    "AMEND-02",
+    "AMEND-03",
+    "AMEND-04",
+    "AMEND-05",
+    "AMEND-06",
+    "AMEND-07",
+    "AMEND-08",
+    "AMEND-09",
+    "AMEND-10",
+    "AMEND-FREEZE"
+  ],
+  "ledger_counts": {
+    "active": 100,
+    "deferred": 25,
+    "superseded": 0
+  },
+  "higher_roadmap_ledger_counts": {
+    "active": 2,
+    "deferred": 1,
+    "superseded": 0,
+    "other": 0
+  },
+  "unchanged_base_requirement_records": 114,
+  "modified_base_requirement_records": [
+    "BASE-00-00",
+    "GOV-01",
+    "SEM-01",
+    "DOM-01",
+    "REF-02",
+    "REL-01"
+  ],
+  "added_requirements": [
+    "DEFER-CAUSAL",
+    "REF-03",
+    "REF-04",
+    "REF-05",
+    "RUN-04"
+  ],
+  "changed_sections": [
+    "Algorithmic and statistical NLP roadmap",
+    "Algorithmic and statistical NLP roadmap / Continuation objective and delivery gates",
+    "Algorithmic and statistical NLP roadmap / Domain identity, stance, outcomes and knowledge flow",
+    "Algorithmic and statistical NLP roadmap / Explicitly deferred interpretations",
+    "Algorithmic and statistical NLP roadmap / Improve the linguistic and semantic primitives",
+    "Algorithmic and statistical NLP roadmap / Reference acquisition, validity UI and release",
+    "Algorithmic and statistical NLP roadmap / Shared run, observation and provenance contracts"
+  ],
+  "unexpected_section_changes": 0,
+  "removed_requirements": 0,
+  "checks": {
+    "mechanical": "PASS",
+    "exact_reconstruction_and_schemas": "PASS",
+    "semantic_delta": "PASS",
+    "semantic_preservation": "PASS",
+    "semantic_negative_control": "PASS",
+    "semantic_cross_interface": "PASS",
+    "semantic_standalone": "PASS",
+    "independent": "PASS",
+    "higher_roadmap_mechanical": "PASS"
+  },
+  "application_tests_this_revision": "NOT_RUN: documentation-only amendments; prior baseline tests are historical evidence, not repeated scientific validation.",
+  "limitations": "Canonical implementation direction, not completed implementation, measured scientific adequacy or causal promotion."
+}

@@ -1,0 +1,1332 @@
+{
+  "schema_version": 1,
+  "base_sha256": "fa299bc0de0acf5f0c9e0bc373321b4b5552d96f8543424efbb26cf23df5706c",
+  "status": "proposed_delta_not_user_accepted",
+  "authority": "User requested audit analysis, sustainable improvements and a new plan; details here are proposed choices, not restored historical requirements.",
+  "changes": [
+    {
+      "feedback_id": "AUD-01",
+      "operation": "ADD",
+      "requirement_ids": [
+        "PLAN-01",
+        "GOV-02",
+        "REF-02"
+      ],
+      "payload_source": "sources/audit.md:section 1; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Continuation objective and delivery gates"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reference acquisition, validity UI and release"
+        ]
+      ],
+      "required_literals": [
+        "**PLAN-01 — Deliver a coherent non-generative measurement system.**",
+        "**GOV-02 — Preserve scientific and privacy boundaries.**",
+        "**REF-02 — Keep promotion separate from delivery.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-02",
+      "operation": "ADD",
+      "requirement_ids": [
+        "GOV-01"
+      ],
+      "payload_source": "sources/audit.md:section 2; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Continuation objective and delivery gates"
+        ]
+      ],
+      "required_literals": [
+        "**GOV-01 — Separate scope, delivery, role and scientific maturity.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-03",
+      "operation": "ADD",
+      "requirement_ids": [
+        "OPS-01",
+        "FIX-01",
+        "NLP-01-FEATURES",
+        "NLP-01-BASE",
+        "NLP-01-LATER",
+        "NLP-04-BASE",
+        "NLP-04-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 3; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Shared run, observation and provenance contracts"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Correct existing measurements before extending them"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Improve the linguistic and semantic primitives"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**OPS-01 — Bounded execution and explicit resource limits.**",
+        "**FIX-01 — Native reply semantics and exact rule evidence.**",
+        "**NLP-01-FEATURES — Deterministic reply features without unvalidated acceptance.**",
+        "**NLP-01-BASE — NLP-01: implemented baseline.**",
+        "**NLP-01-LATER — NLP-01: retained challenger scope.**",
+        "**NLP-04-BASE — NLP-04: implemented baseline.**",
+        "**NLP-04-LATER — NLP-04: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-04",
+      "operation": "ADD",
+      "requirement_ids": [
+        "FIX-02",
+        "NLP-02-BASE",
+        "NLP-02-LATER",
+        "NLP-04-BASE",
+        "NLP-04-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 4; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Correct existing measurements before extending them"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**FIX-02 — Argument and discourse baselines must abstain honestly.**",
+        "**NLP-02-BASE — NLP-02: implemented baseline.**",
+        "**NLP-02-LATER — NLP-02: retained challenger scope.**",
+        "**NLP-04-BASE — NLP-04: implemented baseline.**",
+        "**NLP-04-LATER — NLP-04: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-05",
+      "operation": "ADD",
+      "requirement_ids": [
+        "FIX-02",
+        "NLP-05-BASE",
+        "NLP-05-LATER",
+        "NLP-06-BASE",
+        "NLP-06-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 5; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Correct existing measurements before extending them"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**FIX-02 — Argument and discourse baselines must abstain honestly.**",
+        "**NLP-05-BASE — NLP-05: implemented baseline.**",
+        "**NLP-05-LATER — NLP-05: retained challenger scope.**",
+        "**NLP-06-BASE — NLP-06: implemented baseline.**",
+        "**NLP-06-LATER — NLP-06: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-06",
+      "operation": "ADD",
+      "requirement_ids": [
+        "NLP-03-LANGUAGE",
+        "NLP-03-BASE",
+        "NLP-03-LATER",
+        "NLP-21-BASE",
+        "NLP-21-LATER",
+        "NLP-22-BASE",
+        "NLP-22-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 6; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Improve the linguistic and semantic primitives"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**NLP-03-LANGUAGE — Language routing and morphological alternatives.**",
+        "**NLP-03-BASE — NLP-03: implemented baseline.**",
+        "**NLP-03-LATER — NLP-03: retained challenger scope.**",
+        "**NLP-21-BASE — NLP-21: implemented baseline.**",
+        "**NLP-21-LATER — NLP-21: retained challenger scope.**",
+        "**NLP-22-BASE — NLP-22: implemented baseline.**",
+        "**NLP-22-LATER — NLP-22: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-07",
+      "operation": "ADD",
+      "requirement_ids": [
+        "OBS-02"
+      ],
+      "payload_source": "sources/audit.md:section 7; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Shared run, observation and provenance contracts"
+        ]
+      ],
+      "required_literals": [
+        "**OBS-02 — One opportunity service with explicit estimands.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-08",
+      "operation": "ADD",
+      "requirement_ids": [
+        "OBS-03",
+        "FIX-03",
+        "FIX-04",
+        "NLP-10-BASE",
+        "NLP-10-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 8; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Shared run, observation and provenance contracts"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Correct existing measurements before extending them"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**OBS-03 — As-of availability throughout dependencies.**",
+        "**FIX-03 — Return real survival uncertainty and meaningful populations.**",
+        "**FIX-04 — Coordination from pre-event history.**",
+        "**NLP-10-BASE — NLP-10: implemented baseline.**",
+        "**NLP-10-LATER — NLP-10: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-09",
+      "operation": "ADD",
+      "requirement_ids": [
+        "FIX-03",
+        "NLP-08-BASE",
+        "NLP-08-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 9; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Correct existing measurements before extending them"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**FIX-03 — Return real survival uncertainty and meaningful populations.**",
+        "**NLP-08-BASE — NLP-08: implemented baseline.**",
+        "**NLP-08-LATER — NLP-08: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-10",
+      "operation": "ADD",
+      "requirement_ids": [
+        "FIX-04",
+        "STAT-03",
+        "LAB-05",
+        "NLP-07-BASE",
+        "NLP-07-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 10; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Correct existing measurements before extending them"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reliability, specification and uncertainty laboratory"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**FIX-04 — Coordination from pre-event history.**",
+        "**STAT-03 — Use precise estimator names and guarded fits.**",
+        "**LAB-05 — Network lineage, sequences and conditional goodness of fit.**",
+        "**NLP-07-BASE — NLP-07: implemented baseline.**",
+        "**NLP-07-LATER — NLP-07: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-11",
+      "operation": "ADD",
+      "requirement_ids": [
+        "SEM-01",
+        "NLP-11-BASE",
+        "NLP-11-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 11; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Improve the linguistic and semantic primitives"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**SEM-01 — Calendar semantic change with an explicit representation.**",
+        "**NLP-11-BASE — NLP-11: implemented baseline.**",
+        "**NLP-11-LATER — NLP-11: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-12",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "RUN-01",
+        "SEM-01",
+        "BASE-03-04"
+      ],
+      "payload_source": "sources/audit.md:section 12; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Shared run, observation and provenance contracts"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Improve the linguistic and semantic primitives"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Linguistic expansion implemented slice"
+        ]
+      ],
+      "required_literals": [
+        "**RUN-01 — Resolve dependencies before cache lookup.**",
+        "**SEM-01 — Calendar semantic change with an explicit representation.**",
+        "Semantic change currently uses\ncached message embeddings when coverage permits, or a named TF-IDF context fallback. Producer/set\nidentity is incomplete; these are contextual-message proxies, not validated token-occurrence features."
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-13",
+      "operation": "ADD",
+      "requirement_ids": [
+        "LAB-04",
+        "NLP-12-BASE",
+        "NLP-12-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 13; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reliability, specification and uncertainty laboratory"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**LAB-04 — Topic and latent-state reliability.**",
+        "**NLP-12-BASE — NLP-12: implemented baseline.**",
+        "**NLP-12-LATER — NLP-12: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-14",
+      "operation": "ADD",
+      "requirement_ids": [
+        "STAT-02",
+        "LAB-04",
+        "NLP-13-BASE",
+        "NLP-13-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 14; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Correct existing measurements before extending them"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reliability, specification and uncertainty laboratory"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**STAT-02 — Selection-aware hypothesis families.**",
+        "**LAB-04 — Topic and latent-state reliability.**",
+        "**NLP-13-BASE — NLP-13: implemented baseline.**",
+        "**NLP-13-LATER — NLP-13: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-15",
+      "operation": "ADD",
+      "requirement_ids": [
+        "STAT-02",
+        "NLP-18-BASE",
+        "NLP-18-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 15; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Correct existing measurements before extending them"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**STAT-02 — Selection-aware hypothesis families.**",
+        "**NLP-18-BASE — NLP-18: implemented baseline.**",
+        "**NLP-18-LATER — NLP-18: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-16",
+      "operation": "ADD",
+      "requirement_ids": [
+        "OBS-02",
+        "STAT-01",
+        "NLP-16-BASE",
+        "NLP-16-LATER",
+        "NLP-18-BASE",
+        "NLP-18-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 16; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Shared run, observation and provenance contracts"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Correct existing measurements before extending them"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**OBS-02 — One opportunity service with explicit estimands.**",
+        "**STAT-01 — Opportunity-constrained null worlds.**",
+        "**NLP-16-BASE — NLP-16: implemented baseline.**",
+        "**NLP-16-LATER — NLP-16: retained challenger scope.**",
+        "**NLP-18-BASE — NLP-18: implemented baseline.**",
+        "**NLP-18-LATER — NLP-18: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-17",
+      "operation": "ADD",
+      "requirement_ids": [
+        "STAT-03",
+        "LAB-01",
+        "LAB-04",
+        "NLP-14-BASE",
+        "NLP-14-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 17; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Correct existing measurements before extending them"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reliability, specification and uncertainty laboratory"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**STAT-03 — Use precise estimator names and guarded fits.**",
+        "**LAB-01 — Recovery tests establish engine eligibility.**",
+        "**LAB-04 — Topic and latent-state reliability.**",
+        "**NLP-14-BASE — NLP-14: implemented baseline.**",
+        "**NLP-14-LATER — NLP-14: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-18",
+      "operation": "ADD",
+      "requirement_ids": [
+        "PLAN-01",
+        "GOV-01",
+        "STAT-03",
+        "LAB-04",
+        "NLP-07-BASE",
+        "NLP-07-LATER",
+        "NLP-08-BASE",
+        "NLP-08-LATER",
+        "NLP-09-BASE",
+        "NLP-09-LATER",
+        "NLP-12-BASE",
+        "NLP-12-LATER",
+        "NLP-13-BASE",
+        "NLP-13-LATER",
+        "NLP-14-BASE",
+        "NLP-14-LATER",
+        "NLP-15-BASE",
+        "NLP-15-LATER",
+        "NLP-17-BASE",
+        "NLP-17-LATER",
+        "NLP-19-BASE",
+        "NLP-19-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 18; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Continuation objective and delivery gates"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Correct existing measurements before extending them"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reliability, specification and uncertainty laboratory"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**PLAN-01 — Deliver a coherent non-generative measurement system.**",
+        "**GOV-01 — Separate scope, delivery, role and scientific maturity.**",
+        "**STAT-03 — Use precise estimator names and guarded fits.**",
+        "**LAB-04 — Topic and latent-state reliability.**",
+        "**NLP-07-BASE — NLP-07: implemented baseline.**",
+        "**NLP-07-LATER — NLP-07: retained challenger scope.**",
+        "**NLP-08-BASE — NLP-08: implemented baseline.**",
+        "**NLP-08-LATER — NLP-08: retained challenger scope.**",
+        "**NLP-09-BASE — NLP-09: implemented baseline.**",
+        "**NLP-09-LATER — NLP-09: retained challenger scope.**",
+        "**NLP-12-BASE — NLP-12: implemented baseline.**",
+        "**NLP-12-LATER — NLP-12: retained challenger scope.**",
+        "**NLP-13-BASE — NLP-13: implemented baseline.**",
+        "**NLP-13-LATER — NLP-13: retained challenger scope.**",
+        "**NLP-14-BASE — NLP-14: implemented baseline.**",
+        "**NLP-14-LATER — NLP-14: retained challenger scope.**",
+        "**NLP-15-BASE — NLP-15: implemented baseline.**",
+        "**NLP-15-LATER — NLP-15: retained challenger scope.**",
+        "**NLP-17-BASE — NLP-17: implemented baseline.**",
+        "**NLP-17-LATER — NLP-17: retained challenger scope.**",
+        "**NLP-19-BASE — NLP-19: implemented baseline.**",
+        "**NLP-19-LATER — NLP-19: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-19",
+      "operation": "ADD",
+      "requirement_ids": [
+        "LAB-05",
+        "NLP-15-BASE",
+        "NLP-15-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 19; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reliability, specification and uncertainty laboratory"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**LAB-05 — Network lineage, sequences and conditional goodness of fit.**",
+        "**NLP-15-BASE — NLP-15: implemented baseline.**",
+        "**NLP-15-LATER — NLP-15: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-20",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "STAT-03",
+        "LAB-01",
+        "LAB-05",
+        "NLP-09-BASE",
+        "NLP-09-LATER",
+        "BASE-03-05"
+      ],
+      "payload_source": "sources/audit.md:section 20; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Correct existing measurements before extending them"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reliability, specification and uncertainty laboratory"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Linguistic expansion implemented slice"
+        ]
+      ],
+      "required_literals": [
+        "**STAT-03 — Use precise estimator names and guarded fits.**",
+        "**LAB-01 — Recovery tests establish engine eligibility.**",
+        "**LAB-05 — Network lineage, sequences and conditional goodness of fit.**",
+        "**NLP-09-BASE — NLP-09: implemented baseline.**",
+        "**NLP-09-LATER — NLP-09: retained challenger scope.**",
+        "A fixed-decay exponential excitation moment\nbaseline estimates participant excitation only above 20 events and reports stability diagnostics;"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-21",
+      "operation": "ADD",
+      "requirement_ids": [
+        "STAT-02",
+        "LAB-05",
+        "NLP-17-BASE",
+        "NLP-17-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 21; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Correct existing measurements before extending them"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reliability, specification and uncertainty laboratory"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**STAT-02 — Selection-aware hypothesis families.**",
+        "**LAB-05 — Network lineage, sequences and conditional goodness of fit.**",
+        "**NLP-17-BASE — NLP-17: implemented baseline.**",
+        "**NLP-17-LATER — NLP-17: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-22",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "STAT-01",
+        "STAT-03",
+        "NLP-18-BASE",
+        "NLP-18-LATER",
+        "NLP-19-BASE",
+        "NLP-19-LATER",
+        "BASE-03-06"
+      ],
+      "payload_source": "sources/audit.md:section 22; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Correct existing measurements before extending them"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Linguistic expansion implemented slice"
+        ]
+      ],
+      "required_literals": [
+        "**STAT-01 — Opportunity-constrained null worlds.**",
+        "**STAT-03 — Use precise estimator names and guarded fits.**",
+        "**NLP-18-BASE — NLP-18: implemented baseline.**",
+        "**NLP-18-LATER — NLP-18: retained challenger scope.**",
+        "**NLP-19-BASE — NLP-19: implemented baseline.**",
+        "**NLP-19-LATER — NLP-19: retained challenger scope.**",
+        "regularized grouped logistic MAP baseline"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-23",
+      "operation": "ADD",
+      "requirement_ids": [
+        "LAB-03",
+        "NLP-20-BASE",
+        "NLP-20-LATER",
+        "DEFER-CALIBRATION"
+      ],
+      "payload_source": "sources/audit.md:section 23; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reliability, specification and uncertainty laboratory"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Explicitly deferred interpretations"
+        ]
+      ],
+      "required_literals": [
+        "**LAB-03 — Propagate uncertainty without inventing probabilities.**",
+        "**NLP-20-BASE — NLP-20: implemented baseline.**",
+        "**NLP-20-LATER — NLP-20: retained challenger scope.**",
+        "**DEFER-CALIBRATION — Data-dependent methods remain blocked on real evidence.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-24",
+      "operation": "ADD",
+      "requirement_ids": [
+        "LAB-02",
+        "NLP-20-BASE",
+        "NLP-20-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 24; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reliability, specification and uncertainty laboratory"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**LAB-02 — Specification families and negative controls.**",
+        "**NLP-20-BASE — NLP-20: implemented baseline.**",
+        "**NLP-20-LATER — NLP-20: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-25",
+      "operation": "ADD",
+      "requirement_ids": [
+        "LAB-02"
+      ],
+      "payload_source": "sources/audit.md:section 25; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reliability, specification and uncertainty laboratory"
+        ]
+      ],
+      "required_literals": [
+        "**LAB-02 — Specification families and negative controls.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-26",
+      "operation": "ADD",
+      "requirement_ids": [
+        "LAB-01"
+      ],
+      "payload_source": "sources/audit.md:section 26; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reliability, specification and uncertainty laboratory"
+        ]
+      ],
+      "required_literals": [
+        "**LAB-01 — Recovery tests establish engine eligibility.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-27",
+      "operation": "ADD",
+      "requirement_ids": [
+        "OBS-01"
+      ],
+      "payload_source": "sources/audit.md:section 27; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Shared run, observation and provenance contracts"
+        ]
+      ],
+      "required_literals": [
+        "**OBS-01 — Observation windows and source completeness.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-28",
+      "operation": "ADD",
+      "requirement_ids": [
+        "OBS-02",
+        "DOM-04"
+      ],
+      "payload_source": "sources/audit.md:section 28; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Shared run, observation and provenance contracts"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Domain identity, stance, outcomes and knowledge flow"
+        ]
+      ],
+      "required_literals": [
+        "**OBS-02 — One opportunity service with explicit estimands.**",
+        "**DOM-04 — Exposure and knowledge events without a forced funnel.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-29",
+      "operation": "ADD",
+      "requirement_ids": [
+        "DOM-01",
+        "DOM-02",
+        "NLP-22-BASE",
+        "NLP-22-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 29; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Domain identity, stance, outcomes and knowledge flow"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**DOM-01 — Reversible concept and proposition identity.**",
+        "**DOM-02 — Target-aware stance and agreement trajectories.**",
+        "**NLP-22-BASE — NLP-22: implemented baseline.**",
+        "**NLP-22-LATER — NLP-22: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-30",
+      "operation": "ADD",
+      "requirement_ids": [
+        "DOM-04",
+        "DEFER-LLM"
+      ],
+      "payload_source": "sources/audit.md:section 30; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Domain identity, stance, outcomes and knowledge flow"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Explicitly deferred interpretations"
+        ]
+      ],
+      "required_literals": [
+        "**DOM-04 — Exposure and knowledge events without a forced funnel.**",
+        "**DEFER-LLM — Generative and composite layers.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-31",
+      "operation": "ADD",
+      "requirement_ids": [
+        "DOM-03",
+        "DEFER-LLM"
+      ],
+      "payload_source": "sources/audit.md:section 31; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Domain identity, stance, outcomes and knowledge flow"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Explicitly deferred interpretations"
+        ]
+      ],
+      "required_literals": [
+        "**DOM-03 — Explicit outcome events and episode goals.**",
+        "**DEFER-LLM — Generative and composite layers.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-32",
+      "operation": "ADD",
+      "requirement_ids": [
+        "DOM-03",
+        "DEFER-LLM"
+      ],
+      "payload_source": "sources/audit.md:section 32; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Domain identity, stance, outcomes and knowledge flow"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Explicitly deferred interpretations"
+        ]
+      ],
+      "required_literals": [
+        "**DOM-03 — Explicit outcome events and episode goals.**",
+        "**DEFER-LLM — Generative and composite layers.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-33",
+      "operation": "ADD",
+      "requirement_ids": [
+        "RUN-02"
+      ],
+      "payload_source": "sources/audit.md:section 33; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Shared run, observation and provenance contracts"
+        ]
+      ],
+      "required_literals": [
+        "**RUN-02 — Snapshot-version segmentation.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-34",
+      "operation": "ADD",
+      "requirement_ids": [
+        "RUN-03"
+      ],
+      "payload_source": "sources/audit.md:section 34; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Shared run, observation and provenance contracts"
+        ]
+      ],
+      "required_literals": [
+        "**RUN-03 — Exact population provenance without edge explosion.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-35",
+      "operation": "ADD",
+      "requirement_ids": [
+        "OPS-01"
+      ],
+      "payload_source": "sources/audit.md:section 35; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Shared run, observation and provenance contracts"
+        ]
+      ],
+      "required_literals": [
+        "**OPS-01 — Bounded execution and explicit resource limits.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-36",
+      "operation": "ADD",
+      "requirement_ids": [
+        "OPS-02",
+        "DEFER-CALIBRATION"
+      ],
+      "payload_source": "sources/audit.md:section 36; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Shared run, observation and provenance contracts"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Explicitly deferred interpretations"
+        ]
+      ],
+      "required_literals": [
+        "**OPS-02 — Immutable dense feature storage.**",
+        "**DEFER-CALIBRATION — Data-dependent methods remain blocked on real evidence.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-37",
+      "operation": "ADD",
+      "requirement_ids": [
+        "OBS-03"
+      ],
+      "payload_source": "sources/audit.md:section 37; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Shared run, observation and provenance contracts"
+        ]
+      ],
+      "required_literals": [
+        "**OBS-03 — As-of availability throughout dependencies.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-38",
+      "operation": "ADD",
+      "requirement_ids": [
+        "REF-01"
+      ],
+      "payload_source": "sources/audit.md:section 38; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reference acquisition, validity UI and release"
+        ]
+      ],
+      "required_literals": [
+        "**REF-01 — Blind development acquisition and domain holdouts.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-39",
+      "operation": "ADD",
+      "requirement_ids": [
+        "REF-01",
+        "REF-02",
+        "DEFER-CALIBRATION"
+      ],
+      "payload_source": "sources/audit.md:section 39; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reference acquisition, validity UI and release"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Explicitly deferred interpretations"
+        ]
+      ],
+      "required_literals": [
+        "**REF-01 — Blind development acquisition and domain holdouts.**",
+        "**REF-02 — Keep promotion separate from delivery.**",
+        "**DEFER-CALIBRATION — Data-dependent methods remain blocked on real evidence.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "AUD-40",
+      "operation": "ADD",
+      "requirement_ids": [
+        "UI-01",
+        "NLP-21-BASE",
+        "NLP-21-LATER"
+      ],
+      "payload_source": "sources/audit.md:section 40; revision-input.json: matching audit_ids",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reference acquisition, validity UI and release"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Source-area child inventory"
+        ]
+      ],
+      "required_literals": [
+        "**UI-01 — ValidityReport in every analysis surface.**",
+        "**NLP-21-BASE — NLP-21: implemented baseline.**",
+        "**NLP-21-LATER — NLP-21: retained challenger scope.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Audit disposition and proposed implementation detail; scope is the mapped exact payload, not a claim of implementation.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "PLAN-EXECUTION",
+      "operation": "ADD",
+      "requirement_ids": [
+        "REL-01",
+        "TEST-01"
+      ],
+      "payload_source": "audit conclusion (CI and recommended order), user request, hashed repository validation contracts, revision-input.json",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Reference acquisition, validity UI and release"
+        ],
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Acceptance scenarios and stop conditions"
+        ]
+      ],
+      "required_literals": [
+        "**REL-01 — Migrate additively and verify on both databases.**",
+        "**TEST-01 — Executable tranche acceptance.**"
+      ],
+      "forbidden_literals": [],
+      "reason": "Add delivery checks and CI to make the requested continuation executable.",
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    },
+    {
+      "feedback_id": "PLAN-META",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "BASE-00-00"
+      ],
+      "payload_source": "user request to create a continuation plan; base manifest",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap"
+        ]
+      ],
+      "required_literals": [
+        "Status: continuation candidate for review, derived from the approved implementation direction.\nThe original source proposal has SHA-256\n`8fb13ae85939bafea092b90c8a19242f4d383731c35f1faf10fe428532db0c60`; it is design input,\nnot a frozen scientific specification. The locked roadmap base has SHA-256\n`fa299bc0de0acf5f0c9e0bc373321b4b5552d96f8543424efbb26cf23df5706c`.\nThe inherited sections record the implemented baseline; the continuation sections specify the next work.\nSource payloads, ledgers, deltas and verification are retained in `plans/algorithmic-nlp-continuation/`.\nThis candidate is not an accepted canonical revision and makes no new completion or promotion claim."
+      ],
+      "forbidden_literals": [],
+      "reason": "Identify candidate status and locked base; unchanged inherited sections are still mechanically checked.",
+      "allowed_new_numeric_tokens": [
+        "256",
+        "8"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "exact_payload_reference": "revision-input.json"
+    }
+  ]
+}

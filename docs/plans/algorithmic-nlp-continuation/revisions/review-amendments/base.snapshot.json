@@ -1,0 +1,320 @@
+{
+  "schema_version": 1,
+  "path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/revisions/review-amendments/base.md",
+  "sha256": "b3ef2110e2d7f077f72df726e85a0f1d81069fded809b005a9d43c78a6cc0711",
+  "bytes": 84354,
+  "lines": 596,
+  "sections": [
+    {
+      "path": "Algorithmic and statistical NLP roadmap",
+      "level": 1,
+      "heading": "Algorithmic and statistical NLP roadmap",
+      "start_line": 1,
+      "end_line": 11,
+      "sha256": "6deaef0515b459c7d5fa8e33ac2ab85146dba8e1f77c3317fbdaf54c70bfabc1",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "256",
+        "8"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Algorithmic and statistical NLP roadmap / First implemented slice",
+      "level": 2,
+      "heading": "First implemented slice",
+      "start_line": 12,
+      "end_line": 39,
+      "sha256": "59fa572d32b81a5238a00f6e8115c77c5354eb05aa9ad248e4e1304fd49fb974",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0.15",
+        "1",
+        "2",
+        "40"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Algorithmic and statistical NLP roadmap / Staged roadmap",
+      "level": 2,
+      "heading": "Staged roadmap",
+      "start_line": 40,
+      "end_line": 51,
+      "sha256": "bbd6d4d7a6e7237da692ac765c6b69170fa8b8d636c8196c5d67d20d1102cbe1",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "01",
+        "02",
+        "03",
+        "04",
+        "05",
+        "06",
+        "07",
+        "08",
+        "09",
+        "10",
+        "11",
+        "14",
+        "15",
+        "17",
+        "18",
+        "19",
+        "20",
+        "21",
+        "22"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Algorithmic and statistical NLP roadmap / Linguistic expansion implemented slice",
+      "level": 2,
+      "heading": "Linguistic expansion implemented slice",
+      "start_line": 52,
+      "end_line": 119,
+      "sha256": "542ca0b5fb69a7b20d978ac7e5d98b3de72e686afee986886c48522d03a2ba36",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "01",
+        "02",
+        "03",
+        "05",
+        "06",
+        "07",
+        "08",
+        "09",
+        "10",
+        "100",
+        "11",
+        "14",
+        "15",
+        "17",
+        "18",
+        "19",
+        "20",
+        "21",
+        "22",
+        "24",
+        "50"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Algorithmic and statistical NLP roadmap / Validation boundary",
+      "level": 2,
+      "heading": "Validation boundary",
+      "start_line": 120,
+      "end_line": 127,
+      "sha256": "4325fed95ffe91fcbdd19f46c0148319adce9a8b52cfcb6ce21fc14a321a6a6c",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "24",
+        "80"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Algorithmic and statistical NLP roadmap / Continuation objective and delivery gates",
+      "level": 2,
+      "heading": "Continuation objective and delivery gates",
+      "start_line": 128,
+      "end_line": 162,
+      "sha256": "8bc32898957527fe750dcb646014b61e98d9ace6b1b2f29b47ab093b3dc4004c",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "01",
+        "02",
+        "22",
+        "23"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Algorithmic and statistical NLP roadmap / Shared run, observation and provenance contracts",
+      "level": 2,
+      "heading": "Shared run, observation and provenance contracts",
+      "start_line": 163,
+      "end_line": 219,
+      "sha256": "6814fc598775cf9bf7a2a00be768a1b293f6eb48970e35064e47923758417a28",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "01",
+        "02",
+        "03",
+        "80%"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Algorithmic and statistical NLP roadmap / Correct existing measurements before extending them",
+      "level": 2,
+      "heading": "Correct existing measurements before extending them",
+      "start_line": 220,
+      "end_line": 266,
+      "sha256": "b3fa40fdf4bb58e1ddea537eb003fb42bec74ba73feae254fe7a295d9b7ae75d",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0.15",
+        "01",
+        "02",
+        "03",
+        "04",
+        "1",
+        "200",
+        "40",
+        "50",
+        "95%"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Algorithmic and statistical NLP roadmap / Improve the linguistic and semantic primitives",
+      "level": 2,
+      "heading": "Improve the linguistic and semantic primitives",
+      "start_line": 267,
+      "end_line": 289,
+      "sha256": "019c93f821cdbb78fafb592eb9396b24b3b3bba60fc77c40b79ce96d1112fb6b",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "01",
+        "03"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Algorithmic and statistical NLP roadmap / Reliability, specification and uncertainty laboratory",
+      "level": 2,
+      "heading": "Reliability, specification and uncertainty laboratory",
+      "start_line": 290,
+      "end_line": 326,
+      "sha256": "a2bfe71568a7d4aac5623c4cce6d2bd7b951b64e49c2140602bccf8fba51b816",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "01",
+        "02",
+        "03",
+        "04",
+        "05"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Algorithmic and statistical NLP roadmap / Domain identity, stance, outcomes and knowledge flow",
+      "level": 2,
+      "heading": "Domain identity, stance, outcomes and knowledge flow",
+      "start_line": 327,
+      "end_line": 357,
+      "sha256": "cad8bd4104391ea34746d62b2f53dd3be1ea23076fe81c705ecf37494c01bcad",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "01",
+        "02",
+        "03",
+        "04"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Algorithmic and statistical NLP roadmap / Reference acquisition, validity UI and release",
+      "level": 2,
+      "heading": "Reference acquisition, validity UI and release",
+      "start_line": 358,
+      "end_line": 388,
+      "sha256": "e3b94cd18ed0676a2b1ab59effc4333602b216f63ca3ef8948b9ddc785f438b6",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0.70",
+        "0.80",
+        "0.90",
+        "01",
+        "02",
+        "1",
+        "20",
+        "200",
+        "24",
+        "30%",
+        "300",
+        "60",
+        "80"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Algorithmic and statistical NLP roadmap / Source-area child inventory",
+      "level": 2,
+      "heading": "Source-area child inventory",
+      "start_line": 389,
+      "end_line": 567,
+      "sha256": "14a9607da556da57b098c9edca7a489fda7548def66672b347264724ccbc2c8b",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "01",
+        "02",
+        "03",
+        "04",
+        "05",
+        "06",
+        "07",
+        "08",
+        "09",
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18",
+        "19",
+        "20",
+        "21",
+        "22"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Algorithmic and statistical NLP roadmap / Explicitly deferred interpretations",
+      "level": 2,
+      "heading": "Explicitly deferred interpretations",
+      "start_line": 568,
+      "end_line": 578,
+      "sha256": "159c35da84c903a17dbee5da2aab620084d89b1978ba784ffab50fd5fe68a9ca",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Algorithmic and statistical NLP roadmap / Acceptance scenarios and stop conditions",
+      "level": 2,
+      "heading": "Acceptance scenarios and stop conditions",
+      "start_line": 579,
+      "end_line": 596,
+      "sha256": "dce2760ca7b43a03c3138d773d7fd4500a6f12f953120a2aceef1852a11477cc",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "01",
+        "02",
+        "03",
+        "04",
+        "05"
+      ],
+      "versioned_tokens": []
+    }
+  ]
+}

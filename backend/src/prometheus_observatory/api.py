@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from .analyzer import DeterministicAnalyzer
 from .annotation_workbench import AnnotationWorkbenchService
+from .capabilities import CapabilityInventory, capability_inventory
 from .config import get_settings
 from .conversation_graph import ConversationGraphService
 from .database import get_session
@@ -19,6 +20,7 @@ from .interaction_dynamics import InteractionDynamicsService
 from .linguistic_analysis import LinguisticAnalysisService
 from .models import (
     AnalysisRun,
+    AnalyticalArtifact,
     AnnotationSet,
     CodebookArtifact,
     CodebookRelease,
@@ -33,6 +35,7 @@ from .reasoning_graph import ReasoningGraphService
 from .research_planner import AnalysisPlan, BoundedPlannerRuntime
 from .retrieval import HybridRetriever
 from .schemas import (
+    AnalysisPayloadResponse,
     AnnotationReviewCreate,
     AnnotationSetCreate,
     AnnotationSetRead,
@@ -43,6 +46,7 @@ from .schemas import (
     ImportRunRead,
     LinguisticRunCreate,
     ManualAnnotationCreate,
+    MeasurementAnalysisPayloadResponse,
     MessageListItem,
     MicroscopeResponse,
     ReasoningRunCreate,
@@ -52,14 +56,34 @@ from .schemas import (
 )
 from .semantic_state import SemanticStateService
 from .statistical_synthesis import StatisticalSynthesisService
+from .validity import resolved_validity_report
 from .workspace import WorkspaceService
 
 router = APIRouter(prefix="/api")
 
 
+def _artifact_response(artifact: AnalyticalArtifact, session: Session) -> dict:
+    run = session.get(AnalysisRun, artifact.run_id)
+    return {
+        **artifact.payload,
+        "artifact_id": artifact.id,
+        "content_hash": artifact.content_hash,
+        "validity_report": resolved_validity_report(
+            artifact.validity_report,
+            run_id=artifact.run_id,
+            execution_status=run.status if run else "unknown",
+        ),
+    }
+
+
 @router.get("/health")
 def health() -> dict:
     return {"status": "ok", "service": "prometheus-observatory", "version": "0.1.0"}
+
+
+@router.get("/capabilities", response_model=CapabilityInventory)
+def get_capabilities() -> CapabilityInventory:
+    return capability_inventory()
 
 
 @router.get("/corpora", response_model=list[CorpusRead])
@@ -186,7 +210,7 @@ def resume_conversation_graph_run(run_id: str, session: Session = Depends(get_se
         raise HTTPException(422, str(error)) from error
 
 
-@router.get("/corpora/{corpus_id}/conversation-graph")
+@router.get("/corpora/{corpus_id}/conversation-graph", response_model=AnalysisPayloadResponse)
 def get_conversation_graph(
     corpus_id: str,
     run_id: str | None = None,
@@ -279,7 +303,10 @@ def resume_linguistic_run(run_id: str, session: Session = Depends(get_session)) 
         raise HTTPException(422, str(error)) from error
 
 
-@router.get("/corpora/{corpus_id}/messages/{message_id}/linguistics")
+@router.get(
+    "/corpora/{corpus_id}/messages/{message_id}/linguistics",
+    response_model=AnalysisPayloadResponse,
+)
 def get_message_linguistics(
     corpus_id: str,
     message_id: str,
@@ -310,7 +337,7 @@ def create_reasoning_run(
         raise HTTPException(422, str(error)) from error
 
 
-@router.get("/corpora/{corpus_id}/reasoning-graph")
+@router.get("/corpora/{corpus_id}/reasoning-graph", response_model=AnalysisPayloadResponse)
 def get_reasoning_graph(
     corpus_id: str,
     run_id: str | None = None,
@@ -322,7 +349,11 @@ def get_reasoning_graph(
         raise HTTPException(404, str(error)) from error
 
 
-@router.post("/corpora/{corpus_id}/interaction-dynamics", status_code=201)
+@router.post(
+    "/corpora/{corpus_id}/interaction-dynamics",
+    status_code=201,
+    response_model=MeasurementAnalysisPayloadResponse,
+)
 def build_interaction_dynamics(corpus_id: str, session: Session = Depends(get_session)) -> dict:
     try:
         service = InteractionDynamicsService(session)
@@ -332,7 +363,10 @@ def build_interaction_dynamics(corpus_id: str, session: Session = Depends(get_se
         raise HTTPException(404, str(error)) from error
 
 
-@router.get("/corpora/{corpus_id}/interaction-dynamics")
+@router.get(
+    "/corpora/{corpus_id}/interaction-dynamics",
+    response_model=MeasurementAnalysisPayloadResponse,
+)
 def get_interaction_dynamics(
     corpus_id: str,
     run_id: str | None = None,
@@ -344,99 +378,95 @@ def get_interaction_dynamics(
         raise HTTPException(404, str(error)) from error
 
 
-@router.post("/corpora/{corpus_id}/semantic-state", status_code=201)
+@router.post(
+    "/corpora/{corpus_id}/semantic-state", status_code=201, response_model=AnalysisPayloadResponse
+)
 def build_semantic_state(corpus_id: str, session: Session = Depends(get_session)) -> dict:
     try:
         artifact = SemanticStateService(session).build(corpus_id)
-        return {
-            "artifact_id": artifact.id,
-            "content_hash": artifact.content_hash,
-            **artifact.payload,
-        }
+        return _artifact_response(artifact, session)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
 
 
-@router.get("/corpora/{corpus_id}/semantic-state")
+@router.get("/corpora/{corpus_id}/semantic-state", response_model=AnalysisPayloadResponse)
 def get_semantic_state(corpus_id: str, session: Session = Depends(get_session)) -> dict:
     if session.get(Corpus, corpus_id) is None:
         raise HTTPException(404, "corpus not found")
     artifact = SemanticStateService(session).latest(corpus_id)
     if artifact is None:
         raise HTTPException(404, "semantic state has not been built")
-    return {"artifact_id": artifact.id, "content_hash": artifact.content_hash, **artifact.payload}
+    return _artifact_response(artifact, session)
 
 
-@router.post("/corpora/{corpus_id}/network-sequence", status_code=201)
+@router.post(
+    "/corpora/{corpus_id}/network-sequence", status_code=201, response_model=AnalysisPayloadResponse
+)
 def build_network_sequence(corpus_id: str, session: Session = Depends(get_session)) -> dict:
     try:
         artifact = NetworkSequenceService(session).build(corpus_id)
-        return {
-            "artifact_id": artifact.id,
-            "content_hash": artifact.content_hash,
-            **artifact.payload,
-        }
+        return _artifact_response(artifact, session)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
 
 
-@router.get("/corpora/{corpus_id}/network-sequence")
+@router.get("/corpora/{corpus_id}/network-sequence", response_model=AnalysisPayloadResponse)
 def get_network_sequence(corpus_id: str, session: Session = Depends(get_session)) -> dict:
     if session.get(Corpus, corpus_id) is None:
         raise HTTPException(404, "corpus not found")
     artifact = NetworkSequenceService(session).latest(corpus_id)
     if artifact is None:
         raise HTTPException(404, "network and sequence dynamics have not been built")
-    return {"artifact_id": artifact.id, "content_hash": artifact.content_hash, **artifact.payload}
+    return _artifact_response(artifact, session)
 
 
-@router.post("/corpora/{corpus_id}/statistical-synthesis", status_code=201)
+@router.post(
+    "/corpora/{corpus_id}/statistical-synthesis",
+    status_code=201,
+    response_model=AnalysisPayloadResponse,
+)
 def build_statistical_synthesis(corpus_id: str, session: Session = Depends(get_session)) -> dict:
     try:
         artifact = StatisticalSynthesisService(session).build(corpus_id)
-        return {
-            "artifact_id": artifact.id,
-            "content_hash": artifact.content_hash,
-            **artifact.payload,
-        }
+        return _artifact_response(artifact, session)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
 
 
-@router.get("/corpora/{corpus_id}/statistical-synthesis")
+@router.get("/corpora/{corpus_id}/statistical-synthesis", response_model=AnalysisPayloadResponse)
 def get_statistical_synthesis(corpus_id: str, session: Session = Depends(get_session)) -> dict:
     if session.get(Corpus, corpus_id) is None:
         raise HTTPException(404, "corpus not found")
     artifact = StatisticalSynthesisService(session).latest(corpus_id)
     if artifact is None:
         raise HTTPException(404, "statistical synthesis has not been built")
-    return {"artifact_id": artifact.id, "content_hash": artifact.content_hash, **artifact.payload}
+    return _artifact_response(artifact, session)
 
 
-@router.post("/corpora/{corpus_id}/experimental-dynamics", status_code=201)
+@router.post(
+    "/corpora/{corpus_id}/experimental-dynamics",
+    status_code=201,
+    response_model=AnalysisPayloadResponse,
+)
 def build_experimental_dynamics(corpus_id: str, session: Session = Depends(get_session)) -> dict:
     try:
         artifact = ExperimentalDynamicsService(session).build(corpus_id)
-        return {
-            "artifact_id": artifact.id,
-            "content_hash": artifact.content_hash,
-            **artifact.payload,
-        }
+        return _artifact_response(artifact, session)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
 
 
-@router.get("/corpora/{corpus_id}/experimental-dynamics")
+@router.get("/corpora/{corpus_id}/experimental-dynamics", response_model=AnalysisPayloadResponse)
 def get_experimental_dynamics(corpus_id: str, session: Session = Depends(get_session)) -> dict:
     if session.get(Corpus, corpus_id) is None:
         raise HTTPException(404, "corpus not found")
     artifact = ExperimentalDynamicsService(session).latest(corpus_id)
     if artifact is None:
         raise HTTPException(404, "experimental information and affect dynamics have not been built")
-    return {"artifact_id": artifact.id, "content_hash": artifact.content_hash, **artifact.payload}
+    return _artifact_response(artifact, session)
 
 
-@router.get("/corpora/{corpus_id}/observatory")
+@router.get("/corpora/{corpus_id}/observatory", response_model=AnalysisPayloadResponse)
 def get_observatory(corpus_id: str, session: Session = Depends(get_session)) -> dict:
     if session.get(Corpus, corpus_id) is None:
         raise HTTPException(404, "corpus not found")
@@ -444,14 +474,14 @@ def get_observatory(corpus_id: str, session: Session = Depends(get_session)) -> 
     if artifact is None:
         raise HTTPException(404, "observatory overview has not been built")
     return {
-        "artifact_id": artifact.id,
-        "content_hash": artifact.content_hash,
+        **_artifact_response(artifact, session),
         "run_id": artifact.run_id,
-        **artifact.payload,
     }
 
 
-@router.post("/corpora/{corpus_id}/observatory", status_code=201)
+@router.post(
+    "/corpora/{corpus_id}/observatory", status_code=201, response_model=AnalysisPayloadResponse
+)
 def build_observatory(corpus_id: str, session: Session = Depends(get_session)) -> dict:
     try:
         artifact = ObservatoryBuilder(session).build(corpus_id)
@@ -460,10 +490,8 @@ def build_observatory(corpus_id: str, session: Session = Depends(get_session)) -
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return {
-        "artifact_id": artifact.id,
-        "content_hash": artifact.content_hash,
+        **_artifact_response(artifact, session),
         "run_id": artifact.run_id,
-        **artifact.payload,
     }
 
 

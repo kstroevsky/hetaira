@@ -174,9 +174,45 @@ def test_ambiguous_multi_proposition_endpoints_remain_candidates_without_edges(
     assert len(candidates) == 2
     assert all(item.value["proposal_eligible"] is False for item in candidates)
     assert all(
-        item.value["eligibility_reasons"] == ["ambiguous_multi_proposition_endpoints"]
+        item.value["abstention_reasons"] == ["ambiguous_multi_proposition_endpoints"]
         for item in candidates
     )
     assert not db_session.scalar(
         select(PropositionRelation).where(PropositionRelation.run_id == run.id)
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "discourse", "expected_reason"),
+    [
+        ("It did not", {"ANSWERS"}, "discourse_features_insufficient_for_argument_edge"),
+        (
+            "A быстрее, B дешевле",
+            {"CONTRASTS"},
+            "discourse_features_insufficient_for_argument_edge",
+        ),
+        (
+            'Он написал «не согласен», затем ушёл.',
+            {"REJECTS"},
+            "discourse_features_insufficient_for_argument_edge",
+        ),
+    ],
+)
+def test_discourse_or_quoted_cues_cannot_create_argument_edges(
+    text: str, discourse: set[str], expected_reason: str
+) -> None:
+    relation, reasons, cues = ReasoningGraphService._relation_signal(text, discourse, False)
+
+    assert relation is None
+    assert reasons == [expected_reason]
+    assert cues == []
+
+
+def test_unquoted_negative_agreement_is_an_attack_not_a_conflicting_signal() -> None:
+    relation, reasons, cues = ReasoningGraphService._relation_signal(
+        "Не согласен: это неверно.", {"REJECTS"}, False
+    )
+
+    assert relation == "ATTACKS"
+    assert reasons == []
+    assert {cue["kind"] for cue in cues} == {"attack"}

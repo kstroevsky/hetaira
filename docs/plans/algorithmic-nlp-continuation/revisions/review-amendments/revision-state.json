@@ -1,0 +1,46 @@
+{
+  "phase": "COMPLETE",
+  "base_sha256": "b3ef2110e2d7f077f72df726e85a0f1d81069fded809b005a9d43c78a6cc0711",
+  "ledger_sha256": "16bab1ee865d36e8f7ecf2a9904f9baefcfccbd92e6fe6115eab625a2ebedbe4",
+  "acceptance": "User accepts direction and requests narrow amendments before canonical freeze; designation occurs after verification.",
+  "repair_attempts_by_finding": {},
+  "open_findings": [],
+  "candidate_sha256": "05df592257be09b4b027c7e05b390ee271598fadf5028ccddb887ff64e089a96",
+  "candidate_path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/revisions/review-amendments/candidate.md",
+  "delta_sha256": "e1b503cab79f0bb4b3ff707c031269999abbb362245e8cc5a58e7e9fb7934e79",
+  "completed_feedback_ids": [
+    "AMEND-03",
+    "AMEND-01",
+    "AMEND-02",
+    "AMEND-04",
+    "AMEND-05",
+    "AMEND-06",
+    "AMEND-07",
+    "AMEND-08",
+    "AMEND-09",
+    "AMEND-FREEZE",
+    "AMEND-10"
+  ],
+  "validation_results": {
+    "mechanical": "PASS",
+    "exact_reconstruction_and_schemas": "PASS",
+    "semantic_delta": "PASS",
+    "semantic_preservation": "PASS",
+    "semantic_negative_control": "PASS",
+    "semantic_cross_interface": "PASS",
+    "semantic_standalone": "PASS",
+    "independent": "PASS",
+    "higher_roadmap_mechanical": "PASS"
+  },
+  "target_ledger_sha256": "82f2b36bfd94af88afdd29ba411184cbd2a2b91ef2aff821c2eeb1cd6c078a83",
+  "verification_dispatch": {
+    "first_attempt": "Reviewer remained pending_init; no review had run.",
+    "retry_count": 1,
+    "retry_action": "Interrupted pending initialization and re-dispatched the bounded review to the verifier.",
+    "previous_terminal_error": "Usage limit prevented the previous verifier from running; no independent findings or PASS existed.",
+    "resumed_attempt": "Fresh final_preservation_review dispatched after user continuation and available usage confirmed."
+  },
+  "canonical_status": "FROZEN",
+  "canonical_plan_path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/algorithmic-nlp-continuation-plan.md",
+  "higher_roadmap_path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/architecture.md"
+}

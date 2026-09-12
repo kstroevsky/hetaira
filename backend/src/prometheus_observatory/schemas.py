@@ -6,10 +6,23 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .ontology import PrivacyPolicy
+from .validity import ValidityReport
 
 
 class ORMModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+
+
+class AnalysisPayloadResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    validity_report: ValidityReport
+
+
+class MeasurementAnalysisPayloadResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    validity_reports: dict[str, ValidityReport]
 
 
 class CorpusCreate(BaseModel):

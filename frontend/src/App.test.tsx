@@ -191,7 +191,7 @@ describe('Prometheus workbench', () => {
         { id: 'm0', conversation_id: 'c0', external_id: '0', revision_id: 'r0', sender_id: 'p2', sender_name: 'Борис', sent_at: '2025-01-01T08:59:00Z', text: 'Проверим?', text_hash: 'zero-hash' },
         { id: 'm1', conversation_id: 'c0', external_id: '1', revision_id: 'r1', sender_id: 'p1', sender_name: 'Иван', sent_at: '2025-01-01T09:00:00Z', text: 'Да, проверим.', text_hash: 'one-hash' },
       ],
-      explicit_replies: [{ source_message_id: 'm1', target_message_id: 'm0', relation_type: 'REPLIES_TO', source_native: true, confidence: 1 }],
+      explicit_replies: [{ source_message_id: 'm1', target_message_id: 'm0', relation_type: 'REPLIES_TO', source_native: true, markup_certainty: 1, semantic_response_confidence: null, score_semantics: 'source_markup_certainty', legacy_confidence: 1, confidence: 1 }],
       response_candidates: [{
         id: 'candidate-1', annotation_id: 'annotation-1', source_message_id: 'm1',
         target_message_id: 'm0', source_revision_id: 'r1', target_revision_id: 'r0',

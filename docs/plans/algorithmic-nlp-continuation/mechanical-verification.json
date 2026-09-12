@@ -1,0 +1,136 @@
+{
+  "schema_version": 1,
+  "status": "PASS",
+  "base": {
+    "path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/base.md",
+    "sha256": "fa299bc0de0acf5f0c9e0bc373321b4b5552d96f8543424efbb26cf23df5706c"
+  },
+  "candidate": {
+    "path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/algorithmic-nlp-continuation-plan.md",
+    "sha256": "b3ef2110e2d7f077f72df726e85a0f1d81069fded809b005a9d43c78a6cc0711"
+  },
+  "delta": {
+    "path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/delta.json",
+    "feedback_ids": [
+      "AUD-01",
+      "AUD-02",
+      "AUD-03",
+      "AUD-04",
+      "AUD-05",
+      "AUD-06",
+      "AUD-07",
+      "AUD-08",
+      "AUD-09",
+      "AUD-10",
+      "AUD-11",
+      "AUD-12",
+      "AUD-13",
+      "AUD-14",
+      "AUD-15",
+      "AUD-16",
+      "AUD-17",
+      "AUD-18",
+      "AUD-19",
+      "AUD-20",
+      "AUD-21",
+      "AUD-22",
+      "AUD-23",
+      "AUD-24",
+      "AUD-25",
+      "AUD-26",
+      "AUD-27",
+      "AUD-28",
+      "AUD-29",
+      "AUD-30",
+      "AUD-31",
+      "AUD-32",
+      "AUD-33",
+      "AUD-34",
+      "AUD-35",
+      "AUD-36",
+      "AUD-37",
+      "AUD-38",
+      "AUD-39",
+      "AUD-40",
+      "PLAN-EXECUTION",
+      "PLAN-META"
+    ]
+  },
+  "changed_sections": [
+    "Algorithmic and statistical NLP roadmap",
+    "Algorithmic and statistical NLP roadmap / Acceptance scenarios and stop conditions",
+    "Algorithmic and statistical NLP roadmap / Continuation objective and delivery gates",
+    "Algorithmic and statistical NLP roadmap / Correct existing measurements before extending them",
+    "Algorithmic and statistical NLP roadmap / Domain identity, stance, outcomes and knowledge flow",
+    "Algorithmic and statistical NLP roadmap / Explicitly deferred interpretations",
+    "Algorithmic and statistical NLP roadmap / Improve the linguistic and semantic primitives",
+    "Algorithmic and statistical NLP roadmap / Linguistic expansion implemented slice",
+    "Algorithmic and statistical NLP roadmap / Reference acquisition, validity UI and release",
+    "Algorithmic and statistical NLP roadmap / Reliability, specification and uncertainty laboratory",
+    "Algorithmic and statistical NLP roadmap / Shared run, observation and provenance contracts",
+    "Algorithmic and statistical NLP roadmap / Source-area child inventory",
+    "Algorithmic and statistical NLP roadmap / Validation boundary"
+  ],
+  "added_sections": [
+    "Algorithmic and statistical NLP roadmap / Acceptance scenarios and stop conditions",
+    "Algorithmic and statistical NLP roadmap / Continuation objective and delivery gates",
+    "Algorithmic and statistical NLP roadmap / Correct existing measurements before extending them",
+    "Algorithmic and statistical NLP roadmap / Domain identity, stance, outcomes and knowledge flow",
+    "Algorithmic and statistical NLP roadmap / Explicitly deferred interpretations",
+    "Algorithmic and statistical NLP roadmap / Improve the linguistic and semantic primitives",
+    "Algorithmic and statistical NLP roadmap / Reference acquisition, validity UI and release",
+    "Algorithmic and statistical NLP roadmap / Reliability, specification and uncertainty laboratory",
+    "Algorithmic and statistical NLP roadmap / Shared run, observation and provenance contracts",
+    "Algorithmic and statistical NLP roadmap / Source-area child inventory"
+  ],
+  "removed_sections": [],
+  "allowed_sections": [
+    "Algorithmic and statistical NLP roadmap",
+    "Algorithmic and statistical NLP roadmap / Acceptance scenarios and stop conditions",
+    "Algorithmic and statistical NLP roadmap / Continuation objective and delivery gates",
+    "Algorithmic and statistical NLP roadmap / Correct existing measurements before extending them",
+    "Algorithmic and statistical NLP roadmap / Domain identity, stance, outcomes and knowledge flow",
+    "Algorithmic and statistical NLP roadmap / Explicitly deferred interpretations",
+    "Algorithmic and statistical NLP roadmap / Improve the linguistic and semantic primitives",
+    "Algorithmic and statistical NLP roadmap / Linguistic expansion implemented slice",
+    "Algorithmic and statistical NLP roadmap / Reference acquisition, validity UI and release",
+    "Algorithmic and statistical NLP roadmap / Reliability, specification and uncertainty laboratory",
+    "Algorithmic and statistical NLP roadmap / Shared run, observation and provenance contracts",
+    "Algorithmic and statistical NLP roadmap / Source-area child inventory"
+  ],
+  "contract_signal_deltas": {
+    "Algorithmic and statistical NLP roadmap": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Algorithmic and statistical NLP roadmap / Linguistic expansion implemented slice": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Algorithmic and statistical NLP roadmap / Validation boundary": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    }
+  },
+  "ledger_counts": {
+    "active": 96,
+    "deferred": 24,
+    "superseded": 0,
+    "other": 0
+  },
+  "base_ledger": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/base-ledger.json",
+  "errors": [],
+  "warnings": []
+}

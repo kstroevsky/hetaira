@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hetaira_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: corepack enable && corepack prepare pnpm@11.6.0 --activate
+      - run: python -m pip install -e 'backend[dev]'
+      - run: pnpm --dir frontend install --frozen-lockfile
+      - run: ruff check backend/src backend/tests backend/alembic scripts
+      - run: pytest backend/tests
+      - run: pnpm --dir frontend lint
+      - run: pnpm --dir frontend test -- --run
+      - run: pnpm --dir frontend build
+      - name: SQLite migration replay
+        env:
+          PROMETHEUS_DATABASE_URL: sqlite:////tmp/hetaira-migration.db
+        run: alembic -c backend/alembic.ini upgrade head && alembic -c backend/alembic.ini downgrade base && alembic -c backend/alembic.ini upgrade head
+      - name: PostgreSQL migration replay
+        env:
+          PROMETHEUS_DATABASE_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/hetaira_test
+        run: alembic -c backend/alembic.ini upgrade head && alembic -c backend/alembic.ini downgrade base && alembic -c backend/alembic.ini upgrade head
