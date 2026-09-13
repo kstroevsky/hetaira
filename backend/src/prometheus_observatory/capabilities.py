@@ -203,6 +203,29 @@ def capability_inventory() -> CapabilityInventory:
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
+        CapabilityRecord(
+            id="RUN-02-B1",
+            source_reference="algorithmic-nlp-continuation-plan.md#RUN-02",
+            intended_behavior=(
+                "Persist immutable snapshot-versioned session and episode membership."
+            ),
+            implementation_evidence=[
+                "segmentation.py",
+                "b42c8d0e3f51",
+                "POST /api/corpora/{corpus_id}/segmentations",
+            ],
+            tests=["test_segmentation.py"],
+            producer="resolved-time-gap-v1",
+            configuration="resolved timestamp; message-id tie break; configured gap hours",
+            dependencies=["RUN-01-B1"],
+            tranche="B",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.BASELINE,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
     ]
     dimensions = (
         "implementation_state",

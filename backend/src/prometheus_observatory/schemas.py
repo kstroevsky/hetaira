@@ -61,6 +61,24 @@ class SemanticStateRunCreate(BaseModel):
         )
 
 
+class SegmentationRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    gap_hours: int = Field(default=8, ge=1, le=72)
+
+
+class SegmentationRunRead(BaseModel):
+    id: str
+    snapshot_id: str
+    algorithm: str
+    configuration: dict[str, Any]
+    fingerprint: str
+    status: str
+    legacy_provenance: str
+    session_count: int
+    episode_count: int
+    membership_count: int
+
+
 class CorpusCreate(BaseModel):
     name: str = Field(min_length=1, max_length=240)
     language: str = "ru"

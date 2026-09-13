@@ -30,6 +30,7 @@ from ..models import (
 )
 from ..object_store import StoredObject
 from ..schemas import ImportResult
+from ..segmentation import SnapshotSegmentationService
 from ..text import text_hash
 from .base import ConversationParser, NormalizedMessage
 from .telegram import TelegramParser
@@ -170,8 +171,16 @@ class ImportService:
                     batch,
                     last_ordinal,
                 )
-            self._segment_streaming(conversation)
-            self._finalize_snapshot(import_run, corpus, conversation)
+            legacy_extended = self._segment_streaming(conversation)
+            snapshot = self._finalize_snapshot(import_run, corpus, conversation)
+            if not legacy_extended:
+                import_run.warnings = [
+                    *import_run.warnings,
+                    "legacy_segmentation_not_extended_due_to_backfill",
+                ]
+            SnapshotSegmentationService(self.session).build(
+                snapshot.id, gap_hours=self.settings.default_session_gap_hours
+            )
             self.session.commit()
             return self._result(import_run)
         except ImportInterrupted:
@@ -461,7 +470,7 @@ class ImportService:
             if source.id not in existing_sources and source.reply_to_external_id in targets
         )
 
-    def _segment_streaming(self, conversation: Conversation) -> None:
+    def _segment_streaming(self, conversation: Conversation) -> bool:
         boundary = timedelta(hours=self.settings.default_session_gap_hours)
         current_session: ConversationSession | None = None
         current_episode: Episode | None = None
@@ -500,10 +509,7 @@ class ImportService:
         for message in self.session.scalars(statement):
             sent_at = self._aware(message.sent_at)
             if previous_at is not None and sent_at < previous_at:
-                raise ValueError(
-                    "incremental import inserted messages before existing segmentation; "
-                    "a new versioned segmentation is required"
-                )
+                return False
             if previous_at is None or sent_at - previous_at > boundary:
                 group_index += 1
                 ordinal = 0
@@ -538,10 +544,11 @@ class ImportService:
             previous_at = sent_at
             if ordinal % self.settings.import_batch_size == 0:
                 self.session.flush()
+        return True
 
     def _finalize_snapshot(
         self, import_run: ImportRun, corpus: Corpus, conversation: Conversation
-    ) -> None:
+    ) -> CorpusSnapshot:
         snapshot = CorpusSnapshot(
             id=new_id(),
             corpus_id=corpus.id,
@@ -630,6 +637,7 @@ class ImportService:
             "snapshot_id": snapshot.id,
             "manifest_hash": snapshot.manifest_hash,
         }
+        return snapshot
 
     def _copy_memberships(self, snapshot_id: str, rows) -> None:
         pending = 0

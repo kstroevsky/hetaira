@@ -264,6 +264,81 @@ class EpisodeMessage(Base, Timestamped):
     __table_args__ = (Index("uq_episode_message", "episode_id", "message_id", unique=True),)
 
 
+class SegmentationRun(Base, Timestamped):
+    __tablename__ = "segmentation_runs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="CASCADE"), index=True
+    )
+    algorithm: Mapped[str] = mapped_column(String(120), index=True)
+    configuration: Mapped[dict[str, Any]] = mapped_column(JSON)
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    status: Mapped[str] = mapped_column(String(24), default="completed", index=True)
+    legacy_provenance: Mapped[str] = mapped_column(String(80), default="rebuilt_from_snapshot")
+
+
+class SegmentationSession(Base, Timestamped):
+    __tablename__ = "segmentation_sessions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    segmentation_run_id: Mapped[str] = mapped_column(
+        ForeignKey("segmentation_runs.id", ondelete="CASCADE"), index=True
+    )
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id"), index=True)
+    ordinal: Mapped[int] = mapped_column(Integer)
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        UniqueConstraint(
+            "segmentation_run_id",
+            "conversation_id",
+            "ordinal",
+            name="uq_segmentation_session_ordinal",
+        ),
+    )
+
+
+class SegmentationEpisode(Base, Timestamped):
+    __tablename__ = "segmentation_episodes"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    segmentation_run_id: Mapped[str] = mapped_column(
+        ForeignKey("segmentation_runs.id", ondelete="CASCADE"), index=True
+    )
+    session_id: Mapped[str] = mapped_column(
+        ForeignKey("segmentation_sessions.id", ondelete="CASCADE"), index=True
+    )
+    ordinal: Mapped[int] = mapped_column(Integer)
+    __table_args__ = (
+        UniqueConstraint(
+            "segmentation_run_id", "session_id", "ordinal", name="uq_segmentation_episode_ordinal"
+        ),
+    )
+
+
+class SegmentationMembership(Base, Timestamped):
+    __tablename__ = "segmentation_memberships"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    segmentation_run_id: Mapped[str] = mapped_column(
+        ForeignKey("segmentation_runs.id", ondelete="CASCADE"), index=True
+    )
+    session_id: Mapped[str] = mapped_column(
+        ForeignKey("segmentation_sessions.id", ondelete="CASCADE"), index=True
+    )
+    episode_id: Mapped[str] = mapped_column(
+        ForeignKey("segmentation_episodes.id", ondelete="CASCADE"), index=True
+    )
+    message_id: Mapped[str] = mapped_column(ForeignKey("messages.id"), index=True)
+    revision_id: Mapped[str] = mapped_column(ForeignKey("message_revisions.id"), index=True)
+    ordinal: Mapped[int] = mapped_column(Integer)
+    __table_args__ = (
+        UniqueConstraint(
+            "segmentation_run_id", "revision_id", name="uq_segmentation_membership_revision"
+        ),
+        UniqueConstraint(
+            "episode_id", "ordinal", name="uq_segmentation_membership_episode_ordinal"
+        ),
+    )
+
+
 class Utterance(Base, Timestamped):
     __tablename__ = "utterances"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -797,6 +872,10 @@ IMMUTABLE_MODELS = (
     MessageRevision,
     MessageFeature,
     FeatureSetManifest,
+    SegmentationRun,
+    SegmentationSession,
+    SegmentationEpisode,
+    SegmentationMembership,
 )
 
 

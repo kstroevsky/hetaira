@@ -51,10 +51,13 @@ from .schemas import (
     MicroscopeResponse,
     ReasoningRunCreate,
     RunRead,
+    SegmentationRunCreate,
+    SegmentationRunRead,
     SemanticStateRunCreate,
     TaskJudgmentSubmit,
     WorkspaceResponse,
 )
+from .segmentation import SnapshotSegmentationService
 from .semantic_state import SemanticStateService
 from .statistical_synthesis import StatisticalSynthesisService
 from .validity import resolved_validity_report
@@ -85,6 +88,45 @@ def health() -> dict:
 @router.get("/capabilities", response_model=CapabilityInventory)
 def get_capabilities() -> CapabilityInventory:
     return capability_inventory()
+
+
+@router.post(
+    "/corpora/{corpus_id}/segmentations",
+    response_model=SegmentationRunRead,
+    status_code=201,
+)
+def build_segmentation(
+    corpus_id: str,
+    payload: SegmentationRunCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        service = SnapshotSegmentationService(session)
+        run = service.build_for_corpus(
+            corpus_id,
+            snapshot_id=payload.snapshot_id,
+            gap_hours=payload.gap_hours,
+        )
+        session.commit()
+        return service.payload(run.id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get("/corpora/{corpus_id}/segmentations", response_model=SegmentationRunRead)
+def get_segmentation(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    run_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    service = SnapshotSegmentationService(session)
+    run = service.latest(corpus_id, snapshot_id=snapshot_id, run_id=run_id)
+    if run is None:
+        raise HTTPException(404, "segmentation run not found")
+    return service.payload(run.id)
 
 
 @router.get("/corpora", response_model=list[CorpusRead])
