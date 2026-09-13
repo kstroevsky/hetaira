@@ -640,6 +640,36 @@ class MessageFeature(Base, Timestamped):
     )
 
 
+class FeatureSetManifest(Base, Timestamped):
+    __tablename__ = "feature_set_manifests"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="CASCADE"), index=True
+    )
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("analysis_runs.id", ondelete="CASCADE"), index=True
+    )
+    feature_type: Mapped[str] = mapped_column(String(80), index=True)
+    producer: Mapped[str] = mapped_column(String(240), index=True)
+    model_revision: Mapped[str | None] = mapped_column(String(240), index=True)
+    producer_hash: Mapped[str] = mapped_column(String(64), index=True)
+    producer_run_ids: Mapped[list[str]] = mapped_column(JSON)
+    configuration_hash: Mapped[str] = mapped_column(String(64), index=True)
+    status: Mapped[str] = mapped_column(String(24), default="completed", index=True)
+    revision_ids: Mapped[list[str]] = mapped_column(JSON)
+    missing_revision_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    membership_hash: Mapped[str] = mapped_column(String(64), index=True)
+    coverage_count: Mapped[int] = mapped_column(Integer)
+    missing_count: Mapped[int] = mapped_column(Integer)
+    dimensions: Mapped[int] = mapped_column(Integer)
+    dtype: Mapped[str] = mapped_column(String(40), default="float64")
+    normalization: Mapped[str] = mapped_column(String(80), default="unspecified")
+    truncation: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    language_routing: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    fit_population: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+
+
 class ModelInvocation(Base, Timestamped):
     __tablename__ = "model_invocations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -761,7 +791,13 @@ class AnalyticalArtifact(Base, Timestamped):
     validity_report: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
-IMMUTABLE_MODELS = (SourceArtifact, Message, MessageRevision)
+IMMUTABLE_MODELS = (
+    SourceArtifact,
+    Message,
+    MessageRevision,
+    MessageFeature,
+    FeatureSetManifest,
+)
 
 
 @event.listens_for(SASession, "before_flush")

@@ -279,6 +279,12 @@ export type SemanticStateArtifact = {
   analysis_version: string
   corpus_id: string
   snapshot_id: string
+  resolved_dependencies?: {
+    representation: 'tfidf_context' | 'sentence_embedding'
+    version?: string
+    requirement?: Record<string, unknown>
+    resolution?: Record<string, unknown>
+  }
   semantic_change: {
     status: string
     representation?: string
@@ -314,6 +320,11 @@ export type SemanticStateArtifact = {
     reason?: string
   }
   guardrail: string
+}
+
+export type SemanticStateBuildRequest = {
+  representation: 'tfidf' | 'sentence_embedding'
+  feature_set_id?: string
 }
 
 export type NetworkSequenceArtifact = {

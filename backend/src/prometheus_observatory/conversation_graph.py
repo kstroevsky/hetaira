@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from .codebooks import release_identity
 from .config import get_settings
+from .feature_dependencies import FeatureDependencyRegistry
 from .model_gateway import (
     EvidenceItem,
     LocalOpenAICompatibleEmbeddingAdapter,
@@ -800,6 +801,12 @@ class ConversationGraphService:
             )
             or 0
         )
+        if total_groups == 0:
+            task.status = "unavailable"
+            task.progress = 1
+            task.error = "no_candidate_messages_to_embed"
+            self.session.commit()
+            return
         while True:
             source_statement = (
                 select(ResponseRelation.source_message_id)
@@ -848,6 +855,20 @@ class ConversationGraphService:
                 )
         task.status = "completed"
         task.progress = 1
+        encoder_configuration = run.configuration["encoder"]
+        FeatureDependencyRegistry(self.session).commit_feature_set(
+            snapshot_id=run.snapshot_id,
+            run_id=run.id,
+            feature_type="sentence_embedding",
+            producer=f"{encoder_configuration['provider']}:{encoder_configuration['model']}",
+            model_revision=encoder_configuration["model_revision"],
+            producer_hash=producer_hash,
+            configuration=encoder_configuration,
+            normalization="provider_declared_l2_unverified",
+            dtype="json_number",
+            language_routing={"policy": "all_candidate_messages", "language": "multilingual"},
+            fit_population={"kind": "pretrained_encoder", "fitted_on_snapshot": False},
+        )
         self.session.commit()
 
     def _encode_group(
@@ -985,11 +1006,14 @@ class ConversationGraphService:
         existing = {
             feature.revision_id: feature
             for feature in self.session.scalars(
-                select(MessageFeature).where(
+                select(MessageFeature)
+                .join(AnalysisRun, AnalysisRun.id == MessageFeature.run_id)
+                .where(
                     MessageFeature.snapshot_id == run.snapshot_id,
                     MessageFeature.revision_id.in_([item.id for item in revisions]),
                     MessageFeature.feature_type == "sentence_embedding",
                     MessageFeature.producer_hash == producer_hash,
+                    or_(AnalysisRun.status == "completed", AnalysisRun.id == run.id),
                 )
             )
         }

@@ -3,8 +3,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .feature_dependencies import FeatureRequirement
 from .ontology import PrivacyPolicy
 from .validity import ValidityReport
 
@@ -23,6 +24,41 @@ class MeasurementAnalysisPayloadResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     validity_reports: dict[str, ValidityReport]
+
+
+class SemanticStateRunCreate(BaseModel):
+    representation: Literal["tfidf", "sentence_embedding"] = "tfidf"
+    snapshot_id: str | None = None
+    feature_set_id: str | None = None
+    producer: str | None = None
+    model_revision: str | None = None
+    producer_hash: str | None = None
+    configuration_hash: str | None = None
+
+    @model_validator(mode="after")
+    def validate_representation_selector(self) -> SemanticStateRunCreate:
+        selectors = (
+            self.feature_set_id,
+            self.producer,
+            self.model_revision,
+            self.producer_hash,
+            self.configuration_hash,
+        )
+        if self.representation == "tfidf" and any(selectors):
+            raise ValueError("TF-IDF representation cannot include embedding selectors")
+        return self
+
+    def feature_requirement(self) -> FeatureRequirement | None:
+        if self.representation == "tfidf":
+            return None
+        return FeatureRequirement(
+            feature_type="sentence_embedding",
+            feature_set_id=self.feature_set_id,
+            producer=self.producer,
+            model_revision=self.model_revision,
+            producer_hash=self.producer_hash,
+            configuration_hash=self.configuration_hash,
+        )
 
 
 class CorpusCreate(BaseModel):

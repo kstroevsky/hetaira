@@ -9,6 +9,7 @@ import type {
   ConversationGraphEvaluation,
   LinguisticAnalysis,
   ReasoningGraph,
+  SemanticStateBuildRequest,
   SemanticStateArtifact,
   NetworkSequenceArtifact,
   StatisticalSynthesisArtifact,
@@ -258,8 +259,15 @@ export function fetchSemanticState(corpusId: string): Promise<SemanticStateArtif
   return request(`/api/corpora/${corpusId}/semantic-state`)
 }
 
-export function buildSemanticState(corpusId: string): Promise<SemanticStateArtifact> {
-  return request(`/api/corpora/${corpusId}/semantic-state`, { method: 'POST' })
+export function buildSemanticState(
+  corpusId: string,
+  payload: SemanticStateBuildRequest = { representation: 'tfidf' },
+): Promise<SemanticStateArtifact> {
+  return request(`/api/corpora/${corpusId}/semantic-state`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
 }
 
 export function fetchNetworkSequence(corpusId: string): Promise<NetworkSequenceArtifact> {

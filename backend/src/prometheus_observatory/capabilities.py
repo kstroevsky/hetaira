@@ -182,6 +182,27 @@ def capability_inventory() -> CapabilityInventory:
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
+        CapabilityRecord(
+            id="RUN-01-B1",
+            source_reference="algorithmic-nlp-continuation-plan.md#RUN-01",
+            intended_behavior="Resolve immutable feature producers before artifact cache lookup.",
+            implementation_evidence=[
+                "feature_dependencies.py",
+                "a31b7c9d2e40",
+                "semantic_state.py@0.2.0",
+            ],
+            tests=["test_feature_dependencies.py", "test_semantic_state.py"],
+            producer="hetaira.feature-set-manifest.v1",
+            configuration="exact completed feature set or explicit TF-IDF specification",
+            dependencies=[],
+            tranche="B",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
     ]
     dimensions = (
         "implementation_state",

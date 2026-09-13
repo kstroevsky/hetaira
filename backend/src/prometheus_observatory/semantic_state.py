@@ -15,6 +15,7 @@ from sklearn.metrics import adjusted_rand_score, pairwise_distances
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .feature_dependencies import FeatureDependencyRegistry, FeatureRequirement, FeatureResolution
 from .models import (
     AnalysisRun,
     AnalysisTask,
@@ -23,6 +24,7 @@ from .models import (
     CorpusSnapshot,
     DependencyFingerprint,
     DerivationEdge,
+    FeatureSetManifest,
     Message,
     MessageFeature,
     MessageRevision,
@@ -30,26 +32,61 @@ from .models import (
     new_id,
 )
 
-ANALYSIS_VERSION = "semantic-state-dynamics@0.1.0"
+ANALYSIS_VERSION = "semantic-state-dynamics@0.2.0"
 
 
 class SemanticStateService:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def build(self, corpus_id: str) -> AnalyticalArtifact:
+    def build(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        feature_requirement: FeatureRequirement | None = None,
+    ) -> AnalyticalArtifact:
         corpus = self.session.get(Corpus, corpus_id)
         if corpus is None:
             raise LookupError("corpus not found")
-        snapshot = self.session.scalar(
-            select(CorpusSnapshot)
-            .where(CorpusSnapshot.corpus_id == corpus_id)
-            .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+        snapshot = (
+            self.session.get(CorpusSnapshot, snapshot_id)
+            if snapshot_id
+            else self.session.scalar(
+                select(CorpusSnapshot)
+                .where(CorpusSnapshot.corpus_id == corpus_id)
+                .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+            )
         )
         if snapshot is None:
             raise LookupError("corpus snapshot not found")
+        if snapshot.corpus_id != corpus_id:
+            raise ValueError("selected snapshot does not belong to the corpus")
+        resolution = (
+            FeatureDependencyRegistry(self.session).resolve(snapshot.id, feature_requirement)
+            if feature_requirement
+            else None
+        )
+        dependency_specification = (
+            {
+                "representation": "sentence_embedding",
+                "requirement": feature_requirement.model_dump(mode="json"),
+                "resolution": resolution.model_dump(mode="json"),
+            }
+            if feature_requirement
+            else {"representation": "tfidf_context", "version": "sklearn-tfidf-v1"}
+        )
         fingerprint = hashlib.sha256(
-            f"{snapshot.id}:{snapshot.manifest_hash}:{ANALYSIS_VERSION}".encode()
+            json.dumps(
+                {
+                    "snapshot_id": snapshot.id,
+                    "snapshot_manifest_hash": snapshot.manifest_hash,
+                    "analysis_version": ANALYSIS_VERSION,
+                    "feature_dependency": dependency_specification,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
         ).hexdigest()
         existing = self.session.scalar(
             select(AnalyticalArtifact).where(AnalyticalArtifact.fingerprint == fingerprint)
@@ -63,7 +100,11 @@ class SemanticStateService:
             status="running",
             progress=0,
             started_at=datetime.now(UTC),
-            configuration={"analysis_version": ANALYSIS_VERSION, "fingerprint": fingerprint},
+            configuration={
+                "analysis_version": ANALYSIS_VERSION,
+                "fingerprint": fingerprint,
+                "feature_dependency": dependency_specification,
+            },
         )
         task = AnalysisTask(
             id=new_id(),
@@ -85,6 +126,32 @@ class SemanticStateService:
                 fingerprint=snapshot.manifest_hash,
             )
         )
+        dependency_fingerprint = (
+            resolution.content_hash
+            if resolution and resolution.status == "resolved"
+            else hashlib.sha256(
+                json.dumps(
+                    dependency_specification, sort_keys=True, separators=(",", ":")
+                ).encode()
+            ).hexdigest()
+        )
+        self.session.add(
+            DependencyFingerprint(
+                id=new_id(),
+                task_id=task.id,
+                dependency_type=(
+                    "feature_set_manifest"
+                    if feature_requirement
+                    else "representation_specification"
+                ),
+                dependency_key=(
+                    resolution.manifest_id
+                    if resolution and resolution.manifest_id
+                    else dependency_specification["representation"]
+                ),
+                fingerprint=dependency_fingerprint,
+            )
+        )
         rows = list(
             self.session.execute(
                 select(Message, MessageRevision)
@@ -102,7 +169,7 @@ class SemanticStateService:
         task.progress = 0.35
         task.checkpoint = {"stage": "topic_challengers", "documents": len(documents)}
         self.session.flush()
-        semantic_change = self._semantic_change(snapshot.id, rows, documents)
+        semantic_change = self._semantic_change(snapshot.id, rows, documents, resolution)
         task.progress = 0.6
         temporal = self._temporal_observations(rows)
         change_points = {
@@ -132,6 +199,7 @@ class SemanticStateService:
             "analysis_version": ANALYSIS_VERSION,
             "corpus_id": corpus.id,
             "snapshot_id": snapshot.id,
+            "resolved_dependencies": dependency_specification,
             "semantic_change": semantic_change,
             "topic_challengers": topic,
             "change_points": change_points,
@@ -180,15 +248,22 @@ class SemanticStateService:
         self.session.commit()
         return artifact
 
-    def latest(self, corpus_id: str) -> AnalyticalArtifact | None:
-        return self.session.scalar(
-            select(AnalyticalArtifact)
-            .where(
-                AnalyticalArtifact.corpus_id == corpus_id,
-                AnalyticalArtifact.artifact_type == "semantic-state-dynamics",
-            )
-            .order_by(AnalyticalArtifact.created_at.desc())
+    def latest(
+        self,
+        corpus_id: str,
+        *,
+        artifact_id: str | None = None,
+        run_id: str | None = None,
+    ) -> AnalyticalArtifact | None:
+        statement = select(AnalyticalArtifact).where(
+            AnalyticalArtifact.corpus_id == corpus_id,
+            AnalyticalArtifact.artifact_type == "semantic-state-dynamics",
         )
+        if artifact_id:
+            statement = statement.where(AnalyticalArtifact.id == artifact_id)
+        if run_id:
+            statement = statement.where(AnalyticalArtifact.run_id == run_id)
+        return self.session.scalar(statement.order_by(AnalyticalArtifact.created_at.desc()))
 
     @staticmethod
     def _topic_challengers(documents: list[str], months: list[str]) -> dict[str, Any]:
@@ -267,21 +342,22 @@ class SemanticStateService:
         }
 
     def _semantic_change(
-        self, snapshot_id: str, rows: list[Any], documents: list[str]
+        self,
+        snapshot_id: str,
+        rows: list[Any],
+        documents: list[str],
+        feature_resolution: FeatureResolution | None,
     ) -> dict[str, Any]:
+        if feature_resolution is not None and feature_resolution.status == "unavailable":
+            return {
+                "status": "unavailable",
+                "reason": feature_resolution.reason,
+                "representation": "requested_sentence_embedding",
+                "terms": [],
+            }
         if len(rows) < 6:
             return {"status": "unavailable", "reason": "fewer_than_6_contexts", "terms": []}
-        features = {
-            item.message_id: item.values
-            for item in self.session.scalars(
-                select(MessageFeature).where(
-                    MessageFeature.snapshot_id == snapshot_id,
-                    MessageFeature.feature_type == "sentence_embedding",
-                )
-            )
-        }
-        representation = "pinned_contextual_embeddings"
-        if sum(message.id in features for message, _revision in rows) < len(rows) * 0.8:
+        if feature_resolution is None:
             matrix = (
                 TfidfVectorizer(token_pattern=r"(?u)\b[а-яёa-z][а-яёa-z]+\b", min_df=2)
                 .fit_transform(documents)
@@ -293,7 +369,35 @@ class SemanticStateService:
             }
             representation = "tfidf_context_fallback"
         else:
-            vectors = features
+            manifest = self.session.get(FeatureSetManifest, feature_resolution.manifest_id)
+            if manifest is None or manifest.status != "completed":
+                return {
+                    "status": "unavailable",
+                    "reason": "resolved_feature_set_is_not_completed",
+                    "representation": "requested_sentence_embedding",
+                    "terms": [],
+                }
+            features = list(
+                self.session.scalars(
+                    select(MessageFeature).where(
+                        MessageFeature.snapshot_id == snapshot_id,
+                        MessageFeature.feature_type == manifest.feature_type,
+                        MessageFeature.producer_hash == manifest.producer_hash,
+                        MessageFeature.revision_id.in_(manifest.revision_ids),
+                        MessageFeature.run_id.in_(manifest.producer_run_ids),
+                    )
+                )
+            )
+            if len(features) != manifest.coverage_count:
+                return {
+                    "status": "unavailable",
+                    "reason": "feature_set_membership_incomplete",
+                    "representation": "requested_sentence_embedding",
+                    "feature_set_id": manifest.id,
+                    "terms": [],
+                }
+            vectors = {item.message_id: item.values for item in features}
+            representation = "pinned_contextual_embeddings"
         midpoint = len(rows) // 2
         early_ids = {row[0].id for row in rows[:midpoint]}
         term_docs: dict[str, list[str]] = defaultdict(list)
@@ -324,6 +428,9 @@ class SemanticStateService:
         return {
             "status": "available",
             "representation": representation,
+            "feature_set_id": (
+                feature_resolution.manifest_id if feature_resolution is not None else None
+            ),
             "split": {"early_documents": midpoint, "late_documents": len(rows) - midpoint},
             "terms": output[:50],
         }

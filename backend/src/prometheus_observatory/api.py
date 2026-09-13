@@ -51,6 +51,7 @@ from .schemas import (
     MicroscopeResponse,
     ReasoningRunCreate,
     RunRead,
+    SemanticStateRunCreate,
     TaskJudgmentSubmit,
     WorkspaceResponse,
 )
@@ -381,19 +382,37 @@ def get_interaction_dynamics(
 @router.post(
     "/corpora/{corpus_id}/semantic-state", status_code=201, response_model=AnalysisPayloadResponse
 )
-def build_semantic_state(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def build_semantic_state(
+    corpus_id: str,
+    payload: SemanticStateRunCreate | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     try:
-        artifact = SemanticStateService(session).build(corpus_id)
+        specification = payload or SemanticStateRunCreate()
+        artifact = SemanticStateService(session).build(
+            corpus_id,
+            snapshot_id=specification.snapshot_id,
+            feature_requirement=specification.feature_requirement(),
+        )
         return _artifact_response(artifact, session)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("/corpora/{corpus_id}/semantic-state", response_model=AnalysisPayloadResponse)
-def get_semantic_state(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def get_semantic_state(
+    corpus_id: str,
+    artifact_id: str | None = None,
+    run_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     if session.get(Corpus, corpus_id) is None:
         raise HTTPException(404, "corpus not found")
-    artifact = SemanticStateService(session).latest(corpus_id)
+    artifact = SemanticStateService(session).latest(
+        corpus_id, artifact_id=artifact_id, run_id=run_id
+    )
     if artifact is None:
         raise HTTPException(404, "semantic state has not been built")
     return _artifact_response(artifact, session)

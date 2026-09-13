@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, Play } from 'lucide-react'
+import { useState } from 'react'
 
 import { buildSemanticState, fetchSemanticState } from '../api/client'
 import { ArtifactDetails } from './ArtifactDetails'
@@ -7,16 +8,43 @@ import { MethodTip } from './MethodTip'
 
 export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
   const client = useQueryClient()
+  const [representation, setRepresentation] = useState<'tfidf' | 'sentence_embedding'>('tfidf')
+  const [featureSetId, setFeatureSetId] = useState('')
   const state = useQuery({ queryKey: ['semantic-state', corpusId], queryFn: () => fetchSemanticState(corpusId), retry: false })
-  const build = useMutation({ mutationFn: () => buildSemanticState(corpusId), onSuccess: () => client.invalidateQueries({ queryKey: ['semantic-state', corpusId] }) })
+  const build = useMutation({
+    mutationFn: () => buildSemanticState(corpusId, {
+      representation,
+      ...(featureSetId.trim() ? { feature_set_id: featureSetId.trim() } : {}),
+    }),
+    onSuccess: () => client.invalidateQueries({ queryKey: ['semantic-state', corpusId] }),
+  })
+  const buildControls = <div className="semantic-build-controls">
+    <label>Репрезентация
+      <select value={representation} onChange={(event) => {
+        const next = event.target.value as 'tfidf' | 'sentence_embedding'
+        setRepresentation(next)
+        if (next === 'tfidf') setFeatureSetId('')
+      }}>
+        <option value="tfidf">TF-IDF · отдельная спецификация</option>
+        <option value="sentence_embedding">Закреплённый набор embeddings</option>
+      </select>
+    </label>
+    {representation === 'sentence_embedding' ? <label>ID набора признаков
+      <input value={featureSetId} onChange={(event) => setFeatureSetId(event.target.value)} placeholder="UUID или единственный доступный набор" />
+    </label> : null}
+    <button type="button" onClick={() => build.mutate()} disabled={build.isPending}>
+      <Play />{build.isPending ? 'Анализируем…' : 'Построить модели'}
+    </button>
+    {build.error ? <strong className="annotation-error">{String(build.error)}</strong> : null}
+  </div>
   if (state.error && !state.data) return (
     <main className="state-empty" aria-label="Семантика и состояния"><Activity /><h1>Динамические модели ещё не рассчитаны</h1>
-      <button type="button" onClick={() => build.mutate()} disabled={build.isPending}><Play />{build.isPending ? 'Анализируем…' : 'Построить модели'}</button></main>
+      {buildControls}</main>
   )
   if (!state.data) return <main className="state-empty">Загружаем модели…</main>
   const data = state.data
   return <main className="state-workbench" aria-label="Семантика и состояния">
-    <header><div><span>PROVISIONAL · MULTI-METHOD</span><h1>Семантика и состояния</h1><p>{data.guardrail}</p></div></header>
+    <header><div><span>PROVISIONAL · MULTI-METHOD</span><h1>Семантика и состояния</h1><p>{data.guardrail}</p><small>Зависимость: {data.resolved_dependencies?.representation ?? 'legacy_unresolved'}</small></div>{buildControls}</header>
     <section className="state-grid">
       <article><h2 className="method-heading">Тематические challengers <MethodTip tip="topicChallengers" /></h2>{Object.entries(data.topic_challengers.models).map(([name, model]) => <div key={name}><strong>{name.toUpperCase()}</strong><span>{model.status} · {model.topic_count ?? model.reason}</span></div>)}
         <p>ARI: {data.topic_challengers.agreement?.adjusted_rand_index.toFixed(3) ?? '—'} · disagreement = uncertainty</p></article>

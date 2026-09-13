@@ -1,0 +1,338 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from prometheus_observatory.feature_dependencies import (
+    FeatureDependencyRegistry,
+    FeatureRequirement,
+)
+from prometheus_observatory.importers import ImportService
+from prometheus_observatory.models import (
+    AnalysisRun,
+    Corpus,
+    CorpusSnapshot,
+    MessageFeature,
+    SnapshotMessageRevision,
+    new_id,
+)
+from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.schemas import SemanticStateRunCreate
+from prometheus_observatory.semantic_state import SemanticStateService
+
+
+def feature_context(
+    db_session: Session, tmp_path: Path
+) -> tuple[Corpus, CorpusSnapshot, AnalysisRun, list[SnapshotMessageRevision]]:
+    corpus = Corpus(name="Feature dependencies", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    source_path = tmp_path / "feature-dependencies.json"
+    source_path.write_text(
+        json.dumps(
+            {
+                "id": "feature-dependencies",
+                "name": "Feature dependencies",
+                "messages": [
+                    {
+                        "id": index + 1,
+                        "type": "message",
+                        "date": f"2026-01-{index + 1:02d}T10:00:00+00:00",
+                        "from": "Анна" if index % 2 == 0 else "Борис",
+                        "from_id": "anna" if index % 2 == 0 else "boris",
+                        "text": f"Команда обсуждает релиз, пример {index}.",
+                    }
+                    for index in range(6)
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    with source_path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, source_path.name, "application/json", "telegram"
+    )
+    snapshot = db_session.scalar(
+        select(CorpusSnapshot)
+        .where(CorpusSnapshot.corpus_id == corpus.id)
+        .order_by(CorpusSnapshot.created_at.desc())
+    )
+    assert snapshot is not None
+    memberships = list(
+        db_session.scalars(
+            select(SnapshotMessageRevision)
+            .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
+            .order_by(SnapshotMessageRevision.revision_id)
+        )
+    )
+    run = AnalysisRun(
+        id=new_id(),
+        snapshot_id=snapshot.id,
+        run_type="test-features",
+        status="completed",
+        progress=1,
+        configuration={},
+    )
+    db_session.add(run)
+    db_session.flush()
+    return corpus, snapshot, run, memberships
+
+
+def add_feature(
+    session: Session,
+    snapshot: CorpusSnapshot,
+    run: AnalysisRun,
+    membership: SnapshotMessageRevision,
+    producer_hash: str,
+    values: list[float],
+) -> None:
+    session.add(
+        MessageFeature(
+            id=new_id(),
+            snapshot_id=snapshot.id,
+            run_id=run.id,
+            message_id=membership.message_id,
+            revision_id=membership.revision_id,
+            feature_type="sentence_embedding",
+            producer_hash=producer_hash,
+            dimensions=len(values),
+            values=values,
+            truncated=False,
+        )
+    )
+    session.flush()
+
+
+def commit_manifest(
+    registry: FeatureDependencyRegistry,
+    snapshot: CorpusSnapshot,
+    run: AnalysisRun,
+    producer: str,
+    producer_hash: str,
+):
+    return registry.commit_feature_set(
+        snapshot_id=snapshot.id,
+        run_id=run.id,
+        feature_type="sentence_embedding",
+        producer=producer,
+        model_revision="revision-1",
+        producer_hash=producer_hash,
+        configuration={"pooling": "mean", "normalized": True},
+        normalization="l2",
+    )
+
+
+def test_registry_resolves_one_exact_completed_feature_set(
+    db_session: Session, tmp_path: Path
+) -> None:
+    _corpus, snapshot, run, memberships = feature_context(db_session, tmp_path)
+    add_feature(db_session, snapshot, run, memberships[0], "a" * 64, [1.0, 0.0])
+    registry = FeatureDependencyRegistry(db_session)
+    manifest = commit_manifest(registry, snapshot, run, "encoder-a", "a" * 64)
+
+    resolution = registry.resolve(
+        snapshot.id,
+        FeatureRequirement(
+            feature_type="sentence_embedding",
+            feature_set_id=manifest.id,
+            producer="encoder-a",
+            model_revision="revision-1",
+        ),
+    )
+
+    assert resolution.status == "resolved"
+    assert resolution.content_hash == manifest.content_hash
+    assert resolution.coverage_count == 1
+    assert resolution.missing_count == len(memberships) - 1
+
+
+def test_registry_never_mixes_producers_or_silently_selects_an_ambiguous_set(
+    db_session: Session, tmp_path: Path
+) -> None:
+    _corpus, snapshot, run, memberships = feature_context(db_session, tmp_path)
+    registry = FeatureDependencyRegistry(db_session)
+    add_feature(db_session, snapshot, run, memberships[0], "a" * 64, [1.0, 0.0])
+    first = commit_manifest(registry, snapshot, run, "encoder-a", "a" * 64)
+    add_feature(db_session, snapshot, run, memberships[1], "b" * 64, [0.0, 1.0])
+    second = commit_manifest(registry, snapshot, run, "encoder-b", "b" * 64)
+
+    ambiguous = registry.resolve(
+        snapshot.id, FeatureRequirement(feature_type="sentence_embedding")
+    )
+    resolved = registry.resolve(
+        snapshot.id,
+        FeatureRequirement(feature_type="sentence_embedding", feature_set_id=second.id),
+    )
+
+    assert first.producer_hash != second.producer_hash
+    assert ambiguous.status == "unavailable"
+    assert ambiguous.reason == "feature_requirement_resolves_ambiguously"
+    assert ambiguous.candidate_manifest_ids == [first.id, second.id]
+    assert resolved.manifest_id == second.id
+
+
+def test_registry_rejects_incompatible_dimensions(
+    db_session: Session, tmp_path: Path
+) -> None:
+    _corpus, snapshot, run, memberships = feature_context(db_session, tmp_path)
+    add_feature(db_session, snapshot, run, memberships[0], "a" * 64, [1.0, 0.0])
+    add_feature(db_session, snapshot, run, memberships[1], "a" * 64, [1.0, 0.0, 0.0])
+
+    with pytest.raises(ValueError, match="incompatible dimensions"):
+        commit_manifest(
+            FeatureDependencyRegistry(db_session), snapshot, run, "encoder-a", "a" * 64
+        )
+
+
+def test_semantic_state_pins_missing_embedding_request_and_keeps_tfidf_separate(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, _snapshot, _run, _memberships = feature_context(db_session, tmp_path)
+    missing = FeatureRequirement(
+        feature_type="sentence_embedding",
+        producer="missing-encoder",
+        model_revision="missing-revision",
+    )
+
+    unavailable = SemanticStateService(db_session).build(
+        corpus.id, feature_requirement=missing
+    )
+    repeated = SemanticStateService(db_session).build(corpus.id, feature_requirement=missing)
+    tfidf = SemanticStateService(db_session).build(corpus.id)
+
+    assert unavailable.id == repeated.id
+    assert unavailable.payload["semantic_change"]["status"] == "unavailable"
+    assert unavailable.payload["semantic_change"]["reason"] == "requested_feature_set_not_found"
+    assert unavailable.payload["resolved_dependencies"]["representation"] == "sentence_embedding"
+    assert tfidf.id != unavailable.id
+    assert tfidf.payload["resolved_dependencies"] == {
+        "representation": "tfidf_context",
+        "version": "sklearn-tfidf-v1",
+    }
+    replayed = SemanticStateService(db_session).latest(corpus.id, artifact_id=tfidf.id)
+    assert replayed is not None
+    assert replayed.content_hash == tfidf.content_hash
+    assert replayed.payload == tfidf.payload
+
+
+def test_changed_feature_coverage_creates_a_new_manifest_identity(
+    db_session: Session, tmp_path: Path
+) -> None:
+    _corpus, snapshot, run, memberships = feature_context(db_session, tmp_path)
+    registry = FeatureDependencyRegistry(db_session)
+    add_feature(db_session, snapshot, run, memberships[0], "a" * 64, [1.0, 0.0])
+    first = commit_manifest(registry, snapshot, run, "encoder-a", "a" * 64)
+    add_feature(db_session, snapshot, run, memberships[1], "a" * 64, [0.0, 1.0])
+    second = commit_manifest(registry, snapshot, run, "encoder-a", "a" * 64)
+
+    assert first.id != second.id
+    assert first.content_hash != second.content_hash
+    assert first.revision_ids == [memberships[0].revision_id]
+    assert second.coverage_count == 2
+
+
+def test_semantic_state_consumes_only_the_exact_resolved_feature_set(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, snapshot, run, memberships = feature_context(db_session, tmp_path)
+    for index, membership in enumerate(memberships):
+        add_feature(
+            db_session,
+            snapshot,
+            run,
+            membership,
+            "a" * 64,
+            [1.0, float(index % 2)],
+        )
+    manifest = commit_manifest(
+        FeatureDependencyRegistry(db_session), snapshot, run, "encoder-a", "a" * 64
+    )
+
+    artifact = SemanticStateService(db_session).build(
+        corpus.id,
+        feature_requirement=FeatureRequirement(
+            feature_type="sentence_embedding", feature_set_id=manifest.id
+        ),
+    )
+
+    assert artifact.payload["semantic_change"]["status"] == "available"
+    assert artifact.payload["semantic_change"]["representation"] == (
+        "pinned_contextual_embeddings"
+    )
+    assert artifact.payload["semantic_change"]["feature_set_id"] == manifest.id
+    assert artifact.payload["resolved_dependencies"]["resolution"]["content_hash"] == (
+        manifest.content_hash
+    )
+
+
+def test_committed_feature_manifest_is_immutable(
+    db_session: Session, tmp_path: Path
+) -> None:
+    _corpus, snapshot, run, memberships = feature_context(db_session, tmp_path)
+    add_feature(db_session, snapshot, run, memberships[0], "a" * 64, [1.0, 0.0])
+    manifest = commit_manifest(
+        FeatureDependencyRegistry(db_session), snapshot, run, "encoder-a", "a" * 64
+    )
+    db_session.commit()
+
+    manifest.status = "invalidated"
+    with pytest.raises(ValueError, match="FeatureSetManifest is immutable"):
+        db_session.commit()
+    db_session.rollback()
+
+
+def test_manifest_reuses_features_from_the_completed_producer_run(
+    db_session: Session, tmp_path: Path
+) -> None:
+    _corpus, snapshot, producer_run, memberships = feature_context(db_session, tmp_path)
+    add_feature(
+        db_session, snapshot, producer_run, memberships[0], "a" * 64, [1.0, 0.0]
+    )
+    registry = FeatureDependencyRegistry(db_session)
+    original = commit_manifest(registry, snapshot, producer_run, "encoder-a", "a" * 64)
+    consumer_run = AnalysisRun(
+        id=new_id(),
+        snapshot_id=snapshot.id,
+        run_type="cached-feature-consumer",
+        status="running",
+        progress=0,
+        configuration={},
+    )
+    db_session.add(consumer_run)
+    db_session.flush()
+
+    reused = commit_manifest(registry, snapshot, consumer_run, "encoder-a", "a" * 64)
+
+    assert reused.id == original.id
+    assert reused.producer_run_ids == [producer_run.id]
+
+
+def test_committed_feature_values_cannot_drift_after_hashing(
+    db_session: Session, tmp_path: Path
+) -> None:
+    _corpus, snapshot, run, memberships = feature_context(db_session, tmp_path)
+    add_feature(db_session, snapshot, run, memberships[0], "a" * 64, [1.0, 0.0])
+    feature = db_session.scalar(
+        select(MessageFeature).where(MessageFeature.run_id == run.id)
+    )
+    assert feature is not None
+    commit_manifest(
+        FeatureDependencyRegistry(db_session), snapshot, run, "encoder-a", "a" * 64
+    )
+    db_session.commit()
+
+    feature.values = [0.0, 1.0]
+    with pytest.raises(ValueError, match="MessageFeature is immutable"):
+        db_session.commit()
+    db_session.rollback()
+
+
+def test_tfidf_request_rejects_embedding_selectors() -> None:
+    with pytest.raises(ValueError, match="TF-IDF representation"):
+        SemanticStateRunCreate(representation="tfidf", feature_set_id="not-applicable")
