@@ -30,6 +30,7 @@ from .models import (
 )
 from .network_sequence import NetworkSequenceService
 from .object_store import ContentAddressedStore
+from .observation import ObservationCompletenessService
 from .observatory import ObservatoryBuilder
 from .ontology import PrivacyPolicy
 from .populations import PopulationManifestService
@@ -51,6 +52,8 @@ from .schemas import (
     MeasurementAnalysisPayloadResponse,
     MessageListItem,
     MicroscopeResponse,
+    ObservationArtifactsRead,
+    ObservationProfilesCreate,
     PopulationManifestCreate,
     PopulationManifestRead,
     PopulationPageRead,
@@ -235,6 +238,40 @@ def get_population_exclusions(
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/observation-profiles",
+    response_model=list[ObservationArtifactsRead],
+    status_code=201,
+)
+def build_observation_profiles(
+    corpus_id: str,
+    payload: ObservationProfilesCreate,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    service = ObservationCompletenessService(session)
+    try:
+        artifacts = service.build_snapshot(corpus_id, snapshot_id=payload.snapshot_id)
+        session.commit()
+        return [service.payload(item.profile.id) for item in artifacts]
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get(
+    "/source-completeness-profiles/{profile_id}",
+    response_model=ObservationArtifactsRead,
+)
+def get_source_completeness_profile(
+    profile_id: str, session: Session = Depends(get_session)
+) -> dict:
+    try:
+        return ObservationCompletenessService(session).payload(profile_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
 
 
 @router.get("/corpora", response_model=list[CorpusRead])

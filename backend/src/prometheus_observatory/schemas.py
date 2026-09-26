@@ -106,6 +106,55 @@ class PopulationPageRead(BaseModel):
     next_cursor: int | None
 
 
+class ObservationProfilesCreate(BaseModel):
+    snapshot_id: str | None = None
+
+
+class ObservationWindowRead(BaseModel):
+    id: str
+    snapshot_id: str
+    conversation_id: str
+    profile_version: str
+    source_snapshot_id: str | None
+    source_import_run_id: str | None
+    source_artifact_id: str | None
+    observed_start_at: datetime | None
+    observed_end_at: datetime | None
+    export_cutoff_at: datetime | None
+    export_cutoff_status: str
+    starts_mid_conversation: bool | None
+    starts_mid_conversation_status: str
+    end_at_cutoff: bool | None
+    end_at_cutoff_status: str
+    censor_at: datetime | None
+    censor_basis: str
+    prior_history_status: str
+    source_lineage: dict[str, Any]
+    content_hash: str
+
+
+class SourceCompletenessProfileRead(BaseModel):
+    id: str
+    observation_window_id: str
+    snapshot_id: str
+    conversation_id: str
+    profile_version: str
+    missing_reply_targets: dict[str, Any]
+    tombstone_evidence: dict[str, Any]
+    unknown_senders: dict[str, Any]
+    join_leave_event_coverage: dict[str, Any]
+    reaction_coverage: dict[str, Any]
+    edit_coverage: dict[str, Any]
+    timestamp_confidence: dict[str, Any]
+    source_warnings: list[str]
+    content_hash: str
+
+
+class ObservationArtifactsRead(BaseModel):
+    window: ObservationWindowRead
+    profile: SourceCompletenessProfileRead
+
+
 class CorpusCreate(BaseModel):
     name: str = Field(min_length=1, max_length=240)
     language: str = "ru"

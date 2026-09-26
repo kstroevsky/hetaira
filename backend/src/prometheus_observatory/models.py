@@ -807,6 +807,80 @@ class PopulationManifest(Base, Timestamped):
     content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
 
 
+class ObservationWindow(Base, Timestamped):
+    __tablename__ = "observation_windows"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="RESTRICT"), index=True
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("conversations.id", ondelete="RESTRICT"), index=True
+    )
+    profile_version: Mapped[str] = mapped_column(String(80), index=True)
+    source_snapshot_id: Mapped[str | None] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="RESTRICT"), index=True
+    )
+    source_import_run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("import_runs.id", ondelete="RESTRICT"), index=True
+    )
+    source_artifact_id: Mapped[str | None] = mapped_column(
+        ForeignKey("source_artifacts.id", ondelete="RESTRICT"), index=True
+    )
+    observed_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    observed_end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    export_cutoff_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    export_cutoff_status: Mapped[str] = mapped_column(String(24))
+    starts_mid_conversation: Mapped[bool | None] = mapped_column(Boolean)
+    starts_mid_conversation_status: Mapped[str] = mapped_column(String(24))
+    end_at_cutoff: Mapped[bool | None] = mapped_column(Boolean)
+    end_at_cutoff_status: Mapped[str] = mapped_column(String(24))
+    censor_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    censor_basis: Mapped[str] = mapped_column(String(64))
+    prior_history_status: Mapped[str] = mapped_column(String(32))
+    source_lineage: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    __table_args__ = (
+        UniqueConstraint(
+            "snapshot_id",
+            "conversation_id",
+            "profile_version",
+            name="uq_observation_window_snapshot_conversation_version",
+        ),
+    )
+
+
+class SourceCompletenessProfile(Base, Timestamped):
+    __tablename__ = "source_completeness_profiles"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    observation_window_id: Mapped[str] = mapped_column(
+        ForeignKey("observation_windows.id", ondelete="RESTRICT"), unique=True, index=True
+    )
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="RESTRICT"), index=True
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("conversations.id", ondelete="RESTRICT"), index=True
+    )
+    profile_version: Mapped[str] = mapped_column(String(80), index=True)
+    missing_reply_targets: Mapped[dict[str, Any]] = mapped_column(JSON)
+    tombstone_evidence: Mapped[dict[str, Any]] = mapped_column(JSON)
+    unknown_senders: Mapped[dict[str, Any]] = mapped_column(JSON)
+    join_leave_event_coverage: Mapped[dict[str, Any]] = mapped_column(JSON)
+    reaction_coverage: Mapped[dict[str, Any]] = mapped_column(JSON)
+    edit_coverage: Mapped[dict[str, Any]] = mapped_column(JSON)
+    timestamp_confidence: Mapped[dict[str, Any]] = mapped_column(JSON)
+    source_warnings: Mapped[list[str]] = mapped_column(JSON, default=list)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    __table_args__ = (
+        UniqueConstraint(
+            "snapshot_id",
+            "conversation_id",
+            "profile_version",
+            name="uq_source_completeness_snapshot_conversation_version",
+        ),
+    )
+
+
 class ModelInvocation(Base, Timestamped):
     __tablename__ = "model_invocations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -935,6 +1009,8 @@ IMMUTABLE_MODELS = (
     MessageFeature,
     FeatureSetManifest,
     PopulationManifest,
+    ObservationWindow,
+    SourceCompletenessProfile,
     ExecutionEnvironmentManifest,
     SegmentationRun,
     SegmentationSession,

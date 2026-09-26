@@ -274,6 +274,35 @@ def capability_inventory() -> CapabilityInventory:
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
+        CapabilityRecord(
+            id="OBS-01-B1",
+            source_reference="algorithmic-nlp-continuation-plan.md#OBS-01",
+            audit_ids=["AUD-27"],
+            intended_behavior=(
+                "Persist per-snapshot conversation observation windows and structured source "
+                "completeness without converting unknown coverage into zero."
+            ),
+            implementation_evidence=[
+                "observation.py",
+                "e6f7a8b9c0d1",
+                "POST /api/corpora/{corpus_id}/observation-profiles",
+                "GET /api/source-completeness-profiles/{profile_id}",
+            ],
+            tests=["test_observation.py"],
+            producer="hetaira.source-completeness.v1",
+            configuration=(
+                "snapshot conversation membership; ancestral source lineage; conservative "
+                "last-observed censor boundary"
+            ),
+            dependencies=["RUN-03-B1"],
+            tranche="B",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
     ]
     dimensions = (
         "implementation_state",
