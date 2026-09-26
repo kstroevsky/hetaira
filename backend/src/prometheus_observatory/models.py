@@ -745,6 +745,25 @@ class FeatureSetManifest(Base, Timestamped):
     content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
 
 
+class PopulationManifest(Base, Timestamped):
+    __tablename__ = "population_manifests"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="RESTRICT"), index=True
+    )
+    selector: Mapped[str] = mapped_column(String(120), index=True)
+    selector_version: Mapped[str] = mapped_column(String(80), index=True)
+    resolved_dependency_runs: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)
+    membership_object_hash: Mapped[str] = mapped_column(String(64), index=True)
+    exclusion_object_hash: Mapped[str | None] = mapped_column(String(64), index=True)
+    population_hash: Mapped[str] = mapped_column(String(64), index=True)
+    population_count: Mapped[int] = mapped_column(Integer)
+    exclusion_count: Mapped[int] = mapped_column(Integer, default=0)
+    source_lineage: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(24), default="completed", index=True)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+
+
 class ModelInvocation(Base, Timestamped):
     __tablename__ = "model_invocations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -872,6 +891,7 @@ IMMUTABLE_MODELS = (
     MessageRevision,
     MessageFeature,
     FeatureSetManifest,
+    PopulationManifest,
     SegmentationRun,
     SegmentationSession,
     SegmentationEpisode,

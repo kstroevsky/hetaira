@@ -79,6 +79,33 @@ class SegmentationRunRead(BaseModel):
     membership_count: int
 
 
+class PopulationManifestCreate(BaseModel):
+    snapshot_id: str | None = None
+    selector: Literal["snapshot_messages"] = "snapshot_messages"
+    resolved_dependency_runs: dict[str, str] = Field(default_factory=dict)
+
+
+class PopulationManifestRead(BaseModel):
+    id: str
+    snapshot_id: str
+    selector: str
+    selector_version: str
+    resolved_dependency_runs: dict[str, str]
+    membership_object_hash: str
+    exclusion_object_hash: str | None
+    population_hash: str
+    population_count: int
+    exclusion_count: int
+    source_lineage: dict[str, Any]
+    status: str
+    content_hash: str
+
+
+class PopulationPageRead(BaseModel):
+    items: list[dict[str, Any]]
+    next_cursor: int | None
+
+
 class CorpusCreate(BaseModel):
     name: str = Field(min_length=1, max_length=240)
     language: str = "ru"

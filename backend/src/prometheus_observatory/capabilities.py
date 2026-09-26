@@ -226,6 +226,30 @@ def capability_inventory() -> CapabilityInventory:
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
+        CapabilityRecord(
+            id="RUN-03-B1",
+            source_reference="algorithmic-nlp-continuation-plan.md#RUN-03",
+            audit_ids=["AUD-34"],
+            intended_behavior=(
+                "Freeze exact population membership and exclusions in content-addressed manifests."
+            ),
+            implementation_evidence=[
+                "populations.py",
+                "POST /api/corpora/{corpus_id}/populations",
+                "GET /api/population-manifests/{manifest_id}/members",
+            ],
+            tests=["test_populations.py"],
+            producer="hetaira.population-manifest.v1",
+            configuration="canonical JSONL membership; snapshot message selector v1",
+            dependencies=["RUN-01-B1"],
+            tranche="B",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
     ]
     dimensions = (
         "implementation_state",

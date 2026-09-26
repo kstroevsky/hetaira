@@ -31,6 +31,7 @@ from .network_sequence import NetworkSequenceService
 from .object_store import ContentAddressedStore
 from .observatory import ObservatoryBuilder
 from .ontology import PrivacyPolicy
+from .populations import PopulationManifestService
 from .reasoning_graph import ReasoningGraphService
 from .research_planner import AnalysisPlan, BoundedPlannerRuntime
 from .retrieval import HybridRetriever
@@ -49,6 +50,9 @@ from .schemas import (
     MeasurementAnalysisPayloadResponse,
     MessageListItem,
     MicroscopeResponse,
+    PopulationManifestCreate,
+    PopulationManifestRead,
+    PopulationPageRead,
     ReasoningRunCreate,
     RunRead,
     SegmentationRunCreate,
@@ -127,6 +131,96 @@ def get_segmentation(
     if run is None:
         raise HTTPException(404, "segmentation run not found")
     return service.payload(run.id)
+
+
+@router.post(
+    "/corpora/{corpus_id}/populations",
+    response_model=PopulationManifestRead,
+    status_code=201,
+)
+def build_population_manifest(
+    corpus_id: str,
+    payload: PopulationManifestCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    settings = get_settings()
+    service = PopulationManifestService(
+        session, ContentAddressedStore(settings.object_store)
+    )
+    try:
+        manifest = service.build_snapshot_messages(
+            corpus_id,
+            snapshot_id=payload.snapshot_id,
+            resolved_dependency_runs=payload.resolved_dependency_runs,
+        )
+        session.commit()
+        return service.payload(manifest.id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get(
+    "/population-manifests/{manifest_id}",
+    response_model=PopulationManifestRead,
+)
+def get_population_manifest(
+    manifest_id: str, session: Session = Depends(get_session)
+) -> dict:
+    service = PopulationManifestService(
+        session, ContentAddressedStore(get_settings().object_store)
+    )
+    try:
+        return service.payload(manifest_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+
+
+@router.get(
+    "/population-manifests/{manifest_id}/members",
+    response_model=PopulationPageRead,
+)
+def get_population_members(
+    manifest_id: str,
+    after_ordinal: int | None = None,
+    limit: int = 100,
+    session: Session = Depends(get_session),
+) -> dict:
+    service = PopulationManifestService(
+        session, ContentAddressedStore(get_settings().object_store)
+    )
+    try:
+        return service.page_members(
+            manifest_id, after_ordinal=after_ordinal, limit=limit
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get(
+    "/population-manifests/{manifest_id}/exclusions",
+    response_model=PopulationPageRead,
+)
+def get_population_exclusions(
+    manifest_id: str,
+    after_ordinal: int | None = None,
+    limit: int = 100,
+    session: Session = Depends(get_session),
+) -> dict:
+    service = PopulationManifestService(
+        session, ContentAddressedStore(get_settings().object_store)
+    )
+    try:
+        return service.page_exclusions(
+            manifest_id, after_ordinal=after_ordinal, limit=limit
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("/corpora", response_model=list[CorpusRead])

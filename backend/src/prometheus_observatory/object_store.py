@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import tarfile
 import tempfile
 from dataclasses import dataclass
@@ -76,3 +77,14 @@ class ContentAddressedStore:
         finally:
             if temporary.exists():
                 temporary.unlink()
+
+    def path_for_hash(self, sha256: str) -> Path:
+        if re.fullmatch(r"[0-9a-f]{64}", sha256) is None:
+            raise ValueError("object hash must be a lowercase SHA-256 digest")
+        return self.root / sha256[:2] / sha256[2:4] / sha256
+
+    def open(self, sha256: str) -> BinaryIO:
+        path = self.path_for_hash(sha256)
+        if not path.is_file():
+            raise FileNotFoundError(f"content-addressed object not found: {sha256}")
+        return path.open("rb")
