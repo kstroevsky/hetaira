@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from .codebooks import release_identity
 from .config import get_settings
+from .execution_provenance import ExecutionProvenanceService
 from .feature_dependencies import FeatureDependencyRegistry
 from .model_gateway import (
     EvidenceItem,
@@ -308,6 +309,9 @@ class ConversationGraphService:
             "started_at": run.started_at,
             "completed_at": run.completed_at,
             "error": run.error,
+            "execution_provenance": ExecutionProvenanceService(
+                self.session
+            ).producing_execution(run.id),
             "tasks": [
                 {
                     "id": task.id,

@@ -401,6 +401,8 @@ def test_graph_records_empty_and_missing_context_without_crossing_time_horizon(
         db_session.scalars(select(ResponseRelation).where(ResponseRelation.run_id == run.id))
     )
 
+    assert payload["execution_provenance"]["status"] == "completed"
+    assert payload["execution_provenance"]["environment"]["content_hash"]
     assert checkpoint["diagnostics"] == {
         "empty_source_messages": 1,
         "missing_explicit_targets": 1,

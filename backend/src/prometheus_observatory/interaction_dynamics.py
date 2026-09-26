@@ -12,6 +12,7 @@ from scipy.optimize import minimize
 from sqlalchemy import select
 from sqlalchemy.orm import Session, aliased
 
+from .execution_provenance import ExecutionProvenanceService
 from .models import (
     AnalysisRun,
     Corpus,
@@ -121,6 +122,9 @@ class InteractionDynamicsService:
                 "status": run.status,
                 "progress": run.progress,
                 "configuration": run.configuration,
+                "execution_provenance": ExecutionProvenanceService(
+                    self.session
+                ).producing_execution(run.id),
             },
             "measurements": {result.definition_id: result.result for result in results},
             "validity_reports": {

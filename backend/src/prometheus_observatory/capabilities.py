@@ -250,6 +250,30 @@ def capability_inventory() -> CapabilityInventory:
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
+        CapabilityRecord(
+            id="RUN-04-B1",
+            source_reference="algorithmic-nlp-continuation-plan.md#RUN-04",
+            intended_behavior=(
+                "Attach immutable environment provenance to each analysis execution attempt "
+                "without changing logical analysis identity."
+            ),
+            implementation_evidence=[
+                "execution_provenance.py",
+                "d5e6f7a8b9c0",
+                "GET /api/analysis-runs/{run_id}/executions",
+            ],
+            tests=["test_execution_provenance.py"],
+            producer="hetaira.execution-environment-manifest.v1",
+            configuration="automatic run-attempt capture; explicit missing provenance",
+            dependencies=["RUN-01-B1"],
+            tranche="B",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
     ]
     dimensions = (
         "implementation_state",

@@ -13,6 +13,7 @@ from .conversation_graph import ConversationGraphService
 from .database import get_session
 from .episode_microscope import EpisodeMicroscopeService
 from .evaluation import evaluate_frozen_set
+from .execution_provenance import ExecutionProvenanceService
 from .experimental_dynamics import ExperimentalDynamicsService
 from .identity import ParticipantIdentityService
 from .importers import ImportService
@@ -76,6 +77,9 @@ def _artifact_response(artifact: AnalyticalArtifact, session: Session) -> dict:
         **artifact.payload,
         "artifact_id": artifact.id,
         "content_hash": artifact.content_hash,
+        "execution_provenance": ExecutionProvenanceService(session).producing_execution(
+            artifact.run_id
+        ),
         "validity_report": resolved_validity_report(
             artifact.validity_report,
             run_id=artifact.run_id,
@@ -92,6 +96,16 @@ def health() -> dict:
 @router.get("/capabilities", response_model=CapabilityInventory)
 def get_capabilities() -> CapabilityInventory:
     return capability_inventory()
+
+
+@router.get("/analysis-runs/{run_id}/executions")
+def get_analysis_run_executions(
+    run_id: str, session: Session = Depends(get_session)
+) -> list[dict]:
+    try:
+        return ExecutionProvenanceService(session).attempts(run_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
 
 
 @router.post(

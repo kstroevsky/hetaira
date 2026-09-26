@@ -17,7 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     event,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.orm import Session as SASession
 
 from .database import Base
@@ -433,6 +433,49 @@ class DependencyFingerprint(Base, Timestamped):
     dependency_type: Mapped[str] = mapped_column(String(80))
     dependency_key: Mapped[str] = mapped_column(String(240))
     fingerprint: Mapped[str] = mapped_column(String(64), index=True)
+
+
+class ExecutionEnvironmentManifest(Base, Timestamped):
+    __tablename__ = "execution_environment_manifests"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    git_commit: Mapped[str | None] = mapped_column(String(64), index=True)
+    uncommitted_changes_hash: Mapped[str | None] = mapped_column(String(64), index=True)
+    dependency_lock_hash: Mapped[str | None] = mapped_column(String(64), index=True)
+    dependency_inventory_hash: Mapped[str] = mapped_column(String(64), index=True)
+    dependency_inventory: Mapped[dict[str, str]] = mapped_column(JSON)
+    python_version: Mapped[str] = mapped_column(String(160))
+    os: Mapped[dict[str, Any]] = mapped_column(JSON)
+    architecture: Mapped[str] = mapped_column(String(120))
+    numeric_backend: Mapped[dict[str, Any]] = mapped_column(JSON)
+    thread_configuration: Mapped[dict[str, Any]] = mapped_column(JSON)
+    hardware: Mapped[dict[str, Any]] = mapped_column(JSON)
+    model_runtime_versions: Mapped[dict[str, str]] = mapped_column(JSON)
+    deterministic_expected: Mapped[bool] = mapped_column(Boolean, default=False)
+    determinism_notes: Mapped[str] = mapped_column(Text)
+    missing_provenance: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+
+
+class AnalysisExecutionAttempt(Base, Timestamped):
+    __tablename__ = "analysis_execution_attempts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("analysis_runs.id", ondelete="CASCADE"), index=True
+    )
+    attempt_number: Mapped[int] = mapped_column(Integer)
+    environment_manifest_id: Mapped[str] = mapped_column(
+        ForeignKey("execution_environment_manifests.id", ondelete="RESTRICT"),
+        index=True,
+    )
+    status: Mapped[str] = mapped_column(String(24), index=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    environment_policy: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    run: Mapped[AnalysisRun] = relationship()
+    environment_manifest: Mapped[ExecutionEnvironmentManifest] = relationship()
+    __table_args__ = (
+        UniqueConstraint("run_id", "attempt_number", name="uq_analysis_execution_attempt"),
+    )
 
 
 class Annotation(Base, Timestamped):
@@ -892,6 +935,7 @@ IMMUTABLE_MODELS = (
     MessageFeature,
     FeatureSetManifest,
     PopulationManifest,
+    ExecutionEnvironmentManifest,
     SegmentationRun,
     SegmentationSession,
     SegmentationEpisode,
@@ -911,3 +955,6 @@ def prevent_source_mutation(session: SASession, _flush_context: object, _instanc
     for item in session.deleted:
         if isinstance(item, IMMUTABLE_MODELS):
             raise ValueError(f"{type(item).__name__} is immutable and cannot be deleted")
+    from .execution_provenance import synchronize_execution_provenance
+
+    synchronize_execution_provenance(session)
