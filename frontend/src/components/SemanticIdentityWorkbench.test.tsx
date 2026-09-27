@@ -61,8 +61,8 @@ it('keeps similarity provisional while exposing review and chronological identit
         score_semantics: 'operational_similarity_evidence_not_probability',
         candidate_state: 'PROVISIONAL_SEMANTIC_NEIGHBORHOOD',
         alternatives: [
-          { target_id: 'prop-b', rank: 1, raw_similarity: 0.5 },
-          { target_id: 'prop-c', rank: 2, raw_similarity: 0.4 },
+          { target_id: 'prop-b', target_text: 'Борис отправит отчёт.', rank: 1, raw_similarity: 0.5 },
+          { target_id: 'prop-c', target_text: 'Отчёт уже отправлен.', rank: 2, raw_similarity: 0.4 },
         ],
         reviews: [],
       },
@@ -86,6 +86,7 @@ it('keeps similarity provisional while exposing review and chronological identit
     chronological_mentions: [
       {
         id: 'prop-a',
+        source_annotation_id: 'annotation-a',
         message_id: 'message-a',
         revision_id: 'revision-a',
         start_codepoint: 0,
@@ -93,6 +94,12 @@ it('keeps similarity provisional while exposing review and chronological identit
         text: 'Анна отправит отчёт.',
         language: 'ru',
         proposition_type: 'claim',
+        producer: {
+          analysis_run_id: 'foundation-run',
+          pipeline_version: 'foundation@0.1.0',
+          model_provider: 'deterministic',
+          model: 'rules-ru-v1',
+        },
         occurred_at: '2026-09-27T05:00:00Z',
         exact_identity: {
           status: 'unavailable',
@@ -133,7 +140,9 @@ it('keeps similarity provisional while exposing review and chronological identit
   expect((await screen.findAllByText('Анна отправит отчёт.')).length).toBeGreaterThan(0)
   expect(screen.getByText('PROVISIONAL_SEMANTIC_NEIGHBORHOOD')).toBeVisible()
   expect(screen.getByText('operational_similarity_evidence_not_probability')).toBeVisible()
-  expect(screen.getByText(/#2 prop-c · 0.400/)).toBeVisible()
+  expect(screen.getByText(/#2 Отчёт уже отправлен\. · 0.400/)).toBeVisible()
+  expect(screen.getByText(/source revision · span 0–21 · ru · producer rules-ru-v1/)).toBeVisible()
+  expect(screen.getByText(/Борис отправит отчёт\. · similarity 0.500/)).toBeVisible()
   expect(screen.getByText(/predicate_arguments_unresolved/)).toBeVisible()
   expect(screen.getByText(/human confirmation validated: no/)).toBeVisible()
   expect(screen.getByText(/validation UNEVALUATED/)).toBeVisible()

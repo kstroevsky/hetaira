@@ -449,6 +449,7 @@ export type SemanticIdentityArtifact = {
     candidate_state: SemanticIdentityLevel
     alternatives: Array<{
       target_id: string
+      target_text: string | null
       rank: number
       raw_similarity: number | null
     }>
@@ -490,6 +491,7 @@ export type SemanticIdentitySignal = {
 
 export type SemanticIdentityPropositionMention = {
   id: string
+  source_annotation_id: string
   message_id: string
   revision_id: string
   start_codepoint: number
@@ -497,6 +499,12 @@ export type SemanticIdentityPropositionMention = {
   text: string
   language: string
   proposition_type: string
+  producer: {
+    analysis_run_id: string
+    pipeline_version: string | null
+    model_provider: string | null
+    model: string | null
+  }
   occurred_at: string
   exact_identity: {
     status: string

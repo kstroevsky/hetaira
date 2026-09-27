@@ -793,6 +793,7 @@ def capability_inventory() -> CapabilityInventory:
             ),
             implementation_evidence=[
                 "semantic_identity.py@0.2.0",
+                "SemanticIdentityWorkbench.tsx",
                 "ConceptMention",
                 "ConceptCluster",
                 "PropositionCluster",
@@ -810,13 +811,14 @@ def capability_inventory() -> CapabilityInventory:
                 "bounded lexical/lemma/entity/SRL/pinned-encoder candidate evidence remains "
                 "uncalibrated; only exact identity or reviewed semantic equivalence forms accepted "
                 "groups; source/fit support and later review availability are exposed separately "
-                "from event/computation time; independent endpoint/pair and cluster validation "
-                "remains required"
+                "from event/computation time; proposition source producer provenance and bounded "
+                "candidate alternatives remain inspectable in the chronological browser; "
+                "independent endpoint/pair and cluster validation remains required"
             ),
             dependencies=["NLP-22-BASE", "NLP-03-LANGUAGE-D1", "RUN-01-B1", "LAB-03-D1"],
             tranche="D",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,

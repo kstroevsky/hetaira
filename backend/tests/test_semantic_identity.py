@@ -232,6 +232,18 @@ def test_semantic_identity_run_preserves_source_spans_and_keeps_similarity_provi
         item["score_semantics"] == "operational_similarity_evidence_not_probability"
         for item in payload["candidate_pairs"]
     )
+    assert all(item["source_annotation_id"] for item in payload["proposition_mentions"])
+    assert all(
+        item["producer"]["analysis_run_id"] == run.configuration["foundation_run_id"]
+        and item["producer"]["model_provider"] == "deterministic"
+        and item["producer"]["model"]
+        for item in payload["proposition_mentions"]
+    )
+    assert any(
+        alternative["target_text"]
+        for candidate in payload["candidate_pairs"]
+        for alternative in candidate["alternatives"]
+    )
 
     mentions = list(
         db_session.scalars(select(ConceptMention).where(ConceptMention.run_id == run.id))

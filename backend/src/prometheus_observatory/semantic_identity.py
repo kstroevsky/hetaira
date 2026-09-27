@@ -702,7 +702,10 @@ class SemanticIdentityService:
                     "calibrated_probability": candidate.calibrated_probability,
                     "score_semantics": candidate.score_semantics,
                     "candidate_state": candidate.candidate_state,
-                    "alternatives": candidate.alternatives,
+                    "alternatives": [
+                        self._candidate_alternative_payload(candidate, alternative)
+                        for alternative in candidate.alternatives
+                    ],
                     "reviews": [
                         {
                             "id": review.id,
@@ -1672,10 +1675,13 @@ class SemanticIdentityService:
             ).model_dump(mode="json")
             identity_reference["availability"] = cluster_availability_by_id[cluster_row.id]
         proposition = item["proposition"]
+        annotation = item["annotation"]
         span = item["span"]
         message = item["message"]
+        provenance = annotation.provenance or {}
         return {
             "id": proposition.id,
+            "source_annotation_id": annotation.id,
             "message_id": message.id,
             "revision_id": item["revision"].id,
             "start_codepoint": span.start_codepoint,
@@ -1683,9 +1689,30 @@ class SemanticIdentityService:
             "text": proposition.normalized_text,
             "language": proposition.language,
             "proposition_type": proposition.proposition_type,
+            "producer": {
+                "analysis_run_id": str(provenance.get("analysis_run_id") or annotation.run_id),
+                "pipeline_version": provenance.get("pipeline_version"),
+                "model_provider": provenance.get("model_provider"),
+                "model": provenance.get("model"),
+            },
             "occurred_at": message.resolved_timestamp.isoformat(),
             "exact_identity": exact_key,
             "identity_reference": identity_reference,
+        }
+
+    def _candidate_alternative_payload(
+        self,
+        candidate: SemanticIdentityCandidate,
+        alternative: dict[str, Any],
+    ) -> dict[str, Any]:
+        target_id = alternative.get("target_id")
+        return {
+            **alternative,
+            "target_text": (
+                self._scope_text(candidate.target_scope, target_id)
+                if isinstance(target_id, str)
+                else None
+            ),
         }
 
     @staticmethod

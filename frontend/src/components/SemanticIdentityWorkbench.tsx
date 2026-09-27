@@ -67,6 +67,16 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
       candidates.find((item) => item.id === selectedCandidateId) ?? candidates[0] ?? null,
     [candidates, selectedCandidateId],
   )
+  const candidatesByMention = useMemo(() => {
+    const result = new Map<string, typeof candidates>()
+    for (const candidate of candidates) {
+      for (const mentionId of [candidate.source_id, candidate.target_id]) {
+        const current = result.get(mentionId) ?? []
+        result.set(mentionId, [...current, candidate])
+      }
+    }
+    return result
+  }, [candidates])
 
   if (identityQuery.isLoading) {
     return <main className="semantic-identity-workbench"><p>Загружаем semantic identity…</p></main>
@@ -179,7 +189,7 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
                 <strong>Alternatives / counterexamples</strong>
                 {selectedCandidate.alternatives.map((alternative) => (
                   <span key={`${alternative.rank}:${alternative.target_id}`}>
-                    #{alternative.rank} {alternative.target_id.slice(0, 8)} ·{' '}
+                    #{alternative.rank} {alternative.target_text ?? alternative.target_id.slice(0, 8)} ·{' '}
                     {alternative.raw_similarity?.toFixed(3) ?? 'unavailable'}
                   </span>
                 ))}
@@ -246,26 +256,51 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
           <small>{artifact.chronological_mentions.length} mentions</small>
         </div>
         <div className="identity-mention-browser">
-          {artifact.chronological_mentions.map((mention) => (
-            <article key={mention.id}>
-              <time>{new Date(mention.occurred_at).toLocaleString('ru-RU')}</time>
-              <p>{mention.text}</p>
-              <div>
-                <span>exact: {mention.exact_identity?.status ?? 'unavailable'}</span>
-                <span>
-                  cluster: {mention.identity_reference
-                    ? `${mention.identity_reference.identity_level} · v${mention.identity_reference.cluster_version}`
-                    : 'none'}
-                </span>
-                <span>
-                  validation: {mention.identity_reference?.validation_status ?? 'UNEVALUATED'}
-                </span>
-              </div>
-              {mention.exact_identity?.unavailable_reasons.length ? (
-                <small>{mention.exact_identity.unavailable_reasons.join(' · ')}</small>
-              ) : null}
-            </article>
-          ))}
+          {artifact.chronological_mentions.map((mention) => {
+            const mentionCandidates = candidatesByMention.get(mention.id) ?? []
+            const producer = mention.producer.model
+              ?? mention.producer.pipeline_version
+              ?? mention.producer.analysis_run_id
+            return (
+              <article key={mention.id}>
+                <time>{new Date(mention.occurred_at).toLocaleString('ru-RU')}</time>
+                <p>{mention.text}</p>
+                <div>
+                  <span>exact: {mention.exact_identity?.status ?? 'unavailable'}</span>
+                  <span>
+                    cluster: {mention.identity_reference
+                      ? `${mention.identity_reference.identity_level} · v${mention.identity_reference.cluster_version}`
+                      : 'none'}
+                  </span>
+                  <span>
+                    validation: {mention.identity_reference?.validation_status ?? 'UNEVALUATED'}
+                  </span>
+                </div>
+                <small>
+                  source {mention.revision_id.slice(0, 8)} · span {mention.start_codepoint}–{mention.end_codepoint}
+                  {' · '}{mention.language} · producer {producer}
+                </small>
+                {mention.exact_identity?.unavailable_reasons.length ? (
+                  <small>{mention.exact_identity.unavailable_reasons.join(' · ')}</small>
+                ) : null}
+                <div className="identity-alternatives">
+                  <strong>Candidate alternatives / counterexamples</strong>
+                  {mentionCandidates.length ? mentionCandidates.map((candidate) => {
+                    const isSource = candidate.source_id === mention.id
+                    const counterpart = isSource
+                      ? candidate.target_text ?? candidate.target_id
+                      : candidate.source_text ?? candidate.source_id
+                    return (
+                      <span key={candidate.id}>
+                        {counterpart} · similarity{' '}
+                        {candidate.raw_similarity?.toFixed(3) ?? 'unavailable'}
+                      </span>
+                    )
+                  }) : <span>Нет bounded identity candidates.</span>}
+                </div>
+              </article>
+            )
+          })}
         </div>
       </section>
 
