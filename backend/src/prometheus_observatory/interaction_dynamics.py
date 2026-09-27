@@ -26,6 +26,7 @@ from .fit_eligibility import (
     recovery_gated_fit_eligibility,
 )
 from .measurement_uncertainty import (
+    REPLY_EDGE_SENSITIVITY_SPECIFICATIONS,
     SensitivitySpecificationResult,
     compare_measurement_specifications,
     source_native_reply_uncertainty_input,
@@ -424,6 +425,7 @@ class InteractionDynamicsService:
             baseline_specification_id="explicit_native_only",
             materiality_thresholds=None,
             uncertainty_inputs=uncertainty_inputs,
+            required_specification_ids=REPLY_EDGE_SENSITIVITY_SPECIFICATIONS,
         ).model_dump(mode="json")
         return {
             "status": "available",

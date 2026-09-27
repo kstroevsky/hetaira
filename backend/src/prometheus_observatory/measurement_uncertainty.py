@@ -189,8 +189,8 @@ class SensitivityMetricComparison(BaseModel):
 
 
 class MeasurementSensitivityReport(BaseModel):
-    schema_version: Literal["measurement-sensitivity-report@0.1.0"] = (
-        "measurement-sensitivity-report@0.1.0"
+    schema_version: Literal["measurement-sensitivity-report@0.2.0"] = (
+        "measurement-sensitivity-report@0.2.0"
     )
     baseline_specification_id: str
     results: list[SensitivitySpecificationResult]
@@ -252,12 +252,20 @@ def compare_measurement_specifications(
     baseline_specification_id: str,
     materiality_thresholds: dict[str, float] | None = None,
     uncertainty_inputs: list[MeasurementUncertaintyInput] | None = None,
+    required_specification_ids: tuple[str, ...] | None = None,
 ) -> MeasurementSensitivityReport:
     if not results:
         raise ValueError("at least one sensitivity specification result is required")
     result_ids = [result.specification_id for result in results]
     if len(result_ids) != len(set(result_ids)):
         raise ValueError("sensitivity specification ids must be unique")
+    required_ids = required_specification_ids or ()
+    missing_required = sorted(set(required_ids) - set(result_ids))
+    if missing_required:
+        raise ValueError(
+            "sensitivity comparison is missing required specifications: "
+            + ", ".join(missing_required)
+        )
     baseline = next(
         (result for result in results if result.specification_id == baseline_specification_id),
         None,
@@ -331,9 +339,7 @@ def compare_measurement_specifications(
                 "failed": sum(result.status == "failed" for result in results),
                 "unavailable": sum(result.status == "unavailable" for result in results),
                 "denominator": len(results),
-                "required_reply_edge_specifications": list(
-                    REPLY_EDGE_SENSITIVITY_SPECIFICATIONS
-                ),
+                "required_specifications": list(required_ids),
             },
         },
     )

@@ -173,6 +173,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert uncertainty_lab.method_role == "PRODUCTION"
     assert uncertainty_lab.evaluation_state == "UNEVALUATED"
     assert uncertainty_lab.promotion_state == "PROVISIONAL"
+    assert uncertainty_lab.producer == "measurement-uncertainty-input@0.2.0"
     assert uncertainty_lab.audit_ids == ["AUD-23"]
     topic_state_lab = next(record for record in inventory.children if record.id == "LAB-04-D1")
     assert topic_state_lab.tranche == "D"

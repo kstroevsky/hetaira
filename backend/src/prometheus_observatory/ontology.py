@@ -168,8 +168,8 @@ class MeasurementSamplingContract(BaseModel):
 
 
 class MeasurementUncertaintyInput(BaseModel):
-    schema_version: Literal["measurement-uncertainty-input@0.1.0"] = (
-        "measurement-uncertainty-input@0.1.0"
+    schema_version: Literal["measurement-uncertainty-input@0.2.0"] = (
+        "measurement-uncertainty-input@0.2.0"
     )
     source: MeasurementSourceIdentity
     review: MeasurementReviewIdentity | None = None
@@ -200,6 +200,9 @@ class MeasurementUncertaintyInput(BaseModel):
 
     @model_validator(mode="after")
     def validate_probability_contract(self) -> MeasurementUncertaintyInput:
+        alternative_ids = [alternative.alternative_id for alternative in self.alternatives]
+        if len(alternative_ids) != len(set(alternative_ids)):
+            raise ValueError("measurement alternatives require unique alternative_id values")
         has_probabilities = self.calibrated_probability is not None or any(
             alternative.calibrated_probability is not None for alternative in self.alternatives
         )
@@ -220,6 +223,24 @@ class MeasurementUncertaintyInput(BaseModel):
                 raise ValueError(
                     "sampling contract must preserve legal states, mutual exclusions, correlated "
                     "choices, and an explicit possible no-link state"
+                )
+            if not self.alternatives:
+                raise ValueError("sampling contract requires an explicit alternative state space")
+            if any(
+                alternative.calibrated_probability is None for alternative in self.alternatives
+            ):
+                raise ValueError(
+                    "sampling contract requires calibrated probability for every alternative state"
+                )
+            if any(
+                not alternative.mutual_exclusion_group for alternative in self.alternatives
+            ):
+                raise ValueError(
+                    "sampling contract requires explicit mutual-exclusion groups for alternatives"
+                )
+            if not any(alternative.no_link_state for alternative in self.alternatives):
+                raise ValueError(
+                    "sampling contract requires an explicit possible no-link alternative"
                 )
         return self
 

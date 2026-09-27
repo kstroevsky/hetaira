@@ -221,7 +221,7 @@ export type ResponseCandidate = {
 }
 
 export type MeasurementUncertaintyInput = {
-  schema_version: 'measurement-uncertainty-input@0.1.0'
+  schema_version: 'measurement-uncertainty-input@0.2.0'
   source: Record<string, unknown>
   review: Record<string, unknown> | null
   validity_state: 'SOURCE_NATIVE' | 'REVIEWED' | 'PROVISIONAL' | 'DISPUTED' | 'REJECTED' | 'ABSTAIN' | 'UNAVAILABLE'

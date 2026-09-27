@@ -1147,15 +1147,18 @@ def capability_inventory() -> CapabilityInventory:
                 "test_interaction_dynamics.py",
                 "test_evaluation_v2.py",
             ],
-            producer="measurement-uncertainty-input@0.1.0",
+            producer="measurement-uncertainty-input@0.2.0",
             configuration=(
                 "raw cosine/rule/morphology/source certainty and human review are never Bernoulli "
                 "probabilities; Brier/ECE consume calibrated_confidence only; Monte Carlo requires "
-                "a calibrated joint/conditional legal-state contract with mutual exclusions, "
-                "correlated choices and explicit no-link state. Receiver-choice sensitivity pins "
-                "the same snapshot/opportunity set across explicit-native and declared rank-1 "
-                "lexical-threshold variants; endpoint-specific reviewed/disputed variants remain "
-                "unavailable until their review representation exists; materiality has no default."
+                "a calibrated joint/conditional legal-state contract whose actual alternatives all "
+                "carry calibrated probabilities and mutual-exclusion groups and include an "
+                "explicit no-link state; correlated choices remain contract-preserved. Receiver-"
+                "choice sensitivity enforces the explicit-native/reviewed/alternative-ranking/"
+                "disputed "
+                "four-member comparison contract; endpoint-specific reviewed/disputed variants "
+                "remain unavailable until their review representation exists; materiality has no "
+                "default."
             ),
             dependencies=["LAB-02-D1", "OBS-02-B1", "STAT-03-C1"],
             tranche="D",

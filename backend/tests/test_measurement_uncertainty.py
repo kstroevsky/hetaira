@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from prometheus_observatory.measurement_uncertainty import (
+    REPLY_EDGE_SENSITIVITY_SPECIFICATIONS,
     SensitivitySpecificationResult,
     compare_measurement_specifications,
     probability_status,
@@ -134,6 +135,93 @@ def test_sampling_contract_rejects_independent_edge_style_sampling() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("alternatives", "message"),
+    [
+        (
+            [
+                MeasurementAlternative(
+                    alternative_id="edge-a",
+                    value={"target_message_id": "a"},
+                    calibrated_probability=0.8,
+                    mutual_exclusion_group="reply-target",
+                ),
+                MeasurementAlternative(
+                    alternative_id="no-link",
+                    value=None,
+                    calibrated_probability=None,
+                    mutual_exclusion_group="reply-target",
+                    no_link_state=True,
+                ),
+            ],
+            "calibrated probability for every alternative state",
+        ),
+        (
+            [
+                MeasurementAlternative(
+                    alternative_id="edge-a",
+                    value={"target_message_id": "a"},
+                    calibrated_probability=0.8,
+                ),
+                MeasurementAlternative(
+                    alternative_id="no-link",
+                    value=None,
+                    calibrated_probability=0.2,
+                    no_link_state=True,
+                ),
+            ],
+            "mutual-exclusion groups",
+        ),
+        (
+            [
+                MeasurementAlternative(
+                    alternative_id="edge-a",
+                    value={"target_message_id": "a"},
+                    calibrated_probability=1.0,
+                    mutual_exclusion_group="reply-target",
+                )
+            ],
+            "possible no-link alternative",
+        ),
+    ],
+)
+def test_sampling_contract_is_verified_against_actual_alternative_states(
+    alternatives: list[MeasurementAlternative], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        MeasurementUncertaintyInput(
+            source=source(),
+            validity_state="PROVISIONAL",
+            score_semantics="calibrated_candidate_model",
+            calibration_identity="reply-calibration@1.0.0",
+            alternatives=alternatives,
+            endpoint_state="NO_LINK_ALLOWED",
+            sampling_contract=MeasurementSamplingContract(
+                model_id="reply-calibration",
+                model_version="1.0.0",
+                model_kind="conditional",
+                legal_state_space_explicit=True,
+                mutual_exclusions_explicit=True,
+                retains_correlated_choices=True,
+                possible_no_link_state_explicit=True,
+            ),
+        )
+
+
+def test_measurement_alternative_ids_are_unique() -> None:
+    with pytest.raises(ValueError, match="unique alternative_id"):
+        MeasurementUncertaintyInput(
+            source=source(),
+            validity_state="PROVISIONAL",
+            score_semantics="uncalibrated_similarity",
+            alternatives=[
+                MeasurementAlternative(alternative_id="same", value={"rank": 1}),
+                MeasurementAlternative(alternative_id="same", value={"rank": 2}),
+            ],
+            endpoint_state="ALTERNATIVE_SET",
+        )
+
+
 def test_sensitivity_report_does_not_invent_materiality_or_posterior_interval() -> None:
     report = compare_measurement_specifications(
         [
@@ -159,6 +247,7 @@ def test_sensitivity_report_does_not_invent_materiality_or_posterior_interval() 
             ),
         ],
         baseline_specification_id="explicit_native_only",
+        required_specification_ids=REPLY_EDGE_SENSITIVITY_SPECIFICATIONS,
     )
 
     comparison = report.metric_comparisons[0]
@@ -177,7 +266,7 @@ def test_sensitivity_report_does_not_invent_materiality_or_posterior_interval() 
         "failed": 0,
         "unavailable": 1,
         "denominator": 4,
-        "required_reply_edge_specifications": [
+        "required_specifications": [
             "explicit_native_only",
             "reviewed_edges",
             "alternative_ranking_threshold",
@@ -208,3 +297,24 @@ def test_materiality_is_only_evaluated_against_supplied_threshold() -> None:
     assert comparison.material_change is True
     assert comparison.materiality_threshold == 0.02
     assert comparison.materiality_status == "evaluated_against_predeclared_threshold"
+    assert report.uncertainty_components["specification"]["required_specifications"] == []
+
+
+def test_required_sensitivity_specifications_cannot_be_silently_omitted() -> None:
+    with pytest.raises(ValueError, match="missing required specifications"):
+        compare_measurement_specifications(
+            [
+                SensitivitySpecificationResult(
+                    specification_id="explicit_native_only",
+                    status="available",
+                    metrics={"effect": 0.18},
+                ),
+                SensitivitySpecificationResult(
+                    specification_id="alternative_ranking_threshold",
+                    status="available",
+                    metrics={"effect": 0.21},
+                ),
+            ],
+            baseline_specification_id="explicit_native_only",
+            required_specification_ids=REPLY_EDGE_SENSITIVITY_SPECIFICATIONS,
+        )
