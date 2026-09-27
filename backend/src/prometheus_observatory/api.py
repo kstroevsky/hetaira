@@ -1804,10 +1804,15 @@ def reference_drift_summary(
 def conversation_graph_evaluation(
     annotation_set_id: str,
     run_id: str,
+    split: str = "development",
     session: Session = Depends(get_session),
 ) -> dict:
     try:
-        return ConversationGraphService(session).evaluate_reference(annotation_set_id, run_id)
+        return ConversationGraphService(session).evaluate_reference(
+            annotation_set_id,
+            run_id,
+            split=split,
+        )
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:

@@ -358,9 +358,11 @@ export function ConversationGraphWorkbench({
           </div>
         ) : evaluationQuery.data ? (
           <div className="graph-evaluation-grid">
-            <div><span>Candidate recall</span><strong>{evaluationQuery.data.reply_ranking['lexical-cosine-ru@0.1.0']?.candidate_recall?.toFixed(3) ?? '—'}</strong></div>
-            <div><span>Candidate precision</span><strong>{evaluationQuery.data.reply_ranking['lexical-cosine-ru@0.1.0']?.candidate_precision?.toFixed(3) ?? '—'}</strong></div>
+            <div><span>Reference split</span><strong>{evaluationQuery.data.reference_population.split}</strong></div>
+            <div><span>Candidate recall</span><strong>{evaluationQuery.data.candidate_generation.recall?.toFixed(3) ?? '—'}</strong></div>
+            <div><span>Candidate precision</span><strong>{evaluationQuery.data.candidate_generation.precision?.toFixed(3) ?? '—'}</strong></div>
             <div><span>MRR</span><strong>{evaluationQuery.data.reply_ranking['lexical-cosine-ru@0.1.0']?.mean_reciprocal_rank?.toFixed(3) ?? '—'}</strong></div>
+            <div><span>Out-of-window misses</span><strong>{evaluationQuery.data.candidate_generation.out_of_window_native_misses ?? '—'}</strong></div>
             <div><span>Discourse precision</span><strong>{evaluationQuery.data.discourse.precision?.toFixed(3) ?? '—'}</strong></div>
             <div><span>Discourse recall</span><strong>{evaluationQuery.data.discourse.recall?.toFixed(3) ?? '—'}</strong></div>
             <div><span>Discourse F1</span><strong>{evaluationQuery.data.discourse.f1?.toFixed(3) ?? '—'}</strong></div>

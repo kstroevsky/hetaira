@@ -277,8 +277,9 @@ export function createConversationGraphReference(corpusId: string): Promise<Anno
 export function fetchConversationGraphEvaluation(
   annotationSetId: string,
   runId: string,
+  split: 'train' | 'development' | 'test' = 'development',
 ): Promise<ConversationGraphEvaluation> {
-  const query = new URLSearchParams({ run_id: runId })
+  const query = new URLSearchParams({ run_id: runId, split })
   return request(`/api/annotation-sets/${annotationSetId}/conversation-graph-evaluation?${query}`)
 }
 

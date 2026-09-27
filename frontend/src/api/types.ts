@@ -275,13 +275,33 @@ export type ConversationGraph = {
 
 export type ConversationGraphEvaluation = {
   status: string
+  reference_population: {
+    split: 'train' | 'development' | 'test'
+    units: number
+    split_policy_ids: string[]
+    split_policy_hashes: string[]
+    split_limitation: string | null
+  }
   candidate_policy?: Record<string, unknown>
   candidate_feature_policy?: Record<string, unknown>
+  candidate_generation: {
+    availability_status: 'AVAILABLE' | 'UNAVAILABLE'
+    reason?: string
+    reference_targets: number
+    generated_pairs?: number
+    hits?: number
+    recall: number | null
+    precision: number | null
+    coverage: number | null
+    out_of_window_native_targets: number | null
+    out_of_window_native_hits: number | null
+    out_of_window_native_misses: number | null
+  }
   reply_ranking: Record<string, {
     reference_targets?: number
     hits?: number
-    candidate_recall?: number | null
-    candidate_precision?: number | null
+    full_ranking_recall?: number | null
+    full_ranking_precision?: number | null
     mean_reciprocal_rank?: number | null
     coverage?: number | null
     rank_tradeoff?: Array<{

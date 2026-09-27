@@ -66,12 +66,12 @@ from .text import normalize_text
 from .validity import provisional_validity_report
 from .workspace import sender_display_name
 
-ANALYSIS_VERSION = "conversation-graph-rules-ru@0.7.0"
+ANALYSIS_VERSION = "conversation-graph-rules-ru@0.8.0"
 LEXICAL_METHOD = "lexical-cosine-ru@0.1.0"
 ENCODER_METHOD = "multilingual-e5-cosine@0.1.0"
 ENCODER_FEATURE_PRODUCER_VERSION = "multilingual-e5-query-embedding-f32@0.2.0"
-CANDIDATE_POLICY_VERSION = "strict-prior-reply-candidates@0.2.0"
-CANDIDATE_FEATURE_POLICY_VERSION = "reply-candidate-features@0.1.0"
+CANDIDATE_POLICY_VERSION = "strict-prior-reply-candidates@0.3.0"
+CANDIDATE_FEATURE_POLICY_VERSION = "reply-candidate-features@0.2.0"
 TOKEN_PATTERN = re.compile(r"[\w-]+", re.UNICODE)
 SECOND_PERSON_PATTERN = re.compile(
     r"\b(?:ты|тебя|тебе|тобой|вы|вас|вам|вами|твой|твоя|твоё|твое|твои|"
@@ -193,8 +193,10 @@ class ConversationGraphService:
             "candidate_policy": {
                 "version": CANDIDATE_POLICY_VERSION,
                 "history_cutoff": "strictly_before_source_timestamp",
-                "window": "same_conversation_gap_hours_then_top_result_limit",
+                "window": "same_conversation_gap_hours_then_recent_candidate_limit",
                 "source_native_out_of_window_target": "retain",
+                "candidate_universe": "persist_before_ranking",
+                "result_limit_applies_after_ranking": True,
                 "ranking": LEXICAL_METHOD,
                 "proposal_eligibility": {
                     "source_native_reply_target_takes_precedence": True,
@@ -634,10 +636,7 @@ class ConversationGraphService:
             anchor = self.session.get(Message, before_message_id)
             if anchor is None or anchor.conversation_id != conversation_id:
                 raise LookupError("anchor message not found in conversation")
-            statement = statement.where(
-                Message.id != anchor.id,
-                Message.resolved_timestamp <= anchor.resolved_timestamp,
-            )
+            statement = statement.where(Message.resolved_timestamp < anchor.resolved_timestamp)
         return [
             {
                 "message_id": message.id,
@@ -654,7 +653,15 @@ class ConversationGraphService:
             )
         ]
 
-    def evaluate_reference(self, annotation_set_id: str, run_id: str) -> dict[str, Any]:
+    def evaluate_reference(
+        self,
+        annotation_set_id: str,
+        run_id: str,
+        *,
+        split: str = "development",
+    ) -> dict[str, Any]:
+        if split not in {"train", "development", "test"}:
+            raise ValueError("reference split must be train, development, or test")
         annotation_set = self.session.get(AnnotationSet, annotation_set_id)
         if annotation_set is None:
             raise LookupError("annotation set not found")
@@ -662,14 +669,32 @@ class ConversationGraphService:
             raise ValueError("annotation set is not a conversation graph reference")
         if annotation_set.status != "frozen":
             raise ValueError("conversation graph reference must be frozen before evaluation")
+        if annotation_set.sampling_spec.get("split_policy_required") and (
+            annotation_set.sampling_spec.get("split_policy_state") != "frozen"
+        ):
+            raise ValueError("conversation graph reference requires a frozen split policy")
         run = self._run(run_id)
         if run.snapshot_id != annotation_set.snapshot_id:
             raise ValueError("analysis run and reference set must use the same snapshot")
+        reference_units = list(
+            self.session.scalars(
+                select(AnnotationUnit).where(
+                    AnnotationUnit.annotation_set_id == annotation_set.id,
+                    AnnotationUnit.object_type == "message",
+                    AnnotationUnit.split == split,
+                )
+            )
+        )
+        if not reference_units:
+            raise ValueError(f"conversation graph reference has no {split} units")
+        reference_unit_ids = {unit.id for unit in reference_units}
+        reference_source_ids = {unit.object_id for unit in reference_units}
         judgments = list(
             self.session.scalars(
                 select(GoldTaskJudgment).where(
                     GoldTaskJudgment.annotation_set_id == annotation_set.id,
                     GoldTaskJudgment.slot == "FINAL",
+                    GoldTaskJudgment.unit_id.in_(reference_unit_ids),
                 )
             )
         )
@@ -697,20 +722,6 @@ class ConversationGraphService:
             else {}
         )
         judgment_by_id = {judgment.id: judgment for judgment in judgments}
-        reference_unit_ids = {judgment.unit_id for judgment in judgments}
-        reference_source_ids = (
-            set(
-                self.session.scalars(
-                    select(AnnotationUnit.object_id).where(
-                        AnnotationUnit.id.in_(reference_unit_ids),
-                        AnnotationUnit.annotation_set_id == annotation_set.id,
-                        AnnotationUnit.object_type == "message",
-                    )
-                )
-            )
-            if reference_unit_ids
-            else set()
-        )
         gold_reply: set[tuple[str, str]] = set()
         gold_discourse: set[tuple[str, str, str]] = set()
         for link in links:
@@ -733,24 +744,31 @@ class ConversationGraphService:
                         annotation.value["relation_type"],
                     )
                 )
-        lexical_rows = list(
-            self.session.scalars(
-                select(ResponseRelation).where(
-                    ResponseRelation.run_id == run.id,
-                    ResponseRelation.scoring_method == LEXICAL_METHOD,
-                    ResponseRelation.source_message_id.in_(reference_source_ids),
-                )
+        rankings = self._reference_rankings(run.id, reference_source_ids)
+        lexical_ranks = rankings[LEXICAL_METHOD]
+        encoder_ranks = rankings[ENCODER_METHOD]
+        candidate_policy = run.configuration.get("candidate_policy") or {}
+        if candidate_policy.get("candidate_universe") == "persist_before_ranking":
+            candidate_pairs = set(lexical_ranks)
+            out_of_window_gold = self._out_of_window_native_gold(gold_reply, run)
+            candidate_generation = self._candidate_generation_metrics(
+                gold_reply,
+                candidate_pairs,
+                len(reference_units),
+                out_of_window_gold,
             )
-        ) if reference_source_ids else []
-        encoder_rows = list(
-            self.session.scalars(
-                select(ResponseRelation).where(
-                    ResponseRelation.run_id == run.id,
-                    ResponseRelation.scoring_method == ENCODER_METHOD,
-                    ResponseRelation.source_message_id.in_(reference_source_ids),
-                )
-            )
-        ) if reference_source_ids else []
+        else:
+            candidate_generation = {
+                "availability_status": "UNAVAILABLE",
+                "reason": "candidate_universe_was_not_persisted_before_ranking",
+                "reference_targets": len(gold_reply),
+                "recall": None,
+                "precision": None,
+                "coverage": None,
+                "out_of_window_native_targets": None,
+                "out_of_window_native_hits": None,
+                "out_of_window_native_misses": None,
+            }
         predicted_discourse = {
             (row.source_message_id, row.target_message_id, row.relation_type)
             for row in self.session.scalars(
@@ -760,7 +778,6 @@ class ConversationGraphService:
                 )
             )
         } if reference_source_ids else set()
-        units = reference_unit_ids
         statuses = Counter((judgment.task, judgment.status) for judgment in judgments)
         unknown_judgment_ids: list[str] = []
         reference_times: list[datetime] = []
@@ -780,20 +797,38 @@ class ConversationGraphService:
             if value is not None
         )
         return {
-            "schema": "hetaira.conversation-graph-evaluation.v1",
+            "schema": "hetaira.conversation-graph-evaluation.v2",
             "annotation_set_id": annotation_set.id,
             "run_id": run.id,
             "snapshot_id": run.snapshot_id,
-            "candidate_policy": run.configuration.get("candidate_policy"),
+            "reference_population": {
+                "split": split,
+                "units": len(reference_units),
+                "split_policy_ids": annotation_set.sampling_spec.get(
+                    "split_unit_policy_ids", []
+                ),
+                "split_policy_hashes": annotation_set.sampling_spec.get(
+                    "split_unit_policy_hashes", []
+                ),
+                "split_limitation": annotation_set.sampling_spec.get("split_limitation"),
+            },
+            "candidate_policy": candidate_policy,
             "candidate_feature_policy": run.configuration.get("candidate_feature_policy"),
+            "candidate_generation": candidate_generation,
             "reply_ranking": {
-                LEXICAL_METHOD: self._ranking_metrics(gold_reply, lexical_rows, len(units)),
-                ENCODER_METHOD: self._ranking_metrics(gold_reply, encoder_rows, len(units)),
-                "top1_disagreement": self._top1_disagreement(lexical_rows, encoder_rows),
+                LEXICAL_METHOD: self._ranking_metrics(
+                    gold_reply, lexical_ranks, len(reference_units)
+                ),
+                ENCODER_METHOD: self._ranking_metrics(
+                    gold_reply, encoder_ranks, len(reference_units)
+                ),
+                "top1_disagreement": self._top1_disagreement(
+                    lexical_ranks, encoder_ranks
+                ),
             },
             "discourse": self._set_metrics(gold_discourse, predicted_discourse),
             "reference_judgments": {
-                "units": len(units),
+                "units": len(reference_units),
                 "evaluated_source_messages": len(reference_source_ids),
                 "reply_target_absent": statuses[("reply_target", "ABSENT")],
                 "reply_target_abstain": statuses[("reply_target", "ABSTAIN")],
@@ -820,15 +855,94 @@ class ConversationGraphService:
             "status": "single_human_provisional",
         }
 
+    def _reference_rankings(
+        self,
+        run_id: str,
+        source_ids: set[str],
+    ) -> dict[str, dict[tuple[str, str], int]]:
+        rankings: dict[str, dict[tuple[str, str], int]] = {
+            LEXICAL_METHOD: {},
+            ENCODER_METHOD: {},
+        }
+        if not source_ids:
+            return rankings
+        annotations = self.session.scalars(
+            select(Annotation).where(
+                Annotation.run_id == run_id,
+                Annotation.kind == "responds_to_candidates",
+                Annotation.object_id.in_(source_ids),
+            )
+        )
+        for annotation in annotations:
+            method = annotation.value.get("method")
+            if method not in rankings:
+                continue
+            source_id = str(annotation.value.get("source_message_id") or annotation.object_id)
+            for alternative in annotation.alternatives:
+                value = alternative.get("value", {})
+                target_id = value.get("target_message_id")
+                rank = value.get("rank")
+                if not target_id or not rank:
+                    continue
+                rankings[method][(source_id, str(target_id))] = int(rank)
+        return rankings
+
+    def _out_of_window_native_gold(
+        self,
+        gold: set[tuple[str, str]],
+        run: AnalysisRun,
+    ) -> set[tuple[str, str]]:
+        if not gold:
+            return set()
+        message_ids = {message_id for pair in gold for message_id in pair}
+        messages = {
+            message.id: message
+            for message in self.session.scalars(
+                select(Message).where(Message.id.in_(message_ids))
+            )
+        }
+        gap = timedelta(hours=int(run.configuration["gap_hours"]))
+        return {
+            pair
+            for pair in gold
+            if (source := messages.get(pair[0])) is not None
+            and (target := messages.get(pair[1])) is not None
+            and source.conversation_id == target.conversation_id
+            and source.reply_to_external_id == target.external_id
+            and target.resolved_timestamp < source.resolved_timestamp - gap
+        }
+
+    @staticmethod
+    def _candidate_generation_metrics(
+        gold: set[tuple[str, str]],
+        candidates: set[tuple[str, str]],
+        unit_count: int,
+        out_of_window_gold: set[tuple[str, str]],
+    ) -> dict[str, Any]:
+        hits = candidates & gold
+        candidate_sources = {source_id for source_id, _target_id in candidates}
+        out_of_window_hits = out_of_window_gold & candidates
+        return {
+            "availability_status": "AVAILABLE",
+            "reference_targets": len(gold),
+            "generated_pairs": len(candidates),
+            "hits": len(hits),
+            "recall": len(hits) / len(gold) if gold else None,
+            "precision": len(hits) / len(candidates) if candidates else None,
+            "coverage": len(candidate_sources) / unit_count if unit_count else None,
+            "out_of_window_native_targets": len(out_of_window_gold),
+            "out_of_window_native_hits": len(out_of_window_hits),
+            "out_of_window_native_misses": len(out_of_window_gold - candidates),
+        }
+
     @staticmethod
     def _ranking_metrics(
-        gold: set[tuple[str, str]], rows: list[ResponseRelation], unit_count: int
+        gold: set[tuple[str, str]],
+        rank_by_pair: dict[tuple[str, str], int],
+        unit_count: int,
     ) -> dict[str, Any]:
-        rank_by_pair = {
-            (row.source_message_id, row.target_message_id): row.rank or 0 for row in rows
-        }
         hits = [rank_by_pair[pair] for pair in gold if pair in rank_by_pair]
-        sources = {row.source_message_id for row in rows}
+        sources = {source_id for source_id, _target_id in rank_by_pair}
         predicted_pairs = set(rank_by_pair)
         max_rank = max((rank for rank in rank_by_pair.values() if rank), default=0)
         rank_tradeoff = []
@@ -851,8 +965,8 @@ class ConversationGraphService:
         return {
             "reference_targets": len(gold),
             "hits": len(hits),
-            "candidate_recall": len(hits) / len(gold) if gold else None,
-            "candidate_precision": (
+            "full_ranking_recall": len(hits) / len(gold) if gold else None,
+            "full_ranking_precision": (
                 len(predicted_pairs & gold) / len(predicted_pairs) if predicted_pairs else None
             ),
             "mean_reciprocal_rank": (
@@ -864,10 +978,11 @@ class ConversationGraphService:
 
     @staticmethod
     def _top1_disagreement(
-        left: list[ResponseRelation], right: list[ResponseRelation]
+        left: dict[tuple[str, str], int],
+        right: dict[tuple[str, str], int],
     ) -> dict[str, Any]:
-        left_top = {row.source_message_id: row.target_message_id for row in left if row.rank == 1}
-        right_top = {row.source_message_id: row.target_message_id for row in right if row.rank == 1}
+        left_top = {source: target for (source, target), rank in left.items() if rank == 1}
+        right_top = {source: target for (source, target), rank in right.items() if rank == 1}
         common = set(left_top) & set(right_top)
         disagreements = sum(left_top[source] != right_top[source] for source in common)
         return {
@@ -1013,6 +1128,8 @@ class ConversationGraphService:
                     diagnostics["missing_explicit_targets"] += 1
                 if explicit is not None and explicit.sent_at < horizon:
                     diagnostics["explicit_targets_outside_horizon"] += 1
+                if explicit is not None and explicit.sent_at >= row.sent_at:
+                    diagnostics["non_prior_explicit_targets"] += 1
                 if (
                     explicit is not None
                     and explicit.sent_at < row.sent_at
@@ -1022,12 +1139,12 @@ class ConversationGraphService:
                     pending_directional_updates.append((row.sender_id, explicit.sender_id))
                 if not row.text.strip():
                     continue
-                if explicit is not None and all(
+                if explicit is not None and explicit.sent_at < row.sent_at and all(
                     item.message_id != explicit.message_id for item in candidates
                 ):
                     candidates.append(explicit)
-                ranked = self._rank(row, candidates, int(run.configuration["result_limit"]))
-                ranked = [
+                ranked_universe = self._rank(row, candidates)
+                ranked_universe = [
                     replace(
                         candidate,
                         features=self._candidate_feature_bundle(
@@ -1042,10 +1159,21 @@ class ConversationGraphService:
                             payload_storage=payload_storage,
                         ),
                     )
-                    for candidate in ranked
+                    for candidate in ranked_universe
                 ]
+                ranked = self._select_ranked(
+                    ranked_universe,
+                    int(run.configuration["result_limit"]),
+                )
+                if ranked_universe:
+                    self._persist_response_candidates(
+                        run,
+                        row,
+                        ranked_universe,
+                        ranked,
+                        LEXICAL_METHOD,
+                    )
                 if ranked:
-                    self._persist_response_candidates(run, row, ranked, LEXICAL_METHOD)
                     self._persist_discourse(run, row, ranked)
                 if row.text.strip():
                     pending_history.append(row)
@@ -1173,25 +1301,33 @@ class ConversationGraphService:
             for source_id in source_ids:
                 if self._is_cancelled(run.id):
                     return
-                group = list(
-                    self.session.scalars(
-                        select(ResponseRelation)
-                        .where(
-                            ResponseRelation.run_id == run.id,
-                            ResponseRelation.scoring_method == LEXICAL_METHOD,
-                            ResponseRelation.source_message_id == source_id,
-                        )
-                        .order_by(ResponseRelation.rank)
+                lexical_relation = self.session.scalar(
+                    select(ResponseRelation)
+                    .where(
+                        ResponseRelation.run_id == run.id,
+                        ResponseRelation.scoring_method == LEXICAL_METHOD,
+                        ResponseRelation.source_message_id == source_id,
                     )
+                    .order_by(ResponseRelation.rank)
+                    .limit(1)
                 )
-                if not group:
-                    continue
+                if lexical_relation is None or lexical_relation.annotation_id is None:
+                    raise RuntimeError("lexical candidate universe annotation is missing")
+                candidate_annotation = self.session.get(
+                    Annotation,
+                    lexical_relation.annotation_id,
+                )
+                if (
+                    candidate_annotation is None
+                    or candidate_annotation.value.get("method") != LEXICAL_METHOD
+                ):
+                    raise RuntimeError("lexical candidate universe annotation is invalid")
                 completed += 1
                 last_source_id = source_id
                 self._encode_group(
                     run,
                     task,
-                    group,
+                    candidate_annotation,
                     router,
                     adapter,
                     producer_hash,
@@ -1225,14 +1361,24 @@ class ConversationGraphService:
         self,
         run: AnalysisRun,
         task: AnalysisTask,
-        group: list[ResponseRelation],
+        candidate_annotation: Annotation,
         router: ModelRouter,
         adapter: LocalOpenAICompatibleEmbeddingAdapter,
         producer_hash: str,
         completed: int,
         total_groups: int,
     ) -> None:
-        revision_ids = [group[0].source_revision_id] + [item.target_revision_id for item in group]
+        source_message_id = str(candidate_annotation.value["source_message_id"])
+        source_revision_id = str(candidate_annotation.value["source_revision_id"])
+        candidate_values = [
+            item.get("value", {})
+            for item in candidate_annotation.alternatives
+            if item.get("value", {}).get("target_message_id")
+            and item.get("value", {}).get("target_revision_id")
+        ]
+        revision_ids = [source_revision_id] + [
+            str(item["target_revision_id"]) for item in candidate_values
+        ]
         revisions = {
             revision.id: revision
             for revision in self.session.scalars(
@@ -1247,32 +1393,60 @@ class ConversationGraphService:
         ranked = sorted(
             (
                 (
-                    relation,
-                    self._vector_cosine(source_vector, vectors[relation.target_revision_id]),
+                    candidate,
+                    self._vector_cosine(
+                        source_vector,
+                        vectors[str(candidate["target_revision_id"])],
+                    ),
                 )
-                for relation in group
+                for candidate in candidate_values
             ),
-            key=lambda item: (-item[1], item[0].rank or 0, item[0].target_message_id),
+            key=lambda item: (
+                -item[1],
+                int(item[0].get("rank") or 0),
+                str(item[0]["target_message_id"]),
+            ),
         )
-        source_revision = revisions[group[0].source_revision_id]
+        ranked_with_rank = [
+            (rank, candidate, score)
+            for rank, (candidate, score) in enumerate(ranked, start=1)
+        ]
+        selected = ranked_with_rank[: int(run.configuration["result_limit"])]
+        explicit = next(
+            (item for item in ranked_with_rank if item[1].get("source_native")),
+            None,
+        )
+        if explicit is not None and explicit not in selected:
+            selected = [
+                *selected[: max(0, int(run.configuration["result_limit"]) - 1)],
+                explicit,
+            ]
+        source_revision = revisions[source_revision_id]
         annotation = Annotation(
             id=new_id(),
             snapshot_id=run.snapshot_id,
             run_id=run.id,
             object_type="message_pair_ranking",
-            object_id=group[0].source_message_id,
+            object_id=source_message_id,
             kind="responds_to_candidates",
             value={
                 "relation_type": "RESPONDS_TO",
                 "method": ENCODER_METHOD,
-                "source_message_id": group[0].source_message_id,
+                "source_message_id": source_message_id,
+                "source_revision_id": source_revision_id,
                 "score_semantics": "uncalibrated_similarity",
+                "candidate_policy_version": CANDIDATE_POLICY_VERSION,
+                "candidate_universe_size": len(candidate_values),
+                "ranked_result_limit": int(run.configuration["result_limit"]),
                 "accepted_edge": False,
             },
-            evidence=[self._evidence(group[0].source_message_id, source_revision)]
+            evidence=[self._evidence(source_message_id, source_revision)]
             + [
-                self._evidence(relation.target_message_id, revisions[relation.target_revision_id])
-                for relation in group
+                self._evidence(
+                    str(candidate["target_message_id"]),
+                    revisions[str(candidate["target_revision_id"])],
+                )
+                for candidate in candidate_values
             ],
             status="provisional",
             raw_confidence=None,
@@ -1280,17 +1454,19 @@ class ConversationGraphService:
             alternatives=[
                 {
                     "value": {
-                        "target_message_id": relation.target_message_id,
-                        "target_revision_id": relation.target_revision_id,
+                        "target_message_id": candidate["target_message_id"],
+                        "target_revision_id": candidate["target_revision_id"],
                         "raw_score": score,
                         "rank": rank,
+                        "source_native": bool(candidate.get("source_native")),
+                        "candidate_origin": candidate.get("candidate_origin"),
                         "target_evidence": self._evidence(
-                            relation.target_message_id,
-                            revisions[relation.target_revision_id],
+                            str(candidate["target_message_id"]),
+                            revisions[str(candidate["target_revision_id"])],
                         ),
                     }
                 }
-                for rank, (relation, score) in enumerate(ranked, start=1)
+                for rank, candidate, score in ranked_with_rank
             ],
             provenance=self._provenance(
                 run,
@@ -1309,23 +1485,23 @@ class ConversationGraphService:
                 target_id=annotation.id,
                 relation=(
                     "PROPOSES_RESPONSE_CANDIDATES"
-                    if revision_id == group[0].source_revision_id
+                    if revision_id == source_revision_id
                     else "USES_CANDIDATE_TARGET"
                 ),
                 run_id=run.id,
             )
             for revision_id in revision_ids
         )
-        for rank, (relation, score) in enumerate(ranked, start=1):
+        for rank, candidate, score in selected:
             self.session.add(
                 ResponseRelation(
                     id=new_id(),
                     snapshot_id=run.snapshot_id,
                     run_id=run.id,
-                    source_message_id=relation.source_message_id,
-                    target_message_id=relation.target_message_id,
-                    source_revision_id=relation.source_revision_id,
-                    target_revision_id=relation.target_revision_id,
+                    source_message_id=source_message_id,
+                    target_message_id=str(candidate["target_message_id"]),
+                    source_revision_id=source_revision_id,
+                    target_revision_id=str(candidate["target_revision_id"]),
                     relation_type="RESPONDS_TO",
                     annotation_id=annotation.id,
                     confidence=score,
@@ -1338,7 +1514,7 @@ class ConversationGraphService:
         task.checkpoint = {
             "groups_completed": completed,
             "groups_total": total_groups,
-            "last_source_message_id": group[0].source_message_id,
+            "last_source_message_id": source_message_id,
         }
         task.progress = completed / total_groups if total_groups else 1
         run.progress = 0.8 + task.progress * 0.2
@@ -1451,6 +1627,7 @@ class ConversationGraphService:
         self,
         run: AnalysisRun,
         source: MessageRow,
+        candidate_universe: list[RankedCandidate],
         ranked: list[RankedCandidate],
         method: str,
     ) -> None:
@@ -1465,14 +1642,17 @@ class ConversationGraphService:
                 "relation_type": "RESPONDS_TO",
                 "method": method,
                 "source_message_id": source.message_id,
+                "source_revision_id": source.revision_id,
                 "score_semantics": "uncalibrated_similarity",
                 "candidate_policy_version": CANDIDATE_POLICY_VERSION,
                 "feature_policy_version": CANDIDATE_FEATURE_POLICY_VERSION,
                 "feature_role": "challenger_features_only",
+                "candidate_universe_size": len(candidate_universe),
+                "ranked_result_limit": int(run.configuration["result_limit"]),
                 "accepted_edge": False,
             },
             evidence=[self._row_evidence(source)]
-            + [self._row_evidence(candidate.row) for candidate in ranked],
+            + [self._row_evidence(candidate.row) for candidate in candidate_universe],
             status="provisional",
             raw_confidence=None,
             calibrated_confidence=None,
@@ -1484,6 +1664,14 @@ class ConversationGraphService:
                         "raw_score": candidate.score,
                         "rank": rank,
                         "source_native": candidate.source_native,
+                        "candidate_origin": (
+                            "source_native_out_of_window"
+                            if candidate.source_native
+                            and candidate.row.sent_at
+                            < source.sent_at
+                            - timedelta(hours=int(run.configuration["gap_hours"]))
+                            else "bounded_history"
+                        ),
                         "candidate_features": candidate.features,
                         "proposal_eligible": self._proposal_eligibility(
                             source.reply_to_external_id,
@@ -1500,11 +1688,15 @@ class ConversationGraphService:
                         "target_evidence": self._row_evidence(candidate.row),
                     }
                 }
-                for rank, candidate in enumerate(ranked, start=1)
+                for rank, candidate in enumerate(candidate_universe, start=1)
             ],
             provenance=self._provenance(run, method),
         )
         self.session.add(annotation)
+        rank_by_target = {
+            candidate.row.message_id: rank
+            for rank, candidate in enumerate(candidate_universe, start=1)
+        }
         self.session.add_all(
             ResponseRelation(
                 id=new_id(),
@@ -1519,17 +1711,17 @@ class ConversationGraphService:
                 confidence=candidate.score,
                 explicit=False,
                 scoring_method=method,
-                rank=rank,
+                rank=rank_by_target[candidate.row.message_id],
                 status="provisional",
             )
-            for rank, candidate in enumerate(ranked, start=1)
+            for candidate in ranked
         )
         self._derive(
             source,
             annotation.id,
             run.id,
             "PROPOSES_RESPONSE_CANDIDATES",
-            targets=[candidate.row for candidate in ranked],
+            targets=[candidate.row for candidate in candidate_universe],
         )
 
     def _persist_discourse(
@@ -1601,9 +1793,7 @@ class ConversationGraphService:
                 )
 
     @staticmethod
-    def _rank(
-        source: MessageRow, candidates: list[MessageRow], result_limit: int
-    ) -> list[RankedCandidate]:
+    def _rank(source: MessageRow, candidates: list[MessageRow]) -> list[RankedCandidate]:
         source_terms = ConversationGraphService._term_counts(source.text)
         ranked = [
             RankedCandidate(
@@ -1619,6 +1809,12 @@ class ConversationGraphService:
         ranked.sort(
             key=lambda item: (-item.score, -item.row.sent_at.timestamp(), item.row.message_id)
         )
+        return ranked
+
+    @staticmethod
+    def _select_ranked(
+        ranked: list[RankedCandidate], result_limit: int
+    ) -> list[RankedCandidate]:
         selected = ranked[:result_limit]
         explicit = next((item for item in ranked if item.source_native), None)
         if explicit is not None and explicit not in selected:
@@ -2314,47 +2510,28 @@ class ConversationGraphService:
         if not pairs:
             return {}
         source_ids = {source_id for source_id, _target_id in pairs}
-        target_ids = {target_id for _source_id, target_id in pairs}
-        lexical_rows = list(
-            self.session.scalars(
-                select(ResponseRelation).where(
-                    ResponseRelation.run_id == run_id,
-                    ResponseRelation.scoring_method == LEXICAL_METHOD,
-                    ResponseRelation.source_message_id.in_(source_ids),
-                    ResponseRelation.target_message_id.in_(target_ids),
+        lexical_annotations = [
+            annotation
+            for annotation in self.session.scalars(
+                select(Annotation).where(
+                    Annotation.run_id == run_id,
+                    Annotation.kind == "responds_to_candidates",
+                    Annotation.object_id.in_(source_ids),
                 )
             )
-        )
-        annotation_ids = {item.annotation_id for item in lexical_rows if item.annotation_id}
-        annotations = (
-            {
-                annotation.id: annotation
-                for annotation in self.session.scalars(
-                    select(Annotation).where(Annotation.id.in_(annotation_ids))
-                )
-            }
-            if annotation_ids
-            else {}
-        )
+            if annotation.value.get("method") == LEXICAL_METHOD
+        ]
         result: dict[tuple[str, str], dict[str, Any]] = {}
-        for relation in lexical_rows:
-            annotation = annotations.get(relation.annotation_id or "")
-            if annotation is None:
-                continue
-            alternative = next(
-                (
-                    item.get("value", {})
-                    for item in annotation.alternatives
-                    if item.get("value", {}).get("target_message_id")
-                    == relation.target_message_id
-                ),
-                None,
-            )
-            if alternative is None:
-                continue
-            feature_bundle = alternative.get("candidate_features")
-            if feature_bundle is not None:
-                result[(relation.source_message_id, relation.target_message_id)] = feature_bundle
+        for annotation in lexical_annotations:
+            source_id = str(annotation.value.get("source_message_id") or annotation.object_id)
+            for item in annotation.alternatives:
+                alternative = item.get("value", {})
+                target_id = alternative.get("target_message_id")
+                if not target_id or (source_id, str(target_id)) not in pairs:
+                    continue
+                feature_bundle = alternative.get("candidate_features")
+                if feature_bundle is not None:
+                    result[(source_id, str(target_id))] = feature_bundle
         return result
 
     def _graph_run(self, corpus_id: str, run_id: str | None) -> AnalysisRun:

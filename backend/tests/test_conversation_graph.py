@@ -107,7 +107,7 @@ def test_corpus_graph_keeps_source_reply_and_provisional_rankings_separate(
     assert candidate["sampling_eligibility"]["status"] == "unavailable"
     feature_bundle = candidate["candidate_features"]
     assert feature_bundle["schema"] == "hetaira.reply-candidate-features.v1"
-    assert feature_bundle["policy_version"] == "reply-candidate-features@0.1.0"
+    assert feature_bundle["policy_version"] == "reply-candidate-features@0.2.0"
     assert feature_bundle["role"] == "challenger_features_only"
     assert feature_bundle["ranking_effect"] == "none"
     features = feature_bundle["features"]
@@ -146,7 +146,7 @@ def test_corpus_graph_keeps_source_reply_and_provisional_rankings_separate(
     assert annotation is not None
     assert annotation.raw_confidence is None
     assert annotation.value["accepted_edge"] is False
-    assert annotation.value["feature_policy_version"] == "reply-candidate-features@0.1.0"
+    assert annotation.value["feature_policy_version"] == "reply-candidate-features@0.2.0"
     assert annotation.alternatives[0]["value"]["candidate_features"] == feature_bundle
     assert {item["revision_id"] for item in annotation.evidence}
     assert db_session.scalar(select(ResponseRelation).where(ResponseRelation.run_id == run.id))
@@ -614,7 +614,10 @@ def test_full_conversation_search_is_independent_of_candidate_horizon(
     assert message is not None
 
     items = ConversationGraphService(db_session).search_conversation_messages(
-        corpus.id, message.conversation_id, query="проверим"
+        corpus.id,
+        message.conversation_id,
+        query="проверим",
+        before_message_id=message.id,
     )
 
     assert [item["external_id"] for item in items] == ["1"]
@@ -678,15 +681,26 @@ def test_frozen_single_human_reference_reports_endpoint_metrics(
     )
     annotation_service.freeze(annotation_set.id)
 
-    report = graph_service.evaluate_reference(annotation_set.id, run.id)
+    with pytest.raises(ValueError, match="no development units"):
+        graph_service.evaluate_reference(annotation_set.id, run.id)
+    report = graph_service.evaluate_reference(
+        annotation_set.id,
+        run.id,
+        split=second["split"],
+    )
 
     assert report["status"] == "single_human_provisional"
-    assert report["candidate_policy"]["version"] == "strict-prior-reply-candidates@0.2.0"
-    assert report["candidate_feature_policy"]["version"] == "reply-candidate-features@0.1.0"
+    assert report["schema"] == "hetaira.conversation-graph-evaluation.v2"
+    assert report["reference_population"]["split"] == second["split"]
+    assert report["candidate_policy"]["version"] == "strict-prior-reply-candidates@0.3.0"
+    assert report["candidate_feature_policy"]["version"] == "reply-candidate-features@0.2.0"
     assert report["candidate_feature_policy"]["ranking_effect"] == "none"
+    assert report["candidate_generation"]["availability_status"] == "AVAILABLE"
+    assert report["candidate_generation"]["recall"] == 1
+    assert report["candidate_generation"]["precision"] == 1
     lexical = report["reply_ranking"]["lexical-cosine-ru@0.1.0"]
-    assert lexical["candidate_recall"] == 1
-    assert lexical["candidate_precision"] == 1
+    assert lexical["full_ranking_recall"] == 1
+    assert lexical["full_ranking_precision"] == 1
     assert lexical["mean_reciprocal_rank"] == 1
     assert lexical["rank_tradeoff"] == [
         {
@@ -702,6 +716,141 @@ def test_frozen_single_human_reference_reports_endpoint_metrics(
     assert report["reference_availability"]["availability_status"] == "KNOWN"
     assert report["reference_availability"]["max_input_available_at"] is not None
     assert report["reference_availability"]["predictive_eligible"] is False
+
+
+def test_candidate_generation_recall_is_independent_of_ranked_result_limit(
+    db_session: Session, tmp_path: Path
+) -> None:
+    payload = {
+        "id": "candidate-universe",
+        "name": "Candidate universe",
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T09:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Совсем другая тема.",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-01-01T09:01:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Альфа альфа отчёт.",
+            },
+            {
+                "id": 3,
+                "type": "message",
+                "date": "2026-01-01T09:02:00+00:00",
+                "from": "Вера",
+                "from_id": "vera",
+                "text": "Альфа отчёт.",
+            },
+            {
+                "id": 4,
+                "type": "message",
+                "date": "2026-01-01T09:03:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Альфа альфа отчёт.",
+            },
+        ],
+    }
+    source_path = tmp_path / "candidate-universe.json"
+    source_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    corpus = Corpus(name="Candidate universe", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with source_path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, source_path.name, "application/json", "telegram"
+    )
+    graph_service = ConversationGraphService(db_session)
+    run = graph_service.create(
+        corpus.id,
+        include_encoder=False,
+        candidate_limit=3,
+        result_limit=1,
+    )
+    messages = {message.external_id: message for message in db_session.scalars(select(Message))}
+    source_message = messages["4"]
+    gold_target = messages["1"]
+    selected_rows = list(
+        db_session.scalars(
+            select(ResponseRelation).where(
+                ResponseRelation.run_id == run.id,
+                ResponseRelation.source_message_id == source_message.id,
+                ResponseRelation.scoring_method == "lexical-cosine-ru@0.1.0",
+            )
+        )
+    )
+    assert len(selected_rows) == 1
+    assert selected_rows[0].target_message_id != gold_target.id
+
+    annotation_service = AnnotationWorkbenchService(db_session)
+    annotation_set = annotation_service.create_conversation_graph_reference(corpus.id)
+    units = annotation_service.list_units(annotation_set.id, limit=100)
+    unit_by_external = {
+        messages_by_id.external_id: unit
+        for unit in units
+        if (messages_by_id := db_session.get(Message, unit["object_id"])) is not None
+    }
+    for external_id, unit in unit_by_external.items():
+        if external_id == "4":
+            annotation_service.submit_task_judgment(
+                unit["id"],
+                "reply_target",
+                "FINAL",
+                status="PRESENT",
+                annotator="single-human",
+                annotations=[
+                    {
+                        "kind": "reply_target",
+                        "value": {
+                            "source_message_id": source_message.id,
+                            "target_message_id": gold_target.id,
+                        },
+                        "spans": [
+                            {"start_codepoint": 0, "end_codepoint": len(unit["text"])}
+                        ],
+                    }
+                ],
+            )
+        else:
+            annotation_service.submit_task_judgment(
+                unit["id"],
+                "reply_target",
+                "FINAL",
+                status="ABSENT",
+                annotator="single-human",
+                annotations=[],
+            )
+        annotation_service.submit_task_judgment(
+            unit["id"],
+            "discourse_relation",
+            "FINAL",
+            status="ABSENT",
+            annotator="single-human",
+            annotations=[],
+        )
+    annotation_service.freeze(annotation_set.id)
+
+    source_unit = unit_by_external["4"]
+    report = graph_service.evaluate_reference(
+        annotation_set.id,
+        run.id,
+        split=source_unit["split"],
+    )
+
+    assert report["candidate_generation"]["recall"] == 1
+    lexical = report["reply_ranking"]["lexical-cosine-ru@0.1.0"]
+    assert lexical["mean_reciprocal_rank"] == pytest.approx(1 / 3)
+    assert lexical["rank_tradeoff"][0]["recall"] == 0
+    assert lexical["rank_tradeoff"][-1]["recall"] == 1
 
 
 def test_graph_records_empty_and_missing_context_without_crossing_time_horizon(
@@ -867,6 +1016,13 @@ def test_response_history_excludes_equal_timestamp_messages_across_batches(
     monkeypatch.setattr(service, "_is_cancelled", original_is_cancelled)
     run = service.resume(run.id)
     messages = {message.external_id: message for message in db_session.scalars(select(Message))}
+    reference_search = service.search_conversation_messages(
+        corpus.id,
+        messages["3"].conversation_id,
+        query="отчёт",
+        before_message_id=messages["3"].id,
+    )
+    assert all(item["external_id"] != "2" for item in reference_search)
     tied_targets = list(
         db_session.scalars(
             select(ResponseRelation).where(
@@ -893,6 +1049,189 @@ def test_response_history_excludes_equal_timestamp_messages_across_batches(
     completed_checkpoint = service._tasks(run.id)["candidate_generation"].checkpoint
     assert completed_checkpoint["scan"]["processed"] == 3
     assert completed_checkpoint["diagnostics"]["explicit_targets_outside_horizon"] == 1
+
+
+def test_non_prior_source_native_target_stays_out_of_candidate_inference(
+    db_session: Session, tmp_path: Path
+) -> None:
+    payload = {
+        "id": "future-native-target",
+        "name": "Future native target",
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T10:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Ответ раньше цели.",
+                "reply_to_message_id": 2,
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-01-01T10:01:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Будущая цель.",
+            },
+        ],
+    }
+    source_path = tmp_path / "future-native-target.json"
+    source_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    corpus = Corpus(name="Future native target", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with source_path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, source_path.name, "application/json", "telegram"
+    )
+
+    service = ConversationGraphService(db_session)
+    run = service.create(corpus.id, include_encoder=False)
+    messages = {message.external_id: message for message in db_session.scalars(select(Message))}
+    future_candidate = db_session.scalar(
+        select(ResponseRelation).where(
+            ResponseRelation.run_id == run.id,
+            ResponseRelation.source_message_id == messages["1"].id,
+            ResponseRelation.target_message_id == messages["2"].id,
+        )
+    )
+    graph = service.graph(corpus.id, run_id=run.id)
+    checkpoint = service._tasks(run.id)["candidate_generation"].checkpoint
+
+    assert future_candidate is None
+    assert checkpoint["diagnostics"]["non_prior_explicit_targets"] == 1
+    assert any(
+        edge["source_message_id"] == messages["1"].id
+        and edge["target_message_id"] == messages["2"].id
+        for edge in graph["explicit_replies"]
+    )
+
+
+def test_encoder_reranks_full_candidate_universe_beyond_lexical_result_limit(
+    db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = {
+        "id": "encoder-full-universe",
+        "name": "Encoder full universe",
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T09:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Далёкая цель.",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-01-01T09:01:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Альфа бета источник.",
+            },
+            {
+                "id": 3,
+                "type": "message",
+                "date": "2026-01-01T09:02:00+00:00",
+                "from": "Вера",
+                "from_id": "vera",
+                "text": "Альфа источник.",
+            },
+            {
+                "id": 4,
+                "type": "message",
+                "date": "2026-01-01T09:03:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Альфа бета источник.",
+            },
+        ],
+    }
+    source_path = tmp_path / "encoder-full-universe.json"
+    source_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    corpus = Corpus(name="Encoder full universe", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with source_path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, source_path.name, "application/json", "telegram"
+    )
+    service = ConversationGraphService(db_session)
+    monkeypatch.setattr(service.settings, "local_embedding_base_url", "http://127.0.0.1:8080/v1")
+    monkeypatch.setattr(service.settings, "local_embedding_revision", "pinned-test-revision")
+    monkeypatch.setattr(service.settings, "object_store", tmp_path / "feature-objects")
+    messages = {message.external_id: message for message in db_session.scalars(select(Message))}
+    revision_by_external = {
+        external_id: db_session.scalar(
+            select(MessageRevision).where(MessageRevision.message_id == message.id)
+        )
+        for external_id, message in messages.items()
+    }
+    revision_vectors = {
+        revision_by_external["1"].id: [1.0, 0.0],
+        revision_by_external["2"].id: [0.0, 1.0],
+        revision_by_external["3"].id: [0.0, 1.0],
+        revision_by_external["4"].id: [1.0, 0.0],
+    }
+
+    def embed(
+        adapter: LocalOpenAICompatibleEmbeddingAdapter,
+        bundle: EvidenceBundle,
+        _policy: ModelPolicy,
+    ) -> EmbeddingResult:
+        return EmbeddingResult(
+            vectors=[revision_vectors[item.evidence_id] for item in bundle.items],
+            provider=adapter.provider,
+            model=adapter.model,
+            latency_ms=1,
+            request_hash=bundle.request_hash(),
+            truncated=[False] * len(bundle.items),
+        )
+
+    monkeypatch.setattr(LocalOpenAICompatibleEmbeddingAdapter, "embed", embed)
+
+    run = service.create(
+        corpus.id,
+        include_encoder=True,
+        candidate_limit=3,
+        result_limit=1,
+    )
+    lexical = db_session.scalar(
+        select(ResponseRelation).where(
+            ResponseRelation.run_id == run.id,
+            ResponseRelation.source_message_id == messages["4"].id,
+            ResponseRelation.scoring_method == "lexical-cosine-ru@0.1.0",
+        )
+    )
+    encoder = db_session.scalar(
+        select(ResponseRelation).where(
+            ResponseRelation.run_id == run.id,
+            ResponseRelation.source_message_id == messages["4"].id,
+            ResponseRelation.scoring_method == "multilingual-e5-cosine@0.1.0",
+        )
+    )
+    encoder_annotation = db_session.get(Annotation, encoder.annotation_id) if encoder else None
+    graph = service.graph(corpus.id, run_id=run.id)
+    encoder_graph_candidate = next(
+        candidate
+        for candidate in graph["response_candidates"]
+        if candidate["method"] == "multilingual-e5-cosine@0.1.0"
+        and candidate["source_message_id"] == messages["4"].id
+    )
+
+    assert lexical is not None
+    assert lexical.target_message_id == messages["2"].id
+    assert encoder is not None
+    assert encoder.target_message_id == messages["1"].id
+    assert encoder_annotation is not None
+    assert encoder_annotation.value["candidate_universe_size"] == 3
+    assert len(encoder_annotation.alternatives) == 3
+    assert encoder_graph_candidate["candidate_features"] is not None
 
 
 def test_encoder_failure_preserves_completed_baseline(

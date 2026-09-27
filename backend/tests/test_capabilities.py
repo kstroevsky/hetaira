@@ -5,7 +5,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 10, "PARTIAL": 24}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 11, "PARTIAL": 23}
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.implementation_state == "PARTIAL"
@@ -14,9 +14,9 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert survival.producer == "interaction-dynamics@0.10.0"
     reply_evidence = next(record for record in inventory.children if record.id == "FIX-01-A")
     assert reply_evidence.implementation_state == "IMPLEMENTED"
-    assert reply_evidence.evaluation_state == "REFERENCE_EVALUATED"
+    assert reply_evidence.evaluation_state == "UNEVALUATED"
     assert reply_evidence.promotion_state == "PROVISIONAL"
-    assert reply_evidence.producer == "conversation-graph-rules-ru@0.7.0"
+    assert reply_evidence.producer == "conversation-graph-rules-ru@0.8.0"
     argument_abstention = next(record for record in inventory.children if record.id == "FIX-02-A")
     assert argument_abstention.implementation_state == "IMPLEMENTED"
     assert argument_abstention.promotion_state == "PROVISIONAL"
@@ -68,9 +68,9 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
         record for record in inventory.children if record.id == "NLP-01-FEATURES-D1"
     )
     assert reply_features.tranche == "D"
-    assert reply_features.implementation_state == "PARTIAL"
+    assert reply_features.implementation_state == "IMPLEMENTED"
     assert reply_features.method_role == "CHALLENGER"
-    assert reply_features.evaluation_state == "REFERENCE_EVALUATED"
+    assert reply_features.evaluation_state == "UNEVALUATED"
     assert reply_features.promotion_state == "PROVISIONAL"
     language_routing = next(
         record for record in inventory.children if record.id == "NLP-03-LANGUAGE-D1"

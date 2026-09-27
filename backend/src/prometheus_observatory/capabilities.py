@@ -98,14 +98,16 @@ def capability_inventory() -> CapabilityInventory:
             intended_behavior="Typed native-reply semantics and exact discourse-cue evidence.",
             implementation_evidence=["conversation_graph.py"],
             tests=["test_conversation_graph.py"],
-            producer="conversation-graph-rules-ru@0.7.0",
-            configuration="native precedence; 40 messages; 8 hours; 5 alternatives; rank-1 0.15",
+            producer="conversation-graph-rules-ru@0.8.0",
+            configuration=(
+                "native precedence; 40-candidate universe; 8 hours; 5 ranked outputs; rank-1 0.15"
+            ),
             dependencies=["GOV-02"],
             tranche="A",
             disposition=PlanDisposition.ACTIVE,
             implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.BASELINE,
-            evaluation_state=EvaluationState.REFERENCE_EVALUATED,
+            evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
@@ -678,7 +680,7 @@ def capability_inventory() -> CapabilityInventory:
                 "rankings independently inspectable."
             ),
             implementation_evidence=[
-                "conversation_graph.py@0.7.0",
+                "conversation_graph.py@0.8.0",
                 "ConversationGraphWorkbench.tsx",
                 "types.ts",
             ],
@@ -688,19 +690,19 @@ def capability_inventory() -> CapabilityInventory:
             ],
             producer="hetaira.reply-candidate-features.v1",
             configuration=(
-                "reply-candidate-features@0.1.0; strict-prior-reply-candidates@0.2.0; "
+                "reply-candidate-features@0.2.0; strict-prior-reply-candidates@0.3.0; "
                 "time/turn/speaker/mention/quote/entity/noun-phrase/question/dialogue-act/history/"
                 "topic/second-person/lexical features; missing pinned dependencies are "
-                "UNAVAILABLE; "
-                "ranking_effect=none; reference precision and recall evaluated on the frozen "
-                "reference source population"
+                "UNAVAILABLE; ranking_effect=none; bounded candidate universe persisted before "
+                "ranking; lexical/E5 rankings inspect the same universe; development is the "
+                "default frozen reference population; full-earlier reference search is strict-prior"
             ),
             dependencies=["FIX-01-A", "RUN-01-B1"],
             tranche="D",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.CHALLENGER,
-            evaluation_state=EvaluationState.REFERENCE_EVALUATED,
+            evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
