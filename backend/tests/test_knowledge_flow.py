@@ -313,6 +313,17 @@ def test_acknowledgment_does_not_create_endorsement(
     subject = _knowledge_event(payload, "REUSED")
     actor = _participant(db_session, corpus.id, "Борис")
 
+    with pytest.raises(ValueError, match="explicit acknowledgment evidence"):
+        service.create_manual_event(
+            corpus.id,
+            run_id=run_id,
+            event_type="ACKNOWLEDGED",
+            subject_scope=subject["subject_scope"],
+            subject_id=subject["subject_id"],
+            reviewer="reviewer-a",
+            actor_id=actor.id,
+        )
+
     event = service.create_manual_event(
         corpus.id,
         run_id=run_id,
@@ -324,6 +335,7 @@ def test_acknowledgment_does_not_create_endorsement(
         evidence=[{"kind": "EXPLICIT_ACKNOWLEDGMENT", "message_id": subject["source_message_id"]}],
     )
     assert event.event_type == "ACKNOWLEDGED"
+    assert any(item["kind"] == "EXACT_SOURCE_SPAN" for item in event.evidence)
 
     refreshed = service.payload(corpus.id, run_id=run_id)
     assert any(item["id"] == event.id for item in refreshed["events"])
@@ -331,6 +343,17 @@ def test_acknowledgment_does_not_create_endorsement(
         item["event_type"] == "ENDORSED" and item["actor_id"] == actor.id
         for item in refreshed["events"]
     )
+
+    with pytest.raises(ValueError, match="explicit endorsement evidence"):
+        service.create_manual_event(
+            corpus.id,
+            run_id=run_id,
+            event_type="ENDORSED",
+            subject_scope=subject["subject_scope"],
+            subject_id=subject["subject_id"],
+            reviewer="reviewer-a",
+            actor_id=actor.id,
+        )
 
 
 def test_transmission_requires_source_recipient_attribution_not_temporal_order(
@@ -396,6 +419,30 @@ def test_introduced_is_window_scoped_and_preserves_origin_alternatives(
     assert "PRIOR_HISTORY" in kinds
 
 
+def test_reuse_preserves_multiple_competing_prior_sources(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, _identity, service, _identity_run_id, run_id = _knowledge_fixture(
+        db_session, tmp_path
+    )
+    payload = service.payload(corpus.id, run_id=run_id)
+    source_candidates = [
+        [
+            alternative
+            for alternative in event["alternatives"]
+            if alternative["kind"] == "POSSIBLE_PRIOR_SOURCE"
+        ]
+        for event in payload["events"]
+        if event["event_type"] == "REUSED"
+    ]
+
+    richest = max(source_candidates, key=len)
+    assert len(richest) >= 2
+    assert len({item["message_id"] for item in richest}) == len(richest)
+    assert all(item.get("revision_id") for item in richest)
+
+
 def test_uptake_denominators_separate_exposure_strata_and_repeat_use(
     db_session: Session,
     tmp_path: Path,
@@ -415,9 +462,94 @@ def test_uptake_denominators_separate_exposure_strata_and_repeat_use(
     assert strata["UNKNOWN"]["first_uptake"] >= 1
     assert strata["UNKNOWN"]["repeat_uptake"] >= 1
     assert strata["OBSERVED"]["denominator"] == 0
-    assert summary["observation_horizon"]["basis"] == "PINNED_OBSERVATION_WINDOWS"
-    assert summary["censoring"]["policy"] == "ObservationWindow.censor_at"
+    assert summary["observation_horizon"]["basis"] == "PINNED_OPPORTUNITY_OBSERVATION_PROFILE"
+    assert summary["observation_horizon"]["observation_window_id"] is not None
+    assert summary["censoring"]["policy"] == "pinned ObservationWindow.censor_at"
+    assert summary["introducing_actor_excluded"] is True
     assert "actor×concept" in summary["population_definition"]
+
+
+def test_uptake_population_excludes_prior_source_actor_and_post_censor_reuse(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, _identity, service, _identity_run_id, run_id = _knowledge_fixture(
+        db_session, tmp_path
+    )
+    payload = service.payload(corpus.id, run_id=run_id)
+    subject = _knowledge_event(payload, "REUSED")
+    summary = next(
+        item
+        for item in payload["uptake_summaries"]
+        if item["identity_reference"] == subject["identity_reference"]
+    )
+    baseline_denominator = sum(item["denominator"] for item in summary["strata"])
+    baseline_first_uptake = sum(item["first_uptake"] for item in summary["strata"])
+    introduced = next(
+        item for item in payload["events"] if item["id"] == summary["introduced_event_id"]
+    )
+    assert introduced["actor_id"] is not None
+
+    service.create_manual_event(
+        corpus.id,
+        run_id=run_id,
+        event_type="REUSED",
+        subject_scope=subject["subject_scope"],
+        subject_id=subject["subject_id"],
+        reviewer="reviewer-source",
+        actor_id=introduced["actor_id"],
+        source_revision_id=subject["source_revision_id"],
+        source_start_codepoint=subject["source_start_codepoint"],
+        source_end_codepoint=subject["source_end_codepoint"],
+        event_at=datetime(2026, 1, 1, 9, 3, 30, tzinfo=UTC),
+    )
+    after_introducer = service.payload(corpus.id, run_id=run_id)
+    source_summary = next(
+        item
+        for item in after_introducer["uptake_summaries"]
+        if item["identity_reference"] == subject["identity_reference"]
+    )
+    assert sum(item["denominator"] for item in source_summary["strata"]) == baseline_denominator
+    assert sum(item["first_uptake"] for item in source_summary["strata"]) == baseline_first_uptake
+
+    dmitry = _participant(db_session, corpus.id, "Дмитрий")
+    service.create_manual_event(
+        corpus.id,
+        run_id=run_id,
+        event_type="REUSED",
+        subject_scope=subject["subject_scope"],
+        subject_id=subject["subject_id"],
+        reviewer="reviewer-prior",
+        actor_id=dmitry.id,
+        source_revision_id=subject["source_revision_id"],
+        source_start_codepoint=subject["source_start_codepoint"],
+        source_end_codepoint=subject["source_end_codepoint"],
+        event_at=datetime(2026, 1, 1, 8, 59, 30, tzinfo=UTC),
+    )
+    carla = _participant(db_session, corpus.id, "Карла")
+    service.create_manual_event(
+        corpus.id,
+        run_id=run_id,
+        event_type="REUSED",
+        subject_scope=subject["subject_scope"],
+        subject_id=subject["subject_id"],
+        reviewer="reviewer-censor",
+        actor_id=carla.id,
+        source_revision_id=subject["source_revision_id"],
+        source_start_codepoint=subject["source_start_codepoint"],
+        source_end_codepoint=subject["source_end_codepoint"],
+        event_at=datetime(2030, 1, 1, tzinfo=UTC),
+    )
+
+    refreshed = service.payload(corpus.id, run_id=run_id)
+    summary = next(
+        item
+        for item in refreshed["uptake_summaries"]
+        if item["identity_reference"] == subject["identity_reference"]
+    )
+    assert summary["prior_uptake_excluded_actor_count"] >= 1
+    assert summary["introducing_actor_excluded"] is True
+    assert summary["censoring"]["post_censor_reuse_excluded"] >= 1
 
 
 def test_decision_incorporation_requires_reached_unreversed_pinned_decision_and_span(
@@ -520,6 +652,11 @@ def test_decision_incorporation_requires_reached_unreversed_pinned_decision_and_
         event_at=datetime(2026, 1, 1, 9, 5, tzinfo=UTC),
     )
     assert incorporated.decision_outcome_object_id == second_decision.id
+    support = next(
+        item for item in incorporated.evidence if item["kind"] == "DECISION_INCORPORATION_SUPPORT"
+    )
+    assert support["outcome_object_id"] == second_decision.id
+    assert support["uptake_event_id"]
 
 
 def test_knowledge_event_is_immutable(db_session: Session, tmp_path: Path) -> None:

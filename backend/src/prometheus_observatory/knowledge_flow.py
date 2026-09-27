@@ -20,6 +20,7 @@ from .models import (
     Message,
     MessageRevision,
     ObservationWindow,
+    OpportunitySet,
     OutcomeEvent,
     OutcomeObject,
     Participant,
@@ -37,7 +38,7 @@ from .segmentation import SnapshotSegmentationService
 from .semantic_identity import SemanticIdentityService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "knowledge-flow@0.1.0"
+ANALYSIS_VERSION = "knowledge-flow@0.2.0"
 RUN_TYPE = "knowledge-flow"
 
 EVENT_TYPES = {
@@ -247,10 +248,26 @@ class KnowledgeFlowService:
             if participant_id is not None:
                 self._require_participant(corpus_id, participant_id)
 
-        event_evidence = evidence or []
+        event_evidence = list(evidence or [])
         event_alternatives = list(alternatives or [])
         event_uncertainty = dict(uncertainty or {})
         event_exposure_basis = dict(exposure_basis or {"kind": "UNKNOWN"})
+        if source["start"] is not None and source["end"] is not None and source["exact_text"]:
+            exact_span = {
+                "kind": "EXACT_SOURCE_SPAN",
+                "message_id": source["message"].id,
+                "revision_id": source["revision"].id,
+                "start_codepoint": source["start"],
+                "end_codepoint": source["end"],
+            }
+            if not any(
+                item.get("kind") == "EXACT_SOURCE_SPAN"
+                and item.get("revision_id") == exact_span["revision_id"]
+                and item.get("start_codepoint") == exact_span["start_codepoint"]
+                and item.get("end_codepoint") == exact_span["end_codepoint"]
+                for item in event_evidence
+            ):
+                event_evidence.append(exact_span)
 
         if event_type in {"EXPOSED", "ACKNOWLEDGED", "REUSED", "ENDORSED"} and actor_id is None:
             raise ValueError(f"{event_type} event requires an actor")
@@ -266,6 +283,14 @@ class KnowledgeFlowService:
             )
             if not concept_specific:
                 raise ValueError("EXPOSED event requires concept-specific exposure evidence")
+        if event_type == "ACKNOWLEDGED" and review_state == "CONFIRMED" and not any(
+            item.get("kind") == "EXPLICIT_ACKNOWLEDGMENT" for item in event_evidence
+        ):
+            raise ValueError("ACKNOWLEDGED event requires explicit acknowledgment evidence")
+        if event_type == "ENDORSED" and review_state == "CONFIRMED" and not any(
+            item.get("kind") == "EXPLICIT_ENDORSEMENT" for item in event_evidence
+        ):
+            raise ValueError("ENDORSED event requires explicit endorsement evidence")
         if event_type == "TRANSMITTED":
             self._validate_transmission(
                 source_participant_id,
@@ -281,12 +306,19 @@ class KnowledgeFlowService:
                 raise ValueError(
                     "decision incorporation requires an explicitly supplied supporting uptake span"
                 )
-            self._validate_decision_incorporation(
+            supporting_uptake = self._validate_decision_incorporation(
                 run,
                 decision_outcome_object_id,
                 resolved_event_at,
                 source,
                 identity_reference,
+            )
+            event_evidence.append(
+                {
+                    "kind": "DECISION_INCORPORATION_SUPPORT",
+                    "outcome_object_id": decision_outcome_object_id,
+                    "uptake_event_id": supporting_uptake.id,
+                }
             )
         if event_type == "INTRODUCED":
             earlier = self._earlier_identity_mention(
@@ -403,8 +435,8 @@ class KnowledgeFlowService:
                 "temporal ordering alone never creates TRANSMITTED",
                 "INTRODUCED means first observed in the selected window, never global origin",
                 (
-                    "decision incorporation requires a reached DOM-03 decision plus an exact "
-                    "supporting span"
+                    "decision incorporation requires a reached, unreversed DOM-03 decision plus "
+                    "a prior matching uptake span"
                 ),
                 "repeated reuse does not establish institutionalization",
             ],
@@ -467,6 +499,7 @@ class KnowledgeFlowService:
                 )
                 self.session.add(introduction)
                 created += 1
+                prior_sources = [first_source]
                 for mention in group[1:]:
                     source = self._source_context(mention["revision_id"], segmentation.id)
                     event = self._deterministic_event(
@@ -487,17 +520,22 @@ class KnowledgeFlowService:
                             "source_attribution": "UNKNOWN",
                         },
                         alternatives=[
-                            {
-                                "kind": "POSSIBLE_PRIOR_SOURCE",
-                                "participant_id": first_source["message"].sender_id,
-                                "message_id": first_source["message"].id,
-                            },
+                            *[
+                                {
+                                    "kind": "POSSIBLE_PRIOR_SOURCE",
+                                    "participant_id": prior_source["message"].sender_id,
+                                    "message_id": prior_source["message"].id,
+                                    "revision_id": prior_source["revision"].id,
+                                }
+                                for prior_source in prior_sources
+                            ],
                             {"kind": "INDEPENDENT_REINVENTION", "status": "POSSIBLE"},
                             {"kind": "UNOBSERVED_EXTERNAL_SOURCE", "status": "POSSIBLE"},
                         ],
                     )
                     self.session.add(event)
                     created += 1
+                    prior_sources.append(source)
         self.session.flush()
         return created
 
@@ -769,23 +807,13 @@ class KnowledgeFlowService:
         events: list[KnowledgeEvent],
         exposure_evidence: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        windows = self._observation_windows(run)
-        horizon = {
-            "start_at": min(
-                (row.observed_start_at for row in windows if row.observed_start_at is not None),
-                default=None,
-            ),
-            "censor_at": max(
-                (row.censor_at for row in windows if row.censor_at is not None),
-                default=None,
-            ),
-            "basis": "PINNED_OBSERVATION_WINDOWS",
-        }
+        windows = {row.conversation_id: row for row in self._observation_windows(run)}
         introductions = [row for row in events if row.event_type == "INTRODUCED"]
         reuses = [
             row
             for row in events
-            if row.event_type == "REUSED" and row.review.get("state") != "REJECTED"
+            if row.event_type == "REUSED"
+            and row.review.get("state") in {"PROVISIONAL", "CONFIRMED"}
         ]
         exposed = [
             row
@@ -795,6 +823,30 @@ class KnowledgeFlowService:
         result: list[dict[str, Any]] = []
         for intro in introductions:
             identity_key = self._identity_key(intro.identity_reference)
+            intro_at = self._aware(intro.event_at)
+            source_message = (
+                self.session.get(Message, intro.source_message_id)
+                if intro.source_message_id is not None
+                else None
+            )
+            window = (
+                windows.get(source_message.conversation_id)
+                if source_message is not None
+                else None
+            )
+            censor_at = (
+                self._aware(window.censor_at)
+                if window is not None and window.censor_at is not None
+                else None
+            )
+            horizon = {
+                "start_at": intro_at,
+                "window_start_at": window.observed_start_at if window is not None else None,
+                "window_end_at": window.observed_end_at if window is not None else None,
+                "censor_at": censor_at,
+                "observation_window_id": window.id if window is not None else None,
+                "basis": "PINNED_OPPORTUNITY_OBSERVATION_PROFILE",
+            }
             proxy_rows = [
                 row
                 for row in exposure_evidence
@@ -805,23 +857,56 @@ class KnowledgeFlowService:
                 for row in exposed
                 if self._identity_key(row.identity_reference) == identity_key
                 and row.actor_id is not None
+                and self._aware(row.event_at) >= intro_at
+                and (censor_at is None or self._aware(row.event_at) <= censor_at)
             ]
+            identity_reuses = [
+                row for row in reuses if self._identity_key(row.identity_reference) == identity_key
+            ]
+            prior_uptake_actors = {
+                str(row.actor_id)
+                for row in identity_reuses
+                if row.actor_id is not None and self._aware(row.event_at) < intro_at
+            }
+            excluded_actors = set(prior_uptake_actors)
+            if intro.actor_id is not None:
+                excluded_actors.add(str(intro.actor_id))
+            eligible_reuses = [
+                row
+                for row in identity_reuses
+                if row.actor_id is not None
+                and str(row.actor_id) not in excluded_actors
+                and self._aware(row.event_at) > intro_at
+                and (censor_at is None or self._aware(row.event_at) <= censor_at)
+            ]
+            post_censor_reuses = [
+                row
+                for row in identity_reuses
+                if row.actor_id is not None
+                and str(row.actor_id) not in excluded_actors
+                and censor_at is not None
+                and self._aware(row.event_at) > intro_at
+                and self._aware(row.event_at) > censor_at
+            ]
+
             actor_levels: dict[str, str] = {}
             for row in proxy_rows:
                 participant_id = str(row["participant_id"])
+                if participant_id in excluded_actors:
+                    continue
                 level = str(row.get("concept_exposure_level", "UNKNOWN"))
                 current = actor_levels.get(participant_id)
                 if current is None or self._exposure_rank(level) > self._exposure_rank(current):
                     actor_levels[participant_id] = level
             for row in manual_observed:
-                actor_levels[str(row.actor_id)] = "OBSERVED"
+                participant_id = str(row.actor_id)
+                if participant_id not in excluded_actors:
+                    actor_levels[participant_id] = "OBSERVED"
 
-            identity_reuses = [
-                row for row in reuses if self._identity_key(row.identity_reference) == identity_key
-            ]
-            for row in identity_reuses:
-                if row.actor_id is not None and row.actor_id not in actor_levels:
-                    actor_levels[row.actor_id] = "UNKNOWN"
+            for row in eligible_reuses:
+                participant_id = str(row.actor_id)
+                if participant_id not in actor_levels:
+                    actor_levels[participant_id] = "UNKNOWN"
 
             strata = []
             for level in ("OBSERVED", "LIKELY", "POTENTIAL", "UNKNOWN"):
@@ -833,7 +918,7 @@ class KnowledgeFlowService:
                 first_count = 0
                 repeat_count = 0
                 for participant_id in actors:
-                    count = sum(row.actor_id == participant_id for row in identity_reuses)
+                    count = sum(str(row.actor_id) == participant_id for row in eligible_reuses)
                     if count:
                         first_count += 1
                         repeat_count += max(0, count - 1)
@@ -859,16 +944,19 @@ class KnowledgeFlowService:
                     "population_definition": (
                         "actor×concept pairs with concept-specific observed exposure, declared "
                         "episode/opportunity proxies, or observed reuse with unknown exposure; "
-                        "the introducing actor is excluded from the denominator"
+                        "the introducing actor and actors with observed prior reuse are excluded"
                     ),
                     "observation_horizon": horizon,
                     "prior_uptake_exclusion": (
-                        "exclude introducing actor and any actor with observed prior uptake before "
-                        "the selected opportunity; unobserved prior history remains censored"
+                        "exclude introducing actor and any actor with observed REUSED before the "
+                        "selected introduction; unobserved prior history remains censored"
                     ),
+                    "prior_uptake_excluded_actor_count": len(prior_uptake_actors),
+                    "introducing_actor_excluded": intro.actor_id is not None,
                     "censoring": {
-                        "policy": "ObservationWindow.censor_at",
+                        "policy": "pinned ObservationWindow.censor_at",
                         "unknown_prior_history_retained": True,
+                        "post_censor_reuse_excluded": len(post_censor_reuses),
                     },
                     "uptake_event": "REUSED",
                     "strata": strata,
@@ -898,25 +986,35 @@ class KnowledgeFlowService:
                 for item in exposure_evidence
                 if self._identity_key(item["identity_reference"]) == key
             ]
-            event_types = {item.event_type for item in rows}
+            gaps: list[str] = []
+            reused = [
+                item
+                for item in rows
+                if item.event_type == "REUSED"
+                and item.review.get("state") in {"PROVISIONAL", "CONFIRMED"}
+            ]
+            if reused and not any(
+                item.event_type == "EXPOSED" and item.review.get("state") == "CONFIRMED"
+                for item in rows
+            ):
+                gaps.append("concept_specific_observed_exposure_unavailable")
+            if any(item.exposure_level == "UNKNOWN" for item in reused):
+                gaps.append("prior_exposure_unknown_for_reuse")
+            if any(item.uncertainty.get("source_attribution") == "UNKNOWN" for item in reused):
+                gaps.append("source_attribution_unknown_for_reuse")
+            if any(
+                alternative.get("kind") == "PRIOR_HISTORY"
+                and alternative.get("status") != "COMPLETE"
+                for item in rows
+                for alternative in item.alternatives
+            ):
+                gaps.append("prior_history_incomplete_or_unknown")
             traces.append(
                 {
                     "identity_reference": rows[0].identity_reference,
                     "events": [self._event_payload(item) for item in rows],
                     "opportunities_and_exposure": exposure,
-                    "gaps": [
-                        name
-                        for name, present in (
-                            ("observed_concept_exposure", "EXPOSED" in event_types),
-                            ("endorsement", "ENDORSED" in event_types),
-                            ("transmission", "TRANSMITTED" in event_types),
-                            (
-                                "decision_incorporation",
-                                "INCORPORATED_INTO_DECISION" in event_types,
-                            ),
-                        )
-                        if not present
-                    ],
+                    "gaps": gaps,
                     "alternatives": [
                         alternative
                         for item in rows
@@ -1041,7 +1139,7 @@ class KnowledgeFlowService:
         event_at: datetime,
         source: dict[str, Any],
         identity_reference: dict[str, Any],
-    ) -> None:
+    ) -> KnowledgeEvent:
         if outcome_object_id is None:
             raise ValueError("decision incorporation requires a DOM-03 decision object")
         outcome = self.session.get(OutcomeObject, outcome_object_id)
@@ -1091,8 +1189,8 @@ class KnowledgeFlowService:
                     .order_by(KnowledgeEvent.event_at, KnowledgeEvent.id)
                 )
                 if self._identity_key(row.identity_reference) == identity_key
-                and self._aware(row.event_at) <= self._aware(event_at)
-                and row.review.get("state") not in {"REJECTED", "ABSTAIN"}
+                and self._aware(row.event_at) < self._aware(event_at)
+                and row.review.get("state") in {"PROVISIONAL", "CONFIRMED"}
             ),
             None,
         )
@@ -1100,6 +1198,7 @@ class KnowledgeFlowService:
             raise ValueError(
                 "decision incorporation requires a prior uptake event matching the supporting span"
             )
+        return uptake
 
     def _earlier_identity_mention(
         self,
@@ -1153,11 +1252,31 @@ class KnowledgeFlowService:
         return result
 
     def _observation_windows(self, run: AnalysisRun) -> list[ObservationWindow]:
-        return list(
+        opportunity_set = self.session.get(
+            OpportunitySet,
+            str(run.configuration["opportunity_set_id"]),
+        )
+        if opportunity_set is None:
+            raise LookupError("pinned opportunity set not found")
+        profile_ids = sorted(set(opportunity_set.observation_profile_ids.values()))
+        if not profile_ids:
+            return []
+        profiles = list(
             self.session.scalars(
-                select(ObservationWindow).where(ObservationWindow.snapshot_id == run.snapshot_id)
+                select(SourceCompletenessProfile).where(SourceCompletenessProfile.id.in_(profile_ids))
             )
         )
+        if len(profiles) != len(profile_ids):
+            raise LookupError("pinned observation profile not found")
+        window_ids = [profile.observation_window_id for profile in profiles]
+        windows = list(
+            self.session.scalars(
+                select(ObservationWindow).where(ObservationWindow.id.in_(window_ids))
+            )
+        )
+        if len(windows) != len(set(window_ids)):
+            raise LookupError("pinned observation window not found")
+        return windows
 
     def _source_context(self, revision_id: str, segmentation_run_id: str) -> dict[str, Any]:
         revision = self.session.get(MessageRevision, revision_id)

@@ -917,14 +917,14 @@ def capability_inventory() -> CapabilityInventory:
                 "declared actor-concept uptake denominators without forcing a diffusion funnel."
             ),
             implementation_evidence=[
-                "knowledge_flow.py@0.1.0",
+                "knowledge_flow.py@0.2.0",
                 "KnowledgeEvent",
                 "POST /api/corpora/{corpus_id}/knowledge-flow-runs",
                 "GET /api/corpora/{corpus_id}/knowledge-flow",
                 "POST /api/corpora/{corpus_id}/knowledge-events",
             ],
             tests=["test_knowledge_flow.py"],
-            producer="knowledge-flow@0.1.0",
+            producer="knowledge-flow@0.2.0",
             configuration=(
                 "exact/reviewed semantic identity and segmentation are pinned per run; OBS-02 "
                 "risk sets are opportunity provenance only; source-native replies remain message-"
@@ -932,8 +932,9 @@ def capability_inventory() -> CapabilityInventory:
                 "creates provisional INTRODUCED/REUSED records only; human-reviewed EXPOSED needs "
                 "concept-specific evidence; transmission needs explicit source-recipient "
                 "attribution; decision incorporation pins a DOM-03 reached decision and a prior "
-                "matching uptake span; descriptive uptake rates split observed/proxy/unknown "
-                "denominators and first/repeat uptake"
+                "matching prior uptake span; descriptive uptake rates use pinned observation "
+                "windows, exclude prior-uptake/introducing actors and post-censor reuse, and split "
+                "observed/proxy/unknown denominators plus first/repeat uptake"
             ),
             dependencies=[
                 "RUN-02-B1",
@@ -944,7 +945,7 @@ def capability_inventory() -> CapabilityInventory:
             ],
             tranche="D",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,

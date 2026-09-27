@@ -853,13 +853,19 @@ export type KnowledgeUptakeSummary = {
   population_definition: string
   observation_horizon: {
     start_at: string | null
+    window_start_at: string | null
+    window_end_at: string | null
     censor_at: string | null
+    observation_window_id: string | null
     basis: string
   }
   prior_uptake_exclusion: string
+  prior_uptake_excluded_actor_count: number
+  introducing_actor_excluded: boolean
   censoring: {
     policy: string
     unknown_prior_history_retained: boolean
+    post_censor_reuse_excluded: number
   }
   uptake_event: 'REUSED'
   strata: Array<{

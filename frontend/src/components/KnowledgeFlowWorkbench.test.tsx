@@ -22,7 +22,7 @@ const identity = {
 
 const artifact: KnowledgeFlowArtifact = {
   schema: 'hetaira.knowledge-flow.v1',
-  analysis_version: 'knowledge-flow@0.1.0',
+  analysis_version: 'knowledge-flow@0.2.0',
   run: {
     id: 'knowledge-run',
     snapshot_id: 'snapshot-1',
@@ -83,7 +83,7 @@ const artifact: KnowledgeFlowArtifact = {
           exposure_level: 'UNKNOWN',
           exposure_basis: { kind: 'FIRST_OBSERVED_IN_SELECTED_WINDOW' },
           uncertainty: { global_intellectual_origin: 'NOT_ESTABLISHED' },
-          producer: 'knowledge-flow@0.1.0',
+          producer: 'knowledge-flow@0.2.0',
           review: { state: 'PROVISIONAL' },
           evidence: [],
           alternatives: [
@@ -110,7 +110,7 @@ const artifact: KnowledgeFlowArtifact = {
           exposure_level: 'UNKNOWN',
           exposure_basis: { kind: 'UNKNOWN_PRIOR_EXPOSURE' },
           uncertainty: { source_attribution: 'UNKNOWN' },
-          producer: 'knowledge-flow@0.1.0',
+          producer: 'knowledge-flow@0.2.0',
           review: { state: 'PROVISIONAL' },
           evidence: [],
           alternatives: [{ kind: 'POSSIBLE_PRIOR_SOURCE' }],
@@ -145,7 +145,11 @@ const artifact: KnowledgeFlowArtifact = {
           endorsement_claim: false,
         },
       ],
-      gaps: ['observed_concept_exposure', 'endorsement', 'transmission', 'decision_incorporation'],
+      gaps: [
+        'concept_specific_observed_exposure_unavailable',
+        'prior_exposure_unknown_for_reuse',
+        'source_attribution_unknown_for_reuse',
+      ],
       alternatives: [
         { kind: 'INDEPENDENT_REINVENTION', status: 'POSSIBLE' },
         { kind: 'UNOBSERVED_EXTERNAL_SOURCE', status: 'POSSIBLE' },
@@ -158,14 +162,20 @@ const artifact: KnowledgeFlowArtifact = {
       introduced_event_id: 'event-1',
       population_definition: 'actor×concept pairs with declared exposure provenance',
       observation_horizon: {
-        start_at: '2026-01-01T08:00:00+00:00',
+        start_at: '2026-01-01T09:00:00+00:00',
+        window_start_at: '2026-01-01T08:00:00+00:00',
+        window_end_at: '2026-01-01T18:00:00+00:00',
         censor_at: '2026-01-01T18:00:00+00:00',
-        basis: 'PINNED_OBSERVATION_WINDOWS',
+        observation_window_id: 'window-1',
+        basis: 'PINNED_OPPORTUNITY_OBSERVATION_PROFILE',
       },
       prior_uptake_exclusion: 'exclude actors with observed prior uptake',
+      prior_uptake_excluded_actor_count: 0,
+      introducing_actor_excluded: true,
       censoring: {
-        policy: 'ObservationWindow.censor_at',
+        policy: 'pinned ObservationWindow.censor_at',
         unknown_prior_history_retained: true,
+        post_censor_reuse_excluded: 0,
       },
       uptake_event: 'REUSED',
       strata: [
@@ -207,7 +217,7 @@ function renderWorkbench() {
   )
 }
 
-test('shows interaction evidence, trace gaps, alternatives and separated uptake strata', async () => {
+test('shows interaction evidence, evidence limits, alternatives and separated uptake strata', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(artifact), {
     status: 200,
     headers: { 'Content-Type': 'application/json' },
@@ -217,7 +227,7 @@ test('shows interaction evidence, trace gaps, alternatives and separated uptake 
 
   expect(await screen.findByText(/OBSERVED message interaction · concept exposure UNKNOWN/i)).toBeVisible()
   expect(screen.getByText(/LIKELY concept-exposure proxy/i)).toBeVisible()
-  expect(screen.getByText(/observed_concept_exposure.*endorsement.*decision_incorporation/i)).toBeVisible()
+  expect(screen.getByText(/prior_exposure_unknown_for_reuse.*source_attribution_unknown_for_reuse/i)).toBeVisible()
   expect(screen.getByText(/INDEPENDENT_REINVENTION.*UNOBSERVED_EXTERNAL_SOURCE/i)).toBeVisible()
   expect(screen.getByText(/actor×concept pairs with declared exposure provenance/i)).toBeVisible()
   expect(screen.getByText(/descriptive observed reuse rate · not an influence probability/i)).toBeVisible()

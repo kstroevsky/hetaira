@@ -24,7 +24,9 @@ function identityLabel(reference: Record<string, unknown>) {
 function alternativeLabel(value: Record<string, unknown>) {
   const kind = String(value.kind ?? value.status ?? 'alternative')
   const status = value.status ? ` · ${String(value.status)}` : ''
-  return `${kind}${status}`
+  const participant = value.participant_id ? ` · participant ${short(value.participant_id, 8)}` : ''
+  const message = value.message_id ? ` · message ${short(value.message_id, 8)}` : ''
+  return `${kind}${status}${participant}${message}`
 }
 
 function exposureLabel(item: KnowledgeExposureEvidence) {
@@ -50,6 +52,15 @@ function TraceCard({ trace }: { trace: KnowledgeTrace }) {
               {event.review.state ? String(event.review.state) : 'unreviewed'} ·{' '}
               {new Date(event.event_at).toLocaleString('ru-RU')}
             </small>
+            <small>
+              {event.actor_id ? `actor ${short(event.actor_id, 8)} · ` : ''}
+              {event.source_participant_id ? `source ${short(event.source_participant_id, 8)} · ` : ''}
+              {event.recipient_id ? `recipient ${short(event.recipient_id, 8)} · ` : ''}
+              source message {short(event.source_message_id, 8)}
+              {event.decision_outcome_object_id
+                ? ` · decision ${short(event.decision_outcome_object_id, 8)}`
+                : ''}
+            </small>
           </div>
         ))}
       </div>
@@ -67,8 +78,8 @@ function TraceCard({ trace }: { trace: KnowledgeTrace }) {
         )}
       </section>
       <section className="knowledge-gaps">
-        <strong>Visible gaps</strong>
-        <p>{trace.gaps.length ? trace.gaps.join(' · ') : 'none in recorded trace'}</p>
+        <strong>Evidence limitations</strong>
+        <p>{trace.gaps.length ? trace.gaps.join(' · ') : 'none identified for recorded events'}</p>
       </section>
       <section>
         <strong>Competing explanations / sources</strong>
@@ -106,10 +117,15 @@ function UptakeCard({ summary }: { summary: KnowledgeUptakeSummary }) {
       </div>
       <p>{summary.population_definition}</p>
       <small>
-        horizon {summary.observation_horizon.start_at ?? 'unknown'} →{' '}
-        {summary.observation_horizon.censor_at ?? 'unknown'} · censoring {summary.censoring.policy}
+        uptake horizon {summary.observation_horizon.start_at ?? 'unknown'} →{' '}
+        {summary.observation_horizon.censor_at ?? 'unknown'} · window{' '}
+        {short(summary.observation_horizon.observation_window_id, 10)} · censoring {summary.censoring.policy}
       </small>
       <small>{summary.prior_uptake_exclusion}</small>
+      <small>
+        excluded prior actors {summary.prior_uptake_excluded_actor_count} · post-censor reuse{' '}
+        {summary.censoring.post_censor_reuse_excluded}
+      </small>
       <small>descriptive observed reuse rate · not an influence probability</small>
     </article>
   )
@@ -186,7 +202,7 @@ export function KnowledgeFlowWorkbench({ corpusId }: { corpusId: string }) {
 
       <section className="knowledge-section" aria-label="Knowledge traces">
         <div className="knowledge-section-title">
-          <div><span>TRACE</span><h2>Idea → evidence → uptake → decision</h2></div>
+          <div><span>TRACE</span><h2>Identity → source → evidence → recorded events</h2></div>
           <small>{artifact.traces.length} identities</small>
         </div>
         <div className="knowledge-trace-list">
