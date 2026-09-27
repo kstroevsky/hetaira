@@ -64,6 +64,15 @@ def test_corpus_graph_keeps_source_reply_and_provisional_rankings_separate(
     result = ConversationGraphService(db_session).graph(corpus.id, run_id=run.id)
 
     assert run.status == "completed"
+    assert run.configuration["candidate_limit"] == 40
+    assert run.configuration["result_limit"] == 5
+    assert run.configuration["gap_hours"] == 8
+    assert run.configuration["candidate_policy"]["proposal_eligibility"] == {
+        "source_native_reply_target_takes_precedence": True,
+        "inferred_rank": 1,
+        "minimum_lexical_similarity": 0.15,
+        "score_semantics": "operational_threshold_not_probability",
+    }
     assert len(result["explicit_replies"]) == 1
     explicit = result["explicit_replies"][0]
     assert explicit["relation_type"] == "REPLIES_TO"
@@ -314,6 +323,89 @@ def test_discourse_rule_evidence_keeps_repeated_unicode_cues_minimal() -> None:
     assert evidence["object_type"] == "message"
     assert evidence["object_id"] == target.message_id
     assert evidence["revision_id"] == target.revision_id
+    assert answer["structural_basis"] == [
+        "target_contains_question_mark",
+        "source_contains_no_question_mark",
+        "source_has_at_least_two_tokens",
+    ]
+
+
+def test_structural_discourse_rule_does_not_fabricate_highlighted_evidence() -> None:
+    source = MessageRow(
+        message_id="source",
+        conversation_id="conversation",
+        external_id="2",
+        revision_id="source-revision",
+        sender_id="sender",
+        sent_at=datetime.now(UTC),
+        text="Redis deploy работает стабильно после исправления",
+        text_hash="source-hash",
+        reply_to_external_id="1",
+    )
+    target = MessageRow(
+        message_id="target",
+        conversation_id="conversation",
+        external_id="1",
+        revision_id="target-revision",
+        sender_id="target-sender",
+        sent_at=datetime.now(UTC) - timedelta(minutes=1),
+        text="Redis работает",
+        text_hash="target-hash",
+        reply_to_external_id=None,
+    )
+
+    proposal = next(
+        item
+        for item in ConversationGraphService._discourse_proposals(source, target, 0.5)
+        if item["relation_type"] == "ELABORATES"
+    )
+
+    assert proposal["evidence"] == []
+    assert proposal["structural_basis"] == [
+        "positive_lexical_overlap",
+        "source_token_count_exceeds_target",
+    ]
+
+
+def test_discourse_cue_offsets_hash_exact_mixed_script_text_after_emoji() -> None:
+    source = MessageRow(
+        message_id="source",
+        conversation_id="conversation",
+        external_id="2",
+        revision_id="source-revision",
+        sender_id="sender",
+        sent_at=datetime.now(UTC),
+        text='🙂 deploy готов — он написал «ОК», потом окей.',
+        text_hash="source-hash",
+        reply_to_external_id="1",
+    )
+    target = MessageRow(
+        message_id="target",
+        conversation_id="conversation",
+        external_id="1",
+        revision_id="target-revision",
+        sender_id="target-sender",
+        sent_at=datetime.now(UTC) - timedelta(minutes=1),
+        text="deploy готов",
+        text_hash="target-hash",
+        reply_to_external_id=None,
+    )
+
+    proposal = next(
+        item
+        for item in ConversationGraphService._discourse_proposals(source, target, 0.5)
+        if item["relation_type"] == "ACKNOWLEDGES"
+    )
+    reconstructed = [
+        source.text[item["start_codepoint"] : item["end_codepoint"]]
+        for item in proposal["evidence"]
+    ]
+
+    assert reconstructed == ["ОК", "окей"]
+    assert all(
+        text_hash(exact) == evidence["exact_text_hash"]
+        for exact, evidence in zip(reconstructed, proposal["evidence"], strict=True)
+    )
 
 
 def test_negative_agreement_is_not_also_an_acceptance_relation() -> None:
