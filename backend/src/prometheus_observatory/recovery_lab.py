@@ -48,6 +48,7 @@ from .semantic_state import (
     ANALYSIS_VERSION as SEMANTIC_ANALYSIS_VERSION,
 )
 from .semantic_state import (
+    SEMANTIC_WINDOW_RECOVERY_ENGINE,
     STATE_FEATURES,
     SemanticStateService,
 )
@@ -58,7 +59,7 @@ from .statistical_synthesis import (
     StatisticalSynthesisService,
 )
 
-LABORATORY_VERSION = "recovery-lab@0.2.0"
+LABORATORY_VERSION = "recovery-lab@0.3.0"
 SCENARIO_VERSION = "recovery-scenario@0.2.0"
 REPORT_VERSION = "recovery-report@0.2.0"
 CONTRACT_VERSION = "recovery-contract@0.2.0"
@@ -93,7 +94,26 @@ def _template(
 def _effective_input_from_dgp(
     dgp_parameters: dict[str, Any], repetitions: int
 ) -> tuple[int, str]:
-    for key in ("event_count", "sample_size", "time_points", "actors"):
+    left_messages = dgp_parameters.get("left_distinct_messages")
+    right_messages = dgp_parameters.get("right_distinct_messages")
+    if (
+        isinstance(left_messages, int)
+        and not isinstance(left_messages, bool)
+        and left_messages > 0
+        and isinstance(right_messages, int)
+        and not isinstance(right_messages, bool)
+        and right_messages > 0
+    ):
+        return (
+            (left_messages + right_messages) * repetitions,
+            "synthetic_left_right_distinct_messages_times_declared_repetitions",
+        )
+    for key in (
+        "event_count",
+        "sample_size",
+        "time_points",
+        "actors",
+    ):
         value = dgp_parameters.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and value > 0:
             return (
@@ -427,6 +447,69 @@ REFERENCE_SCENARIOS: dict[str, dict[str, Any]] = {
         observation={"actor_dropout_probability": 0.12},
         estimator={"method": "leiden_modularity", "analysis_version": NETWORK_ANALYSIS_VERSION},
         truth={"community_assignment": "first_half_vs_second_half"},
+    ),
+    "semantic-apd-stationary-adequate": _template(
+        SEMANTIC_WINDOW_RECOVERY_ENGINE,
+        conditions=["stationary", "no_effect"],
+        dgp={
+            "left_occurrences": 24,
+            "right_occurrences": 24,
+            "left_distinct_messages": 16,
+            "right_distinct_messages": 16,
+            "left_distinct_participants": 4,
+            "right_distinct_participants": 4,
+            "left_prototype_probabilities": [0.75, 0.25],
+            "right_prototype_probabilities": [0.75, 0.25],
+        },
+        observation={"message_vectors_missing_probability": 0.0},
+        estimator={
+            "method": "bounded_exact_pairwise_cosine",
+            "analysis_version": SEMANTIC_ANALYSIS_VERSION,
+            "vector_unit": "distinct_message_containing_term",
+        },
+        truth={"expected_average_pairwise_cosine_distance": 0.375},
+    ),
+    "semantic-apd-shift-adequate": _template(
+        SEMANTIC_WINDOW_RECOVERY_ENGINE,
+        conditions=["weak_effects"],
+        dgp={
+            "left_occurrences": 24,
+            "right_occurrences": 24,
+            "left_distinct_messages": 16,
+            "right_distinct_messages": 16,
+            "left_distinct_participants": 4,
+            "right_distinct_participants": 4,
+            "left_prototype_probabilities": [0.8, 0.2],
+            "right_prototype_probabilities": [0.3, 0.7],
+        },
+        observation={"message_vectors_missing_probability": 0.0},
+        estimator={
+            "method": "bounded_exact_pairwise_cosine",
+            "analysis_version": SEMANTIC_ANALYSIS_VERSION,
+            "vector_unit": "distinct_message_containing_term",
+        },
+        truth={"expected_average_pairwise_cosine_distance": 0.62},
+    ),
+    "semantic-apd-sparse-support": _template(
+        SEMANTIC_WINDOW_RECOVERY_ENGINE,
+        conditions=["short_histories"],
+        dgp={
+            "left_occurrences": 4,
+            "right_occurrences": 3,
+            "left_distinct_messages": 3,
+            "right_distinct_messages": 2,
+            "left_distinct_participants": 2,
+            "right_distinct_participants": 1,
+            "left_prototype_probabilities": [0.8, 0.2],
+            "right_prototype_probabilities": [0.3, 0.7],
+        },
+        observation={"message_vectors_missing_probability": 0.0},
+        estimator={
+            "method": "bounded_exact_pairwise_cosine",
+            "analysis_version": SEMANTIC_ANALYSIS_VERSION,
+            "vector_unit": "distinct_message_containing_term",
+        },
+        truth={"expected_average_pairwise_cosine_distance": 0.62},
     ),
     "hawkes-fitted-model-required": _template(
         "hawkes_timing",
@@ -1628,6 +1711,8 @@ class RecoveryLabService:
             return self._receiver_null(scenario, seed)
         if scenario.engine == "community":
             return self._community(scenario, seed)
+        if scenario.engine == SEMANTIC_WINDOW_RECOVERY_ENGINE:
+            return self._semantic_change_apd(scenario, seed)
         if scenario.engine == "hawkes_timing":
             return {
                 "seed": seed,
@@ -1640,6 +1725,83 @@ class RecoveryLabService:
                 ],
             }
         raise ValueError(f"unsupported recovery engine: {scenario.engine}")
+
+    @staticmethod
+    def _semantic_change_apd(scenario: SimulationScenario, seed: int) -> dict[str, Any]:
+        rng = np.random.default_rng(seed)
+        dgp = scenario.dgp_parameters
+        observation = scenario.observation_process
+        left_probabilities = np.asarray(dgp["left_prototype_probabilities"], dtype=float)
+        right_probabilities = np.asarray(dgp["right_prototype_probabilities"], dtype=float)
+        if (
+            left_probabilities.shape != (2,)
+            or right_probabilities.shape != (2,)
+            or not np.isclose(left_probabilities.sum(), 1.0)
+            or not np.isclose(right_probabilities.sum(), 1.0)
+        ):
+            return {
+                "seed": seed,
+                "status": "unavailable",
+                "reason": "semantic_apd_requires_two_normalized_prototype_probabilities_per_window",
+                "metrics": {},
+            }
+        left_messages = int(dgp["left_distinct_messages"])
+        right_messages = int(dgp["right_distinct_messages"])
+        if left_messages < 1 or right_messages < 1:
+            return {
+                "seed": seed,
+                "status": "unavailable",
+                "reason": "semantic_apd_requires_messages_in_both_windows",
+                "metrics": {},
+            }
+        prototypes = np.asarray([[1.0, 0.0], [0.0, 1.0]], dtype=float)
+        left_indices = rng.choice(2, size=left_messages, p=left_probabilities)
+        right_indices = rng.choice(2, size=right_messages, p=right_probabilities)
+        missing_probability = float(observation.get("message_vectors_missing_probability", 0.0))
+        left_vectors = [
+            prototypes[index]
+            for index in left_indices
+            if rng.random() >= missing_probability
+        ]
+        right_vectors = [
+            prototypes[index]
+            for index in right_indices
+            if rng.random() >= missing_probability
+        ]
+        if not left_vectors or not right_vectors:
+            return {
+                "seed": seed,
+                "status": "unavailable",
+                "reason": "semantic_apd_message_vectors_missing_in_one_or_both_windows",
+                "metrics": {},
+                "sample_size": min(len(left_vectors), len(right_vectors)),
+            }
+        estimated = SemanticStateService._bounded_exact_apd(left_vectors, right_vectors)
+        truth = float(scenario.truth["expected_average_pairwise_cosine_distance"])
+        return {
+            "seed": seed,
+            "status": "available",
+            "converged": True,
+            "sample_size": min(len(left_vectors), len(right_vectors)),
+            "metrics": {
+                "estimated_apd": estimated,
+                "apd_bias": estimated - truth,
+                "apd_absolute_error": abs(estimated - truth),
+            },
+            "support": {
+                "left": {
+                    "occurrences": int(dgp["left_occurrences"]),
+                    "distinct_messages": left_messages,
+                    "distinct_participants": int(dgp["left_distinct_participants"]),
+                },
+                "right": {
+                    "occurrences": int(dgp["right_occurrences"]),
+                    "distinct_messages": right_messages,
+                    "distinct_participants": int(dgp["right_distinct_participants"]),
+                },
+            },
+            "truth": {"average_pairwise_cosine_distance": truth},
+        }
 
     @staticmethod
     def _receiver_choice(scenario: SimulationScenario, seed: int) -> dict[str, Any]:
@@ -2212,6 +2374,22 @@ class RecoveryLabService:
             value = scenario.dgp_parameters.get(key)
             if isinstance(value, (int, float)):
                 observations[key] = value
+        semantic_support_pairs = {
+            "minimum_occurrences": ("left_occurrences", "right_occurrences"),
+            "minimum_distinct_messages": (
+                "left_distinct_messages",
+                "right_distinct_messages",
+            ),
+            "minimum_distinct_participants": (
+                "left_distinct_participants",
+                "right_distinct_participants",
+            ),
+        }
+        for observation_key, (left_key, right_key) in semantic_support_pairs.items():
+            left_value = scenario.dgp_parameters.get(left_key)
+            right_value = scenario.dgp_parameters.get(right_key)
+            if isinstance(left_value, (int, float)) and isinstance(right_value, (int, float)):
+                observations[observation_key] = min(left_value, right_value)
         sample_sizes = [
             item["sample_size"]
             for item in repetitions

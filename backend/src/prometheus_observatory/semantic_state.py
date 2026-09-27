@@ -61,6 +61,7 @@ from .validity import provisional_validity_report
 ANALYSIS_VERSION = "semantic-state-dynamics@0.13.0"
 SEMANTIC_WINDOW_POLICY_VERSION = "adjacent-calendar-months@0.1.0"
 SEMANTIC_WINDOW_ELIGIBILITY_VERSION = "semantic-window-eligibility-lab01-pending@0.2.0"
+SEMANTIC_WINDOW_RECOVERY_ENGINE = "semantic_change_apd"
 SEMANTIC_SPECIFICATION_FAMILY_VERSION = "semantic-change-window-family@0.1.0"
 SEMANTIC_SPECIFICATION_ARTIFACT_VERSION = "0.1.0"
 SEMANTIC_POPULATION_SELECTOR_VERSION = "semantic-state-population@0.1.0"

@@ -52,6 +52,7 @@ def test_reference_scenarios_cover_required_recovery_conditions() -> None:
         "hmm",
         "receiver_null",
         "community",
+        "semantic_change_apd",
         "hawkes_timing",
     } <= {item["engine"] for item in templates}
     conditions = {condition for item in templates for condition in item["conditions"]}
@@ -326,6 +327,54 @@ def test_contract_binds_complete_development_grid_to_one_held_out_manifest(
         for scenario in payload["scenarios"]
         for outcome in scenario["result_summary"]["repetition_outcomes"]
     )
+
+
+def test_semantic_apd_recovery_freezes_support_minima_and_passes_held_out_grid(
+    db_session: Session,
+) -> None:
+    corpus, _snapshot = make_corpus(db_session)
+    service = RecoveryLabService(db_session)
+    template_ids = [
+        "semantic-apd-stationary-adequate",
+        "semantic-apd-shift-adequate",
+        "semantic-apd-sparse-support",
+    ]
+    development = [service.run_template(corpus.id, template_id) for template_id in template_ids]
+    assert all(report.metrics["apd_absolute_error_n"] > 0 for report in development)
+    assert all(report.metrics["availability_rate"] == 1.0 for report in development)
+    first_run = db_session.get(AnalysisRun, development[0].analysis_run_id)
+    assert first_run is not None
+    assert first_run.configuration["resource_preflight"]["estimated_input"]["basis"] == (
+        "synthetic_left_right_distinct_messages_times_declared_repetitions"
+    )
+
+    # Deliberately permissive values verify freezing and held-out wiring. The laboratory does not
+    # supply production defaults; real thresholds must be selected from development evidence.
+    support_rules = {
+        "minimum_occurrences": {"operator": ">=", "value": 1.0},
+        "minimum_distinct_messages": {"operator": ">=", "value": 1.0},
+        "minimum_distinct_participants": {"operator": ">=", "value": 1.0},
+    }
+    contract = service.freeze_contract(
+        corpus.id,
+        development_report_ids=[report.id for report in development],
+        recovery_tolerances={"apd_absolute_error_mean": {"operator": "<=", "value": 1.0}},
+        sample_eligibility_rules=support_rules,
+    )
+    assert contract.engine == "semantic_change_apd"
+    assert contract.sample_eligibility_rules == support_rules
+    assert contract.interpretation_scope["development_grid"]["coverage_status"] == "complete"
+    assert contract.interpretation_scope["development_grid"]["scenario_template_ids"] == sorted(
+        template_ids
+    )
+
+    held_out = service.evaluate_held_out_manifest(corpus.id, contract.id)
+    assert held_out.evidence_status == "held_out_manifest_passed"
+    assert held_out.contract_evaluation["status"] == "passed_for_held_out_manifest"
+    assert held_out.sample_eligibility_rules == support_rules
+    assert held_out.metrics["passed_member_count"] == len(template_ids)
+    for observations in held_out.eligibility_observations["members"].values():
+        assert set(support_rules) <= set(observations)
 
 
 def test_sample_eligibility_failure_is_not_misreported_as_recovery_failure(
