@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.availability import (
+    KNOWN,
     NOT_APPLICABLE,
     UNKNOWN,
     feature_available_at,
@@ -101,6 +102,10 @@ def add_feature(
     values: list[float],
     *,
     force_unknown: bool = False,
+    fit_status: str = NOT_APPLICABLE,
+    force_known_available_at: bool = False,
+    support_end_offset: timedelta | None = None,
+    computed_at_offset: timedelta | None = None,
 ) -> None:
     source_availability = revision_availability(session, membership.revision_id)
     input_status = UNKNOWN if force_unknown else source_availability.status
@@ -108,8 +113,17 @@ def add_feature(
     availability_status, available_at = feature_available_at(
         input_status=input_status,
         input_available_at=input_available_at,
-        fit_status=NOT_APPLICABLE,
+        fit_status=fit_status,
         fit_available_at=None,
+    )
+    if force_known_available_at and input_available_at is not None:
+        availability_status = KNOWN
+        available_at = input_available_at
+    support_end_at = source_availability.event_at + (support_end_offset or timedelta())
+    computed_at = (
+        available_at + computed_at_offset
+        if computed_at_offset is not None and available_at is not None
+        else run.created_at
     )
     session.add(
         MessageFeature(
@@ -127,12 +141,12 @@ def add_feature(
             input_available_at=input_available_at,
             input_availability_status=input_status,
             fit_available_at=None,
-            fit_availability_status=NOT_APPLICABLE,
+            fit_availability_status=fit_status,
             available_at=available_at,
             availability_status=availability_status,
             support_start_at=source_availability.event_at,
-            support_end_at=source_availability.event_at,
-            computed_at=run.created_at,
+            support_end_at=support_end_at,
+            computed_at=computed_at,
             availability_provenance={"input": source_availability.provenance},
         )
     )
@@ -312,6 +326,106 @@ def test_predictive_resolution_can_use_available_prefix_of_larger_feature_set(
     assert prefix.status == "resolved"
     assert utc(prefix.available_at) == utc(first.available_at)
     assert utc(prefix.available_at) <= utc(first.available_at)
+
+
+def test_predictive_resolution_checks_fit_provenance_even_when_available_at_is_known(
+    db_session: Session, tmp_path: Path
+) -> None:
+    _corpus, snapshot, run, memberships = feature_context(db_session, tmp_path)
+    add_feature(
+        db_session,
+        snapshot,
+        run,
+        memberships[0],
+        "a" * 64,
+        [1.0, 0.0],
+        fit_status=UNKNOWN,
+        force_known_available_at=True,
+    )
+    feature = db_session.scalar(select(MessageFeature).where(MessageFeature.run_id == run.id))
+    assert feature is not None
+    assert feature.available_at is not None
+    manifest = commit_manifest(
+        FeatureDependencyRegistry(db_session), snapshot, run, "encoder-a", "a" * 64
+    )
+
+    resolution = FeatureDependencyRegistry(db_session).resolve(
+        snapshot.id,
+        FeatureRequirement(
+            feature_type="sentence_embedding",
+            feature_set_id=manifest.id,
+            prediction_time=feature.available_at,
+        ),
+    )
+
+    assert resolution.status == "unavailable"
+    assert resolution.reason == "feature_fit_availability_unknown_at_prediction_time"
+
+
+def test_predictive_resolution_rejects_fit_support_from_after_prediction_time(
+    db_session: Session, tmp_path: Path
+) -> None:
+    _corpus, snapshot, run, memberships = feature_context(db_session, tmp_path)
+    add_feature(
+        db_session,
+        snapshot,
+        run,
+        memberships[0],
+        "a" * 64,
+        [1.0, 0.0],
+        support_end_offset=timedelta(days=1),
+    )
+    feature = db_session.scalar(select(MessageFeature).where(MessageFeature.run_id == run.id))
+    assert feature is not None
+    assert feature.available_at is not None
+    manifest = commit_manifest(
+        FeatureDependencyRegistry(db_session), snapshot, run, "encoder-a", "a" * 64
+    )
+
+    resolution = FeatureDependencyRegistry(db_session).resolve(
+        snapshot.id,
+        FeatureRequirement(
+            feature_type="sentence_embedding",
+            feature_set_id=manifest.id,
+            prediction_time=feature.available_at,
+        ),
+    )
+
+    assert resolution.status == "unavailable"
+    assert resolution.reason == "feature_fit_support_after_prediction_time"
+
+
+def test_predictive_resolution_allows_late_computation_of_historical_inputs(
+    db_session: Session, tmp_path: Path
+) -> None:
+    _corpus, snapshot, run, memberships = feature_context(db_session, tmp_path)
+    add_feature(
+        db_session,
+        snapshot,
+        run,
+        memberships[0],
+        "a" * 64,
+        [1.0, 0.0],
+        computed_at_offset=timedelta(days=365),
+    )
+    feature = db_session.scalar(select(MessageFeature).where(MessageFeature.run_id == run.id))
+    assert feature is not None
+    assert feature.available_at is not None
+    manifest = commit_manifest(
+        FeatureDependencyRegistry(db_session), snapshot, run, "encoder-a", "a" * 64
+    )
+
+    resolution = FeatureDependencyRegistry(db_session).resolve(
+        snapshot.id,
+        FeatureRequirement(
+            feature_type="sentence_embedding",
+            feature_set_id=manifest.id,
+            prediction_time=feature.available_at,
+        ),
+    )
+
+    assert resolution.status == "resolved"
+    assert utc(resolution.computed_at) > utc(feature.available_at)
 
 
 def test_registry_never_mixes_producers_or_silently_selects_an_ambiguous_set(

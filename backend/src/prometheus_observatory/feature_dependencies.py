@@ -262,18 +262,22 @@ class FeatureDependencyRegistry:
                     availability=availability,
                 )
             else:
-                available_at = utc(manifest.available_at)
-                if manifest.availability_status != KNOWN or available_at is None:
+                reason = self._predictive_availability_reason(
+                    input_status=manifest.input_availability_status,
+                    input_available_at=manifest.max_input_available_at,
+                    fit_status=manifest.fit_availability_status,
+                    fit_available_at=manifest.max_fit_available_at,
+                    availability_status=manifest.availability_status,
+                    available_at=manifest.available_at,
+                    support_start_at=manifest.support_start_at,
+                    support_end_at=manifest.support_end_at,
+                    prediction_time=prediction_time,
+                )
+                if reason is not None:
                     return self._resolution(
                         manifest,
                         status="unavailable",
-                        reason="feature_availability_unknown_at_prediction_time",
-                    )
-                if prediction_time is None or available_at > prediction_time:
-                    return self._resolution(
-                        manifest,
-                        status="unavailable",
-                        reason="feature_available_after_prediction_time",
+                        reason=reason,
                     )
         return self._resolution(manifest, status="resolved")
 
@@ -305,18 +309,78 @@ class FeatureDependencyRegistry:
         if set(by_revision) != required:
             return "feature_set_missing_required_as_of_revisions", None
         availability = self._availability_summary(features)
-        if any(
-            feature.availability_status != KNOWN or utc(feature.available_at) is None
-            for feature in features
-        ):
-            return "feature_availability_unknown_at_prediction_time", availability
-        if any(
-            available_at > prediction_time
-            for feature in features
-            if (available_at := utc(feature.available_at)) is not None
-        ):
-            return "feature_available_after_prediction_time", availability
+        for feature in features:
+            reason = self._predictive_availability_reason(
+                input_status=feature.input_availability_status,
+                input_available_at=feature.input_available_at,
+                fit_status=feature.fit_availability_status,
+                fit_available_at=feature.fit_available_at,
+                availability_status=feature.availability_status,
+                available_at=feature.available_at,
+                support_start_at=feature.support_start_at,
+                support_end_at=feature.support_end_at,
+                prediction_time=prediction_time,
+            )
+            if reason is not None:
+                return reason, availability
         return None, availability
+
+    @staticmethod
+    def _predictive_availability_reason(
+        *,
+        input_status: str | None,
+        input_available_at: datetime | None,
+        fit_status: str | None,
+        fit_available_at: datetime | None,
+        availability_status: str | None,
+        available_at: datetime | None,
+        support_start_at: datetime | None,
+        support_end_at: datetime | None,
+        prediction_time: datetime | None,
+    ) -> str | None:
+        """Validate every provenance clock needed for a forward-time feature claim.
+
+        ``computed_at`` is deliberately absent: a feature may be recomputed today as a valid
+        replay of historical inputs. What matters is when its source evidence and fitted state
+        were available, and which event-time support the fitted state consumed.
+        """
+        if prediction_time is None:
+            return "prediction_time_is_required_for_as_of_feature_resolution"
+        prediction_at = utc(prediction_time)
+        if prediction_at is None:
+            return "prediction_time_is_required_for_as_of_feature_resolution"
+
+        input_at = utc(input_available_at)
+        if input_status != KNOWN or input_at is None:
+            return "feature_availability_unknown_at_prediction_time"
+        if input_at > prediction_at:
+            return "feature_available_after_prediction_time"
+
+        if fit_status == NOT_APPLICABLE:
+            if fit_available_at is not None:
+                return "feature_fit_availability_inconsistent"
+        elif fit_status != KNOWN:
+            return "feature_fit_availability_unknown_at_prediction_time"
+        else:
+            fit_at = utc(fit_available_at)
+            if fit_at is None:
+                return "feature_fit_availability_unknown_at_prediction_time"
+            if fit_at > prediction_at:
+                return "feature_fit_available_after_prediction_time"
+
+        support_start = utc(support_start_at)
+        support_end = utc(support_end_at)
+        if support_start is None or support_end is None or support_start > support_end:
+            return "feature_fit_support_unknown_at_prediction_time"
+        if support_end > prediction_at:
+            return "feature_fit_support_after_prediction_time"
+
+        feature_available = utc(available_at)
+        if availability_status != KNOWN or feature_available is None:
+            return "feature_availability_unknown_at_prediction_time"
+        if feature_available > prediction_at:
+            return "feature_available_after_prediction_time"
+        return None
 
     @staticmethod
     def _resolution(
