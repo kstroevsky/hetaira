@@ -5,7 +5,8 @@ import heapq
 import json
 import re
 from collections import Counter, defaultdict
-from datetime import UTC, datetime
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
@@ -31,7 +32,10 @@ from .models import (
     Message,
     MessageRevision,
     Participant,
+    ReferenceDriftCheck,
+    ReferenceDriftProtocol,
     SnapshotMessageRevision,
+    SplitUnitPolicy,
     new_id,
 )
 from .ontology import RunStatus
@@ -70,9 +74,15 @@ RARE_CUES = {
 
 
 class AnnotationWorkbenchService:
-    def __init__(self, session: Session) -> None:
+    def __init__(
+        self,
+        session: Session,
+        *,
+        now: Callable[[], datetime] | None = None,
+    ) -> None:
         self.session = session
         self.settings = get_settings()
+        self._now = now or (lambda: datetime.now(UTC))
 
     def create_reference_pilot(self, corpus_id: str) -> AnnotationSet:
         corpus = self.session.get(Corpus, corpus_id)
@@ -97,6 +107,7 @@ class AnnotationWorkbenchService:
             double_annotation_fraction=0.3,
             required_tasks=list(GOLD_TASKS),
             judgment_protocol="blind_ab_final_v1",
+            split_policy_required=False,
         )
 
     def create_conversation_graph_reference(self, corpus_id: str) -> AnnotationSet:
@@ -111,7 +122,7 @@ class AnnotationWorkbenchService:
         if snapshot is None:
             raise LookupError("corpus snapshot not found")
         slug = re.sub(r"[^a-z0-9а-яё]+", "-", corpus.name.casefold()).strip("-")
-        return self.create_set(
+        annotation_set = self.create_set(
             corpus_id=corpus.id,
             snapshot_id=snapshot.id,
             name=f"{slug}-conversation-graph-reference-v1",
@@ -122,7 +133,43 @@ class AnnotationWorkbenchService:
             double_annotation_fraction=0,
             required_tasks=list(CONVERSATION_GRAPH_TASKS),
             judgment_protocol="single_final_reference_v1",
+            split_policy_required=True,
         )
+        if annotation_set.sampling_spec.get("split_policy_state") != "frozen":
+            units = list(
+                self.session.scalars(
+                    select(AnnotationUnit).where(
+                        AnnotationUnit.annotation_set_id == annotation_set.id
+                    )
+                )
+            )
+            conversation_by_unit = {
+                unit.id: self.session.get(Message, unit.object_id).conversation_id
+                for unit in units
+            }
+            self.freeze_split_unit_policies(
+                annotation_set.id,
+                [
+                    {
+                        "task": task,
+                        "generalization_target": "unseen_conversation",
+                        "independence_unit": "conversation",
+                        "grouping_keys": ["conversation_id"],
+                        "unit_groups": {
+                            unit_id: {"conversation_id": [conversation_id]}
+                            for unit_id, conversation_id in conversation_by_unit.items()
+                        },
+                        "source_versions": {
+                            "snapshot_id": annotation_set.snapshot_id,
+                            "codebook_artifact_hash": annotation_set.codebook_artifact_hash,
+                        },
+                        "identity_versions": {},
+                        "claim_scope": "unseen_conversation",
+                    }
+                    for task in CONVERSATION_GRAPH_TASKS
+                ],
+            )
+        return annotation_set
 
     def create_set(
         self,
@@ -137,6 +184,7 @@ class AnnotationWorkbenchService:
         double_annotation_fraction: float = 0,
         required_tasks: list[str] | None = None,
         judgment_protocol: str = "legacy_review",
+        split_policy_required: bool = False,
     ) -> AnnotationSet:
         corpus = self.session.get(Corpus, corpus_id)
         snapshot = self.session.get(CorpusSnapshot, snapshot_id)
@@ -164,7 +212,8 @@ class AnnotationWorkbenchService:
         )
         if existing is not None:
             if existing.status == "draft":
-                self._rebalance_splits(existing)
+                if not existing.sampling_spec.get("split_policy_required"):
+                    self._rebalance_splits(existing)
                 self._assign_double_annotation(existing)
                 self._create_task_judgments(existing)
                 self.session.commit()
@@ -191,7 +240,7 @@ class AnnotationWorkbenchService:
                 "codebook_artifact_hash": artifact_hash,
                 "resource_preflight": resource_preflight,
             },
-            started_at=datetime.now(UTC),
+            started_at=self._now(),
         )
         annotation_set = AnnotationSet(
             id=new_id(),
@@ -214,6 +263,8 @@ class AnnotationWorkbenchService:
                 "double_annotation_fraction": double_annotation_fraction,
                 "required_tasks": required_tasks,
                 "judgment_protocol": judgment_protocol,
+                "split_policy_required": split_policy_required,
+                "split_policy_state": "required_unfrozen" if split_policy_required else "legacy",
                 "context_policy": {
                     "previous_turns": 3,
                     "reply_target": True,
@@ -262,7 +313,14 @@ class AnnotationWorkbenchService:
             )
             self.session.add(annotation_unit)
         self.session.flush()
-        self._rebalance_splits(annotation_set)
+        if split_policy_required:
+            annotation_set.sampling_spec = {
+                **annotation_set.sampling_spec,
+                "split_strategy": "typed-policy-pending",
+                "actual_split_counts": {"pending": len(candidates)},
+            }
+        else:
+            self._rebalance_splits(annotation_set)
         self._assign_double_annotation(annotation_set)
         self._create_task_judgments(annotation_set)
         self.session.commit()
@@ -273,6 +331,7 @@ class AnnotationWorkbenchService:
         if annotation_set.sampling_spec.get("judgment_protocol") in {
             "blind_ab_final_v1",
             "single_final_reference_v1",
+            "blind_repeat_v1",
         }:
             return self._judgment_statistics(annotation_set)
         units = list(
@@ -532,6 +591,663 @@ class AnnotationWorkbenchService:
             ),
         }
         return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+    def create_reference_drift_protocol(
+        self,
+        annotation_set_id: str,
+        *,
+        original_slot: str,
+        sample_size: int,
+        seed: str,
+        washout_period_seconds: int,
+        cadence_seconds: int,
+        first_repeat_after: datetime,
+        repeated_codebook_key: str | None = None,
+        repeated_codebook_version: str | None = None,
+    ) -> ReferenceDriftProtocol:
+        source_set = self._set(annotation_set_id)
+        if source_set.status != "frozen":
+            raise ValueError("reference drift requires a frozen source reference set")
+        if original_slot not in JUDGMENT_SLOTS:
+            raise ValueError("original_slot must be A, B, or FINAL")
+        if sample_size <= 0:
+            raise ValueError("sample_size must be chosen explicitly and be positive")
+        if washout_period_seconds <= 0:
+            raise ValueError("washout_period_seconds must be chosen explicitly and be positive")
+        if cadence_seconds <= 0:
+            raise ValueError("cadence_seconds must be chosen explicitly and be positive")
+        if first_repeat_after.tzinfo is None or first_repeat_after.utcoffset() is None:
+            raise ValueError("first_repeat_after must include an explicit timezone")
+        first_repeat_after = first_repeat_after.astimezone(UTC)
+        repeated_codebook_key = repeated_codebook_key or source_set.codebook_key
+        repeated_codebook_version = repeated_codebook_version or source_set.codebook_version
+        _release, repeated_artifact_hash = release_identity(
+            self.session, repeated_codebook_key, repeated_codebook_version
+        )
+        if self.session.get(CodebookArtifact, repeated_artifact_hash) is None:
+            register_codebooks(self.session)
+
+        source_units = {
+            unit.id: unit
+            for unit in self.session.scalars(
+                select(AnnotationUnit).where(
+                    AnnotationUnit.annotation_set_id == source_set.id,
+                    AnnotationUnit.split != "test",
+                )
+            )
+        }
+        if not source_units:
+            raise ValueError("no non-held-out reference units are eligible for sentinels")
+        judgments = list(
+            self.session.scalars(
+                select(GoldTaskJudgment).where(
+                    GoldTaskJudgment.annotation_set_id == source_set.id,
+                    GoldTaskJudgment.unit_id.in_(source_units),
+                    GoldTaskJudgment.slot == original_slot,
+                    GoldTaskJudgment.status != "NOT_ANNOTATED",
+                    GoldTaskJudgment.annotator.is_not(None),
+                    GoldTaskJudgment.submitted_at.is_not(None),
+                )
+            )
+        )
+        grouped: dict[tuple[str, str], list[GoldTaskJudgment]] = defaultdict(list)
+        for judgment in judgments:
+            if judgment.annotator is None or judgment.submitted_at is None:
+                continue
+            grouped[(judgment.unit_id, judgment.annotator)].append(judgment)
+        eligible_groups = sorted(
+            grouped.items(),
+            key=lambda item: hashlib.sha256(
+                f"{seed}:{item[0][0]}:{item[0][1]}".encode()
+            ).hexdigest(),
+        )
+        if sample_size > len(eligible_groups):
+            raise ValueError(
+                "requested sentinel sample exceeds eligible non-held-out unit/annotator groups"
+            )
+        selected = eligible_groups[:sample_size]
+        latest_original_submission = max(
+            judgment.submitted_at
+            for _key, group_judgments in selected
+            for judgment in group_judgments
+            if judgment.submitted_at is not None
+        )
+        earliest_allowed = self._utc(latest_original_submission) + timedelta(
+            seconds=washout_period_seconds
+        )
+        if first_repeat_after < earliest_allowed:
+            raise ValueError(
+                "first_repeat_after violates the chosen washout period for the sentinel sample"
+            )
+
+        protocol_id = new_id()
+        repeat_run = AnalysisRun(
+            id=new_id(),
+            snapshot_id=source_set.snapshot_id,
+            run_type="reference-drift-repeat",
+            status=RunStatus.RUNNING,
+            progress=0,
+            configuration={
+                "purpose": "blinded_reference_drift_repeat",
+                "source_annotation_set_id": source_set.id,
+                "reference_drift_protocol_id": protocol_id,
+                "original_slot": original_slot,
+                "repeated_codebook_key": repeated_codebook_key,
+                "repeated_codebook_version": repeated_codebook_version,
+                "repeated_codebook_artifact_hash": repeated_artifact_hash,
+            },
+            started_at=self._now(),
+        )
+        repeat_set = AnnotationSet(
+            id=new_id(),
+            corpus_id=source_set.corpus_id,
+            snapshot_id=source_set.snapshot_id,
+            analysis_run_id=repeat_run.id,
+            name=f"internal-reference-drift-{protocol_id}",
+            language=source_set.language,
+            codebook_key=repeated_codebook_key,
+            codebook_version=repeated_codebook_version,
+            codebook_artifact_hash=repeated_artifact_hash,
+            status="draft",
+            target_size=len(selected),
+            sampling_spec={
+                "purpose": "reference_drift_repeat",
+                "hidden_from_reference_listing": True,
+                "judgment_protocol": "blind_repeat_v1",
+                "required_tasks": sorted(
+                    {judgment.task for _key, group in selected for judgment in group}
+                ),
+                "context_policy": source_set.sampling_spec.get("context_policy", {}),
+                "source_annotation_set_id": source_set.id,
+                "reference_drift_protocol_id": protocol_id,
+                "split_policy_required": False,
+                "split_policy_state": "not_applicable_sentinel_repeat",
+                "evaluation_eligible": False,
+            },
+        )
+        self.session.add_all([repeat_run, repeat_set])
+        self.session.flush()
+
+        sentinel_manifest: list[dict[str, Any]] = []
+        for ordinal, ((source_unit_id, annotator), group_judgments) in enumerate(selected):
+            source_unit = source_units[source_unit_id]
+            repeat_unit = AnnotationUnit(
+                id=new_id(),
+                annotation_set_id=repeat_set.id,
+                object_type=source_unit.object_type,
+                object_id=source_unit.object_id,
+                revision_id=source_unit.revision_id,
+                group_id=source_unit.group_id,
+                ordinal=ordinal,
+                split="development",
+                strata=dict(source_unit.strata),
+                status="pending",
+            )
+            self.session.add(repeat_unit)
+            self.session.flush()
+            pairs: list[dict[str, Any]] = []
+            for original in sorted(group_judgments, key=lambda item: item.task):
+                repeat_judgment = GoldTaskJudgment(
+                    id=new_id(),
+                    annotation_set_id=repeat_set.id,
+                    unit_id=repeat_unit.id,
+                    task=original.task,
+                    slot="A",
+                    stage="drift_repeat_blind",
+                    status="NOT_ANNOTATED",
+                    provenance={
+                        "snapshot_id": repeat_set.snapshot_id,
+                        "codebook_key": repeated_codebook_key,
+                        "codebook_version": repeated_codebook_version,
+                        "codebook_artifact_hash": repeated_artifact_hash,
+                        "judgment_protocol": "blind_repeat_v1",
+                    },
+                )
+                self.session.add(repeat_judgment)
+                pairs.append(
+                    {
+                        "task": original.task,
+                        "original_judgment_id": original.id,
+                        "repeat_judgment_id": repeat_judgment.id,
+                    }
+                )
+            sentinel_manifest.append(
+                {
+                    "source_unit_id": source_unit.id,
+                    "repeat_unit_id": repeat_unit.id,
+                    "source_revision_id": source_unit.revision_id,
+                    "source_object_id": source_unit.object_id,
+                    "original_annotator_identity": annotator,
+                    "original_slot": original_slot,
+                    "source_split": source_unit.split,
+                    "judgment_pairs": pairs,
+                }
+            )
+        protocol_payload = {
+            "source_annotation_set_id": source_set.id,
+            "repeat_annotation_set_id": repeat_set.id,
+            "seed": seed,
+            "original_codebook_key": source_set.codebook_key,
+            "original_codebook_version": source_set.codebook_version,
+            "original_codebook_artifact_hash": source_set.codebook_artifact_hash,
+            "repeated_codebook_key": repeated_codebook_key,
+            "repeated_codebook_version": repeated_codebook_version,
+            "repeated_codebook_artifact_hash": repeated_artifact_hash,
+            "washout_period_seconds": washout_period_seconds,
+            "cadence_seconds": cadence_seconds,
+            "first_repeat_after": first_repeat_after.isoformat(),
+            "original_slot": original_slot,
+            "sentinel_manifest": sentinel_manifest,
+        }
+        manifest_hash = hashlib.sha256(
+            json.dumps(protocol_payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        protocol = ReferenceDriftProtocol(
+            id=protocol_id,
+            source_annotation_set_id=source_set.id,
+            repeat_annotation_set_id=repeat_set.id,
+            seed=seed,
+            original_codebook_key=source_set.codebook_key,
+            original_codebook_version=source_set.codebook_version,
+            original_codebook_artifact_hash=source_set.codebook_artifact_hash,
+            repeated_codebook_key=repeated_codebook_key,
+            repeated_codebook_version=repeated_codebook_version,
+            repeated_codebook_artifact_hash=repeated_artifact_hash,
+            washout_period_seconds=washout_period_seconds,
+            cadence_seconds=cadence_seconds,
+            first_repeat_after=first_repeat_after,
+            sentinel_manifest=sentinel_manifest,
+            manifest_hash=manifest_hash,
+            frozen_at=self._now(),
+        )
+        self.session.add(protocol)
+        self.session.commit()
+        return protocol
+
+    def next_blind_reference_item(
+        self,
+        annotation_set_id: str,
+        *,
+        annotator: str,
+        at: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        source_set = self._set(annotation_set_id)
+        annotator = annotator.strip()
+        if not annotator:
+            raise ValueError("blind queue requires an explicit annotator identity")
+        now = at or self._now()
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("blind queue time must include a timezone")
+        now = now.astimezone(UTC)
+        protocols = list(
+            self.session.scalars(
+                select(ReferenceDriftProtocol)
+                .where(
+                    ReferenceDriftProtocol.source_annotation_set_id == source_set.id,
+                    ReferenceDriftProtocol.first_repeat_after <= now,
+                )
+                .order_by(ReferenceDriftProtocol.first_repeat_after, ReferenceDriftProtocol.id)
+            )
+        )
+        for protocol in protocols:
+            for entry in protocol.sentinel_manifest:
+                if entry.get("original_annotator_identity") != annotator:
+                    continue
+                repeat_unit_id = str(entry["repeat_unit_id"])
+                pending = (
+                    self.session.scalar(
+                        select(func.count())
+                        .select_from(GoldTaskJudgment)
+                        .where(
+                            GoldTaskJudgment.unit_id == repeat_unit_id,
+                            GoldTaskJudgment.status == "NOT_ANNOTATED",
+                        )
+                    )
+                    or 0
+                )
+                if not pending:
+                    continue
+                context = self.unit_context(repeat_unit_id, "A")
+                return {
+                    key: value
+                    for key, value in context.items()
+                    if key not in {"annotation_set_id", "split", "strata"}
+                }
+        if source_set.status != "draft":
+            return None
+        self._require_split_policy_frozen(source_set)
+        normal_judgment = self.session.scalar(
+            select(GoldTaskJudgment)
+            .where(
+                GoldTaskJudgment.annotation_set_id == source_set.id,
+                GoldTaskJudgment.slot.in_(["A", "B"]),
+                GoldTaskJudgment.status == "NOT_ANNOTATED",
+            )
+            .order_by(GoldTaskJudgment.created_at, GoldTaskJudgment.id)
+        )
+        if normal_judgment is None:
+            return None
+        context = self.unit_context(normal_judgment.unit_id, normal_judgment.slot)
+        return {
+            key: value
+            for key, value in context.items()
+            if key not in {"annotation_set_id", "split", "strata"}
+        }
+
+    def reference_drift_pair(
+        self,
+        protocol_id: str,
+        repeated_judgment_id: str,
+    ) -> dict[str, Any]:
+        protocol = self.session.get(ReferenceDriftProtocol, protocol_id)
+        repeated = self.session.get(GoldTaskJudgment, repeated_judgment_id)
+        if protocol is None or repeated is None:
+            raise LookupError("reference drift protocol or repeated judgment not found")
+        pair_entry = next(
+            (
+                pair
+                for entry in protocol.sentinel_manifest
+                for pair in entry.get("judgment_pairs", [])
+                if pair.get("repeat_judgment_id") == repeated.id
+            ),
+            None,
+        )
+        if pair_entry is None:
+            raise ValueError("repeated judgment does not belong to this drift protocol")
+        if repeated.status == "NOT_ANNOTATED" or repeated.submitted_at is None:
+            raise ValueError(
+                "paired results remain hidden until the repeat is independently submitted"
+            )
+        original = self.session.get(GoldTaskJudgment, str(pair_entry["original_judgment_id"]))
+        if original is None or original.status == "NOT_ANNOTATED" or original.submitted_at is None:
+            raise RuntimeError("reference drift original judgment is incomplete")
+        original_annotations = self._judgment_annotations(original.id)
+        repeated_annotations = self._judgment_annotations(repeated.id)
+        exact_match = self._judgment_signature(
+            original, original_annotations
+        ) == self._judgment_signature(
+            repeated,
+            repeated_annotations,
+        )
+        original_endpoints = self._judgment_endpoint_signature(original_annotations)
+        repeated_endpoints = self._judgment_endpoint_signature(repeated_annotations)
+        endpoint_match = (
+            original_endpoints == repeated_endpoints
+            if original_endpoints is not None or repeated_endpoints is not None
+            else None
+        )
+        original_submitted_at = self._utc(original.submitted_at)
+        repeated_submitted_at = self._utc(repeated.submitted_at)
+        first_repeat_after = self._utc(protocol.first_repeat_after)
+        earliest_allowed = original_submitted_at + timedelta(
+            seconds=protocol.washout_period_seconds
+        )
+        next_cycle = first_repeat_after + timedelta(seconds=protocol.cadence_seconds)
+        eligibility_reasons: list[str] = []
+        if (
+            repeated_submitted_at < earliest_allowed
+            or repeated_submitted_at < first_repeat_after
+        ):
+            eligibility_reasons.append("washout_not_met")
+        if repeated_submitted_at >= next_cycle:
+            eligibility_reasons.append("scheduled_repetition_missed")
+        if repeated.annotator != original.annotator:
+            eligibility_reasons.append("annotator_identity_changed")
+        return {
+            "protocol_id": protocol.id,
+            "original_judgment": self._judgment_payload(original),
+            "repeated_judgment": self._judgment_payload(repeated),
+            "washout_period_seconds": protocol.washout_period_seconds,
+            "original_codebook_version": (
+                f"{protocol.original_codebook_key}@{protocol.original_codebook_version}"
+            ),
+            "repeated_codebook_version": (
+                f"{protocol.repeated_codebook_key}@{protocol.repeated_codebook_version}"
+            ),
+            "original_annotator_identity": original.annotator,
+            "repeated_annotator_identity": repeated.annotator,
+            "exact_match": exact_match,
+            "endpoint_match": endpoint_match,
+            "eligibility_status": "ELIGIBLE" if not eligibility_reasons else "INELIGIBLE",
+            "eligibility_reasons": eligibility_reasons,
+        }
+
+    def finalize_reference_drift_check(
+        self,
+        protocol_id: str,
+        repeated_judgment_id: str,
+        *,
+        disagreement_reason: str | None,
+    ) -> ReferenceDriftCheck:
+        existing = self.session.scalar(
+            select(ReferenceDriftCheck).where(
+                ReferenceDriftCheck.protocol_id == protocol_id,
+                ReferenceDriftCheck.repeated_judgment_id == repeated_judgment_id,
+            )
+        )
+        if existing is not None:
+            return existing
+        pair = self.reference_drift_pair(protocol_id, repeated_judgment_id)
+        disagreement = disagreement_reason.strip() if disagreement_reason else None
+        if (pair["exact_match"] is False or pair["endpoint_match"] is False) and not disagreement:
+            raise ValueError("a disagreement reason is required after paired results are revealed")
+        original_payload = pair["original_judgment"]
+        repeated_payload = pair["repeated_judgment"]
+        repeated = self.session.get(GoldTaskJudgment, repeated_judgment_id)
+        if repeated is None or repeated.submitted_at is None:
+            raise RuntimeError("submitted repeated judgment disappeared")
+        payload = {
+            "protocol_id": protocol_id,
+            "original_judgment_id": original_payload["id"],
+            "repeated_judgment_id": repeated_payload["id"],
+            "washout_period_seconds": pair["washout_period_seconds"],
+            "original_codebook_version": pair["original_codebook_version"],
+            "repeated_codebook_version": pair["repeated_codebook_version"],
+            "original_annotator_identity": pair["original_annotator_identity"],
+            "repeated_annotator_identity": pair["repeated_annotator_identity"],
+            "eligibility_status": pair["eligibility_status"],
+            "exact_match": pair["exact_match"],
+            "endpoint_match": pair["endpoint_match"],
+            "disagreement_reason": disagreement,
+            "repeated_submitted_at": repeated.submitted_at.isoformat(),
+            "eligibility_reasons": pair["eligibility_reasons"],
+        }
+        content_hash = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        check = ReferenceDriftCheck(
+            id=new_id(),
+            protocol_id=protocol_id,
+            original_judgment_id=str(original_payload["id"]),
+            repeated_judgment_id=str(repeated_payload["id"]),
+            washout_period_seconds=int(pair["washout_period_seconds"]),
+            original_codebook_version=str(pair["original_codebook_version"]),
+            repeated_codebook_version=str(pair["repeated_codebook_version"]),
+            original_annotator_identity=str(pair["original_annotator_identity"]),
+            repeated_annotator_identity=(
+                str(pair["repeated_annotator_identity"])
+                if pair["repeated_annotator_identity"] is not None
+                else None
+            ),
+            eligibility_status=str(pair["eligibility_status"]),
+            exact_match=bool(pair["exact_match"]),
+            endpoint_match=pair["endpoint_match"],
+            disagreement_reason=disagreement,
+            repeated_submitted_at=repeated.submitted_at,
+            content_hash=content_hash,
+        )
+        self.session.add(check)
+        self.session.commit()
+        return check
+
+    def record_missed_reference_drift_checks(
+        self,
+        protocol_id: str,
+        *,
+        at: datetime | None = None,
+    ) -> list[ReferenceDriftCheck]:
+        protocol = self.session.get(ReferenceDriftProtocol, protocol_id)
+        if protocol is None:
+            raise LookupError("reference drift protocol not found")
+        now = at or self._now()
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("drift check time must include a timezone")
+        now = now.astimezone(UTC)
+        cycle_end = self._utc(protocol.first_repeat_after) + timedelta(
+            seconds=protocol.cadence_seconds
+        )
+        if now < cycle_end:
+            return []
+        created: list[ReferenceDriftCheck] = []
+        for entry in protocol.sentinel_manifest:
+            for pair in entry.get("judgment_pairs", []):
+                repeated = self.session.get(GoldTaskJudgment, str(pair["repeat_judgment_id"]))
+                if repeated is None or repeated.status != "NOT_ANNOTATED":
+                    continue
+                existing = self.session.scalar(
+                    select(ReferenceDriftCheck).where(
+                        ReferenceDriftCheck.protocol_id == protocol.id,
+                        ReferenceDriftCheck.original_judgment_id
+                        == str(pair["original_judgment_id"]),
+                        ReferenceDriftCheck.eligibility_status == "INCOMPLETE",
+                    )
+                )
+                if existing is not None:
+                    continue
+                original = self.session.get(
+                    GoldTaskJudgment, str(pair["original_judgment_id"])
+                )
+                if original is None or original.annotator is None:
+                    raise RuntimeError("reference drift original judgment is missing")
+                payload = {
+                    "protocol_id": protocol.id,
+                    "original_judgment_id": original.id,
+                    "repeated_judgment_id": None,
+                    "eligibility_status": "INCOMPLETE",
+                    "reason": "scheduled_repetition_missed",
+                    "cycle_end": cycle_end.isoformat(),
+                }
+                check = ReferenceDriftCheck(
+                    id=new_id(),
+                    protocol_id=protocol.id,
+                    original_judgment_id=original.id,
+                    repeated_judgment_id=None,
+                    washout_period_seconds=protocol.washout_period_seconds,
+                    original_codebook_version=(
+                        f"{protocol.original_codebook_key}@{protocol.original_codebook_version}"
+                    ),
+                    repeated_codebook_version=None,
+                    original_annotator_identity=original.annotator,
+                    repeated_annotator_identity=None,
+                    eligibility_status="INCOMPLETE",
+                    exact_match=None,
+                    endpoint_match=None,
+                    disagreement_reason="scheduled_repetition_missed",
+                    repeated_submitted_at=None,
+                    content_hash=hashlib.sha256(
+                        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+                    ).hexdigest(),
+                )
+                self.session.add(check)
+                created.append(check)
+        self.session.commit()
+        return created
+
+    def reference_drift_summary(self, protocol_id: str) -> dict[str, Any]:
+        protocol = self.session.get(ReferenceDriftProtocol, protocol_id)
+        if protocol is None:
+            raise LookupError("reference drift protocol not found")
+        checks = list(
+            self.session.scalars(
+                select(ReferenceDriftCheck)
+                .where(ReferenceDriftCheck.protocol_id == protocol.id)
+                .order_by(ReferenceDriftCheck.created_at, ReferenceDriftCheck.id)
+            )
+        )
+        eligible = [check for check in checks if check.eligibility_status == "ELIGIBLE"]
+
+        def stability(rows: list[ReferenceDriftCheck]) -> dict[str, Any]:
+            endpoint_rows = [row for row in rows if row.endpoint_match is not None]
+            return {
+                "eligible_repeated_units": len(rows),
+                "exact_matches": sum(row.exact_match is True for row in rows),
+                "exact_stability": (
+                    sum(row.exact_match is True for row in rows) / len(rows) if rows else None
+                ),
+                "endpoint_comparable": len(endpoint_rows),
+                "endpoint_matches": sum(row.endpoint_match is True for row in endpoint_rows),
+                "endpoint_stability": (
+                    sum(row.endpoint_match is True for row in endpoint_rows) / len(endpoint_rows)
+                    if endpoint_rows
+                    else None
+                ),
+            }
+
+        within_codebook = [
+            check
+            for check in eligible
+            if check.original_annotator_identity == check.repeated_annotator_identity
+            and check.original_codebook_version == check.repeated_codebook_version
+        ]
+        codebook_revision = [
+            check
+            for check in eligible
+            if check.original_annotator_identity == check.repeated_annotator_identity
+            and check.original_codebook_version != check.repeated_codebook_version
+        ]
+        reviewer_changed = [
+            check
+            for check in checks
+            if check.repeated_judgment_id is not None
+            and check.original_annotator_identity != check.repeated_annotator_identity
+        ]
+        return {
+            "schema": "hetaira.reference-drift-report.v1",
+            "protocol_id": protocol.id,
+            "source_annotation_set_id": protocol.source_annotation_set_id,
+            "manifest_hash": protocol.manifest_hash,
+            "sentinel_units": len(protocol.sentinel_manifest),
+            "completed_checks": sum(check.repeated_judgment_id is not None for check in checks),
+            "eligible_checks": len(eligible),
+            "ineligible_checks": sum(check.eligibility_status == "INELIGIBLE" for check in checks),
+            "incomplete_checks": sum(check.eligibility_status == "INCOMPLETE" for check in checks),
+            "within_annotator_within_codebook": stability(within_codebook),
+            "within_annotator_before_after_codebook_revision": stability(codebook_revision),
+            "reviewer_changed": {
+                "count": len(reviewer_changed),
+                "pooled_with_intra_rater_stability": False,
+            },
+            "disagreements": [
+                {
+                    "check_id": check.id,
+                    "original_judgment_id": check.original_judgment_id,
+                    "repeated_judgment_id": check.repeated_judgment_id,
+                    "reason": check.disagreement_reason,
+                    "eligibility_status": check.eligibility_status,
+                }
+                for check in checks
+                if check.disagreement_reason
+            ],
+            "scientific_role": "intra_rater_and_codebook_stability_diagnostic_only",
+            "counts_as_second_independent_human": False,
+            "counts_as_extra_gold": False,
+            "counts_as_scientific_validation": False,
+            "held_out_test_population_used": False,
+        }
+
+    def _judgment_annotations(self, judgment_id: str) -> list[Annotation]:
+        links = list(
+            self.session.scalars(
+                select(GoldJudgmentAnnotation).where(
+                    GoldJudgmentAnnotation.judgment_id == judgment_id
+                )
+            )
+        )
+        return [
+            annotation
+            for link in links
+            if (annotation := self.session.get(Annotation, link.annotation_id)) is not None
+        ]
+
+    @staticmethod
+    def _judgment_endpoint_signature(
+        annotations: list[Annotation],
+    ) -> str | None:
+        endpoint_keys = (
+            "holder_id",
+            "target_id",
+            "target",
+            "proposition_id",
+            "source_id",
+            "source",
+            "target_message_id",
+            "target_message_ids",
+            "source_message_id",
+            "target_revision_id",
+            "target_revision_ids",
+        )
+        rows: list[dict[str, Any]] = []
+        for annotation in annotations:
+            endpoints = {
+                key: annotation.value[key]
+                for key in endpoint_keys
+                if key in annotation.value
+            }
+            if endpoints:
+                rows.append({"kind": annotation.kind, "endpoints": endpoints})
+        if not rows:
+            return None
+        return json.dumps(
+            sorted(rows, key=lambda row: json.dumps(row, sort_keys=True)),
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
+    @staticmethod
+    def _utc(value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
 
     def _candidate_units(
         self, snapshot_id: str, target_size: int, seed: str
@@ -794,6 +1510,7 @@ class AnnotationWorkbenchService:
         annotation_set = self._set(unit.annotation_set_id)
         if annotation_set.status != "draft":
             raise ValueError("frozen annotation sets cannot be modified")
+        self._require_split_policy_frozen(annotation_set)
         revision = self.session.get(MessageRevision, unit.revision_id)
         if revision is None:
             raise RuntimeError("annotation unit revision is missing")
@@ -822,7 +1539,7 @@ class AnnotationWorkbenchService:
                 "model_provider": "human",
                 "model": annotator,
                 "analysis_run_id": annotation_set.analysis_run_id,
-                "created_at": datetime.now(UTC).isoformat(),
+                "created_at": self._now().isoformat(),
             },
         )
         self.session.add(annotation)
@@ -866,6 +1583,7 @@ class AnnotationWorkbenchService:
         annotation_set = self._set(unit.annotation_set_id)
         if annotation_set.status != "draft":
             raise ValueError("frozen annotation sets cannot be modified")
+        self._require_split_policy_frozen(annotation_set)
         judgment = self.session.scalar(
             select(GoldTaskJudgment).where(
                 GoldTaskJudgment.unit_id == unit.id,
@@ -942,7 +1660,7 @@ class AnnotationWorkbenchService:
                     "analysis_run_id": annotation_set.analysis_run_id,
                     "judgment_slot": slot,
                     "judgment_stage": judgment.stage,
-                    "created_at": datetime.now(UTC).isoformat(),
+                    "created_at": self._now().isoformat(),
                 },
             )
             self.session.add(annotation)
@@ -965,7 +1683,7 @@ class AnnotationWorkbenchService:
             )
         judgment.status = status
         judgment.annotator = annotator
-        judgment.submitted_at = datetime.now(UTC)
+        judgment.submitted_at = self._now()
         judgment.provenance = {
             **judgment.provenance,
             "annotator": annotator,
@@ -1240,7 +1958,7 @@ class AnnotationWorkbenchService:
             annotation_id=annotation_id,
             decision=decision,
             reviewer=reviewer,
-            reviewed_at=datetime.now(UTC),
+            reviewed_at=self._now(),
         )
         self.session.add(review)
         if link is not None:
@@ -1280,6 +1998,7 @@ class AnnotationWorkbenchService:
         annotation_set = self._set(annotation_set_id)
         if annotation_set.status == "frozen":
             return annotation_set
+        self._require_split_policy_frozen(annotation_set)
         if annotation_set.sampling_spec.get("judgment_protocol") in {
             "blind_ab_final_v1",
             "single_final_reference_v1",
@@ -1342,7 +2061,7 @@ class AnnotationWorkbenchService:
         ).encode()
         annotation_set.manifest_hash = hashlib.sha256(encoded).hexdigest()
         annotation_set.status = "frozen"
-        annotation_set.frozen_at = datetime.now(UTC)
+        annotation_set.frozen_at = self._now()
         run = self.session.get(AnalysisRun, annotation_set.analysis_run_id)
         if run is not None:
             run.status = RunStatus.COMPLETED
@@ -1417,7 +2136,7 @@ class AnnotationWorkbenchService:
         ).encode()
         annotation_set.manifest_hash = hashlib.sha256(encoded).hexdigest()
         annotation_set.status = "frozen"
-        annotation_set.frozen_at = datetime.now(UTC)
+        annotation_set.frozen_at = self._now()
         run = self.session.get(AnalysisRun, annotation_set.analysis_run_id)
         if run is not None:
             run.status = RunStatus.COMPLETED
@@ -1648,6 +2367,131 @@ class AnnotationWorkbenchService:
         return annotation_set
 
     @staticmethod
+    def _require_split_policy_frozen(annotation_set: AnnotationSet) -> None:
+        if annotation_set.sampling_spec.get("split_policy_required") and (
+            annotation_set.sampling_spec.get("split_policy_state") != "frozen"
+        ):
+            raise ValueError(
+                "this task-specific reference requires a frozen SplitUnitPolicy before annotation"
+            )
+
+    def snapshot_inherited_split_unit_policies(
+        self,
+        annotation_set_id: str,
+    ) -> list[SplitUnitPolicy]:
+        """Record an existing frozen split without changing any historical membership."""
+        annotation_set = self._set(annotation_set_id)
+        if annotation_set.status != "frozen":
+            raise ValueError("inherited split policies require an already frozen reference set")
+        if annotation_set.sampling_spec.get("split_policy_required"):
+            policies = list(
+                self.session.scalars(
+                    select(SplitUnitPolicy).where(
+                        SplitUnitPolicy.annotation_set_id == annotation_set.id
+                    )
+                )
+            )
+            if not policies:
+                raise RuntimeError("required SplitUnitPolicy rows are missing")
+            return policies
+        existing = list(
+            self.session.scalars(
+                select(SplitUnitPolicy).where(
+                    SplitUnitPolicy.annotation_set_id == annotation_set.id
+                )
+            )
+        )
+        if existing:
+            return existing
+        units = list(
+            self.session.scalars(
+                select(AnnotationUnit)
+                .where(AnnotationUnit.annotation_set_id == annotation_set.id)
+                .order_by(AnnotationUnit.ordinal)
+            )
+        )
+        if not units:
+            raise ValueError("cannot snapshot a split policy without annotation units")
+        by_group: dict[str, list[AnnotationUnit]] = defaultdict(list)
+        for unit in units:
+            by_group[unit.group_id].append(unit)
+        connected_groups: list[dict[str, Any]] = []
+        group_to_split: dict[str, str] = {}
+        for group_id, group_units in sorted(by_group.items()):
+            splits = {unit.split for unit in group_units}
+            if len(splits) != 1:
+                raise ValueError("existing frozen group spans multiple splits")
+            split = splits.pop()
+            component_id = hashlib.sha256(
+                json.dumps(
+                    {
+                        "frozen_group_id": group_id,
+                        "unit_ids": sorted(unit.id for unit in group_units),
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
+            ).hexdigest()
+            group_to_split[component_id] = split
+            connected_groups.append(
+                {
+                    "component_id": component_id,
+                    "unit_ids": sorted(unit.id for unit in group_units),
+                    "grouping_tokens": [f"frozen_group_id:{group_id}"],
+                    "split": split,
+                }
+            )
+        frozen_at = self._now()
+        tasks = list(annotation_set.sampling_spec.get("required_tasks", GOLD_TASKS))
+        policies: list[SplitUnitPolicy] = []
+        for task in tasks:
+            payload = {
+                "annotation_set_id": annotation_set.id,
+                "task": task,
+                "policy_version": "split-unit-policy@0.1.0",
+                "generalization_target": "frozen_reference_holdout",
+                "independence_unit": "inherited_frozen_group",
+                "grouping_keys": ["frozen_group_id"],
+                "connected_groups": connected_groups,
+                "group_to_split": group_to_split,
+                "source_versions": {
+                    "snapshot_id": annotation_set.snapshot_id,
+                    "annotation_set_manifest_hash": annotation_set.manifest_hash,
+                    "codebook_artifact_hash": annotation_set.codebook_artifact_hash,
+                },
+                "identity_versions": {},
+                "claim_scope": "inherited_reference_split_only",
+                "limitation": (
+                    "historical split preserved exactly; task-specific grouping constraints "
+                    "were not retroactively re-derived"
+                ),
+            }
+            manifest_hash = hashlib.sha256(
+                json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+            policy = SplitUnitPolicy(
+                id=new_id(),
+                annotation_set_id=annotation_set.id,
+                task=task,
+                policy_version="split-unit-policy@0.1.0",
+                generalization_target="frozen_reference_holdout",
+                independence_unit="inherited_frozen_group",
+                grouping_keys=["frozen_group_id"],
+                connected_groups=connected_groups,
+                group_to_split=group_to_split,
+                source_versions=payload["source_versions"],
+                identity_versions={},
+                claim_scope="inherited_reference_split_only",
+                limitation=payload["limitation"],
+                manifest_hash=manifest_hash,
+                frozen_at=frozen_at,
+            )
+            self.session.add(policy)
+            policies.append(policy)
+        self.session.commit()
+        return policies
+
+    @staticmethod
     def _evidence(revision: MessageRevision, spans: list[dict[str, int]]) -> list[dict[str, Any]]:
         if not spans:
             raise ValueError("at least one evidence span is required")
@@ -1669,6 +2513,302 @@ class AnnotationWorkbenchService:
                 }
             )
         return output
+
+    def freeze_split_unit_policies(
+        self,
+        annotation_set_id: str,
+        specs: list[dict[str, Any]],
+    ) -> list[SplitUnitPolicy]:
+        annotation_set = self._set(annotation_set_id)
+        if annotation_set.status != "draft":
+            raise ValueError("split policies must be frozen while the reference set is draft")
+        if not annotation_set.sampling_spec.get("split_policy_required"):
+            raise ValueError("this reference set uses its inherited frozen split contract")
+        existing = list(
+            self.session.scalars(
+                select(SplitUnitPolicy).where(
+                    SplitUnitPolicy.annotation_set_id == annotation_set.id
+                )
+            )
+        )
+        if existing:
+            if annotation_set.sampling_spec.get("split_policy_state") != "frozen":
+                raise RuntimeError("split policy rows exist without a frozen manifest state")
+            return existing
+        submitted = (
+            self.session.scalar(
+                select(func.count())
+                .select_from(GoldTaskJudgment)
+                .where(
+                    GoldTaskJudgment.annotation_set_id == annotation_set.id,
+                    GoldTaskJudgment.status != "NOT_ANNOTATED",
+                )
+            )
+            or 0
+        )
+        linked_annotations = (
+            self.session.scalar(
+                select(func.count())
+                .select_from(AnnotationSetAnnotation)
+                .where(AnnotationSetAnnotation.annotation_set_id == annotation_set.id)
+            )
+            or 0
+        )
+        if submitted or linked_annotations:
+            raise ValueError("split policies must be frozen before annotation acquisition")
+        units = list(
+            self.session.scalars(
+                select(AnnotationUnit)
+                .where(AnnotationUnit.annotation_set_id == annotation_set.id)
+                .order_by(AnnotationUnit.ordinal)
+            )
+        )
+        if not units:
+            raise ValueError("cannot freeze a split policy without annotation units")
+        required_tasks = list(annotation_set.sampling_spec.get("required_tasks", []))
+        spec_by_task = {str(spec.get("task")): spec for spec in specs}
+        if set(spec_by_task) != set(required_tasks) or len(spec_by_task) != len(specs):
+            raise ValueError("split policy specs must cover every required task exactly once")
+
+        unit_ids = {unit.id for unit in units}
+        tokens_by_unit: dict[str, set[str]] = {
+            unit.id: {f"message_id:{unit.object_id}", f"revision_id:{unit.revision_id}"}
+            for unit in units
+        }
+        explicit_assignments: list[dict[str, str]] = []
+        normalized_specs: dict[str, dict[str, Any]] = {}
+        for task in required_tasks:
+            spec = spec_by_task[task]
+            grouping_keys = [str(value).strip() for value in spec.get("grouping_keys", [])]
+            if not grouping_keys or any(not value for value in grouping_keys):
+                raise ValueError(f"split policy {task} requires explicit grouping keys")
+            if not str(spec.get("generalization_target", "")).strip():
+                raise ValueError(f"split policy {task} requires a generalization target")
+            if not str(spec.get("independence_unit", "")).strip():
+                raise ValueError(f"split policy {task} requires an independence unit")
+            if not str(spec.get("claim_scope", "")).strip():
+                raise ValueError(f"split policy {task} requires an explicit claim scope")
+            source_versions = spec.get("source_versions")
+            if not isinstance(source_versions, dict) or not source_versions:
+                raise ValueError(f"split policy {task} requires frozen source versions")
+            unit_groups = spec.get("unit_groups")
+            if not isinstance(unit_groups, dict) or set(unit_groups) != unit_ids:
+                raise ValueError(f"split policy {task} must group every selected unit")
+            normalized_groups: dict[str, dict[str, list[str]]] = {}
+            for unit_id, groups in unit_groups.items():
+                if not isinstance(groups, dict) or set(groups) != set(grouping_keys):
+                    raise ValueError(
+                        f"split policy {task} must provide every grouping key for every unit"
+                    )
+                normalized_groups[unit_id] = {}
+                for key in grouping_keys:
+                    values = groups[key]
+                    if not isinstance(values, list) or not values:
+                        raise ValueError(
+                            f"split policy {task} grouping values must be non-empty lists"
+                        )
+                    clean_values = sorted(
+                        {str(value).strip() for value in values if str(value).strip()}
+                    )
+                    if not clean_values:
+                        raise ValueError(
+                            f"split policy {task} grouping values cannot be blank"
+                        )
+                    normalized_groups[unit_id][key] = clean_values
+                    tokens_by_unit[unit_id].update(f"{key}:{value}" for value in clean_values)
+            assignments = spec.get("unit_split_assignments")
+            if assignments is not None:
+                if not isinstance(assignments, dict) or set(assignments) != unit_ids:
+                    raise ValueError(
+                        f"split policy {task} explicit assignments must cover every unit"
+                    )
+                normalized_assignment = {str(key): str(value) for key, value in assignments.items()}
+                if set(normalized_assignment.values()) - {"train", "development", "test"}:
+                    raise ValueError("split assignments must be train, development, or test")
+                explicit_assignments.append(normalized_assignment)
+            normalized_specs[task] = {
+                **spec,
+                "grouping_keys": grouping_keys,
+                "unit_groups": normalized_groups,
+                "source_versions": source_versions,
+                "identity_versions": spec.get("identity_versions") or {},
+            }
+
+        if explicit_assignments and len(explicit_assignments) != len(required_tasks):
+            raise ValueError("explicit split assignments must be supplied for every task or none")
+        if explicit_assignments and any(
+            assignment != explicit_assignments[0] for assignment in explicit_assignments[1:]
+        ):
+            raise ValueError("task split assignments disagree for the same reference population")
+
+        parent = {unit.id: unit.id for unit in units}
+
+        def find(unit_id: str) -> str:
+            while parent[unit_id] != unit_id:
+                parent[unit_id] = parent[parent[unit_id]]
+                unit_id = parent[unit_id]
+            return unit_id
+
+        def union(left: str, right: str) -> None:
+            left_root = find(left)
+            right_root = find(right)
+            if left_root != right_root:
+                parent[max(left_root, right_root)] = min(left_root, right_root)
+
+        units_by_token: dict[str, list[str]] = defaultdict(list)
+        for unit_id, tokens in tokens_by_unit.items():
+            for token in tokens:
+                units_by_token[token].append(unit_id)
+        for token_units in units_by_token.values():
+            first = token_units[0]
+            for unit_id in token_units[1:]:
+                union(first, unit_id)
+        components: dict[str, list[str]] = defaultdict(list)
+        for unit in units:
+            components[find(unit.id)].append(unit.id)
+
+        seed = str(annotation_set.sampling_spec.get("seed", annotation_set.id))
+        if explicit_assignments:
+            unit_to_split = explicit_assignments[0]
+            for component_units in components.values():
+                component_splits = {unit_to_split[unit_id] for unit_id in component_units}
+                if len(component_splits) != 1:
+                    raise ValueError("cross-split connected-group leakage is not allowed")
+        else:
+            unit_to_split = self._assign_connected_components(
+                components,
+                total_units=len(units),
+                seed=seed,
+                split_ratio=annotation_set.sampling_spec.get("split_ratio", {}),
+            )
+
+        for unit in units:
+            unit.split = unit_to_split[unit.id]
+        component_records: list[dict[str, Any]] = []
+        group_to_split: dict[str, str] = {}
+        for component_units in sorted(components.values(), key=lambda values: sorted(values)):
+            sorted_units = sorted(component_units)
+            component_tokens = sorted(
+                set().union(*(tokens_by_unit[unit_id] for unit_id in sorted_units))
+            )
+            component_id = hashlib.sha256(
+                json.dumps(
+                    {"units": sorted_units, "tokens": component_tokens},
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
+            ).hexdigest()
+            split = unit_to_split[sorted_units[0]]
+            group_to_split[component_id] = split
+            component_records.append(
+                {
+                    "component_id": component_id,
+                    "unit_ids": sorted_units,
+                    "grouping_tokens": component_tokens,
+                    "split": split,
+                }
+            )
+        requested_splits = [
+            split
+            for split, ratio in annotation_set.sampling_spec.get("split_ratio", {}).items()
+            if ratio
+        ]
+        limitation = (
+            "insufficient_independent_groups_for_requested_split; generalization_claim_withheld"
+            if len(components) < len(requested_splits)
+            else None
+        )
+        frozen_at = self._now()
+        policies: list[SplitUnitPolicy] = []
+        for task in required_tasks:
+            spec = normalized_specs[task]
+            payload = {
+                "annotation_set_id": annotation_set.id,
+                "task": task,
+                "policy_version": "split-unit-policy@0.1.0",
+                "generalization_target": str(spec["generalization_target"]).strip(),
+                "independence_unit": str(spec["independence_unit"]).strip(),
+                "grouping_keys": spec["grouping_keys"],
+                "connected_groups": component_records,
+                "group_to_split": group_to_split,
+                "source_versions": {
+                    **spec["source_versions"],
+                    "snapshot_id": annotation_set.snapshot_id,
+                    "codebook_artifact_hash": annotation_set.codebook_artifact_hash,
+                },
+                "identity_versions": spec["identity_versions"],
+                "claim_scope": str(spec["claim_scope"]).strip(),
+                "limitation": limitation,
+            }
+            manifest_hash = hashlib.sha256(
+                json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+            policy = SplitUnitPolicy(
+                id=new_id(),
+                annotation_set_id=annotation_set.id,
+                manifest_hash=manifest_hash,
+                frozen_at=frozen_at,
+                **{key: value for key, value in payload.items() if key != "annotation_set_id"},
+            )
+            self.session.add(policy)
+            policies.append(policy)
+        self.session.flush()
+        split_counts = Counter(unit.split for unit in units)
+        annotation_set.sampling_spec = {
+            **annotation_set.sampling_spec,
+            "split_policy_state": "frozen",
+            "split_strategy": "typed-connected-groups-v1",
+            "split_unit_policy_ids": [policy.id for policy in policies],
+            "split_unit_policy_hashes": [policy.manifest_hash for policy in policies],
+            "independent_group_count": len(components),
+            "split_limitation": limitation,
+            "actual_split_counts": dict(split_counts),
+        }
+        self.session.commit()
+        return policies
+
+    @staticmethod
+    def _assign_connected_components(
+        components: dict[str, list[str]],
+        *,
+        total_units: int,
+        seed: str,
+        split_ratio: dict[str, Any],
+    ) -> dict[str, str]:
+        ratios = {
+            split: float(split_ratio.get(split, 0))
+            for split in ("train", "development", "test")
+        }
+        if any(value < 0 for value in ratios.values()) or abs(sum(ratios.values()) - 1) > 1e-9:
+            raise ValueError("split ratios must be non-negative and sum to one")
+        targets = {
+            "train": round(total_units * ratios["train"]),
+            "development": round(total_units * ratios["development"]),
+        }
+        targets["test"] = total_units - targets["train"] - targets["development"]
+        assigned = {split: 0 for split in targets}
+        unit_to_split: dict[str, str] = {}
+        ordered = sorted(
+            components.values(),
+            key=lambda unit_ids: (
+                -len(unit_ids),
+                hashlib.sha256(f"{seed}:{':'.join(sorted(unit_ids))}".encode()).hexdigest(),
+            ),
+        )
+        for unit_ids in ordered:
+            size = len(unit_ids)
+            destination = min(
+                targets,
+                key=lambda split: (
+                    (assigned[split] + size - targets[split]) ** 2
+                    - (assigned[split] - targets[split]) ** 2,
+                    split,
+                ),
+            )
+            for unit_id in unit_ids:
+                unit_to_split[unit_id] = destination
+            assigned[destination] += size
+        return unit_to_split
 
     def _rebalance_splits(self, annotation_set: AnnotationSet) -> None:
         units = list(
