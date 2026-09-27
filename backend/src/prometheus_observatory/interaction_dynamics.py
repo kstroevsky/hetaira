@@ -6,6 +6,7 @@ import math
 import re
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
+from statistics import NormalDist
 from typing import Any
 
 import numpy as np
@@ -25,15 +26,18 @@ from .models import (
     MeasurementResult,
     Message,
     MessageRevision,
+    ObservationWindow,
+    OpportunitySet,
     ResponseRelation,
     RiskSet,
     SnapshotMessageRevision,
+    SourceCompletenessProfile,
     new_id,
 )
 from .opportunities import OpportunityService
 from .validity import provisional_validity_report, resolved_validity_report
 
-ANALYSIS_VERSION = "interaction-dynamics@0.3.0"
+ANALYSIS_VERSION = "interaction-dynamics@0.4.0"
 FUNCTION_WORDS = {"и", "а", "но", "что", "как", "если", "то", "же", "ли", "бы", "не"}
 PRONOUNS = {"я", "ты", "он", "она", "мы", "вы", "они", "это", "тот", "эта"}
 PARTICLES = {"же", "ли", "бы", "ведь", "вот", "даже", "только", "именно"}
@@ -107,7 +111,7 @@ class InteractionDynamicsService:
         risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
         outputs = {
             "directional-coordination@0.2.0": self._coordination(messages, events),
-            "response-survival@0.2.0": self._survival(
+            "response-survival@0.3.0": self._survival(
                 messages, events, opportunity_set, risk_sets
             ),
             "relational-event-choice@0.2.0": self._relational_event(
@@ -125,7 +129,7 @@ class InteractionDynamicsService:
             computed_at=computed_at,
         )
         outputs["directional-coordination@0.2.0"]["temporal_scope"] = aggregate_scope
-        outputs["response-survival@0.2.0"]["temporal_scope"] = aggregate_scope
+        outputs["response-survival@0.3.0"]["temporal_scope"] = aggregate_scope
         outputs["relational-event-choice@0.2.0"]["temporal_scope"] = fitted_scope
         run.configuration = {
             **run.configuration,
@@ -336,15 +340,21 @@ class InteractionDynamicsService:
         self,
         messages: dict[str, dict[str, Any]],
         events: list[dict[str, Any]],
-        opportunity_set,
+        opportunity_set: OpportunitySet,
         risk_sets: dict[str, RiskSet],
     ) -> dict[str, Any]:
+        observation_artifacts = self._observation_artifacts(opportunity_set)
         first_reply: dict[str, datetime] = {}
         replies_outside_opportunity = 0
+        self_replies_excluded = 0
         for event in events:
             target_id = event["target"]["id"]
             timestamp = event["source"]["sent_at"]
             responder_id = event["source"]["sender_id"]
+            target_sender_id = event["target"]["sender_id"]
+            if responder_id and target_sender_id and responder_id == target_sender_id:
+                self_replies_excluded += 1
+                continue
             target_risk_set = risk_sets.get(target_id)
             responder_was_eligible = bool(
                 responder_id
@@ -355,15 +365,10 @@ class InteractionDynamicsService:
                 first_reply[target_id] = min(timestamp, first_reply.get(target_id, timestamp))
             elif timestamp >= event["target"]["sent_at"]:
                 replies_outside_opportunity += 1
-        end_by_conversation: dict[str, datetime] = {}
-        for message in messages.values():
-            end_by_conversation[message["conversation_id"]] = max(
-                message["sent_at"],
-                end_by_conversation.get(message["conversation_id"], message["sent_at"]),
-            )
         observations = []
         sender_text_messages = 0
         excluded_no_opportunity = 0
+        excluded_invalid_censor_boundary = 0
         for message in messages.values():
             if not message["sender_id"] or not message["text"]:
                 continue
@@ -372,7 +377,12 @@ class InteractionDynamicsService:
             if risk_set is None or not risk_set.response_opportunity:
                 excluded_no_opportunity += 1
                 continue
-            end = first_reply.get(message["id"], end_by_conversation[message["conversation_id"]])
+            _profile, window = observation_artifacts[message["conversation_id"]]
+            censor_at = window.censor_at
+            if censor_at is None or censor_at < message["sent_at"]:
+                excluded_invalid_censor_boundary += 1
+                continue
+            end = first_reply.get(message["id"], censor_at)
             observations.append(
                 (
                     max(0, (end - message["sent_at"]).total_seconds() / 60),
@@ -381,34 +391,114 @@ class InteractionDynamicsService:
             )
         curve = self._kaplan_meier(observations)
         median = next((point["minutes"] for point in curve if point["survival"] <= 0.5), None)
+        interval_points = sum(point["interval_status"] == "available" for point in curve)
+        if not observations:
+            uncertainty = {
+                "status": "unavailable",
+                "method": "greenwood_log_log_pointwise",
+                "confidence_level": 0.95,
+                "reason": "empty_eligible_population",
+            }
+        elif interval_points == 0:
+            uncertainty = {
+                "status": "unavailable",
+                "method": "greenwood_log_log_pointwise",
+                "confidence_level": 0.95,
+                "reason": "no_interior_survival_probability_for_log_log_interval",
+            }
+        else:
+            uncertainty = {
+                "status": "available",
+                "method": "greenwood_log_log_pointwise",
+                "confidence_level": 0.95,
+                "available_point_count": interval_points,
+                "unavailable_boundary_point_count": len(curve) - interval_points,
+                "independence_assumption": "observations_treated_as_independent",
+            }
         return {
             "estimate": {"median_minutes": median, "survival_curve": curve},
-            "estimand": "reply_by_participant_observed_before_focal_message",
+            "estimand": "time_to_first_source_native_interpersonal_reply",
             "sample_size": len(observations),
             "denominator": len(observations),
             "numerator": sum(observed for _duration, observed in observations),
-            "uncertainty": {
-                "status": "unavailable",
-                "method": None,
-                "reason": "pointwise_interval_fields_not_implemented",
-            },
+            "uncertainty": uncertainty,
             "missingness": {
                 "messages_without_sender_or_text": len(messages) - sender_text_messages,
                 "messages_without_response_opportunity": excluded_no_opportunity,
                 "observed_replies_outside_estimand": replies_outside_opportunity,
+                "self_replies_excluded": self_replies_excluded,
+                "invalid_observation_censor_boundary": excluded_invalid_censor_boundary,
             },
             "opportunity_set_id": opportunity_set.id,
             "opportunity_set_hash": opportunity_set.content_hash,
             "opportunity_policy": opportunity_set.configuration,
             "response_opportunity_denominator": opportunity_set.response_opportunity_count,
+            "censoring": {
+                "source": "ObservationWindow.censor_at",
+                "observation_profile_ids": opportunity_set.observation_profile_ids,
+                "observation_profile_hashes": opportunity_set.observation_profile_hashes,
+                "observation_window_ids": {
+                    conversation_id: window.id
+                    for conversation_id, (_profile, window) in observation_artifacts.items()
+                },
+                "observation_window_hashes": {
+                    conversation_id: window.content_hash
+                    for conversation_id, (_profile, window) in observation_artifacts.items()
+                },
+                "censor_bases": sorted(
+                    {window.censor_basis for _profile, window in observation_artifacts.values()}
+                ),
+            },
+            "population_policy": {
+                "time_unit": "minutes",
+                "endpoint": "first_observed_source_native_explicit_reply",
+                "self_reply_policy": "excluded_from_interpersonal_estimand",
+                "missing_target_policy": (
+                    "reply_targets_absent_from_snapshot_cannot_form_observed_endpoints; "
+                    "source_completeness_profile_retains_missing-target evidence"
+                ),
+                "response_opportunity_policy": "shared_frozen_opportunity_set",
+            },
             "controls": [
-                "right_censor_at_conservative_observation_boundary",
+                "right_censor_at_pinned_observation_window",
                 "first_explicit_reply_only",
                 "shared_observed_history_opportunity_service",
             ],
+            "sensitivity": {
+                "clustered_episode_or_conversation_bootstrap": {
+                    "status": "unavailable",
+                    "reason": "clustered_survival_sensitivity_not_implemented",
+                }
+            },
             "null_model": None,
             "causal_status": "descriptive",
         }
+
+    def _observation_artifacts(
+        self, opportunity_set: OpportunitySet
+    ) -> dict[str, tuple[SourceCompletenessProfile, ObservationWindow]]:
+        artifacts: dict[str, tuple[SourceCompletenessProfile, ObservationWindow]] = {}
+        for conversation_id, profile_id in opportunity_set.observation_profile_ids.items():
+            profile = self.session.get(SourceCompletenessProfile, profile_id)
+            if profile is None:
+                raise RuntimeError("opportunity set references a missing observation profile")
+            expected_hash = opportunity_set.observation_profile_hashes.get(conversation_id)
+            if (
+                profile.snapshot_id != opportunity_set.snapshot_id
+                or profile.conversation_id != conversation_id
+                or profile.content_hash != expected_hash
+            ):
+                raise RuntimeError("opportunity observation profile identity mismatch")
+            window = self.session.get(ObservationWindow, profile.observation_window_id)
+            if window is None:
+                raise RuntimeError("observation profile references a missing observation window")
+            if (
+                window.snapshot_id != opportunity_set.snapshot_id
+                or window.conversation_id != conversation_id
+            ):
+                raise RuntimeError("observation window identity mismatch")
+            artifacts[conversation_id] = (profile, window)
+        return artifacts
 
     def _relational_event(
         self,
@@ -604,20 +694,54 @@ class InteractionDynamicsService:
         ) / math.sqrt(len(values))
 
     @staticmethod
-    def _kaplan_meier(observations: list[tuple[float, bool]]) -> list[dict[str, float | int]]:
+    def _kaplan_meier(observations: list[tuple[float, bool]]) -> list[dict[str, Any]]:
         at_risk = len(observations)
         survival = 1.0
-        output = []
+        greenwood_sum = 0.0
+        z_value = NormalDist().inv_cdf(0.975)
+        output: list[dict[str, Any]] = []
         for time in sorted({duration for duration, _observed in observations}):
             deaths = sum(duration == time and observed for duration, observed in observations)
             censored = sum(duration == time and not observed for duration, observed in observations)
             if deaths and at_risk:
                 survival *= 1 - deaths / at_risk
+                if deaths < at_risk:
+                    greenwood_sum += deaths / (at_risk * (at_risk - deaths))
+
+            lower: float | None = None
+            upper: float | None = None
+            interval_status = "unavailable"
+            if survival <= 0:
+                variance: float | None = None
+                interval_reason = "greenwood_undefined_at_survival_zero"
+            else:
+                variance = survival * survival * greenwood_sum
+                if survival >= 1:
+                    interval_reason = "log_log_interval_undefined_at_survival_one"
+                else:
+                    log_survival = math.log(survival)
+                    log_log_survival = math.log(-log_survival)
+                    standard_error = math.sqrt(greenwood_sum) / abs(log_survival)
+                    lower = math.exp(
+                        -math.exp(log_log_survival + z_value * standard_error)
+                    )
+                    upper = math.exp(
+                        -math.exp(log_log_survival - z_value * standard_error)
+                    )
+                    interval_status = "available"
+                    interval_reason = None
+
             output.append(
                 {
                     "minutes": time,
                     "survival": survival,
+                    "variance": variance,
+                    "lower": lower,
+                    "upper": upper,
+                    "interval_status": interval_status,
+                    "interval_reason": interval_reason,
                     "at_risk": at_risk,
+                    "events": deaths,
                     "replies": deaths,
                     "censored": censored,
                 }

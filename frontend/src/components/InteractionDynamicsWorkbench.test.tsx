@@ -9,16 +9,18 @@ afterEach(() => cleanup())
 
 it('renders coordination, censoring, relational-event gates, and full diagnostics', async () => {
   const payload = {
-    run: { id: 'run', snapshot_id: 'snapshot', status: 'completed', progress: 1, configuration: { analysis_version: 'interaction-dynamics@0.2.0' } },
+    run: { id: 'run', snapshot_id: 'snapshot', status: 'completed', progress: 1, configuration: { analysis_version: 'interaction-dynamics@0.4.0' } },
     measurements: {
       'directional-coordination@0.2.0': {
         estimate: [{ initiator_id: 'participant-a', responder_id: 'participant-b', events: 3, accommodation_delta: 0.2, lower: 0.1, upper: 0.3 }],
         sample_size: 3, denominator: 4, uncertainty: { method: 'normal' }, missingness: { missing_sender: 1 }, controls: ['baseline'],
       },
-      'response-survival@0.2.0': {
-        estimate: { median_minutes: 12, survival_curve: [{ minutes: 12, survival: 0.5, at_risk: 4, replies: 2, censored: 1 }] },
-        estimand: 'reply_by_participant_observed_before_focal_message', opportunity_set_id: 'opp',
-        sample_size: 4, numerator: 2, denominator: 4, uncertainty: { method: 'KM' }, missingness: {}, controls: ['right_censor'],
+      'response-survival@0.3.0': {
+        estimate: { median_minutes: 12, survival_curve: [{ minutes: 12, survival: 0.5, variance: 0.04, lower: 0.2, upper: 0.8, interval_status: 'available', interval_reason: null, at_risk: 4, replies: 2, censored: 1 }] },
+        estimand: 'time_to_first_source_native_interpersonal_reply', opportunity_set_id: 'opp',
+        sample_size: 4, numerator: 2, denominator: 4,
+        uncertainty: { status: 'available', method: 'greenwood_log_log_pointwise', confidence_level: 0.95 },
+        missingness: {}, controls: ['right_censor_at_pinned_observation_window'], censoring: {}, population_policy: {}, sensitivity: {},
       },
       'relational-event-choice@0.2.0': {
         estimate: {}, sample_size: 2, denominator: 4,
@@ -27,9 +29,9 @@ it('renders coordination, censoring, relational-event gates, and full diagnostic
       },
     },
     validity_reports: {
-      'response-survival@0.2.0': {
+      'response-survival@0.3.0': {
         scientific_validity: 'provisional',
-        unavailable_reasons: ['pointwise_interval_fields_not_implemented'],
+        unavailable_reasons: [],
       },
     },
     guardrail: 'No causal claim.',
@@ -41,10 +43,9 @@ it('renders coordination, censoring, relational-event gates, and full diagnostic
   render(<QueryClientProvider client={client}><InteractionDynamicsWorkbench corpusId="c1" /></QueryClientProvider>)
 
   expect(await screen.findByText('Направленная языковая координация')).toBeVisible()
-  expect(screen.getByText(/S\(t\) 0.500/)).toBeVisible()
+  expect(screen.getByText(/S\(t\) 0.500 \[0.200, 0.800\]/)).toBeVisible()
   expect(screen.getByText('fewer_than_10_informative_risk_sets')).toBeVisible()
   expect(screen.getByText('Валидность: предварительная')).toBeVisible()
-  expect(screen.getByText('pointwise_interval_fields_not_implemented')).toBeVisible()
   fireEvent.click(screen.getByText('Полный технический результат'))
-  expect(screen.getByText(/interaction-dynamics@0.2.0/)).toBeVisible()
+  expect(screen.getByText(/interaction-dynamics@0.4.0/)).toBeVisible()
 })

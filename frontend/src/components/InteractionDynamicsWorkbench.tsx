@@ -30,7 +30,8 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
   const data = query.data
   const coordination = data.measurements['directional-coordination@0.2.0']
     ?? data.measurements['directional-coordination@0.1.0']
-  const survival = data.measurements['response-survival@0.2.0']
+  const survival = data.measurements['response-survival@0.3.0']
+    ?? data.measurements['response-survival@0.2.0']
     ?? data.measurements['response-survival@0.1.0']
   const relational = data.measurements['relational-event-choice@0.2.0']
     ?? data.measurements['relational-event-choice@0.1.0']
@@ -53,7 +54,16 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
           <h2 className="method-heading">Response survival <MethodTip tip="survival" /></h2>
           <small>{survival.numerator} replies / {survival.denominator} messages · median {survival.estimate.median_minutes ?? '—'} min</small>
           {survival.estimate.survival_curve.slice(0, 12).map((point) => <div key={point.minutes}>
-            <strong>{point.minutes.toFixed(1)} min</strong><span>S(t) {point.survival.toFixed(3)} · risk {point.at_risk} · censored {point.censored}</span>
+            <strong>{point.minutes.toFixed(1)} min</strong><span>
+              S(t) {point.survival.toFixed(3)}
+              {'lower' in point && 'upper' in point
+                && typeof point.lower === 'number' && typeof point.upper === 'number'
+                ? ` [${point.lower.toFixed(3)}, ${point.upper.toFixed(3)}]`
+                : 'interval_reason' in point && point.interval_reason
+                  ? ` · interval unavailable: ${point.interval_reason}`
+                  : ''}
+              {' · '}risk {point.at_risk} · censored {point.censored}
+            </span>
           </div>)}
         </article>
         <article>

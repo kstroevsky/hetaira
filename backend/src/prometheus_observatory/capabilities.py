@@ -341,6 +341,34 @@ def capability_inventory() -> CapabilityInventory:
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
+        CapabilityRecord(
+            id="FIX-03-C1",
+            parent_id="NLP-08",
+            source_reference="algorithmic-nlp-continuation-plan.md#FIX-03",
+            audit_ids=["AUD-08", "AUD-09"],
+            intended_behavior=(
+                "Estimate response survival with Kaplan-Meier, Greenwood variance, pointwise "
+                "95% log-log intervals, and pinned ObservationWindow censoring."
+            ),
+            implementation_evidence=[
+                "interaction_dynamics.py@0.4.0",
+                "InteractionDynamicsWorkbench.tsx",
+            ],
+            tests=["test_interaction_dynamics.py", "InteractionDynamicsWorkbench.test.tsx"],
+            producer="interaction-dynamics@0.4.0",
+            configuration=(
+                "source-native explicit-reply endpoint; minutes; event-before-censor ties; "
+                "explicit S=0/S=1 interval unavailability"
+            ),
+            dependencies=["OBS-01-B1", "OBS-02-B1", "RUN-03-B1"],
+            tranche="C",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.BASELINE,
+            evaluation_state=EvaluationState.REFERENCE_EVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
     ]
     dimensions = (
         "implementation_state",

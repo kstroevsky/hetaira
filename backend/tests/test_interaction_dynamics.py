@@ -1,6 +1,9 @@
 import json
+import math
 from pathlib import Path
 
+import pytest
+from scipy.stats import CensoredData, ecdf
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -10,6 +13,53 @@ from prometheus_observatory.models import Corpus, MeasurementResult
 from prometheus_observatory.object_store import ContentAddressedStore
 
 FIXTURE = Path(__file__).parent / "fixtures" / "telegram.json"
+
+
+def test_kaplan_meier_greenwood_matches_scipy_log_log_reference() -> None:
+    observations = [(1.0, True), (2.0, True), (3.0, False), (4.0, True), (4.0, False)]
+
+    curve = InteractionDynamicsService._kaplan_meier(observations)
+    reference = ecdf(CensoredData(uncensored=[1.0, 2.0, 4.0], right=[3.0, 4.0]))
+    reference_interval = reference.sf.confidence_interval(
+        confidence_level=0.95,
+        method="log-log",
+    )
+
+    assert [point["minutes"] for point in curve] == reference.sf.quantiles.tolist()
+    assert [point["survival"] for point in curve] == pytest.approx(
+        reference.sf.probabilities.tolist()
+    )
+    assert [point["lower"] for point in curve] == pytest.approx(
+        reference_interval.low.probabilities.tolist()
+    )
+    assert [point["upper"] for point in curve] == pytest.approx(
+        reference_interval.high.probabilities.tolist()
+    )
+    assert all(point["variance"] is not None for point in curve)
+    assert all(point["interval_status"] == "available" for point in curve)
+
+
+def test_kaplan_meier_log_log_boundaries_are_explicitly_unavailable() -> None:
+    all_censored = InteractionDynamicsService._kaplan_meier([(1.0, False), (2.0, False)])
+    reaches_zero = InteractionDynamicsService._kaplan_meier([(1.0, True), (2.0, True)])
+
+    assert all(point["survival"] == 1 for point in all_censored)
+    assert all(point["variance"] == 0 for point in all_censored)
+    assert all(point["lower"] is None and point["upper"] is None for point in all_censored)
+    assert all(
+        point["interval_reason"] == "log_log_interval_undefined_at_survival_one"
+        for point in all_censored
+    )
+    assert reaches_zero[-1]["survival"] == 0
+    assert reaches_zero[-1]["variance"] is None
+    assert reaches_zero[-1]["lower"] is None
+    assert reaches_zero[-1]["upper"] is None
+    assert reaches_zero[-1]["interval_reason"] == "greenwood_undefined_at_survival_zero"
+    assert not any(
+        isinstance(value, float) and math.isnan(value)
+        for point in [*all_censored, *reaches_zero]
+        for value in point.values()
+    )
 
 
 def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
@@ -45,7 +95,7 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
         "ordered_pair",
         "immediately_replied_message",
     ]
-    survival = result["measurements"]["response-survival@0.2.0"]
+    survival = result["measurements"]["response-survival@0.3.0"]
     assert survival["temporal_scope"] == run.configuration["temporal_scope"]
     assert survival["numerator"] == 0
     assert survival["denominator"] == 1
@@ -54,14 +104,28 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
     assert survival["estimate"]["survival_curve"]
     assert survival["uncertainty"] == {
         "status": "unavailable",
-        "method": None,
-        "reason": "pointwise_interval_fields_not_implemented",
+        "method": "greenwood_log_log_pointwise",
+        "confidence_level": 0.95,
+        "reason": "no_interior_survival_probability_for_log_log_interval",
     }
-    assert "greenwood" not in str(survival["uncertainty"]).casefold()
-    validity = result["validity_reports"]["response-survival@0.2.0"]
+    point = survival["estimate"]["survival_curve"][0]
+    assert point["variance"] == 0
+    assert point["lower"] is None
+    assert point["upper"] is None
+    assert point["interval_reason"] == "log_log_interval_undefined_at_survival_one"
+    assert survival["censoring"]["source"] == "ObservationWindow.censor_at"
+    assert survival["censoring"]["censor_bases"] == ["LAST_OBSERVED_EVENT_CONSERVATIVE"]
+    assert survival["censoring"]["observation_window_ids"]
+    assert survival["population_policy"]["time_unit"] == "minutes"
+    assert survival["population_policy"]["self_reply_policy"] == (
+        "excluded_from_interpersonal_estimand"
+    )
+    validity = result["validity_reports"]["response-survival@0.3.0"]
     assert validity["schema"] == "hetaira.validity-report.v1"
     assert validity["scientific_validity"] == "provisional"
-    assert "pointwise_interval_fields_not_implemented" in validity["unavailable_reasons"]
+    assert "no_interior_survival_probability_for_log_log_interval" in validity[
+        "unavailable_reasons"
+    ]
     relational = result["measurements"]["relational-event-choice@0.2.0"]
     assert relational["temporal_scope"] == run.configuration["snapshot_fit_temporal_scope"]
     assert relational["causal_status"] == "associational"
