@@ -16,6 +16,7 @@ import {
   Play,
   Tags,
   Fingerprint,
+  Waypoints,
 } from 'lucide-react'
 
 const items = [
@@ -26,6 +27,7 @@ const items = [
   { label: 'Лингвистика', icon: Braces },
   { label: 'Аргументы', icon: GitMerge },
   { label: 'Идентичность', icon: Fingerprint },
+  { label: 'Позиции', icon: Waypoints },
   { label: 'Динамика', icon: Activity },
   { label: 'Состояния', icon: Activity },
   { label: 'Сети', icon: Network },

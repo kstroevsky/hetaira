@@ -12,6 +12,7 @@ import type {
   ReasoningGraph,
   SemanticIdentityArtifact,
   SemanticIdentityRelationType,
+  StanceTrajectoryArtifact,
   SemanticStateBuildRequest,
   SemanticStateArtifact,
   NetworkSequenceArtifact,
@@ -353,6 +354,27 @@ export function reviewSemanticIdentityCandidate(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
+}
+
+export function createStanceTrajectoryRun(
+  corpusId: string,
+  payload: {
+    snapshot_id?: string
+    foundation_run_id?: string
+    semantic_identity_run_id?: string
+    time_support_seconds?: number
+    carry_forward_policy?: 'NONE'
+  } = {},
+): Promise<StanceTrajectoryArtifact> {
+  return request(`/api/corpora/${corpusId}/stance-trajectory-runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchStanceTrajectories(corpusId: string): Promise<StanceTrajectoryArtifact> {
+  return request(`/api/corpora/${corpusId}/stance-trajectories`)
 }
 
 export function fetchSemanticState(corpusId: string): Promise<SemanticStateArtifact> {

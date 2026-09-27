@@ -506,6 +506,147 @@ export type SemanticIdentityCluster = {
   members: Array<Record<string, unknown>>
 }
 
+export type StanceTargetReference = {
+  proposition_id: string
+  text: string | null
+  comparison_key: string
+  comparison_basis: string
+  identity_reference: SemanticIdentityPropositionMention['identity_reference']
+}
+
+export type StanceTrajectoryArtifact = {
+  artifact_id: string
+  content_hash: string
+  run: ConversationGraphRun
+  validity_report: {
+    scientific_validity?: string
+    promotion_disposition?: string
+    unavailable_reasons?: string[]
+    [key: string]: unknown
+  }
+  analysis_version: string
+  corpus_id: string
+  snapshot_id: string
+  dependencies: {
+    foundation_run_id: string
+    semantic_identity_run_id: string
+    semantic_identity_state_hash: string
+    observation_state_hash: string
+  }
+  state_specification: {
+    carry_forward_policy: 'NONE'
+    carry_forward_is_observed: false
+  }
+  participants: Array<{ id: string; display_name: string; pseudonym: string }>
+  stance_events: Array<{
+    id: string
+    channel: 'STANCE'
+    annotation_id: string
+    holder_id: string
+    occurred_at: string
+    source_message_id: string | null
+    source_revision_id: string | null
+    source_text: string | null
+    position: string | null
+    strength: number | null
+    certainty: number | null
+    target_weight: number | null
+    resolution_status: string
+    review_state: string
+    attribution: {
+      attributed_source_id: string | null
+      quoted_view: boolean
+      speaker_position_eligible: boolean
+      ineligibility_reason: string | null
+    }
+    target: StanceTargetReference | null
+    alternatives: Array<{
+      target: StanceTargetReference
+      weight: number | null
+      calibrated_probability: number | null
+    }>
+    speaker_position_eligible: boolean
+    speaker_position_ineligibility_reason: string | null
+    probability_status: Record<string, unknown>
+    sampling_eligibility: Record<string, unknown>
+  }>
+  epistemic_events: Array<{
+    id: string
+    channel: 'EPISTEMIC'
+    annotation_id: string
+    holder_id: string
+    occurred_at: string
+    polarity: string
+    commitment: number
+    certainty: number
+    evidential_basis: string
+    attributed_source_id: string | null
+    resolution_status: string
+    review_state: string
+    target: StanceTargetReference
+    speaker_position_eligible: boolean
+    speaker_position_ineligibility_reason: string | null
+  }>
+  trajectories: Array<{
+    channel: 'STANCE' | 'EPISTEMIC'
+    holder_id: string
+    comparison_key: string
+    target: StanceTargetReference
+    observation_ids: string[]
+    observations: number
+    transitions: Array<{
+      from_event_id: string
+      to_event_id: string
+      from_state: Record<string, unknown>
+      to_state: Record<string, unknown>
+      observed_endpoint_difference: boolean
+      elapsed_seconds: number
+      gap: {
+        status: string
+        start_at: string
+        end_at: string
+        carry_forward_applied: false
+      }
+    }>
+    carry_forward_policy: 'NONE'
+  }>
+  unresolved_observations: StanceTrajectoryArtifact['stance_events']
+  agreement_graph: {
+    status: 'AVAILABLE' | 'UNAVAILABLE'
+    reason: string | null
+    layer: 'STANCE_POSITION_ONLY'
+    time_support_policy: {
+      policy: 'MAX_OBSERVATION_GAP_SECONDS' | 'UNDECLARED'
+      max_gap_seconds: number | null
+    }
+    comparison_candidates: Array<Record<string, unknown>>
+    edges: Array<{
+      comparison_key: string
+      target: StanceTargetReference
+      left_event_id: string
+      right_event_id: string
+      left_holder_id: string
+      right_holder_id: string
+      gap_seconds: number
+      time_support_status: string
+      layer: 'STANCE_POSITION_ONLY'
+      left_position: string
+      right_position: string
+      alignment: 'ALIGNED' | 'CONTRADICTORY'
+      signed_alignment: 1 | -1
+    }>
+    missingness: {
+      unresolved_or_disputed_stance_observations: number
+      eligible_stance_observations: number
+      shared_target_candidate_pairs: number
+    }
+    interpretation: string
+    coalition_status: 'GATED'
+    persuasion_status: 'GATED'
+  }
+  guardrails: string[]
+}
+
 export type SemanticStateArtifact = {
   artifact_id: string
   content_hash: string
