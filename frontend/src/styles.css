@@ -1131,6 +1131,18 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .token-table code { color: var(--violet); font-size: 9px; }
 .token-table small { overflow: hidden; color: var(--slate-500); font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
 .token-table i { color: var(--slate-500); font: normal 8px ui-monospace, monospace; }
+.language-routing-summary { display: grid; grid-template-columns: repeat(3, 1fr); border-bottom: 1px solid var(--slate-200); }
+.language-routing-summary > div { display: grid; gap: 4px; padding: 10px 12px; border-right: 1px solid var(--slate-200); }
+.language-routing-summary span, .language-routing-spans small { color: var(--slate-500); font-size: 8px; }
+.language-routing-summary strong { font-size: 10px; }
+.language-routing-spans { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+.language-routing-spans article { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; padding: 9px 11px; border-right: 1px solid var(--slate-200); border-bottom: 1px solid var(--slate-200); }
+.language-routing-spans code { color: var(--violet); font-size: 8px; }
+.language-routing-spans small, .language-routing-spans i { grid-column: 1 / -1; }
+.language-routing-spans i { color: var(--slate-500); font: normal 8px ui-monospace, monospace; }
+.morphology-alternatives { padding: 9px 11px; border-bottom: 1px solid var(--slate-200); }
+.morphology-alternatives summary { cursor: pointer; font-size: 10px; font-weight: 700; }
+.morphology-alternatives > small { display: block; margin-top: 6px; color: var(--slate-500); font-size: 8px; }
 .linguistic-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .linguistic-panel dl { display: grid; grid-template-columns: repeat(3, 1fr); margin: 0; }
 .linguistic-panel dl div { display: grid; gap: 4px; padding: 11px; border-right: 1px solid var(--slate-200); }

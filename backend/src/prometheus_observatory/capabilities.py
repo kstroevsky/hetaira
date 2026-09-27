@@ -578,6 +578,41 @@ def capability_inventory() -> CapabilityInventory:
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
+        CapabilityRecord(
+            id="NLP-03-LANGUAGE-D1",
+            parent_id="NLP-03",
+            source_reference="algorithmic-nlp-continuation-plan.md#NLP-03-LANGUAGE",
+            audit_ids=["AUD-06"],
+            intended_behavior=(
+                "Route mixed-language spans before morphology, preserve unsupported spans and "
+                "pymorphy alternatives, and expose exact routing/ambiguity evidence without "
+                "claiming validated language identification or full UD parsing."
+            ),
+            implementation_evidence=[
+                "linguistic_analysis.py@0.5.0",
+                "LinguisticWorkbench.tsx",
+                "MethodTip.tsx",
+            ],
+            tests=[
+                "test_linguistic_analysis.py",
+                "LinguisticWorkbench.test.tsx",
+            ],
+            producer="hetaira.language-routing.v1",
+            configuration=(
+                "language-routing-heuristic@0.1.0; Russian/English/code/transliterated-Russian/"
+                "name-product/mixed/uncertain spans; script evidence is heuristic-only; pymorphy3 "
+                "runs only on Russian-routed spans; all morphology alternatives retain rank scores "
+                "with non-probability semantics; POS is OpenCorpora→UD-style baseline"
+            ),
+            dependencies=["RUN-01-B1"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.BASELINE,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
     ]
     dimensions = (
         "implementation_state",
