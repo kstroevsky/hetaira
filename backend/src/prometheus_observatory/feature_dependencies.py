@@ -198,7 +198,13 @@ class FeatureDependencyRegistry:
         self.session.flush()
         return manifest
 
-    def resolve(self, snapshot_id: str, requirement: FeatureRequirement) -> FeatureResolution:
+    def resolve(
+        self,
+        snapshot_id: str,
+        requirement: FeatureRequirement,
+        *,
+        required_revision_ids: list[str] | None = None,
+    ) -> FeatureResolution:
         statement = select(FeatureSetManifest).where(
             FeatureSetManifest.snapshot_id == snapshot_id,
             FeatureSetManifest.feature_type == requirement.feature_type,
@@ -236,20 +242,80 @@ class FeatureDependencyRegistry:
         manifest = candidates[0]
         if requirement.prediction_time is not None:
             prediction_time = utc(requirement.prediction_time)
-            available_at = utc(manifest.available_at)
-            if manifest.availability_status != KNOWN or available_at is None:
+            if required_revision_ids is not None:
+                reason, availability = self._as_of_feature_summary(
+                    manifest,
+                    required_revision_ids,
+                    prediction_time,
+                )
+                if reason is not None:
+                    return self._resolution(
+                        manifest,
+                        status="unavailable",
+                        reason=reason,
+                        availability=availability,
+                    )
                 return self._resolution(
                     manifest,
-                    status="unavailable",
-                    reason="feature_availability_unknown_at_prediction_time",
+                    status="resolved",
+                    availability=availability,
                 )
-            if prediction_time is None or available_at > prediction_time:
-                return self._resolution(
-                    manifest,
-                    status="unavailable",
-                    reason="feature_available_after_prediction_time",
-                )
+            else:
+                available_at = utc(manifest.available_at)
+                if manifest.availability_status != KNOWN or available_at is None:
+                    return self._resolution(
+                        manifest,
+                        status="unavailable",
+                        reason="feature_availability_unknown_at_prediction_time",
+                    )
+                if prediction_time is None or available_at > prediction_time:
+                    return self._resolution(
+                        manifest,
+                        status="unavailable",
+                        reason="feature_available_after_prediction_time",
+                    )
         return self._resolution(manifest, status="resolved")
+
+    def _as_of_feature_summary(
+        self,
+        manifest: FeatureSetManifest,
+        required_revision_ids: list[str],
+        prediction_time: datetime | None,
+    ) -> tuple[str | None, dict[str, object] | None]:
+        if prediction_time is None:
+            return "prediction_time_is_required_for_as_of_feature_resolution", None
+        required = set(required_revision_ids)
+        if not required:
+            return None, None
+        if not required.issubset(set(manifest.revision_ids)):
+            return "feature_set_missing_required_as_of_revisions", None
+        features = list(
+            self.session.scalars(
+                select(MessageFeature).where(
+                    MessageFeature.snapshot_id == manifest.snapshot_id,
+                    MessageFeature.feature_type == manifest.feature_type,
+                    MessageFeature.producer_hash == manifest.producer_hash,
+                    MessageFeature.revision_id.in_(required),
+                    MessageFeature.run_id.in_(manifest.producer_run_ids),
+                )
+            )
+        )
+        by_revision = {feature.revision_id: feature for feature in features}
+        if set(by_revision) != required:
+            return "feature_set_missing_required_as_of_revisions", None
+        availability = self._availability_summary(features)
+        if any(
+            feature.availability_status != KNOWN or utc(feature.available_at) is None
+            for feature in features
+        ):
+            return "feature_availability_unknown_at_prediction_time", availability
+        if any(
+            available_at > prediction_time
+            for feature in features
+            if (available_at := utc(feature.available_at)) is not None
+        ):
+            return "feature_available_after_prediction_time", availability
+        return None, availability
 
     @staticmethod
     def _resolution(
@@ -257,7 +323,9 @@ class FeatureDependencyRegistry:
         *,
         status: Literal["resolved", "unavailable"],
         reason: str | None = None,
+        availability: dict[str, object] | None = None,
     ) -> FeatureResolution:
+        available = availability or {}
         return FeatureResolution(
             status=status,
             reason=reason,
@@ -268,15 +336,25 @@ class FeatureDependencyRegistry:
             coverage_count=manifest.coverage_count,
             missing_count=manifest.missing_count,
             dimensions=manifest.dimensions,
-            max_input_available_at=manifest.max_input_available_at,
-            input_availability_status=manifest.input_availability_status,
-            max_fit_available_at=manifest.max_fit_available_at,
-            fit_availability_status=manifest.fit_availability_status,
-            available_at=manifest.available_at,
-            availability_status=manifest.availability_status,
-            support_start_at=manifest.support_start_at,
-            support_end_at=manifest.support_end_at,
-            computed_at=manifest.computed_at,
+            max_input_available_at=available.get(
+                "max_input_available_at", manifest.max_input_available_at
+            ),
+            input_availability_status=available.get(
+                "input_availability_status", manifest.input_availability_status
+            ),
+            max_fit_available_at=available.get(
+                "max_fit_available_at", manifest.max_fit_available_at
+            ),
+            fit_availability_status=available.get(
+                "fit_availability_status", manifest.fit_availability_status
+            ),
+            available_at=available.get("available_at", manifest.available_at),
+            availability_status=available.get(
+                "availability_status", manifest.availability_status
+            ),
+            support_start_at=available.get("support_start_at", manifest.support_start_at),
+            support_end_at=available.get("support_end_at", manifest.support_end_at),
+            computed_at=available.get("computed_at", manifest.computed_at),
             candidate_manifest_ids=[manifest.id],
         )
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -269,6 +269,51 @@ def test_predictive_resolution_rejects_future_or_unknown_feature_availability(
     assert predictive.reason == "feature_availability_unknown_at_prediction_time"
 
 
+def test_predictive_resolution_can_use_available_prefix_of_larger_feature_set(
+    db_session: Session, tmp_path: Path
+) -> None:
+    _corpus, snapshot, run, memberships = feature_context(db_session, tmp_path)
+    registry = FeatureDependencyRegistry(db_session)
+    add_feature(db_session, snapshot, run, memberships[0], "a" * 64, [1.0, 0.0])
+    add_feature(db_session, snapshot, run, memberships[1], "a" * 64, [0.0, 1.0])
+    manifest = commit_manifest(registry, snapshot, run, "encoder-a", "a" * 64)
+    features = list(
+        db_session.scalars(
+            select(MessageFeature)
+            .where(MessageFeature.run_id == run.id)
+            .order_by(MessageFeature.available_at)
+        )
+    )
+    first = features[0]
+    assert first.available_at is not None
+    assert manifest.available_at is not None
+    assert utc(manifest.available_at) > utc(first.available_at)
+
+    whole_manifest = registry.resolve(
+        snapshot.id,
+        FeatureRequirement(
+            feature_type="sentence_embedding",
+            feature_set_id=manifest.id,
+            prediction_time=first.available_at,
+        ),
+    )
+    prefix = registry.resolve(
+        snapshot.id,
+        FeatureRequirement(
+            feature_type="sentence_embedding",
+            feature_set_id=manifest.id,
+            prediction_time=first.available_at,
+        ),
+        required_revision_ids=[first.revision_id],
+    )
+
+    assert whole_manifest.status == "unavailable"
+    assert whole_manifest.reason == "feature_available_after_prediction_time"
+    assert prefix.status == "resolved"
+    assert utc(prefix.available_at) == utc(first.available_at)
+    assert utc(prefix.available_at) <= utc(first.available_at)
+
+
 def test_registry_never_mixes_producers_or_silently_selects_an_ambiguous_set(
     db_session: Session, tmp_path: Path
 ) -> None:
@@ -453,3 +498,11 @@ def test_committed_feature_values_cannot_drift_after_hashing(
 def test_tfidf_request_rejects_embedding_selectors() -> None:
     with pytest.raises(ValueError, match="TF-IDF representation"):
         SemanticStateRunCreate(representation="tfidf", feature_set_id="not-applicable")
+
+
+def test_semantic_state_prediction_time_requires_explicit_timezone() -> None:
+    with pytest.raises(ValueError, match="explicit timezone"):
+        SemanticStateRunCreate(
+            representation="tfidf",
+            prediction_time=datetime(2026, 1, 1, 12, 0),
+        )

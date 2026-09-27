@@ -15,6 +15,7 @@ from sklearn.metrics import adjusted_rand_score, pairwise_distances
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .availability import AsOfSnapshot, snapshot_as_of, utc
 from .feature_dependencies import FeatureDependencyRegistry, FeatureRequirement, FeatureResolution
 from .models import (
     AnalysisRun,
@@ -32,7 +33,7 @@ from .models import (
     new_id,
 )
 
-ANALYSIS_VERSION = "semantic-state-dynamics@0.2.0"
+ANALYSIS_VERSION = "semantic-state-dynamics@0.3.0"
 
 
 class SemanticStateService:
@@ -45,6 +46,7 @@ class SemanticStateService:
         *,
         snapshot_id: str | None = None,
         feature_requirement: FeatureRequirement | None = None,
+        prediction_time: datetime | None = None,
     ) -> AnalyticalArtifact:
         corpus = self.session.get(Corpus, corpus_id)
         if corpus is None:
@@ -62,18 +64,60 @@ class SemanticStateService:
             raise LookupError("corpus snapshot not found")
         if snapshot.corpus_id != corpus_id:
             raise ValueError("selected snapshot does not belong to the corpus")
+        as_of = (
+            snapshot_as_of(self.session, snapshot.id, prediction_time)
+            if prediction_time
+            else None
+        )
+        rows = (
+            as_of.rows
+            if as_of is not None
+            else list(
+                self.session.execute(
+                    select(Message, MessageRevision)
+                    .join(
+                        SnapshotMessageRevision,
+                        SnapshotMessageRevision.message_id == Message.id,
+                    )
+                    .join(
+                        MessageRevision,
+                        MessageRevision.id == SnapshotMessageRevision.revision_id,
+                    )
+                    .where(
+                        SnapshotMessageRevision.snapshot_id == snapshot.id,
+                        MessageRevision.text != "",
+                    )
+                    .order_by(Message.resolved_timestamp, Message.id)
+                )
+            )
+        )
+        rows = [(message, revision) for message, revision in rows if revision.text != ""]
+        temporal_scope = self._temporal_scope(snapshot, rows, as_of)
+        effective_requirement = (
+            feature_requirement.model_copy(update={"prediction_time": prediction_time})
+            if feature_requirement is not None and prediction_time is not None
+            else feature_requirement
+        )
         resolution = (
-            FeatureDependencyRegistry(self.session).resolve(snapshot.id, feature_requirement)
-            if feature_requirement
+            FeatureDependencyRegistry(self.session).resolve(
+                snapshot.id,
+                effective_requirement,
+                required_revision_ids=(
+                    [revision.id for _message, revision in rows]
+                    if prediction_time is not None
+                    else None
+                ),
+            )
+            if effective_requirement
             else None
         )
         dependency_specification = (
             {
                 "representation": "sentence_embedding",
-                "requirement": feature_requirement.model_dump(mode="json"),
+                "requirement": effective_requirement.model_dump(mode="json"),
                 "resolution": resolution.model_dump(mode="json"),
             }
-            if feature_requirement
+            if effective_requirement
             else {"representation": "tfidf_context", "version": "sklearn-tfidf-v1"}
         )
         fingerprint = hashlib.sha256(
@@ -83,6 +127,7 @@ class SemanticStateService:
                     "snapshot_manifest_hash": snapshot.manifest_hash,
                     "analysis_version": ANALYSIS_VERSION,
                     "feature_dependency": dependency_specification,
+                    "temporal_scope": temporal_scope,
                 },
                 sort_keys=True,
                 separators=(",", ":"),
@@ -104,6 +149,7 @@ class SemanticStateService:
                 "analysis_version": ANALYSIS_VERSION,
                 "fingerprint": fingerprint,
                 "feature_dependency": dependency_specification,
+                "temporal_scope": temporal_scope,
             },
         )
         task = AnalysisTask(
@@ -141,7 +187,7 @@ class SemanticStateService:
                 task_id=task.id,
                 dependency_type=(
                     "feature_set_manifest"
-                    if feature_requirement
+                    if effective_requirement
                     else "representation_specification"
                 ),
                 dependency_key=(
@@ -152,27 +198,22 @@ class SemanticStateService:
                 fingerprint=dependency_fingerprint,
             )
         )
-        rows = list(
-            self.session.execute(
-                select(Message, MessageRevision)
-                .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-                .where(
-                    SnapshotMessageRevision.snapshot_id == snapshot.id, MessageRevision.text != ""
-                )
-                .order_by(Message.resolved_timestamp, Message.id)
-            )
-        )
         documents = [revision.text for _message, revision in rows]
         months = [message.resolved_timestamp.strftime("%Y-%m") for message, _revision in rows]
         topic = self._topic_challengers(documents, months)
+        topic["temporal_scope"] = self._fit_scope(temporal_scope)
         task.progress = 0.35
         task.checkpoint = {"stage": "topic_challengers", "documents": len(documents)}
         self.session.flush()
         semantic_change = self._semantic_change(snapshot.id, rows, documents, resolution)
+        semantic_change["temporal_scope"] = self._fit_scope(temporal_scope)
         task.progress = 0.6
         temporal = self._temporal_observations(rows)
         change_points = {
+            "temporal_scope": {
+                **self._fit_scope(temporal_scope),
+                "predictive_use": "RETROSPECTIVE_DETECTION_WITHIN_DECLARED_SUPPORT",
+            },
             "message_activity": self._change_points(
                 [item["message_count"] for item in temporal],
                 [item["month"] for item in temporal],
@@ -193,12 +234,17 @@ class SemanticStateService:
             },
         }
         task.progress = 0.8
-        state_model = self._state_model(temporal)
+        state_model = (
+            self._filtered_state_model(temporal, temporal_scope)
+            if prediction_time is not None
+            else self._state_model(temporal, temporal_scope)
+        )
         payload = {
             "schema": "hetaira.semantic-state-dynamics.v1",
             "analysis_version": ANALYSIS_VERSION,
             "corpus_id": corpus.id,
             "snapshot_id": snapshot.id,
+            "temporal_scope": temporal_scope,
             "resolved_dependencies": dependency_specification,
             "semantic_change": semantic_change,
             "topic_challengers": topic,
@@ -264,6 +310,68 @@ class SemanticStateService:
         if run_id:
             statement = statement.where(AnalyticalArtifact.run_id == run_id)
         return self.session.scalar(statement.order_by(AnalyticalArtifact.created_at.desc()))
+
+    @staticmethod
+    def _temporal_scope(
+        snapshot: CorpusSnapshot,
+        rows: list[tuple[Message, MessageRevision]],
+        as_of: AsOfSnapshot | None,
+    ) -> dict[str, Any]:
+        if as_of is not None:
+            return {
+                "mode": "PREDICTIVE_AS_OF",
+                "prediction_time": as_of.prediction_time.isoformat(),
+                "input_availability_status": "KNOWN",
+                "max_input_available_at": (
+                    as_of.max_input_available_at.isoformat()
+                    if as_of.max_input_available_at
+                    else None
+                ),
+                "support_start_at": (
+                    as_of.support_start_at.isoformat() if as_of.support_start_at else None
+                ),
+                "support_end_at": (
+                    as_of.support_end_at.isoformat() if as_of.support_end_at else None
+                ),
+                "message_count": len(rows),
+                "revision_ids": [revision.id for _message, revision in rows],
+                "historical_revision_policy": "LATEST_KNOWN_REVISION_AVAILABLE_BY_PREDICTION_TIME",
+                "unknown_revision_policy": "BLOCK_FORWARD_TIME_CLAIM",
+            }
+        timestamps = [utc(message.resolved_timestamp) for message, _revision in rows]
+        timestamps = [value for value in timestamps if value is not None]
+        snapshot_created_at = utc(snapshot.created_at)
+        return {
+            "mode": "RETROSPECTIVE_SNAPSHOT",
+            "prediction_time": None,
+            "input_availability_status": "RETROSPECTIVE_BOUND_ONLY",
+            "max_input_available_at": None,
+            "retrospective_observed_by": (
+                snapshot_created_at.isoformat() if snapshot_created_at else None
+            ),
+            "support_start_at": min(timestamps).isoformat() if timestamps else None,
+            "support_end_at": max(timestamps).isoformat() if timestamps else None,
+            "message_count": len(rows),
+            "revision_ids": [revision.id for _message, revision in rows],
+            "historical_revision_policy": "SNAPSHOT_SELECTED_REVISION",
+            "unknown_revision_policy": "ALLOWED_ONLY_FOR_BOUNDED_RETROSPECTIVE_ANALYSIS",
+        }
+
+    @staticmethod
+    def _fit_scope(temporal_scope: dict[str, Any]) -> dict[str, Any]:
+        predictive = temporal_scope["mode"] == "PREDICTIVE_AS_OF"
+        return {
+            "mode": "FIT_ON_AS_OF_HISTORY" if predictive else "FIT_ON_FULL_SNAPSHOT",
+            "support_start_at": temporal_scope["support_start_at"],
+            "support_end_at": temporal_scope["support_end_at"],
+            "max_input_available_at": temporal_scope["max_input_available_at"],
+            "prediction_time": temporal_scope["prediction_time"],
+            "predictive_use": (
+                "VALID_ONLY_AT_DECLARED_PREDICTION_TIME"
+                if predictive
+                else "NOT_VALID_FOR_FORWARD_TIME_INPUTS"
+            ),
+        }
 
     @staticmethod
     def _topic_challengers(documents: list[str], months: list[str]) -> dict[str, Any]:
@@ -496,10 +604,109 @@ class SemanticStateService:
             },
         ]
 
-    @staticmethod
-    def _state_model(observations: list[dict[str, Any]]) -> dict[str, Any]:
+    @classmethod
+    def _state_model(
+        cls,
+        observations: list[dict[str, Any]],
+        temporal_scope: dict[str, Any],
+    ) -> dict[str, Any]:
+        fitted = cls._fit_state_parameters(observations)
+        if fitted is None:
+            return {
+                "status": "unavailable",
+                "reason": "fewer_than_6_time_points",
+                "inference_mode": "FULL_SERIES_VITERBI_SMOOTHING",
+                "predictive_eligible": False,
+                "temporal_scope": cls._fit_scope(temporal_scope),
+            }
+        keys, _values, labels, means, variances, transitions, _log_emit = fitted
+        return {
+            "status": "available",
+            "method": "two_state_diagonal_gaussian_hmm_hard_em",
+            "inference_mode": "FULL_SERIES_VITERBI_SMOOTHING",
+            "predictive_eligible": False,
+            "features": keys,
+            "states_are_unlabeled": True,
+            "sequence": [
+                {"month": item["month"], "state": f"state_{int(state)}"}
+                for item, state in zip(observations, labels, strict=True)
+            ],
+            "transition_matrix": transitions.tolist(),
+            "state_means_standardized": means.tolist(),
+            "state_variances_standardized": variances.tolist(),
+            "temporal_scope": cls._fit_scope(temporal_scope),
+        }
+
+    @classmethod
+    def _filtered_state_model(
+        cls,
+        observations: list[dict[str, Any]],
+        temporal_scope: dict[str, Any],
+    ) -> dict[str, Any]:
+        fitted = cls._fit_state_parameters(observations)
+        if fitted is None:
+            return {
+                "status": "unavailable",
+                "reason": "fewer_than_6_time_points",
+                "inference_mode": "FORWARD_FILTER_AT_PREDICTION_TIME",
+                "predictive_eligible": True,
+                "temporal_scope": cls._fit_scope(temporal_scope),
+            }
+        keys, _values, _labels, means, variances, transitions, log_emit = fitted
+        log_alpha = np.full((len(observations), 2), -np.inf)
+        log_alpha[0] = math.log(0.5) + log_emit[0]
+        log_alpha[0] -= cls._logsumexp(log_alpha[0])
+        log_transitions = np.log(transitions)
+        for index in range(1, len(observations)):
+            for state in range(2):
+                log_alpha[index, state] = (
+                    cls._logsumexp(log_alpha[index - 1] + log_transitions[:, state])
+                    + log_emit[index, state]
+                )
+            log_alpha[index] -= cls._logsumexp(log_alpha[index])
+        probabilities = np.exp(log_alpha[-1])
+        state = int(np.argmax(probabilities))
+        return {
+            "status": "available",
+            "method": "two_state_diagonal_gaussian_hmm_hard_em_forward_filter",
+            "inference_mode": "FORWARD_FILTER_AT_PREDICTION_TIME",
+            "predictive_eligible": True,
+            "features": keys,
+            "states_are_unlabeled": True,
+            "sequence": [
+                {
+                    "month": observations[-1]["month"],
+                    "state": f"state_{state}",
+                }
+            ],
+            "as_of_state": {
+                "month": observations[-1]["month"],
+                "state": f"state_{state}",
+                "probabilities": {
+                    "state_0": float(probabilities[0]),
+                    "state_1": float(probabilities[1]),
+                },
+            },
+            "transition_matrix": transitions.tolist(),
+            "state_means_standardized": means.tolist(),
+            "state_variances_standardized": variances.tolist(),
+            "temporal_scope": cls._fit_scope(temporal_scope),
+        }
+
+    @classmethod
+    def _fit_state_parameters(
+        cls, observations: list[dict[str, Any]]
+    ) -> tuple[
+        list[str],
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+    ] | None:
         if len(observations) < 6:
-            return {"status": "unavailable", "reason": "fewer_than_6_time_points"}
+            return None
         keys = [
             "message_count",
             "question_rate",
@@ -513,41 +720,7 @@ class SemanticStateService:
         values = (matrix - matrix.mean(axis=0)) / scale
         labels = (values[:, 0] > np.median(values[:, 0])).astype(int)
         for _iteration in range(8):
-            means = np.asarray(
-                [
-                    values[labels == state].mean(axis=0)
-                    if np.any(labels == state)
-                    else values.mean(axis=0)
-                    for state in range(2)
-                ]
-            )
-            variances = np.asarray(
-                [
-                    values[labels == state].var(axis=0) + 0.1
-                    if np.any(labels == state)
-                    else np.ones(values.shape[1])
-                    for state in range(2)
-                ]
-            )
-            transitions = np.ones((2, 2))
-            for left, right in zip(labels[:-1], labels[1:], strict=True):
-                transitions[left, right] += 1
-            transitions /= transitions.sum(axis=1, keepdims=True)
-            log_emit = np.asarray(
-                [
-                    [
-                        -0.5
-                        * float(
-                            (
-                                np.log(2 * np.pi * variances[state])
-                                + ((row - means[state]) ** 2) / variances[state]
-                            ).sum()
-                        )
-                        for state in range(2)
-                    ]
-                    for row in values
-                ]
-            )
+            means, variances, transitions, log_emit = cls._state_parameters(values, labels)
             dp = np.zeros_like(log_emit)
             back = np.zeros_like(log_emit, dtype=int)
             dp[0] = math.log(0.5) + log_emit[0]
@@ -563,15 +736,52 @@ class SemanticStateService:
             if np.array_equal(updated, labels):
                 break
             labels = updated
-        return {
-            "status": "available",
-            "method": "two_state_diagonal_gaussian_hmm_hard_em",
-            "features": keys,
-            "states_are_unlabeled": True,
-            "sequence": [
-                {"month": item["month"], "state": f"state_{int(state)}"}
-                for item, state in zip(observations, labels, strict=True)
-            ],
-            "transition_matrix": transitions.tolist(),
-            "state_means_standardized": means.tolist(),
-        }
+        means, variances, transitions, log_emit = cls._state_parameters(values, labels)
+        return keys, values, labels, means, variances, transitions, log_emit
+
+    @staticmethod
+    def _state_parameters(
+        values: np.ndarray,
+        labels: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        means = np.asarray(
+            [
+                values[labels == state].mean(axis=0)
+                if np.any(labels == state)
+                else values.mean(axis=0)
+                for state in range(2)
+            ]
+        )
+        variances = np.asarray(
+            [
+                values[labels == state].var(axis=0) + 0.1
+                if np.any(labels == state)
+                else np.ones(values.shape[1])
+                for state in range(2)
+            ]
+        )
+        transitions = np.ones((2, 2))
+        for left, right in zip(labels[:-1], labels[1:], strict=True):
+            transitions[left, right] += 1
+        transitions /= transitions.sum(axis=1, keepdims=True)
+        log_emit = np.asarray(
+            [
+                [
+                    -0.5
+                    * float(
+                        (
+                            np.log(2 * np.pi * variances[state])
+                            + ((row - means[state]) ** 2) / variances[state]
+                        ).sum()
+                    )
+                    for state in range(2)
+                ]
+                for row in values
+            ]
+        )
+        return means, variances, transitions, log_emit
+
+    @staticmethod
+    def _logsumexp(values: np.ndarray) -> float:
+        maximum = float(np.max(values))
+        return maximum + math.log(float(np.exp(values - maximum).sum()))

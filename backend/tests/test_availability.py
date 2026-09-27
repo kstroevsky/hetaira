@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from prometheus_observatory.availability import KNOWN, UNKNOWN, revision_availability
+from prometheus_observatory.availability import (
+    KNOWN,
+    UNKNOWN,
+    revision_availability,
+    snapshot_as_of,
+)
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.models import Corpus, MessageRevision
 from prometheus_observatory.object_store import ContentAddressedStore
@@ -93,3 +99,77 @@ def test_source_without_edit_evidence_does_not_backdate_exported_text(
     assert availability.lower_bound_at == availability.event_at
     assert availability.upper_bound_at is not None
     assert availability.basis == "source_revision_time_not_observable"
+
+
+def test_as_of_snapshot_uses_captured_prior_revision_instead_of_later_edit(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus = Corpus(name="Revision history", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+
+    original_path = tmp_path / "original.json"
+    original_path.write_text(
+        json.dumps(
+            {
+                "id": "revision-history",
+                "name": "Revision history",
+                "messages": [
+                    {
+                        "id": 1,
+                        "type": "message",
+                        "date": "2026-01-01T10:00:00+00:00",
+                        "from": "Анна",
+                        "from_id": "anna",
+                        "text": "Исходный текст",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    import_source(db_session, tmp_path, corpus, original_path, "telegram")
+
+    edited_path = tmp_path / "edited-later.json"
+    edited_path.write_text(
+        json.dumps(
+            {
+                "id": "revision-history",
+                "name": "Revision history",
+                "messages": [
+                    {
+                        "id": 1,
+                        "type": "message",
+                        "date": "2026-01-01T10:00:00+00:00",
+                        "edited": "2026-01-02T12:00:00+00:00",
+                        "from": "Анна",
+                        "from_id": "anna",
+                        "text": "Исправленный текст",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    with edited_path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects").put_stream(source)
+    second = ImportService(db_session).import_object(
+        corpus, stored, edited_path.name, "application/json", "telegram"
+    )
+
+    before_edit = snapshot_as_of(
+        db_session,
+        second.snapshot_id,
+        datetime(2026, 1, 1, 12, tzinfo=UTC),
+    )
+    after_edit = snapshot_as_of(
+        db_session,
+        second.snapshot_id,
+        datetime(2026, 1, 3, 12, tzinfo=UTC),
+    )
+
+    assert before_edit.rows[0][1].text == "Исходный текст"
+    assert after_edit.rows[0][1].text == "Исправленный текст"
+    assert before_edit.rows[0][1].id != after_edit.rows[0][1].id

@@ -1,6 +1,8 @@
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.importers import ImportService
@@ -55,6 +57,12 @@ def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
     }
     assert result["conversation_states"]["status"] == "available"
     assert result["conversation_states"]["states_are_unlabeled"] is True
+    assert result["conversation_states"]["inference_mode"] == (
+        "FULL_SERIES_VITERBI_SMOOTHING"
+    )
+    assert result["conversation_states"]["predictive_eligible"] is False
+    assert result["temporal_scope"]["mode"] == "RETROSPECTIVE_SNAPSHOT"
+    assert result["topic_challengers"]["temporal_scope"]["mode"] == "FIT_ON_FULL_SNAPSHOT"
     assert result["semantic_change"]["status"] == "available"
     assert result["semantic_change"]["representation"] == "tfidf_context_fallback"
 
@@ -92,3 +100,112 @@ def test_semantic_state_reports_unavailable_models_for_small_corpus(
     assert payload["topic_challengers"]["models"]["nmf"]["status"] == "unavailable"
     assert payload["conversation_states"]["status"] == "unavailable"
     assert payload["change_points"]["message_activity"] == []
+
+
+def test_predictive_semantic_state_is_prefix_invariant_after_future_append(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus = Corpus(name="Predictive semantic", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+
+    prefix_messages = []
+    for month in range(1, 9):
+        for index in range(2):
+            prefix_messages.append(
+                {
+                    "id": len(prefix_messages) + 1,
+                    "type": "message",
+                    "date": f"2025-{month:02d}-{index + 1:02d}T10:00:00+00:00",
+                    "from": "Анна" if index == 0 else "Борис",
+                    "from_id": "anna" if index == 0 else "boris",
+                    "text": (
+                        "сервер релиз ошибка команда почему"
+                        if month <= 4
+                        else "модель данные обучение команда результат"
+                    ),
+                }
+            )
+
+    def import_version(messages: list[dict], name: str) -> None:
+        path = tmp_path / name
+        path.write_text(
+            json.dumps(
+                {"id": "predictive-semantic", "name": "Predictive semantic", "messages": messages},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        with path.open("rb") as source:
+            stored = ContentAddressedStore(tmp_path / "objects-prefix").put_stream(source)
+        ImportService(db_session).import_object(
+            corpus, stored, path.name, "application/json", "telegram"
+        )
+
+    prediction_time = datetime(2025, 8, 31, 23, 59, tzinfo=UTC)
+    import_version(prefix_messages, "semantic-prefix.json")
+    first = SemanticStateService(db_session).build(
+        corpus.id,
+        prediction_time=prediction_time,
+    ).payload
+
+    future_messages = [
+        *prefix_messages,
+        {
+            "id": len(prefix_messages) + 1,
+            "type": "message",
+            "date": "2025-09-01T10:00:00+00:00",
+            "from": "Анна",
+            "from_id": "anna",
+            "text": "совершенно новая будущая тема финансы бюджет",
+        },
+        {
+            "id": len(prefix_messages) + 2,
+            "type": "message",
+            "date": "2025-10-01T10:00:00+00:00",
+            "from": "Борис",
+            "from_id": "boris",
+            "text": "будущие слова не должны менять прошлый fit",
+        },
+    ]
+    import_version(future_messages, "semantic-appended.json")
+    second = SemanticStateService(db_session).build(
+        corpus.id,
+        prediction_time=prediction_time,
+    ).payload
+
+    assert first["temporal_scope"]["mode"] == "PREDICTIVE_AS_OF"
+    assert first["temporal_scope"] == second["temporal_scope"]
+    assert first["topic_challengers"] == second["topic_challengers"]
+    assert first["semantic_change"] == second["semantic_change"]
+    assert first["change_points"] == second["change_points"]
+    assert first["conversation_states"] == second["conversation_states"]
+    assert first["conversation_states"]["inference_mode"] == (
+        "FORWARD_FILTER_AT_PREDICTION_TIME"
+    )
+    assert first["conversation_states"]["predictive_eligible"] is True
+    assert len(first["conversation_states"]["sequence"]) == 1
+
+
+def test_predictive_semantic_state_blocks_unknown_revision_availability(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus = Corpus(name="WhatsApp predictive", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    path = tmp_path / "predictive-whatsapp.txt"
+    path.write_text(
+        "[01/01/2025, 10:00] Anna: Исторический текст\n",
+        encoding="utf-8",
+    )
+    with path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects-whatsapp").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, path.name, "text/plain", "whatsapp"
+    )
+
+    with pytest.raises(ValueError, match="unknown revision availability"):
+        SemanticStateService(db_session).build(
+            corpus.id,
+            prediction_time=datetime(2025, 1, 2, tzinfo=UTC),
+        )

@@ -29,6 +29,7 @@ class MeasurementAnalysisPayloadResponse(BaseModel):
 class SemanticStateRunCreate(BaseModel):
     representation: Literal["tfidf", "sentence_embedding"] = "tfidf"
     snapshot_id: str | None = None
+    prediction_time: datetime | None = None
     feature_set_id: str | None = None
     producer: str | None = None
     model_revision: str | None = None
@@ -37,6 +38,8 @@ class SemanticStateRunCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_representation_selector(self) -> SemanticStateRunCreate:
+        if self.prediction_time is not None and self.prediction_time.tzinfo is None:
+            raise ValueError("prediction_time must include an explicit timezone")
         selectors = (
             self.feature_set_id,
             self.producer,
@@ -58,6 +61,7 @@ class SemanticStateRunCreate(BaseModel):
             model_revision=self.model_revision,
             producer_hash=self.producer_hash,
             configuration_hash=self.configuration_hash,
+            prediction_time=self.prediction_time,
         )
 
 

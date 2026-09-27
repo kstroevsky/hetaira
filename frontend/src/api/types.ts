@@ -279,6 +279,15 @@ export type SemanticStateArtifact = {
   analysis_version: string
   corpus_id: string
   snapshot_id: string
+  temporal_scope?: {
+    mode: 'RETROSPECTIVE_SNAPSHOT' | 'PREDICTIVE_AS_OF'
+    prediction_time: string | null
+    input_availability_status: string
+    max_input_available_at: string | null
+    support_start_at: string | null
+    support_end_at: string | null
+    message_count: number
+  }
   resolved_dependencies?: {
     representation: 'tfidf_context' | 'sentence_embedding'
     version?: string
@@ -312,12 +321,19 @@ export type SemanticStateArtifact = {
   }
   conversation_states: {
     status: string
+    inference_mode?: string
+    predictive_eligible?: boolean
     states_are_unlabeled?: boolean
     sequence?: Array<{ month: string; state: string }>
     transition_matrix?: number[][]
     state_means_standardized?: number[][]
     features?: string[]
     reason?: string
+    as_of_state?: {
+      month: string
+      state: string
+      probabilities: Record<string, number>
+    }
   }
   guardrail: string
 }
@@ -325,6 +341,7 @@ export type SemanticStateArtifact = {
 export type SemanticStateBuildRequest = {
   representation: 'tfidf' | 'sentence_embedding'
   feature_set_id?: string
+  prediction_time?: string
 }
 
 export type NetworkSequenceArtifact = {

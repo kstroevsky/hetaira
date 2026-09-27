@@ -641,6 +641,7 @@ def build_semantic_state(
             corpus_id,
             snapshot_id=specification.snapshot_id,
             feature_requirement=specification.feature_requirement(),
+            prediction_time=specification.prediction_time,
         )
         return _artifact_response(artifact, session)
     except LookupError as error:

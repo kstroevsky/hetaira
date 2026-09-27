@@ -44,14 +44,14 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
   if (!state.data) return <main className="state-empty">Загружаем модели…</main>
   const data = state.data
   return <main className="state-workbench" aria-label="Семантика и состояния">
-    <header><div><span>PROVISIONAL · MULTI-METHOD</span><h1>Семантика и состояния</h1><p>{data.guardrail}</p><small>Зависимость: {data.resolved_dependencies?.representation ?? 'legacy_unresolved'}</small></div>{buildControls}</header>
+    <header><div><span>PROVISIONAL · MULTI-METHOD</span><h1>Семантика и состояния</h1><p>{data.guardrail}</p><small>Зависимость: {data.resolved_dependencies?.representation ?? 'legacy_unresolved'}</small>{data.temporal_scope ? <small> · Временной режим: {data.temporal_scope.mode}{data.temporal_scope.prediction_time ? ` @ ${data.temporal_scope.prediction_time}` : ''}</small> : null}</div>{buildControls}</header>
     <section className="state-grid">
       <article><h2 className="method-heading">Тематические challengers <MethodTip tip="topicChallengers" /></h2>{Object.entries(data.topic_challengers.models).map(([name, model]) => <div key={name}><strong>{name.toUpperCase()}</strong><span>{model.status} · {model.topic_count ?? model.reason}</span></div>)}
         <p>ARI: {data.topic_challengers.agreement?.adjusted_rand_index.toFixed(3) ?? '—'} · disagreement = uncertainty</p></article>
       <article><h2 className="method-heading">Семантическое изменение <MethodTip tip="semanticChange" /></h2><small>{data.semantic_change.representation ?? data.semantic_change.status}</small>
         {data.semantic_change.terms.slice(0, 8).map((item) => <div key={item.term}><strong>{item.term}</strong><span>{item.average_pairwise_cosine_distance.toFixed(3)}</span></div>)}</article>
       <article><h2 className="method-heading">Кандидаты точек изменения <MethodTip tip="changePoints" /></h2>{data.change_points.message_activity.map((item) => <div key={item.method}><strong>{item.month}</strong><span>{item.method} · {item.score.toFixed(3)}</span></div>)}</article>
-      <article><h2 className="method-heading">Латентные состояния <MethodTip tip="latentStates" /></h2><small>{data.conversation_states.status} · states unlabeled</small>
+      <article><h2 className="method-heading">Латентные состояния <MethodTip tip="latentStates" /></h2><small>{data.conversation_states.status} · {data.conversation_states.inference_mode ?? 'legacy inference'} · {data.conversation_states.predictive_eligible ? 'as-of eligible' : 'retrospective only'}</small>
         {data.conversation_states.sequence?.map((item) => <div key={item.month}><strong>{item.month}</strong><span>{item.state}</span></div>)}</article>
       <article className="state-wide"><h2 className="method-heading">Темы и траектории <MethodTip tip="topicTrajectories" /></h2>
         {Object.entries(data.topic_challengers.models).flatMap(([method, model]) =>

@@ -7,7 +7,13 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .models import Conversation, Message, MessageRevision
+from .models import (
+    Conversation,
+    CorpusSnapshot,
+    Message,
+    MessageRevision,
+    SnapshotMessageRevision,
+)
 
 KNOWN = "KNOWN"
 UNKNOWN = "UNKNOWN"
@@ -35,6 +41,17 @@ class RevisionAvailability:
     provenance: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class AsOfSnapshot:
+    snapshot_id: str
+    prediction_time: datetime
+    rows: list[tuple[Message, MessageRevision]]
+    support_start_at: datetime | None
+    support_end_at: datetime | None
+    max_input_available_at: datetime | None
+    revision_ids: list[str]
+
+
 def revision_availability(session: Session, revision_id: str) -> RevisionAvailability:
     row = session.execute(
         select(MessageRevision, Message, Conversation)
@@ -45,6 +62,14 @@ def revision_availability(session: Session, revision_id: str) -> RevisionAvailab
     if row is None:
         raise LookupError("message revision not found")
     revision, message, conversation = row
+    return _revision_availability(revision, message, conversation)
+
+
+def _revision_availability(
+    revision: MessageRevision,
+    message: Message,
+    conversation: Conversation,
+) -> RevisionAvailability:
     event_at = utc(message.resolved_timestamp)
     if event_at is None:
         raise ValueError("message is missing its resolved event timestamp")
@@ -99,6 +124,115 @@ def revision_availability(session: Session, revision_id: str) -> RevisionAvailab
             "lower_bound_at": lower_bound_at.isoformat(),
             "upper_bound_at": upper_bound_at.isoformat() if upper_bound_at else None,
         },
+    )
+
+
+def snapshot_as_of(
+    session: Session,
+    snapshot_id: str,
+    prediction_time: datetime,
+) -> AsOfSnapshot:
+    snapshot = session.get(CorpusSnapshot, snapshot_id)
+    if snapshot is None:
+        raise LookupError("corpus snapshot not found")
+    prediction_at = utc(prediction_time)
+    if prediction_at is None:
+        raise ValueError("prediction_time is required for as-of resolution")
+
+    selected = list(
+        session.execute(
+            select(Message, MessageRevision, Conversation)
+            .join(
+                SnapshotMessageRevision,
+                SnapshotMessageRevision.message_id == Message.id,
+            )
+            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                SnapshotMessageRevision.snapshot_id == snapshot.id,
+                Message.resolved_timestamp <= prediction_at,
+            )
+            .order_by(Message.resolved_timestamp, Message.id)
+        )
+    )
+    if not selected:
+        return AsOfSnapshot(
+            snapshot_id=snapshot.id,
+            prediction_time=prediction_at,
+            rows=[],
+            support_start_at=None,
+            support_end_at=None,
+            max_input_available_at=None,
+            revision_ids=[],
+        )
+
+    selected_revision_numbers = {
+        message.id: revision.revision_number for message, revision, _conversation in selected
+    }
+    messages = {
+        message.id: (message, conversation)
+        for message, _revision, conversation in selected
+    }
+    candidates: dict[str, list[tuple[MessageRevision, RevisionAvailability]]] = {
+        message_id: [] for message_id in messages
+    }
+    for revision in session.scalars(
+        select(MessageRevision)
+        .where(MessageRevision.message_id.in_(messages))
+        .order_by(MessageRevision.message_id, MessageRevision.revision_number)
+    ):
+        if revision.revision_number > selected_revision_numbers[revision.message_id]:
+            continue
+        message, conversation = messages[revision.message_id]
+        availability = _revision_availability(revision, message, conversation)
+        candidates[revision.message_id].append((revision, availability))
+
+    resolved_rows: list[tuple[Message, MessageRevision]] = []
+    resolved_availability: list[RevisionAvailability] = []
+    for message, _selected_revision, _conversation in selected:
+        revisions = candidates[message.id]
+        unknown = [
+            availability.revision_id
+            for _revision, availability in revisions
+            if availability.status != KNOWN
+        ]
+        if unknown:
+            raise ValueError(
+                "predictive as-of analysis is blocked by unknown revision availability: "
+                + ", ".join(unknown)
+            )
+        eligible = [
+            (revision, availability)
+            for revision, availability in revisions
+            if availability.evidence_available_at is not None
+            and availability.evidence_available_at <= prediction_at
+        ]
+        if not eligible:
+            raise ValueError(
+                "predictive as-of analysis cannot reconstruct historical text for message "
+                f"{message.id} at {prediction_at.isoformat()}"
+            )
+        revision, availability = max(
+            eligible,
+            key=lambda item: (item[0].revision_number, item[0].id),
+        )
+        resolved_rows.append((message, revision))
+        resolved_availability.append(availability)
+
+    support = [availability.event_at for availability in resolved_availability]
+    inputs = [
+        availability.evidence_available_at
+        for availability in resolved_availability
+        if availability.evidence_available_at is not None
+    ]
+    return AsOfSnapshot(
+        snapshot_id=snapshot.id,
+        prediction_time=prediction_at,
+        rows=resolved_rows,
+        support_start_at=min(support),
+        support_end_at=max(support),
+        max_input_available_at=max(inputs),
+        revision_ids=[revision.id for _message, revision in resolved_rows],
     )
 
 
