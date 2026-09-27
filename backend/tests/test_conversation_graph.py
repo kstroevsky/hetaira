@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -28,11 +29,13 @@ from prometheus_observatory.models import (
     Corpus,
     CorpusSnapshot,
     DiscourseRelation,
+    FeatureSetManifest,
     Message,
     MessageFeature,
     MessageRevision,
     ResponseRelation,
     SnapshotMessageRevision,
+    new_id,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.text import text_hash
@@ -870,6 +873,98 @@ def test_local_encoder_challenger_caches_features_and_keeps_scores_uncalibrated(
         candidate["score_semantics"] == "uncalibrated_similarity"
         for candidate in encoder_candidates
     )
+
+
+def test_encoder_storage_revision_does_not_reuse_legacy_json_feature_identity(
+    db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    corpus = imported_corpus(db_session, tmp_path)
+    service = ConversationGraphService(db_session)
+    monkeypatch.setattr(service.settings, "local_embedding_base_url", "http://127.0.0.1:8080/v1")
+    monkeypatch.setattr(service.settings, "local_embedding_revision", "pinned-test-revision")
+    monkeypatch.setattr(service.settings, "object_store", tmp_path / "feature-objects")
+
+    snapshot = db_session.scalar(
+        select(CorpusSnapshot).where(CorpusSnapshot.corpus_id == corpus.id)
+    )
+    assert snapshot is not None
+    legacy_run = AnalysisRun(
+        id=new_id(),
+        snapshot_id=snapshot.id,
+        run_type="legacy-json-embedding-fixture",
+        status="completed",
+        progress=1,
+        configuration={},
+    )
+    db_session.add(legacy_run)
+    memberships = list(
+        db_session.scalars(
+            select(SnapshotMessageRevision).where(
+                SnapshotMessageRevision.snapshot_id == snapshot.id
+            )
+        )
+    )
+    legacy_producer_hash = hashlib.sha256(
+        (
+            f"{service.settings.local_embedding_model}:pinned-test-revision:"
+            "query-prefix:mean-normalized"
+        ).encode()
+    ).hexdigest()
+    for membership in memberships:
+        db_session.add(
+            MessageFeature(
+                id=new_id(),
+                snapshot_id=snapshot.id,
+                run_id=legacy_run.id,
+                message_id=membership.message_id,
+                revision_id=membership.revision_id,
+                feature_type="sentence_embedding",
+                producer_hash=legacy_producer_hash,
+                dimensions=2,
+                values=[1.0, 1.0],
+                truncated=False,
+            )
+        )
+    db_session.commit()
+
+    embedded_revision_ids: list[str] = []
+
+    def embed(
+        adapter: LocalOpenAICompatibleEmbeddingAdapter,
+        bundle: EvidenceBundle,
+        _policy: ModelPolicy,
+    ) -> EmbeddingResult:
+        embedded_revision_ids.extend(item.evidence_id for item in bundle.items)
+        return EmbeddingResult(
+            vectors=[[1.0, float(index + 1)] for index, _item in enumerate(bundle.items)],
+            provider=adapter.provider,
+            model=adapter.model,
+            latency_ms=1,
+            request_hash=bundle.request_hash(),
+            truncated=[False] * len(bundle.items),
+        )
+
+    monkeypatch.setattr(LocalOpenAICompatibleEmbeddingAdapter, "embed", embed)
+
+    run = service.create(corpus.id, include_encoder=True)
+    new_features = list(
+        db_session.scalars(select(MessageFeature).where(MessageFeature.run_id == run.id))
+    )
+    manifest = db_session.scalar(
+        select(FeatureSetManifest).where(FeatureSetManifest.run_id == run.id)
+    )
+
+    assert embedded_revision_ids
+    assert new_features
+    assert manifest is not None
+    assert manifest.dtype == "float32"
+    assert manifest.producer_run_ids == [run.id]
+    assert all(feature.producer_hash != legacy_producer_hash for feature in new_features)
+    assert all(feature.values == [] for feature in new_features)
+    assert all(feature.payload_chunk_id is not None for feature in new_features)
+    assert db_session.scalar(
+        select(MessageFeature).where(MessageFeature.run_id == legacy_run.id).limit(1)
+    ) is not None
 
 
 def test_discourse_proposals_do_not_expand_across_all_ranked_candidates(

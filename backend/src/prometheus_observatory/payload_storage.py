@@ -20,6 +20,7 @@ from .object_store import ContentAddressedStore
 DENSE_PARQUET_FORMAT = "parquet-f32-v1"
 DENSE_BINARY_FORMAT = "dense-f32le-v1"
 JSON_ZLIB_FORMAT = "json-zlib-v1"
+RETENTION_LINEAGE = "snapshot_revision_membership"
 
 
 def _canonical_json_bytes(value: Any) -> bytes:
@@ -96,6 +97,7 @@ class ImmutablePayloadStorage:
                 "layout": "parquet_fixed_size_list",
                 "parquet_available": True,
             }
+        metadata["retention_lineage"] = RETENTION_LINEAGE
         return self._persist_chunk(
             snapshot_id=snapshot_id,
             run_id=run_id,
@@ -138,6 +140,7 @@ class ImmutablePayloadStorage:
                 "encoding": "canonical-json",
                 "compression": "zlib",
                 "uncompressed_size_bytes": len(encoded),
+                "retention_lineage": RETENTION_LINEAGE,
             },
         )
 
@@ -155,15 +158,13 @@ class ImmutablePayloadStorage:
             chunk = self.session.get(ImmutablePayloadChunk, chunk_id)
             if chunk is None:
                 raise ValueError("feature payload chunk is missing")
+            self._validate_chunk_row_map(chunk)
+            for feature in chunk_features:
+                self._validate_feature_binding(feature, chunk)
             vectors = self._read_dense_chunk(chunk)
             for feature in chunk_features:
                 index = feature.payload_row_index
-                if index is None or not 0 <= index < chunk.row_count:
-                    raise ValueError("feature payload row index is invalid")
-                if chunk.revision_ids[index] != feature.revision_id:
-                    raise ValueError("feature payload row map does not match revision identity")
-                if chunk.dimensions != feature.dimensions:
-                    raise ValueError("feature payload dimensions do not match relational metadata")
+                assert index is not None
                 result[feature.revision_id] = vectors[index]
         return result
 
@@ -173,8 +174,15 @@ class ImmutablePayloadStorage:
         chunk = self.session.get(ImmutablePayloadChunk, annotation.payload_chunk_id)
         if chunk is None:
             raise ValueError("annotation payload chunk is missing")
+        if chunk.snapshot_id != annotation.snapshot_id:
+            raise ValueError("annotation payload chunk belongs to a different snapshot")
+        if chunk.run_id != annotation.run_id:
+            raise ValueError("annotation payload chunk belongs to a different producer run")
+        if chunk.payload_kind != annotation.kind:
+            raise ValueError("annotation payload kind does not match annotation kind")
         if chunk.storage_format != JSON_ZLIB_FORMAT:
             raise ValueError("annotation payload chunk has an unsupported format")
+        self._validate_chunk_row_map(chunk)
         index = annotation.payload_row_index
         if index is None or not 0 <= index < chunk.row_count:
             raise ValueError("annotation payload row index is invalid")
@@ -194,11 +202,10 @@ class ImmutablePayloadStorage:
         chunk = self.session.get(ImmutablePayloadChunk, feature.payload_chunk_id)
         if chunk is None:
             raise ValueError("feature payload chunk is missing")
+        self._validate_chunk_row_map(chunk)
+        self._validate_feature_binding(feature, chunk)
         index = feature.payload_row_index
-        if index is None or not 0 <= index < chunk.row_count:
-            raise ValueError("feature payload row index is invalid")
-        if chunk.revision_ids[index] != feature.revision_id:
-            raise ValueError("feature payload row map does not match revision identity")
+        assert index is not None
         return {
             "object_hash": chunk.object_hash,
             "row_index": index,
@@ -214,15 +221,8 @@ class ImmutablePayloadStorage:
         chunk = self.session.get(ImmutablePayloadChunk, feature.payload_chunk_id)
         if chunk is None:
             raise ValueError("feature payload chunk is missing")
-        if chunk.payload_kind != feature.feature_type:
-            raise ValueError("feature payload kind does not match feature type")
-        if chunk.dimensions != feature.dimensions or chunk.dtype != "float32":
-            raise ValueError("feature payload chunk has incompatible dimensions or dtype")
-        index = feature.payload_row_index
-        if index is None or not 0 <= index < chunk.row_count:
-            raise ValueError("feature payload row index is invalid")
-        if chunk.revision_ids[index] != feature.revision_id:
-            raise ValueError("feature payload row map does not match revision identity")
+        self._validate_chunk_row_map(chunk)
+        self._validate_feature_binding(feature, chunk)
         self.store.verify(chunk.object_hash, size_bytes=chunk.object_size_bytes)
 
     def _persist_chunk(
@@ -254,9 +254,11 @@ class ImmutablePayloadStorage:
             if (
                 existing.storage_format != storage_format
                 or existing.object_size_bytes != stored.size_bytes
+                or existing.row_count != len(revision_ids)
                 or existing.revision_ids != revision_ids
                 or existing.dimensions != dimensions
                 or existing.dtype != dtype
+                or existing.metadata_json != metadata
             ):
                 raise ValueError("existing payload chunk identity conflicts with its manifest")
             return existing
@@ -282,6 +284,31 @@ class ImmutablePayloadStorage:
         return chunk
 
     @staticmethod
+    def _validate_chunk_row_map(chunk: ImmutablePayloadChunk) -> None:
+        if chunk.row_count != len(chunk.revision_ids):
+            raise ValueError("payload chunk row count does not match revision row map")
+        if chunk.row_map_hash != _row_map_hash(chunk.revision_ids):
+            raise ValueError("payload chunk row map checksum does not match revision row map")
+
+    @staticmethod
+    def _validate_feature_binding(
+        feature: MessageFeature, chunk: ImmutablePayloadChunk
+    ) -> None:
+        if chunk.snapshot_id != feature.snapshot_id:
+            raise ValueError("feature payload chunk belongs to a different snapshot")
+        if chunk.run_id != feature.run_id:
+            raise ValueError("feature payload chunk belongs to a different producer run")
+        if chunk.payload_kind != feature.feature_type:
+            raise ValueError("feature payload kind does not match feature type")
+        if chunk.dimensions != feature.dimensions or chunk.dtype != "float32":
+            raise ValueError("feature payload chunk has incompatible dimensions or dtype")
+        index = feature.payload_row_index
+        if index is None or not 0 <= index < chunk.row_count:
+            raise ValueError("feature payload row index is invalid")
+        if chunk.revision_ids[index] != feature.revision_id:
+            raise ValueError("feature payload row map does not match revision identity")
+
+    @staticmethod
     def _validate_dense_rows(revision_ids: list[str], vectors: list[list[float]]) -> int:
         if not revision_ids or len(revision_ids) != len(vectors):
             raise ValueError("dense payload chunk requires one vector per revision")
@@ -297,6 +324,9 @@ class ImmutablePayloadStorage:
         return dimensions
 
     def _read_dense_chunk(self, chunk: ImmutablePayloadChunk) -> list[list[float]]:
+        self._validate_chunk_row_map(chunk)
+        if chunk.dtype != "float32":
+            raise ValueError("dense payload chunk must declare float32 dtype")
         if chunk.dimensions is None or chunk.dimensions < 1:
             raise ValueError("dense payload chunk is missing dimensions")
         self.store.verify(chunk.object_hash, size_bytes=chunk.object_size_bytes)

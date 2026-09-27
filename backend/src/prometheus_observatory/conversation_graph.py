@@ -69,6 +69,7 @@ from .workspace import sender_display_name
 ANALYSIS_VERSION = "conversation-graph-rules-ru@0.7.0"
 LEXICAL_METHOD = "lexical-cosine-ru@0.1.0"
 ENCODER_METHOD = "multilingual-e5-cosine@0.1.0"
+ENCODER_FEATURE_PRODUCER_VERSION = "multilingual-e5-query-embedding-f32@0.2.0"
 CANDIDATE_POLICY_VERSION = "strict-prior-reply-candidates@0.2.0"
 CANDIDATE_FEATURE_POLICY_VERSION = "reply-candidate-features@0.1.0"
 TOKEN_PATTERN = re.compile(r"[\w-]+", re.UNICODE)
@@ -1129,7 +1130,10 @@ class ConversationGraphService:
         registry.register("conversation_graph_embeddings", minimum_context=1024)
         router = ModelRouter(self.session, registry)
         producer_hash = hashlib.sha256(
-            f"{adapter.model}:{adapter.model_revision}:query-prefix:mean-normalized".encode()
+            (
+                f"{adapter.model}:{adapter.model_revision}:query-prefix:mean-normalized:"
+                f"{ENCODER_FEATURE_PRODUCER_VERSION}"
+            ).encode()
         ).hexdigest()
         completed = int((task.checkpoint or {}).get("groups_completed", 0))
         last_source_id = (task.checkpoint or {}).get("last_source_message_id")
@@ -1197,6 +1201,11 @@ class ConversationGraphService:
         task.status = "completed"
         task.progress = 1
         encoder_configuration = run.configuration["encoder"]
+        feature_configuration = {
+            **encoder_configuration,
+            "feature_producer_version": ENCODER_FEATURE_PRODUCER_VERSION,
+            "storage_dtype": "float32",
+        }
         FeatureDependencyRegistry(self.session).commit_feature_set(
             snapshot_id=run.snapshot_id,
             run_id=run.id,
@@ -1204,7 +1213,7 @@ class ConversationGraphService:
             producer=f"{encoder_configuration['provider']}:{encoder_configuration['model']}",
             model_revision=encoder_configuration["model_revision"],
             producer_hash=producer_hash,
-            configuration=encoder_configuration,
+            configuration=feature_configuration,
             normalization="provider_declared_l2_unverified",
             dtype="float32",
             language_routing={"policy": "all_candidate_messages", "language": "multilingual"},
