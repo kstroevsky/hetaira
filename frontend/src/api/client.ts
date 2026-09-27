@@ -10,6 +10,8 @@ import type {
   ConversationGraphEvaluation,
   LinguisticAnalysis,
   ReasoningGraph,
+  SemanticIdentityArtifact,
+  SemanticIdentityRelationType,
   SemanticStateBuildRequest,
   SemanticStateArtifact,
   NetworkSequenceArtifact,
@@ -311,6 +313,46 @@ export function createReasoningRun(corpusId: string): Promise<ConversationGraphR
 
 export function fetchReasoningGraph(corpusId: string): Promise<ReasoningGraph> {
   return request(`/api/corpora/${corpusId}/reasoning-graph`)
+}
+
+export function createSemanticIdentityRun(
+  corpusId: string,
+  payload: {
+    snapshot_id?: string
+    foundation_run_id?: string
+    linguistic_run_id?: string
+    feature_set_id?: string
+    producer?: string
+    model_revision?: string
+    producer_hash?: string
+    configuration_hash?: string
+  } = {},
+): Promise<SemanticIdentityArtifact> {
+  return request(`/api/corpora/${corpusId}/semantic-identity-runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchSemanticIdentity(corpusId: string): Promise<SemanticIdentityArtifact> {
+  return request(`/api/corpora/${corpusId}/semantic-identity`)
+}
+
+export function reviewSemanticIdentityCandidate(
+  candidateId: string,
+  payload: {
+    reviewer: string
+    decision: 'CONFIRMED' | 'REJECTED' | 'DISPUTED' | 'ABSTAIN'
+    relation_type?: SemanticIdentityRelationType
+    evidence?: Array<Record<string, unknown>>
+  },
+): Promise<Record<string, unknown>> {
+  return request(`/api/semantic-identity/candidates/${candidateId}/reviews`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
 }
 
 export function fetchSemanticState(corpusId: string): Promise<SemanticStateArtifact> {

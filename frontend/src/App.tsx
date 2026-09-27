@@ -14,6 +14,7 @@ import { LinguisticWorkbench } from './components/LinguisticWorkbench'
 import { ReasoningGraphWorkbench } from './components/ReasoningGraphWorkbench'
 import { RecoveryLabWorkbench } from './components/RecoveryLabWorkbench'
 import { SemanticStateWorkbench } from './components/SemanticStateWorkbench'
+import { SemanticIdentityWorkbench } from './components/SemanticIdentityWorkbench'
 import { NetworkSequenceWorkbench } from './components/NetworkSequenceWorkbench'
 import { StatisticalSynthesisWorkbench } from './components/StatisticalSynthesisWorkbench'
 import { ExperimentalDynamicsWorkbench } from './components/ExperimentalDynamicsWorkbench'
@@ -152,6 +153,8 @@ function AppWorkspace() {
           />
         ) : activeNav === 'Аргументы' ? (
           <ReasoningGraphWorkbench corpusId={corpus.id} />
+        ) : activeNav === 'Идентичность' ? (
+          <SemanticIdentityWorkbench corpusId={corpus.id} />
         ) : activeNav === 'Динамика' ? (
           <InteractionDynamicsWorkbench corpusId={corpus.id} />
         ) : activeNav === 'Состояния' ? (

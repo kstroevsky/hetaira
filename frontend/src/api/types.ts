@@ -366,6 +366,146 @@ export type ReasoningGraph = {
   guardrail: string
 }
 
+export type SemanticIdentityLevel =
+  | 'EXACT_IDENTITY'
+  | 'REVIEWED_SEMANTIC_IDENTITY'
+  | 'PROVISIONAL_SEMANTIC_NEIGHBORHOOD'
+
+export type SemanticIdentityRelationType =
+  | 'SEMANTICALLY_EQUIVALENT'
+  | 'REFINES'
+  | 'SPECIALIZES'
+  | 'REVISES'
+  | 'CONTRADICTS'
+  | 'RELATED'
+
+export type SemanticIdentityArtifact = {
+  run: ConversationGraphRun
+  validity_report: Record<string, unknown>
+  identity_contract: {
+    levels: SemanticIdentityLevel[]
+    accepted_grouping_levels: SemanticIdentityLevel[]
+    provisional_neighborhoods_are_clusters: false
+    similarity_is_transitive: false
+    identity_union_relations: SemanticIdentityRelationType[]
+    non_union_relations: SemanticIdentityRelationType[]
+    human_confirmation_is_scientific_validation: false
+  }
+  proposition_mentions: SemanticIdentityPropositionMention[]
+  concept_mentions: Array<{
+    id: string
+    message_id: string
+    revision_id: string
+    start_codepoint: number
+    end_codepoint: number
+    exact_text: string
+    normalized_text: string
+    mention_kind: string
+    language: string
+    producer: string
+    evidence: Array<Record<string, unknown>>
+  }>
+  candidate_pairs: Array<{
+    id: string
+    source_scope: string
+    source_id: string
+    source_text: string | null
+    target_scope: string
+    target_id: string
+    target_text: string | null
+    lexical_signal: SemanticIdentitySignal
+    lemma_signal: SemanticIdentitySignal
+    entity_signal: SemanticIdentitySignal
+    srl_signal: SemanticIdentitySignal
+    encoder_signal: SemanticIdentitySignal
+    raw_similarity: number | null
+    calibrated_probability: number | null
+    score_semantics: string
+    candidate_state: SemanticIdentityLevel
+    alternatives: Array<{
+      target_id: string
+      rank: number
+      raw_similarity: number | null
+    }>
+    reviews: Array<{
+      id: string
+      sequence: number
+      reviewer: string
+      decision: string
+      relation_type: SemanticIdentityRelationType | null
+      evidence: Array<Record<string, unknown>>
+      reviewed_at: string
+    }>
+  }>
+  proposition_clusters: SemanticIdentityCluster[]
+  concept_clusters: SemanticIdentityCluster[]
+  relations: Array<{
+    id: string
+    source_scope: string
+    source_id: string
+    target_scope: string
+    target_id: string
+    relation_type: SemanticIdentityRelationType
+    identity_level: SemanticIdentityLevel
+    review_id: string | null
+    evidence: Array<Record<string, unknown>>
+  }>
+  chronological_mentions: SemanticIdentityPropositionMention[]
+  guardrails: string[]
+}
+
+export type SemanticIdentitySignal = {
+  status: string
+  method: string
+  raw_similarity: number | null
+  calibrated_probability: number | null
+  score_semantics: string
+  reason: string | null
+}
+
+export type SemanticIdentityPropositionMention = {
+  id: string
+  message_id: string
+  revision_id: string
+  start_codepoint: number
+  end_codepoint: number
+  text: string
+  language: string
+  proposition_type: string
+  occurred_at: string
+  exact_identity: {
+    status: string
+    identity_level: SemanticIdentityLevel | null
+    identity_key: string | null
+    key_version: string
+    structure: Record<string, unknown>
+    unavailable_reasons: string[]
+    scientific_status: string
+  } | null
+  identity_reference: {
+    identity_level: SemanticIdentityLevel
+    cluster_id: string
+    cluster_key: string
+    cluster_version: number
+    identity_key_version: string
+    exact_identity_key: string | null
+    validation_status: string
+  } | null
+}
+
+export type SemanticIdentityCluster = {
+  id: string
+  cluster_key: string
+  version: number
+  predecessor_ids: string[]
+  decision_type: string
+  identity_level: SemanticIdentityLevel
+  identity_key_version: string
+  validation_status: string
+  validation_evidence?: Record<string, unknown>
+  members: Array<Record<string, unknown>>
+}
+
 export type SemanticStateArtifact = {
   artifact_id: string
   content_hash: string

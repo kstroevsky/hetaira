@@ -1,0 +1,292 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMemo, useState } from 'react'
+
+import {
+  createSemanticIdentityRun,
+  fetchSemanticIdentity,
+  reviewSemanticIdentityCandidate,
+} from '../api/client'
+import type { SemanticIdentityRelationType } from '../api/types'
+import { MethodTip } from './MethodTip'
+
+const relationTypes: SemanticIdentityRelationType[] = [
+  'SEMANTICALLY_EQUIVALENT',
+  'REFINES',
+  'SPECIALIZES',
+  'REVISES',
+  'CONTRADICTS',
+  'RELATED',
+]
+
+export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
+  const queryClient = useQueryClient()
+  const identityQuery = useQuery({
+    queryKey: ['semantic-identity', corpusId],
+    queryFn: () => fetchSemanticIdentity(corpusId),
+    retry: false,
+  })
+  const createMutation = useMutation({
+    mutationFn: () => createSemanticIdentityRun(corpusId),
+    onSuccess: (data) => {
+      queryClient.setQueryData(['semantic-identity', corpusId], data)
+    },
+  })
+  const [selectedCandidateId, setSelectedCandidateId] = useState('')
+  const [reviewer, setReviewer] = useState('')
+  const [relationType, setRelationType] = useState<SemanticIdentityRelationType>(
+    'SEMANTICALLY_EQUIVALENT',
+  )
+  const reviewMutation = useMutation({
+    mutationFn: ({
+      candidateId,
+      decision,
+      relation,
+    }: {
+      candidateId: string
+      decision: 'CONFIRMED' | 'REJECTED' | 'DISPUTED' | 'ABSTAIN'
+      relation?: SemanticIdentityRelationType
+    }) =>
+      reviewSemanticIdentityCandidate(candidateId, {
+        reviewer: reviewer.trim(),
+        decision,
+        relation_type: relation,
+      }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['semantic-identity', corpusId] })
+    },
+  })
+
+  const candidates = useMemo(
+    () => identityQuery.data?.candidate_pairs ?? [],
+    [identityQuery.data?.candidate_pairs],
+  )
+  const selectedCandidate = useMemo(
+    () =>
+      candidates.find((item) => item.id === selectedCandidateId) ?? candidates[0] ?? null,
+    [candidates, selectedCandidateId],
+  )
+
+  if (identityQuery.isLoading) {
+    return <main className="semantic-identity-workbench"><p>Загружаем semantic identity…</p></main>
+  }
+  if (identityQuery.error || !identityQuery.data) {
+    return (
+      <main className="semantic-identity-workbench semantic-identity-empty">
+        <header>
+          <div>
+            <span>DOM-01 · REVERSIBLE IDENTITY</span>
+            <h1>Идентичность понятий и пропозиций</h1>
+            <p>Запуск ещё не создан для активного снимка корпуса.</p>
+          </div>
+          <MethodTip tip="semanticIdentity" />
+        </header>
+        <button
+          className="primary-button"
+          disabled={createMutation.isPending}
+          onClick={() => createMutation.mutate()}
+          type="button"
+        >
+          {createMutation.isPending ? 'Строим…' : 'Построить identity run'}
+        </button>
+        {createMutation.error ? <p>{String(createMutation.error)}</p> : null}
+      </main>
+    )
+  }
+
+  const artifact = identityQuery.data
+  return (
+    <main className="semantic-identity-workbench">
+      <header>
+        <div>
+          <span>DOM-01 · {artifact.run.configuration.analysis_version as string}</span>
+          <h1>Идентичность понятий и пропозиций</h1>
+          <p>
+            Exact и reviewed grouping отделены от provisional similarity; human review сам по себе
+            не повышает научную валидность.
+          </p>
+        </div>
+        <MethodTip tip="semanticIdentity" />
+      </header>
+
+      <section className="semantic-identity-contract" aria-label="Identity contract">
+        <strong>Identity boundary</strong>
+        <span>accepted: {artifact.identity_contract.accepted_grouping_levels.join(' · ')}</span>
+        <span>similarity transitive: no</span>
+        <span>human confirmation validated: no</span>
+      </section>
+
+      <div className="semantic-identity-grid">
+        <section aria-label="Candidate pair review">
+          <div className="semantic-identity-section-title">
+            <div>
+              <span>CANDIDATE PAIRS</span>
+              <h2>Пары для review</h2>
+            </div>
+            <small>{candidates.length} candidates</small>
+          </div>
+          <div className="semantic-identity-candidates">
+            {candidates.length ? candidates.map((candidate) => (
+              <button
+                className={selectedCandidate?.id === candidate.id ? 'identity-candidate selected' : 'identity-candidate'}
+                key={candidate.id}
+                onClick={() => setSelectedCandidateId(candidate.id)}
+                type="button"
+              >
+                <span>{candidate.candidate_state}</span>
+                <p>{candidate.source_text ?? candidate.source_id}</p>
+                <small>↔ {candidate.target_text ?? candidate.target_id}</small>
+                <strong>
+                  similarity {candidate.raw_similarity === null ? 'unavailable' : candidate.raw_similarity.toFixed(3)}
+                </strong>
+              </button>
+            )) : <p>Нет candidate pairs в bounded neighborhood.</p>}
+          </div>
+        </section>
+
+        <section aria-label="Candidate evidence">
+          <div className="semantic-identity-section-title">
+            <div>
+              <span>PAIR EVIDENCE</span>
+              <h2>Evidence и alternatives</h2>
+            </div>
+          </div>
+          {selectedCandidate ? (
+            <div className="identity-evidence-card">
+              <p><strong>Source</strong> {selectedCandidate.source_text}</p>
+              <p><strong>Target</strong> {selectedCandidate.target_text}</p>
+              <p className="identity-score-semantics">{selectedCandidate.score_semantics}</p>
+              <div className="identity-signals">
+                {([
+                  ['lexical', selectedCandidate.lexical_signal],
+                  ['lemma', selectedCandidate.lemma_signal],
+                  ['entity', selectedCandidate.entity_signal],
+                  ['SRL', selectedCandidate.srl_signal],
+                  ['encoder', selectedCandidate.encoder_signal],
+                ] as const).map(([name, signal]) => (
+                  <div key={name}>
+                    <span>{name}</span>
+                    <strong>{signal.status}</strong>
+                    <small>
+                      {signal.raw_similarity === null ? signal.reason : signal.raw_similarity.toFixed(3)}
+                    </small>
+                  </div>
+                ))}
+              </div>
+              <div className="identity-alternatives">
+                <strong>Alternatives / counterexamples</strong>
+                {selectedCandidate.alternatives.map((alternative) => (
+                  <span key={`${alternative.rank}:${alternative.target_id}`}>
+                    #{alternative.rank} {alternative.target_id.slice(0, 8)} ·{' '}
+                    {alternative.raw_similarity?.toFixed(3) ?? 'unavailable'}
+                  </span>
+                ))}
+              </div>
+              <div className="identity-review-history">
+                <strong>Review history</strong>
+                {selectedCandidate.reviews.length ? selectedCandidate.reviews.map((review) => (
+                  <span key={review.id}>
+                    #{review.sequence} {review.decision} {review.relation_type ?? ''} · {review.reviewer}
+                  </span>
+                )) : <span>Нет human review.</span>}
+              </div>
+              <div className="identity-review-form">
+                <input
+                  aria-label="Reviewer"
+                  onChange={(event) => setReviewer(event.target.value)}
+                  placeholder="Reviewer identity"
+                  value={reviewer}
+                />
+                <select
+                  aria-label="Semantic relation"
+                  onChange={(event) => setRelationType(event.target.value as SemanticIdentityRelationType)}
+                  value={relationType}
+                >
+                  {relationTypes.map((relation) => <option key={relation}>{relation}</option>)}
+                </select>
+                <button
+                  disabled={!reviewer.trim() || reviewMutation.isPending}
+                  onClick={() => reviewMutation.mutate({
+                    candidateId: selectedCandidate.id,
+                    decision: 'CONFIRMED',
+                    relation: relationType,
+                  })}
+                  type="button"
+                >
+                  Confirm typed relation
+                </button>
+                <button
+                  disabled={!reviewer.trim() || reviewMutation.isPending}
+                  onClick={() => reviewMutation.mutate({ candidateId: selectedCandidate.id, decision: 'DISPUTED' })}
+                  type="button"
+                >
+                  Disputed
+                </button>
+                <button
+                  disabled={!reviewer.trim() || reviewMutation.isPending}
+                  onClick={() => reviewMutation.mutate({ candidateId: selectedCandidate.id, decision: 'ABSTAIN' })}
+                  type="button"
+                >
+                  Abstain
+                </button>
+              </div>
+            </div>
+          ) : <p>Выберите candidate pair.</p>}
+        </section>
+      </div>
+
+      <section aria-label="Chronological mention browser">
+        <div className="semantic-identity-section-title">
+          <div>
+            <span>CHRONOLOGICAL MENTIONS</span>
+            <h2>История пропозиций</h2>
+          </div>
+          <small>{artifact.chronological_mentions.length} mentions</small>
+        </div>
+        <div className="identity-mention-browser">
+          {artifact.chronological_mentions.map((mention) => (
+            <article key={mention.id}>
+              <time>{new Date(mention.occurred_at).toLocaleString('ru-RU')}</time>
+              <p>{mention.text}</p>
+              <div>
+                <span>exact: {mention.exact_identity?.status ?? 'unavailable'}</span>
+                <span>
+                  cluster: {mention.identity_reference
+                    ? `${mention.identity_reference.identity_level} · v${mention.identity_reference.cluster_version}`
+                    : 'none'}
+                </span>
+                <span>
+                  validation: {mention.identity_reference?.validation_status ?? 'UNEVALUATED'}
+                </span>
+              </div>
+              {mention.exact_identity?.unavailable_reasons.length ? (
+                <small>{mention.exact_identity.unavailable_reasons.join(' · ')}</small>
+              ) : null}
+            </article>
+          ))}
+        </div>
+      </section>
+
+      <section aria-label="Cluster history">
+        <div className="semantic-identity-section-title">
+          <div>
+            <span>REVERSIBLE CLUSTERS</span>
+            <h2>Version history</h2>
+          </div>
+          <small>{artifact.proposition_clusters.length} proposition clusters</small>
+        </div>
+        <div className="identity-cluster-list">
+          {artifact.proposition_clusters.map((cluster) => (
+            <article key={cluster.id}>
+              <strong>{cluster.identity_level} · v{cluster.version}</strong>
+              <span>{cluster.decision_type} · {cluster.members.length} members</span>
+              <span>validation {cluster.validation_status}</span>
+              <small>
+                predecessors {cluster.predecessor_ids.length ? cluster.predecessor_ids.join(', ') : 'none'}
+              </small>
+            </article>
+          ))}
+        </div>
+      </section>
+    </main>
+  )
+}

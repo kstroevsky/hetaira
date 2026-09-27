@@ -1,0 +1,175 @@
+import '@testing-library/jest-dom/vitest'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+
+import { SemanticIdentityWorkbench } from './SemanticIdentityWorkbench'
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+it('keeps similarity provisional while exposing review and chronological identity evidence', async () => {
+  const artifact = {
+    run: {
+      id: 'run-identity',
+      snapshot_id: 'snapshot-1',
+      run_type: 'semantic-identity',
+      status: 'completed',
+      progress: 1,
+      configuration: { analysis_version: 'semantic-identity@0.1.0' },
+      started_at: '2026-09-27T06:00:00Z',
+      completed_at: '2026-09-27T06:01:00Z',
+      error: null,
+    },
+    validity_report: {},
+    identity_contract: {
+      levels: [
+        'EXACT_IDENTITY',
+        'REVIEWED_SEMANTIC_IDENTITY',
+        'PROVISIONAL_SEMANTIC_NEIGHBORHOOD',
+      ],
+      accepted_grouping_levels: ['EXACT_IDENTITY', 'REVIEWED_SEMANTIC_IDENTITY'],
+      provisional_neighborhoods_are_clusters: false,
+      similarity_is_transitive: false,
+      identity_union_relations: ['SEMANTICALLY_EQUIVALENT'],
+      non_union_relations: ['REFINES', 'SPECIALIZES', 'REVISES', 'CONTRADICTS', 'RELATED'],
+      human_confirmation_is_scientific_validation: false,
+    },
+    proposition_mentions: [],
+    concept_mentions: [],
+    candidate_pairs: [
+      {
+        id: 'candidate-1',
+        source_scope: 'PROPOSITION_MENTION',
+        source_id: 'prop-a',
+        source_text: 'Анна отправит отчёт.',
+        target_scope: 'PROPOSITION_MENTION',
+        target_id: 'prop-b',
+        target_text: 'Борис отправит отчёт.',
+        lexical_signal: signal('bounded_token_jaccard', 0.7),
+        lemma_signal: signal('bounded_lemma_jaccard', 0.8),
+        entity_signal: signal('resolved_entity_overlap', 0),
+        srl_signal: unavailableSignal('semantic_role_signature_overlap'),
+        encoder_signal: unavailableSignal('pinned_message_embedding_cosine_context_proxy'),
+        raw_similarity: 0.5,
+        calibrated_probability: null,
+        score_semantics: 'operational_similarity_evidence_not_probability',
+        candidate_state: 'PROVISIONAL_SEMANTIC_NEIGHBORHOOD',
+        alternatives: [
+          { target_id: 'prop-b', rank: 1, raw_similarity: 0.5 },
+          { target_id: 'prop-c', rank: 2, raw_similarity: 0.4 },
+        ],
+        reviews: [],
+      },
+    ],
+    proposition_clusters: [
+      {
+        id: 'cluster-1',
+        cluster_key: 'key-1',
+        version: 1,
+        predecessor_ids: [],
+        decision_type: 'CREATE',
+        identity_level: 'EXACT_IDENTITY',
+        identity_key_version: 'proposition-exact-identity@0.1.0',
+        validation_status: 'UNEVALUATED',
+        validation_evidence: {},
+        members: [{ proposition_id: 'prop-c' }],
+      },
+    ],
+    concept_clusters: [],
+    relations: [],
+    chronological_mentions: [
+      {
+        id: 'prop-a',
+        message_id: 'message-a',
+        revision_id: 'revision-a',
+        start_codepoint: 0,
+        end_codepoint: 21,
+        text: 'Анна отправит отчёт.',
+        language: 'ru',
+        proposition_type: 'claim',
+        occurred_at: '2026-09-27T05:00:00Z',
+        exact_identity: {
+          status: 'unavailable',
+          identity_level: null,
+          identity_key: null,
+          key_version: 'proposition-exact-identity@0.1.0',
+          structure: {},
+          unavailable_reasons: ['predicate_arguments_unresolved'],
+          scientific_status: 'provisional_until_independent_identity_validation',
+        },
+        identity_reference: null,
+      },
+    ],
+    guardrails: [],
+  }
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.endsWith('/api/corpora/c1/semantic-identity')) {
+      return new Response(JSON.stringify(artifact), { status: 200 })
+    }
+    if (
+      url.endsWith('/api/semantic-identity/candidates/candidate-1/reviews')
+      && init?.method === 'POST'
+    ) {
+      return new Response(JSON.stringify({ id: 'review-1' }), { status: 201 })
+    }
+    return new Response('not found', { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+  render(
+    <QueryClientProvider client={client}>
+      <SemanticIdentityWorkbench corpusId="c1" />
+    </QueryClientProvider>,
+  )
+
+  expect((await screen.findAllByText('Анна отправит отчёт.')).length).toBeGreaterThan(0)
+  expect(screen.getByText('PROVISIONAL_SEMANTIC_NEIGHBORHOOD')).toBeVisible()
+  expect(screen.getByText('operational_similarity_evidence_not_probability')).toBeVisible()
+  expect(screen.getByText(/#2 prop-c · 0.400/)).toBeVisible()
+  expect(screen.getByText(/predicate_arguments_unresolved/)).toBeVisible()
+  expect(screen.getByText(/human confirmation validated: no/)).toBeVisible()
+  expect(screen.getByText(/validation UNEVALUATED/)).toBeVisible()
+
+  fireEvent.change(screen.getByLabelText('Reviewer'), { target: { value: 'reviewer-a' } })
+  fireEvent.change(screen.getByLabelText('Semantic relation'), {
+    target: { value: 'CONTRADICTS' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm typed relation' }))
+
+  await waitFor(() => {
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')
+    expect(post).toBeDefined()
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({
+      reviewer: 'reviewer-a',
+      decision: 'CONFIRMED',
+      relation_type: 'CONTRADICTS',
+    })
+  })
+})
+
+function signal(method: string, rawSimilarity: number) {
+  return {
+    status: 'available',
+    method,
+    raw_similarity: rawSimilarity,
+    calibrated_probability: null,
+    score_semantics: 'similarity_evidence_not_probability',
+    reason: null,
+  }
+}
+
+function unavailableSignal(method: string) {
+  return {
+    status: 'unavailable',
+    method,
+    raw_similarity: null,
+    calibrated_probability: null,
+    score_semantics: 'similarity_evidence_not_probability',
+    reason: 'required_structured_signal_unavailable',
+  }
+}
