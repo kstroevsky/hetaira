@@ -3,6 +3,7 @@ import { Activity, Play } from 'lucide-react'
 import { useState } from 'react'
 
 import { buildSemanticState, fetchSemanticState } from '../api/client'
+import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
 
@@ -32,6 +33,7 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
     {representation === 'sentence_embedding' ? <label>ID набора признаков
       <input value={featureSetId} onChange={(event) => setFeatureSetId(event.target.value)} placeholder="UUID или единственный доступный набор" />
     </label> : null}
+    <AnalysisPreflight corpusId={corpusId} runType="semantic-state-dynamics" />
     <button type="button" onClick={() => build.mutate()} disabled={build.isPending}>
       <Play />{build.isPending ? 'Анализируем…' : 'Построить модели'}
     </button>

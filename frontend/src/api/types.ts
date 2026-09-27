@@ -911,3 +911,29 @@ export type ObservatoryOverview = {
   epistemic_status: string
   generated_at: string
 }
+
+export type AnalysisPreflight = {
+  execution_class: 'STREAMING' | 'MATRIX' | 'SMALL-N RESEARCH'
+  allowed: boolean
+  refusal_reason: string | null
+  snapshot_id: string
+  snapshot_manifest_hash: string
+  estimated_input: {
+    messages: number
+    snapshot_messages: number
+    text_codepoints: number
+    text_bytes_upper_bound: number
+    basis: string
+  }
+  estimated_output: {
+    rows: number
+    rows_per_message_assumption: number
+    bytes: number
+    bytes_per_row_assumption: number
+    basis: string
+  }
+  peak_memory_strategy: string
+  configured_resource_caps: Record<string, number>
+  bounded_state: Record<string, number>
+  benchmark_status: string
+}

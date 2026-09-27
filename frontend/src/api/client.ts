@@ -3,6 +3,7 @@ import type {
   AnnotationSetStatistics,
   AnnotationUnit,
   AnnotationUnitContext,
+  AnalysisPreflight,
   Corpus,
   ConversationGraph,
   ConversationGraphRun,
@@ -38,6 +39,17 @@ export function fetchCorpora(): Promise<Corpus[]> {
 export function fetchWorkspace(corpusId?: string): Promise<Workspace> {
   const suffix = corpusId ? `?corpus_id=${encodeURIComponent(corpusId)}` : ''
   return request(`/api/workspace${suffix}`)
+}
+
+export function fetchAnalysisPreflight(
+  corpusId: string,
+  runType: string,
+  includeEncoder?: boolean,
+): Promise<AnalysisPreflight> {
+  const query = new URLSearchParams()
+  if (includeEncoder !== undefined) query.set('include_encoder', String(includeEncoder))
+  const suffix = query.size ? `?${query}` : ''
+  return request(`/api/corpora/${corpusId}/analysis-preflight/${runType}${suffix}`)
 }
 
 export function fetchMicroscope(messageId: string): Promise<Microscope> {

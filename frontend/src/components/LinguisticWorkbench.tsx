@@ -4,6 +4,7 @@ import { useState } from 'react'
 
 import { createLinguisticRun, fetchMessageLinguistics } from '../api/client'
 import type { LinguisticAnnotation, MessageItem } from '../api/types'
+import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
 
@@ -82,6 +83,7 @@ export function LinguisticWorkbench({
           Локальная базовая обработка добавит токены, леммы, части речи, морфологию,
           языковые маркеры и неопределённые кандидаты кореференции.
         </p>
+        <AnalysisPreflight corpusId={corpusId} runType="linguistic-analysis" />
         <button type="button" onClick={() => createRun.mutate()} disabled={createRun.isPending}>
           <Play /> {createRun.isPending ? 'Анализируем…' : 'Запустить анализ'}
         </button>

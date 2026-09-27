@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, Play } from 'lucide-react'
 
 import { buildInteractionDynamics, fetchInteractionDynamics } from '../api/client'
+import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
 
@@ -19,6 +20,7 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
   if (query.error && !query.data) return (
     <main className="interaction-empty" aria-label="Динамика взаимодействия">
       <Activity /><h1>Динамика взаимодействия ещё не рассчитана</h1>
+      <AnalysisPreflight corpusId={corpusId} runType="interaction-dynamics" />
       <button type="button" onClick={() => build.mutate()} disabled={build.isPending}>
         <Play />{build.isPending ? 'Рассчитываем…' : 'Рассчитать динамику'}
       </button>

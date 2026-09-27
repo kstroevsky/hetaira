@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Network, Play } from 'lucide-react'
 
 import { buildNetworkSequence, fetchNetworkSequence } from '../api/client'
+import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
 
@@ -9,7 +10,7 @@ export function NetworkSequenceWorkbench({ corpusId }: { corpusId: string }) {
   const client = useQueryClient()
   const query = useQuery({ queryKey: ['network-sequence', corpusId], queryFn: () => fetchNetworkSequence(corpusId), retry: false })
   const build = useMutation({ mutationFn: () => buildNetworkSequence(corpusId), onSuccess: () => client.invalidateQueries({ queryKey: ['network-sequence', corpusId] }) })
-  if (query.error && !query.data) return <main className="network-empty" aria-label="Сети и последовательности"><Network /><h1>Сетевые модели ещё не рассчитаны</h1><button type="button" onClick={() => build.mutate()}><Play />Построить модели</button></main>
+  if (query.error && !query.data) return <main className="network-empty" aria-label="Сети и последовательности"><Network /><h1>Сетевые модели ещё не рассчитаны</h1><AnalysisPreflight corpusId={corpusId} runType="network-sequence-dynamics" /><button type="button" onClick={() => build.mutate()}><Play />Построить модели</button></main>
   if (!query.data) return <main className="network-empty">Загружаем сетевые модели…</main>
   const data = query.data
   return <main className="network-workbench" aria-label="Сети и последовательности">

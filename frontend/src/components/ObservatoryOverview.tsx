@@ -15,6 +15,7 @@ import {
 
 import { buildObservatory, fetchObservatory } from '../api/client'
 import type { ObservatoryOverview } from '../api/types'
+import { AnalysisPreflight } from './AnalysisPreflight'
 import { MetricTip } from './MetricTip'
 import { ParticipantIdentityPopover } from './ParticipantIdentityPopover'
 import { SemanticThemeExplorer } from './SemanticThemeExplorer'
@@ -163,6 +164,7 @@ export function ObservatoryOverview({ corpusId, onOpenEvidence }: ObservatoryOve
           Расчёт создаст версионные L2-измерения активности, участия, ответов,
           сетевой структуры, функциональных профилей и лексической эволюции.
         </p>
+        <AnalysisPreflight corpusId={corpusId} runType="observatory-overview" />
         <button
           type="button"
           onClick={() => buildMutation.mutate()}

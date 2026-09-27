@@ -18,6 +18,7 @@ import type {
   DiscourseRelation,
   ResponseCandidate,
 } from '../api/types'
+import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
 
@@ -128,6 +129,7 @@ export function ConversationGraphWorkbench({
           Запустите корпусный анализ. Исходные ответы, ранжированные кандидаты и
           дискурсивные связи останутся отдельными и будут привязаны к ревизиям сообщений.
         </p>
+        <AnalysisPreflight corpusId={corpusId} runType="conversation-graph" includeEncoder />
         <button type="button" onClick={() => createRun.mutate()} disabled={createRun.isPending}>
           <Play aria-hidden="true" /> {createRun.isPending ? 'Анализируем…' : 'Построить граф'}
         </button>
