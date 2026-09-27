@@ -1605,6 +1605,51 @@ export type InteractionDynamicsArtifact = {
         uncertainty: Record<string, unknown>
       }>
     }
+    'response-survival@0.5.0'?: {
+      estimate: {
+        median_minutes: number | null
+        median_status: 'available' | 'unavailable'
+        median_reason: string | null
+        survival_curve: Array<{
+          minutes: number
+          survival: number
+          variance: number | null
+          lower: number | null
+          upper: number | null
+          interval_status: 'available' | 'unavailable'
+          interval_reason: string | null
+          at_risk: number
+          events: number
+          replies: number
+          censored: number
+        }>
+      }
+      estimand: string
+      sample_size: number
+      numerator: number
+      denominator: number
+      uncertainty: Record<string, unknown>
+      missingness: Record<string, number>
+      controls: string[]
+      opportunity_set_id: string
+      censoring: Record<string, unknown>
+      population_policy: Record<string, unknown>
+      sensitivity: Record<string, unknown>
+      populations: Record<string, {
+        status: 'available' | 'unavailable'
+        reason?: string
+        selector?: string | null
+        selector_version?: string | null
+        selected_count?: number
+        population_count?: number
+        exclusion_count?: number
+        denominator: number | null
+        numerator: number | null
+        missingness: Record<string, number>
+        estimate: Record<string, unknown> | null
+        uncertainty: Record<string, unknown>
+      }>
+    }
     'relational-event-choice@0.1.0'?: {
       estimate: { coefficients?: Record<string, number>; relative_choice_odds?: Record<string, number>; converged?: boolean }
       sample_size: number

@@ -115,6 +115,13 @@ def test_kaplan_meier_greenwood_matches_scipy_log_log_reference() -> None:
 def test_kaplan_meier_log_log_boundaries_are_explicitly_unavailable() -> None:
     all_censored = InteractionDynamicsService._kaplan_meier([(1.0, False), (2.0, False)])
     reaches_zero = InteractionDynamicsService._kaplan_meier([(1.0, True), (2.0, True)])
+    empty_summary = InteractionDynamicsService._survival_summary([])
+    censored_summary = InteractionDynamicsService._survival_summary(
+        [(1.0, False), (2.0, False)]
+    )
+    attained_summary = InteractionDynamicsService._survival_summary(
+        [(1.0, True), (2.0, True)]
+    )
 
     assert all(point["survival"] == 1 for point in all_censored)
     assert all(point["variance"] == 0 for point in all_censored)
@@ -133,6 +140,15 @@ def test_kaplan_meier_log_log_boundaries_are_explicitly_unavailable() -> None:
         for point in [*all_censored, *reaches_zero]
         for value in point.values()
     )
+    assert empty_summary["estimate"]["median_minutes"] is None
+    assert empty_summary["estimate"]["median_status"] == "unavailable"
+    assert empty_summary["estimate"]["median_reason"] == "empty_eligible_population"
+    assert censored_summary["estimate"]["median_minutes"] is None
+    assert censored_summary["estimate"]["median_status"] == "unavailable"
+    assert censored_summary["estimate"]["median_reason"] == "survival_did_not_reach_half"
+    assert attained_summary["estimate"]["median_minutes"] == 1.0
+    assert attained_summary["estimate"]["median_status"] == "available"
+    assert attained_summary["estimate"]["median_reason"] is None
 
 
 def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
@@ -176,13 +192,16 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
     assert coordination["matching"]["topic_dependency"]["reason"] == (
         "pinned_as_of_topic_annotation_dependency_not_available"
     )
-    survival = result["measurements"]["response-survival@0.4.0"]
+    survival = result["measurements"]["response-survival@0.5.0"]
     assert survival["temporal_scope"] == run.configuration["temporal_scope"]
     assert survival["numerator"] == 0
     assert survival["denominator"] == 1
     assert survival["response_opportunity_denominator"] == 1
     assert survival["missingness"]["messages_without_response_opportunity"] == 1
     assert survival["estimate"]["survival_curve"]
+    assert survival["estimate"]["median_minutes"] is None
+    assert survival["estimate"]["median_status"] == "unavailable"
+    assert survival["estimate"]["median_reason"] == "survival_did_not_reach_half"
     assert survival["uncertainty"] == {
         "status": "unavailable",
         "method": "greenwood_log_log_pointwise",
@@ -231,7 +250,7 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
         "no_response_opportunity"
     ]
 
-    validity = result["validity_reports"]["response-survival@0.4.0"]
+    validity = result["validity_reports"]["response-survival@0.5.0"]
     assert validity["schema"] == "hetaira.validity-report.v1"
     assert validity["scientific_validity"] == "provisional"
     assert "no_interior_survival_probability_for_log_log_interval" in validity[
@@ -367,7 +386,7 @@ def test_response_survival_pins_proposal_population_before_cache_lookup(
     service = InteractionDynamicsService(db_session, population_store=population_store)
     before_foundation = service.create(corpus.id)
     before = service.result(corpus.id, run_id=before_foundation.id)["measurements"][
-        "response-survival@0.4.0"
+        "response-survival@0.5.0"
     ]
     assert before["populations"]["proposals"]["reason"] == (
         "pinned_proposal_annotation_run_not_found"
@@ -384,7 +403,7 @@ def test_response_survival_pins_proposal_population_before_cache_lookup(
     assert proposal_dependency["annotation_version"] == foundation.configuration["codebook"]
 
     after = service.result(corpus.id, run_id=after_foundation.id)["measurements"][
-        "response-survival@0.4.0"
+        "response-survival@0.5.0"
     ]
     proposals = after["populations"]["proposals"]
     assert proposals["status"] == "available"
@@ -455,7 +474,7 @@ def test_response_survival_refuses_ambiguous_proposal_annotation_runs(
     assert dependency["reason"] == "proposal_annotation_run_resolves_ambiguously"
     assert dependency["candidate_run_ids"] == sorted([foundation.id, duplicate.id])
     proposals = service.result(corpus.id, run_id=run.id)["measurements"][
-        "response-survival@0.4.0"
+        "response-survival@0.5.0"
     ]["populations"]["proposals"]
     assert proposals["status"] == "unavailable"
     assert proposals["reason"] == "proposal_annotation_run_resolves_ambiguously"

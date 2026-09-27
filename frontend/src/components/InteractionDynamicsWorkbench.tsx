@@ -32,8 +32,10 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
   const coordination = coordinationV3
     ?? data.measurements['directional-coordination@0.2.0']
     ?? data.measurements['directional-coordination@0.1.0']
+  const survivalV5 = data.measurements['response-survival@0.5.0']
   const survivalV4 = data.measurements['response-survival@0.4.0']
-  const survival = survivalV4
+  const survival = survivalV5
+    ?? survivalV4
     ?? data.measurements['response-survival@0.3.0']
     ?? data.measurements['response-survival@0.2.0']
     ?? data.measurements['response-survival@0.1.0']
@@ -45,6 +47,7 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
   if (!coordination || !survival || !relational) return (
     <main className="interaction-empty">Версия результата динамики не поддерживается интерфейсом.</main>
   )
+  const survivalWithPopulations = survivalV5 ?? survivalV4
   return (
     <main className="interaction-workbench" aria-label="Динамика взаимодействия">
       <header><span>DESCRIPTIVE / ASSOCIATIONAL</span><h1>Координация, survival и relational events</h1><p>{data.guardrail}</p></header>
@@ -73,7 +76,14 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
         </article>
         <article>
           <h2 className="method-heading">Response survival <MethodTip tip="survival" /></h2>
-          <small>{survival.numerator} replies / {survival.denominator} messages · median {survival.estimate.median_minutes ?? '—'} min</small>
+          <small>
+            {survival.numerator} replies / {survival.denominator} messages · median{' '}
+            {survival.estimate.median_minutes !== null
+              ? `${survival.estimate.median_minutes} min`
+              : survivalV5
+                ? `unavailable: ${survivalV5.estimate.median_reason ?? 'reason_not_recorded'}`
+                : '—'}
+          </small>
           {survival.estimate.survival_curve.slice(0, 12).map((point) => <div key={point.minutes}>
             <strong>{point.minutes.toFixed(1)} min</strong><span>
               S(t) {point.survival.toFixed(3)}
@@ -86,13 +96,13 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
               {' · '}risk {point.at_risk} · censored {point.censored}
             </span>
           </div>)}
-          {survivalV4 ? Object.entries({
+          {survivalWithPopulations ? Object.entries({
             all_messages: 'Все сообщения',
             questions: 'Вопросы',
             directly_addressed: 'Прямо адресованные',
             proposals: 'Предложения',
           }).map(([key, label]) => {
-            const population = survivalV4.populations[key]
+            const population = survivalWithPopulations.populations[key]
             if (!population) return null
             return <div key={key}>
               <strong>{label}</strong>

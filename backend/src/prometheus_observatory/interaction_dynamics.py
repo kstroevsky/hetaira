@@ -57,7 +57,8 @@ from .populations import PopulationExclusion, PopulationManifestService, Populat
 from .segmentation import SnapshotSegmentationService
 from .validity import provisional_validity_report, resolved_validity_report
 
-ANALYSIS_VERSION = "interaction-dynamics@0.7.0"
+ANALYSIS_VERSION = "interaction-dynamics@0.8.0"
+SURVIVAL_DEFINITION = "response-survival@0.5.0"
 COORDINATION_CONFIGURATION: dict[str, Any] = {
     "version": "pre-event-matched-coordination-v1",
     "history_lookback": "all_strict_prior_same_conversation_history",
@@ -182,7 +183,7 @@ class InteractionDynamicsService:
                 segmentation_run,
                 coordination_dependencies,
             ),
-            "response-survival@0.4.0": self._survival(
+            SURVIVAL_DEFINITION: self._survival(
                 messages,
                 events,
                 opportunity_set,
@@ -215,7 +216,7 @@ class InteractionDynamicsService:
             computed_at=computed_at,
         )
         outputs["directional-coordination@0.3.0"]["temporal_scope"] = aggregate_scope
-        outputs["response-survival@0.4.0"]["temporal_scope"] = aggregate_scope
+        outputs[SURVIVAL_DEFINITION]["temporal_scope"] = aggregate_scope
         outputs["relational-event-choice@0.3.0"]["temporal_scope"] = fitted_scope
         run.configuration = {
             **run.configuration,
@@ -1752,6 +1753,15 @@ class InteractionDynamicsService:
     def _survival_summary(cls, observations: list[tuple[float, bool]]) -> dict[str, Any]:
         curve = cls._kaplan_meier(observations)
         median = next((point["minutes"] for point in curve if point["survival"] <= 0.5), None)
+        if not observations:
+            median_status = "unavailable"
+            median_reason = "empty_eligible_population"
+        elif median is None:
+            median_status = "unavailable"
+            median_reason = "survival_did_not_reach_half"
+        else:
+            median_status = "available"
+            median_reason = None
         interval_points = sum(point["interval_status"] == "available" for point in curve)
         if not observations:
             uncertainty = {
@@ -1777,7 +1787,12 @@ class InteractionDynamicsService:
                 "independence_assumption": "observations_treated_as_independent",
             }
         return {
-            "estimate": {"median_minutes": median, "survival_curve": curve},
+            "estimate": {
+                "median_minutes": median,
+                "median_status": median_status,
+                "median_reason": median_reason,
+                "survival_curve": curve,
+            },
             "sample_size": len(observations),
             "denominator": len(observations),
             "numerator": sum(observed for _duration, observed in observations),

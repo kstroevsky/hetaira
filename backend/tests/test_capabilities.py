@@ -8,7 +8,10 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 6, "PARTIAL": 28}
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
+    assert survival.implementation_state == "PARTIAL"
     assert survival.evaluation_state == "REFERENCE_EVALUATED"
+    assert survival.promotion_state == "PROVISIONAL"
+    assert survival.producer == "interaction-dynamics@0.8.0"
     reply_evidence = next(record for record in inventory.children if record.id == "FIX-01-A")
     assert reply_evidence.implementation_state == "IMPLEMENTED"
     assert reply_evidence.evaluation_state == "REFERENCE_EVALUATED"

@@ -377,16 +377,17 @@ def capability_inventory() -> CapabilityInventory:
                 "survival populations with explicit annotation dependencies."
             ),
             implementation_evidence=[
-                "interaction_dynamics.py@0.6.0",
+                "interaction_dynamics.py@0.8.0",
                 "InteractionDynamicsWorkbench.tsx",
             ],
             tests=["test_interaction_dynamics.py", "InteractionDynamicsWorkbench.test.tsx"],
-            producer="interaction-dynamics@0.6.0",
+            producer="interaction-dynamics@0.8.0",
             configuration=(
                 "source-native explicit-reply endpoint; minutes; event-before-censor ties; "
-                "explicit S=0/S=1 interval unavailability; content-addressed all-message/question "
-                "populations; pinned proposal annotation run; typed unavailable direct-addressed "
-                "or unresolved proposal populations"
+                "explicit S=0/S=1 interval unavailability; explicit attained/unattained median "
+                "status; content-addressed all-message/question populations; pinned proposal "
+                "annotation run; typed unavailable direct-addressed or unresolved proposal "
+                "populations"
             ),
             dependencies=["OBS-01-B1", "OBS-02-B1", "RUN-03-B1"],
             tranche="C",
