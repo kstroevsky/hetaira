@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.annotation_workbench import AnnotationWorkbenchService
@@ -195,3 +196,109 @@ def test_v2_evaluation_uses_final_task_judgments_and_explicit_absence(
     assert report["by_task"]["stance"]["absence_accuracy"] == 1
     assert report["by_task"]["stance"]["f1"] is None
     assert report["task_macro_f1"] == 1
+    assert report["brier_score"] is None
+    assert report["ece_10_bin"] is None
+    assert report["calibration"] == {
+        "status": "unavailable",
+        "probability_source": None,
+        "sample_size": 0,
+        "reason": "no_calibrated_prediction_probabilities",
+        "raw_confidence_policy": "uncalibrated_evidence_never_used_as_probability",
+    }
+
+
+def test_v2_evaluation_uses_only_calibrated_confidence_for_probability_metrics(
+    db_session: Session, tmp_path: Path
+) -> None:
+    register_codebooks(db_session)
+    corpus = Corpus(name="Calibrated evaluation", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with FIXTURE.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects-calibrated").put_stream(source)
+    imported = ImportService(db_session).import_object(
+        corpus, stored, FIXTURE.name, "application/json", "telegram"
+    )
+    service = AnnotationWorkbenchService(db_session)
+    created = service.create_set(
+        corpus_id=corpus.id,
+        snapshot_id=imported.snapshot_id,
+        name="calibrated-reference",
+        target_size=1,
+        codebook_key="foundational-conversation-ru",
+        codebook_version="0.1.0",
+        seed="calibrated-reference",
+        judgment_protocol="blind_ab_final_v1",
+    )
+    unit = service.list_units(created.id, limit=1)[0]
+    for task in created.sampling_spec["required_tasks"]:
+        status = "PRESENT" if task == "dialogue_act" else "ABSENT"
+        annotations = (
+            [
+                {
+                    "kind": task,
+                    "value": {"label": "ASSERT"},
+                    "spans": [{"start_codepoint": 0, "end_codepoint": len(unit["text"])}],
+                }
+            ]
+            if status == "PRESENT"
+            else []
+        )
+        service.submit_task_judgment(
+            unit["id"],
+            task,
+            "A",
+            status=status,
+            annotator="annotator-a",
+            annotations=annotations,
+        )
+        service.submit_task_judgment(
+            unit["id"],
+            task,
+            "FINAL",
+            status=status,
+            annotator="adjudicator-c",
+            annotations=annotations,
+        )
+    service.freeze(created.id)
+    run = AnalysisRun(
+        snapshot_id=imported.snapshot_id,
+        run_type="calibrated-evaluation-fixture",
+        status="completed",
+        progress=1,
+        configuration={},
+        started_at=datetime.now(UTC),
+        completed_at=datetime.now(UTC),
+    )
+    db_session.add(run)
+    db_session.flush()
+    db_session.add(
+        Annotation(
+            snapshot_id=imported.snapshot_id,
+            run_id=run.id,
+            object_type="anchor_message",
+            object_id=unit["object_id"],
+            kind="dialogue_act",
+            value={"label": "ASSERT"},
+            evidence=[
+                {
+                    "revision_id": unit["revision_id"],
+                    "start_codepoint": 0,
+                    "end_codepoint": len(unit["text"]),
+                }
+            ],
+            status="provisional",
+            raw_confidence=0.1,
+            calibrated_confidence=0.8,
+            provenance={},
+        )
+    )
+    db_session.commit()
+
+    report = evaluate_frozen_set(db_session, created.id, run.id)
+
+    assert report["brier_score"] == pytest.approx(0.04)
+    assert report["ece_10_bin"] == pytest.approx(0.2)
+    assert report["calibration"]["status"] == "available"
+    assert report["calibration"]["probability_source"] == "annotation.calibrated_confidence"
+    assert report["calibration"]["sample_size"] == 1

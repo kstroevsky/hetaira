@@ -139,8 +139,8 @@ def evaluate_frozen_set(
             exact_spans += int(gold_span == predicted_span)
             matched += 1
     for key, annotation in predicted.items():
-        if annotation.raw_confidence is not None:
-            probabilities.append((annotation.raw_confidence, int(key in gold)))
+        if annotation.calibrated_confidence is not None:
+            probabilities.append((annotation.calibrated_confidence, int(key in gold)))
     micro_precision = (
         totals["tp"] / (totals["tp"] + totals["fp"]) if totals["tp"] + totals["fp"] else 0
     )
@@ -170,6 +170,13 @@ def evaluate_frozen_set(
             else None
         ),
         "ece_10_bin": expected_calibration_error(probabilities),
+        "calibration": {
+            "status": "available" if probabilities else "unavailable",
+            "probability_source": "annotation.calibrated_confidence" if probabilities else None,
+            "sample_size": len(probabilities),
+            "reason": None if probabilities else "no_calibrated_prediction_probabilities",
+            "raw_confidence_policy": "uncalibrated_evidence_never_used_as_probability",
+        },
         "by_kind": by_kind,
     }
 
@@ -463,8 +470,8 @@ def evaluate_task_judgments(
                 matched = index in matched_predicted
                 if not matched:
                     class_counts[evaluator.class_label(annotation)]["fp"] += 1
-                if annotation.raw_confidence is not None:
-                    probabilities.append((annotation.raw_confidence, int(matched)))
+                if annotation.calibrated_confidence is not None:
+                    probabilities.append((annotation.calibrated_confidence, int(matched)))
         has_positive_evaluation = bool(task_tp + task_fp + task_fn)
         precision = task_tp / (task_tp + task_fp) if task_tp + task_fp else 0 if task_fn else None
         recall = task_tp / (task_tp + task_fn) if task_tp + task_fn else 0 if task_fp else None
@@ -537,6 +544,13 @@ def evaluate_task_judgments(
         if probabilities
         else None,
         "ece_10_bin": expected_calibration_error(probabilities),
+        "calibration": {
+            "status": "available" if probabilities else "unavailable",
+            "probability_source": "annotation.calibrated_confidence" if probabilities else None,
+            "sample_size": len(probabilities),
+            "reason": None if probabilities else "no_calibrated_prediction_probabilities",
+            "raw_confidence_policy": "uncalibrated_evidence_never_used_as_probability",
+        },
         "by_task": task_results,
     }
 
