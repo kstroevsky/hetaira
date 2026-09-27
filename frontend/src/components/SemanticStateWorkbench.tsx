@@ -10,6 +10,8 @@ import { MethodTip } from './MethodTip'
 export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
   const client = useQueryClient()
   const [representation, setRepresentation] = useState<'tfidf' | 'sentence_embedding'>('tfidf')
+  const [snapshotId, setSnapshotId] = useState('')
+  const [segmentationRunId, setSegmentationRunId] = useState('')
   const [featureSetId, setFeatureSetId] = useState('')
   const [featureRunId, setFeatureRunId] = useState('')
   const [recoveryReportId, setRecoveryReportId] = useState('')
@@ -29,6 +31,8 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
       }
       return buildSemanticState(corpusId, {
         representation,
+        ...(snapshotId.trim() ? { snapshot_id: snapshotId.trim() } : {}),
+        ...(segmentationRunId.trim() ? { segmentation_run_id: segmentationRunId.trim() } : {}),
         ...(featureSetId.trim() ? { feature_set_id: featureSetId.trim() } : {}),
         ...(featureRunId.trim() ? { feature_run_id: featureRunId.trim() } : {}),
         ...(recoveryReportId.trim()
@@ -43,6 +47,12 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
     onSuccess: () => client.invalidateQueries({ queryKey: ['semantic-state', corpusId] }),
   })
   const buildControls = <div className="semantic-build-controls">
+    <label>ID снимка
+      <input value={snapshotId} onChange={(event) => setSnapshotId(event.target.value)} placeholder="опционально: точный CorpusSnapshot" />
+    </label>
+    <label>ID segmentation run
+      <input value={segmentationRunId} onChange={(event) => setSegmentationRunId(event.target.value)} placeholder="опционально: точная версия сегментации" />
+    </label>
     <label>Репрезентация
       <select value={representation} onChange={(event) => {
         const next = event.target.value as 'tfidf' | 'sentence_embedding'

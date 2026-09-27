@@ -1,11 +1,41 @@
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { NetworkSequenceWorkbench } from './NetworkSequenceWorkbench'
 
 afterEach(() => cleanup())
+
+it('submits exact snapshot and segmentation selectors for a new sequence analysis', async () => {
+  const requests: Array<{ url: string; init?: RequestInit }> = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push({ url: String(input), init })
+    if (init?.method === 'POST') {
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    return new Response('not built', { status: 404 })
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={client}><NetworkSequenceWorkbench corpusId="c1" /></QueryClientProvider>)
+
+  fireEvent.change(await screen.findByLabelText('ID снимка'), {
+    target: { value: 'snapshot-1' },
+  })
+  fireEvent.change(screen.getByLabelText('ID segmentation run'), {
+    target: { value: 'segmentation-1' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Построить модели' }))
+
+  await waitFor(() => {
+    const request = requests.find((item) => item.init?.method === 'POST')
+    expect(request).toBeDefined()
+    expect(JSON.parse(String(request?.init?.body))).toEqual({
+      snapshot_id: 'snapshot-1',
+      segmentation_run_id: 'segmentation-1',
+    })
+  })
+})
 
 it('shows motif null degeneracy instead of hiding it behind the sampler name', async () => {
   const payload = {

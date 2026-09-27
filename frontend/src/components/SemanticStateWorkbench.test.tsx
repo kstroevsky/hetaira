@@ -23,6 +23,12 @@ it('submits an explicit pinned embedding feature-set selector', async () => {
     </QueryClientProvider>,
   )
 
+  fireEvent.change(await screen.findByLabelText('ID снимка'), {
+    target: { value: 'snapshot-1' },
+  })
+  fireEvent.change(screen.getByLabelText('ID segmentation run'), {
+    target: { value: 'segmentation-1' },
+  })
   fireEvent.change(await screen.findByLabelText('Репрезентация'), {
     target: { value: 'sentence_embedding' },
   })
@@ -51,6 +57,8 @@ it('submits an explicit pinned embedding feature-set selector', async () => {
     expect(request).toBeDefined()
     expect(JSON.parse(String(request?.init?.body))).toEqual({
       representation: 'sentence_embedding',
+      snapshot_id: 'snapshot-1',
+      segmentation_run_id: 'segmentation-1',
       feature_set_id: 'feature-set-1',
       feature_run_id: 'feature-run-1',
       semantic_window_recovery_report_id: 'recovery-report-1',

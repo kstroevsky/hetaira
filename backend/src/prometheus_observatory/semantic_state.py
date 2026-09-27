@@ -49,6 +49,7 @@ from .models import (
     MessageFeature,
     MessageRevision,
     RecoveryReport,
+    SegmentationRun,
     SnapshotMessageRevision,
     new_id,
 )
@@ -57,10 +58,11 @@ from .observation import ObservationArtifacts, ObservationCompletenessService
 from .payload_storage import ImmutablePayloadStorage
 from .populations import PopulationManifestService, PopulationMember
 from .recovery_bindings import validated_engine_recovery_binding
+from .segmentation import SnapshotSegmentationService
 from .specification_families import CHALLENGE, SpecificationFamilyService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "semantic-state-dynamics@0.17.0"
+ANALYSIS_VERSION = "semantic-state-dynamics@0.18.0"
 SEMANTIC_WINDOW_POLICY_VERSION = "adjacent-calendar-months@0.1.0"
 SEMANTIC_WINDOW_ELIGIBILITY_VERSION = "semantic-window-eligibility@0.3.0"
 SEMANTIC_WINDOW_RECOVERY_ENGINE = "semantic_change_apd"
@@ -433,6 +435,7 @@ class SemanticStateService:
         corpus_id: str,
         *,
         snapshot_id: str | None = None,
+        segmentation_run_id: str | None = None,
         feature_requirement: FeatureRequirement | None = None,
         prediction_time: datetime | None = None,
         semantic_window_recovery_report_id: str | None = None,
@@ -442,9 +445,19 @@ class SemanticStateService:
         corpus = self.session.get(Corpus, corpus_id)
         if corpus is None:
             raise LookupError("corpus not found")
+        selected_segmentation = (
+            self.session.get(SegmentationRun, segmentation_run_id)
+            if segmentation_run_id is not None
+            else None
+        )
+        if segmentation_run_id is not None and selected_segmentation is None:
+            raise LookupError("segmentation run not found")
+        resolved_snapshot_id = snapshot_id or (
+            selected_segmentation.snapshot_id if selected_segmentation is not None else None
+        )
         snapshot = (
-            self.session.get(CorpusSnapshot, snapshot_id)
-            if snapshot_id
+            self.session.get(CorpusSnapshot, resolved_snapshot_id)
+            if resolved_snapshot_id
             else self.session.scalar(
                 select(CorpusSnapshot)
                 .where(CorpusSnapshot.corpus_id == corpus_id)
@@ -455,6 +468,12 @@ class SemanticStateService:
             raise LookupError("corpus snapshot not found")
         if snapshot.corpus_id != corpus_id:
             raise ValueError("selected snapshot does not belong to the corpus")
+        segmentation = SnapshotSegmentationService(self.session).resolve(
+            corpus_id,
+            snapshot.id,
+            run_id=segmentation_run_id,
+        )
+        segmentation_dependency = self._segmentation_dependency(segmentation)
         semantic_window_eligibility = self._semantic_window_eligibility_policy(
             corpus_id,
             semantic_window_recovery_report_id,
@@ -638,6 +657,7 @@ class SemanticStateService:
             },
             "feature": dependency_specification,
             "population": population_dependency,
+            "segmentation": segmentation_dependency,
             "observation_coverage": observation_dependency,
             "semantic_window_eligibility": semantic_window_eligibility,
             "latent_state_recovery": latent_state_recovery,
@@ -683,6 +703,7 @@ class SemanticStateService:
                 "feature_dependency": dependency_specification,
                 "observation_coverage": observation_dependency,
                 "population_manifest": population_dependency,
+                "segmentation_dependency": segmentation_dependency,
                 "representation_policy": representation_policy,
                 "randomness_policy": randomness_policy,
                 "semantic_window_policy": SEMANTIC_WINDOW_POLICY_VERSION,
@@ -720,6 +741,15 @@ class SemanticStateService:
                 dependency_type="snapshot_manifest",
                 dependency_key=snapshot.id,
                 fingerprint=snapshot.manifest_hash,
+            )
+        )
+        self.session.add(
+            DependencyFingerprint(
+                id=new_id(),
+                task_id=task.id,
+                dependency_type="segmentation_run",
+                dependency_key=segmentation.id,
+                fingerprint=segmentation.fingerprint,
             )
         )
         if semantic_window_eligibility["status"] == "available":
@@ -854,6 +884,7 @@ class SemanticStateService:
             "analysis_version": ANALYSIS_VERSION,
             "corpus_id": corpus.id,
             "snapshot_id": snapshot.id,
+            "segmentation_dependency": segmentation_dependency,
             "temporal_scope": temporal_scope,
             "resolved_dependencies": dependency_specification,
             "dependency_identity": dependency_identity,
@@ -921,6 +952,17 @@ class SemanticStateService:
         run.completed_at = datetime.now(UTC)
         self.session.commit()
         return artifact
+
+    @staticmethod
+    def _segmentation_dependency(segmentation: SegmentationRun) -> dict[str, Any]:
+        return {
+            "run_id": segmentation.id,
+            "fingerprint": segmentation.fingerprint,
+            "algorithm": segmentation.algorithm,
+            "configuration": segmentation.configuration,
+            "legacy_provenance": segmentation.legacy_provenance,
+            "status": segmentation.status,
+        }
 
     def _register_semantic_window_family(
         self,

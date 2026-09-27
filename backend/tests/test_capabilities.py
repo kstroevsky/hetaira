@@ -5,13 +5,19 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 32, "PARTIAL": 5}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 33, "PARTIAL": 4}
     feature_dependencies = next(record for record in inventory.children if record.id == "RUN-01-B1")
     assert feature_dependencies.implementation_state == "IMPLEMENTED"
     assert feature_dependencies.evaluation_state == "UNEVALUATED"
     assert feature_dependencies.promotion_state == "PROVISIONAL"
     assert "SemanticStateWorkbench.test.tsx" in feature_dependencies.tests
     assert "no embedding-to-TF-IDF fallback" in feature_dependencies.configuration
+    segmentation = next(record for record in inventory.children if record.id == "RUN-02-B1")
+    assert segmentation.implementation_state == "IMPLEMENTED"
+    assert segmentation.evaluation_state == "UNEVALUATED"
+    assert segmentation.promotion_state == "PROVISIONAL"
+    assert "test_network_sequence.py" in segmentation.tests
+    assert "legacy rows retained for compatibility" in segmentation.configuration
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.implementation_state == "IMPLEMENTED"
@@ -214,7 +220,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert topic_state_lab.evaluation_state == "UNEVALUATED"
     assert topic_state_lab.promotion_state == "PROVISIONAL"
     assert topic_state_lab.audit_ids == ["AUD-13", "AUD-14", "AUD-17", "AUD-18"]
-    assert topic_state_lab.producer == "semantic-state-dynamics@0.17.0"
+    assert topic_state_lab.producer == "semantic-state-dynamics@0.18.0"
     assert "LAB-01-D1" in topic_state_lab.dependencies
     network_lab = next(record for record in inventory.children if record.id == "LAB-05-D1")
     assert network_lab.tranche == "D"
@@ -223,7 +229,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert network_lab.evaluation_state == "UNEVALUATED"
     assert network_lab.promotion_state == "PROVISIONAL"
     assert network_lab.audit_ids == ["AUD-10", "AUD-19", "AUD-20", "AUD-21"]
-    assert network_lab.producer == "network-sequence-dynamics@0.11.0"
+    assert network_lab.producer == "network-sequence-dynamics@0.12.0"
     assert network_lab.dependencies == ["RUN-02-B1", "OBS-02-B1", "STAT-02-C1", "LAB-01-D1"]
     validity = next(record for record in inventory.children if record.id == "UI-01-A")
     assert validity.implementation_state == "IMPLEMENTED"

@@ -560,7 +560,11 @@ export function fetchNetworkSequence(corpusId: string): Promise<NetworkSequenceA
 
 export function buildNetworkSequence(
   corpusId: string,
-  payload?: { community_lineage_recovery_report_id?: string },
+  payload?: {
+    snapshot_id?: string
+    segmentation_run_id?: string
+    community_lineage_recovery_report_id?: string
+  },
 ): Promise<NetworkSequenceArtifact> {
   return request(`/api/corpora/${corpusId}/network-sequence`, {
     method: 'POST',

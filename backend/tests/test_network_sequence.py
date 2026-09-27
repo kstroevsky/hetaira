@@ -13,6 +13,7 @@ from prometheus_observatory.network_sequence import NetworkSequenceService
 from prometheus_observatory.null_models import RECEIVER_GOF_VERSION, NullModelEngine
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.recovery_lab import RecoveryLabService
+from prometheus_observatory.segmentation import SnapshotSegmentationService
 
 FIXTURE = Path(__file__).parent / "fixtures" / "telegram.json"
 
@@ -446,16 +447,29 @@ def test_network_sequence_artifact_keeps_layers_nulls_and_associational_guards(
     db_session.commit()
     with FIXTURE.open("rb") as source:
         stored = ContentAddressedStore(tmp_path / "objects").put_stream(source)
-    ImportService(db_session).import_object(
+    imported = ImportService(db_session).import_object(
         corpus, stored, FIXTURE.name, "application/json", "telegram"
+    )
+    segmentation = SnapshotSegmentationService(db_session).build(
+        imported.snapshot_id,
+        gap_hours=1,
     )
 
     service = NetworkSequenceService(db_session)
-    artifact = service.build(corpus.id)
-    repeated = service.build(corpus.id)
+    artifact = service.build(
+        corpus.id,
+        segmentation_run_id=segmentation.id,
+    )
+    repeated = service.build(
+        corpus.id,
+        segmentation_run_id=segmentation.id,
+    )
     result = artifact.payload
 
     assert repeated.id == artifact.id
+    assert result["snapshot_id"] == imported.snapshot_id
+    assert result["segmentation_dependency"]["run_id"] == segmentation.id
+    assert result["segmentation_dependency"]["fingerprint"] == segmentation.fingerprint
     assert artifact.validity_report is not None
     assert artifact.validity_report["scientific_validity"] == "provisional"
     assert result["multilayer_communities"]["layers"]["interaction"]["status"] == "available"
@@ -486,6 +500,8 @@ def test_network_sequence_artifact_keeps_layers_nulls_and_associational_guards(
     assert result["dialogue_sequences"]["temporal_scope"] == result["temporal_scope"]
     sequence_family = result["dialogue_sequences"]["hypothesis_family"]
     assert sequence_family["family_key"] == "dialogue-sequence-inference@2"
+    assert sequence_family["population"]["segmentation_run_id"] == segmentation.id
+    assert sequence_family["population"]["segmentation_fingerprint"] == segmentation.fingerprint
     assert sequence_family["test_universe"]
     assert sequence_family["correction"]["method"] == "holm"
     assert sequence_family["correction"]["discovery_flag_policy"] == "disabled"
@@ -506,6 +522,20 @@ def test_network_sequence_artifact_keeps_layers_nulls_and_associational_guards(
     assert excitation["fit_eligibility"]["computational_guard"]["status"] == "failed"
     assert excitation["fit_eligibility"]["scientific_eligibility"]["status"] == "unavailable"
     assert "do not establish influence" in result["guardrail"]
+    run = db_session.get(AnalysisRun, artifact.run_id)
+    assert run is not None
+    assert run.configuration["segmentation_dependency"]["run_id"] == segmentation.id
+    task = db_session.scalar(select(AnalysisTask).where(AnalysisTask.run_id == artifact.run_id))
+    assert task is not None
+    dependency = db_session.scalar(
+        select(DependencyFingerprint).where(
+            DependencyFingerprint.task_id == task.id,
+            DependencyFingerprint.dependency_type == "segmentation_run",
+        )
+    )
+    assert dependency is not None
+    assert dependency.dependency_key == segmentation.id
+    assert dependency.fingerprint == segmentation.fingerprint
 
 
 def test_network_motifs_use_the_shared_opportunity_constrained_null(

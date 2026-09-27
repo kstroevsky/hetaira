@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Network, Play } from 'lucide-react'
+import { useState } from 'react'
 
 import { buildNetworkSequence, fetchNetworkSequence } from '../api/client'
 import { AnalysisPreflight } from './AnalysisPreflight'
@@ -8,9 +9,27 @@ import { MethodTip } from './MethodTip'
 
 export function NetworkSequenceWorkbench({ corpusId }: { corpusId: string }) {
   const client = useQueryClient()
+  const [snapshotId, setSnapshotId] = useState('')
+  const [segmentationRunId, setSegmentationRunId] = useState('')
   const query = useQuery({ queryKey: ['network-sequence', corpusId], queryFn: () => fetchNetworkSequence(corpusId), retry: false })
-  const build = useMutation({ mutationFn: () => buildNetworkSequence(corpusId), onSuccess: () => client.invalidateQueries({ queryKey: ['network-sequence', corpusId] }) })
-  if (query.error && !query.data) return <main className="network-empty" aria-label="Сети и последовательности"><Network /><h1>Сетевые модели ещё не рассчитаны</h1><AnalysisPreflight corpusId={corpusId} runType="network-sequence-dynamics" /><button type="button" onClick={() => build.mutate()}><Play />Построить модели</button></main>
+  const build = useMutation({
+    mutationFn: () => buildNetworkSequence(corpusId, {
+      ...(snapshotId.trim() ? { snapshot_id: snapshotId.trim() } : {}),
+      ...(segmentationRunId.trim() ? { segmentation_run_id: segmentationRunId.trim() } : {}),
+    }),
+    onSuccess: () => client.invalidateQueries({ queryKey: ['network-sequence', corpusId] }),
+  })
+  const buildControls = <div className="semantic-build-controls">
+    <label>ID снимка
+      <input value={snapshotId} onChange={(event) => setSnapshotId(event.target.value)} placeholder="опционально: точный CorpusSnapshot" />
+    </label>
+    <label>ID segmentation run
+      <input value={segmentationRunId} onChange={(event) => setSegmentationRunId(event.target.value)} placeholder="опционально: точная версия сегментации" />
+    </label>
+    <AnalysisPreflight corpusId={corpusId} runType="network-sequence-dynamics" />
+    <button type="button" onClick={() => build.mutate()} disabled={build.isPending}><Play />{build.isPending ? 'Строим…' : 'Построить модели'}</button>
+  </div>
+  if (query.error && !query.data) return <main className="network-empty" aria-label="Сети и последовательности"><Network /><h1>Сетевые модели ещё не рассчитаны</h1>{buildControls}</main>
   if (!query.data) return <main className="network-empty">Загружаем сетевые модели…</main>
   const data = query.data
   const currentExcitation = data.excitation_moment_baseline
@@ -20,7 +39,7 @@ export function NetworkSequenceWorkbench({ corpusId }: { corpusId: string }) {
   const sequenceTests = Object.values(data.dialogue_sequences.held_out_tests ?? {})
   if (!excitation) return <main className="network-empty">Версия сетевого результата не поддерживается интерфейсом.</main>
   return <main className="network-workbench" aria-label="Сети и последовательности">
-    <header><span>PROVISIONAL · ASSOCIATIONAL</span><h1>Сети и последовательности</h1><p>{data.guardrail}</p></header>
+    <header><div><span>PROVISIONAL · ASSOCIATIONAL</span><h1>Сети и последовательности</h1><p>{data.guardrail}</p>{data.segmentation_dependency ? <small>segmentation {data.segmentation_dependency.run_id.slice(0, 8)}… · {data.segmentation_dependency.algorithm}</small> : null}</div>{buildControls}</header>
     <section className="network-grid">
       <article><h2 className="method-heading">Слои сообществ <MethodTip tip="networkLayers" /></h2>{Object.entries(data.multilayer_communities.layers).map(([name, layer]) => <div key={name}><strong>{name}</strong><span>{layer.status} · {layer.communities.length}</span></div>)}</article>
       <article><h2 className="method-heading">Exponential excitation moment baseline <MethodTip tip="hawkes" /></h2><div><strong>{excitation.status}</strong><span>{excitation.method ?? excitation.reason}</span></div>

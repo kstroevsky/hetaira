@@ -1454,6 +1454,7 @@ def build_semantic_state(
         artifact = SemanticStateService(session).build(
             corpus_id,
             snapshot_id=specification.snapshot_id,
+            segmentation_run_id=specification.segmentation_run_id,
             feature_requirement=specification.feature_requirement(),
             prediction_time=specification.prediction_time,
             semantic_window_recovery_report_id=(
@@ -1497,6 +1498,8 @@ def build_network_sequence(
     try:
         artifact = NetworkSequenceService(session).build(
             corpus_id,
+            snapshot_id=payload.snapshot_id if payload is not None else None,
+            segmentation_run_id=(payload.segmentation_run_id if payload is not None else None),
             community_lineage_recovery_report_id=(
                 payload.community_lineage_recovery_report_id if payload is not None else None
             ),

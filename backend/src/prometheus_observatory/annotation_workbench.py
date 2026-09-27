@@ -266,11 +266,7 @@ class AnnotationWorkbenchService:
             "human-annotation",
             selected_messages=min(target_size, snapshot.message_count),
         )
-        segmentation_run = (
-            SnapshotSegmentationService(self.session).build(snapshot_id)
-            if judgment_protocol in {"blind_ab_final_v1", "single_final_reference_v1"}
-            else None
-        )
+        segmentation_run = SnapshotSegmentationService(self.session).build(snapshot_id)
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot_id,
@@ -281,6 +277,8 @@ class AnnotationWorkbenchService:
                 "annotation_set": name,
                 "codebook_release": release,
                 "codebook_artifact_hash": artifact_hash,
+                "segmentation_run_id": segmentation_run.id,
+                "segmentation_fingerprint": segmentation_run.fingerprint,
                 "resource_preflight": resource_preflight,
             },
             started_at=self._now(),
@@ -309,16 +307,10 @@ class AnnotationWorkbenchService:
                 "split_policy_required": split_policy_required,
                 "split_policy_state": "required_unfrozen" if split_policy_required else "legacy",
                 "require_full_target": require_full_target,
-                **(
-                    {
-                        "segmentation_run_id": segmentation_run.id,
-                        "segmentation_fingerprint": segmentation_run.fingerprint,
-                        "segmentation_algorithm": segmentation_run.algorithm,
-                        "segmentation_provenance": segmentation_run.legacy_provenance,
-                    }
-                    if segmentation_run is not None
-                    else {}
-                ),
+                "segmentation_run_id": segmentation_run.id,
+                "segmentation_fingerprint": segmentation_run.fingerprint,
+                "segmentation_algorithm": segmentation_run.algorithm,
+                "segmentation_provenance": segmentation_run.legacy_provenance,
                 "context_policy": {
                     "previous_turns": 3,
                     "reply_target": True,
@@ -349,7 +341,12 @@ class AnnotationWorkbenchService:
         else:
             candidates = [
                 (*candidate, self._strata(candidate[0], candidate[1]))
-                for candidate in self._candidate_units(snapshot_id, target_size, seed)
+                for candidate in self._candidate_units(
+                    snapshot_id,
+                    target_size,
+                    seed,
+                    segmentation_run_id=segmentation_run.id,
+                )
             ]
         for ordinal, candidate in enumerate(candidates):
             message, revision, episode_message, strata = candidate
@@ -1900,21 +1897,33 @@ class AnnotationWorkbenchService:
         return value.astimezone(UTC)
 
     def _candidate_units(
-        self, snapshot_id: str, target_size: int, seed: str
-    ) -> list[tuple[Message, MessageRevision, EpisodeMessage | None]]:
+        self,
+        snapshot_id: str,
+        target_size: int,
+        seed: str,
+        *,
+        segmentation_run_id: str,
+    ) -> list[tuple[Message, MessageRevision, SegmentationMembership]]:
         candidate_limit = max(target_size * 6, 300)
         raw_rows = list(
             self.session.execute(
-                select(Message, MessageRevision, EpisodeMessage)
+                select(Message, MessageRevision, SegmentationMembership)
                 .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
                 .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-                .outerjoin(EpisodeMessage, EpisodeMessage.message_id == Message.id)
-                .where(SnapshotMessageRevision.snapshot_id == snapshot_id)
+                .join(
+                    SegmentationMembership,
+                    (SegmentationMembership.message_id == Message.id)
+                    & (SegmentationMembership.revision_id == MessageRevision.id),
+                )
+                .where(
+                    SnapshotMessageRevision.snapshot_id == snapshot_id,
+                    SegmentationMembership.segmentation_run_id == segmentation_run_id,
+                )
                 .order_by(Message.id)
                 .limit(candidate_limit)
             )
         )
-        rows: list[tuple[Message, MessageRevision, EpisodeMessage | None]] = []
+        rows: list[tuple[Message, MessageRevision, SegmentationMembership]] = []
         seen_messages: set[str] = set()
         for row in raw_rows:
             if row[0].id not in seen_messages:
@@ -1923,7 +1932,7 @@ class AnnotationWorkbenchService:
         rows.sort(key=lambda row: hashlib.sha256(f"{seed}:{row[0].id}".encode()).hexdigest())
         difficult = [row for row in rows if self._is_difficult(row[0], row[1])]
         routine = [row for row in rows if not self._is_difficult(row[0], row[1])]
-        selected: list[tuple[Message, MessageRevision, EpisodeMessage | None]] = []
+        selected: list[tuple[Message, MessageRevision, SegmentationMembership]] = []
         for bucket in (difficult, routine):
             selected.extend(bucket[: target_size // 2])
         selected_ids = {row[0].id for row in selected}

@@ -18,6 +18,7 @@ from prometheus_observatory.models import (
     Corpus,
     Message,
     MessageRevision,
+    SegmentationMembership,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.segmentation import SnapshotSegmentationService
@@ -82,6 +83,29 @@ def test_new_blind_reference_defaults_to_typed_split_policy(
     assert created.sampling_spec["split_strategy"] == "typed-policy-pending"
     listed = AnnotationWorkbenchService(db_session).list_units(created.id)
     assert {unit["split"] for unit in listed} == {"pending"}
+
+
+def test_new_legacy_review_set_pins_snapshot_segmentation(
+    db_session: Session, tmp_path: Path
+) -> None:
+    created = annotation_set(
+        db_session,
+        tmp_path,
+        name="legacy-review-with-snapshot-segmentation",
+        target_size=2,
+    )
+    segmentation_run_id = created.sampling_spec["segmentation_run_id"]
+    assert created.sampling_spec["segmentation_fingerprint"]
+    units = AnnotationWorkbenchService(db_session).list_units(created.id)
+    assert units
+    for unit in units:
+        membership = db_session.scalar(
+            select(SegmentationMembership).where(
+                SegmentationMembership.segmentation_run_id == segmentation_run_id,
+                SegmentationMembership.revision_id == unit["revision_id"],
+            )
+        )
+        assert membership is not None
 
 
 def test_new_blind_reference_rejects_explicit_legacy_split_contract(

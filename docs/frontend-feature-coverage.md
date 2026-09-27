@@ -46,6 +46,7 @@ and clamp width, height, and coordinates to a 12 px viewport margin. This contra
 | LAB-05 | Сети / Надёжность | Provisional interaction-community lineage with overlap/VI and ambiguity/gap visibility; development-selected/held-out act-sequence support, confidence, lift, expected counts and adjusted tests with Markov challenger; conditional receiver-choice GOF for degree/reciprocity/triads/concentration while temporal GOF remains explicitly unavailable |
 | UI-01 | Shared analysis detail | Execution, source review and scientific validity kept separate; full typed validity dimensions, sample/cluster scope, controls, actionable unavailable/provisional reasons, run/message evidence navigation, explicit unassessed fallback when absent, Russian method help and collapsible raw technical payload |
 | RUN-01 | Состояния / Идентичность | Explicit immutable feature-set or producer-run selectors, exact resolved producer/model/configuration/membership/fit-population identity in technical payloads, completed-producer gating and explicit TF-IDF-without-fallback semantics |
+| RUN-02 | Состояния / Сети | Optional exact snapshot and segmentation-run selectors for semantic/topic and sequence builds; resolved immutable segmentation run/fingerprint/algorithm provenance remains inspectable, while legacy artifacts stay readable |
 
 The workbenches expose the statistical fields their producers actually emit. This includes score
 semantics for similarity evidence, uncertainty/interval fields for measured effects, hypothesis

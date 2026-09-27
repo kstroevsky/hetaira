@@ -49,6 +49,8 @@ class RecoveryHeldOutManifestCreate(BaseModel):
 
 
 class NetworkSequenceRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    segmentation_run_id: str | None = None
     community_lineage_recovery_report_id: str | None = None
 
 
@@ -125,6 +127,7 @@ class SemanticWindowSensitivityCreate(BaseModel):
 class SemanticStateRunCreate(BaseModel):
     representation: Literal["tfidf", "sentence_embedding"] = "tfidf"
     snapshot_id: str | None = None
+    segmentation_run_id: str | None = None
     prediction_time: datetime | None = None
     semantic_window_recovery_report_id: str | None = None
     latent_state_recovery_report_id: str | None = None

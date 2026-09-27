@@ -40,7 +40,6 @@ from .models import (
     CorpusSnapshot,
     DependencyFingerprint,
     DerivationEdge,
-    EpisodeMessage,
     Message,
     MessageRevision,
     Participant,
@@ -48,6 +47,8 @@ from .models import (
     PropositionRelation,
     ResponseRelation,
     RiskSet,
+    SegmentationMembership,
+    SegmentationRun,
     SnapshotMessageRevision,
     Span,
     Utterance,
@@ -57,9 +58,10 @@ from .null_models import RECEIVER_GOF_VERSION, RECEIVER_NULL_VERSION, NullModelE
 from .opportunities import OpportunityService
 from .reasoning_graph import ReasoningGraphService
 from .recovery_bindings import validated_engine_recovery_binding
+from .segmentation import SnapshotSegmentationService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "network-sequence-dynamics@0.11.0"
+ANALYSIS_VERSION = "network-sequence-dynamics@0.12.0"
 COMMUNITY_RECOVERY_ENGINE = "community"
 COMMUNITY_LINEAGE_POLICY_VERSION = "community-lineage-policy@0.1.0"
 
@@ -235,18 +237,42 @@ class NetworkSequenceService:
         self,
         corpus_id: str,
         *,
+        snapshot_id: str | None = None,
+        segmentation_run_id: str | None = None,
         community_lineage_recovery_report_id: str | None = None,
     ) -> AnalyticalArtifact:
         corpus = self.session.get(Corpus, corpus_id)
         if corpus is None:
             raise LookupError("corpus not found")
-        snapshot = self.session.scalar(
-            select(CorpusSnapshot)
-            .where(CorpusSnapshot.corpus_id == corpus_id)
-            .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+        selected_segmentation = (
+            self.session.get(SegmentationRun, segmentation_run_id)
+            if segmentation_run_id is not None
+            else None
+        )
+        if segmentation_run_id is not None and selected_segmentation is None:
+            raise LookupError("segmentation run not found")
+        resolved_snapshot_id = snapshot_id or (
+            selected_segmentation.snapshot_id if selected_segmentation is not None else None
+        )
+        snapshot = (
+            self.session.get(CorpusSnapshot, resolved_snapshot_id)
+            if resolved_snapshot_id
+            else self.session.scalar(
+                select(CorpusSnapshot)
+                .where(CorpusSnapshot.corpus_id == corpus_id)
+                .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+            )
         )
         if snapshot is None:
             raise LookupError("corpus snapshot not found")
+        if snapshot.corpus_id != corpus_id:
+            raise ValueError("selected snapshot does not belong to the corpus")
+        segmentation = SnapshotSegmentationService(self.session).resolve(
+            corpus_id,
+            snapshot.id,
+            run_id=segmentation_run_id,
+        )
+        segmentation_dependency = self._segmentation_dependency(segmentation)
         community_recovery_binding = validated_engine_recovery_binding(
             self.session,
             corpus_id,
@@ -267,10 +293,22 @@ class NetworkSequenceService:
         source_availability = snapshot_availability(self.session, snapshot.id)
         foundation = self._latest_run(snapshot.id, "deterministic-foundation")
         if foundation is None:
+            if snapshot.id != self._latest_snapshot_id(corpus_id):
+                raise ValueError(
+                    "selected historical snapshot requires a completed deterministic-foundation run"
+                )
             foundation = DeterministicAnalyzer(self.session).analyze(corpus_id)
+            if foundation.snapshot_id != snapshot.id:
+                raise RuntimeError("auto-created foundation run does not match selected snapshot")
         reasoning = self._latest_run(snapshot.id, "reasoning-graph")
         if reasoning is None:
+            if snapshot.id != self._latest_snapshot_id(corpus_id):
+                raise ValueError(
+                    "selected historical snapshot requires a completed reasoning-graph run"
+                )
             reasoning = ReasoningGraphService(self.session).create(corpus_id, include_nli=False)
+            if reasoning.snapshot_id != snapshot.id:
+                raise RuntimeError("auto-created reasoning run does not match selected snapshot")
         opportunity_service = OpportunityService(self.session)
         opportunity_set = opportunity_service.build(snapshot.id)
         messages = self._messages(snapshot.id)
@@ -278,11 +316,17 @@ class NetworkSequenceService:
         risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
         motif_family = self._motif_family(reply_events, opportunity_set)
         receiver_gof_family = self._receiver_gof_family(reply_events, opportunity_set)
-        sequence_rows = self._sequence_rows(foundation.id)
-        sequence_family = self._sequence_family(foundation.id, sequence_rows)
+        sequence_rows = self._sequence_rows(snapshot.id, foundation.id, segmentation.id)
+        sequence_family = self._sequence_family(
+            foundation.id,
+            sequence_rows,
+            segmentation_run_id=segmentation.id,
+            segmentation_fingerprint=segmentation.fingerprint,
+        )
         fingerprint = hashlib.sha256(
             (
                 f"{snapshot.id}:{snapshot.manifest_hash}:{foundation.id}:{reasoning.id}:"
+                f"{segmentation.id}:{segmentation.fingerprint}:"
                 f"{opportunity_set.content_hash}:{motif_family.id}:{receiver_gof_family.id}:"
                 f"{sequence_family.id}:{community_lineage_policy_hash}:"
                 f"{ANALYSIS_VERSION}"
@@ -304,6 +348,7 @@ class NetworkSequenceService:
                 "analysis_version": ANALYSIS_VERSION,
                 "foundation_run_id": foundation.id,
                 "reasoning_run_id": reasoning.id,
+                "segmentation_dependency": segmentation_dependency,
                 "opportunity_set_id": opportunity_set.id,
                 "opportunity_set_hash": opportunity_set.content_hash,
                 "motif_null_sampler": RECEIVER_NULL_VERSION,
@@ -346,6 +391,13 @@ class NetworkSequenceService:
                     dependency_type="opportunity_set",
                     dependency_key=opportunity_set.id,
                     fingerprint=opportunity_set.content_hash,
+                ),
+                DependencyFingerprint(
+                    id=new_id(),
+                    task_id=task.id,
+                    dependency_type="segmentation_run",
+                    dependency_key=segmentation.id,
+                    fingerprint=segmentation.fingerprint,
                 ),
             ]
         )
@@ -409,6 +461,7 @@ class NetworkSequenceService:
             "analysis_version": ANALYSIS_VERSION,
             "corpus_id": corpus_id,
             "snapshot_id": snapshot.id,
+            "segmentation_dependency": segmentation_dependency,
             "temporal_scope": aggregate_scope,
             "snapshot_fit_temporal_scope": fitted_scope,
             "excitation_moment_baseline": excitation_moment_baseline,
@@ -1460,18 +1513,34 @@ class NetworkSequenceService:
             "metrics": summary,
         }
 
-    def _sequence_rows(self, foundation_run: str) -> list[Any]:
+    def _sequence_rows(
+        self,
+        snapshot_id: str,
+        foundation_run: str,
+        segmentation_run_id: str,
+    ) -> list[Any]:
         return list(
             self.session.execute(
-                select(Annotation, Message, EpisodeMessage)
+                select(Annotation, Message, SegmentationMembership)
                 .join(Span, Span.id == Annotation.object_id)
                 .join(MessageRevision, MessageRevision.id == Span.revision_id)
                 .join(Message, Message.id == MessageRevision.message_id)
-                .outerjoin(EpisodeMessage, EpisodeMessage.message_id == Message.id)
+                .join(
+                    SnapshotMessageRevision,
+                    (SnapshotMessageRevision.snapshot_id == snapshot_id)
+                    & (SnapshotMessageRevision.message_id == Message.id)
+                    & (SnapshotMessageRevision.revision_id == MessageRevision.id),
+                )
+                .join(
+                    SegmentationMembership,
+                    (SegmentationMembership.segmentation_run_id == segmentation_run_id)
+                    & (SegmentationMembership.message_id == Message.id)
+                    & (SegmentationMembership.revision_id == MessageRevision.id),
+                )
                 .where(Annotation.run_id == foundation_run, Annotation.kind == "dialogue_act")
                 .order_by(
-                    EpisodeMessage.episode_id,
-                    EpisodeMessage.ordinal,
+                    SegmentationMembership.episode_id,
+                    SegmentationMembership.ordinal,
                     Span.start_codepoint,
                     Annotation.id,
                 )
@@ -1550,7 +1619,13 @@ class NetworkSequenceService:
         )[:limit]
 
     @staticmethod
-    def _sequence_family(foundation_run: str, rows: list[Any]) -> HypothesisFamily:
+    def _sequence_family(
+        foundation_run: str,
+        rows: list[Any],
+        *,
+        segmentation_run_id: str | None = None,
+        segmentation_fingerprint: str | None = None,
+    ) -> HypothesisFamily:
         _descriptive, structural = NetworkSequenceService._sequence_episode_maps(rows)
         development_ids, evaluation_ids = NetworkSequenceService._sequence_split(
             sorted(structural)
@@ -1573,6 +1648,8 @@ class NetworkSequenceService:
             family_key="dialogue-sequence-inference@2",
             population={
                 "foundation_run_id": foundation_run,
+                "segmentation_run_id": segmentation_run_id,
+                "segmentation_fingerprint": segmentation_fingerprint,
                 "unit": "structural_episode",
                 "annotation_ids": sorted(annotation.id for annotation, _message, _episode in rows),
                 "eligible_complete_episode_ids": sorted(structural),
@@ -1612,6 +1689,17 @@ class NetworkSequenceService:
             null_sampler_version="within-episode-act-shuffle-v1",
             correction=correction_spec("holm"),
         )
+
+    @staticmethod
+    def _segmentation_dependency(segmentation: SegmentationRun) -> dict[str, Any]:
+        return {
+            "run_id": segmentation.id,
+            "fingerprint": segmentation.fingerprint,
+            "algorithm": segmentation.algorithm,
+            "configuration": segmentation.configuration,
+            "legacy_provenance": segmentation.legacy_provenance,
+            "status": segmentation.status,
+        }
 
     @staticmethod
     def _sequence_rule_metrics(
@@ -2025,3 +2113,13 @@ class NetworkSequenceService:
             )
             .order_by(AnalysisRun.created_at.desc())
         )
+
+    def _latest_snapshot_id(self, corpus_id: str) -> str:
+        snapshot_id = self.session.scalar(
+            select(CorpusSnapshot.id)
+            .where(CorpusSnapshot.corpus_id == corpus_id)
+            .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+        )
+        if snapshot_id is None:
+            raise LookupError("corpus snapshot not found")
+        return snapshot_id

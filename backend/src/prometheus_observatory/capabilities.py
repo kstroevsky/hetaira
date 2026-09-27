@@ -260,14 +260,31 @@ def capability_inventory() -> CapabilityInventory:
                 "segmentation.py",
                 "b42c8d0e3f51",
                 "POST /api/corpora/{corpus_id}/segmentations",
+                "semantic_state.py: exact segmentation dependency resolved before artifact lookup",
+                (
+                    "network_sequence.py: sequence inference uses exact snapshot "
+                    "SegmentationMembership"
+                ),
+                "annotation_workbench.py: reference cohorts pin segmentation run/fingerprint",
+                "outcomes.py and knowledge_flow.py: goals/outcomes/knowledge runs pin segmentation",
             ],
-            tests=["test_segmentation.py"],
+            tests=[
+                "test_segmentation.py",
+                "test_semantic_state.py",
+                "test_network_sequence.py",
+                "SemanticStateWorkbench.test.tsx",
+                "NetworkSequenceWorkbench.test.tsx",
+            ],
             producer="resolved-time-gap-v1",
-            configuration="resolved timestamp; message-id tie break; configured gap hours",
+            configuration=(
+                "resolved timestamp; message-id tie break; configured gap hours; exact completed "
+                "segmentation run pinned by snapshot consumers before cache lookup; legacy rows "
+                "retained for compatibility"
+            ),
             dependencies=["RUN-01-B1"],
             tranche="B",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.BASELINE,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,
@@ -1405,7 +1422,7 @@ def capability_inventory() -> CapabilityInventory:
                 "test_recovery_lab.py",
                 "SemanticStateWorkbench.test.tsx",
             ],
-            producer="semantic-state-dynamics@0.17.0",
+            producer="semantic-state-dynamics@0.18.0",
             configuration=(
                 "conversation-block topic bootstrap plus aligned seed/k/preprocessing sensitivity, "
                 "explicit NMF/LDA disagreement and baseline-failure coverage; "
@@ -1457,7 +1474,7 @@ def capability_inventory() -> CapabilityInventory:
                 "test_recovery_lab.py",
                 "NetworkSequenceWorkbench.test.tsx",
             ],
-            producer="network-sequence-dynamics@0.11.0",
+            producer="network-sequence-dynamics@0.12.0",
             configuration=(
                 "adjacent-month Hungarian maximum-overlap alignment with full overlap matrices, "
                 "explicit ambiguous/zero-overlap lineage, split/merge and membership-change "

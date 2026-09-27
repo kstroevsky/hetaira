@@ -1070,6 +1070,14 @@ export type SemanticStateArtifact = {
   analysis_version: string
   corpus_id: string
   snapshot_id: string
+  segmentation_dependency?: {
+    run_id: string
+    fingerprint: string
+    algorithm: string
+    configuration: Record<string, unknown>
+    legacy_provenance: string
+    status: string
+  }
   temporal_scope?: {
     mode: 'RETROSPECTIVE_SNAPSHOT' | 'PREDICTIVE_AS_OF'
     prediction_time: string | null
@@ -1268,6 +1276,8 @@ export type SemanticStateArtifact = {
 
 export type SemanticStateBuildRequest = {
   representation: 'tfidf' | 'sentence_embedding'
+  snapshot_id?: string
+  segmentation_run_id?: string
   feature_set_id?: string
   feature_run_id?: string
   prediction_time?: string
@@ -1282,6 +1292,15 @@ export type SemanticStateBuildRequest = {
 export type NetworkSequenceArtifact = {
   artifact_id: string
   content_hash: string
+  snapshot_id?: string
+  segmentation_dependency?: {
+    run_id: string
+    fingerprint: string
+    algorithm: string
+    configuration: Record<string, unknown>
+    legacy_provenance: string
+    status: string
+  }
   community_lineage_recovery_binding?: {
     status: 'bound' | 'unavailable'
     reason?: string | null

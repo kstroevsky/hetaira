@@ -10,12 +10,14 @@ from sqlalchemy.orm.attributes import set_committed_value
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.models import (
     AnalysisRun,
+    AnalysisTask,
     Corpus,
     DependencyFingerprint,
     SpecificationFamily,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.recovery_lab import RecoveryLabService
+from prometheus_observatory.segmentation import SnapshotSegmentationService
 from prometheus_observatory.semantic_state import SemanticStateService
 
 
@@ -262,13 +264,38 @@ def test_semantic_state_reports_unavailable_models_for_small_corpus(
     db_session.commit()
     with path.open("rb") as source:
         stored = ContentAddressedStore(tmp_path / "objects").put_stream(source)
-    ImportService(db_session).import_object(
+    imported = ImportService(db_session).import_object(
         corpus, stored, path.name, "application/json", "telegram"
     )
+    segmentation = SnapshotSegmentationService(db_session).build(
+        imported.snapshot_id,
+        gap_hours=1,
+    )
+    artifact = SemanticStateService(db_session).build(
+        corpus.id,
+        segmentation_run_id=segmentation.id,
+    )
+    payload = artifact.payload
 
-    payload = SemanticStateService(db_session).build(corpus.id).payload
-
+    assert payload["snapshot_id"] == imported.snapshot_id
     assert payload["topic_challengers"]["models"]["nmf"]["status"] == "unavailable"
+    assert payload["segmentation_dependency"]["run_id"] == segmentation.id
+    assert payload["segmentation_dependency"]["fingerprint"] == segmentation.fingerprint
+    assert payload["dependency_identity"]["segmentation"] == payload["segmentation_dependency"]
+    run = db_session.get(AnalysisRun, artifact.run_id)
+    assert run is not None
+    assert run.configuration["segmentation_dependency"]["run_id"] == segmentation.id
+    task = db_session.scalar(select(AnalysisTask).where(AnalysisTask.run_id == artifact.run_id))
+    assert task is not None
+    segmentation_dependency = db_session.scalar(
+        select(DependencyFingerprint).where(
+            DependencyFingerprint.task_id == task.id,
+            DependencyFingerprint.dependency_type == "segmentation_run",
+        )
+    )
+    assert segmentation_dependency is not None
+    assert segmentation_dependency.dependency_key == segmentation.id
+    assert segmentation_dependency.fingerprint == segmentation.fingerprint
     assert payload["conversation_states"]["status"] == "unavailable"
     assert payload["conversation_states"]["fit_eligibility"]["computational_guard"][
         "status"
