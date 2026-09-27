@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.importers import ImportService
-from prometheus_observatory.models import AnalysisRun, Corpus
+from prometheus_observatory.models import AnalysisRun, Corpus, SpecificationFamily
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.semantic_state import SemanticStateService
 
@@ -101,6 +101,9 @@ def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
     )
     family = semantic_change["specification_family"]
     assert family["id"] == "semantic-change-window-family@0.1.0"
+    assert family["formal_contract"] == "LAB-02_registered"
+    assert family["manifest_role"] == "CHALLENGE"
+    assert family["budget"] == 4
     assert family["fallback_policy"] == "none"
     assert [member["id"] for member in family["members"]] == [
         "adjacent_calendar_months",
@@ -110,6 +113,22 @@ def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
     ]
     assert family["members"][0]["status"] == "active"
     assert all(member["status"] == "unavailable" for member in family["members"][1:])
+    assert family["dependence_policy"][
+        "correlated_specifications_are_independent_replications"
+    ] is False
+    assert family["negative_control_policy"]["status"] == (
+        "no_control_declared_for_symmetric_APD_window_estimand"
+    )
+    family_artifact = result["specification_family_artifact"]
+    persisted_family = db_session.get(SpecificationFamily, family_artifact["id"])
+    assert persisted_family is not None
+    assert persisted_family.content_hash == family_artifact["content_hash"]
+    assert persisted_family.population_hash == family_artifact["population_hash"]
+    assert persisted_family.members[0]["analysis_run_id"] == artifact.run_id
+    assert all(
+        member.get("requested_run_identity_hash")
+        for member in persisted_family.members[1:]
+    )
     assert semantic_change["occurrence_level_change"]["status"] == "unavailable"
     assert semantic_change["eligibility_policy"]["required_contract"] == "LAB-01"
     assert semantic_change["eligibility_policy"]["thresholds"] == {

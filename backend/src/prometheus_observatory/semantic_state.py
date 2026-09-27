@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from .analysis_resources import AnalysisResourceService
 from .availability import AsOfSnapshot, SnapshotAvailability, snapshot_as_of, snapshot_availability
+from .config import get_settings
 from .feature_dependencies import FeatureDependencyRegistry, FeatureRequirement, FeatureResolution
 from .fit_eligibility import (
     LAB_01_RECOVERY_REASON,
@@ -41,13 +42,18 @@ from .models import (
     SnapshotMessageRevision,
     new_id,
 )
+from .object_store import ContentAddressedStore
 from .observation import ObservationArtifacts, ObservationCompletenessService
 from .payload_storage import ImmutablePayloadStorage
+from .populations import PopulationManifestService, PopulationMember
+from .specification_families import CHALLENGE, SpecificationFamilyService
 
 ANALYSIS_VERSION = "semantic-state-dynamics@0.7.0"
 SEMANTIC_WINDOW_POLICY_VERSION = "adjacent-calendar-months@0.1.0"
 SEMANTIC_WINDOW_ELIGIBILITY_VERSION = "semantic-window-eligibility-lab01-pending@0.1.0"
 SEMANTIC_SPECIFICATION_FAMILY_VERSION = "semantic-change-window-family@0.1.0"
+SEMANTIC_SPECIFICATION_ARTIFACT_VERSION = "0.1.0"
+SEMANTIC_POPULATION_SELECTOR_VERSION = "semantic-state-population@0.1.0"
 MAX_EXACT_SEMANTIC_PAIRS = 100_000
 STATE_FEATURES = (
     "message_count",
@@ -59,8 +65,19 @@ STATE_FEATURES = (
 
 
 class SemanticStateService:
-    def __init__(self, session: Session) -> None:
+    def __init__(
+        self,
+        session: Session,
+        *,
+        population_store: ContentAddressedStore | None = None,
+    ) -> None:
         self.session = session
+        self.population_store = population_store
+
+    def _population_service(self) -> PopulationManifestService:
+        if self.population_store is None:
+            self.population_store = ContentAddressedStore(get_settings().object_store)
+        return PopulationManifestService(self.session, self.population_store)
 
     def build(
         self,
@@ -178,6 +195,26 @@ class SemanticStateService:
             "feature_dependency": dependency_specification,
             "observation_coverage": observation_dependency,
         }
+        population_manifest = self._population_service().commit(
+            snapshot_id=snapshot.id,
+            selector=(
+                "semantic_state_as_of_nonempty_message_revisions"
+                if prediction_time is not None
+                else "semantic_state_snapshot_nonempty_message_revisions"
+            ),
+            selector_version=SEMANTIC_POPULATION_SELECTOR_VERSION,
+            members=[
+                PopulationMember(
+                    object_type="message_revision",
+                    object_id=message.id,
+                    revision_id=revision.id,
+                    conversation_id=message.conversation_id,
+                )
+                for message, revision in rows
+            ],
+            exclusions=[],
+            resolved_dependency_runs={},
+        )
         semantic_term_family = discovery_only_family(
             family_key="semantic-change-term-inference@2",
             population={
@@ -264,6 +301,11 @@ class SemanticStateService:
         )
         self.session.add_all([run, task])
         self.session.flush()
+        specification_family = self._register_semantic_window_family(
+            corpus.id,
+            run,
+            population_manifest.id,
+        )
         self.session.add(
             DependencyFingerprint(
                 id=new_id(),
@@ -327,6 +369,9 @@ class SemanticStateService:
             observation_artifacts=observation_artifacts,
             predictive_as_of=prediction_time is not None,
         )
+        semantic_change["specification_family"] = self._specification_family_payload(
+            specification_family
+        )
         semantic_change["temporal_scope"] = self._fit_scope(temporal_scope)
         semantic_change["hypothesis_family"] = semantic_term_family.model_dump(mode="json")
         semantic_change["inference_status"] = "unavailable"
@@ -379,6 +424,16 @@ class SemanticStateService:
             "temporal_scope": temporal_scope,
             "resolved_dependencies": dependency_specification,
             "semantic_change": semantic_change,
+            "specification_family_artifact": {
+                "id": specification_family.id,
+                "content_hash": specification_family.content_hash,
+                "population_manifest_id": specification_family.population_manifest_id,
+                "population_hash": specification_family.population_hash,
+                "analysis_run_id": run.id,
+                "baseline_run_identity_hash": specification_family.members[0][
+                    "run_identity_hash"
+                ],
+            },
             "topic_challengers": topic,
             "change_points": change_points,
             "conversation_states": state_model,
@@ -425,6 +480,157 @@ class SemanticStateService:
         run.completed_at = datetime.now(UTC)
         self.session.commit()
         return artifact
+
+    def _register_semantic_window_family(
+        self,
+        corpus_id: str,
+        run: AnalysisRun,
+        population_manifest_id: str,
+    ):
+        requested_base = {
+            "snapshot_id": run.snapshot_id,
+            "run_type": run.run_type,
+            "configuration": run.configuration,
+        }
+        members = [
+            {
+                "member_id": "adjacent_calendar_months",
+                "analysis_run_id": run.id,
+                "specification": {
+                    "window_policy": SEMANTIC_WINDOW_POLICY_VERSION,
+                    "role": "baseline",
+                    "fallback": False,
+                },
+                "effect_scale": "average_pairwise_cosine_distance",
+            },
+            {
+                "member_id": "calendar_quarters",
+                "status": "unavailable",
+                "reason": "LAB-02_boundary_manifest_not_frozen",
+                "specification": {
+                    "window_policy": "calendar-quarters",
+                    "role": "sensitivity",
+                    "fallback": False,
+                },
+                "effect_scale": "average_pairwise_cosine_distance",
+                "requested_run_identity": {
+                    **requested_base,
+                    "configuration": {
+                        **run.configuration,
+                        "semantic_window_policy": "calendar-quarters",
+                        "boundary_manifest": None,
+                        "blocked_by": "LAB-02_boundary_manifest_not_frozen",
+                    },
+                },
+            },
+            {
+                "member_id": "rolling_calendar_windows",
+                "status": "unavailable",
+                "reason": "LAB-02_window_width_and_boundary_manifest_not_frozen",
+                "specification": {
+                    "window_policy": "rolling-calendar-windows",
+                    "role": "sensitivity",
+                    "fallback": False,
+                    "window_width": None,
+                },
+                "effect_scale": "average_pairwise_cosine_distance",
+                "requested_run_identity": {
+                    **requested_base,
+                    "configuration": {
+                        **run.configuration,
+                        "semantic_window_policy": "rolling-calendar-windows",
+                        "window_width": None,
+                        "boundary_manifest": None,
+                        "blocked_by": (
+                            "LAB-02_window_width_and_boundary_manifest_not_frozen"
+                        ),
+                    },
+                },
+            },
+            {
+                "member_id": "occurrence_balanced_windows",
+                "status": "unavailable",
+                "reason": "LAB-02_boundary_manifest_not_frozen",
+                "specification": {
+                    "window_policy": "occurrence-balanced-windows",
+                    "role": "sensitivity",
+                    "fallback": False,
+                    "future_informed_balancing": "forbidden",
+                },
+                "effect_scale": "average_pairwise_cosine_distance",
+                "requested_run_identity": {
+                    **requested_base,
+                    "configuration": {
+                        **run.configuration,
+                        "semantic_window_policy": "occurrence-balanced-windows",
+                        "boundary_manifest": None,
+                        "future_informed_balancing": "forbidden",
+                        "blocked_by": "LAB-02_boundary_manifest_not_frozen",
+                    },
+                },
+            },
+        ]
+        return SpecificationFamilyService(self.session).register_family(
+            corpus_id,
+            population_manifest_id=population_manifest_id,
+            family_key="semantic-change-window-family",
+            family_version=SEMANTIC_SPECIFICATION_ARTIFACT_VERSION,
+            manifest_role=CHALLENGE,
+            estimand=(
+                "within-conversation contextual message-proxy semantic change across "
+                "predeclared calendar-window constructions"
+            ),
+            budget=4,
+            dimensions={
+                "window_policy": [
+                    "adjacent_calendar_months",
+                    "calendar_quarters",
+                    "rolling_calendar_windows",
+                    "occurrence_balanced_windows",
+                ]
+            },
+            members=members,
+            selection_policy={
+                "baseline": "adjacent_calendar_months",
+                "automatic_fallback": False,
+                "outcome_dependent_selection": "forbidden",
+                "support_eligibility_contract": "LAB-01_pending",
+                "support_thresholds": None,
+            },
+            dependence_policy={
+                "interpretation": "correlated_sensitivity_specifications",
+                "replication_claim": "forbidden",
+            },
+            negative_control_policy={
+                "status": "no_control_declared_for_symmetric_APD_window_estimand",
+                "reason": (
+                    "temporal reversal does not define a directional null for symmetric APD"
+                ),
+            },
+        )
+
+    @staticmethod
+    def _specification_family_payload(family) -> dict[str, Any]:
+        return {
+            "id": SEMANTIC_SPECIFICATION_FAMILY_VERSION,
+            "formal_contract": "LAB-02_registered",
+            "manifest_role": family.manifest_role,
+            "budget": family.budget,
+            "fallback_policy": "none",
+            "selection_policy": family.selection_policy,
+            "dependence_policy": family.dependence_policy,
+            "negative_control_policy": family.negative_control_policy,
+            "members": [
+                {
+                    "id": member["member_id"],
+                    "role": member["specification"].get("role", "sensitivity"),
+                    "status": "active" if member["status"] == "bound" else "unavailable",
+                    "reason": member.get("reason"),
+                    "specification": member["specification"],
+                }
+                for member in family.members
+            ],
+        }
 
     def latest(
         self,
