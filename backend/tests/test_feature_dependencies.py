@@ -423,10 +423,23 @@ def test_semantic_state_consumes_only_the_exact_resolved_feature_set(
         ),
     )
 
-    assert artifact.payload["semantic_change"]["status"] == "available"
-    assert artifact.payload["semantic_change"]["representation"] == (
-        "pinned_contextual_embeddings"
+    assert artifact.payload["semantic_change"]["status"] == "unavailable"
+    assert artifact.payload["semantic_change"]["reason"] == (
+        "fewer_than_2_calendar_months_within_each_conversation"
     )
+    assert artifact.payload["semantic_change"]["representation"] == (
+        "pinned_message_embeddings_context_proxy"
+    )
+    assert artifact.payload["semantic_change"]["representation_role"] == (
+        "contextual_message_proxy"
+    )
+    assert artifact.payload["semantic_change"]["occurrence_level_change"] == {
+        "status": "unavailable",
+        "required_contract": (
+            "pinned_local_encoder_exact_token_offsets_layer_and_pooling_metadata"
+        ),
+        "reason": "token_occurrence_encoder_contract_not_defined",
+    }
     assert artifact.payload["semantic_change"]["feature_set_id"] == manifest.id
     assert artifact.payload["resolved_dependencies"]["resolution"]["content_hash"] == (
         manifest.content_hash

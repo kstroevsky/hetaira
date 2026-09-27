@@ -41,9 +41,14 @@ from .models import (
     SnapshotMessageRevision,
     new_id,
 )
+from .observation import ObservationArtifacts, ObservationCompletenessService
 from .payload_storage import ImmutablePayloadStorage
 
-ANALYSIS_VERSION = "semantic-state-dynamics@0.6.0"
+ANALYSIS_VERSION = "semantic-state-dynamics@0.7.0"
+SEMANTIC_WINDOW_POLICY_VERSION = "adjacent-calendar-months@0.1.0"
+SEMANTIC_WINDOW_ELIGIBILITY_VERSION = "semantic-window-eligibility-lab01-pending@0.1.0"
+SEMANTIC_SPECIFICATION_FAMILY_VERSION = "semantic-change-window-family@0.1.0"
+MAX_EXACT_SEMANTIC_PAIRS = 100_000
 STATE_FEATURES = (
     "message_count",
     "question_rate",
@@ -141,17 +146,44 @@ class SemanticStateService:
             if effective_requirement
             else {"representation": "tfidf_context", "version": "sklearn-tfidf-v1"}
         )
+        observation_artifacts = (
+            {
+                item.window.conversation_id: item
+                for item in ObservationCompletenessService(self.session).build_snapshot(
+                    corpus.id, snapshot_id=snapshot.id
+                )
+            }
+            if prediction_time is None
+            else {}
+        )
+        observation_dependency = {
+            "mode": (
+                "pinned_snapshot_observation_profiles"
+                if prediction_time is None
+                else "as_of_rows_only_full_snapshot_profiles_not_consumed"
+            ),
+            "profiles": {
+                conversation_id: {
+                    "profile_id": artifacts.profile.id,
+                    "profile_hash": artifacts.profile.content_hash,
+                    "observation_window_id": artifacts.window.id,
+                    "observation_window_hash": artifacts.window.content_hash,
+                }
+                for conversation_id, artifacts in sorted(observation_artifacts.items())
+            },
+        }
         family_population = {
             "revision_ids": [revision.id for _message, revision in rows],
             "temporal_scope": temporal_scope,
             "feature_dependency": dependency_specification,
+            "observation_coverage": observation_dependency,
         }
         semantic_term_family = discovery_only_family(
-            family_key="semantic-change-term-inference@1",
+            family_key="semantic-change-term-inference@2",
             population={
                 **family_population,
                 "descriptive_selector": "top_50_average_pairwise_cosine_distance",
-                "split": "first_half_vs_second_half",
+                "window_policy": SEMANTIC_WINDOW_POLICY_VERSION,
             },
             selection_rule=(
                 "no inferential semantic-term hypotheses are predeclared; displayed terms are "
@@ -183,6 +215,8 @@ class SemanticStateService:
                     "snapshot_manifest_hash": snapshot.manifest_hash,
                     "analysis_version": ANALYSIS_VERSION,
                     "feature_dependency": dependency_specification,
+                    "observation_coverage": observation_dependency,
+                    "semantic_window_policy": SEMANTIC_WINDOW_POLICY_VERSION,
                     "temporal_scope": temporal_scope,
                     "semantic_term_hypothesis_family_id": semantic_term_family.id,
                     "change_point_hypothesis_family_id": change_point_family.id,
@@ -211,6 +245,8 @@ class SemanticStateService:
                 "analysis_version": ANALYSIS_VERSION,
                 "fingerprint": fingerprint,
                 "feature_dependency": dependency_specification,
+                "observation_coverage": observation_dependency,
+                "semantic_window_policy": SEMANTIC_WINDOW_POLICY_VERSION,
                 "temporal_scope": temporal_scope,
                 "semantic_term_hypothesis_family": semantic_term_family.model_dump(mode="json"),
                 "change_point_hypothesis_family": change_point_family.model_dump(mode="json"),
@@ -235,6 +271,19 @@ class SemanticStateService:
                 dependency_type="snapshot_manifest",
                 dependency_key=snapshot.id,
                 fingerprint=snapshot.manifest_hash,
+            )
+        )
+        self.session.add(
+            DependencyFingerprint(
+                id=new_id(),
+                task_id=task.id,
+                dependency_type="observation_coverage",
+                dependency_key=observation_dependency["mode"],
+                fingerprint=hashlib.sha256(
+                    json.dumps(
+                        observation_dependency, sort_keys=True, separators=(",", ":")
+                    ).encode()
+                ).hexdigest(),
             )
         )
         dependency_fingerprint = (
@@ -270,7 +319,14 @@ class SemanticStateService:
         task.progress = 0.35
         task.checkpoint = {"stage": "topic_challengers", "documents": len(documents)}
         self.session.flush()
-        semantic_change = self._semantic_change(snapshot.id, rows, documents, resolution)
+        semantic_change = self._semantic_change(
+            snapshot.id,
+            rows,
+            documents,
+            resolution,
+            observation_artifacts=observation_artifacts,
+            predictive_as_of=prediction_time is not None,
+        )
         semantic_change["temporal_scope"] = self._fit_scope(temporal_scope)
         semantic_change["hypothesis_family"] = semantic_term_family.model_dump(mode="json")
         semantic_change["inference_status"] = "unavailable"
@@ -564,35 +620,130 @@ class SemanticStateService:
         rows: list[Any],
         documents: list[str],
         feature_resolution: FeatureResolution | None,
+        *,
+        observation_artifacts: dict[str, ObservationArtifacts],
+        predictive_as_of: bool,
     ) -> dict[str, Any]:
+        base = {
+            "window_policy": {
+                "policy": "per_conversation_adjacent_calendar_months",
+                "version": SEMANTIC_WINDOW_POLICY_VERSION,
+                "timezone_policy": (
+                    "persisted_message.resolved_timestamp_with_recorded_source_timezone_assumption"
+                ),
+                "empty_month_policy": (
+                    "retain_explicitly_without_converting_unknown_coverage_to_zero"
+                ),
+                "rolling_windows": "separate_sensitivity_specification_not_implemented_here",
+                "change_point_selected_windows": "exploratory_not_reused_for_this_baseline",
+            },
+            "specification_family": {
+                "id": SEMANTIC_SPECIFICATION_FAMILY_VERSION,
+                "formal_contract": "LAB-02_pending",
+                "fallback_policy": "none",
+                "members": [
+                    {
+                        "id": "adjacent_calendar_months",
+                        "role": "baseline",
+                        "status": "active",
+                        "boundary_policy": SEMANTIC_WINDOW_POLICY_VERSION,
+                    },
+                    {
+                        "id": "calendar_quarters",
+                        "role": "sensitivity",
+                        "status": "unavailable",
+                        "reason": "LAB-02_boundary_manifest_not_frozen",
+                    },
+                    {
+                        "id": "rolling_calendar_windows",
+                        "role": "sensitivity",
+                        "status": "unavailable",
+                        "reason": "LAB-02_window_width_and_boundary_manifest_not_frozen",
+                    },
+                    {
+                        "id": "occurrence_balanced_windows",
+                        "role": "sensitivity",
+                        "status": "unavailable",
+                        "reason": "LAB-02_boundary_manifest_not_frozen",
+                        "as_of_constraint": (
+                            "outcome_dependent_or_future_informed_balancing_forbidden"
+                        ),
+                    },
+                ],
+            },
+            "eligibility_policy": {
+                "schema": "hetaira.semantic-window-eligibility.v1",
+                "version": SEMANTIC_WINDOW_ELIGIBILITY_VERSION,
+                "status": "unavailable",
+                "required_contract": "LAB-01",
+                "thresholds": {
+                    "minimum_occurrences": None,
+                    "minimum_distinct_messages": None,
+                    "minimum_distinct_participants": None,
+                },
+                "reason": "LAB-01_development_eligibility_thresholds_not_frozen",
+            },
+            "occurrence_level_change": {
+                "status": "unavailable",
+                "required_contract": (
+                    "pinned_local_encoder_exact_token_offsets_layer_and_pooling_metadata"
+                ),
+                "reason": "token_occurrence_encoder_contract_not_defined",
+            },
+            "primary_statistic": "average_pairwise_cosine_distance",
+            "deferred_statistics": [
+                "MMD",
+                "Wasserstein",
+                "energy_distance",
+                "sense_distribution_clustering",
+            ],
+            "pairwise_policy": {
+                "method": "bounded_exact_pairwise_cosine",
+                "maximum_pairs_per_term_comparison": MAX_EXACT_SEMANTIC_PAIRS,
+                "sampled_pair_manifest": None,
+            },
+            "terms": [],
+            "terms_status": "no_cross_window_or_cross_conversation_pooling",
+            "window_inventory": [],
+            "comparisons": [],
+        }
         if feature_resolution is not None and feature_resolution.status == "unavailable":
             return {
+                **base,
                 "status": "unavailable",
                 "reason": feature_resolution.reason,
                 "representation": "requested_sentence_embedding",
-                "terms": [],
             }
-        if len(rows) < 6:
-            return {"status": "unavailable", "reason": "fewer_than_6_contexts", "terms": []}
+        if not rows:
+            return {**base, "status": "unavailable", "reason": "no_message_contexts"}
         if feature_resolution is None:
-            matrix = (
-                TfidfVectorizer(token_pattern=r"(?u)\b[а-яёa-z][а-яёa-z]+\b", min_df=2)
-                .fit_transform(documents)
-                .toarray()
-            )
+            try:
+                matrix = TfidfVectorizer(
+                    token_pattern=r"(?u)\b[а-яёa-z][а-яёa-z]+\b", min_df=2
+                ).fit_transform(documents)
+            except ValueError:
+                return {
+                    **base,
+                    "status": "unavailable",
+                    "reason": "tfidf_context_vocabulary_empty_after_min_df",
+                    "representation": "tfidf_lexical_message_proxy",
+                    "representation_role": "lexical_message_proxy",
+                }
             vectors = {
-                message.id: matrix[index].tolist()
+                message.id: matrix.getrow(index).toarray().ravel()
                 for index, (message, _revision) in enumerate(rows)
             }
-            representation = "tfidf_context_fallback"
+            representation = "tfidf_lexical_message_proxy"
+            representation_role = "lexical_message_proxy"
+            feature_set_id = None
         else:
             manifest = self.session.get(FeatureSetManifest, feature_resolution.manifest_id)
             if manifest is None or manifest.status != "completed":
                 return {
+                    **base,
                     "status": "unavailable",
                     "reason": "resolved_feature_set_is_not_completed",
                     "representation": "requested_sentence_embedding",
-                    "terms": [],
                 }
             features = list(
                 self.session.scalars(
@@ -607,56 +758,313 @@ class SemanticStateService:
             )
             if len(features) != manifest.coverage_count:
                 return {
+                    **base,
                     "status": "unavailable",
                     "reason": "feature_set_membership_incomplete",
                     "representation": "requested_sentence_embedding",
                     "feature_set_id": manifest.id,
-                    "terms": [],
                 }
             vectors_by_revision = ImmutablePayloadStorage(self.session).read_feature_vectors(
                 features
             )
             vectors = {
-                item.message_id: vectors_by_revision[item.revision_id]
+                item.message_id: np.asarray(vectors_by_revision[item.revision_id], dtype=float)
                 for item in features
             }
-            representation = "pinned_contextual_embeddings"
-        midpoint = len(rows) // 2
-        early_ids = {row[0].id for row in rows[:midpoint]}
-        term_docs: dict[str, list[str]] = defaultdict(list)
-        for (message, _revision), text in zip(rows, documents, strict=True):
-            for term in set(re.findall(r"(?iu)\b[а-яёa-z][а-яёa-z]+\b", text.casefold())):
-                term_docs[term].append(message.id)
-        output = []
-        for term, ids in term_docs.items():
-            early = [vectors[item] for item in ids if item in early_ids and item in vectors]
-            late = [vectors[item] for item in ids if item not in early_ids and item in vectors]
-            if len(early) < 2 or len(late) < 2:
-                continue
-            left, right = np.asarray(early), np.asarray(late)
-            output.append(
-                {
-                    "term": term,
-                    "early_occurrences": len(early),
-                    "late_occurrences": len(late),
-                    "average_pairwise_cosine_distance": float(
-                        pairwise_distances(left, right, metric="cosine").mean()
-                    ),
-                    "mean_embedding_distance": float(
-                        np.linalg.norm(left.mean(axis=0) - right.mean(axis=0))
-                    ),
-                }
-            )
-        output.sort(key=lambda item: item["average_pairwise_cosine_distance"], reverse=True)
+            representation = "pinned_message_embeddings_context_proxy"
+            representation_role = "contextual_message_proxy"
+            feature_set_id = manifest.id
+
+        by_conversation: dict[str, list[tuple[Message, MessageRevision]]] = defaultdict(list)
+        for message, revision in rows:
+            by_conversation[message.conversation_id].append((message, revision))
+        inventory: list[dict[str, Any]] = []
+        comparisons: list[dict[str, Any]] = []
+        for conversation_id, conversation_rows in sorted(by_conversation.items()):
+            grouped: dict[str, list[tuple[Message, MessageRevision]]] = defaultdict(list)
+            for message, revision in conversation_rows:
+                grouped[self._semantic_month(message.resolved_timestamp)].append(
+                    (message, revision)
+                )
+            month_keys = self._calendar_months(min(grouped), max(grouped))
+            month_windows = [
+                self._semantic_month_window(
+                    conversation_id,
+                    month,
+                    grouped.get(month, []),
+                    observation_artifacts.get(conversation_id),
+                    predictive_as_of=predictive_as_of,
+                )
+                for month in month_keys
+            ]
+            inventory.extend(month_windows)
+            for left_window, right_window in zip(month_windows, month_windows[1:], strict=False):
+                left_rows = grouped.get(left_window["month"], [])
+                right_rows = grouped.get(right_window["month"], [])
+                comparisons.append(
+                    self._semantic_month_comparison(
+                        conversation_id,
+                        left_window,
+                        right_window,
+                        left_rows,
+                        right_rows,
+                        vectors,
+                    )
+                )
+        if not comparisons:
+            return {
+                **base,
+                "status": "unavailable",
+                "reason": "fewer_than_2_calendar_months_within_each_conversation",
+                "representation": representation,
+                "representation_role": representation_role,
+                "feature_set_id": feature_set_id,
+                "window_inventory": inventory,
+            }
         return {
+            **base,
             "status": "available",
             "representation": representation,
-            "feature_set_id": (
-                feature_resolution.manifest_id if feature_resolution is not None else None
-            ),
-            "split": {"early_documents": midpoint, "late_documents": len(rows) - midpoint},
-            "terms": output[:50],
+            "representation_role": representation_role,
+            "feature_set_id": feature_set_id,
+            "window_inventory": inventory,
+            "comparisons": comparisons,
         }
+
+    @staticmethod
+    def _semantic_month(value: datetime) -> str:
+        return value.strftime("%Y-%m")
+
+    @staticmethod
+    def _calendar_months(first: str, last: str) -> list[str]:
+        year, month = (int(part) for part in first.split("-"))
+        last_year, last_month = (int(part) for part in last.split("-"))
+        output: list[str] = []
+        while (year, month) <= (last_year, last_month):
+            output.append(f"{year:04d}-{month:02d}")
+            month += 1
+            if month == 13:
+                year += 1
+                month = 1
+        return output
+
+    @staticmethod
+    def _semantic_month_window(
+        conversation_id: str,
+        month: str,
+        rows: list[tuple[Message, MessageRevision]],
+        observation: ObservationArtifacts | None,
+        *,
+        predictive_as_of: bool,
+    ) -> dict[str, Any]:
+        participants = sorted(
+            {message.sender_id for message, _revision in rows if message.sender_id}
+        )
+        assumptions = sorted(
+            {
+                message.source_timezone_assumption
+                or "SOURCE_TIMESTAMP_EXPLICIT_OR_UNSPECIFIED"
+                for message, _revision in rows
+            }
+        )
+        if predictive_as_of:
+            coverage = {
+                "status": "UNKNOWN",
+                "reason": "full_snapshot_observation_profile_not_consumed_in_as_of_mode",
+                "observation_window_id": None,
+                "observation_window_hash": None,
+            }
+        elif observation is None:
+            coverage = {
+                "status": "UNKNOWN",
+                "reason": "observation_profile_unavailable",
+                "observation_window_id": None,
+                "observation_window_hash": None,
+            }
+        else:
+            coverage = {
+                "status": "UNKNOWN",
+                "reason": (
+                    "continuous_message_coverage_not_established; absence_from_export_is_not_zero"
+                ),
+                "observation_window_id": observation.window.id,
+                "observation_window_hash": observation.window.content_hash,
+                "observed_start_at": observation.window.observed_start_at.isoformat()
+                if observation.window.observed_start_at
+                else None,
+                "observed_end_at": observation.window.observed_end_at.isoformat()
+                if observation.window.observed_end_at
+                else None,
+                "export_cutoff_status": observation.window.export_cutoff_status,
+            }
+        return {
+            "conversation_id": conversation_id,
+            "month": month,
+            "observed_message_count": len(rows),
+            "distinct_participants": len(participants),
+            "activity_status": "OBSERVED_NONZERO" if rows else "NO_OBSERVED_MESSAGES",
+            "source_timezone_assumptions": assumptions,
+            "coverage": coverage,
+        }
+
+    @classmethod
+    def _semantic_month_comparison(
+        cls,
+        conversation_id: str,
+        left_window: dict[str, Any],
+        right_window: dict[str, Any],
+        left_rows: list[tuple[Message, MessageRevision]],
+        right_rows: list[tuple[Message, MessageRevision]],
+        vectors: dict[str, np.ndarray],
+    ) -> dict[str, Any]:
+        left_terms, left_tokens = cls._semantic_term_support(left_rows)
+        right_terms, right_tokens = cls._semantic_term_support(right_rows)
+        terms: list[dict[str, Any]] = []
+        unavailable_terms = 0
+        for term in sorted(set(left_terms) & set(right_terms)):
+            left = left_terms[term]
+            right = right_terms[term]
+            left_ids = sorted(
+                message_id for message_id in left["message_ids"] if message_id in vectors
+            )
+            right_ids = sorted(
+                message_id for message_id in right["message_ids"] if message_id in vectors
+            )
+            possible_pairs = len(left_ids) * len(right_ids)
+            computational_status = "available"
+            computational_reason = None
+            apd: float | None = None
+            if not left_ids or not right_ids:
+                computational_status = "unavailable"
+                computational_reason = "message_proxy_vector_missing_in_one_or_both_windows"
+            elif possible_pairs > MAX_EXACT_SEMANTIC_PAIRS:
+                computational_status = "unavailable"
+                computational_reason = "exact_pair_count_exceeds_bounded_computational_guard"
+            else:
+                apd = cls._bounded_exact_apd(
+                    [vectors[message_id] for message_id in left_ids],
+                    [vectors[message_id] for message_id in right_ids],
+                )
+            eligibility = {
+                "schema": "hetaira.semantic-window-eligibility.v1",
+                "policy_version": SEMANTIC_WINDOW_ELIGIBILITY_VERSION,
+                "status": "unavailable",
+                "required_contract": "LAB-01",
+                "observed": {
+                    "left_occurrences": left["occurrences"],
+                    "right_occurrences": right["occurrences"],
+                    "left_distinct_messages": len(left["message_ids"]),
+                    "right_distinct_messages": len(right["message_ids"]),
+                    "left_distinct_participants": len(left["participant_ids"]),
+                    "right_distinct_participants": len(right["participant_ids"]),
+                },
+                "thresholds": {
+                    "minimum_occurrences": None,
+                    "minimum_distinct_messages": None,
+                    "minimum_distinct_participants": None,
+                },
+                "failed_criteria": ["LAB-01_thresholds_not_established"],
+            }
+            item = {
+                "term": term,
+                "status": computational_status,
+                "reason": computational_reason,
+                "average_pairwise_cosine_distance": apd,
+                "pair_count": possible_pairs if computational_status == "available" else 0,
+                "possible_pair_count": possible_pairs,
+                "vector_unit": "distinct_message_containing_term",
+                "support": {
+                    "left": {
+                        "occurrences": left["occurrences"],
+                        "distinct_messages": len(left["message_ids"]),
+                        "distinct_participants": len(left["participant_ids"]),
+                    },
+                    "right": {
+                        "occurrences": right["occurrences"],
+                        "distinct_messages": len(right["message_ids"]),
+                        "distinct_participants": len(right["participant_ids"]),
+                    },
+                },
+                "controls": {
+                    "frequency": {
+                        "status": "available",
+                        "left_occurrence_rate": left["occurrences"] / left_tokens
+                        if left_tokens
+                        else None,
+                        "right_occurrence_rate": right["occurrences"] / right_tokens
+                        if right_tokens
+                        else None,
+                    },
+                    "participant_composition": {
+                        "status": "available",
+                        "left_distinct_participants": len(left["participant_ids"]),
+                        "right_distinct_participants": len(right["participant_ids"]),
+                    },
+                    "topic": {
+                        "status": "unavailable",
+                        "reason": "pinned_per_message_topic_control_contract_not_defined",
+                    },
+                },
+                "scientific_eligibility": eligibility,
+            }
+            if computational_status == "available":
+                terms.append(item)
+            else:
+                unavailable_terms += 1
+        terms.sort(
+            key=lambda item: item["average_pairwise_cosine_distance"] or 0,
+            reverse=True,
+        )
+        return {
+            "conversation_id": conversation_id,
+            "left": left_window,
+            "right": right_window,
+            "status": "available" if terms else "unavailable",
+            "reason": None if terms else "no_shared_terms_with_message_proxy_vector_support",
+            "terms": terms[:50],
+            "unavailable_term_count": unavailable_terms,
+            "composition": {
+                "left_messages": len(left_rows),
+                "right_messages": len(right_rows),
+                "left_distinct_participants": left_window["distinct_participants"],
+                "right_distinct_participants": right_window["distinct_participants"],
+                "pooled_estimate": False,
+            },
+        }
+
+    @staticmethod
+    def _semantic_term_support(
+        rows: list[tuple[Message, MessageRevision]],
+    ) -> tuple[dict[str, dict[str, Any]], int]:
+        terms: dict[str, dict[str, Any]] = defaultdict(
+            lambda: {"occurrences": 0, "message_ids": set(), "participant_ids": set()}
+        )
+        token_count = 0
+        for message, revision in rows:
+            tokens = re.findall(r"(?iu)\b[а-яёa-z][а-яёa-z]+\b", revision.text.casefold())
+            token_count += len(tokens)
+            counts = Counter(tokens)
+            for term, count in counts.items():
+                support = terms[term]
+                support["occurrences"] += count
+                support["message_ids"].add(message.id)
+                if message.sender_id:
+                    support["participant_ids"].add(message.sender_id)
+        return terms, token_count
+
+    @staticmethod
+    def _bounded_exact_apd(left: list[np.ndarray], right: list[np.ndarray]) -> float:
+        left_matrix = np.asarray(left, dtype=float)
+        right_matrix = np.asarray(right, dtype=float)
+        total = 0.0
+        count = 0
+        for start in range(0, len(left_matrix), 256):
+            distances = pairwise_distances(
+                left_matrix[start : start + 256], right_matrix, metric="cosine"
+            )
+            total += float(distances.sum())
+            count += int(distances.size)
+        return total / count
 
     @staticmethod
     def _temporal_observations(rows: list[Any]) -> list[dict[str, Any]]:

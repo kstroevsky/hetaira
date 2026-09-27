@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import distinct, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .importers.service import PARSERS
@@ -54,12 +54,13 @@ class ObservationCompletenessService:
         snapshot = self._snapshot(corpus_id, snapshot_id)
         conversation_ids = list(
             self.session.scalars(
-                select(distinct(Message.conversation_id))
+                select(Message.conversation_id)
                 .join(
                     SnapshotMessageRevision,
                     SnapshotMessageRevision.message_id == Message.id,
                 )
                 .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
+                .distinct()
                 .order_by(Message.conversation_id)
             )
         )

@@ -92,9 +92,40 @@ def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
     assert result["temporal_scope"]["computed_at"] is not None
     assert result["topic_challengers"]["temporal_scope"]["mode"] == "FIT_ON_FULL_SNAPSHOT"
     assert result["semantic_change"]["status"] == "available"
-    assert result["semantic_change"]["representation"] == "tfidf_context_fallback"
+    semantic_change = result["semantic_change"]
+    assert semantic_change["representation"] == "tfidf_lexical_message_proxy"
+    assert semantic_change["representation_role"] == "lexical_message_proxy"
+    assert semantic_change["window_policy"]["version"] == "adjacent-calendar-months@0.1.0"
+    assert semantic_change["window_policy"]["policy"] == (
+        "per_conversation_adjacent_calendar_months"
+    )
+    family = semantic_change["specification_family"]
+    assert family["id"] == "semantic-change-window-family@0.1.0"
+    assert family["fallback_policy"] == "none"
+    assert [member["id"] for member in family["members"]] == [
+        "adjacent_calendar_months",
+        "calendar_quarters",
+        "rolling_calendar_windows",
+        "occurrence_balanced_windows",
+    ]
+    assert family["members"][0]["status"] == "active"
+    assert all(member["status"] == "unavailable" for member in family["members"][1:])
+    assert semantic_change["occurrence_level_change"]["status"] == "unavailable"
+    assert semantic_change["eligibility_policy"]["required_contract"] == "LAB-01"
+    assert semantic_change["eligibility_policy"]["thresholds"] == {
+        "minimum_occurrences": None,
+        "minimum_distinct_messages": None,
+        "minimum_distinct_participants": None,
+    }
+    assert len(semantic_change["comparisons"]) == 11
+    assert all(
+        comparison["left"]["conversation_id"] == comparison["right"]["conversation_id"]
+        for comparison in semantic_change["comparisons"]
+    )
+    assert semantic_change["terms"] == []
+    assert semantic_change["terms_status"] == "no_cross_window_or_cross_conversation_pooling"
     term_family = result["semantic_change"]["hypothesis_family"]
-    assert term_family["family_key"] == "semantic-change-term-inference@1"
+    assert term_family["family_key"] == "semantic-change-term-inference@2"
     assert term_family["test_universe"] == []
     assert term_family["correction"]["method"] == "none"
     assert term_family["correction"]["discovery_flag_policy"] == "disabled"
@@ -154,6 +185,108 @@ def test_semantic_state_reports_unavailable_models_for_small_corpus(
     assert payload["change_points"]["message_activity"] == []
     assert payload["semantic_change"]["hypothesis_family"]["test_universe"] == []
     assert payload["change_points"]["hypothesis_family"]["test_universe"] == []
+
+
+def test_semantic_change_keeps_empty_calendar_month_with_unknown_coverage(
+    db_session: Session, tmp_path: Path
+) -> None:
+    payload = {
+        "id": "semantic-gap",
+        "name": "Semantic gap",
+        "messages": [
+            {
+                "id": index + 1,
+                "type": "message",
+                "date": date,
+                "from": "Анна" if index % 2 == 0 else "Борис",
+                "from_id": "anna" if index % 2 == 0 else "boris",
+                "text": "команда релиз общий контекст",
+            }
+            for index, date in enumerate(
+                [
+                    "2025-01-05T10:00:00+00:00",
+                    "2025-01-06T10:00:00+00:00",
+                    "2025-03-05T10:00:00+00:00",
+                    "2025-03-06T10:00:00+00:00",
+                ]
+            )
+        ],
+    }
+    path = tmp_path / "semantic-gap.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    corpus = Corpus(name="Semantic gap", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects-gap").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, path.name, "application/json", "telegram"
+    )
+
+    semantic = SemanticStateService(db_session).build(corpus.id).payload["semantic_change"]
+
+    assert [item["month"] for item in semantic["window_inventory"]] == [
+        "2025-01",
+        "2025-02",
+        "2025-03",
+    ]
+    february = semantic["window_inventory"][1]
+    assert february["observed_message_count"] == 0
+    assert february["activity_status"] == "NO_OBSERVED_MESSAGES"
+    assert february["coverage"]["status"] == "UNKNOWN"
+    assert "absence_from_export_is_not_zero" in february["coverage"]["reason"]
+    assert [
+        (item["left"]["month"], item["right"]["month"])
+        for item in semantic["comparisons"]
+    ] == [("2025-01", "2025-02"), ("2025-02", "2025-03")]
+    assert all(item["status"] == "unavailable" for item in semantic["comparisons"])
+
+
+def test_semantic_change_never_compares_across_conversations(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus = Corpus(name="Two conversations", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    for conversation_index, conversation_id in enumerate(("chat-a", "chat-b"), start=1):
+        payload = {
+            "id": conversation_id,
+            "name": conversation_id,
+            "messages": [
+                {
+                    "id": index + 1,
+                    "type": "message",
+                    "date": date,
+                    "from": "Анна" if index % 2 == 0 else "Борис",
+                    "from_id": "anna" if index % 2 == 0 else "boris",
+                    "text": f"команда общий термин разговор {conversation_index}",
+                }
+                for index, date in enumerate(
+                    [
+                        "2025-01-05T10:00:00+00:00",
+                        "2025-01-06T10:00:00+00:00",
+                        "2025-02-05T10:00:00+00:00",
+                        "2025-02-06T10:00:00+00:00",
+                    ]
+                )
+            ],
+        }
+        path = tmp_path / f"{conversation_id}.json"
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        with path.open("rb") as source:
+            stored = ContentAddressedStore(tmp_path / "objects-two").put_stream(source)
+        ImportService(db_session).import_object(
+            corpus, stored, path.name, "application/json", "telegram"
+        )
+
+    semantic = SemanticStateService(db_session).build(corpus.id).payload["semantic_change"]
+    conversation_ids = {item["conversation_id"] for item in semantic["comparisons"]}
+
+    assert len(conversation_ids) == 2
+    assert len(semantic["comparisons"]) == 2
+    for comparison in semantic["comparisons"]:
+        assert comparison["conversation_id"] == comparison["left"]["conversation_id"]
+        assert comparison["conversation_id"] == comparison["right"]["conversation_id"]
 
 
 def test_predictive_semantic_state_is_prefix_invariant_after_future_append(
