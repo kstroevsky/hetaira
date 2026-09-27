@@ -40,8 +40,8 @@ from .models import (
 from .ontology import PrivacyPolicy
 from .snapshot_scan import (
     SnapshotCursor,
-    after_snapshot_cursor,
     restore_snapshot_scan,
+    snapshot_message_rows_statement,
     snapshot_scan_checkpoint,
 )
 from .text import normalize_text
@@ -453,7 +453,6 @@ class LinguisticAnalysisService:
                     "pymorphy3-baseline",
                 )
                 self.session.add(annotation)
-                self.session.flush()
                 self._derive(revision.id, annotation.id, run.id, "DERIVES_LINGUISTIC_FEATURES")
                 mentions = self._mentions(message, revision, tokens, participants)
                 current_history: list[dict[str, Any]] = []
@@ -469,7 +468,6 @@ class LinguisticAnalysisService:
                         "pymorphy3-entity-baseline",
                     )
                     self.session.add(mention_annotation)
-                    self.session.flush()
                     mention["annotation_id"] = mention_annotation.id
                     self._derive(
                         revision.id,
@@ -496,7 +494,6 @@ class LinguisticAnalysisService:
                             alternatives=[{"value": candidate} for candidate in candidates],
                         )
                         self.session.add(coreference)
-                        self.session.flush()
                         self._derive(
                             revision.id,
                             coreference.id,
@@ -624,7 +621,6 @@ class LinguisticAnalysisService:
                     model_revision=adapter.model_revision,
                 )
                 self.session.add(annotation)
-                self.session.flush()
                 self._derive(revision.id, annotation.id, run.id, "DERIVES_PARSER_ANALYSIS")
             cursor = SnapshotCursor.from_message(rows[-1][0])
             processed += len(rows)
@@ -964,19 +960,9 @@ class LinguisticAnalysisService:
     def _rows(
         self, snapshot_id: str, cursor: SnapshotCursor | None, limit: int
     ) -> list[tuple[Message, MessageRevision]]:
-        statement = (
-            select(Message, MessageRevision)
-            .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-            .where(SnapshotMessageRevision.snapshot_id == snapshot_id)
-        )
-        if cursor is not None:
-            statement = statement.where(after_snapshot_cursor(cursor))
         return list(
             self.session.execute(
-                statement
-                .order_by(Message.conversation_id, Message.resolved_timestamp, Message.id)
-                .limit(limit)
+                snapshot_message_rows_statement(snapshot_id, cursor).limit(limit)
             )
         )
 

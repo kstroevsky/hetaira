@@ -165,6 +165,57 @@ def test_negative_agreement_is_not_also_an_acceptance_relation() -> None:
     assert "ACCEPTS" not in labels
 
 
+def test_lexical_graph_abstains_for_empty_source_text(
+    db_session: Session, tmp_path: Path
+) -> None:
+    payload = {
+        "id": "empty-source",
+        "name": "Пустой источник",
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T10:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "проверяем данные",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-01-01T10:01:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "",
+            },
+        ],
+    }
+    source_path = tmp_path / "empty-source.json"
+    source_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    corpus = Corpus(name="Пустой источник", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with source_path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects-empty-source").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, source_path.name, "application/json", "telegram"
+    )
+
+    run = ConversationGraphService(db_session).create(corpus.id, include_encoder=False)
+    blank = db_session.scalar(select(Message).where(Message.external_id == "2"))
+
+    assert blank is not None
+    assert (
+        db_session.scalar(
+            select(ResponseRelation).where(
+                ResponseRelation.run_id == run.id,
+                ResponseRelation.source_message_id == blank.id,
+            )
+        )
+        is None
+    )
+
+
 def test_graph_run_can_cancel_before_execution_and_resume_idempotently(
     db_session: Session, tmp_path: Path
 ) -> None:

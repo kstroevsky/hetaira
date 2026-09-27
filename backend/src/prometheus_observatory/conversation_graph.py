@@ -49,8 +49,8 @@ from .models import (
 from .ontology import PrivacyPolicy
 from .snapshot_scan import (
     SnapshotCursor,
-    after_snapshot_cursor,
     restore_snapshot_scan,
+    snapshot_message_rows_statement,
     snapshot_scan_checkpoint,
 )
 from .text import normalize_text
@@ -803,6 +803,8 @@ class ConversationGraphService:
                     diagnostics["missing_explicit_targets"] += 1
                 if explicit is not None and explicit.sent_at < horizon:
                     diagnostics["explicit_targets_outside_horizon"] += 1
+                if not row.text.strip():
+                    continue
                 if explicit is not None and all(
                     item.message_id != explicit.message_id for item in candidates
                 ):
@@ -1031,7 +1033,6 @@ class ConversationGraphService:
             ),
         )
         self.session.add(annotation)
-        self.session.flush()
         self.session.add_all(
             DerivationEdge(
                 id=new_id(),
@@ -1223,7 +1224,6 @@ class ConversationGraphService:
             provenance=self._provenance(run, method),
         )
         self.session.add(annotation)
-        self.session.flush()
         self.session.add_all(
             ResponseRelation(
                 id=new_id(),
@@ -1296,7 +1296,6 @@ class ConversationGraphService:
                     provenance=self._provenance(run, ANALYSIS_VERSION),
                 )
                 self.session.add(annotation)
-                self.session.flush()
                 relation = DiscourseRelation(
                     id=new_id(),
                     snapshot_id=run.snapshot_id,
@@ -1465,14 +1464,6 @@ class ConversationGraphService:
     def _rows(
         self, snapshot_id: str, cursor: SnapshotCursor | None, limit: int
     ) -> list[MessageRow]:
-        statement = (
-            select(Message, MessageRevision)
-            .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-            .where(SnapshotMessageRevision.snapshot_id == snapshot_id)
-        )
-        if cursor is not None:
-            statement = statement.where(after_snapshot_cursor(cursor))
         return [
             MessageRow(
                 message_id=message.id,
@@ -1486,9 +1477,7 @@ class ConversationGraphService:
                 text_hash=revision.text_hash,
             )
             for message, revision in self.session.execute(
-                statement
-                .order_by(Message.conversation_id, Message.resolved_timestamp, Message.id)
-                .limit(limit)
+                snapshot_message_rows_statement(snapshot_id, cursor).limit(limit)
             )
         ]
 

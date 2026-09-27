@@ -4,11 +4,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, or_
+from sqlalchemy import Select, and_, or_, select
 from sqlalchemy.sql.elements import ColumnElement
 
 from .availability import utc
-from .models import CorpusSnapshot, Message
+from .models import CorpusSnapshot, Message, MessageRevision, SnapshotMessageRevision
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,4 +113,37 @@ def after_snapshot_cursor(cursor: SnapshotCursor) -> ColumnElement[bool]:
             Message.resolved_timestamp == cursor.resolved_timestamp,
             Message.id > cursor.message_id,
         ),
+    )
+
+
+def snapshot_message_rows_statement(
+    snapshot_id: str, cursor: SnapshotCursor | None
+) -> Select[tuple[Message, MessageRevision]]:
+    """Build an ordered frozen-membership scan that can use the message keyset index.
+
+    Joining from ``snapshot_message_revisions`` makes SQLite sort each page because the
+    ordering columns live on ``messages``. Correlating the frozen revision lookup from an
+    ordered ``messages`` scan lets the database seek directly into
+    ``ix_messages_conversation_resolved_id`` while still requiring snapshot membership.
+    """
+
+    frozen_revision_id = (
+        select(SnapshotMessageRevision.revision_id)
+        .where(
+            SnapshotMessageRevision.snapshot_id == snapshot_id,
+            SnapshotMessageRevision.message_id == Message.id,
+        )
+        .correlate(Message)
+        .scalar_subquery()
+    )
+    statement = select(Message, MessageRevision).join(
+        MessageRevision,
+        MessageRevision.id == frozen_revision_id,
+    )
+    if cursor is not None:
+        statement = statement.where(after_snapshot_cursor(cursor))
+    return statement.order_by(
+        Message.conversation_id,
+        Message.resolved_timestamp,
+        Message.id,
     )
