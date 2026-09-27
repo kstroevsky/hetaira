@@ -5,7 +5,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 30, "PARTIAL": 7}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 31, "PARTIAL": 6}
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.implementation_state == "IMPLEMENTED"
@@ -228,6 +228,10 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert "RecoveryLabWorkbench.tsx" in validity.implementation_evidence
     assert "ArtifactDetails.test.tsx" in validity.tests
     reliability = next(record for record in inventory.children if record.id == "REL-01-A")
-    assert reliability.implementation_state == "PARTIAL"
+    assert reliability.implementation_state == "IMPLEMENTED"
+    assert reliability.evaluation_state == "UNEVALUATED"
+    assert reliability.promotion_state == "PROVISIONAL"
     assert "PostgreSQL 18 + pgvector" in reliability.configuration
+    assert "e16d203ab7c4" in reliability.implementation_evidence
     assert "e4f5a6b7c8d9" in reliability.implementation_evidence
+    assert any("reasoning graph provenance" in test for test in reliability.tests)

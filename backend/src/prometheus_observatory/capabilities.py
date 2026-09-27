@@ -196,10 +196,14 @@ def capability_inventory() -> CapabilityInventory:
             intended_behavior="Run unit, lint, build and two-database migration replay in CI.",
             implementation_evidence=[
                 ".github/workflows/ci.yml",
+                "e16d203ab7c4",
                 "f2a1c3d4e5f6",
                 "e4f5a6b7c8d9",
             ],
-            tests=["SQLite upgrade-downgrade-upgrade", "PostgreSQL CI migration replay"],
+            tests=[
+                "SQLite upgrade-downgrade-upgrade",
+                "PostgreSQL upgrade-downgrade-upgrade including reasoning graph provenance",
+            ],
             producer="github-actions-ci",
             configuration=(
                 "Python 3.12; Node 22; PostgreSQL 18 + pgvector; synthetic/public fixtures"
@@ -207,7 +211,7 @@ def capability_inventory() -> CapabilityInventory:
             dependencies=["UI-01-A"],
             tranche="A",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,
