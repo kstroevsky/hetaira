@@ -9,13 +9,13 @@ from sqlalchemy.orm import Session
 from prometheus_observatory.annotation_workbench import AnnotationWorkbenchService
 from prometheus_observatory.codebooks import register_codebooks
 from prometheus_observatory.importers import ImportService
-from prometheus_observatory.models import Corpus
+from prometheus_observatory.models import AnnotationUnit, Corpus
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.reference_acquisition import ReferenceAcquisitionService
 
 
 def _reference_set(
-    session: Session, tmp_path: Path
+    session: Session, tmp_path: Path, *, freeze_split_policy: bool = True
 ) -> tuple[object, ContentAddressedStore]:
     register_codebooks(session)
     corpus = Corpus(name="Reference acquisition", language="ru", privacy_policy="LOCAL_ONLY")
@@ -49,7 +49,8 @@ def _reference_set(
     imported = ImportService(session).import_object(
         corpus, stored, source_path.name, "application/json", "telegram"
     )
-    created = AnnotationWorkbenchService(session).create_set(
+    workbench = AnnotationWorkbenchService(session)
+    created = workbench.create_set(
         corpus_id=corpus.id,
         snapshot_id=imported.snapshot_id,
         name="reference-acquisition-source-v1",
@@ -58,8 +59,29 @@ def _reference_set(
         codebook_version="0.1.0",
         seed="reference-acquisition-test",
         double_annotation_fraction=1,
+        required_tasks=["dialogue_act"],
         judgment_protocol="blind_ab_final_v1",
+        split_policy_required=True,
     )
+    if freeze_split_policy:
+        units = workbench.list_units(created.id)
+        workbench.freeze_split_unit_policies(
+            created.id,
+            [
+                {
+                    "task": "dialogue_act",
+                    "generalization_target": "held_out_reference_units",
+                    "independence_unit": "message_revision",
+                    "grouping_keys": ["fixture_group"],
+                    "unit_groups": {
+                        unit["id"]: {"fixture_group": [unit["id"]]} for unit in units
+                    },
+                    "source_versions": {"fixture": "reference-acquisition-v1"},
+                    "identity_versions": {},
+                    "claim_scope": "diagnostic_task_specific_reference",
+                }
+            ],
+        )
     return created, store
 
 
@@ -121,6 +143,9 @@ def test_active_learning_membership_is_deterministic_immutable_and_signal_blind(
     assert metadata["reserved_splits"] == ["test"]
     assert metadata["annotator_payload_policy"] == "signal_blind"
     assert metadata["disagreement_policy"] == "retain_components_no_forced_consensus"
+    assert len(metadata["split_policy_ids"]) == 1
+    assert len(metadata["split_policy_hashes"]) == 1
+    assert metadata["split_policy_versions"] == ["split-unit-policy@0.1.0"]
 
     with store.open(metadata["signal_object_hash"]) as stream:
         signal_records = [json.loads(line) for line in stream]
@@ -142,6 +167,48 @@ def test_active_learning_membership_is_deterministic_immutable_and_signal_blind(
     with pytest.raises(ValueError, match="PopulationManifest is immutable"):
         db_session.commit()
     db_session.rollback()
+
+
+def test_active_learning_requires_frozen_split_policy_before_selection(
+    db_session: Session, tmp_path: Path
+) -> None:
+    created, store = _reference_set(
+        db_session,
+        tmp_path,
+        freeze_split_policy=False,
+    )
+    unit = AnnotationWorkbenchService(db_session).list_units(created.id)[0]
+    with pytest.raises(ValueError, match="SplitUnitPolicy must be frozen"):
+        ReferenceAcquisitionService(db_session, store).create_active_learning_queue(
+            created.id,
+            manifest_role="DEVELOPMENT",
+            target_size=1,
+            seed="missing-split-policy",
+            signals=[_signal(unit["id"], 0.5)],
+            signal_provenance=SIGNAL_PROVENANCE,
+        )
+
+
+def test_active_learning_rejects_unit_split_drift_after_policy_freeze(
+    db_session: Session, tmp_path: Path
+) -> None:
+    created, store = _reference_set(db_session, tmp_path)
+    listed = AnnotationWorkbenchService(db_session).list_units(created.id)
+    unit_payload = listed[0]
+    unit = db_session.get(AnnotationUnit, unit_payload["id"])
+    assert unit is not None
+    unit.split = "test" if unit.split != "test" else "train"
+    db_session.commit()
+
+    with pytest.raises(ValueError, match="no longer matches frozen SplitUnitPolicy"):
+        ReferenceAcquisitionService(db_session, store).create_active_learning_queue(
+            created.id,
+            manifest_role="DEVELOPMENT",
+            target_size=1,
+            seed="split-drift",
+            signals=[_signal(unit.id, 0.5)],
+            signal_provenance=SIGNAL_PROVENANCE,
+        )
 
 
 def test_active_learning_cannot_contaminate_test_and_frozen_test_ignores_scores(

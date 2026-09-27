@@ -122,6 +122,8 @@ def test_v2_evaluation_uses_final_task_judgments_and_explicit_absence(
         codebook_version="0.1.0",
         seed="reference-evaluation-v1",
         judgment_protocol="blind_ab_final_v1",
+        split_policy_required=False,
+        _legacy_frozen_split_contract=True,
     )
     unit = service.list_units(created.id, limit=1)[0]
     for task in created.sampling_spec["required_tasks"]:
@@ -229,6 +231,8 @@ def test_v2_evaluation_uses_only_calibrated_confidence_for_probability_metrics(
         codebook_version="0.1.0",
         seed="calibrated-reference",
         judgment_protocol="blind_ab_final_v1",
+        split_policy_required=False,
+        _legacy_frozen_split_contract=True,
     )
     unit = service.list_units(created.id, limit=1)[0]
     for task in created.sampling_spec["required_tasks"]:

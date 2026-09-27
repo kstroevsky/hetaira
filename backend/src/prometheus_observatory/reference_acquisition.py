@@ -10,10 +10,17 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .annotation_workbench import AnnotationWorkbenchService
-from .models import AnnotationSet, AnnotationUnit, CorpusSnapshot, Message, PopulationManifest
+from .models import (
+    AnnotationSet,
+    AnnotationUnit,
+    CorpusSnapshot,
+    Message,
+    PopulationManifest,
+)
 from .object_store import ContentAddressedStore
 from .populations import PopulationManifestService, PopulationMember
 from .specification_families import CHALLENGE, DEVELOPMENT, FROZEN_EVALUATION
+from .split_policies import split_policy_lineage
 
 ACTIVE_LEARNING_SELECTOR = "reference_active_learning"
 FROZEN_TEST_SELECTOR = "reference_frozen_test"
@@ -60,6 +67,7 @@ class ReferenceAcquisitionService:
             raise ValueError(
                 "active learning cannot use a corpus reserved as a whole-corpus domain holdout"
             )
+        frozen_split_lineage = split_policy_lineage(self.session, source)
         if manifest_role not in ACTIVE_LEARNING_ROLES:
             raise ValueError(
                 "active learning is restricted to DEVELOPMENT or explicit CHALLENGE manifests"
@@ -160,6 +168,7 @@ class ReferenceAcquisitionService:
             "selection_mode": "ACTIVE_LEARNING",
             "source_annotation_set_id": source.id,
             "source_annotation_set_manifest_hash": source.manifest_hash,
+            **frozen_split_lineage,
             "eligible_splits": sorted(ACTIVE_LEARNING_SPLITS),
             "reserved_splits": ["test"],
             "signal_schema_version": REFERENCE_SIGNAL_VERSION,
@@ -187,6 +196,7 @@ class ReferenceAcquisitionService:
 
     def create_frozen_test_manifest(self, annotation_set_id: str) -> PopulationManifest:
         source = self._annotation_set(annotation_set_id)
+        frozen_split_lineage = split_policy_lineage(self.session, source)
         test_rows = [
             (unit, message)
             for unit, message in self._unit_rows(source.id)
@@ -200,6 +210,7 @@ class ReferenceAcquisitionService:
             "selection_mode": "REPRESENTATIVE_FROZEN",
             "source_annotation_set_id": source.id,
             "source_annotation_set_manifest_hash": source.manifest_hash,
+            **frozen_split_lineage,
             "source_split": "test",
             "selection_independence": "independent_of_active_learning_scores",
             "source_sampling_seed": source.sampling_spec.get("seed"),
@@ -229,6 +240,13 @@ class ReferenceAcquisitionService:
         annotation_set_id = str(metadata.get("source_annotation_set_id", ""))
         if not annotation_set_id:
             raise RuntimeError("active-learning manifest is missing its source annotation set")
+        source = self._annotation_set(annotation_set_id)
+        current_split_policy_lineage = split_policy_lineage(self.session, source)
+        for key in ("split_policy_ids", "split_policy_hashes"):
+            if metadata.get(key) != current_split_policy_lineage[key]:
+                raise RuntimeError(
+                    "active-learning manifest SplitUnitPolicy identity no longer matches its source"
+                )
         members = self._all_members(manifest.id)
         source_units = {
             (unit.object_id, unit.revision_id): unit.id

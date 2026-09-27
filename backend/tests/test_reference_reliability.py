@@ -66,6 +66,7 @@ def _reference_set(
         seed=name,
         judgment_protocol="blind_ab_final_v1",
         split_policy_required=split_policy_required,
+        _legacy_frozen_split_contract=not split_policy_required,
     )
     return created
 
@@ -101,23 +102,43 @@ def _complete_and_freeze(
 def _policy_specs(service: AnnotationWorkbenchService, annotation_set_id: str):
     annotation_set = service._set(annotation_set_id)
     units = service.list_units(annotation_set.id)
-    unit_groups = {
-        unit["id"]: {"semantic_family": ["family-1"]}
+    conversation_by_unit = {
+        unit["id"]: service.session.get(Message, unit["object_id"]).conversation_id
         for unit in units
     }
-    return [
-        {
-            "task": task,
-            "generalization_target": "held_out_semantic_family",
-            "independence_unit": "connected_semantic_family",
-            "grouping_keys": ["semantic_family"],
-            "unit_groups": unit_groups,
-            "source_versions": {"fixture": "v1"},
-            "identity_versions": {"semantic_identity": "fixture-v1"},
-            "claim_scope": "diagnostic_task_specific_reference",
-        }
-        for task in annotation_set.sampling_spec["required_tasks"]
-    ]
+    specs = []
+    for task in annotation_set.sampling_spec["required_tasks"]:
+        if task == "stance":
+            grouping_keys = ["conversation_id", "target_proposition_id"]
+            unit_groups = {
+                unit["id"]: {
+                    "conversation_id": [conversation_by_unit[unit["id"]]],
+                    "target_proposition_id": ["target-proposition-1"],
+                }
+                for unit in units
+            }
+            independence_unit = "target_proposition_plus_conversation"
+            generalization_target = "held_out_stance_target_context"
+        else:
+            grouping_keys = ["semantic_family"]
+            unit_groups = {
+                unit["id"]: {"semantic_family": ["family-1"]} for unit in units
+            }
+            independence_unit = "connected_semantic_family"
+            generalization_target = "held_out_semantic_family"
+        specs.append(
+            {
+                "task": task,
+                "generalization_target": generalization_target,
+                "independence_unit": independence_unit,
+                "grouping_keys": grouping_keys,
+                "unit_groups": unit_groups,
+                "source_versions": {"fixture": "v1"},
+                "identity_versions": {"semantic_identity": "fixture-v1"},
+                "claim_scope": "diagnostic_task_specific_reference",
+            }
+        )
+    return specs
 
 
 def test_new_reference_requires_policy_and_connected_groups_cannot_leak(
@@ -142,6 +163,33 @@ def test_new_reference_requires_policy_and_connected_groups_cannot_leak(
             annotator="annotator-a",
             annotations=[],
         )
+
+    missing_stance_target = _policy_specs(service, created.id)
+    stance_spec = next(spec for spec in missing_stance_target if spec["task"] == "stance")
+    stance_spec["grouping_keys"] = ["conversation_id"]
+    stance_spec["unit_groups"] = {
+        unit["id"]: {
+            "conversation_id": [
+                db_session.get(Message, unit["object_id"]).conversation_id
+            ]
+        }
+        for unit in units
+    }
+    with pytest.raises(ValueError, match="stance split policy must group target"):
+        service.freeze_split_unit_policies(created.id, missing_stance_target)
+
+    wrong_source_identity = _policy_specs(service, created.id)
+    stance_spec = next(spec for spec in wrong_source_identity if spec["task"] == "stance")
+    for groups in stance_spec["unit_groups"].values():
+        groups["conversation_id"] = ["wrong-conversation"]
+    with pytest.raises(ValueError, match="does not match the frozen source identity"):
+        service.freeze_split_unit_policies(created.id, wrong_source_identity)
+
+    missing_identity_version = _policy_specs(service, created.id)
+    stance_spec = next(spec for spec in missing_identity_version if spec["task"] == "stance")
+    stance_spec["identity_versions"] = {}
+    with pytest.raises(ValueError, match="identity-derived grouping requires frozen identity"):
+        service.freeze_split_unit_policies(created.id, missing_identity_version)
 
     leaking_specs = _policy_specs(service, created.id)
     assignments = {
@@ -795,6 +843,32 @@ def test_chronological_manifest_rejects_missing_policy_and_invented_defaults(
                 }
             ],
             minimum_support={},
+            evaluation_splits=["test"],
+            operating_policy={},
+        )
+
+    unit = db_session.scalar(
+        select(AnnotationUnit)
+        .where(AnnotationUnit.annotation_set_id == created.id)
+        .order_by(AnnotationUnit.ordinal)
+    )
+    assert unit is not None
+    unit.split = "test" if unit.split != "test" else "train"
+    db_session.commit()
+    with pytest.raises(ValueError, match="no longer matches frozen SplitUnitPolicy"):
+        create_chronological_evaluation_manifest(
+            db_session,
+            created.id,
+            run.id,
+            split_policy_ids=[policy.id for policy in policies],
+            slices=[
+                {
+                    "key": "declared",
+                    "start_at": datetime(2020, 1, 1, tzinfo=UTC),
+                    "end_at": datetime(2021, 1, 1, tzinfo=UTC),
+                }
+            ],
+            minimum_support={"sample_units": 1},
             evaluation_splits=["test"],
             operating_policy={},
         )

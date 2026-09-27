@@ -33,6 +33,8 @@ def annotation_set(
     double_annotation_fraction: float = 0,
     target_size: int = 2,
     judgment_protocol: str = "legacy_review",
+    split_policy_required: bool | None = False,
+    legacy_frozen_split_contract: bool | None = None,
 ):
     register_codebooks(session)
     corpus = Corpus(name="Gold pilot", language="ru", privacy_policy="LOCAL_ONLY")
@@ -43,6 +45,10 @@ def annotation_set(
     imported = ImportService(session).import_object(
         corpus, stored, FIXTURE.name, "application/json", "telegram"
     )
+    if legacy_frozen_split_contract is None:
+        legacy_frozen_split_contract = (
+            judgment_protocol == "blind_ab_final_v1" and split_policy_required is False
+        )
     created = AnnotationWorkbenchService(session).create_set(
         corpus_id=corpus.id,
         snapshot_id=imported.snapshot_id,
@@ -52,8 +58,48 @@ def annotation_set(
         codebook_version="0.1.0",
         double_annotation_fraction=double_annotation_fraction,
         judgment_protocol=judgment_protocol,
+        split_policy_required=split_policy_required,
+        _legacy_frozen_split_contract=legacy_frozen_split_contract,
     )
     return created
+
+
+def test_new_blind_reference_defaults_to_typed_split_policy(
+    db_session: Session, tmp_path: Path
+) -> None:
+    created = annotation_set(
+        db_session,
+        tmp_path,
+        name="new-reference-default-split-policy",
+        target_size=2,
+        judgment_protocol="blind_ab_final_v1",
+        split_policy_required=None,
+        legacy_frozen_split_contract=False,
+    )
+
+    assert created.sampling_spec["split_policy_required"] is True
+    assert created.sampling_spec["split_policy_state"] == "required_unfrozen"
+    assert created.sampling_spec["split_strategy"] == "typed-policy-pending"
+    listed = AnnotationWorkbenchService(db_session).list_units(created.id)
+    assert {unit["split"] for unit in listed} == {"pending"}
+
+
+def test_new_blind_reference_rejects_explicit_legacy_split_contract(
+    db_session: Session, tmp_path: Path
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match="new blind reference sets require a typed SplitUnitPolicy",
+    ):
+        annotation_set(
+            db_session,
+            tmp_path,
+            name="new-reference-legacy-split-rejected",
+            target_size=2,
+            judgment_protocol="blind_ab_final_v1",
+            split_policy_required=False,
+            legacy_frozen_split_contract=False,
+        )
 
 
 def test_blind_task_judgments_require_explicit_final_completion(

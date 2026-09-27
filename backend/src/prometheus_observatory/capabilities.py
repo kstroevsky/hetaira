@@ -1129,21 +1129,34 @@ def capability_inventory() -> CapabilityInventory:
                 "SplitUnitPolicy",
                 "AnnotationWorkbenchService.freeze_split_unit_policies",
                 "AnnotationWorkbenchService.snapshot_inherited_split_unit_policies",
+                "split_policies.validate_split_policy_integrity",
+                "ReferenceAcquisitionService.create_active_learning_queue",
+                "evaluation.py create_chronological_evaluation_manifest",
                 "POST /api/annotation-sets/{annotation_set_id}/split-unit-policies",
             ],
-            tests=["test_reference_reliability.py"],
+            tests=[
+                "test_annotation_workbench.py",
+                "test_reference_reliability.py",
+                "test_reference_acquisition.py",
+                "test_reference_validity.py",
+                "test_reference_promotion.py",
+            ],
             producer="split-unit-policy@0.1.0",
             configuration=(
                 "task, generalization target, independence unit, grouping keys, connected groups, "
                 "group-to-split assignment and source/identity versions are frozen before new "
-                "acquisition; no episode fallback; message/revision identity and overlapping task "
-                "constraints cannot cross splits; the Foundation pilot is represented by an "
-                "explicit inherited adapter without changing historical membership"
+                "acquisition or evaluation; direct blind reference creation defaults to typed "
+                "policy and rejects legacy fallback; source-native group identities are verified, "
+                "task-aware conversation/stance/participant/forecasting semantics are enforced, "
+                "and acquisition/evaluation revalidate frozen unit membership and policy lineage; "
+                "message/revision identity and overlapping task constraints cannot cross splits; "
+                "the Foundation pilot retains its inherited adapter without changing historical "
+                "membership"
             ),
             dependencies=["REF-01", "DOM-01-D1", "DOM-02-D1"],
             tranche="D",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,

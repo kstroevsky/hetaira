@@ -31,6 +31,7 @@ from .models import (
     SplitUnitPolicy,
     new_id,
 )
+from .split_policies import validate_split_policy_integrity
 
 PROMOTION_EVALUATION_VERSION = "reference-promotion@0.1.0"
 PROMOTION_TASK_FLOORS = {
@@ -99,18 +100,7 @@ def evaluate_frozen_set(
     if run.snapshot_id != annotation_set.snapshot_id:
         raise ValueError("analysis run and gold set must use the same snapshot")
     if annotation_set.sampling_spec.get("split_policy_required"):
-        if annotation_set.sampling_spec.get("split_policy_state") != "frozen":
-            raise ValueError("evaluation requires the task-specific SplitUnitPolicy to be frozen")
-        required_tasks = set(annotation_set.sampling_spec.get("required_tasks", []))
-        policy_tasks = set(
-            session.scalars(
-                select(SplitUnitPolicy.task).where(
-                    SplitUnitPolicy.annotation_set_id == annotation_set.id
-                )
-            )
-        )
-        if policy_tasks != required_tasks:
-            raise ValueError("evaluation requires a frozen SplitUnitPolicy for every task")
+        validate_split_policy_integrity(session, annotation_set)
     if annotation_set.sampling_spec.get("judgment_protocol") == "blind_ab_final_v1":
         return evaluate_task_judgments(session, annotation_set, run)
     units = list(
@@ -1127,7 +1117,11 @@ def _promotion_split_policies(
         raise ValueError("SplitUnitPolicy belongs to a different promotion reference")
     if {policy.task for policy in policies} != required_tasks:
         raise ValueError("SplitUnitPolicy identities must cover every promotion task exactly once")
-    return policies
+    return validate_split_policy_integrity(
+        session,
+        annotation_set,
+        policies=policies,
+    )
 
 
 def _promotion_task_difficulty(required_tasks: set[str]) -> dict[str, str]:
@@ -1533,6 +1527,7 @@ def create_chronological_evaluation_manifest(
         raise ValueError("SplitUnitPolicy belongs to a different reference population")
     if {policy.task for policy in policies} != required_tasks:
         raise ValueError("SplitUnitPolicy identities must cover every evaluated task exactly once")
+    validate_split_policy_integrity(session, annotation_set, policies=policies)
 
     normalized_slices = _normalize_chronological_slices(slices)
     normalized_support = _validate_minimum_support(minimum_support, required_tasks)
@@ -1639,6 +1634,7 @@ def evaluate_chronological_manifest(
         raise ValueError("frozen SplitUnitPolicy identities are incomplete")
     if any(policy.annotation_set_id != annotation_set.id for policy in policies):
         raise ValueError("frozen SplitUnitPolicy points at another reference population")
+    validate_split_policy_integrity(session, annotation_set, policies=policies)
 
     evaluation_splits = set(manifest.operating_policy.get("evaluation_splits", []))
     if not evaluation_splits:

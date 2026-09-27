@@ -67,6 +67,16 @@ DISCOURSE_RELATION_LABELS = {
 }
 JUDGMENT_STATUSES = {"PRESENT", "ABSENT", "ABSTAIN", "NOT_ANNOTATED"}
 JUDGMENT_SLOTS = {"A", "B", "FINAL"}
+IDENTITY_DERIVED_GROUPING_KEYS = {
+    "semantic_family",
+    "concept_family",
+    "semantic_cluster_id",
+    "proposition_cluster_id",
+    "target_proposition_id",
+    "target_cluster_id",
+    "linked_endpoint_id",
+    "endpoint_id",
+}
 RARE_CUES = {
     "repair": re.compile(r"\b(точнее|поправлюсь|имел[аи]? в виду|не так выразил)\b", re.I),
     "concession": re.compile(r"\b(согласен|согласна|допустим|пусть).{0,80}\bно\b", re.I),
@@ -112,6 +122,7 @@ class AnnotationWorkbenchService:
             judgment_protocol="blind_ab_final_v1",
             split_policy_required=False,
             require_full_target=True,
+            _legacy_frozen_split_contract=True,
         )
 
     def create_conversation_graph_reference(self, corpus_id: str) -> AnnotationSet:
@@ -188,8 +199,9 @@ class AnnotationWorkbenchService:
         double_annotation_fraction: float = 0,
         required_tasks: list[str] | None = None,
         judgment_protocol: str = "legacy_review",
-        split_policy_required: bool = False,
+        split_policy_required: bool | None = None,
         require_full_target: bool = False,
+        _legacy_frozen_split_contract: bool = False,
     ) -> AnnotationSet:
         corpus = self.session.get(Corpus, corpus_id)
         snapshot = self.session.get(CorpusSnapshot, snapshot_id)
@@ -223,6 +235,27 @@ class AnnotationWorkbenchService:
                 self._create_task_judgments(existing)
                 self.session.commit()
             return existing
+        if split_policy_required is None:
+            split_policy_required = judgment_protocol != "legacy_review"
+        if judgment_protocol in {"blind_ab_final_v1", "single_final_reference_v1"}:
+            if not split_policy_required and not _legacy_frozen_split_contract:
+                raise ValueError(
+                    "new blind reference sets require a typed SplitUnitPolicy; "
+                    "the legacy split contract is reserved for the frozen Foundation pilot"
+                )
+            if _legacy_frozen_split_contract and (
+                judgment_protocol != "blind_ab_final_v1"
+                or codebook_key != "foundational-conversation-ru"
+                or codebook_version != "0.1.0"
+                or required_tasks != list(GOLD_TASKS)
+            ):
+                raise ValueError(
+                    "the inherited legacy split contract is only valid for the Foundation pilot"
+                )
+        elif _legacy_frozen_split_contract:
+            raise ValueError(
+                "the inherited legacy split contract is only valid for the Foundation pilot"
+            )
         release, artifact_hash = release_identity(self.session, codebook_key, codebook_version)
         if "@" not in release:
             raise RuntimeError("invalid codebook release identity")
@@ -3247,7 +3280,30 @@ class AnnotationWorkbenchService:
         if set(spec_by_task) != set(required_tasks) or len(spec_by_task) != len(specs):
             raise ValueError("split policy specs must cover every required task exactly once")
 
-        unit_ids = {unit.id for unit in units}
+        unit_by_id = {unit.id: unit for unit in units}
+        unit_ids = set(unit_by_id)
+        message_by_unit: dict[str, Message] = {}
+        for unit in units:
+            message = self.session.get(Message, unit.object_id)
+            if message is None:
+                raise RuntimeError("split policy source message is missing")
+            message_by_unit[unit.id] = message
+        segmentation_run_id = annotation_set.sampling_spec.get("segmentation_run_id")
+        session_by_revision: dict[str, str] = {}
+        if segmentation_run_id:
+            session_by_revision = dict(
+                self.session.execute(
+                    select(
+                        SegmentationMembership.revision_id,
+                        SegmentationMembership.session_id,
+                    ).where(
+                        SegmentationMembership.segmentation_run_id == segmentation_run_id,
+                        SegmentationMembership.revision_id.in_(
+                            [unit.revision_id for unit in units]
+                        ),
+                    )
+                ).all()
+            )
         tokens_by_unit: dict[str, set[str]] = {
             unit.id: {f"message_id:{unit.object_id}", f"revision_id:{unit.revision_id}"}
             for unit in units
@@ -3259,15 +3315,29 @@ class AnnotationWorkbenchService:
             grouping_keys = [str(value).strip() for value in spec.get("grouping_keys", [])]
             if not grouping_keys or any(not value for value in grouping_keys):
                 raise ValueError(f"split policy {task} requires explicit grouping keys")
-            if not str(spec.get("generalization_target", "")).strip():
+            generalization_target = str(spec.get("generalization_target", "")).strip()
+            if not generalization_target:
                 raise ValueError(f"split policy {task} requires a generalization target")
-            if not str(spec.get("independence_unit", "")).strip():
+            independence_unit = str(spec.get("independence_unit", "")).strip()
+            if not independence_unit:
                 raise ValueError(f"split policy {task} requires an independence unit")
-            if not str(spec.get("claim_scope", "")).strip():
+            claim_scope = str(spec.get("claim_scope", "")).strip()
+            if not claim_scope:
                 raise ValueError(f"split policy {task} requires an explicit claim scope")
             source_versions = spec.get("source_versions")
             if not isinstance(source_versions, dict) or not source_versions:
                 raise ValueError(f"split policy {task} requires frozen source versions")
+            identity_versions = spec.get("identity_versions") or {}
+            if not isinstance(identity_versions, dict):
+                raise ValueError(f"split policy {task} identity versions must be an object")
+            self._validate_split_policy_semantics(
+                task=task,
+                generalization_target=generalization_target,
+                independence_unit=independence_unit,
+                grouping_keys=grouping_keys,
+                identity_versions=identity_versions,
+                claim_scope=claim_scope,
+            )
             unit_groups = spec.get("unit_groups")
             if not isinstance(unit_groups, dict) or set(unit_groups) != unit_ids:
                 raise ValueError(f"split policy {task} must group every selected unit")
@@ -3291,6 +3361,27 @@ class AnnotationWorkbenchService:
                         raise ValueError(
                             f"split policy {task} grouping values cannot be blank"
                         )
+                    source_expected: str | None = None
+                    if key == "conversation_id":
+                        source_expected = message_by_unit[unit_id].conversation_id
+                    elif key == "participant_id":
+                        source_expected = message_by_unit[unit_id].sender_id or "UNRESOLVED"
+                    elif key == "message_id":
+                        source_expected = message_by_unit[unit_id].id
+                    elif key == "revision_id":
+                        source_expected = unit_by_id[unit_id].revision_id
+                    elif key == "session_id":
+                        source_unit = unit_by_id[unit_id]
+                        source_expected = session_by_revision.get(source_unit.revision_id)
+                        if source_expected is None:
+                            raise ValueError(
+                                f"split policy {task} session_id cannot be verified against "
+                                "the frozen segmentation run"
+                            )
+                    if source_expected is not None and clean_values != [source_expected]:
+                        raise ValueError(
+                            f"split policy {task} {key} does not match the frozen source identity"
+                        )
                     normalized_groups[unit_id][key] = clean_values
                     tokens_by_unit[unit_id].update(f"{key}:{value}" for value in clean_values)
             assignments = spec.get("unit_split_assignments")
@@ -3308,7 +3399,7 @@ class AnnotationWorkbenchService:
                 "grouping_keys": grouping_keys,
                 "unit_groups": normalized_groups,
                 "source_versions": source_versions,
-                "identity_versions": spec.get("identity_versions") or {},
+                "identity_versions": identity_versions,
             }
 
         if explicit_assignments and len(explicit_assignments) != len(required_tasks):
@@ -3443,6 +3534,92 @@ class AnnotationWorkbenchService:
         }
         self.session.commit()
         return policies
+
+    @staticmethod
+    def _validate_split_policy_semantics(
+        *,
+        task: str,
+        generalization_target: str,
+        independence_unit: str,
+        grouping_keys: list[str],
+        identity_versions: dict[str, Any],
+        claim_scope: str,
+    ) -> None:
+        keys = set(grouping_keys)
+        target = generalization_target.casefold()
+        independence = independence_unit.casefold()
+        scope = claim_scope.casefold()
+
+        if keys & IDENTITY_DERIVED_GROUPING_KEYS and not identity_versions:
+            raise ValueError(
+                f"split policy {task} identity-derived grouping requires frozen identity versions"
+            )
+
+        if task in CONVERSATION_GRAPH_TASKS:
+            if independence == "conversation":
+                if "conversation_id" not in keys:
+                    raise ValueError(
+                        f"split policy {task} conversation independence requires conversation_id"
+                    )
+            elif independence == "session":
+                if "session_id" not in keys:
+                    raise ValueError(
+                        f"split policy {task} session independence requires session_id"
+                    )
+                if "unseen_conversation" in target or "unseen_conversation" in scope:
+                    raise ValueError(
+                        f"split policy {task} session grouping cannot claim unseen-conversation "
+                        "generalization"
+                    )
+                if "within_conversation" not in target and "within_conversation" not in scope:
+                    raise ValueError(
+                        f"split policy {task} session grouping must be labeled within-conversation"
+                    )
+            else:
+                raise ValueError(
+                    f"split policy {task} must use conversation or explicitly within-conversation "
+                    "session independence"
+                )
+
+        if task == "stance":
+            if "conversation_id" not in keys:
+                raise ValueError("stance split policy must group conversation context")
+            target_keys = {
+                "target_proposition_id",
+                "target_cluster_id",
+                "proposition_cluster_id",
+            }
+            if not keys & target_keys:
+                raise ValueError("stance split policy must group target proposition or cluster")
+            if not identity_versions:
+                raise ValueError("stance split policy requires frozen target identity versions")
+
+        if task in {"semantic_identity", "proposition_identity"}:
+            if "conversation_id" not in keys:
+                raise ValueError("semantic-identity split policy must group conversation context")
+            if not keys & {"concept_family", "semantic_family"}:
+                raise ValueError("semantic-identity split policy must group concept families")
+            if not identity_versions:
+                raise ValueError("semantic-identity split policy requires frozen identity versions")
+
+        participant_policy = (
+            "participant_id" in keys
+            or independence in {"participant", "whole_corpus", "corpus"}
+        )
+        if participant_policy and not (
+            "participant" in target or "whole_corpus" in target or "whole-corpus" in target
+        ):
+            raise ValueError(
+                f"split policy {task} participant grouping must declare participant-held-out "
+                "or whole-corpus generalization"
+            )
+
+        forecasting_policy = "forecast" in task.casefold() or "forecast" in target
+        if forecasting_policy:
+            if independence not in {"forward_chronological_block", "chronological_block"}:
+                raise ValueError("forecast split policy must use forward chronological blocks")
+            if not keys & {"chronological_block", "forward_chronological_block"}:
+                raise ValueError("forecast split policy must freeze chronological block groups")
 
     @staticmethod
     def _assign_connected_components(

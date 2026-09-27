@@ -14,7 +14,7 @@ from prometheus_observatory.evaluation import (
     evaluate_reference_promotion_manifest,
 )
 from prometheus_observatory.importers import ImportService
-from prometheus_observatory.models import AnalysisRun, Annotation, Corpus
+from prometheus_observatory.models import AnalysisRun, Annotation, Corpus, Message
 from prometheus_observatory.object_store import ContentAddressedStore
 
 
@@ -98,10 +98,55 @@ def _promotion_fixture(
         seed=f"{name}-seed",
         double_annotation_fraction=double_annotation_fraction,
         judgment_protocol=judgment_protocol,
+        split_policy_required=judgment_protocol != "blind_ab_final_v1",
+        _legacy_frozen_split_contract=judgment_protocol == "blind_ab_final_v1",
     )
     units = workbench.list_units(created.id)
     if judgment_protocol == "blind_ab_final_v1":
         assert {unit["split"] for unit in units} == {"train", "development", "test"}
+    else:
+        conversation_by_unit = {
+            unit["id"]: db_message.conversation_id
+            for unit in units
+            if (db_message := session.get(Message, unit["object_id"])) is not None
+        }
+        assert set(conversation_by_unit) == {unit["id"] for unit in units}
+        workbench.freeze_split_unit_policies(
+            created.id,
+            [
+                {
+                    "task": task,
+                    "generalization_target": "held_out_reference_context",
+                    "independence_unit": (
+                        "target_proposition_plus_conversation"
+                        if task == "stance"
+                        else "message_revision"
+                    ),
+                    "grouping_keys": (
+                        ["conversation_id", "target_proposition_id"]
+                        if task == "stance"
+                        else ["message_id"]
+                    ),
+                    "unit_groups": {
+                        unit["id"]: (
+                            {
+                                "conversation_id": [conversation_by_unit[unit["id"]]],
+                                "target_proposition_id": ["promotion-fixture-target"],
+                            }
+                            if task == "stance"
+                            else {"message_id": [unit["object_id"]]}
+                        )
+                        for unit in units
+                    },
+                    "source_versions": {"fixture": "promotion-v1"},
+                    "identity_versions": (
+                        {"target_identity": "promotion-fixture-v1"} if task == "stance" else {}
+                    ),
+                    "claim_scope": "diagnostic_task_specific_reference",
+                }
+                for task in created.sampling_spec["required_tasks"]
+            ],
+        )
     for unit in units:
         for task in created.sampling_spec["required_tasks"]:
             annotation = {

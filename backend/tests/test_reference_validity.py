@@ -55,7 +55,8 @@ def _reference_set(
     imported = ImportService(session).import_object(
         corpus, stored, source_path.name, "application/json", "telegram"
     )
-    created = AnnotationWorkbenchService(session).create_set(
+    workbench = AnnotationWorkbenchService(session)
+    created = workbench.create_set(
         corpus_id=corpus.id,
         snapshot_id=imported.snapshot_id,
         name=f"{name}-reference-v1",
@@ -63,7 +64,27 @@ def _reference_set(
         codebook_key="foundational-conversation-ru",
         codebook_version="0.1.0",
         seed=f"{name}-seed",
+        required_tasks=["dialogue_act"],
         judgment_protocol="blind_ab_final_v1",
+        split_policy_required=True,
+    )
+    units = workbench.list_units(created.id)
+    workbench.freeze_split_unit_policies(
+        created.id,
+        [
+            {
+                "task": "dialogue_act",
+                "generalization_target": "held_out_reference_units",
+                "independence_unit": "message_revision",
+                "grouping_keys": ["fixture_group"],
+                "unit_groups": {
+                    unit["id"]: {"fixture_group": [unit["id"]]} for unit in units
+                },
+                "source_versions": {"fixture": "reference-validity-v1"},
+                "identity_versions": {},
+                "claim_scope": "diagnostic_task_specific_reference",
+            }
+        ],
     )
     return created, store
 
