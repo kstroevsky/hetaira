@@ -1552,6 +1552,7 @@ class NetworkSequenceService:
                         else None
                     ),
                     "one_sided_p": raw_p,
+                    "attempted_null_draws": len(null_counts),
                     "valid_null_draws": len(null_counts),
                     "markov_specification": {
                         "status": "available" if markov_counts else "unavailable",
@@ -1587,6 +1588,14 @@ class NetworkSequenceService:
             "held_out_tests": held_out_tests,
             "primary_null": {
                 "method": "within-episode-act-shuffle-v1",
+                "planned_draws": family.monte_carlo.execution_draws,
+                "attempted_draws": (
+                    family.monte_carlo.execution_draws if held_out_tests else 0
+                ),
+                "valid_draws": (
+                    family.monte_carlo.execution_draws if held_out_tests else 0
+                ),
+                "seed_schedule": family.monte_carlo.seed_schedule,
                 "preserves": [
                     "held_out_episode_membership",
                     "episode_length",

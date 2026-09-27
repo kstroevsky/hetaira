@@ -176,6 +176,16 @@ def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
         for item in change_inference["tests"]
     )
     assert all(
+        item["null"]["attempted_draws"] == item["null"]["requested_draws"]
+        for item in change_inference["tests"]
+        if item["status"] == "available"
+    )
+    assert all(
+        item["null"]["accepted_draws"] <= item["null"]["attempted_draws"]
+        for item in change_inference["tests"]
+        if item["status"] == "available"
+    )
+    assert all(
         item["status"] == "observed_nonzero"
         for item in result["change_points"]["calendar_timeline"]
     )

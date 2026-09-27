@@ -85,6 +85,20 @@ def test_unavailable_member_stays_in_holm_multiplicity_denominator() -> None:
     assert adjusted["h3"]["adjusted_p"] == pytest.approx(0.06)
 
 
+def test_unavailable_member_stays_in_bh_multiplicity_denominator() -> None:
+    family = _family("bh_fdr")
+    adjusted, status = adjust_family_p_values(
+        {"h1": 0.01, "h2": None, "h3": 0.03, "h4": 0.002},
+        family,
+    )
+
+    assert status == "unavailable_members_retained_in_family_size"
+    assert adjusted["h2"]["q_value"] is None
+    assert adjusted["h4"]["q_value"] == pytest.approx(0.008)
+    assert adjusted["h1"]["q_value"] == pytest.approx(0.02)
+    assert adjusted["h3"]["q_value"] == pytest.approx(0.04)
+
+
 def test_none_correction_disables_discovery_and_promotion_flags() -> None:
     with pytest.raises(ValueError, match="requires an explicit justification"):
         correction_spec("none")

@@ -5,7 +5,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 8, "PARTIAL": 26}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 9, "PARTIAL": 25}
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.implementation_state == "PARTIAL"
@@ -33,8 +33,9 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert null_worlds.promotion_state == "PROVISIONAL"
     families = next(record for record in inventory.children if record.id == "STAT-02-C1")
     assert families.tranche == "C"
-    assert families.implementation_state == "PARTIAL"
+    assert families.implementation_state == "IMPLEMENTED"
     assert families.evaluation_state == "REFERENCE_EVALUATED"
+    assert families.promotion_state == "PROVISIONAL"
     guarded_fits = next(record for record in inventory.children if record.id == "STAT-03-C1")
     assert guarded_fits.tranche == "C"
     assert guarded_fits.implementation_state == "PARTIAL"

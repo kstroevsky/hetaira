@@ -2179,6 +2179,7 @@ class SemanticStateService:
                 "stationary_null": True,
                 "block_size": block_size,
                 "requested_draws": requested_draws,
+                "attempted_draws": requested_draws,
                 "accepted_draws": len(null_scores),
                 "distinct_worlds": len(distinct_worlds),
                 "minimum_attainable_p": 1 / (len(null_scores) + 1),

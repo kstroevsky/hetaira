@@ -284,11 +284,16 @@ def test_sequence_inference_mines_development_and_tests_frozen_patterns() -> Non
     assert result["descriptive_only"] is False
     assert result["correction_status"] == "complete"
     assert result["primary_null"]["method"] == "within-episode-act-shuffle-v1"
+    assert result["primary_null"]["planned_draws"] == family.monte_carlo.execution_draws
+    assert result["primary_null"]["attempted_draws"] == family.monte_carlo.execution_draws
+    assert result["primary_null"]["valid_draws"] == family.monte_carlo.execution_draws
+    assert result["primary_null"]["seed_schedule"] == family.monte_carlo.seed_schedule
     assert result["markov_specification"]["fit_population"] == (
         "development_structural_episodes_only"
     )
     for test in result["held_out_tests"].values():
         assert test["eligible_episode_count"] == 2
+        assert test["attempted_null_draws"] == family.monte_carlo.execution_draws
         assert test["valid_null_draws"] == family.monte_carlo.execution_draws
         assert test["expected_support_episode_count"] >= 0
         assert test["adjusted_p"] >= test["raw_p"]
