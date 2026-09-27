@@ -1089,6 +1089,52 @@ def capability_inventory() -> CapabilityInventory:
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
+        CapabilityRecord(
+            id="LAB-05-D1",
+            source_reference="algorithmic-nlp-continuation-plan.md#LAB-05",
+            audit_ids=["AUD-10", "AUD-19", "AUD-20", "AUD-21"],
+            intended_behavior=(
+                "Track monthly interaction-community lineage without erasing split/merge evidence; "
+                "freeze dialogue patterns on development episodes and test them on held-out "
+                "structural episodes with explicit rule denominators; and evaluate receiver-choice "
+                "goodness of fit conditionally on observed senders, times and opportunity sets "
+                "without making timing-model claims."
+            ),
+            implementation_evidence=[
+                "network_sequence.py community_lineage",
+                "network_sequence.py dialogue-sequence-inference@2",
+                "network_sequence.py receiver-choice-gof@1",
+                "null_models.py opportunity-uniform-receiver-choice-gof-v1",
+                "recovery_lab.py community-planted-churn lineage recovery",
+                "NetworkSequenceWorkbench.tsx",
+            ],
+            tests=[
+                "test_network_sequence.py",
+                "test_null_models.py",
+                "test_recovery_lab.py",
+                "NetworkSequenceWorkbench.test.tsx",
+            ],
+            producer="network-sequence-dynamics@0.9.0",
+            configuration=(
+                "adjacent-month Hungarian maximum-overlap alignment with full overlap matrices, "
+                "explicit ambiguous/zero-overlap lineage, split/merge and membership-change "
+                "events, VI/overlap diagnostics and planted-churn continuity checks; development-"
+                "selected contiguous act patterns with held-out episode support, prefix-to-next "
+                "confidence/lift, within-episode act-shuffle inference, Holm correction and a "
+                "development-fitted first-order Markov challenger; conditional uniform eligible-"
+                "receiver GOF for degree, reciprocity, triads and receiver concentration. Lineage "
+                "threshold/resolution calibration, outcome association and temporal GOF remain "
+                "unavailable or provisional until their declared evidence/model gates are met."
+            ),
+            dependencies=["RUN-02-B1", "OBS-02-B1", "STAT-02-C1", "LAB-01-D1"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
     ]
     dimensions = (
         "implementation_state",

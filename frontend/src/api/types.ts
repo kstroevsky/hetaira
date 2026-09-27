@@ -1135,6 +1135,28 @@ export type NetworkSequenceArtifact = {
       communities?: Array<{ community_id: number; participants: Array<{ id: string; name: string }> }>
       reason?: string
     }>
+    community_lineage?: {
+      status: string
+      scientific_status: string
+      method?: string
+      identity_rule?: string
+      threshold_calibration?: { status: string; reason?: string }
+      resolution_sensitivity?: { status: string; reason?: string }
+      interpretation?: string
+      events: Array<{ type: string; [key: string]: unknown }>
+      transitions: Array<{
+        from_month: string
+        to_month: string
+        status: string
+        reason?: string
+        overlap_matrix?: number[][]
+        diagnostics?: {
+          shared_actor_count: number
+          variation_of_information: number | null
+          hungarian_overlap_fraction_of_shared_actors: number | null
+        }
+      }>
+    }
     knowledge_flow: { status: string; reason: string }
     stance?: { status: string; reason: string }
   }
@@ -1177,6 +1199,36 @@ export type NetworkSequenceArtifact = {
       valid_null_draws?: number
     }>
   }
+  receiver_choice_gof?: {
+    status: string
+    reason?: string
+    method: string
+    accepted_draws?: number
+    distinct_worlds?: number
+    family_size: number
+    correction_status: string
+    scientific_status: string
+    interpretation?: string
+    metrics: Record<string, {
+      status: string
+      reason?: string | null
+      observed?: number
+      null_mean?: number
+      null_sd?: number
+      standardized_departure?: number | null
+      two_sided_p?: number | null
+      raw_p?: number | null
+      adjusted_p?: number | null
+      correction?: string
+      valid_null_draws?: number
+    }>
+    temporal_gof: {
+      status: string
+      reason: string
+      required_model?: string
+      current_excitation_baseline?: string
+    }
+  }
   dialogue_sequences: {
     status: string
     inference_status?: string
@@ -1193,8 +1245,57 @@ export type NetworkSequenceArtifact = {
         promotion_flag_policy?: string
       }
     }
+    episode_eligibility?: {
+      eligible_complete_episode_count: number
+      development_episode_count: number
+      held_out_episode_count: number
+      descriptive_fallback_sequence_count: number
+      rule: string
+    }
+    correction_status?: string
+    held_out_tests?: Record<string, {
+      status: string
+      sequence: string[]
+      eligible_episode_count: number
+      support_episode_count: number
+      support: number | null
+      occurrence_count: number
+      prefix: string[]
+      next_act: string
+      prefix_opportunity_count: number
+      confidence: number | null
+      next_act_opportunity_count: number
+      next_act_count: number
+      next_act_base_rate: number | null
+      lift: number | null
+      expected_support_episode_count: number
+      null_sd: number
+      standardized_departure: number | null
+      one_sided_p: number
+      raw_p: number
+      adjusted_p: number
+      correction: string
+      valid_null_draws: number
+      markov_specification?: {
+        status: string
+        method: string
+        expected_support_episode_count?: number | null
+        standardized_departure?: number | null
+        interpretation: string
+      }
+    }>
+    primary_null?: { method: string; preserves: string[]; changes: string }
+    markov_specification?: { method: string; role: string; fit_population: string }
     transitions: Array<{ from: string; to: string; count: number }>
-    frequent_patterns: Array<{ sequence: string[]; count: number }>
+    frequent_patterns: Array<{
+      sequence: string[]
+      count: number
+      development_episode_support_count?: number
+      development_eligible_episode_count?: number
+      support?: number | null
+      selection_population?: string
+    }>
+    outcome_association?: { status: string; reason: string }
   }
   guardrail: string
 }
