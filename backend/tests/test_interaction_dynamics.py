@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.analyzer import DeterministicAnalyzer
+from prometheus_observatory.conversation_graph import ConversationGraphService
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.interaction_dynamics import InteractionDynamicsService
 from prometheus_observatory.models import AnalysisRun, Corpus, MeasurementResult
@@ -262,6 +263,59 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
         )
         == 3
     )
+
+
+def test_receiver_choice_sensitivity_pins_candidate_policy_and_keeps_review_specs_unavailable(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus = Corpus(name="Dynamics sensitivity", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with FIXTURE.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects-sensitivity").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, FIXTURE.name, "application/json", "telegram"
+    )
+    graph_run = ConversationGraphService(db_session).create(corpus.id, include_encoder=False)
+    assert graph_run.configuration["candidate_policy"]["proposal_eligibility"] == {
+        "source_native_reply_target_takes_precedence": True,
+        "inferred_rank": 1,
+        "minimum_lexical_similarity": 0.15,
+        "score_semantics": "operational_threshold_not_probability",
+    }
+
+    service = InteractionDynamicsService(
+        db_session,
+        population_store=ContentAddressedStore(tmp_path / "population-sensitivity"),
+    )
+    run = service.create(corpus.id)
+    result = service.result(corpus.id, run_id=run.id)
+
+    dependency = run.configuration["reply_uncertainty_dependency"]
+    assert dependency["status"] == "resolved"
+    assert dependency["run_id"] == graph_run.id
+    assert dependency["run_fingerprint"] == graph_run.configuration["fingerprint"]
+    sensitivity = result["measurements"]["relational-event-choice@0.3.0"][
+        "measurement_sensitivity"
+    ]
+    assert sensitivity["status"] == "unavailable"
+    assert sensitivity["reason"] == "explicit_native_receiver_choice_baseline_unavailable"
+    by_spec = {item["specification_id"]: item for item in sensitivity["results"]}
+    assert set(by_spec) == {
+        "explicit_native_only",
+        "reviewed_edges",
+        "alternative_ranking_threshold",
+        "disputed_endpoint_sensitivity",
+    }
+    assert by_spec["reviewed_edges"]["reason"] == (
+        "endpoint_specific_review_contract_not_available"
+    )
+    assert by_spec["disputed_endpoint_sensitivity"]["reason"] == (
+        "endpoint_specific_disputed_alternatives_not_available"
+    )
+    assert sensitivity["materiality_thresholds"] is None
+    assert sensitivity["interpretation"] == "sensitivity_across_alternatives_not_posterior"
+    assert sensitivity["pooling_policy"] == "none"
 
 
 def test_response_survival_pins_proposal_population_before_cache_lookup(

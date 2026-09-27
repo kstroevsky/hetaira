@@ -195,6 +195,12 @@ class ConversationGraphService:
                 "window": "same_conversation_gap_hours_then_top_result_limit",
                 "source_native_out_of_window_target": "retain",
                 "ranking": LEXICAL_METHOD,
+                "proposal_eligibility": {
+                    "source_native_reply_target_takes_precedence": True,
+                    "inferred_rank": 1,
+                    "minimum_lexical_similarity": 0.15,
+                    "score_semantics": "operational_threshold_not_probability",
+                },
             },
             "candidate_feature_policy": {
                 "version": CANDIDATE_FEATURE_POLICY_VERSION,

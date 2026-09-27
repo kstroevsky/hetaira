@@ -25,6 +25,11 @@ from .fit_eligibility import (
     optimization_diagnostics,
     recovery_gated_fit_eligibility,
 )
+from .measurement_uncertainty import (
+    SensitivitySpecificationResult,
+    compare_measurement_specifications,
+    source_native_reply_uncertainty_input,
+)
 from .models import (
     AnalysisRun,
     Annotation,
@@ -108,8 +113,14 @@ class InteractionDynamicsService:
         segmentation_run = SnapshotSegmentationService(self.session).build(snapshot.id)
         coordination_dependencies = self._coordination_dependencies(snapshot.id, segmentation_run)
         survival_population_dependencies = self._survival_population_dependencies(snapshot.id)
+        reply_uncertainty_dependency = self._reply_uncertainty_dependency(snapshot.id)
         population_dependency_fingerprint = json.dumps(
             survival_population_dependencies,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        reply_uncertainty_fingerprint = json.dumps(
+            reply_uncertainty_dependency,
             sort_keys=True,
             separators=(",", ":"),
         )
@@ -119,6 +130,7 @@ class InteractionDynamicsService:
                 f"{opportunity_set.content_hash}:"
                 f"{population_dependency_fingerprint}:"
                 f"{json.dumps(coordination_dependencies, sort_keys=True, separators=(',', ':'))}:"
+                f"{reply_uncertainty_fingerprint}:"
                 f"{json.dumps(COORDINATION_CONFIGURATION, sort_keys=True, separators=(',', ':'))}"
             ).encode()
         ).hexdigest()
@@ -153,6 +165,7 @@ class InteractionDynamicsService:
                 "coordination_dependencies": coordination_dependencies,
                 "coordination_configuration": COORDINATION_CONFIGURATION,
                 "survival_population_dependencies": survival_population_dependencies,
+                "reply_uncertainty_dependency": reply_uncertainty_dependency,
                 "fingerprint": fingerprint,
                 "resource_preflight": resource_preflight,
             },
@@ -180,6 +193,17 @@ class InteractionDynamicsService:
                 messages, events, opportunity_set, risk_sets
             ),
         }
+        outputs["relational-event-choice@0.3.0"]["measurement_sensitivity"] = (
+            self._receiver_choice_measurement_sensitivity(
+                snapshot.id,
+                messages,
+                events,
+                outputs["relational-event-choice@0.3.0"],
+                opportunity_set,
+                risk_sets,
+                reply_uncertainty_dependency,
+            )
+        )
         computed_at = datetime.now(UTC)
         aggregate_scope = retrospective_fit_scope(
             source_availability,
@@ -253,6 +277,8 @@ class InteractionDynamicsService:
             message.id: {
                 "id": message.id,
                 "conversation_id": message.conversation_id,
+                "external_id": message.external_id,
+                "reply_to_external_id": message.reply_to_external_id,
                 "sender_id": message.sender_id,
                 "sent_at": message.resolved_timestamp,
                 "text": revision.text,
@@ -266,6 +292,231 @@ class InteractionDynamicsService:
                 .order_by(Message.resolved_timestamp, Message.id)
             )
         }
+
+    def _reply_uncertainty_dependency(self, snapshot_id: str) -> dict[str, Any]:
+        runs = list(
+            self.session.scalars(
+                select(AnalysisRun)
+                .where(
+                    AnalysisRun.snapshot_id == snapshot_id,
+                    AnalysisRun.run_type == "conversation-graph",
+                    AnalysisRun.status == "completed",
+                )
+                .order_by(AnalysisRun.id)
+            )
+        )
+        if not runs:
+            return {
+                "status": "unavailable",
+                "reason": "pinned_conversation_graph_run_not_found",
+            }
+        if len(runs) > 1:
+            return {
+                "status": "unavailable",
+                "reason": "conversation_graph_run_resolves_ambiguously",
+                "candidate_run_ids": [run.id for run in runs],
+            }
+        run = runs[0]
+        candidate_policy = run.configuration.get("candidate_policy")
+        if not isinstance(candidate_policy, dict):
+            return {
+                "status": "unavailable",
+                "reason": "conversation_graph_candidate_policy_not_recorded",
+                "run_id": run.id,
+            }
+        proposal_policy = candidate_policy.get("proposal_eligibility")
+        if not isinstance(proposal_policy, dict):
+            return {
+                "status": "unavailable",
+                "reason": "candidate_proposal_eligibility_policy_not_recorded",
+                "run_id": run.id,
+            }
+        return {
+            "status": "resolved",
+            "run_id": run.id,
+            "run_fingerprint": run.configuration.get("fingerprint"),
+            "candidate_policy": candidate_policy,
+        }
+
+    def _receiver_choice_measurement_sensitivity(
+        self,
+        snapshot_id: str,
+        messages: dict[str, dict[str, Any]],
+        baseline_events: list[dict[str, Any]],
+        baseline_result: dict[str, Any],
+        opportunity_set: OpportunitySet,
+        risk_sets: dict[str, RiskSet],
+        dependency: dict[str, Any],
+    ) -> dict[str, Any]:
+        results = [self._sensitivity_result("explicit_native_only", baseline_result)]
+        alternative_events = self._candidate_sensitivity_events(
+            snapshot_id,
+            messages,
+            baseline_events,
+            dependency,
+        )
+        if isinstance(alternative_events, list):
+            alternative_result = self._relational_event(
+                messages,
+                alternative_events,
+                opportunity_set,
+                risk_sets,
+            )
+            results.append(
+                self._sensitivity_result(
+                    "alternative_ranking_threshold",
+                    alternative_result,
+                )
+            )
+        else:
+            results.append(
+                SensitivitySpecificationResult(
+                    specification_id="alternative_ranking_threshold",
+                    status="unavailable",
+                    reason=alternative_events["reason"],
+                )
+            )
+        results.extend(
+            [
+                SensitivitySpecificationResult(
+                    specification_id="reviewed_edges",
+                    status="unavailable",
+                    reason="endpoint_specific_review_contract_not_available",
+                ),
+                SensitivitySpecificationResult(
+                    specification_id="disputed_endpoint_sensitivity",
+                    status="unavailable",
+                    reason="endpoint_specific_disputed_alternatives_not_available",
+                ),
+            ]
+        )
+        baseline_spec = results[0]
+        result_payloads = [result.model_dump(mode="json") for result in results]
+        if baseline_spec.status != "available":
+            return {
+                "status": "unavailable",
+                "reason": "explicit_native_receiver_choice_baseline_unavailable",
+                "results": result_payloads,
+                "materiality_thresholds": None,
+                "interpretation": "sensitivity_across_alternatives_not_posterior",
+                "pooling_policy": "none",
+            }
+
+        uncertainty_inputs = [
+            source_native_reply_uncertainty_input(
+                source_message_id=event["source"]["id"],
+                target_message_id=event["target"]["id"],
+                source_revision_id=event["source"]["revision_id"],
+                target_revision_id=event["target"]["revision_id"],
+                analysis_run_id=str(dependency.get("run_id") or "source-native"),
+            )
+            for event in baseline_events
+        ]
+        report = compare_measurement_specifications(
+            results,
+            baseline_specification_id="explicit_native_only",
+            materiality_thresholds=None,
+            uncertainty_inputs=uncertainty_inputs,
+        ).model_dump(mode="json")
+        return {
+            "status": "available",
+            **report,
+            "materiality_thresholds": None,
+            "materiality_guardrail": (
+                "material change is not classified until a threshold is predeclared"
+            ),
+        }
+
+    @staticmethod
+    def _sensitivity_result(
+        specification_id: str,
+        result: dict[str, Any],
+    ) -> SensitivitySpecificationResult:
+        if result.get("status") != "available":
+            return SensitivitySpecificationResult(
+                specification_id=specification_id,
+                status="unavailable",
+                reason=str(
+                    result.get("uncertainty", {}).get("reason")
+                    or result.get("fit_eligibility", {}).get("reason")
+                    or "receiver_choice_result_unavailable"
+                ),
+            )
+        coefficients = result.get("estimate", {}).get("coefficients", {})
+        metrics = {
+            f"coefficient:{name}": float(value)
+            for name, value in coefficients.items()
+            if isinstance(value, (int, float))
+        }
+        metrics["event_denominator"] = float(result.get("denominator", 0))
+        return SensitivitySpecificationResult(
+            specification_id=specification_id,
+            status="available",
+            metrics=metrics,
+        )
+
+    def _candidate_sensitivity_events(
+        self,
+        snapshot_id: str,
+        messages: dict[str, dict[str, Any]],
+        baseline_events: list[dict[str, Any]],
+        dependency: dict[str, Any],
+    ) -> list[dict[str, Any]] | dict[str, str]:
+        if dependency.get("status") != "resolved":
+            return {
+                "reason": str(
+                    dependency.get("reason") or "conversation_graph_dependency_unavailable"
+                )
+            }
+        candidate_policy = dependency["candidate_policy"]
+        proposal_policy = candidate_policy["proposal_eligibility"]
+        if proposal_policy.get("score_semantics") != "operational_threshold_not_probability":
+            return {"reason": "candidate_threshold_score_semantics_not_explicit"}
+        rank = proposal_policy.get("inferred_rank")
+        minimum_score = proposal_policy.get("minimum_lexical_similarity")
+        ranking_method = candidate_policy.get("ranking")
+        if rank is None or minimum_score is None or not ranking_method:
+            return {"reason": "candidate_threshold_policy_incomplete"}
+
+        baseline_by_source = {
+            event["source"]["id"]: event for event in baseline_events
+        }
+        combined = list(baseline_events)
+        candidates = list(
+            self.session.scalars(
+                select(ResponseRelation).where(
+                    ResponseRelation.run_id == dependency["run_id"],
+                    ResponseRelation.scoring_method == ranking_method,
+                    ResponseRelation.rank == int(rank),
+                    ResponseRelation.confidence >= float(minimum_score),
+                    ResponseRelation.explicit.is_(False),
+                )
+            )
+        )
+        for relation in candidates:
+            if relation.source_message_id in baseline_by_source:
+                continue
+            source = messages.get(relation.source_message_id)
+            target = messages.get(relation.target_message_id)
+            if source is None or target is None:
+                continue
+            if source["conversation_id"] != target["conversation_id"]:
+                continue
+            combined.append(
+                {
+                    "relation_id": relation.id,
+                    "source": source,
+                    "target": target,
+                }
+            )
+        return sorted(
+            combined,
+            key=lambda event: (
+                event["source"]["sent_at"],
+                event["source"]["id"],
+                event["target"]["id"],
+            ),
+        )
 
     def _events(
         self, snapshot_id: str, messages: dict[str, dict[str, Any]]

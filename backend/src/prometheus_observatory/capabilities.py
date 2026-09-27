@@ -725,6 +725,48 @@ def capability_inventory() -> CapabilityInventory:
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
+        CapabilityRecord(
+            id="LAB-03-D1",
+            source_reference="algorithmic-nlp-continuation-plan.md#LAB-03",
+            audit_ids=["AUD-23"],
+            intended_behavior=(
+                "Carry source/review identity, validity state, score semantics, calibrated "
+                "probabilities only when explicitly available, candidate alternatives, disputed "
+                "or abstained endpoints and dependencies into downstream measurements; use "
+                "alternative-specification sensitivity when calibrated joint sampling is absent."
+            ),
+            implementation_evidence=[
+                "MeasurementUncertaintyInput",
+                "measurement_uncertainty.py",
+                "conversation_graph.py measurement_uncertainty",
+                "interaction_dynamics.py measurement_sensitivity",
+                "evaluation.py calibrated_confidence probability metrics",
+            ],
+            tests=[
+                "test_measurement_uncertainty.py",
+                "test_conversation_graph.py",
+                "test_interaction_dynamics.py",
+                "test_evaluation_v2.py",
+            ],
+            producer="measurement-uncertainty-input@0.1.0",
+            configuration=(
+                "raw cosine/rule/morphology/source certainty and human review are never Bernoulli "
+                "probabilities; Brier/ECE consume calibrated_confidence only; Monte Carlo requires "
+                "a calibrated joint/conditional legal-state contract with mutual exclusions, "
+                "correlated choices and explicit no-link state. Receiver-choice sensitivity pins "
+                "the same snapshot/opportunity set across explicit-native and declared rank-1 "
+                "lexical-threshold variants; endpoint-specific reviewed/disputed variants remain "
+                "unavailable until their review representation exists; materiality has no default."
+            ),
+            dependencies=["LAB-02-D1", "OBS-02-B1", "STAT-03-C1"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
     ]
     dimensions = (
         "implementation_state",
