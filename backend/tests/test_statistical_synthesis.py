@@ -55,12 +55,26 @@ def test_statistical_synthesis_runs_nulls_and_hierarchical_reply_model(
     assert nulls["temporal_scope"] == result["temporal_scope"]
     assert nulls["status"] == "available"
     assert nulls["unit"] == "explicit_reply_event"
-    assert nulls["null"] == "receiver_permutation_within_conversation_and_opportunity"
-    assert nulls["sampling"] == "whole_proposal_rejection"
+    assert nulls["null"] == "opportunity-receiver-label-permutation-v1"
+    assert nulls["sampling"] == (
+        "uniform_receiver_label_permutation_with_whole_proposal_rejection"
+    )
+    assert nulls["accepted_draws"] == 200
     assert nulls["accepted_worlds"] == 200
+    assert nulls["attempted_proposals"] >= 200
+    assert nulls["distinct_worlds"] <= nulls["accepted_draws"]
+    assert nulls["duplicate_draws"] == nulls["accepted_draws"] - nulls["distinct_worlds"]
+    assert nulls["block_policy"] == "full_conversation_observation_block-v1"
+    assert nulls["blocks"]
     assert "event_time_eligible_receiver_sets" in nulls["preserves"]
+    assert "source_event_times_and_order" in nulls["preserves"]
+    assert "receiver_event_totals_within_declared_block" in nulls["preserves"]
     assert nulls["opportunity"]["opportunity_set_id"] == result["opportunity_set_id"]
     assert nulls["tests"][0]["permutations"] == 200
+    assert nulls["tests"][0]["valid_null_draws"] == 200
+    if nulls["tests"][0]["null_sd"] == 0:
+        assert nulls["tests"][0]["z_score"] is None
+        assert nulls["tests"][0]["standardized_score_reason"] == "zero_null_variance"
     model = result["hierarchical_reply_model"]
     assert model["temporal_scope"] == result["snapshot_fit_temporal_scope"]
     assert model["status"] == "available"

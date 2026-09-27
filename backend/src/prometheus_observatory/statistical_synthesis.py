@@ -3,8 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import random
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
 
@@ -30,9 +29,13 @@ from .models import (
     SnapshotMessageRevision,
     new_id,
 )
+from .null_models import RECEIVER_NULL_VERSION, NullModelEngine
 from .opportunities import OpportunityService
 
-ANALYSIS_VERSION = "statistical-synthesis@0.3.0"
+ANALYSIS_VERSION = "statistical-synthesis@0.4.0"
+NULL_DRAWS = 200
+NULL_SEED = 42
+NULL_PROPOSAL_CAP = 100_000
 
 
 class StatisticalSynthesisService:
@@ -77,8 +80,10 @@ class StatisticalSynthesisService:
             configuration={
                 "analysis_version": ANALYSIS_VERSION,
                 "fingerprint": fingerprint,
-                "permutations": 200,
-                "random_seed": 42,
+                "permutations": NULL_DRAWS,
+                "random_seed": NULL_SEED,
+                "null_sampler": RECEIVER_NULL_VERSION,
+                "null_proposal_cap": NULL_PROPOSAL_CAP,
                 "opportunity_set_id": opportunity_set.id,
                 "opportunity_set_hash": opportunity_set.content_hash,
                 "opportunity_policy": opportunity_set.configuration,
@@ -270,128 +275,35 @@ class StatisticalSynthesisService:
         risk_sets: dict[str, RiskSet],
         opportunity_set,
     ) -> dict[str, Any]:
-        opportunity = {
-            "opportunity_set_id": opportunity_set.id,
-            "opportunity_set_hash": opportunity_set.content_hash,
-            "policy": opportunity_set.policy,
-            "policy_version": opportunity_set.policy_version,
+        sample = NullModelEngine.receiver_worlds(
+            events,
+            risk_sets,
+            opportunity_set,
+            requested_draws=NULL_DRAWS,
+            seed=NULL_SEED,
+            proposal_cap=NULL_PROPOSAL_CAP,
+        )
+        metadata = {
+            **sample.metadata,
+            "accepted_worlds": sample.metadata["accepted_draws"],
+            "requested_worlds": sample.metadata["requested_draws"],
         }
-        if not events:
-            return {
-                "status": "unavailable",
-                "reason": "no_resolved_explicit_reply_events",
-                "opportunity": opportunity,
-            }
+        if metadata["status"] != "available":
+            return metadata
 
-        items: list[dict[str, Any]] = []
-        excluded = Counter()
-        mismatch_risk_set_ids: list[str] = []
-        for event in events:
-            source, target = event["source"], event["target"]
-            risk_set = risk_sets.get(source["id"])
-            if risk_set is None:
-                excluded["missing_shared_risk_set"] += 1
-                continue
-            if risk_set.observed_receiver_mismatch:
-                mismatch_risk_set_ids.append(risk_set.id)
-                excluded["observed_receiver_outside_proxy_risk_set"] += 1
-                continue
-            if risk_set.exclusion_reason is not None:
-                excluded[risk_set.exclusion_reason.casefold()] += 1
-                continue
-            sender = source["sender_id"]
-            receiver = target["sender_id"]
-            if not sender or not receiver:
-                excluded["unresolved_actor"] += 1
-                continue
-            eligible = tuple(risk_set.eligible_receiver_ids)
-            if receiver not in eligible:
-                excluded["observed_receiver_not_eligible"] += 1
-                continue
-            items.append(
-                {
-                    "conversation_id": source["conversation_id"],
-                    "sender_id": sender,
-                    "receiver_id": receiver,
-                    "eligible_receiver_ids": eligible,
-                }
-            )
-
-        if mismatch_risk_set_ids:
-            return {
-                "status": "unavailable",
-                "reason": "observed_receiver_outside_proxy_risk_set",
-                "unit": "explicit_reply_event",
-                "excluded": dict(excluded),
-                "mismatch_risk_set_ids": mismatch_risk_set_ids,
-                "opportunity": opportunity,
-            }
-        if not items:
-            return {
-                "status": "unavailable",
-                "reason": "no_eligible_explicit_reply_events",
-                "unit": "explicit_reply_event",
-                "excluded": dict(excluded),
-                "opportunity": opportunity,
-            }
-
-        grouped_indices: dict[str, list[int]] = defaultdict(list)
-        for index, item in enumerate(items):
-            grouped_indices[item["conversation_id"]].append(index)
-
-        rng = random.Random(42)
-        worlds: list[list[tuple[str, str, str]]] = []
-        rejected_proposals = 0
-        proposal_cap_per_world = 5000
-        for _ in range(200):
-            accepted_world: list[tuple[str, str, str]] | None = None
-            for _attempt in range(proposal_cap_per_world):
-                world: list[tuple[str, str, str]] = []
-                legal = True
-                for conversation_id, indices in grouped_indices.items():
-                    proposed_receivers = [items[index]["receiver_id"] for index in indices]
-                    rng.shuffle(proposed_receivers)
-                    for index, receiver_id in zip(indices, proposed_receivers, strict=True):
-                        item = items[index]
-                        if receiver_id not in item["eligible_receiver_ids"]:
-                            legal = False
-                            break
-                        world.append((conversation_id, item["sender_id"], receiver_id))
-                    if not legal:
-                        break
-                if legal:
-                    accepted_world = world
-                    break
-                rejected_proposals += 1
-            if accepted_world is None:
-                return {
-                    "status": "unavailable",
-                    "reason": "opportunity_constrained_proposal_cap_exhausted",
-                    "unit": "explicit_reply_event",
-                    "accepted_worlds": len(worlds),
-                    "requested_worlds": 200,
-                    "proposal_cap_per_world": proposal_cap_per_world,
-                    "rejected_proposals": rejected_proposals,
-                    "excluded": dict(excluded),
-                    "opportunity": opportunity,
-                }
-            worlds.append(accepted_world)
-
-        observed_tuples = [
-            (item["conversation_id"], item["sender_id"], item["receiver_id"])
-            for item in items
-        ]
-        observed = Counter((source, target) for _conversation, source, target in observed_tuples)
+        observed = Counter(
+            (event.sender_id, event.observed_receiver_id) for event in sample.events
+        )
         tests = []
         for (source, target), count in observed.most_common(50):
             null = [
                 float(
                     sum(
-                        world_source == source and world_target == target
-                        for _conversation, world_source, world_target in world
+                        event.sender_id == source and receiver_id == target
+                        for event, receiver_id in zip(sample.events, world, strict=True)
                     )
                 )
-                for world in worlds
+                for world in sample.worlds
             ]
             mean = sum(null) / len(null)
             sd = float(np.std(null, ddof=1)) if len(null) > 1 else 0.0
@@ -405,35 +317,16 @@ class StatisticalSynthesisService:
                     "null_mean": mean,
                     "null_sd": sd,
                     "z_score": (count - mean) / sd if sd else None,
+                    "standardized_score_status": "available" if sd else "unavailable",
+                    "standardized_score_reason": None if sd else "zero_null_variance",
                     "one_sided_p": (extreme + 1) / (len(null) + 1),
+                    "valid_null_draws": len(null),
                     "permutations": len(null),
-                    "random_seed": 42,
+                    "random_seed": NULL_SEED,
                 }
             )
-        distinct_worlds = len(
-            {
-                tuple(world)
-                for world in worlds
-            }
-        )
         return {
-            "status": "available",
-            "null": "receiver_permutation_within_conversation_and_opportunity",
-            "sampling": "whole_proposal_rejection",
-            "preserves": [
-                "sender_sequence",
-                "receiver_event_counts_within_conversation",
-                "conversation",
-                "event_count",
-                "event_time_eligible_receiver_sets",
-            ],
-            "unit": "explicit_reply_event",
-            "accepted_worlds": len(worlds),
-            "distinct_worlds": distinct_worlds,
-            "rejected_proposals": rejected_proposals,
-            "proposal_cap_per_world": proposal_cap_per_world,
-            "excluded": dict(excluded),
-            "opportunity": opportunity,
+            **metadata,
             "tests": tests,
         }
 

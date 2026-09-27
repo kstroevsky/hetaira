@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from sqlalchemy.orm import Session
@@ -41,11 +42,78 @@ def test_network_sequence_artifact_keeps_layers_nulls_and_associational_guards(
     )
     motifs = result["network_motifs"]
     assert motifs["temporal_scope"] == result["temporal_scope"]
-    assert motifs["permutations"] == 100
-    assert motifs["method"] == "target_permutation_preserving_in_out_event_counts"
+    assert motifs["status"] == "unavailable"
+    assert motifs["reason"] == "no_meaningful_counterfactual_variability"
+    assert motifs["permutations"] == 0
+    assert motifs["method"] == "opportunity-receiver-label-permutation-v1"
+    assert motifs["exact_oracle"]["valid_world_count"] == 1
+    assert motifs["conversation_pooling_policy"] == "motifs_counted_within_conversation_then_summed"
     assert result["dialogue_sequences"]["unit"] == "structural_episode"
     assert result["dialogue_sequences"]["temporal_scope"] == result["temporal_scope"]
     assert result["dialogue_sequences"]["outcome_association"]["status"] == "unavailable"
     assert result["hawkes"]["temporal_scope"] == result["snapshot_fit_temporal_scope"]
     assert result["hawkes"]["status"] == "unavailable"
     assert "do not establish influence" in result["guardrail"]
+
+
+def test_network_motifs_use_the_shared_opportunity_constrained_null(
+    db_session: Session, tmp_path: Path
+) -> None:
+    def message(
+        item_id: int,
+        at: str,
+        sender: str,
+        *,
+        reply_to: int | None = None,
+    ) -> dict:
+        item = {
+            "id": item_id,
+            "type": "message",
+            "date": at,
+            "from": sender.upper(),
+            "from_id": sender,
+            "text": f"message {item_id}",
+        }
+        if reply_to is not None:
+            item["reply_to_message_id"] = reply_to
+        return item
+
+    messages = [
+        message(1, "2026-01-01T09:00:00+00:00", "a"),
+        message(2, "2026-01-01T09:01:00+00:00", "b"),
+        message(3, "2026-01-01T09:02:00+00:00", "c"),
+        message(4, "2026-01-01T10:00:00+00:00", "a", reply_to=2),
+        message(5, "2026-01-01T10:01:00+00:00", "b", reply_to=1),
+        message(6, "2026-01-01T10:02:00+00:00", "a", reply_to=3),
+        message(7, "2026-01-01T10:03:00+00:00", "c", reply_to=1),
+        message(8, "2026-01-01T10:04:00+00:00", "b", reply_to=3),
+        message(9, "2026-01-01T10:05:00+00:00", "c", reply_to=2),
+    ]
+    payload = {"id": "motif-null", "name": "Motif null", "messages": messages}
+    path = tmp_path / "motif-null.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    corpus = Corpus(name="Motif null", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects-motif-null").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, path.name, "application/json", "telegram"
+    )
+
+    artifact = NetworkSequenceService(db_session).build(corpus.id)
+    motifs = artifact.payload["network_motifs"]
+
+    assert motifs["status"] == "available"
+    assert motifs["accepted_draws"] == 100
+    assert motifs["permutations"] == 100
+    assert motifs["opportunity"]["opportunity_set_id"]
+    assert motifs["exact_oracle"]["status"] == "available"
+    assert motifs["exact_oracle"]["valid_world_count"] > 1
+    assert motifs["conversation_pooling_policy"] == "motifs_counted_within_conversation_then_summed"
+    assert motifs["motifs"]
+    for result in motifs["motifs"].values():
+        assert result["valid_null_draws"] == 100
+        if result["null_sd"] == 0:
+            assert result["z_score"] is None
+            assert result["standardized_score_reason"] == "zero_null_variance"

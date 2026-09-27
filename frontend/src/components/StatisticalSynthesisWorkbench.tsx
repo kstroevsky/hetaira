@@ -16,7 +16,13 @@ export function StatisticalSynthesisWorkbench({ corpusId }: { corpusId: string }
   return <main className="statistics-workbench" aria-label="Статистический синтез">
     <header><span>PROVISIONAL · ASSOCIATIONAL</span><h1>Null-модели и иерархическая статистика</h1><p>{data.guardrail}</p></header>
     <section className="statistics-grid">
-      <article><h2 className="method-heading">Перестановочные проверки диад <MethodTip tip="permutationTests" /></h2><small>{data.null_models.null ?? data.null_models.reason}</small>
+      <article><h2 className="method-heading">Перестановочные проверки диад <MethodTip tip="permutationTests" /></h2><small>{data.null_models.status} · {data.null_models.null ?? 'null model unavailable'}</small>
+        {data.null_models.reason ? <small>{data.null_models.reason}</small> : null}
+        {typeof data.null_models.accepted_draws === 'number' ? <small>
+          valid {data.null_models.accepted_draws} · distinct {data.null_models.distinct_worlds ?? '—'}
+          {' · '}duplicates {data.null_models.duplicate_draws ?? '—'}
+          {' · '}rejected {data.null_models.rejected_proposals ?? '—'}
+        </small> : null}
         {data.null_models.tests?.slice(0, 12).map((item) => <div key={`${item.source_id}:${item.target_id}`}><strong>{item.source_id.slice(0, 6)} → {item.target_id.slice(0, 6)}</strong><span>z {item.z_score?.toFixed(2) ?? '—'} · p {item.one_sided_p.toFixed(3)}</span></div>)}</article>
       <article><h2 className="method-heading">Иерархическая reply-модель <MethodTip tip="hierarchicalModel" /></h2><small>{data.hierarchical_reply_model.status} · n={data.hierarchical_reply_model.sample_size ?? '—'}</small>
         {Object.entries(data.hierarchical_reply_model.fixed_effects ?? {}).map(([name, value]) => <div key={name}><strong>{name}</strong><span>OR {value.odds_ratio.toFixed(3)}</span></div>)}

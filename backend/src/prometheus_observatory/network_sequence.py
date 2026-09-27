@@ -4,7 +4,6 @@ import hashlib
 import itertools
 import json
 import math
-import random
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from typing import Any
@@ -35,14 +34,20 @@ from .models import (
     PropositionMention,
     PropositionRelation,
     ResponseRelation,
+    RiskSet,
     SnapshotMessageRevision,
     Span,
     Utterance,
     new_id,
 )
+from .null_models import RECEIVER_NULL_VERSION, NullModelEngine
+from .opportunities import OpportunityService
 from .reasoning_graph import ReasoningGraphService
 
-ANALYSIS_VERSION = "network-sequence-dynamics@0.2.0"
+ANALYSIS_VERSION = "network-sequence-dynamics@0.3.0"
+MOTIF_NULL_DRAWS = 100
+MOTIF_NULL_SEED = 42
+MOTIF_NULL_PROPOSAL_CAP = 50_000
 
 
 class NetworkSequenceService:
@@ -70,8 +75,13 @@ class NetworkSequenceService:
         reasoning = self._latest_run(snapshot.id, "reasoning-graph")
         if reasoning is None:
             reasoning = ReasoningGraphService(self.session).create(corpus_id, include_nli=False)
+        opportunity_service = OpportunityService(self.session)
+        opportunity_set = opportunity_service.build(snapshot.id)
         fingerprint = hashlib.sha256(
-            f"{snapshot.id}:{snapshot.manifest_hash}:{foundation.id}:{reasoning.id}:{ANALYSIS_VERSION}".encode()
+            (
+                f"{snapshot.id}:{snapshot.manifest_hash}:{foundation.id}:{reasoning.id}:"
+                f"{opportunity_set.content_hash}:{ANALYSIS_VERSION}"
+            ).encode()
         ).hexdigest()
         existing = self.session.scalar(
             select(AnalyticalArtifact).where(AnalyticalArtifact.fingerprint == fingerprint)
@@ -89,6 +99,10 @@ class NetworkSequenceService:
                 "analysis_version": ANALYSIS_VERSION,
                 "foundation_run_id": foundation.id,
                 "reasoning_run_id": reasoning.id,
+                "opportunity_set_id": opportunity_set.id,
+                "opportunity_set_hash": opportunity_set.content_hash,
+                "motif_null_sampler": RECEIVER_NULL_VERSION,
+                "motif_null_draws": MOTIF_NULL_DRAWS,
                 "fingerprint": fingerprint,
                 "random_seed": 42,
                 "resource_preflight": resource_preflight,
@@ -105,23 +119,33 @@ class NetworkSequenceService:
         )
         self.session.add_all([run, task])
         self.session.flush()
-        self.session.add(
-            DependencyFingerprint(
-                id=new_id(),
-                task_id=task.id,
-                dependency_type="network_sequence_inputs",
-                dependency_key=snapshot.id,
-                fingerprint=fingerprint,
-            )
+        self.session.add_all(
+            [
+                DependencyFingerprint(
+                    id=new_id(),
+                    task_id=task.id,
+                    dependency_type="network_sequence_inputs",
+                    dependency_key=snapshot.id,
+                    fingerprint=fingerprint,
+                ),
+                DependencyFingerprint(
+                    id=new_id(),
+                    task_id=task.id,
+                    dependency_type="opportunity_set",
+                    dependency_key=opportunity_set.id,
+                    fingerprint=opportunity_set.content_hash,
+                ),
+            ]
         )
         messages = self._messages(snapshot.id)
         reply_events = self._reply_events(snapshot.id, messages)
+        risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
         task.progress = 0.2
         layers = self._layers(
             corpus_id, snapshot.id, foundation.id, reasoning.id, messages, reply_events
         )
         task.progress = 0.45
-        motifs = self._motifs(reply_events)
+        motifs = self._motifs(reply_events, risk_sets, opportunity_set)
         task.progress = 0.65
         sequences = self._sequences(foundation.id)
         task.progress = 0.8
@@ -383,51 +407,87 @@ class NetworkSequenceService:
         }
 
     @staticmethod
-    def _motif_counts(edges: list[tuple[str, str]]) -> dict[str, int]:
-        edge_set = {(left, right) for left, right in edges if left != right}
-        reciprocal = sum((right, left) in edge_set for left, right in edge_set) // 2
-        transitive = sum(
-            (left, right) in edge_set and (right, third) in edge_set and (left, third) in edge_set
-            for left, right, third in itertools.permutations(
-                {node for edge in edge_set for node in edge}, 3
+    def _motif_counts(edges: list[tuple[str, str, str]]) -> dict[str, int]:
+        by_conversation: dict[str, set[tuple[str, str]]] = defaultdict(set)
+        for conversation_id, left, right in edges:
+            if left != right:
+                by_conversation[conversation_id].add((left, right))
+        reciprocal = 0
+        transitive = 0
+        for edge_set in by_conversation.values():
+            reciprocal += sum((right, left) in edge_set for left, right in edge_set) // 2
+            vertices = {node for edge in edge_set for node in edge}
+            transitive += sum(
+                (left, right) in edge_set
+                and (right, third) in edge_set
+                and (left, third) in edge_set
+                for left, right, third in itertools.permutations(vertices, 3)
             )
-        )
         return {"reciprocal_dyads": reciprocal, "transitive_triads": transitive}
 
-    def _motifs(self, replies: list[dict[str, Any]]) -> dict[str, Any]:
-        edges = [
-            (event["source"]["sender_id"], event["target"]["sender_id"])
+    def _motifs(
+        self,
+        replies: list[dict[str, Any]],
+        risk_sets: dict[str, RiskSet],
+        opportunity_set,
+    ) -> dict[str, Any]:
+        descriptive_edges = [
+            (
+                event["source"]["conversation_id"],
+                event["source"]["sender_id"],
+                event["target"]["sender_id"],
+            )
             for event in replies
             if event["source"]["sender_id"] and event["target"]["sender_id"]
         ]
-        observed = self._motif_counts(edges)
-        rng = random.Random(42)
-        targets = [right for _left, right in edges]
-        null = []
-        for _index in range(100):
-            shuffled = targets.copy()
-            rng.shuffle(shuffled)
-            null.append(
-                self._motif_counts(
-                    [(edges[index][0], shuffled[index]) for index in range(len(edges))]
-                )
-            )
-        summary = {
-            key: {
+        descriptive = self._motif_counts(descriptive_edges)
+        sample = NullModelEngine.receiver_worlds(
+            replies,
+            risk_sets,
+            opportunity_set,
+            requested_draws=MOTIF_NULL_DRAWS,
+            seed=MOTIF_NULL_SEED,
+            proposal_cap=MOTIF_NULL_PROPOSAL_CAP,
+        )
+        base = {
+            **sample.metadata,
+            "method": RECEIVER_NULL_VERSION,
+            "permutations": len(sample.worlds),
+            "valid_null_draws": len(sample.worlds),
+            "random_seed": MOTIF_NULL_SEED,
+            "event_count": len(sample.events),
+            "observed_descriptive_all_resolved_replies": descriptive,
+            "conversation_pooling_policy": "motifs_counted_within_conversation_then_summed",
+        }
+        if sample.metadata["status"] != "available":
+            return {**base, "motifs": {}}
+
+        observed_edges = [
+            (event.conversation_id, event.sender_id, event.observed_receiver_id)
+            for event in sample.events
+        ]
+        observed = self._motif_counts(observed_edges)
+        null = [
+            self._motif_counts(NullModelEngine.world_edges(sample, world))
+            for world in sample.worlds
+        ]
+        summary = {}
+        for key, value in observed.items():
+            values = [item[key] for item in null]
+            mean = sum(values) / len(values)
+            sd = float(np.std(values, ddof=1)) if len(values) > 1 else 0.0
+            extreme = sum(item >= value for item in values)
+            summary[key] = {
                 "observed": value,
-                "null_mean": sum(item[key] for item in null) / len(null) if null else 0,
-                "null_sd": float(np.std([item[key] for item in null])) if null else 0,
+                "null_mean": mean,
+                "null_sd": sd,
+                "z_score": (value - mean) / sd if sd else None,
+                "standardized_score_status": "available" if sd else "unavailable",
+                "standardized_score_reason": None if sd else "zero_null_variance",
+                "one_sided_p": (extreme + 1) / (len(values) + 1),
+                "valid_null_draws": len(values),
             }
-            for key, value in observed.items()
-        }
-        return {
-            "status": "available" if edges else "unavailable",
-            "method": "target_permutation_preserving_in_out_event_counts",
-            "permutations": 100,
-            "random_seed": 42,
-            "motifs": summary,
-            "event_count": len(edges),
-        }
+        return {**base, "motifs": summary}
 
     def _sequences(self, foundation_run: str) -> dict[str, Any]:
         rows = list(

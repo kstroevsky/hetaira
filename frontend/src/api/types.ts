@@ -361,8 +361,23 @@ export type NetworkSequenceArtifact = {
   }
   network_motifs: {
     status: string
+    reason?: string
+    method?: string
     permutations: number
-    motifs: Record<string, { observed: number; null_mean: number; null_sd: number }>
+    accepted_draws?: number
+    distinct_worlds?: number
+    duplicate_draws?: number
+    block_policy?: string
+    motifs: Record<string, {
+      observed: number
+      null_mean: number
+      null_sd: number
+      z_score?: number | null
+      standardized_score_status?: string
+      standardized_score_reason?: string | null
+      one_sided_p?: number
+      valid_null_draws?: number
+    }>
   }
   dialogue_sequences: {
     status: string
@@ -378,6 +393,14 @@ export type StatisticalSynthesisArtifact = {
   null_models: {
     status: string
     null?: string
+    sampling?: string
+    block_policy?: string
+    accepted_draws?: number
+    attempted_proposals?: number
+    rejected_proposals?: number
+    distinct_worlds?: number
+    duplicate_draws?: number
+    exact_oracle?: Record<string, unknown>
     tests?: Array<{
       source_id: string
       target_id: string
@@ -385,7 +408,10 @@ export type StatisticalSynthesisArtifact = {
       null_mean: number
       null_sd: number
       z_score: number | null
+      standardized_score_status?: string
+      standardized_score_reason?: string | null
       one_sided_p: number
+      valid_null_draws?: number
     }>
     reason?: string
   }

@@ -402,6 +402,41 @@ def capability_inventory() -> CapabilityInventory:
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
+        CapabilityRecord(
+            id="STAT-01-C1",
+            parent_id="NLP-18",
+            source_reference="algorithmic-nlp-continuation-plan.md#STAT-01",
+            audit_ids=["AUD-16", "AUD-22"],
+            intended_behavior=(
+                "Evaluate dyad-count and motif inference against receiver-label null worlds that "
+                "reuse the measured frozen OpportunitySet and preserve declared receiver totals "
+                "without illegal assignments."
+            ),
+            implementation_evidence=[
+                "null_models.py",
+                "statistical_synthesis.py@0.4.0",
+                "network_sequence.py@0.3.0",
+            ],
+            tests=[
+                "test_null_models.py",
+                "test_statistical_synthesis.py",
+                "test_network_sequence.py",
+            ],
+            producer="opportunity-receiver-label-permutation-v1",
+            configuration=(
+                "full-conversation observation block; uniform receiver-label permutation; "
+                "whole-proposal rejection; exact oracle through 10000 distinct proposal worlds; "
+                "finite-sample p-values use actual valid draws"
+            ),
+            dependencies=["OBS-02-B1"],
+            tranche="C",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.BASELINE,
+            evaluation_state=EvaluationState.REFERENCE_EVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
     ]
     dimensions = (
         "implementation_state",
