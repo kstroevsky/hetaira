@@ -746,6 +746,115 @@ export type OutcomeArtifact = {
   guardrails: string[]
 }
 
+export type KnowledgeEvent = {
+  id: string
+  event_type:
+    | 'INTRODUCED'
+    | 'EXPOSED'
+    | 'ACKNOWLEDGED'
+    | 'REUSED'
+    | 'ENDORSED'
+    | 'TRANSMITTED'
+    | 'INCORPORATED_INTO_DECISION'
+  subject_scope: 'CONCEPT_MENTION' | 'PROPOSITION_MENTION'
+  subject_id: string
+  identity_reference: Record<string, unknown>
+  actor_id: string | null
+  source_participant_id: string | null
+  recipient_id: string | null
+  source_message_id: string | null
+  source_revision_id: string | null
+  source_start_codepoint: number | null
+  source_end_codepoint: number | null
+  decision_outcome_object_id: string | null
+  event_at: string
+  observed_at: string
+  exposure_level: 'OBSERVED' | 'LIKELY' | 'POTENTIAL' | 'UNKNOWN'
+  exposure_basis: Record<string, unknown>
+  uncertainty: Record<string, unknown>
+  producer: string
+  review: Record<string, unknown>
+  evidence: Array<Record<string, unknown>>
+  alternatives: Array<Record<string, unknown>>
+}
+
+export type KnowledgeExposureEvidence = {
+  identity_reference: Record<string, unknown>
+  subject_id: string
+  source_message_id: string
+  participant_id: string
+  exposure_level: 'OBSERVED' | 'LIKELY' | 'POTENTIAL' | 'UNKNOWN'
+  concept_exposure_level: 'OBSERVED' | 'LIKELY' | 'POTENTIAL' | 'UNKNOWN'
+  basis: string
+  concept_read_status: 'UNKNOWN' | string
+  creates_exposed_event: boolean
+  read_receipt_claim: boolean
+  endorsement_claim: boolean
+  reply_message_id?: string
+  relation_id?: string
+}
+
+export type KnowledgeUptakeSummary = {
+  identity_reference: Record<string, unknown>
+  introduced_event_id: string
+  population_definition: string
+  observation_horizon: {
+    start_at: string | null
+    censor_at: string | null
+    basis: string
+  }
+  prior_uptake_exclusion: string
+  censoring: {
+    policy: string
+    unknown_prior_history_retained: boolean
+  }
+  uptake_event: 'REUSED'
+  strata: Array<{
+    exposure_level: 'OBSERVED' | 'LIKELY' | 'POTENTIAL' | 'UNKNOWN'
+    denominator: number
+    first_uptake: number
+    repeat_uptake: number
+    first_uptake_rate: number | null
+    rate_semantics: string
+  }>
+}
+
+export type KnowledgeTrace = {
+  identity_reference: Record<string, unknown>
+  events: KnowledgeEvent[]
+  opportunities_and_exposure: KnowledgeExposureEvidence[]
+  gaps: string[]
+  alternatives: Array<Record<string, unknown>>
+}
+
+export type KnowledgeFlowArtifact = {
+  schema: 'hetaira.knowledge-flow.v1'
+  analysis_version: string
+  run: Run & { snapshot_id: string }
+  validity_report: {
+    scientific_validity?: string
+    promotion_disposition?: string
+    unavailable_reasons?: string[]
+    [key: string]: unknown
+  }
+  dependencies: {
+    segmentation_run_id: string
+    segmentation_fingerprint: string
+    semantic_identity_run_id: string
+    semantic_identity_state_hash: string
+    opportunity_set_id: string
+    opportunity_set_hash: string
+    outcome_run_id: string | null
+  }
+  event_types: KnowledgeEvent['event_type'][]
+  exposure_levels: Array<'OBSERVED' | 'LIKELY' | 'POTENTIAL' | 'UNKNOWN'>
+  events: KnowledgeEvent[]
+  exposure_evidence: KnowledgeExposureEvidence[]
+  traces: KnowledgeTrace[]
+  uptake_summaries: KnowledgeUptakeSummary[]
+  guardrails: string[]
+}
+
 export type SemanticStateArtifact = {
   artifact_id: string
   content_hash: string

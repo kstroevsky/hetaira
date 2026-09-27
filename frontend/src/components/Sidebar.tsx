@@ -18,6 +18,7 @@ import {
   Fingerprint,
   Waypoints,
   ListChecks,
+  Share2,
 } from 'lucide-react'
 
 const items = [
@@ -30,6 +31,7 @@ const items = [
   { label: 'Идентичность', icon: Fingerprint },
   { label: 'Позиции', icon: Waypoints },
   { label: 'Исходы', icon: ListChecks },
+  { label: 'Потоки знаний', icon: Share2 },
   { label: 'Динамика', icon: Activity },
   { label: 'Состояния', icon: Activity },
   { label: 'Сети', icon: Network },

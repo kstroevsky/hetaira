@@ -1438,6 +1438,45 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .outcome-validity { display: flex; flex-wrap: wrap; gap: 7px 14px; margin: 0 26px 20px; border: 1px solid #e7d5a5; padding: 10px 12px; background: #fff8eb; }
 .outcome-validity strong { font-size: 10px; }
 .outcome-validity span, .outcome-validity small { color: var(--slate-500); font-size: 8px; }
+.knowledge-workbench { min-height: 0; overflow: auto; background: #f7f8fb; }
+.knowledge-workbench > header { display: flex; align-items: start; justify-content: space-between; gap: 16px; padding: 22px 26px; border-bottom: 1px solid var(--slate-200); background: #fff; }
+.knowledge-workbench > header span, .knowledge-section-title span { color: var(--violet); font: 9px ui-monospace, monospace; }
+.knowledge-workbench h1 { margin: 5px 0; }
+.knowledge-workbench > header p { max-width: 880px; margin: 0; color: var(--slate-500); font-size: 11px; }
+.knowledge-empty { display: grid; place-content: center; justify-items: start; gap: 14px; padding: 24px; }
+.knowledge-empty > header { padding: 0; border: 0; background: transparent; }
+.knowledge-contract { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 14px 26px 0; border: 1px solid #d9d0ef; padding: 10px 12px; background: #f7f4ff; }
+.knowledge-contract strong { color: var(--violet); font-size: 10px; }
+.knowledge-contract span { color: var(--slate-500); font-size: 9px; }
+.knowledge-section { margin: 14px 26px; border: 1px solid var(--slate-200); background: #fff; }
+.knowledge-section-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--slate-200); }
+.knowledge-section-title h2 { margin: 3px 0 0; font-size: 13px; }
+.knowledge-section-title small { color: var(--slate-500); font-size: 9px; }
+.knowledge-trace-list, .knowledge-uptake-list { display: grid; gap: 10px; padding: 10px; }
+.knowledge-trace, .knowledge-uptake-card { border: 1px solid var(--slate-200); background: #fff; }
+.knowledge-trace > header, .knowledge-uptake-card > header { display: flex; justify-content: space-between; gap: 10px; padding: 9px 10px; border-bottom: 1px solid var(--slate-200); }
+.knowledge-trace > header strong, .knowledge-uptake-card > header strong { font-size: 10px; }
+.knowledge-trace > header small, .knowledge-uptake-card > header small { color: var(--slate-500); font-size: 8px; }
+.knowledge-event-chain { display: flex; gap: 6px; overflow: auto; padding: 9px 10px; border-bottom: 1px solid var(--slate-200); }
+.knowledge-event-chain > div { display: grid; min-width: 150px; gap: 2px; border: 1px solid var(--slate-200); padding: 7px 8px; background: #f7f8fb; }
+.knowledge-event-chain b { font-size: 9px; }
+.knowledge-event-chain span, .knowledge-event-chain small { color: var(--slate-500); font-size: 8px; }
+.knowledge-trace > section { padding: 8px 10px; border-top: 1px solid var(--slate-200); }
+.knowledge-trace > section:first-of-type { border-top: 0; }
+.knowledge-trace > section strong { font-size: 9px; }
+.knowledge-trace > section p { display: grid; gap: 2px; margin: 5px 0 0; color: var(--slate-600); font-size: 9px; }
+.knowledge-trace > section p small { color: var(--slate-500); font-size: 8px; }
+.knowledge-gaps { background: #fff8eb; }
+.knowledge-strata { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 1px; background: var(--slate-200); }
+.knowledge-strata > div { display: grid; gap: 2px; padding: 8px; background: #fff; }
+.knowledge-strata b { font-size: 9px; }
+.knowledge-strata span, .knowledge-strata small { color: var(--slate-500); font-size: 8px; }
+.knowledge-uptake-card > p, .knowledge-uptake-card > small { display: block; margin: 0; padding: 8px 10px 0; color: var(--slate-500); font-size: 8px; }
+.knowledge-uptake-card > small:last-child { padding-bottom: 9px; }
+.knowledge-unavailable { margin: 0; padding: 10px 12px; color: var(--slate-500); font: 9px ui-monospace, monospace; }
+.knowledge-validity { display: flex; flex-wrap: wrap; gap: 7px 14px; margin: 0 26px 20px; border: 1px solid #e7d5a5; padding: 10px 12px; background: #fff8eb; }
+.knowledge-validity strong { font-size: 10px; }
+.knowledge-validity span, .knowledge-validity small { color: var(--slate-500); font-size: 8px; }
 
 @media (max-width: 1250px) {
   :root { --sidebar-width: 76px; }
@@ -1531,6 +1570,9 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   .outcome-contract, .outcome-review, .outcome-goals, .outcome-validity { margin-inline: 10px; }
   .outcome-grid { grid-template-columns: minmax(0, 1fr); padding: 10px; }
   .outcome-controls { grid-template-columns: minmax(0, 1fr); }
+  .knowledge-workbench > header { padding: 14px; }
+  .knowledge-contract, .knowledge-section, .knowledge-validity { margin-inline: 10px; }
+  .knowledge-strata { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .state-grid .state-wide, .experimental-grid .experimental-wide, .recovery-wide { grid-column: auto; }
   .recovery-scenario, .recovery-report { grid-template-columns: minmax(0, 1fr); }
   .recovery-report dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }

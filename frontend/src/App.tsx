@@ -17,6 +17,7 @@ import { SemanticStateWorkbench } from './components/SemanticStateWorkbench'
 import { SemanticIdentityWorkbench } from './components/SemanticIdentityWorkbench'
 import { StanceTrajectoryWorkbench } from './components/StanceTrajectoryWorkbench'
 import { OutcomeWorkbench } from './components/OutcomeWorkbench'
+import { KnowledgeFlowWorkbench } from './components/KnowledgeFlowWorkbench'
 import { NetworkSequenceWorkbench } from './components/NetworkSequenceWorkbench'
 import { StatisticalSynthesisWorkbench } from './components/StatisticalSynthesisWorkbench'
 import { ExperimentalDynamicsWorkbench } from './components/ExperimentalDynamicsWorkbench'
@@ -161,6 +162,8 @@ function AppWorkspace() {
           <StanceTrajectoryWorkbench corpusId={corpus.id} />
         ) : activeNav === 'Исходы' ? (
           <OutcomeWorkbench corpusId={corpus.id} />
+        ) : activeNav === 'Потоки знаний' ? (
+          <KnowledgeFlowWorkbench corpusId={corpus.id} />
         ) : activeNav === 'Динамика' ? (
           <InteractionDynamicsWorkbench corpusId={corpus.id} />
         ) : activeNav === 'Состояния' ? (

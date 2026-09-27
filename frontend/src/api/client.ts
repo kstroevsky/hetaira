@@ -20,6 +20,7 @@ import type {
   StatisticalSynthesisArtifact,
   ExperimentalDynamicsArtifact,
   InteractionDynamicsArtifact,
+  KnowledgeFlowArtifact,
   Microscope,
   ObservatoryOverview,
   EpisodeMicroscope,
@@ -396,6 +397,64 @@ export function createOutcomeRun(
 
 export function fetchOutcomes(corpusId: string): Promise<OutcomeArtifact> {
   return request(`/api/corpora/${corpusId}/outcomes`)
+}
+
+export function createKnowledgeFlowRun(
+  corpusId: string,
+  payload: {
+    snapshot_id?: string
+    segmentation_run_id?: string
+    semantic_identity_run_id?: string
+    outcome_run_id?: string
+  } = {},
+): Promise<KnowledgeFlowArtifact> {
+  return request(`/api/corpora/${corpusId}/knowledge-flow-runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchKnowledgeFlow(corpusId: string): Promise<KnowledgeFlowArtifact> {
+  return request(`/api/corpora/${corpusId}/knowledge-flow`)
+}
+
+export function createKnowledgeEvent(
+  corpusId: string,
+  payload: {
+    run_id: string
+    event_type:
+      | 'INTRODUCED'
+      | 'EXPOSED'
+      | 'ACKNOWLEDGED'
+      | 'REUSED'
+      | 'ENDORSED'
+      | 'TRANSMITTED'
+      | 'INCORPORATED_INTO_DECISION'
+    subject_scope: 'CONCEPT_MENTION' | 'PROPOSITION_MENTION'
+    subject_id: string
+    reviewer: string
+    review_state?: 'CONFIRMED' | 'DISPUTED' | 'REJECTED' | 'ABSTAIN'
+    actor_id?: string
+    source_participant_id?: string
+    recipient_id?: string
+    source_revision_id?: string
+    source_start_codepoint?: number
+    source_end_codepoint?: number
+    decision_outcome_object_id?: string
+    event_at?: string
+    exposure_level?: 'OBSERVED' | 'LIKELY' | 'POTENTIAL' | 'UNKNOWN'
+    exposure_basis?: Record<string, unknown>
+    evidence?: Array<Record<string, unknown>>
+    uncertainty?: Record<string, unknown>
+    alternatives?: Array<Record<string, unknown>>
+  },
+): Promise<KnowledgeFlowArtifact> {
+  return request(`/api/corpora/${corpusId}/knowledge-events`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
 }
 
 export function appendOutcomeEvent(
