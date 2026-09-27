@@ -1876,6 +1876,19 @@ def next_blind_reference_item(
         raise HTTPException(422, str(error)) from error
 
 
+@router.post("/reference-drift-protocols/{protocol_id}/advance")
+def advance_reference_drift_protocol(
+    protocol_id: str,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return AnnotationWorkbenchService(session).advance_reference_drift_protocol(protocol_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
 @router.get(
     "/reference-drift-protocols/{protocol_id}/pairs/{repeated_judgment_id}"
 )
@@ -1919,6 +1932,9 @@ def finalize_reference_drift_check(
         "protocol_id": check.protocol_id,
         "original_judgment_id": check.original_judgment_id,
         "repeated_judgment_id": check.repeated_judgment_id,
+        "cycle_index": check.cycle_index,
+        "scheduled_repeat_after": check.scheduled_repeat_after,
+        "scheduled_repeat_before": check.scheduled_repeat_before,
         "washout_period_seconds": check.washout_period_seconds,
         "original_codebook_version": check.original_codebook_version,
         "repeated_codebook_version": check.repeated_codebook_version,
@@ -1927,6 +1943,7 @@ def finalize_reference_drift_check(
         "eligibility_status": check.eligibility_status,
         "exact_match": check.exact_match,
         "endpoint_match": check.endpoint_match,
+        "eligibility_reasons": check.eligibility_reasons or [],
         "disagreement_reason": check.disagreement_reason,
         "repeated_submitted_at": check.repeated_submitted_at,
         "content_hash": check.content_hash,

@@ -5,7 +5,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 20, "PARTIAL": 17}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 21, "PARTIAL": 16}
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.implementation_state == "PARTIAL"
@@ -156,7 +156,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     ]
     reference_drift = next(record for record in inventory.children if record.id == "REF-03-D1")
     assert reference_drift.tranche == "D"
-    assert reference_drift.implementation_state == "PARTIAL"
+    assert reference_drift.implementation_state == "IMPLEMENTED"
     assert reference_drift.evaluation_state == "UNEVALUATED"
     assert reference_drift.promotion_state == "PROVISIONAL"
     split_policy = next(record for record in inventory.children if record.id == "REF-04-D1")

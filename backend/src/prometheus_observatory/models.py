@@ -690,6 +690,39 @@ class ReferenceDriftProtocol(Base, Timestamped):
     frozen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class ReferenceDriftAssignment(Base, Timestamped):
+    __tablename__ = "reference_drift_assignments"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    protocol_id: Mapped[str] = mapped_column(
+        ForeignKey("reference_drift_protocols.id", ondelete="RESTRICT"), index=True
+    )
+    cycle_index: Mapped[int] = mapped_column(Integer, index=True)
+    original_judgment_id: Mapped[str] = mapped_column(
+        ForeignKey("gold_task_judgments.id", ondelete="RESTRICT"), index=True
+    )
+    repeat_annotation_set_id: Mapped[str] = mapped_column(
+        ForeignKey("annotation_sets.id", ondelete="RESTRICT"), index=True
+    )
+    repeat_unit_id: Mapped[str] = mapped_column(
+        ForeignKey("annotation_units.id", ondelete="RESTRICT"), index=True
+    )
+    repeated_judgment_id: Mapped[str] = mapped_column(
+        ForeignKey("gold_task_judgments.id", ondelete="RESTRICT"), unique=True, index=True
+    )
+    original_annotator_identity: Mapped[str] = mapped_column(String(240), index=True)
+    scheduled_repeat_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    scheduled_repeat_before: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    __table_args__ = (
+        UniqueConstraint(
+            "protocol_id",
+            "cycle_index",
+            "original_judgment_id",
+            name="uq_reference_drift_assignment_cycle_original",
+        ),
+    )
+
+
 class ReferenceDriftCheck(Base, Timestamped):
     __tablename__ = "reference_drift_checks"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -702,6 +735,13 @@ class ReferenceDriftCheck(Base, Timestamped):
     repeated_judgment_id: Mapped[str | None] = mapped_column(
         ForeignKey("gold_task_judgments.id", ondelete="RESTRICT"), index=True
     )
+    cycle_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    scheduled_repeat_after: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    scheduled_repeat_before: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     washout_period_seconds: Mapped[int] = mapped_column(Integer)
     original_codebook_version: Mapped[str] = mapped_column(String(160))
     repeated_codebook_version: Mapped[str | None] = mapped_column(String(160))
@@ -710,6 +750,7 @@ class ReferenceDriftCheck(Base, Timestamped):
     eligibility_status: Mapped[str] = mapped_column(String(24), index=True)
     exact_match: Mapped[bool | None] = mapped_column(Boolean)
     endpoint_match: Mapped[bool | None] = mapped_column(Boolean)
+    eligibility_reasons: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     disagreement_reason: Mapped[str | None] = mapped_column(Text)
     repeated_submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
@@ -1851,6 +1892,7 @@ IMMUTABLE_MODELS = (
     KnowledgeEvent,
     SplitUnitPolicy,
     ReferenceDriftProtocol,
+    ReferenceDriftAssignment,
     ReferenceDriftCheck,
     ChronologicalEvaluationManifest,
     ChronologicalEvaluationResult,

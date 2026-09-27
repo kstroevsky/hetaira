@@ -1089,23 +1089,29 @@ def capability_inventory() -> CapabilityInventory:
             ),
             implementation_evidence=[
                 "ReferenceDriftProtocol",
+                "ReferenceDriftAssignment",
                 "ReferenceDriftCheck",
                 "AnnotationWorkbenchService.create_reference_drift_protocol",
+                "AnnotationWorkbenchService.advance_reference_drift_protocol",
                 "GET /api/annotation-sets/{annotation_set_id}/blind-queue/next",
+                "POST /api/reference-drift-protocols/{protocol_id}/advance",
+                "POST /api/reference-drift-protocols/{protocol_id}/missed-checks",
                 "GET /api/reference-drift-protocols/{protocol_id}/summary",
             ],
             tests=["test_reference_reliability.py"],
             producer="reference-drift@0.1.0",
             configuration=(
                 "pilot-selected sentinel size, washout and cadence have no defaults; sentinel "
-                "repeats reuse exact source revision/context in the ordinary blind judgment path; "
-                "held-out test units are excluded; repeats never count as another independent "
-                "reviewer, extra gold or validation evidence"
+                "assignments are materialized per cadence cycle and only the current cycle is "
+                "eligible for the ordinary blind judgment path; repeats reuse exact source "
+                "revision/context; expired scheduled assignments are retained as immutable "
+                "INCOMPLETE checks; held-out test units are excluded; repeats never count as "
+                "another independent reviewer, extra gold or validation evidence"
             ),
             dependencies=["REF-01", "REF-02"],
             tranche="D",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,

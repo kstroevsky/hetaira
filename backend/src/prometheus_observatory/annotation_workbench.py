@@ -32,6 +32,7 @@ from .models import (
     Message,
     MessageRevision,
     Participant,
+    ReferenceDriftAssignment,
     ReferenceDriftCheck,
     ReferenceDriftProtocol,
     SegmentationMembership,
@@ -769,6 +770,7 @@ class AnnotationWorkbenchService:
         self.session.flush()
 
         sentinel_manifest: list[dict[str, Any]] = []
+        first_cycle_end = first_repeat_after + timedelta(seconds=cadence_seconds)
         for ordinal, ((source_unit_id, annotator), group_judgments) in enumerate(selected):
             source_unit = source_units[source_unit_id]
             repeat_unit = AnnotationUnit(
@@ -801,6 +803,11 @@ class AnnotationWorkbenchService:
                         "codebook_version": repeated_codebook_version,
                         "codebook_artifact_hash": repeated_artifact_hash,
                         "judgment_protocol": "blind_repeat_v1",
+                        "reference_drift_protocol_id": protocol_id,
+                        "original_judgment_id": original.id,
+                        "cycle_index": 0,
+                        "scheduled_repeat_after": first_repeat_after.isoformat(),
+                        "scheduled_repeat_before": first_cycle_end.isoformat(),
                     },
                 )
                 self.session.add(repeat_judgment)
@@ -861,8 +868,345 @@ class AnnotationWorkbenchService:
             frozen_at=self._now(),
         )
         self.session.add(protocol)
+        # Persist the frozen protocol and its cycle-0 repeat judgments before the
+        # assignment rows that reference both. SQLite does not reliably derive
+        # flush ordering here from scalar foreign-key ids alone.
+        self.session.flush()
+        for entry in sentinel_manifest:
+            for pair in entry["judgment_pairs"]:
+                assignment_payload = {
+                    "protocol_id": protocol.id,
+                    "cycle_index": 0,
+                    "original_judgment_id": pair["original_judgment_id"],
+                    "repeat_annotation_set_id": repeat_set.id,
+                    "repeat_unit_id": entry["repeat_unit_id"],
+                    "repeated_judgment_id": pair["repeat_judgment_id"],
+                    "original_annotator_identity": entry["original_annotator_identity"],
+                    "scheduled_repeat_after": first_repeat_after.isoformat(),
+                    "scheduled_repeat_before": first_cycle_end.isoformat(),
+                }
+                self.session.add(
+                    ReferenceDriftAssignment(
+                        id=new_id(),
+                        protocol_id=protocol.id,
+                        cycle_index=0,
+                        original_judgment_id=str(pair["original_judgment_id"]),
+                        repeat_annotation_set_id=repeat_set.id,
+                        repeat_unit_id=str(entry["repeat_unit_id"]),
+                        repeated_judgment_id=str(pair["repeat_judgment_id"]),
+                        original_annotator_identity=str(entry["original_annotator_identity"]),
+                        scheduled_repeat_after=first_repeat_after,
+                        scheduled_repeat_before=first_cycle_end,
+                        content_hash=hashlib.sha256(
+                            json.dumps(
+                                assignment_payload,
+                                sort_keys=True,
+                                separators=(",", ":"),
+                            ).encode()
+                        ).hexdigest(),
+                    )
+                )
         self.session.commit()
         return protocol
+
+    def advance_reference_drift_protocol(
+        self,
+        protocol_id: str,
+        *,
+        at: datetime | None = None,
+    ) -> dict[str, Any]:
+        protocol = self.session.get(ReferenceDriftProtocol, protocol_id)
+        if protocol is None:
+            raise LookupError("reference drift protocol not found")
+        now = at or self._now()
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("reference drift advance time must include a timezone")
+        now = now.astimezone(UTC)
+        missed = self.record_missed_reference_drift_checks(protocol.id, at=now)
+        cycle_index = self._reference_drift_cycle_index(protocol, now)
+        if cycle_index is None:
+            return {
+                "protocol_id": protocol.id,
+                "status": "NOT_STARTED",
+                "cycle_index": None,
+                "scheduled_repeat_after": None,
+                "scheduled_repeat_before": None,
+                "assignments_created": 0,
+                "assignments_available": 0,
+                "missed_checks_created": len(missed),
+            }
+        before = len(self._reference_drift_assignments(protocol.id, cycle_index))
+        assignments = self._materialize_reference_drift_cycle(protocol, cycle_index)
+        scheduled_after, scheduled_before = self._reference_drift_cycle_bounds(
+            protocol, cycle_index
+        )
+        return {
+            "protocol_id": protocol.id,
+            "status": "ACTIVE_CYCLE",
+            "cycle_index": cycle_index,
+            "scheduled_repeat_after": scheduled_after,
+            "scheduled_repeat_before": scheduled_before,
+            "assignments_created": len(assignments) - before,
+            "assignments_available": len(assignments),
+            "missed_checks_created": len(missed),
+        }
+
+    def _materialize_reference_drift_cycle(
+        self,
+        protocol: ReferenceDriftProtocol,
+        cycle_index: int,
+    ) -> list[ReferenceDriftAssignment]:
+        if cycle_index < 0:
+            raise ValueError("reference drift cycle index cannot be negative")
+        existing = self._reference_drift_assignments(protocol.id, cycle_index)
+        if existing:
+            return existing
+        scheduled_after, scheduled_before = self._reference_drift_cycle_bounds(
+            protocol, cycle_index
+        )
+        if cycle_index == 0:
+            for entry in protocol.sentinel_manifest:
+                for pair in entry.get("judgment_pairs", []):
+                    repeated = self.session.get(
+                        GoldTaskJudgment, str(pair["repeat_judgment_id"])
+                    )
+                    if repeated is None:
+                        raise RuntimeError("initial reference drift repeat judgment is missing")
+                    self._add_reference_drift_assignment(
+                        protocol=protocol,
+                        cycle_index=0,
+                        original_judgment_id=str(pair["original_judgment_id"]),
+                        repeat_annotation_set_id=repeated.annotation_set_id,
+                        repeat_unit_id=repeated.unit_id,
+                        repeated_judgment_id=repeated.id,
+                        original_annotator_identity=str(
+                            entry["original_annotator_identity"]
+                        ),
+                        scheduled_after=scheduled_after,
+                        scheduled_before=scheduled_before,
+                    )
+            self.session.commit()
+            return self._reference_drift_assignments(protocol.id, cycle_index)
+
+        source_set = self._set(protocol.source_annotation_set_id)
+        snapshot = self.session.get(CorpusSnapshot, source_set.snapshot_id)
+        if snapshot is None:
+            raise LookupError("reference set snapshot not found")
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot,
+            "reference-drift-repeat",
+            effective_input_count=len(protocol.sentinel_manifest),
+            effective_input_unit="annotation_unit_annotator_groups",
+            effective_input_basis="scheduled_reference_drift_repeat_cycle",
+        )
+        original_judgments = {
+            str(pair["original_judgment_id"]): original
+            for entry in protocol.sentinel_manifest
+            for pair in entry.get("judgment_pairs", [])
+            if (
+                original := self.session.get(
+                    GoldTaskJudgment, str(pair["original_judgment_id"])
+                )
+            )
+            is not None
+        }
+        expected_originals = sum(
+            len(entry.get("judgment_pairs", [])) for entry in protocol.sentinel_manifest
+        )
+        if len(original_judgments) != expected_originals:
+            raise RuntimeError("reference drift source judgment is missing")
+        repeat_run = AnalysisRun(
+            id=new_id(),
+            snapshot_id=source_set.snapshot_id,
+            run_type="reference-drift-repeat",
+            status=RunStatus.RUNNING,
+            progress=0,
+            configuration={
+                "purpose": "blinded_reference_drift_repeat",
+                "source_annotation_set_id": source_set.id,
+                "reference_drift_protocol_id": protocol.id,
+                "cycle_index": cycle_index,
+                "scheduled_repeat_after": scheduled_after.isoformat(),
+                "scheduled_repeat_before": scheduled_before.isoformat(),
+                "repeated_codebook_key": protocol.repeated_codebook_key,
+                "repeated_codebook_version": protocol.repeated_codebook_version,
+                "repeated_codebook_artifact_hash": protocol.repeated_codebook_artifact_hash,
+                "resource_preflight": resource_preflight,
+            },
+            started_at=self._now(),
+        )
+        repeat_set = AnnotationSet(
+            id=new_id(),
+            corpus_id=source_set.corpus_id,
+            snapshot_id=source_set.snapshot_id,
+            analysis_run_id=repeat_run.id,
+            name=f"internal-reference-drift-{protocol.id}-cycle-{cycle_index}",
+            language=source_set.language,
+            codebook_key=protocol.repeated_codebook_key,
+            codebook_version=protocol.repeated_codebook_version,
+            codebook_artifact_hash=protocol.repeated_codebook_artifact_hash,
+            status="draft",
+            target_size=len(protocol.sentinel_manifest),
+            sampling_spec={
+                "purpose": "reference_drift_repeat",
+                "hidden_from_reference_listing": True,
+                "judgment_protocol": "blind_repeat_v1",
+                "required_tasks": sorted(
+                    {judgment.task for judgment in original_judgments.values()}
+                ),
+                "context_policy": source_set.sampling_spec.get("context_policy", {}),
+                "source_annotation_set_id": source_set.id,
+                "reference_drift_protocol_id": protocol.id,
+                "cycle_index": cycle_index,
+                "scheduled_repeat_after": scheduled_after.isoformat(),
+                "scheduled_repeat_before": scheduled_before.isoformat(),
+                "split_policy_required": False,
+                "split_policy_state": "not_applicable_sentinel_repeat",
+                "evaluation_eligible": False,
+            },
+        )
+        self.session.add_all([repeat_run, repeat_set])
+        self.session.flush()
+        for ordinal, entry in enumerate(protocol.sentinel_manifest):
+            source_unit = self.session.get(AnnotationUnit, str(entry["source_unit_id"]))
+            if source_unit is None:
+                raise RuntimeError("reference drift source unit is missing")
+            repeat_unit = AnnotationUnit(
+                id=new_id(),
+                annotation_set_id=repeat_set.id,
+                object_type=source_unit.object_type,
+                object_id=source_unit.object_id,
+                revision_id=source_unit.revision_id,
+                group_id=source_unit.group_id,
+                ordinal=ordinal,
+                split="development",
+                strata=dict(source_unit.strata),
+                status="pending",
+            )
+            self.session.add(repeat_unit)
+            self.session.flush()
+            for pair in entry.get("judgment_pairs", []):
+                original = original_judgments[str(pair["original_judgment_id"])]
+                repeated = GoldTaskJudgment(
+                    id=new_id(),
+                    annotation_set_id=repeat_set.id,
+                    unit_id=repeat_unit.id,
+                    task=original.task,
+                    slot="A",
+                    stage="drift_repeat_blind",
+                    status="NOT_ANNOTATED",
+                    provenance={
+                        "snapshot_id": repeat_set.snapshot_id,
+                        "codebook_key": protocol.repeated_codebook_key,
+                        "codebook_version": protocol.repeated_codebook_version,
+                        "codebook_artifact_hash": protocol.repeated_codebook_artifact_hash,
+                        "judgment_protocol": "blind_repeat_v1",
+                        "reference_drift_protocol_id": protocol.id,
+                        "original_judgment_id": original.id,
+                        "cycle_index": cycle_index,
+                        "scheduled_repeat_after": scheduled_after.isoformat(),
+                        "scheduled_repeat_before": scheduled_before.isoformat(),
+                    },
+                )
+                self.session.add(repeated)
+                self.session.flush()
+                self._add_reference_drift_assignment(
+                    protocol=protocol,
+                    cycle_index=cycle_index,
+                    original_judgment_id=original.id,
+                    repeat_annotation_set_id=repeat_set.id,
+                    repeat_unit_id=repeat_unit.id,
+                    repeated_judgment_id=repeated.id,
+                    original_annotator_identity=str(entry["original_annotator_identity"]),
+                    scheduled_after=scheduled_after,
+                    scheduled_before=scheduled_before,
+                )
+        self.session.commit()
+        return self._reference_drift_assignments(protocol.id, cycle_index)
+
+    def _add_reference_drift_assignment(
+        self,
+        *,
+        protocol: ReferenceDriftProtocol,
+        cycle_index: int,
+        original_judgment_id: str,
+        repeat_annotation_set_id: str,
+        repeat_unit_id: str,
+        repeated_judgment_id: str,
+        original_annotator_identity: str,
+        scheduled_after: datetime,
+        scheduled_before: datetime,
+    ) -> ReferenceDriftAssignment:
+        payload = {
+            "protocol_id": protocol.id,
+            "cycle_index": cycle_index,
+            "original_judgment_id": original_judgment_id,
+            "repeat_annotation_set_id": repeat_annotation_set_id,
+            "repeat_unit_id": repeat_unit_id,
+            "repeated_judgment_id": repeated_judgment_id,
+            "original_annotator_identity": original_annotator_identity,
+            "scheduled_repeat_after": scheduled_after.isoformat(),
+            "scheduled_repeat_before": scheduled_before.isoformat(),
+        }
+        assignment = ReferenceDriftAssignment(
+            id=new_id(),
+            protocol_id=protocol.id,
+            cycle_index=cycle_index,
+            original_judgment_id=original_judgment_id,
+            repeat_annotation_set_id=repeat_annotation_set_id,
+            repeat_unit_id=repeat_unit_id,
+            repeated_judgment_id=repeated_judgment_id,
+            original_annotator_identity=original_annotator_identity,
+            scheduled_repeat_after=scheduled_after,
+            scheduled_repeat_before=scheduled_before,
+            content_hash=hashlib.sha256(
+                json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest(),
+        )
+        self.session.add(assignment)
+        return assignment
+
+    def _reference_drift_assignments(
+        self,
+        protocol_id: str,
+        cycle_index: int,
+    ) -> list[ReferenceDriftAssignment]:
+        return list(
+            self.session.scalars(
+                select(ReferenceDriftAssignment)
+                .where(
+                    ReferenceDriftAssignment.protocol_id == protocol_id,
+                    ReferenceDriftAssignment.cycle_index == cycle_index,
+                )
+                .order_by(
+                    ReferenceDriftAssignment.repeat_unit_id,
+                    ReferenceDriftAssignment.original_judgment_id,
+                )
+            )
+        )
+
+    @staticmethod
+    def _reference_drift_cycle_bounds(
+        protocol: ReferenceDriftProtocol,
+        cycle_index: int,
+    ) -> tuple[datetime, datetime]:
+        if cycle_index < 0:
+            raise ValueError("reference drift cycle index cannot be negative")
+        scheduled_after = AnnotationWorkbenchService._utc(
+            protocol.first_repeat_after
+        ) + timedelta(seconds=protocol.cadence_seconds * cycle_index)
+        return scheduled_after, scheduled_after + timedelta(seconds=protocol.cadence_seconds)
+
+    @staticmethod
+    def _reference_drift_cycle_index(
+        protocol: ReferenceDriftProtocol,
+        at: datetime,
+    ) -> int | None:
+        first_repeat_after = AnnotationWorkbenchService._utc(protocol.first_repeat_after)
+        if at < first_repeat_after:
+            return None
+        elapsed_seconds = (at - first_repeat_after).total_seconds()
+        return int(elapsed_seconds // protocol.cadence_seconds)
 
     def next_blind_reference_item(
         self,
@@ -891,26 +1235,54 @@ class AnnotationWorkbenchService:
             )
         )
         for protocol in protocols:
-            for entry in protocol.sentinel_manifest:
-                if entry.get("original_annotator_identity") != annotator:
-                    continue
-                repeat_unit_id = str(entry["repeat_unit_id"])
-                if unit_ids is not None and repeat_unit_id not in unit_ids:
-                    continue
-                pending = (
-                    self.session.scalar(
-                        select(func.count())
-                        .select_from(GoldTaskJudgment)
-                        .where(
-                            GoldTaskJudgment.unit_id == repeat_unit_id,
-                            GoldTaskJudgment.status == "NOT_ANNOTATED",
+            cycle_index = self._reference_drift_cycle_index(protocol, now)
+            if cycle_index is None:
+                continue
+            assignments = self._reference_drift_assignments(protocol.id, cycle_index)
+            if cycle_index == 0 and not assignments:
+                for entry in protocol.sentinel_manifest:
+                    if entry.get("original_annotator_identity") != annotator:
+                        continue
+                    source_unit_id = str(entry["source_unit_id"])
+                    if unit_ids is not None and source_unit_id not in unit_ids:
+                        continue
+                    repeat_unit_id = str(entry["repeat_unit_id"])
+                    pending = any(
+                        (
+                            repeated := self.session.get(
+                                GoldTaskJudgment, str(pair["repeat_judgment_id"])
+                            )
                         )
+                        is not None
+                        and repeated.status == "NOT_ANNOTATED"
+                        for pair in entry.get("judgment_pairs", [])
                     )
-                    or 0
-                )
-                if not pending:
+                    if not pending:
+                        continue
+                    context = self.unit_context(repeat_unit_id, "A")
+                    return {
+                        key: value
+                        for key, value in context.items()
+                        if key not in {"annotation_set_id", "split", "strata"}
+                    }
+            for assignment in assignments:
+                if assignment.original_annotator_identity != annotator:
                     continue
-                context = self.unit_context(repeat_unit_id, "A")
+                original = self.session.get(
+                    GoldTaskJudgment, assignment.original_judgment_id
+                )
+                if original is None:
+                    raise RuntimeError("reference drift source judgment is missing")
+                if unit_ids is not None and original.unit_id not in unit_ids:
+                    continue
+                repeated = self.session.get(
+                    GoldTaskJudgment, assignment.repeated_judgment_id
+                )
+                if repeated is None:
+                    raise RuntimeError("reference drift repeat judgment is missing")
+                if repeated.status != "NOT_ANNOTATED":
+                    continue
+                context = self.unit_context(assignment.repeat_unit_id, repeated.slot)
                 return {
                     key: value
                     for key, value in context.items()
@@ -974,24 +1346,68 @@ class AnnotationWorkbenchService:
         repeated = self.session.get(GoldTaskJudgment, repeated_judgment_id)
         if protocol is None or repeated is None:
             raise LookupError("reference drift protocol or repeated judgment not found")
-        pair_entry = next(
-            (
-                pair
-                for entry in protocol.sentinel_manifest
-                for pair in entry.get("judgment_pairs", [])
-                if pair.get("repeat_judgment_id") == repeated.id
-            ),
-            None,
+        assignment = self.session.scalar(
+            select(ReferenceDriftAssignment).where(
+                ReferenceDriftAssignment.protocol_id == protocol.id,
+                ReferenceDriftAssignment.repeated_judgment_id == repeated.id,
+            )
         )
-        if pair_entry is None:
-            raise ValueError("repeated judgment does not belong to this drift protocol")
+        if assignment is None:
+            legacy_entry = next(
+                (
+                    (entry, pair)
+                    for entry in protocol.sentinel_manifest
+                    for pair in entry.get("judgment_pairs", [])
+                    if pair.get("repeat_judgment_id") == repeated.id
+                ),
+                None,
+            )
+            if legacy_entry is None:
+                raise ValueError("repeated judgment does not belong to this drift protocol")
+            manifest_entry, pair_entry = legacy_entry
+            cycle_index = 0
+            original_judgment_id = str(pair_entry["original_judgment_id"])
+            repeat_unit_id = str(manifest_entry["repeat_unit_id"])
+            original_annotator_identity = str(
+                manifest_entry["original_annotator_identity"]
+            )
+            scheduled_after, scheduled_before = self._reference_drift_cycle_bounds(
+                protocol, 0
+            )
+        else:
+            cycle_index = assignment.cycle_index
+            original_judgment_id = assignment.original_judgment_id
+            repeat_unit_id = assignment.repeat_unit_id
+            original_annotator_identity = assignment.original_annotator_identity
+            scheduled_after = self._utc(assignment.scheduled_repeat_after)
+            scheduled_before = self._utc(assignment.scheduled_repeat_before)
         if repeated.status == "NOT_ANNOTATED" or repeated.submitted_at is None:
             raise ValueError(
                 "paired results remain hidden until the repeat is independently submitted"
             )
-        original = self.session.get(GoldTaskJudgment, str(pair_entry["original_judgment_id"]))
+        original = self.session.get(GoldTaskJudgment, original_judgment_id)
         if original is None or original.status == "NOT_ANNOTATED" or original.submitted_at is None:
             raise RuntimeError("reference drift original judgment is incomplete")
+        if original.annotator != original_annotator_identity:
+            raise RuntimeError("reference drift original annotator identity changed")
+        original_unit = self.session.get(AnnotationUnit, original.unit_id)
+        repeated_unit = self.session.get(AnnotationUnit, repeat_unit_id)
+        if original_unit is None or repeated_unit is None:
+            raise RuntimeError("reference drift source or repeat unit is missing")
+        source_identity = (
+            original_unit.object_type,
+            original_unit.object_id,
+            original_unit.revision_id,
+            original_unit.group_id,
+        )
+        repeated_identity = (
+            repeated_unit.object_type,
+            repeated_unit.object_id,
+            repeated_unit.revision_id,
+            repeated_unit.group_id,
+        )
+        if source_identity != repeated_identity:
+            raise RuntimeError("reference drift repeat source identity changed")
         original_annotations = self._judgment_annotations(original.id)
         repeated_annotations = self._judgment_annotations(repeated.id)
         exact_match = self._judgment_signature(
@@ -1009,23 +1425,23 @@ class AnnotationWorkbenchService:
         )
         original_submitted_at = self._utc(original.submitted_at)
         repeated_submitted_at = self._utc(repeated.submitted_at)
-        first_repeat_after = self._utc(protocol.first_repeat_after)
         earliest_allowed = original_submitted_at + timedelta(
             seconds=protocol.washout_period_seconds
         )
-        next_cycle = first_repeat_after + timedelta(seconds=protocol.cadence_seconds)
         eligibility_reasons: list[str] = []
-        if (
-            repeated_submitted_at < earliest_allowed
-            or repeated_submitted_at < first_repeat_after
-        ):
+        if repeated_submitted_at < earliest_allowed:
             eligibility_reasons.append("washout_not_met")
-        if repeated_submitted_at >= next_cycle:
+        if repeated_submitted_at < scheduled_after:
+            eligibility_reasons.append("scheduled_repetition_early")
+        if repeated_submitted_at >= scheduled_before:
             eligibility_reasons.append("scheduled_repetition_missed")
-        if repeated.annotator != original.annotator:
+        if repeated.annotator != original_annotator_identity:
             eligibility_reasons.append("annotator_identity_changed")
         return {
             "protocol_id": protocol.id,
+            "cycle_index": cycle_index,
+            "scheduled_repeat_after": scheduled_after,
+            "scheduled_repeat_before": scheduled_before,
             "original_judgment": self._judgment_payload(original),
             "repeated_judgment": self._judgment_payload(repeated),
             "washout_period_seconds": protocol.washout_period_seconds,
@@ -1069,6 +1485,9 @@ class AnnotationWorkbenchService:
             raise RuntimeError("submitted repeated judgment disappeared")
         payload = {
             "protocol_id": protocol_id,
+            "cycle_index": pair["cycle_index"],
+            "scheduled_repeat_after": pair["scheduled_repeat_after"].isoformat(),
+            "scheduled_repeat_before": pair["scheduled_repeat_before"].isoformat(),
             "original_judgment_id": original_payload["id"],
             "repeated_judgment_id": repeated_payload["id"],
             "washout_period_seconds": pair["washout_period_seconds"],
@@ -1091,6 +1510,9 @@ class AnnotationWorkbenchService:
             protocol_id=protocol_id,
             original_judgment_id=str(original_payload["id"]),
             repeated_judgment_id=str(repeated_payload["id"]),
+            cycle_index=int(pair["cycle_index"]),
+            scheduled_repeat_after=pair["scheduled_repeat_after"],
+            scheduled_repeat_before=pair["scheduled_repeat_before"],
             washout_period_seconds=int(pair["washout_period_seconds"]),
             original_codebook_version=str(pair["original_codebook_version"]),
             repeated_codebook_version=str(pair["repeated_codebook_version"]),
@@ -1103,6 +1525,7 @@ class AnnotationWorkbenchService:
             eligibility_status=str(pair["eligibility_status"]),
             exact_match=bool(pair["exact_match"]),
             endpoint_match=pair["endpoint_match"],
+            eligibility_reasons=list(pair["eligibility_reasons"]),
             disagreement_reason=disagreement,
             repeated_submitted_at=repeated.submitted_at,
             content_hash=content_hash,
@@ -1124,63 +1547,99 @@ class AnnotationWorkbenchService:
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("drift check time must include a timezone")
         now = now.astimezone(UTC)
-        cycle_end = self._utc(protocol.first_repeat_after) + timedelta(
-            seconds=protocol.cadence_seconds
+        if not self._reference_drift_assignments(protocol.id, 0):
+            self._materialize_reference_drift_cycle(protocol, 0)
+        expired_assignments = list(
+            self.session.scalars(
+                select(ReferenceDriftAssignment)
+                .where(
+                    ReferenceDriftAssignment.protocol_id == protocol.id,
+                    ReferenceDriftAssignment.scheduled_repeat_before <= now,
+                )
+                .order_by(
+                    ReferenceDriftAssignment.cycle_index,
+                    ReferenceDriftAssignment.repeat_unit_id,
+                    ReferenceDriftAssignment.original_judgment_id,
+                )
+            )
         )
-        if now < cycle_end:
-            return []
         created: list[ReferenceDriftCheck] = []
-        for entry in protocol.sentinel_manifest:
-            for pair in entry.get("judgment_pairs", []):
-                repeated = self.session.get(GoldTaskJudgment, str(pair["repeat_judgment_id"]))
-                if repeated is None or repeated.status != "NOT_ANNOTATED":
-                    continue
-                existing = self.session.scalar(
+        for assignment in expired_assignments:
+            repeated = self.session.get(
+                GoldTaskJudgment, assignment.repeated_judgment_id
+            )
+            if repeated is None:
+                raise RuntimeError("reference drift repeat judgment is missing")
+            if repeated.status != "NOT_ANNOTATED":
+                continue
+            existing = self.session.scalar(
+                select(ReferenceDriftCheck).where(
+                    ReferenceDriftCheck.protocol_id == protocol.id,
+                    ReferenceDriftCheck.repeated_judgment_id == repeated.id,
+                )
+            )
+            if existing is not None:
+                continue
+            if assignment.cycle_index == 0:
+                legacy_incomplete = self.session.scalar(
                     select(ReferenceDriftCheck).where(
                         ReferenceDriftCheck.protocol_id == protocol.id,
                         ReferenceDriftCheck.original_judgment_id
-                        == str(pair["original_judgment_id"]),
+                        == assignment.original_judgment_id,
+                        ReferenceDriftCheck.repeated_judgment_id.is_(None),
+                        ReferenceDriftCheck.cycle_index.is_(None),
                         ReferenceDriftCheck.eligibility_status == "INCOMPLETE",
                     )
                 )
-                if existing is not None:
+                if legacy_incomplete is not None:
                     continue
-                original = self.session.get(
-                    GoldTaskJudgment, str(pair["original_judgment_id"])
-                )
-                if original is None or original.annotator is None:
-                    raise RuntimeError("reference drift original judgment is missing")
-                payload = {
-                    "protocol_id": protocol.id,
-                    "original_judgment_id": original.id,
-                    "repeated_judgment_id": None,
-                    "eligibility_status": "INCOMPLETE",
-                    "reason": "scheduled_repetition_missed",
-                    "cycle_end": cycle_end.isoformat(),
-                }
-                check = ReferenceDriftCheck(
-                    id=new_id(),
-                    protocol_id=protocol.id,
-                    original_judgment_id=original.id,
-                    repeated_judgment_id=None,
-                    washout_period_seconds=protocol.washout_period_seconds,
-                    original_codebook_version=(
-                        f"{protocol.original_codebook_key}@{protocol.original_codebook_version}"
-                    ),
-                    repeated_codebook_version=None,
-                    original_annotator_identity=original.annotator,
-                    repeated_annotator_identity=None,
-                    eligibility_status="INCOMPLETE",
-                    exact_match=None,
-                    endpoint_match=None,
-                    disagreement_reason="scheduled_repetition_missed",
-                    repeated_submitted_at=None,
-                    content_hash=hashlib.sha256(
-                        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-                    ).hexdigest(),
-                )
-                self.session.add(check)
-                created.append(check)
+            original = self.session.get(
+                GoldTaskJudgment, assignment.original_judgment_id
+            )
+            if original is None or original.annotator is None:
+                raise RuntimeError("reference drift original judgment is missing")
+            scheduled_after = self._utc(assignment.scheduled_repeat_after)
+            scheduled_before = self._utc(assignment.scheduled_repeat_before)
+            eligibility_reasons = ["scheduled_repetition_missed"]
+            payload = {
+                "protocol_id": protocol.id,
+                "cycle_index": assignment.cycle_index,
+                "scheduled_repeat_after": scheduled_after.isoformat(),
+                "scheduled_repeat_before": scheduled_before.isoformat(),
+                "original_judgment_id": original.id,
+                "repeated_judgment_id": repeated.id,
+                "eligibility_status": "INCOMPLETE",
+                "eligibility_reasons": eligibility_reasons,
+            }
+            check = ReferenceDriftCheck(
+                id=new_id(),
+                protocol_id=protocol.id,
+                original_judgment_id=original.id,
+                repeated_judgment_id=repeated.id,
+                cycle_index=assignment.cycle_index,
+                scheduled_repeat_after=scheduled_after,
+                scheduled_repeat_before=scheduled_before,
+                washout_period_seconds=protocol.washout_period_seconds,
+                original_codebook_version=(
+                    f"{protocol.original_codebook_key}@{protocol.original_codebook_version}"
+                ),
+                repeated_codebook_version=(
+                    f"{protocol.repeated_codebook_key}@{protocol.repeated_codebook_version}"
+                ),
+                original_annotator_identity=assignment.original_annotator_identity,
+                repeated_annotator_identity=None,
+                eligibility_status="INCOMPLETE",
+                exact_match=None,
+                endpoint_match=None,
+                eligibility_reasons=eligibility_reasons,
+                disagreement_reason="scheduled_repetition_missed",
+                repeated_submitted_at=None,
+                content_hash=hashlib.sha256(
+                    json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+                ).hexdigest(),
+            )
+            self.session.add(check)
+            created.append(check)
         self.session.commit()
         return created
 
@@ -1196,11 +1655,33 @@ class AnnotationWorkbenchService:
             )
         )
         eligible = [check for check in checks if check.eligibility_status == "ELIGIBLE"]
+        assignments = list(
+            self.session.scalars(
+                select(ReferenceDriftAssignment)
+                .where(ReferenceDriftAssignment.protocol_id == protocol.id)
+                .order_by(
+                    ReferenceDriftAssignment.cycle_index,
+                    ReferenceDriftAssignment.repeat_unit_id,
+                    ReferenceDriftAssignment.original_judgment_id,
+                )
+            )
+        )
+
+        def repeated_unit_ids(rows: list[ReferenceDriftCheck]) -> set[str]:
+            unit_ids: set[str] = set()
+            for row in rows:
+                if row.repeated_judgment_id is None:
+                    continue
+                repeated = self.session.get(GoldTaskJudgment, row.repeated_judgment_id)
+                if repeated is not None:
+                    unit_ids.add(repeated.unit_id)
+            return unit_ids
 
         def stability(rows: list[ReferenceDriftCheck]) -> dict[str, Any]:
             endpoint_rows = [row for row in rows if row.endpoint_match is not None]
             return {
-                "eligible_repeated_units": len(rows),
+                "eligible_repeated_units": len(repeated_unit_ids(rows)),
+                "eligible_repeated_judgments": len(rows),
                 "exact_matches": sum(row.exact_match is True for row in rows),
                 "exact_stability": (
                     sum(row.exact_match is True for row in rows) / len(rows) if rows else None
@@ -1229,19 +1710,82 @@ class AnnotationWorkbenchService:
         reviewer_changed = [
             check
             for check in checks
-            if check.repeated_judgment_id is not None
+            if check.repeated_submitted_at is not None
             and check.original_annotator_identity != check.repeated_annotator_identity
         ]
+        cycle_indexes = sorted(
+            {assignment.cycle_index for assignment in assignments}
+            | {check.cycle_index for check in checks if check.cycle_index is not None}
+        )
+        cycle_coverage = []
+        for cycle_index in cycle_indexes:
+            cycle_assignments = [
+                assignment
+                for assignment in assignments
+                if assignment.cycle_index == cycle_index
+            ]
+            cycle_checks = [check for check in checks if check.cycle_index == cycle_index]
+            completed_cycle_checks = [
+                check for check in cycle_checks if check.repeated_submitted_at is not None
+            ]
+            checked_repeat_ids = {
+                check.repeated_judgment_id
+                for check in cycle_checks
+                if check.repeated_judgment_id is not None
+            }
+            cycle_coverage.append(
+                {
+                    "cycle_index": cycle_index,
+                    "scheduled_repeat_after": (
+                        min(
+                            self._utc(assignment.scheduled_repeat_after)
+                            for assignment in cycle_assignments
+                        )
+                        if cycle_assignments
+                        else None
+                    ),
+                    "scheduled_repeat_before": (
+                        max(
+                            self._utc(assignment.scheduled_repeat_before)
+                            for assignment in cycle_assignments
+                        )
+                        if cycle_assignments
+                        else None
+                    ),
+                    "scheduled_units": len(
+                        {assignment.repeat_unit_id for assignment in cycle_assignments}
+                    ),
+                    "scheduled_assignments": len(cycle_assignments),
+                    "completed_units": len(repeated_unit_ids(completed_cycle_checks)),
+                    "completed_checks": len(completed_cycle_checks),
+                    "eligible_checks": sum(
+                        check.eligibility_status == "ELIGIBLE" for check in cycle_checks
+                    ),
+                    "ineligible_checks": sum(
+                        check.eligibility_status == "INELIGIBLE" for check in cycle_checks
+                    ),
+                    "incomplete_checks": sum(
+                        check.eligibility_status == "INCOMPLETE" for check in cycle_checks
+                    ),
+                    "outstanding_assignments": sum(
+                        assignment.repeated_judgment_id not in checked_repeat_ids
+                        for assignment in cycle_assignments
+                    ),
+                }
+            )
         return {
             "schema": "hetaira.reference-drift-report.v1",
             "protocol_id": protocol.id,
             "source_annotation_set_id": protocol.source_annotation_set_id,
             "manifest_hash": protocol.manifest_hash,
             "sentinel_units": len(protocol.sentinel_manifest),
-            "completed_checks": sum(check.repeated_judgment_id is not None for check in checks),
+            "scheduled_assignments": len(assignments),
+            "completed_checks": sum(check.repeated_submitted_at is not None for check in checks),
+            "eligible_repeated_units": len(repeated_unit_ids(eligible)),
             "eligible_checks": len(eligible),
             "ineligible_checks": sum(check.eligibility_status == "INELIGIBLE" for check in checks),
             "incomplete_checks": sum(check.eligibility_status == "INCOMPLETE" for check in checks),
+            "cycle_coverage": cycle_coverage,
             "within_annotator_within_codebook": stability(within_codebook),
             "within_annotator_before_after_codebook_revision": stability(codebook_revision),
             "reviewer_changed": {
@@ -1253,7 +1797,9 @@ class AnnotationWorkbenchService:
                     "check_id": check.id,
                     "original_judgment_id": check.original_judgment_id,
                     "repeated_judgment_id": check.repeated_judgment_id,
+                    "cycle_index": check.cycle_index,
                     "reason": check.disagreement_reason,
+                    "eligibility_reasons": check.eligibility_reasons or [],
                     "eligibility_status": check.eligibility_status,
                 }
                 for check in checks

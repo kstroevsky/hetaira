@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.annotation_workbench import AnnotationWorkbenchService
@@ -22,6 +22,8 @@ from prometheus_observatory.models import (
     Corpus,
     GoldTaskJudgment,
     Message,
+    ReferenceDriftAssignment,
+    ReferenceDriftCheck,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.schemas import (
@@ -223,6 +225,7 @@ def test_reference_drift_repeat_is_hidden_immutable_and_not_extra_gold(
         first_repeat_after=first_repeat_after,
     )
     entry = protocol.sentinel_manifest[0]
+    assert entry["source_split"] != "test"
     first_pair = entry["judgment_pairs"][0]
     repeat_set = db_session.get(AnnotationSet, protocol.repeat_annotation_set_id)
     assert repeat_set is not None
@@ -270,14 +273,36 @@ def test_reference_drift_repeat_is_hidden_immutable_and_not_extra_gold(
         )
     pair = service.reference_drift_pair(protocol.id, first_pair["repeat_judgment_id"])
     assert pair["eligibility_status"] == "ELIGIBLE"
+    assert pair["cycle_index"] == 0
+    assert pair["scheduled_repeat_after"] == first_repeat_after
+    assert pair["scheduled_repeat_before"] == first_repeat_after + timedelta(days=1)
     assert pair["exact_match"] is True
     check = service.finalize_reference_drift_check(
         protocol.id,
         first_pair["repeat_judgment_id"],
         disagreement_reason=None,
     )
+    assert check.cycle_index == 0
+    assert service._utc(check.scheduled_repeat_after) == first_repeat_after
+    assert service._utc(check.scheduled_repeat_before) == first_repeat_after + timedelta(days=1)
+    assert check.eligibility_reasons == []
+    submitted_repeat = db_session.get(
+        GoldTaskJudgment, first_pair["repeat_judgment_id"]
+    )
+    assert submitted_repeat is not None
+    with pytest.raises(ValueError, match="submitted judgments are immutable"):
+        service.submit_task_judgment(
+            submitted_repeat.unit_id,
+            submitted_repeat.task,
+            submitted_repeat.slot,
+            status="ABSTAIN",
+            annotator="annotator-a",
+            annotations=[],
+        )
     summary = service.reference_drift_summary(protocol.id)
+    assert summary["eligible_repeated_units"] == 1
     assert summary["within_annotator_within_codebook"]["eligible_repeated_units"] == 1
+    assert summary["within_annotator_within_codebook"]["eligible_repeated_judgments"] == 1
     assert summary["counts_as_second_independent_human"] is False
     assert summary["counts_as_extra_gold"] is False
     assert summary["counts_as_scientific_validation"] is False
@@ -336,9 +361,301 @@ def test_missed_reference_drift_cycle_is_retained_as_incomplete(
     )
     assert len(checks) == len(created.sampling_spec["required_tasks"])
     assert {check.eligibility_status for check in checks} == {"INCOMPLETE"}
+    assert {check.cycle_index for check in checks} == {0}
+    assert all(check.repeated_judgment_id is not None for check in checks)
+    assert {tuple(check.eligibility_reasons or []) for check in checks} == {
+        ("scheduled_repetition_missed",)
+    }
+    assert service.record_missed_reference_drift_checks(
+        protocol.id,
+        at=first_repeat_after + timedelta(seconds=7202),
+    ) == []
     summary = service.reference_drift_summary(protocol.id)
     assert summary["incomplete_checks"] == len(checks)
     assert summary["eligible_checks"] == 0
+    assert summary["completed_checks"] == 0
+    assert summary["cycle_coverage"][0]["incomplete_checks"] == len(checks)
+
+
+def test_reference_drift_recurs_by_cycle_without_serving_stale_work(
+    db_session: Session, tmp_path: Path
+) -> None:
+    created = _reference_set(
+        db_session,
+        tmp_path,
+        name="drift-recurring",
+        target_size=1,
+    )
+    service = AnnotationWorkbenchService(db_session)
+    _complete_and_freeze(service, created.id)
+    latest_original = max(
+        judgment.submitted_at
+        for judgment in db_session.scalars(
+            select(GoldTaskJudgment).where(
+                GoldTaskJudgment.annotation_set_id == created.id,
+                GoldTaskJudgment.slot == "A",
+            )
+        )
+        if judgment.submitted_at is not None
+    )
+    cadence = timedelta(hours=2)
+    first_repeat_after = service._utc(latest_original) + timedelta(hours=2)
+    protocol = service.create_reference_drift_protocol(
+        created.id,
+        original_slot="A",
+        sample_size=1,
+        seed="recurring-v1",
+        washout_period_seconds=3600,
+        cadence_seconds=int(cadence.total_seconds()),
+        first_repeat_after=first_repeat_after,
+    )
+    task_count = len(created.sampling_spec["required_tasks"])
+    cycle_zero = service._reference_drift_assignments(protocol.id, 0)
+    assert len(cycle_zero) == task_count
+
+    cycle_one_time = first_repeat_after + cadence + timedelta(seconds=1)
+    advanced = service.advance_reference_drift_protocol(protocol.id, at=cycle_one_time)
+    assert advanced["cycle_index"] == 1
+    assert advanced["missed_checks_created"] == task_count
+    assert advanced["assignments_created"] == task_count
+    cycle_one = service._reference_drift_assignments(protocol.id, 1)
+    assert len(cycle_one) == task_count
+
+    repeated_advance = service.advance_reference_drift_protocol(protocol.id, at=cycle_one_time)
+    assert repeated_advance["missed_checks_created"] == 0
+    assert repeated_advance["assignments_created"] == 0
+    assert repeated_advance["assignments_available"] == task_count
+    assert len(service._reference_drift_assignments(protocol.id, 1)) == task_count
+
+    first_cycle_one = cycle_one[0]
+    original = db_session.get(GoldTaskJudgment, first_cycle_one.original_judgment_id)
+    repeat_unit = db_session.get(AnnotationUnit, first_cycle_one.repeat_unit_id)
+    source_unit = db_session.get(AnnotationUnit, original.unit_id if original else "")
+    repeat_set = db_session.get(AnnotationSet, first_cycle_one.repeat_annotation_set_id)
+    source_set = db_session.get(AnnotationSet, created.id)
+    assert original is not None
+    assert repeat_unit is not None
+    assert source_unit is not None
+    assert repeat_set is not None
+    assert source_set is not None
+    assert (
+        repeat_unit.object_type,
+        repeat_unit.object_id,
+        repeat_unit.revision_id,
+        repeat_unit.group_id,
+    ) == (
+        source_unit.object_type,
+        source_unit.object_id,
+        source_unit.revision_id,
+        source_unit.group_id,
+    )
+    assert repeat_set.sampling_spec["context_policy"] == source_set.sampling_spec["context_policy"]
+
+    queue_item = service.next_blind_reference_item(
+        created.id,
+        annotator="annotator-a",
+        at=cycle_one_time,
+        unit_ids=[source_unit.id],
+    )
+    assert queue_item is not None
+    assert queue_item["unit_id"] in {assignment.repeat_unit_id for assignment in cycle_one}
+    assert queue_item["unit_id"] not in {assignment.repeat_unit_id for assignment in cycle_zero}
+    assert queue_item["anchor_revision_id"] == source_unit.revision_id
+
+    submission_time = first_repeat_after + cadence + timedelta(seconds=2)
+    service = AnnotationWorkbenchService(db_session, now=lambda: submission_time)
+    for assignment in cycle_one:
+        repeated = db_session.get(GoldTaskJudgment, assignment.repeated_judgment_id)
+        assert repeated is not None
+        service.submit_task_judgment(
+            repeated.unit_id,
+            repeated.task,
+            repeated.slot,
+            status="ABSENT",
+            annotator="annotator-a",
+            annotations=[],
+        )
+    pair = service.reference_drift_pair(protocol.id, first_cycle_one.repeated_judgment_id)
+    assert pair["cycle_index"] == 1
+    assert pair["scheduled_repeat_after"] == first_repeat_after + cadence
+    assert pair["scheduled_repeat_before"] == first_repeat_after + cadence * 2
+    assert pair["eligibility_status"] == "ELIGIBLE"
+    check = service.finalize_reference_drift_check(
+        protocol.id,
+        first_cycle_one.repeated_judgment_id,
+        disagreement_reason=None,
+    )
+    assert check.cycle_index == 1
+    summary = service.reference_drift_summary(protocol.id)
+    cycle_one_summary = next(
+        row for row in summary["cycle_coverage"] if row["cycle_index"] == 1
+    )
+    assert cycle_one_summary["eligible_checks"] == 1
+    assert cycle_one_summary["scheduled_assignments"] == task_count
+
+
+def test_reference_drift_legacy_cycle_zero_remains_readable_before_backfill(
+    db_session: Session, tmp_path: Path
+) -> None:
+    created = _reference_set(
+        db_session,
+        tmp_path,
+        name="drift-legacy-cycle-zero",
+        target_size=1,
+    )
+    service = AnnotationWorkbenchService(db_session)
+    _complete_and_freeze(service, created.id)
+    originals = list(
+        db_session.scalars(
+            select(GoldTaskJudgment).where(
+                GoldTaskJudgment.annotation_set_id == created.id,
+                GoldTaskJudgment.slot == "A",
+            )
+        )
+    )
+    latest_original = max(
+        judgment.submitted_at for judgment in originals if judgment.submitted_at is not None
+    )
+    first_repeat_after = service._utc(latest_original) + timedelta(hours=2)
+    protocol = service.create_reference_drift_protocol(
+        created.id,
+        original_slot="A",
+        sample_size=1,
+        seed="legacy-cycle-zero-v1",
+        washout_period_seconds=3600,
+        cadence_seconds=7200,
+        first_repeat_after=first_repeat_after,
+    )
+    entry = protocol.sentinel_manifest[0]
+    first_pair = entry["judgment_pairs"][0]
+    db_session.execute(
+        delete(ReferenceDriftAssignment).where(
+            ReferenceDriftAssignment.protocol_id == protocol.id
+        )
+    )
+    db_session.commit()
+    assert service._reference_drift_assignments(protocol.id, 0) == []
+
+    queue_item = service.next_blind_reference_item(
+        created.id,
+        annotator="annotator-a",
+        at=first_repeat_after,
+    )
+    assert queue_item is not None
+    assert queue_item["unit_id"] == entry["repeat_unit_id"]
+
+    submission_time = first_repeat_after + timedelta(seconds=1)
+    service = AnnotationWorkbenchService(db_session, now=lambda: submission_time)
+    repeated = db_session.get(GoldTaskJudgment, first_pair["repeat_judgment_id"])
+    assert repeated is not None
+    service.submit_task_judgment(
+        repeated.unit_id,
+        repeated.task,
+        repeated.slot,
+        status="ABSENT",
+        annotator="annotator-a",
+        annotations=[],
+    )
+    pair = service.reference_drift_pair(protocol.id, repeated.id)
+    assert pair["cycle_index"] == 0
+    assert pair["scheduled_repeat_after"] == first_repeat_after
+    assert pair["eligibility_status"] == "ELIGIBLE"
+
+    advanced = service.advance_reference_drift_protocol(
+        protocol.id,
+        at=submission_time,
+    )
+    assert advanced["cycle_index"] == 0
+    assert advanced["assignments_available"] == len(
+        created.sampling_spec["required_tasks"]
+    )
+    assert len(service._reference_drift_assignments(protocol.id, 0)) == len(
+        created.sampling_spec["required_tasks"]
+    )
+
+
+def test_reference_drift_summary_separates_codebook_and_reviewer_changes(
+    db_session: Session, tmp_path: Path
+) -> None:
+    created = _reference_set(
+        db_session,
+        tmp_path,
+        name="drift-summary-separation",
+        target_size=1,
+    )
+    service = AnnotationWorkbenchService(db_session)
+    _complete_and_freeze(service, created.id)
+    original = db_session.scalar(
+        select(GoldTaskJudgment).where(
+            GoldTaskJudgment.annotation_set_id == created.id,
+            GoldTaskJudgment.slot == "A",
+        )
+    )
+    assert original is not None
+    assert original.submitted_at is not None
+    now = service._utc(original.submitted_at) + timedelta(minutes=30)
+    protocol = service.create_reference_drift_protocol(
+        created.id,
+        original_slot="A",
+        sample_size=1,
+        seed="summary-separation-v1",
+        washout_period_seconds=1,
+        cadence_seconds=3600,
+        first_repeat_after=service._utc(original.submitted_at) + timedelta(seconds=2),
+    )
+    assignment = service._reference_drift_assignments(protocol.id, 0)[0]
+    repeated = db_session.get(GoldTaskJudgment, assignment.repeated_judgment_id)
+    assert repeated is not None
+    base = {
+        "protocol_id": protocol.id,
+        "original_judgment_id": assignment.original_judgment_id,
+        "repeated_judgment_id": repeated.id,
+        "cycle_index": 0,
+        "scheduled_repeat_after": assignment.scheduled_repeat_after,
+        "scheduled_repeat_before": assignment.scheduled_repeat_before,
+        "washout_period_seconds": protocol.washout_period_seconds,
+        "original_codebook_version": "foundational-conversation-ru@0.1.0",
+        "exact_match": True,
+        "endpoint_match": None,
+        "eligibility_reasons": [],
+        "disagreement_reason": None,
+        "repeated_submitted_at": now,
+    }
+    db_session.add_all(
+        [
+            ReferenceDriftCheck(
+                id="summary-codebook-revision",
+                repeated_codebook_version="foundational-conversation-ru@0.2.0",
+                original_annotator_identity="annotator-a",
+                repeated_annotator_identity="annotator-a",
+                eligibility_status="ELIGIBLE",
+                content_hash="a" * 64,
+                **base,
+            ),
+            ReferenceDriftCheck(
+                id="summary-reviewer-change",
+                repeated_codebook_version="foundational-conversation-ru@0.1.0",
+                original_annotator_identity="annotator-a",
+                repeated_annotator_identity="annotator-b",
+                eligibility_status="INELIGIBLE",
+                eligibility_reasons=["annotator_identity_changed"],
+                content_hash="b" * 64,
+                **{key: value for key, value in base.items() if key != "eligibility_reasons"},
+            ),
+        ]
+    )
+    db_session.commit()
+
+    summary = service.reference_drift_summary(protocol.id)
+    assert summary["within_annotator_within_codebook"]["eligible_repeated_units"] == 0
+    assert (
+        summary["within_annotator_before_after_codebook_revision"]["eligible_repeated_units"]
+        == 1
+    )
+    assert summary["reviewer_changed"] == {
+        "count": 1,
+        "pooled_with_intra_rater_stability": False,
+    }
 
 
 def test_chronological_evaluation_freezes_design_and_keeps_unsupported_slices(
@@ -506,6 +823,7 @@ def test_reference_reliability_api_contract_exposes_typed_frozen_inputs() -> Non
     paths = {route.path for route in router.routes}
     assert "/api/annotation-sets/{annotation_set_id}/split-unit-policies" in paths
     assert "/api/annotation-sets/{annotation_set_id}/blind-queue/next" in paths
+    assert "/api/reference-drift-protocols/{protocol_id}/advance" in paths
     assert "/api/reference-drift-protocols/{protocol_id}/summary" in paths
     assert (
         "/api/annotation-sets/{annotation_set_id}/evaluations/{analysis_run_id}/"
