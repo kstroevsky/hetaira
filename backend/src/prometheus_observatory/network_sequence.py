@@ -58,7 +58,77 @@ from .opportunities import OpportunityService
 from .reasoning_graph import ReasoningGraphService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "network-sequence-dynamics@0.6.0"
+ANALYSIS_VERSION = "network-sequence-dynamics@0.7.0"
+
+
+def _maximum_overlap_assignment(matrix: list[list[int]]) -> list[tuple[int, int]]:
+    """Return a deterministic maximum-weight assignment for a rectangular overlap matrix."""
+    if not matrix or not matrix[0]:
+        return []
+    row_count = len(matrix)
+    column_count = len(matrix[0])
+    if any(len(row) != column_count for row in matrix):
+        raise ValueError("overlap matrix must be rectangular")
+    size = max(row_count, column_count)
+    max_weight = max(max(row) for row in matrix)
+    costs = [
+        [
+            max_weight
+            - (matrix[row][column] if row < row_count and column < column_count else 0)
+            for column in range(size)
+        ]
+        for row in range(size)
+    ]
+    row_potential = [0] * (size + 1)
+    column_potential = [0] * (size + 1)
+    matched_row = [0] * (size + 1)
+    previous_column = [0] * (size + 1)
+    for row in range(1, size + 1):
+        matched_row[0] = row
+        column = 0
+        minimum = [math.inf] * (size + 1)
+        used = [False] * (size + 1)
+        while True:
+            used[column] = True
+            active_row = matched_row[column]
+            delta = math.inf
+            next_column = 0
+            for candidate in range(1, size + 1):
+                if used[candidate]:
+                    continue
+                reduced = (
+                    costs[active_row - 1][candidate - 1]
+                    - row_potential[active_row]
+                    - column_potential[candidate]
+                )
+                if reduced < minimum[candidate]:
+                    minimum[candidate] = reduced
+                    previous_column[candidate] = column
+                if minimum[candidate] < delta:
+                    delta = minimum[candidate]
+                    next_column = candidate
+            for candidate in range(size + 1):
+                if used[candidate]:
+                    row_potential[matched_row[candidate]] += delta
+                    column_potential[candidate] -= delta
+                else:
+                    minimum[candidate] -= delta
+            column = next_column
+            if matched_row[column] == 0:
+                break
+        while True:
+            predecessor = previous_column[column]
+            matched_row[column] = matched_row[predecessor]
+            column = predecessor
+            if column == 0:
+                break
+    assignment = []
+    for column in range(1, size + 1):
+        row = matched_row[column] - 1
+        target = column - 1
+        if 0 <= row < row_count and 0 <= target < column_count:
+            assignment.append((row, target))
+    return sorted(assignment)
 
 
 class NetworkSequenceService:
@@ -374,14 +444,16 @@ class NetworkSequenceService:
             if source and target and source != target:
                 month = event["source"]["sent_at"].strftime("%Y-%m")
                 interaction_by_month[month].append((source, target, 1.0))
+        dynamic_interaction = [
+            {"month": month, **self._communities(edges, names)}
+            for month, edges in sorted(interaction_by_month.items())
+        ]
         return {
             "layers": {
                 layer: self._communities(edges, names) for layer, edges in layer_edges.items()
             },
-            "dynamic_interaction": [
-                {"month": month, **self._communities(edges, names)}
-                for month, edges in sorted(interaction_by_month.items())
-            ],
+            "dynamic_interaction": dynamic_interaction,
+            "community_lineage": self._community_lineage(dynamic_interaction),
             "knowledge_flow": {
                 "status": "unavailable",
                 "reason": "validated_concept_uptake_edges_not_available",
@@ -400,6 +472,341 @@ class NetworkSequenceService:
             },
             "interpretation": "layer_disagreement_is_retained",
         }
+
+    @staticmethod
+    def _community_lineage(months: list[dict[str, Any]]) -> dict[str, Any]:
+        available = [
+            month
+            for month in sorted(months, key=lambda item: item["month"])
+            if month.get("status") == "available" and month.get("communities")
+        ]
+        if not available:
+            return {
+                "status": "unavailable",
+                "reason": "no_monthly_communities_available",
+                "scientific_status": "provisional",
+                "events": [],
+                "transitions": [],
+            }
+
+        lineage_counter = 0
+        lineage_by_key: dict[tuple[str, str], str] = {}
+        resolution_by_key: dict[tuple[str, str], str] = {}
+        events: list[dict[str, Any]] = []
+        transitions: list[dict[str, Any]] = []
+
+        def key(month: str, community: dict[str, Any]) -> tuple[str, str]:
+            return month, str(community["community_id"])
+
+        def members(community: dict[str, Any]) -> set[str]:
+            return {str(item["id"]) for item in community["participants"]}
+
+        def allocate_lineage() -> str:
+            nonlocal lineage_counter
+            lineage_counter += 1
+            return f"lineage-{lineage_counter:04d}"
+
+        def initialize_month(month: dict[str, Any], *, reason: str | None = None) -> None:
+            for community in sorted(
+                month["communities"], key=lambda item: str(item["community_id"])
+            ):
+                community_key = key(month["month"], community)
+                lineage_by_key[community_key] = allocate_lineage()
+                resolution_by_key[community_key] = "new" if reason is None else "new_after_gap"
+                event = {
+                    "type": "appearance",
+                    "month": month["month"],
+                    "community_id": community["community_id"],
+                    "lineage_id": lineage_by_key[community_key],
+                    "members": sorted(members(community)),
+                }
+                if reason is not None:
+                    event["reason"] = reason
+                events.append(event)
+
+        initialize_month(available[0])
+        for previous, current in zip(available, available[1:], strict=False):
+            if not NetworkSequenceService._consecutive_months(
+                previous["month"], current["month"]
+            ):
+                transitions.append(
+                    {
+                        "from_month": previous["month"],
+                        "to_month": current["month"],
+                        "status": "unavailable",
+                        "reason": "calendar_gap_between_observed_months",
+                    }
+                )
+                initialize_month(current, reason="calendar_gap_between_observed_months")
+                continue
+            transition = NetworkSequenceService._community_lineage_transition(
+                previous,
+                current,
+                lineage_by_key=lineage_by_key,
+                resolution_by_key=resolution_by_key,
+                allocate_lineage=allocate_lineage,
+                events=events,
+            )
+            transitions.append(transition)
+
+        return {
+            "status": "available",
+            "method": "hungarian_maximum_overlap_with_explicit_split_merge_diagnostics",
+            "scientific_status": "provisional",
+            "identity_rule": "positive_unique_row_and_column_maximum_after_hungarian_assignment",
+            "threshold_calibration": {
+                "status": "unavailable",
+                "reason": "nontrivial_overlap_threshold_requires_planted_churn_calibration",
+            },
+            "resolution_sensitivity": {
+                "status": "provisional",
+                "reason": "leiden_resolution_sensitivity_not_yet_calibrated_on_planted_churn",
+            },
+            "interpretation": "interaction_communities_are_not_position_coalitions",
+            "events": events,
+            "transitions": transitions,
+        }
+
+    @staticmethod
+    def _consecutive_months(left: str, right: str) -> bool:
+        left_year, left_month = (int(part) for part in left.split("-"))
+        right_year, right_month = (int(part) for part in right.split("-"))
+        return right_year * 12 + right_month == left_year * 12 + left_month + 1
+
+    @staticmethod
+    def _community_lineage_transition(
+        previous: dict[str, Any],
+        current: dict[str, Any],
+        *,
+        lineage_by_key: dict[tuple[str, str], str],
+        resolution_by_key: dict[tuple[str, str], str],
+        allocate_lineage: Any,
+        events: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        previous_communities = sorted(
+            previous["communities"], key=lambda item: str(item["community_id"])
+        )
+        current_communities = sorted(
+            current["communities"], key=lambda item: str(item["community_id"])
+        )
+        previous_sets = [
+            {str(member["id"]) for member in community["participants"]}
+            for community in previous_communities
+        ]
+        current_sets = [
+            {str(member["id"]) for member in community["participants"]}
+            for community in current_communities
+        ]
+        matrix = [[len(left & right) for right in current_sets] for left in previous_sets]
+        assignment = _maximum_overlap_assignment(matrix)
+        assigned_by_current = {right: left for left, right in assignment}
+
+        def key(month: str, community: dict[str, Any]) -> tuple[str, str]:
+            return month, str(community["community_id"])
+
+        for right_index, community in enumerate(current_communities):
+            left_index = assigned_by_current.get(right_index)
+            ambiguity_reasons: list[str] = []
+            inherited = False
+            if left_index is not None:
+                overlap = matrix[left_index][right_index]
+                row = matrix[left_index]
+                column = [matrix[index][right_index] for index in range(len(matrix))]
+                if overlap > 0:
+                    if row.count(max(row)) > 1:
+                        ambiguity_reasons.append("source_overlap_tie")
+                    if column.count(max(column)) > 1:
+                        ambiguity_reasons.append("target_overlap_tie")
+                    if not ambiguity_reasons:
+                        source = previous_communities[left_index]
+                        source_key = key(previous["month"], source)
+                        target_key = key(current["month"], community)
+                        lineage_by_key[target_key] = lineage_by_key[source_key]
+                        resolution_by_key[target_key] = "persisted_unique_overlap"
+                        inherited = True
+                        events.append(
+                            {
+                                "type": "persist",
+                                "from_month": previous["month"],
+                                "to_month": current["month"],
+                                "from_community_id": source["community_id"],
+                                "to_community_id": community["community_id"],
+                                "lineage_id": lineage_by_key[source_key],
+                                "overlap_count": overlap,
+                                "member_gains": sorted(
+                                    current_sets[right_index] - previous_sets[left_index]
+                                ),
+                                "member_losses": sorted(
+                                    previous_sets[left_index] - current_sets[right_index]
+                                ),
+                            }
+                        )
+            if inherited:
+                continue
+            target_key = key(current["month"], community)
+            lineage_by_key[target_key] = allocate_lineage()
+            overlaps = [matrix[index][right_index] for index in range(len(matrix))]
+            maximum_overlap = max(overlaps, default=0)
+            if maximum_overlap == 0:
+                resolution_by_key[target_key] = "new_zero_overlap"
+                events.append(
+                    {
+                        "type": "appearance",
+                        "month": current["month"],
+                        "community_id": community["community_id"],
+                        "lineage_id": lineage_by_key[target_key],
+                        "members": sorted(current_sets[right_index]),
+                    }
+                )
+            else:
+                resolution_by_key[target_key] = "ambiguous"
+                events.append(
+                    {
+                        "type": "ambiguous_lineage",
+                        "from_month": previous["month"],
+                        "to_month": current["month"],
+                        "to_community_id": community["community_id"],
+                        "lineage_id": lineage_by_key[target_key],
+                        "reasons": ambiguity_reasons or ["hungarian_assignment_conflict"],
+                        "candidate_source_community_ids": [
+                            previous_communities[index]["community_id"]
+                            for index, value in enumerate(overlaps)
+                            if value == maximum_overlap
+                        ],
+                    }
+                )
+
+        for left_index, community in enumerate(previous_communities):
+            positive_targets = [
+                index for index, value in enumerate(matrix[left_index]) if value > 0
+            ]
+            source_key = key(previous["month"], community)
+            if not positive_targets:
+                events.append(
+                    {
+                        "type": "disappearance",
+                        "month": current["month"],
+                        "previous_month": previous["month"],
+                        "community_id": community["community_id"],
+                        "lineage_id": lineage_by_key[source_key],
+                        "members": sorted(previous_sets[left_index]),
+                    }
+                )
+            elif len(positive_targets) > 1:
+                events.append(
+                    {
+                        "type": "split",
+                        "from_month": previous["month"],
+                        "to_month": current["month"],
+                        "from_community_id": community["community_id"],
+                        "from_lineage_id": lineage_by_key[source_key],
+                        "to_community_ids": [
+                            current_communities[index]["community_id"]
+                            for index in positive_targets
+                        ],
+                        "overlap_counts": [
+                            matrix[left_index][index] for index in positive_targets
+                        ],
+                    }
+                )
+
+        for right_index, community in enumerate(current_communities):
+            positive_sources = [
+                index
+                for index in range(len(previous_communities))
+                if matrix[index][right_index] > 0
+            ]
+            if len(positive_sources) > 1:
+                target_key = key(current["month"], community)
+                events.append(
+                    {
+                        "type": "merge",
+                        "from_month": previous["month"],
+                        "to_month": current["month"],
+                        "from_community_ids": [
+                            previous_communities[index]["community_id"]
+                            for index in positive_sources
+                        ],
+                        "to_community_id": community["community_id"],
+                        "to_lineage_id": lineage_by_key[target_key],
+                        "overlap_counts": [
+                            matrix[index][right_index] for index in positive_sources
+                        ],
+                    }
+                )
+
+        shared = set().union(*previous_sets) & set().union(*current_sets)
+        return {
+            "from_month": previous["month"],
+            "to_month": current["month"],
+            "status": "available",
+            "previous_communities": [
+                {
+                    "community_id": community["community_id"],
+                    "lineage_id": lineage_by_key[key(previous["month"], community)],
+                    "members": sorted(previous_sets[index]),
+                }
+                for index, community in enumerate(previous_communities)
+            ],
+            "current_communities": [
+                {
+                    "community_id": community["community_id"],
+                    "lineage_id": lineage_by_key[key(current["month"], community)],
+                    "lineage_resolution": resolution_by_key[key(current["month"], community)],
+                    "members": sorted(current_sets[index]),
+                }
+                for index, community in enumerate(current_communities)
+            ],
+            "overlap_matrix": matrix,
+            "hungarian_assignment": [
+                {
+                    "from_community_id": previous_communities[left]["community_id"],
+                    "to_community_id": current_communities[right]["community_id"],
+                    "overlap_count": matrix[left][right],
+                }
+                for left, right in assignment
+            ],
+            "diagnostics": {
+                "shared_actor_count": len(shared),
+                "variation_of_information": (
+                    NetworkSequenceService._partition_variation_of_information(
+                        previous_sets, current_sets, shared
+                    )
+                ),
+                "hungarian_overlap_fraction_of_shared_actors": (
+                    sum(matrix[left][right] for left, right in assignment) / len(shared)
+                    if shared
+                    else None
+                ),
+            },
+        }
+
+    @staticmethod
+    def _partition_variation_of_information(
+        left_sets: list[set[str]], right_sets: list[set[str]], shared: set[str]
+    ) -> float | None:
+        if not shared:
+            return None
+        total = len(shared)
+        left = [group & shared for group in left_sets if group & shared]
+        right = [group & shared for group in right_sets if group & shared]
+
+        def entropy(groups: list[set[str]]) -> float:
+            return -sum(
+                (len(group) / total) * math.log2(len(group) / total) for group in groups
+            )
+
+        mutual_information = 0.0
+        for left_group in left:
+            for right_group in right:
+                intersection = len(left_group & right_group)
+                if not intersection:
+                    continue
+                joint = intersection / total
+                mutual_information += joint * math.log2(
+                    joint / ((len(left_group) / total) * (len(right_group) / total))
+                )
+        return entropy(left) + entropy(right) - 2 * mutual_information
 
     @staticmethod
     def _communities(edges: list[tuple[str, str, float]], names: dict[str, str]) -> dict[str, Any]:

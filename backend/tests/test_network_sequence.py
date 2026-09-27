@@ -40,6 +40,94 @@ def test_excitation_moment_baseline_is_not_presented_as_fitted_hawkes_model() ->
     }
 
 
+def _monthly_communities(month: str, groups: list[tuple[int, list[str]]]) -> dict:
+    return {
+        "month": month,
+        "status": "available",
+        "communities": [
+            {
+                "community_id": community_id,
+                "participants": [{"id": actor, "name": actor} for actor in actors],
+            }
+            for community_id, actors in groups
+        ],
+    }
+
+
+def test_community_lineage_aligns_permuted_local_ids_and_preserves_full_overlap() -> None:
+    result = NetworkSequenceService._community_lineage(
+        [
+            _monthly_communities("2026-01", [(0, ["a", "b"]), (1, ["c", "d"])]),
+            _monthly_communities("2026-02", [(0, ["c", "d"]), (1, ["a", "b"])]),
+        ]
+    )
+
+    transition = result["transitions"][0]
+    previous = {
+        item["community_id"]: item["lineage_id"]
+        for item in transition["previous_communities"]
+    }
+    current = {
+        item["community_id"]: item["lineage_id"]
+        for item in transition["current_communities"]
+    }
+    assert transition["overlap_matrix"] == [[0, 2], [2, 0]]
+    assert current[1] == previous[0]
+    assert current[0] == previous[1]
+    assert transition["diagnostics"]["variation_of_information"] == 0.0
+
+
+def test_community_lineage_keeps_split_merge_events_and_member_changes() -> None:
+    result = NetworkSequenceService._community_lineage(
+        [
+            _monthly_communities("2026-01", [(0, ["a", "b", "c"]), (1, ["d", "e"])]),
+            _monthly_communities("2026-02", [(0, ["a", "b", "d"]), (1, ["c", "e"])]),
+        ]
+    )
+
+    event_types = [item["type"] for item in result["events"]]
+    persists = [item for item in result["events"] if item["type"] == "persist"]
+    assert "split" in event_types
+    assert "merge" in event_types
+    assert any(item["member_gains"] or item["member_losses"] for item in persists)
+    assert result["transitions"][0]["overlap_matrix"] == [[2, 1], [1, 1]]
+
+
+def test_community_lineage_ties_zero_overlap_and_calendar_gaps_do_not_force_identity() -> None:
+    tied = NetworkSequenceService._community_lineage(
+        [
+            _monthly_communities("2026-01", [(0, ["a", "b"])]),
+            _monthly_communities("2026-02", [(0, ["a"]), (1, ["b"])]),
+        ]
+    )
+    previous_lineage = tied["transitions"][0]["previous_communities"][0]["lineage_id"]
+    assert all(
+        item["lineage_id"] != previous_lineage
+        for item in tied["transitions"][0]["current_communities"]
+    )
+    assert any(item["type"] == "ambiguous_lineage" for item in tied["events"])
+
+    zero = NetworkSequenceService._community_lineage(
+        [
+            _monthly_communities("2026-01", [(0, ["a", "b"])]),
+            _monthly_communities("2026-02", [(0, ["c", "d"])]),
+        ]
+    )
+    assert [item["type"] for item in zero["events"]].count("disappearance") == 1
+    assert zero["transitions"][0]["current_communities"][0]["lineage_resolution"] == (
+        "new_zero_overlap"
+    )
+
+    gap = NetworkSequenceService._community_lineage(
+        [
+            _monthly_communities("2026-01", [(0, ["a", "b"])]),
+            _monthly_communities("2026-03", [(0, ["a", "b"])]),
+        ]
+    )
+    assert gap["transitions"][0]["status"] == "unavailable"
+    assert gap["transitions"][0]["reason"] == "calendar_gap_between_observed_months"
+
+
 def test_network_sequence_artifact_keeps_layers_nulls_and_associational_guards(
     db_session: Session, tmp_path: Path
 ) -> None:
