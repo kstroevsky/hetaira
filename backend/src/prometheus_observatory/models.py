@@ -750,6 +750,46 @@ class ChronologicalEvaluationResult(Base, Timestamped):
     content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
 
 
+class ReferencePromotionManifest(Base, Timestamped):
+    __tablename__ = "reference_promotion_manifests"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    annotation_set_id: Mapped[str] = mapped_column(
+        ForeignKey("annotation_sets.id", ondelete="RESTRICT"), index=True
+    )
+    analysis_run_id: Mapped[str] = mapped_column(
+        ForeignKey("analysis_runs.id", ondelete="RESTRICT"), index=True
+    )
+    evaluation_version: Mapped[str] = mapped_column(
+        String(40), default="reference-promotion@0.1.0"
+    )
+    split_policy_ids: Mapped[list[str]] = mapped_column(JSON)
+    development_population_hash: Mapped[str] = mapped_column(String(64), index=True)
+    heldout_population_hash: Mapped[str] = mapped_column(String(64), index=True)
+    producer_identity: Mapped[dict[str, Any]] = mapped_column(JSON)
+    producer_hash: Mapped[str] = mapped_column(String(64), index=True)
+    codebook_identity: Mapped[dict[str, Any]] = mapped_column(JSON)
+    comparison_protocol: Mapped[dict[str, Any]] = mapped_column(JSON)
+    uncertainty_procedure: Mapped[dict[str, Any]] = mapped_column(JSON)
+    trained_annotator_baseline: Mapped[dict[str, Any]] = mapped_column(JSON)
+    reference_independence: Mapped[dict[str, Any]] = mapped_column(JSON)
+    operating_policy: Mapped[dict[str, Any]] = mapped_column(JSON)
+    retrieval_evidence: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    manifest_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    frozen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ReferencePromotionResult(Base, Timestamped):
+    __tablename__ = "reference_promotion_results"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    manifest_id: Mapped[str] = mapped_column(
+        ForeignKey("reference_promotion_manifests.id", ondelete="RESTRICT"),
+        unique=True,
+        index=True,
+    )
+    report: Mapped[dict[str, Any]] = mapped_column(JSON)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+
+
 class AnnotationReview(Base, Timestamped):
     __tablename__ = "annotation_reviews"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -1814,6 +1854,8 @@ IMMUTABLE_MODELS = (
     ReferenceDriftCheck,
     ChronologicalEvaluationManifest,
     ChronologicalEvaluationResult,
+    ReferencePromotionManifest,
+    ReferencePromotionResult,
 )
 
 

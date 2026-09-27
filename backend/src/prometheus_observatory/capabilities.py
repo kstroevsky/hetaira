@@ -1030,6 +1030,56 @@ def capability_inventory() -> CapabilityInventory:
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
         CapabilityRecord(
+            id="REF-02-D1",
+            source_reference="algorithmic-nlp-continuation-plan.md#REF-02",
+            audit_ids=["AUD-01", "AUD-39"],
+            intended_behavior=(
+                "Freeze the held-out task population, typed split identities, trained-human "
+                "comparison, uncertainty procedure and operating policy before promotion "
+                "evaluation; apply the preserved non-inferiority, task-floor and retrieval gates "
+                "without turning a successful evaluation into automatic scientific promotion."
+            ),
+            implementation_evidence=[
+                "ReferencePromotionManifest",
+                "ReferencePromotionResult",
+                "evaluation.py create_reference_promotion_manifest",
+                "evaluation.py evaluate_reference_promotion_manifest",
+                "POST /api/annotation-sets/{annotation_set_id}/evaluations/"
+                "{analysis_run_id}/promotion-manifests",
+                "POST /api/reference-promotion-manifests/{manifest_id}/evaluate",
+            ],
+            tests=[
+                "test_reference_promotion.py",
+                "test_evaluation_v2.py",
+                "test_reference_reliability.py",
+            ],
+            producer="reference-promotion@0.1.0",
+            configuration=(
+                "Foundation dialogue-act classification uses the preserved 0.80 floor; "
+                "proposition/span plus endpoint-aware stance, epistemic, grounding and argument "
+                "tasks use 0.70. The trained-annotator comparator is recomputed from one persisted "
+                "real A/B identity against FINAL on the exact held-out population; independent "
+                "reference evidence follows the frozen Foundation protocol: distinct A/FINAL "
+                "humans for every held-out unit/task and distinct A/B/FINAL humans only for the "
+                "frozen double-annotation cohort. The task-macro-F1 point estimate must be within "
+                "0.05 of that comparator and every task must meet its floor. The uncertainty "
+                "procedure is frozen on development data but remains explicitly unexecuted by this "
+                "gate. Synthesis additionally requires a frozen Russian retrieval "
+                "population with at least 300 queries and recall@20 >= 0.90. ECE/Brier consume "
+                "calibrated_confidence only. Probabilistic promotion fails closed while per-unit "
+                "accepted/abstained decisions and risk-coverage curves remain unavailable. The "
+                "result always remains PROVISIONAL: gate evaluation never activates promotion."
+            ),
+            dependencies=["REF-01-D1", "REF-04-D1", "LAB-03-D1"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.IMPLEMENTED,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
             id="REF-03-D1",
             source_reference="algorithmic-nlp-continuation-plan.md#REF-03",
             intended_behavior=(

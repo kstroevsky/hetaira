@@ -704,6 +704,47 @@ class ChronologicalEvaluationManifestRead(ORMModel):
     frozen_at: datetime
 
 
+class ReferenceRetrievalEvidenceCreate(BaseModel):
+    source_reference: str = Field(min_length=1, max_length=500)
+    evidence_hash: str = Field(min_length=64, max_length=64)
+    query_population_hash: str = Field(min_length=64, max_length=64)
+    query_count: int = Field(ge=0)
+    all_queries_russian: bool
+    recall_at_20: float = Field(ge=0, le=1)
+
+
+class ReferencePromotionManifestCreate(BaseModel):
+    split_policy_ids: list[str] = Field(min_length=1)
+    trained_annotator_identity: str = Field(min_length=1, max_length=240)
+    trained_annotator_slot: Literal["A", "B"] = "A"
+    uncertainty_procedure: dict[str, Any] = Field(min_length=1)
+    model_kind: Literal["DETERMINISTIC", "PROBABILISTIC"]
+    promotion_scope: Literal["PRIMITIVE_TASKS", "SYNTHESIS"] = "PRIMITIVE_TASKS"
+    operating_policy: dict[str, Any] = Field(default_factory=dict)
+    retrieval_evidence: ReferenceRetrievalEvidenceCreate | None = None
+
+
+class ReferencePromotionManifestRead(ORMModel):
+    id: str
+    annotation_set_id: str
+    analysis_run_id: str
+    evaluation_version: str
+    split_policy_ids: list[str]
+    development_population_hash: str
+    heldout_population_hash: str
+    producer_identity: dict[str, Any]
+    producer_hash: str
+    codebook_identity: dict[str, Any]
+    comparison_protocol: dict[str, Any]
+    uncertainty_procedure: dict[str, Any]
+    trained_annotator_baseline: dict[str, Any]
+    reference_independence: dict[str, Any]
+    operating_policy: dict[str, Any]
+    retrieval_evidence: dict[str, Any] | None
+    manifest_hash: str
+    frozen_at: datetime
+
+
 class EvidenceSpanCreate(BaseModel):
     start_codepoint: int = Field(ge=0)
     end_codepoint: int = Field(gt=0)

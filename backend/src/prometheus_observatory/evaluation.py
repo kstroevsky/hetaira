@@ -26,9 +26,34 @@ from .models import (
     MessageRevision,
     ReferenceDriftCheck,
     ReferenceDriftProtocol,
+    ReferencePromotionManifest,
+    ReferencePromotionResult,
     SplitUnitPolicy,
     new_id,
 )
+
+PROMOTION_EVALUATION_VERSION = "reference-promotion@0.1.0"
+PROMOTION_TASK_FLOORS = {
+    "SIMPLE_CLASSIFICATION": 0.80,
+    "DIFFICULT_SPAN_RELATION": 0.70,
+}
+PROMOTION_TASK_DIFFICULTY = {
+    "dialogue_act": "SIMPLE_CLASSIFICATION",
+    "proposition": "DIFFICULT_SPAN_RELATION",
+    "stance": "DIFFICULT_SPAN_RELATION",
+    "epistemic_state": "DIFFICULT_SPAN_RELATION",
+    "grounding": "DIFFICULT_SPAN_RELATION",
+    "argumentation": "DIFFICULT_SPAN_RELATION",
+}
+PROMOTION_NONINFERIORITY_MARGIN = 0.05
+RETRIEVAL_MIN_RUSSIAN_QUERIES = 300
+RETRIEVAL_MIN_RECALL_AT_20 = 0.90
+RESERVED_CHALLENGE_SETS = [
+    "challenge-ru-stance-target-v1",
+    "challenge-ru-epistemic-attribution-v1",
+    "challenge-ru-grounding-repair-v1",
+    "challenge-ru-argument-relations-v1",
+]
 
 
 def annotation_label(annotation: Annotation) -> str:
@@ -614,6 +639,10 @@ def evaluate_task_judgments(
                 ),
             },
             "by_class": by_class,
+            "class_macro_f1": (
+                mean(result["f1"] for result in by_class.values()) if by_class else None
+            ),
+            "class_micro_f1": f1,
         }
         total_tp += task_tp
         total_fp += task_fp
@@ -652,6 +681,820 @@ def evaluate_task_judgments(
             "raw_confidence_policy": "uncalibrated_evidence_never_used_as_probability",
         },
         "by_task": task_results,
+    }
+
+
+def create_reference_promotion_manifest(
+    session: Session,
+    annotation_set_id: str,
+    analysis_run_id: str,
+    *,
+    split_policy_ids: list[str],
+    trained_annotator_identity: str,
+    trained_annotator_slot: str,
+    uncertainty_procedure: dict[str, Any],
+    model_kind: str,
+    promotion_scope: str,
+    operating_policy: dict[str, Any],
+    retrieval_evidence: dict[str, Any] | None = None,
+) -> ReferencePromotionManifest:
+    annotation_set = session.get(AnnotationSet, annotation_set_id)
+    run = session.get(AnalysisRun, analysis_run_id)
+    if annotation_set is None or run is None:
+        raise LookupError("annotation set or analysis run not found")
+    if annotation_set.status != "frozen":
+        raise ValueError("promotion evaluation requires a frozen reference set")
+    if run.snapshot_id != annotation_set.snapshot_id:
+        raise ValueError("analysis run and promotion reference must use the same snapshot")
+    if annotation_set.sampling_spec.get("judgment_protocol") != "blind_ab_final_v1":
+        raise ValueError("promotion evaluation requires blind A/B/FINAL task judgments")
+
+    required_tasks = set(annotation_set.sampling_spec.get("required_tasks", []))
+    if not required_tasks:
+        raise ValueError("promotion reference has no required tasks")
+    policies = _promotion_split_policies(
+        session,
+        annotation_set,
+        split_policy_ids,
+        required_tasks,
+    )
+    normalized_difficulty = _promotion_task_difficulty(required_tasks)
+    normalized_uncertainty = _promotion_uncertainty_procedure(uncertainty_procedure)
+    normalized_operating = _promotion_operating_policy(model_kind, operating_policy)
+    normalized_retrieval = _promotion_retrieval_evidence(
+        promotion_scope,
+        retrieval_evidence,
+    )
+    if promotion_scope not in {"PRIMITIVE_TASKS", "SYNTHESIS"}:
+        raise ValueError("promotion_scope must be PRIMITIVE_TASKS or SYNTHESIS")
+    if trained_annotator_slot not in {"A", "B"}:
+        raise ValueError("trained annotator baseline slot must be A or B")
+    trained_annotator_identity = trained_annotator_identity.strip()
+    if not trained_annotator_identity:
+        raise ValueError("trained annotator baseline requires a real annotator identity")
+
+    units = list(
+        session.scalars(
+            select(AnnotationUnit)
+            .where(AnnotationUnit.annotation_set_id == annotation_set.id)
+            .order_by(AnnotationUnit.ordinal, AnnotationUnit.id)
+        )
+    )
+    development_units = [unit for unit in units if unit.split == "development"]
+    heldout_units = [unit for unit in units if unit.split == "test"]
+    if not development_units or not heldout_units:
+        raise ValueError(
+            "promotion evaluation requires non-empty frozen development and test populations"
+        )
+    development_population_hash = _promotion_population_hash(
+        annotation_set,
+        development_units,
+    )
+    heldout_population_hash = _promotion_population_hash(annotation_set, heldout_units)
+    baseline = _trained_annotator_baseline(
+        session,
+        annotation_set,
+        heldout_units,
+        trained_annotator_identity,
+        trained_annotator_slot,
+    )
+    reference_independence = _heldout_reference_independence(
+        session,
+        annotation_set,
+        heldout_units,
+    )
+    producer_identity = _producer_identity(run)
+    producer_hash = _canonical_hash(producer_identity)
+    codebook_identity = {
+        "key": annotation_set.codebook_key,
+        "version": annotation_set.codebook_version,
+        "artifact_hash": annotation_set.codebook_artifact_hash,
+    }
+    comparison_protocol = {
+        "protocol": "ref-02-preserved-promotion-gates-v1",
+        "promotion_scope": promotion_scope,
+        "noninferiority_margin_macro_f1": PROMOTION_NONINFERIORITY_MARGIN,
+        "noninferiority_metric": "task_macro_f1",
+        "task_floors": PROMOTION_TASK_FLOORS,
+        "task_difficulty": normalized_difficulty,
+        "span_metrics": ["span_exact_match", "span_overlap_f1"],
+        "task_metrics": [
+            "task_macro_f1",
+            "micro_f1",
+            "class_macro_f1",
+            "class_micro_f1",
+        ],
+        "endpoint_aware_tasks": [
+            "stance",
+            "epistemic_state",
+            "grounding",
+            "argumentation",
+        ],
+        "duplicate_same_label_instances_are_distinct": True,
+        "failed_task_policy": "provisional_and_excluded_from_unqualified_composite",
+        "probabilistic_calibration_metrics": ["ece_10_bin", "brier_score"],
+        "raw_confidence_is_probability": False,
+        "development_split": "development",
+        "heldout_split": "test",
+        "split_policy_hashes": sorted(policy.manifest_hash for policy in policies),
+    }
+    payload = {
+        "annotation_set_id": annotation_set.id,
+        "annotation_set_manifest_hash": annotation_set.manifest_hash,
+        "analysis_run_id": run.id,
+        "evaluation_version": PROMOTION_EVALUATION_VERSION,
+        "split_policy_ids": sorted(split_policy_ids),
+        "development_population_hash": development_population_hash,
+        "heldout_population_hash": heldout_population_hash,
+        "producer_identity": producer_identity,
+        "producer_hash": producer_hash,
+        "codebook_identity": codebook_identity,
+        "comparison_protocol": comparison_protocol,
+        "uncertainty_procedure": normalized_uncertainty,
+        "trained_annotator_baseline": baseline,
+        "reference_independence": reference_independence,
+        "operating_policy": normalized_operating,
+        "retrieval_evidence": normalized_retrieval,
+    }
+    manifest_hash = _canonical_hash(payload)
+    existing = session.scalar(
+        select(ReferencePromotionManifest).where(
+            ReferencePromotionManifest.manifest_hash == manifest_hash
+        )
+    )
+    if existing is not None:
+        return existing
+    manifest = ReferencePromotionManifest(
+        id=new_id(),
+        annotation_set_id=annotation_set.id,
+        analysis_run_id=run.id,
+        evaluation_version=PROMOTION_EVALUATION_VERSION,
+        split_policy_ids=sorted(split_policy_ids),
+        development_population_hash=development_population_hash,
+        heldout_population_hash=heldout_population_hash,
+        producer_identity=producer_identity,
+        producer_hash=producer_hash,
+        codebook_identity=codebook_identity,
+        comparison_protocol=comparison_protocol,
+        uncertainty_procedure=normalized_uncertainty,
+        trained_annotator_baseline=baseline,
+        reference_independence=reference_independence,
+        operating_policy=normalized_operating,
+        retrieval_evidence=normalized_retrieval,
+        manifest_hash=manifest_hash,
+        frozen_at=datetime.now(UTC),
+    )
+    session.add(manifest)
+    session.commit()
+    return manifest
+
+
+def evaluate_reference_promotion_manifest(
+    session: Session,
+    manifest_id: str,
+) -> dict[str, Any]:
+    manifest = session.get(ReferencePromotionManifest, manifest_id)
+    if manifest is None:
+        raise LookupError("reference promotion manifest not found")
+    existing = session.scalar(
+        select(ReferencePromotionResult).where(
+            ReferencePromotionResult.manifest_id == manifest.id
+        )
+    )
+    if existing is not None:
+        return existing.report
+    annotation_set = session.get(AnnotationSet, manifest.annotation_set_id)
+    run = session.get(AnalysisRun, manifest.analysis_run_id)
+    if annotation_set is None or run is None:
+        raise RuntimeError("promotion evaluation dependencies are missing")
+    if annotation_set.status != "frozen":
+        raise ValueError("promotion reference set is no longer frozen")
+    if _canonical_hash(_producer_identity(run)) != manifest.producer_hash:
+        raise ValueError("analysis producer identity changed after promotion manifest freeze")
+    current_codebook = {
+        "key": annotation_set.codebook_key,
+        "version": annotation_set.codebook_version,
+        "artifact_hash": annotation_set.codebook_artifact_hash,
+    }
+    if current_codebook != manifest.codebook_identity:
+        raise ValueError("codebook identity changed after promotion manifest freeze")
+
+    required_tasks = set(annotation_set.sampling_spec.get("required_tasks", []))
+    policies = _promotion_split_policies(
+        session,
+        annotation_set,
+        manifest.split_policy_ids,
+        required_tasks,
+    )
+    expected_policy_hashes = sorted(
+        manifest.comparison_protocol.get("split_policy_hashes", [])
+    )
+    if sorted(policy.manifest_hash for policy in policies) != expected_policy_hashes:
+        raise ValueError("SplitUnitPolicy identity changed after promotion manifest freeze")
+    units = list(
+        session.scalars(
+            select(AnnotationUnit)
+            .where(AnnotationUnit.annotation_set_id == annotation_set.id)
+            .order_by(AnnotationUnit.ordinal, AnnotationUnit.id)
+        )
+    )
+    development_units = [unit for unit in units if unit.split == "development"]
+    heldout_units = [unit for unit in units if unit.split == "test"]
+    if (
+        _promotion_population_hash(annotation_set, development_units)
+        != manifest.development_population_hash
+        or _promotion_population_hash(annotation_set, heldout_units)
+        != manifest.heldout_population_hash
+    ):
+        raise ValueError("frozen promotion population membership changed")
+
+    baseline = _trained_annotator_baseline(
+        session,
+        annotation_set,
+        heldout_units,
+        str(manifest.trained_annotator_baseline["annotator_identity"]),
+        str(manifest.trained_annotator_baseline["slot"]),
+    )
+    if baseline["evidence_hash"] != manifest.trained_annotator_baseline.get("evidence_hash"):
+        raise ValueError("trained annotator baseline changed after promotion manifest freeze")
+    reference_independence = _heldout_reference_independence(
+        session,
+        annotation_set,
+        heldout_units,
+    )
+    if reference_independence["evidence_hash"] != manifest.reference_independence.get(
+        "evidence_hash"
+    ):
+        raise ValueError("reference independence evidence changed after promotion manifest freeze")
+
+    metrics = evaluate_task_judgments(
+        session,
+        annotation_set,
+        run,
+        units=heldout_units,
+    )
+    task_difficulty = manifest.comparison_protocol["task_difficulty"]
+    task_gates: dict[str, dict[str, Any]] = {}
+    numeric_task_f1: list[float] = []
+    for task in sorted(required_tasks):
+        f1 = metrics["by_task"][task]["f1"]
+        difficulty = str(task_difficulty[task])
+        floor = PROMOTION_TASK_FLOORS[difficulty]
+        passed = isinstance(f1, (int, float)) and not isinstance(f1, bool) and f1 >= floor
+        if isinstance(f1, (int, float)) and not isinstance(f1, bool):
+            numeric_task_f1.append(float(f1))
+        task_gates[task] = {
+            "difficulty": difficulty,
+            "f1": f1,
+            "floor": floor,
+            "passed": passed,
+            "class_metrics": metrics["by_task"][task]["by_class"],
+            "class_support": metrics["by_task"][task]["class_support"],
+        }
+    complete_task_macro = (
+        mean(numeric_task_f1) if len(numeric_task_f1) == len(required_tasks) else None
+    )
+    baseline_macro = float(manifest.trained_annotator_baseline["task_macro_f1"])
+    noninferiority_threshold = max(
+        0.0,
+        baseline_macro - PROMOTION_NONINFERIORITY_MARGIN,
+    )
+    noninferiority_passed = (
+        complete_task_macro is not None and complete_task_macro >= noninferiority_threshold
+    )
+
+    model_kind = str(manifest.operating_policy["model_kind"])
+    probabilistic = model_kind == "PROBABILISTIC"
+    calibration_reported = bool(
+        metrics["calibration"]["status"] == "available"
+        and metrics["brier_score"] is not None
+        and metrics["ece_10_bin"] is not None
+    )
+    coverage_available = all(
+        metrics["by_task"][task]["coverage"]["status"] == "available"
+        for task in required_tasks
+    )
+    selective_prediction = (
+        {
+            "status": "AVAILABLE" if coverage_available else "UNAVAILABLE",
+            "required_for_model_kind": True,
+            "operating_policy": manifest.operating_policy,
+            "reason": (
+                None
+                if coverage_available
+                else "prediction_abstention_decisions_are_not_persisted_per_eligible_unit"
+            ),
+            "test_time_threshold_selection_allowed": False,
+            "universal_coverage_target": None,
+        }
+        if probabilistic
+        else {
+            "status": "NOT_APPLICABLE_DETERMINISTIC_MODEL",
+            "required_for_model_kind": False,
+            "test_time_threshold_selection_allowed": False,
+            "universal_coverage_target": None,
+        }
+    )
+    retrieval_gate = _retrieval_gate(
+        str(manifest.comparison_protocol.get("promotion_scope", "PRIMITIVE_TASKS")),
+        manifest.retrieval_evidence,
+    )
+    task_floors_passed = all(item["passed"] for item in task_gates.values())
+    preserved_point_gates_passed = bool(
+        task_floors_passed
+        and noninferiority_passed
+        and reference_independence["fully_independent_reference"]
+        and (not probabilistic or calibration_reported)
+        and (not probabilistic or coverage_available)
+        and retrieval_gate["passed"]
+    )
+    report = {
+        "schema": "hetaira.reference-promotion-report.v1",
+        "manifest_id": manifest.id,
+        "manifest_hash": manifest.manifest_hash,
+        "annotation_set_id": annotation_set.id,
+        "annotation_set_manifest_hash": annotation_set.manifest_hash,
+        "analysis_run_id": run.id,
+        "producer_identity": manifest.producer_identity,
+        "producer_hash": manifest.producer_hash,
+        "codebook_identity": manifest.codebook_identity,
+        "development_population_hash": manifest.development_population_hash,
+        "heldout_population_hash": manifest.heldout_population_hash,
+        "split_unit_policies": [
+            {
+                "id": policy.id,
+                "task": policy.task,
+                "manifest_hash": policy.manifest_hash,
+                "generalization_target": policy.generalization_target,
+                "claim_scope": policy.claim_scope,
+                "limitation": policy.limitation,
+            }
+            for policy in sorted(policies, key=lambda item: item.task)
+        ],
+        "comparison_protocol": manifest.comparison_protocol,
+        "uncertainty_procedure": {
+            **manifest.uncertainty_procedure,
+            "frozen_before_heldout_evaluation": True,
+            "execution_status": "NOT_EXECUTED_BY_REFERENCE_PROMOTION_GATE",
+            "role": "complements_preserved_gates_without_weakening_them",
+        },
+        "trained_annotator_baseline": manifest.trained_annotator_baseline,
+        "reference_independence": reference_independence,
+        "heldout_metrics": metrics,
+        "task_gates": task_gates,
+        "noninferiority_gate": {
+            "metric": "task_macro_f1",
+            "model_task_macro_f1": complete_task_macro,
+            "trained_annotator_task_macro_f1": baseline_macro,
+            "margin": PROMOTION_NONINFERIORITY_MARGIN,
+            "minimum_acceptable_macro_f1": noninferiority_threshold,
+            "point_estimate_passed": noninferiority_passed,
+            "statistical_noninferiority_established": False,
+            "reason": "frozen_uncertainty_procedure_not_executed_by_this_gate",
+            "incomplete_task_metrics_fail_closed": complete_task_macro is None,
+        },
+        "calibration_gate": {
+            "model_kind": model_kind,
+            "required": probabilistic,
+            "reported": calibration_reported if probabilistic else None,
+            "brier_score": metrics["brier_score"] if probabilistic else None,
+            "ece_10_bin": metrics["ece_10_bin"] if probabilistic else None,
+            "raw_confidence_is_probability": False,
+        },
+        "selective_prediction": selective_prediction,
+        "retrieval_gate": retrieval_gate,
+        "reserved_challenge_sets": [
+            {
+                "name": name,
+                "status": "RESERVED_NOT_ESTABLISHED_BY_THIS_EVALUATION",
+            }
+            for name in RESERVED_CHALLENGE_SETS
+        ],
+        "gate_summary": {
+            "task_floors_passed": task_floors_passed,
+            "noninferiority_point_estimate_passed": noninferiority_passed,
+            "independent_multi_human_reference": reference_independence[
+                "fully_independent_reference"
+            ],
+            "retrieval_gate_passed": retrieval_gate["passed"],
+            "probabilistic_requirements_passed": (
+                (calibration_reported and coverage_available) if probabilistic else True
+            ),
+            "preserved_point_gates_passed": preserved_point_gates_passed,
+            "failed_tasks": sorted(
+                task for task, result in task_gates.items() if not result["passed"]
+            ),
+            "unqualified_composite_point_gate_passed": preserved_point_gates_passed,
+            "unqualified_composite_gate_open": False,
+            "promotion_disposition": "PROVISIONAL",
+            "scientific_promotion_activated": False,
+            "reason": (
+                "REF-02 evaluates frozen point gates but does not execute the frozen uncertainty "
+                "procedure or itself promote a delivered method"
+            ),
+        },
+        "downstream_claim_guards": {
+            "forecasting_requires_forward_time_evaluation": True,
+            "pivotalness_requires_calibrated_prospectively_validated_forecaster": True,
+            "requirements_satisfied_by_this_report": False,
+        },
+    }
+    result = ReferencePromotionResult(
+        id=new_id(),
+        manifest_id=manifest.id,
+        report=report,
+        content_hash=_canonical_hash(report),
+    )
+    session.add(result)
+    session.commit()
+    return report
+
+
+def _promotion_split_policies(
+    session: Session,
+    annotation_set: AnnotationSet,
+    split_policy_ids: list[str],
+    required_tasks: set[str],
+) -> list[SplitUnitPolicy]:
+    if not split_policy_ids:
+        raise ValueError("promotion evaluation requires typed SplitUnitPolicy identities")
+    policies = list(
+        session.scalars(select(SplitUnitPolicy).where(SplitUnitPolicy.id.in_(split_policy_ids)))
+    )
+    if len(policies) != len(set(split_policy_ids)):
+        raise ValueError("one or more SplitUnitPolicy identities are missing")
+    if any(policy.annotation_set_id != annotation_set.id for policy in policies):
+        raise ValueError("SplitUnitPolicy belongs to a different promotion reference")
+    if {policy.task for policy in policies} != required_tasks:
+        raise ValueError("SplitUnitPolicy identities must cover every promotion task exactly once")
+    return policies
+
+
+def _promotion_task_difficulty(required_tasks: set[str]) -> dict[str, str]:
+    unknown = required_tasks - set(PROMOTION_TASK_DIFFICULTY)
+    if unknown:
+        raise ValueError(
+            f"promotion task difficulty is not registered for tasks: {sorted(unknown)}"
+        )
+    return {task: PROMOTION_TASK_DIFFICULTY[task] for task in sorted(required_tasks)}
+
+
+def _promotion_uncertainty_procedure(procedure: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(procedure, dict) or not procedure:
+        raise ValueError("promotion evaluation requires an explicit uncertainty procedure")
+    method = str(procedure.get("method", "")).strip()
+    if not method:
+        raise ValueError("uncertainty procedure requires a named method")
+    if procedure.get("selected_on") != "development":
+        raise ValueError("uncertainty procedure must be selected on development data")
+    return {**procedure, "method": method, "selected_on": "development"}
+
+
+def _promotion_operating_policy(model_kind: str, policy: dict[str, Any]) -> dict[str, Any]:
+    if model_kind not in {"DETERMINISTIC", "PROBABILISTIC"}:
+        raise ValueError("model_kind must be DETERMINISTIC or PROBABILISTIC")
+    if not isinstance(policy, dict):
+        raise ValueError("promotion operating policy must be an explicit object")
+    threshold = policy.get("abstention_threshold")
+    selected_on = policy.get("threshold_selected_on")
+    if model_kind == "PROBABILISTIC":
+        if not isinstance(threshold, (int, float)) or isinstance(threshold, bool):
+            raise ValueError("probabilistic promotion requires a frozen abstention threshold")
+        if not 0 <= float(threshold) <= 1:
+            raise ValueError("abstention threshold must be between 0 and 1")
+        if selected_on != "development":
+            raise ValueError("abstention threshold must be selected on development data")
+    elif threshold is not None or selected_on not in {None, "not_applicable"}:
+        raise ValueError("deterministic promotion cannot invent an abstention threshold")
+    if policy.get("test_time_retuning_allowed") is True:
+        raise ValueError("promotion operating policy cannot allow test-time threshold retuning")
+    return {
+        **policy,
+        "model_kind": model_kind,
+        "abstention_threshold": float(threshold) if threshold is not None else None,
+        "threshold_selected_on": selected_on or "not_applicable",
+        "test_time_retuning_allowed": False,
+    }
+
+
+def _promotion_retrieval_evidence(
+    promotion_scope: str,
+    evidence: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    if promotion_scope == "SYNTHESIS" and evidence is None:
+        raise ValueError("synthesis promotion requires frozen retrieval evaluation evidence")
+    if evidence is None:
+        return None
+    required = {
+        "source_reference",
+        "evidence_hash",
+        "query_population_hash",
+        "query_count",
+        "all_queries_russian",
+        "recall_at_20",
+    }
+    if set(evidence) != required:
+        raise ValueError("retrieval evidence must contain the complete frozen REF-02 contract")
+    if not str(evidence["source_reference"]).strip():
+        raise ValueError("retrieval evidence requires a source reference")
+    for key in ("evidence_hash", "query_population_hash"):
+        value = str(evidence[key])
+        if len(value) != 64 or any(character not in "0123456789abcdef" for character in value):
+            raise ValueError(f"{key} must be a lowercase SHA-256 hash")
+    query_count = evidence["query_count"]
+    if not isinstance(query_count, int) or isinstance(query_count, bool) or query_count < 0:
+        raise ValueError("retrieval query_count must be a non-negative integer")
+    recall = evidence["recall_at_20"]
+    if not isinstance(recall, (int, float)) or isinstance(recall, bool) or not 0 <= recall <= 1:
+        raise ValueError("retrieval recall_at_20 must be between 0 and 1")
+    if not isinstance(evidence["all_queries_russian"], bool):
+        raise ValueError("all_queries_russian must be boolean")
+    return {
+        **evidence,
+        "source_reference": str(evidence["source_reference"]).strip(),
+        "evidence_hash": str(evidence["evidence_hash"]),
+        "query_population_hash": str(evidence["query_population_hash"]),
+        "recall_at_20": float(recall),
+    }
+
+
+def _promotion_population_hash(
+    annotation_set: AnnotationSet,
+    units: list[AnnotationUnit],
+) -> str:
+    return _canonical_hash(
+        {
+            "annotation_set_id": annotation_set.id,
+            "annotation_set_manifest_hash": annotation_set.manifest_hash,
+            "members": [
+                {
+                    "unit_id": unit.id,
+                    "object_id": unit.object_id,
+                    "revision_id": unit.revision_id,
+                    "group_id": unit.group_id,
+                    "split": unit.split,
+                }
+                for unit in sorted(units, key=lambda item: (item.ordinal, item.id))
+            ],
+        }
+    )
+
+
+def _trained_annotator_baseline(
+    session: Session,
+    annotation_set: AnnotationSet,
+    units: list[AnnotationUnit],
+    annotator_identity: str,
+    slot: str,
+) -> dict[str, Any]:
+    required_tasks = sorted(annotation_set.sampling_spec.get("required_tasks", []))
+    unit_ids = [unit.id for unit in units]
+    judgments = list(
+        session.scalars(
+            select(GoldTaskJudgment).where(
+                GoldTaskJudgment.annotation_set_id == annotation_set.id,
+                GoldTaskJudgment.unit_id.in_(unit_ids),
+                GoldTaskJudgment.slot.in_([slot, "FINAL"]),
+            )
+        )
+    )
+    by_key_slot = {(item.unit_id, item.task, item.slot): item for item in judgments}
+    annotation_links = list(
+        session.scalars(
+            select(GoldJudgmentAnnotation).where(
+                GoldJudgmentAnnotation.judgment_id.in_([item.id for item in judgments])
+            )
+        )
+    )
+    annotations_by_judgment: dict[str, list[Annotation]] = defaultdict(list)
+    for link in annotation_links:
+        annotation = session.get(Annotation, link.annotation_id)
+        if annotation is not None:
+            annotations_by_judgment[link.judgment_id].append(annotation)
+
+    by_task: dict[str, dict[str, Any]] = {}
+    evidence_rows: list[dict[str, Any]] = []
+    for task in required_tasks:
+        evaluator = TASK_EVALUATORS[task]
+        tp = fp = fn = 0
+        compared_units = 0
+        for unit in units:
+            final = by_key_slot.get((unit.id, task, "FINAL"))
+            human = by_key_slot.get((unit.id, task, slot))
+            if final is None or final.status == "NOT_ANNOTATED":
+                raise ValueError("trained annotator baseline requires complete FINAL judgments")
+            if human is None or human.status == "NOT_ANNOTATED":
+                raise ValueError("trained annotator baseline does not cover every held-out task")
+            if human.annotator != annotator_identity:
+                raise ValueError(
+                    "trained annotator baseline must use one real annotator across held-out tasks"
+                )
+            if human.status == "ABSTAIN" and final.status != "ABSTAIN":
+                raise ValueError(
+                    "trained annotator baseline requires complete non-abstaining "
+                    "comparator coverage"
+                )
+            human_annotations = annotations_by_judgment[human.id]
+            final_annotations = annotations_by_judgment[final.id]
+            evidence_rows.extend(
+                [
+                    _judgment_evidence_row(human, human_annotations),
+                    _judgment_evidence_row(final, final_annotations),
+                ]
+            )
+            if final.status == "ABSTAIN":
+                continue
+            compared_units += 1
+            matches = greedy_matches(evaluator, final_annotations, human_annotations)
+            tp += len(matches)
+            fn += len(final_annotations) - len(matches)
+            fp += len(human_annotations) - len(matches)
+        precision = tp / (tp + fp) if tp + fp else 0 if fn else None
+        recall = tp / (tp + fn) if tp + fn else 0 if fp else None
+        has_positive = bool(tp + fp + fn)
+        f1 = (
+            2 * precision * recall / (precision + recall)
+            if has_positive
+            and precision is not None
+            and recall is not None
+            and precision + recall
+            else 0
+            if has_positive
+            else None
+        )
+        by_task[task] = {
+            "true_positive": tp,
+            "false_positive": fp,
+            "false_negative": fn,
+            "f1": f1,
+            "compared_units": compared_units,
+        }
+    numeric_f1 = [float(result["f1"]) for result in by_task.values() if result["f1"] is not None]
+    task_macro_f1 = mean(numeric_f1) if numeric_f1 else None
+    if task_macro_f1 is None:
+        raise ValueError("trained annotator baseline has no measurable positive task support")
+    return {
+        "annotator_identity": annotator_identity,
+        "slot": slot,
+        "task_macro_f1": task_macro_f1,
+        "by_task": by_task,
+        "heldout_population_hash": _promotion_population_hash(annotation_set, units),
+        "evidence_hash": _canonical_hash(sorted(evidence_rows, key=lambda row: row["id"])),
+        "source": "persisted_human_judgments_vs_FINAL",
+    }
+
+
+def _heldout_reference_independence(
+    session: Session,
+    annotation_set: AnnotationSet,
+    units: list[AnnotationUnit],
+) -> dict[str, Any]:
+    required_tasks = sorted(annotation_set.sampling_spec.get("required_tasks", []))
+    unit_ids = [unit.id for unit in units]
+    judgments = list(
+        session.scalars(
+            select(GoldTaskJudgment).where(
+                GoldTaskJudgment.annotation_set_id == annotation_set.id,
+                GoldTaskJudgment.unit_id.in_(unit_ids),
+                GoldTaskJudgment.slot.in_(["A", "B", "FINAL"]),
+            )
+        )
+    )
+    by_key_slot = {(item.unit_id, item.task, item.slot): item for item in judgments}
+    complete_required_roles = 0
+    expected_double_unit_tasks = 0
+    complete_double_unit_tasks = 0
+    failures: list[dict[str, Any]] = []
+    evidence_rows: list[dict[str, Any]] = []
+    for unit in units:
+        double_required = bool(unit.strata.get("double_annotation_required"))
+        for task in required_tasks:
+            required_slots = ["A", "FINAL"]
+            if double_required:
+                required_slots.insert(1, "B")
+                expected_double_unit_tasks += 1
+            judgments_for_task = {
+                slot: by_key_slot.get((unit.id, task, slot))
+                for slot in ("A", "B", "FINAL")
+            }
+            complete = all(
+                (judgment := judgments_for_task[slot]) is not None
+                and judgment.status != "NOT_ANNOTATED"
+                and bool(judgment.annotator)
+                for slot in required_slots
+            )
+            identities = {
+                judgments_for_task[slot].annotator
+                for slot in required_slots
+                if judgments_for_task[slot] is not None
+                and judgments_for_task[slot].annotator
+            }
+            independent = complete and len(identities) == len(required_slots)
+            if independent:
+                complete_required_roles += 1
+                if double_required:
+                    complete_double_unit_tasks += 1
+            else:
+                failures.append(
+                    {
+                        "unit_id": unit.id,
+                        "task": task,
+                        "required_slots": required_slots,
+                        "reason": "requires_distinct_complete_protocol_required_human_judgments",
+                    }
+                )
+            for judgment in judgments_for_task.values():
+                if judgment is not None:
+                    evidence_rows.append(
+                        {
+                            "id": judgment.id,
+                            "unit_id": judgment.unit_id,
+                            "task": judgment.task,
+                            "slot": judgment.slot,
+                            "status": judgment.status,
+                            "annotator": judgment.annotator,
+                            "submitted_at": (
+                                judgment.submitted_at.isoformat()
+                                if judgment.submitted_at is not None
+                                else None
+                            ),
+                        }
+                    )
+    expected = len(units) * len(required_tasks)
+    return {
+        "expected_unit_tasks": expected,
+        "complete_distinct_required_role_unit_tasks": complete_required_roles,
+        "expected_double_unit_tasks": expected_double_unit_tasks,
+        "complete_distinct_A_B_FINAL_double_unit_tasks": complete_double_unit_tasks,
+        "fully_independent_reference": complete_required_roles == expected and expected > 0,
+        "single_units_require": ["A", "FINAL"],
+        "double_units_require": ["A", "B", "FINAL"],
+        "failures": failures,
+        "evidence_hash": _canonical_hash(sorted(evidence_rows, key=lambda row: row["id"])),
+        "one_human_reference_can_promote": False,
+    }
+
+
+def _judgment_evidence_row(
+    judgment: GoldTaskJudgment,
+    annotations: list[Annotation],
+) -> dict[str, Any]:
+    return {
+        "id": judgment.id,
+        "unit_id": judgment.unit_id,
+        "task": judgment.task,
+        "slot": judgment.slot,
+        "status": judgment.status,
+        "annotator": judgment.annotator,
+        "submitted_at": (
+            judgment.submitted_at.isoformat() if judgment.submitted_at is not None else None
+        ),
+        "annotations": sorted(
+            [
+                {
+                    "id": annotation.id,
+                    "kind": annotation.kind,
+                    "value": annotation.value,
+                    "evidence": annotation.evidence,
+                }
+                for annotation in annotations
+            ],
+            key=lambda item: item["id"],
+        ),
+    }
+
+
+def _retrieval_gate(
+    promotion_scope: str,
+    evidence: dict[str, Any] | None,
+) -> dict[str, Any]:
+    if promotion_scope != "SYNTHESIS":
+        return {
+            "required": False,
+            "passed": True,
+            "minimum_russian_queries": RETRIEVAL_MIN_RUSSIAN_QUERIES,
+            "minimum_recall_at_20": RETRIEVAL_MIN_RECALL_AT_20,
+            "evidence": None,
+        }
+    if evidence is None:
+        return {
+            "required": True,
+            "passed": False,
+            "minimum_russian_queries": RETRIEVAL_MIN_RUSSIAN_QUERIES,
+            "minimum_recall_at_20": RETRIEVAL_MIN_RECALL_AT_20,
+            "evidence": None,
+        }
+    passed = bool(
+        evidence["all_queries_russian"]
+        and int(evidence["query_count"]) >= RETRIEVAL_MIN_RUSSIAN_QUERIES
+        and float(evidence["recall_at_20"]) >= RETRIEVAL_MIN_RECALL_AT_20
+    )
+    return {
+        "required": True,
+        "passed": passed,
+        "minimum_russian_queries": RETRIEVAL_MIN_RUSSIAN_QUERIES,
+        "minimum_recall_at_20": RETRIEVAL_MIN_RECALL_AT_20,
+        "evidence": evidence,
     }
 
 

@@ -15,8 +15,10 @@ from .database import get_session
 from .episode_microscope import EpisodeMicroscopeService
 from .evaluation import (
     create_chronological_evaluation_manifest,
+    create_reference_promotion_manifest,
     evaluate_chronological_manifest,
     evaluate_frozen_set,
+    evaluate_reference_promotion_manifest,
 )
 from .execution_provenance import ExecutionProvenanceService
 from .experimental_dynamics import ExperimentalDynamicsService
@@ -36,6 +38,7 @@ from .models import (
     CorpusSnapshot,
     ImportRun,
     ReferenceDriftProtocol,
+    ReferencePromotionManifest,
     SplitUnitPolicy,
 )
 from .network_sequence import NetworkSequenceService
@@ -94,6 +97,8 @@ from .schemas import (
     ReferenceDriftCheckFinalize,
     ReferenceDriftProtocolCreate,
     ReferenceDriftProtocolRead,
+    ReferencePromotionManifestCreate,
+    ReferencePromotionManifestRead,
     RiskSetPageRead,
     RunRead,
     SegmentationRunCreate,
@@ -2139,6 +2144,54 @@ def evaluate_chronological_reference(
 ) -> dict:
     try:
         return evaluate_chronological_manifest(session, manifest_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/annotation-sets/{annotation_set_id}/evaluations/{analysis_run_id}/promotion-manifests",
+    response_model=ReferencePromotionManifestRead,
+    status_code=201,
+)
+def create_reference_promotion_evaluation_manifest(
+    annotation_set_id: str,
+    analysis_run_id: str,
+    payload: ReferencePromotionManifestCreate,
+    session: Session = Depends(get_session),
+) -> ReferencePromotionManifest:
+    try:
+        return create_reference_promotion_manifest(
+            session,
+            annotation_set_id,
+            analysis_run_id,
+            split_policy_ids=payload.split_policy_ids,
+            trained_annotator_identity=payload.trained_annotator_identity,
+            trained_annotator_slot=payload.trained_annotator_slot,
+            uncertainty_procedure=payload.uncertainty_procedure,
+            model_kind=payload.model_kind,
+            promotion_scope=payload.promotion_scope,
+            operating_policy=payload.operating_policy,
+            retrieval_evidence=(
+                payload.retrieval_evidence.model_dump()
+                if payload.retrieval_evidence is not None
+                else None
+            ),
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post("/reference-promotion-manifests/{manifest_id}/evaluate")
+def evaluate_reference_promotion(
+    manifest_id: str,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return evaluate_reference_promotion_manifest(session, manifest_id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
