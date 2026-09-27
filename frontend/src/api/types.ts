@@ -1077,8 +1077,12 @@ export type SemanticStateArtifact = {
     eligibility_policy?: {
       status: string
       required_contract: string
-      reason: string
+      reason?: string | null
       thresholds: Record<string, number | null>
+      recovery_report_id?: string
+      recovery_report_hash?: string
+      recovery_contract_report_id?: string
+      recovery_contract_hash?: string
     }
     occurrence_level_change?: {
       status: string
@@ -1214,6 +1218,7 @@ export type SemanticStateBuildRequest = {
   representation: 'tfidf' | 'sentence_embedding'
   feature_set_id?: string
   prediction_time?: string
+  semantic_window_recovery_report_id?: string
 }
 
 export type NetworkSequenceArtifact = {

@@ -753,7 +753,8 @@ def capability_inventory() -> CapabilityInventory:
                 "identity and LAB-01-gated support eligibility."
             ),
             implementation_evidence=[
-                "semantic_state.py@0.8.0",
+                "semantic_state.py@0.14.0",
+                "recovery_lab.py@0.3.0 semantic_change_apd",
                 "SemanticStateWorkbench.tsx",
                 "MethodTip.tsx",
             ],
@@ -768,13 +769,16 @@ def capability_inventory() -> CapabilityInventory:
                 "coverage unless completeness is established; bounded exact APD over distinct "
                 "message contexts; sentence embeddings remain contextual-message proxies; token "
                 "occurrence change unavailable; independent left/right support checks and "
-                "participant-composition diagnostics are explicit; LAB-01 support thresholds "
-                "intentionally unset"
+                "participant-composition diagnostics are explicit; optional LAB-01 support minima "
+                "must come from a complete, passed held-out semantic-APD recovery manifest and "
+                "are pinned by recovery report/contract hashes. Quarterly/rolling/occurrence-"
+                "balanced sensitivity members stay predeclared under LAB-02 and can never replace "
+                "an ineligible monthly baseline automatically."
             ),
-            dependencies=["RUN-01-B1", "OBS-01-B1"],
+            dependencies=["RUN-01-B1", "OBS-01-B1", "LAB-01-D1"],
             tranche="D",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.BASELINE,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,
@@ -1213,7 +1217,7 @@ def capability_inventory() -> CapabilityInventory:
                 "evaluate each held-out scenario manifest once without auto-promoting fits."
             ),
             implementation_evidence=[
-                "recovery_lab.py@0.2.0",
+                "recovery_lab.py@0.3.0",
                 "SimulationScenario",
                 "SimulationRun",
                 "RecoveryReport",
@@ -1221,7 +1225,7 @@ def capability_inventory() -> CapabilityInventory:
                 "POST /api/corpora/{corpus_id}/recovery-lab/held-out-manifests",
             ],
             tests=["test_recovery_lab.py"],
-            producer="recovery-lab@0.2.0",
+            producer="recovery-lab@0.3.0",
             configuration=(
                 "production-kernel receiver choice, Kaplan-Meier/Greenwood, search-aware change "
                 "points, one/two/three-state HMM diagnostics, opportunity-constrained receiver "
@@ -1229,9 +1233,10 @@ def capability_inventory() -> CapabilityInventory:
                 "partial coverage and signed bias/error/coverage/power/convergence diagnostics; "
                 "held-out seed values hidden behind a development-grid-bound manifest that is "
                 "evaluated as one unit; explicit reviewer-supplied recovery tolerances and sample "
-                "eligibility rules; runtime computational cost reported outside semantic content "
-                "identity; fitted Hawkes timing unavailable while only the excitation moment "
-                "baseline exists"
+                "eligibility rules; semantic message-proxy APD recovery includes stationary, "
+                "shifted and sparse-support scenarios for SEM-01 eligibility policy selection; "
+                "runtime computational cost reported outside semantic content identity; fitted "
+                "Hawkes timing unavailable while only the excitation moment baseline exists"
             ),
             dependencies=["STAT-03-C1", "STAT-01-C1", "FIX-03-C1"],
             tranche="D",
@@ -1258,7 +1263,7 @@ def capability_inventory() -> CapabilityInventory:
                 "SpecificationFamily",
                 "SpecificationEvaluation",
                 "GET /api/corpora/{corpus_id}/specification-families",
-                "semantic_state.py semantic-change-window-family@0.1.0",
+                "semantic_state.py semantic-change-window-family@0.2.0",
                 "RecoveryLabWorkbench.tsx",
             ],
             tests=[
@@ -1353,7 +1358,7 @@ def capability_inventory() -> CapabilityInventory:
                 "test_recovery_lab.py",
                 "SemanticStateWorkbench.test.tsx",
             ],
-            producer="semantic-state-dynamics@0.13.0",
+            producer="semantic-state-dynamics@0.14.0",
             configuration=(
                 "conversation-block topic bootstrap plus aligned seed/k/preprocessing sensitivity, "
                 "explicit NMF/LDA disagreement and baseline-failure coverage; "

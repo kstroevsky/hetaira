@@ -116,6 +116,7 @@ class SemanticStateRunCreate(BaseModel):
     representation: Literal["tfidf", "sentence_embedding"] = "tfidf"
     snapshot_id: str | None = None
     prediction_time: datetime | None = None
+    semantic_window_recovery_report_id: str | None = None
     feature_set_id: str | None = None
     producer: str | None = None
     model_revision: str | None = None

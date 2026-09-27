@@ -11,11 +11,15 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
   const client = useQueryClient()
   const [representation, setRepresentation] = useState<'tfidf' | 'sentence_embedding'>('tfidf')
   const [featureSetId, setFeatureSetId] = useState('')
+  const [recoveryReportId, setRecoveryReportId] = useState('')
   const state = useQuery({ queryKey: ['semantic-state', corpusId], queryFn: () => fetchSemanticState(corpusId), retry: false })
   const build = useMutation({
     mutationFn: () => buildSemanticState(corpusId, {
       representation,
       ...(featureSetId.trim() ? { feature_set_id: featureSetId.trim() } : {}),
+      ...(recoveryReportId.trim()
+        ? { semantic_window_recovery_report_id: recoveryReportId.trim() }
+        : {}),
     }),
     onSuccess: () => client.invalidateQueries({ queryKey: ['semantic-state', corpusId] }),
   })
@@ -33,6 +37,13 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
     {representation === 'sentence_embedding' ? <label>ID набора признаков
       <input value={featureSetId} onChange={(event) => setFeatureSetId(event.target.value)} placeholder="UUID или единственный доступный набор" />
     </label> : null}
+    <label>ID held-out отчёта LAB-01
+      <input
+        value={recoveryReportId}
+        onChange={(event) => setRecoveryReportId(event.target.value)}
+        placeholder="UUID отчёта semantic_change_apd"
+      />
+    </label>
     <AnalysisPreflight corpusId={corpusId} runType="semantic-state-dynamics" />
     <button type="button" onClick={() => build.mutate()} disabled={build.isPending}>
       <Play />{build.isPending ? 'Анализируем…' : 'Построить модели'}
@@ -61,7 +72,12 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
       <article className="state-wide"><h2 className="method-heading">Семантическое изменение <MethodTip tip="semanticChange" /></h2><small>{data.semantic_change.representation ?? data.semantic_change.status}{data.semantic_change.representation_role ? ` · ${data.semantic_change.representation_role}` : ''}</small>
         {data.semantic_change.window_policy ? <small>baseline {data.semantic_change.window_policy.version} · {data.semantic_change.window_policy.policy}</small> : null}
         {data.semantic_change.occurrence_level_change ? <small>occurrence-level {data.semantic_change.occurrence_level_change.status}: {data.semantic_change.occurrence_level_change.reason}</small> : null}
-        {data.semantic_change.eligibility_policy ? <small>scientific eligibility {data.semantic_change.eligibility_policy.status} · requires {data.semantic_change.eligibility_policy.required_contract}</small> : null}
+        {data.semantic_change.eligibility_policy ? <small>
+          scientific eligibility {data.semantic_change.eligibility_policy.status} · requires {data.semantic_change.eligibility_policy.required_contract}
+          {data.semantic_change.eligibility_policy.status === 'available'
+            ? ` · minima ${Object.entries(data.semantic_change.eligibility_policy.thresholds).map(([key, value]) => `${key}=${value}`).join(', ')}`
+            : ''}
+        </small> : null}
         {data.semantic_change.hypothesis_family ? <small>{data.semantic_change.descriptive_only ? 'descriptive discovery only' : 'inferential'} · family {data.semantic_change.hypothesis_family.test_universe.length} · {data.semantic_change.hypothesis_family.correction.method} · inference {data.semantic_change.inference_status ?? 'unknown'}</small> : null}
         {data.semantic_change.inference_reason ? <small>{data.semantic_change.inference_reason}</small> : null}
         {(data.semantic_change.comparisons ?? []).slice(0, 8).map((comparison) => <div key={`${comparison.conversation_id}:${comparison.left.month}:${comparison.right.month}`}>

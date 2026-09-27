@@ -1411,6 +1411,9 @@ def build_semantic_state(
             snapshot_id=specification.snapshot_id,
             feature_requirement=specification.feature_requirement(),
             prediction_time=specification.prediction_time,
+            semantic_window_recovery_report_id=(
+                specification.semantic_window_recovery_report_id
+            ),
         )
         return _artifact_response(artifact, session)
     except LookupError as error:

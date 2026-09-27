@@ -48,6 +48,7 @@ from .models import (
     Message,
     MessageFeature,
     MessageRevision,
+    RecoveryReport,
     SnapshotMessageRevision,
     new_id,
 )
@@ -58,12 +59,17 @@ from .populations import PopulationManifestService, PopulationMember
 from .specification_families import CHALLENGE, SpecificationFamilyService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "semantic-state-dynamics@0.13.0"
+ANALYSIS_VERSION = "semantic-state-dynamics@0.14.0"
 SEMANTIC_WINDOW_POLICY_VERSION = "adjacent-calendar-months@0.1.0"
-SEMANTIC_WINDOW_ELIGIBILITY_VERSION = "semantic-window-eligibility-lab01-pending@0.2.0"
+SEMANTIC_WINDOW_ELIGIBILITY_VERSION = "semantic-window-eligibility@0.3.0"
 SEMANTIC_WINDOW_RECOVERY_ENGINE = "semantic_change_apd"
-SEMANTIC_SPECIFICATION_FAMILY_VERSION = "semantic-change-window-family@0.1.0"
-SEMANTIC_SPECIFICATION_ARTIFACT_VERSION = "0.1.0"
+SEMANTIC_WINDOW_ELIGIBILITY_KEYS = (
+    "minimum_occurrences",
+    "minimum_distinct_messages",
+    "minimum_distinct_participants",
+)
+SEMANTIC_SPECIFICATION_FAMILY_VERSION = "semantic-change-window-family@0.2.0"
+SEMANTIC_SPECIFICATION_ARTIFACT_VERSION = "0.2.0"
 SEMANTIC_POPULATION_SELECTOR_VERSION = "semantic-state-population@0.1.0"
 MAX_EXACT_SEMANTIC_PAIRS = 100_000
 CHANGE_POINT_MIN_SEGMENT_LENGTH = 2
@@ -115,6 +121,138 @@ class SemanticStateService:
             self.population_store = ContentAddressedStore(get_settings().object_store)
         return PopulationManifestService(self.session, self.population_store)
 
+    @staticmethod
+    def _unavailable_semantic_window_eligibility_policy() -> dict[str, Any]:
+        return {
+            "schema": "hetaira.semantic-window-eligibility.v3",
+            "version": SEMANTIC_WINDOW_ELIGIBILITY_VERSION,
+            "status": "unavailable",
+            "required_contract": "LAB-01",
+            "application_unit": "term_with_independent_left_and_right_window_checks",
+            "independent_window_checks": True,
+            "failure_policy": "term_specification_unavailable",
+            "thresholds": {key: None for key in SEMANTIC_WINDOW_ELIGIBILITY_KEYS},
+            "reason": "LAB-01_held_out_semantic_APD_recovery_not_bound",
+        }
+
+    def _semantic_window_eligibility_policy(
+        self,
+        corpus_id: str,
+        recovery_report_id: str | None,
+    ) -> dict[str, Any]:
+        if recovery_report_id is None:
+            return self._unavailable_semantic_window_eligibility_policy()
+        report = self.session.get(RecoveryReport, recovery_report_id)
+        if report is None:
+            raise LookupError("semantic-window recovery report not found")
+        if report.corpus_id != corpus_id:
+            raise ValueError("semantic-window recovery report belongs to a different corpus")
+        if report.engine != SEMANTIC_WINDOW_RECOVERY_ENGINE:
+            raise ValueError("semantic-window recovery report targets a different engine")
+        if report.report_kind != "held_out_manifest_evaluation":
+            raise ValueError(
+                "semantic-window eligibility requires a held_out_manifest_evaluation report"
+            )
+        if report.manifest_role != "HELD_OUT_EVALUATION":
+            raise ValueError("semantic-window recovery report is not held-out evidence")
+        if (
+            report.evidence_status != "held_out_manifest_passed"
+            or report.contract_evaluation.get("status") != "passed_for_held_out_manifest"
+        ):
+            raise ValueError("semantic-window recovery report did not pass its held-out manifest")
+        development_grid = report.interpretation_scope.get("development_grid")
+        if (
+            not isinstance(development_grid, dict)
+            or development_grid.get("coverage_status") != "complete"
+        ):
+            raise ValueError(
+                "semantic-window recovery report requires a complete development scenario grid"
+            )
+        contract_id = report.contract_evaluation.get("recovery_contract_report_id")
+        contract_hash = report.contract_evaluation.get("recovery_contract_hash")
+        held_out_manifest_hash = report.contract_evaluation.get("held_out_manifest_hash")
+        if not all(
+            isinstance(value, str) and value
+            for value in (contract_id, contract_hash, held_out_manifest_hash)
+        ):
+            raise ValueError("semantic-window recovery report is missing frozen contract identity")
+        contract = self.session.get(RecoveryReport, contract_id)
+        if contract is None:
+            raise LookupError("semantic-window recovery contract report not found")
+        if (
+            contract.corpus_id != corpus_id
+            or contract.report_kind != "recovery_contract"
+            or contract.engine != SEMANTIC_WINDOW_RECOVERY_ENGINE
+            or contract.evidence_status != "frozen_development_contract"
+        ):
+            raise ValueError(
+                "semantic-window recovery contract is not valid frozen development evidence"
+            )
+        if contract.content_hash != contract_hash or contract.id not in report.source_report_ids:
+            raise ValueError(
+                "semantic-window recovery contract identity does not match held-out evidence"
+            )
+        contract_grid = contract.interpretation_scope.get("development_grid")
+        if (
+            not isinstance(contract_grid, dict)
+            or contract_grid.get("content_hash") != development_grid.get("content_hash")
+        ):
+            raise ValueError(
+                "semantic-window held-out report development grid does not match its contract"
+            )
+        contract_manifest = contract.interpretation_scope.get("held_out_manifest")
+        if (
+            not isinstance(contract_manifest, dict)
+            or contract_manifest.get("content_hash") != held_out_manifest_hash
+        ):
+            raise ValueError(
+                "semantic-window held-out manifest identity does not match its contract"
+            )
+        if contract.sample_eligibility_rules != report.sample_eligibility_rules:
+            raise ValueError(
+                "semantic-window held-out report changed frozen sample eligibility rules"
+            )
+        rules = report.sample_eligibility_rules
+        if set(rules) != set(SEMANTIC_WINDOW_ELIGIBILITY_KEYS):
+            raise ValueError(
+                "semantic-window recovery contract must define exactly the three "
+                "SEM-01 support minima"
+            )
+        thresholds: dict[str, int] = {}
+        for key in SEMANTIC_WINDOW_ELIGIBILITY_KEYS:
+            rule = rules.get(key)
+            if not isinstance(rule, dict) or rule.get("operator") != ">=":
+                raise ValueError(f"semantic-window support rule {key} must use >=")
+            value = rule.get("value")
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not float(value).is_integer()
+                or float(value) < 1
+            ):
+                raise ValueError(f"semantic-window support rule {key} must be a positive integer")
+            thresholds[key] = int(value)
+        return {
+            "schema": "hetaira.semantic-window-eligibility.v3",
+            "version": SEMANTIC_WINDOW_ELIGIBILITY_VERSION,
+            "status": "available",
+            "required_contract": "LAB-01",
+            "application_unit": "term_with_independent_left_and_right_window_checks",
+            "independent_window_checks": True,
+            "failure_policy": "term_specification_unavailable",
+            "thresholds": thresholds,
+            "reason": None,
+            "selection_data_role": contract.interpretation_scope.get("selection_data_role"),
+            "threshold_origin": contract.interpretation_scope.get("threshold_origin"),
+            "recovery_report_id": report.id,
+            "recovery_report_hash": report.content_hash,
+            "recovery_contract_report_id": contract.id,
+            "recovery_contract_hash": contract.content_hash,
+            "held_out_manifest_hash": held_out_manifest_hash,
+            "held_out_evaluation_status": report.evidence_status,
+            "development_grid_hash": development_grid.get("content_hash"),
+        }
+
     def build(
         self,
         corpus_id: str,
@@ -122,6 +260,7 @@ class SemanticStateService:
         snapshot_id: str | None = None,
         feature_requirement: FeatureRequirement | None = None,
         prediction_time: datetime | None = None,
+        semantic_window_recovery_report_id: str | None = None,
     ) -> AnalyticalArtifact:
         corpus = self.session.get(Corpus, corpus_id)
         if corpus is None:
@@ -139,6 +278,10 @@ class SemanticStateService:
             raise LookupError("corpus snapshot not found")
         if snapshot.corpus_id != corpus_id:
             raise ValueError("selected snapshot does not belong to the corpus")
+        semantic_window_eligibility = self._semantic_window_eligibility_policy(
+            corpus_id,
+            semantic_window_recovery_report_id,
+        )
         resource_preflight = AnalysisResourceService(self.session).require_allowed(
             snapshot, "semantic-state-dynamics"
         )
@@ -282,6 +425,7 @@ class SemanticStateService:
                     "feature_dependency": dependency_specification,
                     "observation_coverage": observation_dependency,
                     "semantic_window_policy": SEMANTIC_WINDOW_POLICY_VERSION,
+                    "semantic_window_eligibility": semantic_window_eligibility,
                     "temporal_scope": temporal_scope,
                     "semantic_term_hypothesis_family_id": semantic_term_family.id,
                     "change_point_hypothesis_family_id": change_point_family.id,
@@ -312,6 +456,7 @@ class SemanticStateService:
                 "feature_dependency": dependency_specification,
                 "observation_coverage": observation_dependency,
                 "semantic_window_policy": SEMANTIC_WINDOW_POLICY_VERSION,
+                "semantic_window_eligibility": semantic_window_eligibility,
                 "temporal_scope": temporal_scope,
                 "semantic_term_hypothesis_family": semantic_term_family.model_dump(mode="json"),
                 "change_point_hypothesis_family": change_point_family.model_dump(mode="json"),
@@ -333,6 +478,7 @@ class SemanticStateService:
             corpus.id,
             run,
             population_manifest.id,
+            semantic_window_eligibility,
         )
         self.session.add(
             DependencyFingerprint(
@@ -343,6 +489,27 @@ class SemanticStateService:
                 fingerprint=snapshot.manifest_hash,
             )
         )
+        if semantic_window_eligibility["status"] == "available":
+            self.session.add_all(
+                [
+                    DependencyFingerprint(
+                        id=new_id(),
+                        task_id=task.id,
+                        dependency_type="semantic_window_recovery_report",
+                        dependency_key=semantic_window_eligibility["recovery_report_id"],
+                        fingerprint=semantic_window_eligibility["recovery_report_hash"],
+                    ),
+                    DependencyFingerprint(
+                        id=new_id(),
+                        task_id=task.id,
+                        dependency_type="semantic_window_recovery_contract",
+                        dependency_key=semantic_window_eligibility[
+                            "recovery_contract_report_id"
+                        ],
+                        fingerprint=semantic_window_eligibility["recovery_contract_hash"],
+                    ),
+                ]
+            )
         self.session.add(
             DependencyFingerprint(
                 id=new_id(),
@@ -398,6 +565,7 @@ class SemanticStateService:
             resolution,
             observation_artifacts=observation_artifacts,
             predictive_as_of=prediction_time is not None,
+            eligibility_policy=semantic_window_eligibility,
         )
         semantic_change["specification_family"] = self._specification_family_payload(
             specification_family
@@ -505,6 +673,7 @@ class SemanticStateService:
         corpus_id: str,
         run: AnalysisRun,
         population_manifest_id: str,
+        eligibility_policy: dict[str, Any],
     ):
         requested_base = {
             "snapshot_id": run.snapshot_id,
@@ -613,8 +782,15 @@ class SemanticStateService:
                 "baseline": "adjacent_calendar_months",
                 "automatic_fallback": False,
                 "outcome_dependent_selection": "forbidden",
-                "support_eligibility_contract": "LAB-01_pending",
-                "support_thresholds": None,
+                "support_eligibility_contract": (
+                    "LAB-01_held_out_recovery_passed"
+                    if eligibility_policy["status"] == "available"
+                    else "LAB-01_held_out_recovery_not_bound"
+                ),
+                "support_thresholds": eligibility_policy["thresholds"],
+                "support_policy_version": eligibility_policy["version"],
+                "recovery_report_id": eligibility_policy.get("recovery_report_id"),
+                "recovery_report_hash": eligibility_policy.get("recovery_report_hash"),
             },
             dependence_policy={
                 "interpretation": "correlated_sensitivity_specifications",
@@ -1532,6 +1708,7 @@ class SemanticStateService:
         *,
         observation_artifacts: dict[str, ObservationArtifacts],
         predictive_as_of: bool,
+        eligibility_policy: dict[str, Any],
     ) -> dict[str, Any]:
         base = {
             "window_policy": {
@@ -1580,21 +1757,7 @@ class SemanticStateService:
                     },
                 ],
             },
-            "eligibility_policy": {
-                "schema": "hetaira.semantic-window-eligibility.v2",
-                "version": SEMANTIC_WINDOW_ELIGIBILITY_VERSION,
-                "status": "unavailable",
-                "required_contract": "LAB-01",
-                "application_unit": "term_with_independent_left_and_right_window_checks",
-                "independent_window_checks": True,
-                "failure_policy": "term_specification_unavailable",
-                "thresholds": {
-                    "minimum_occurrences": None,
-                    "minimum_distinct_messages": None,
-                    "minimum_distinct_participants": None,
-                },
-                "reason": "LAB-01_development_eligibility_thresholds_not_frozen",
-            },
+            "eligibility_policy": eligibility_policy,
             "occurrence_level_change": {
                 "status": "unavailable",
                 "required_contract": (
@@ -1721,6 +1884,7 @@ class SemanticStateService:
                         left_rows,
                         right_rows,
                         vectors,
+                        eligibility_policy,
                     )
                 )
         if not comparisons:
@@ -1828,6 +1992,7 @@ class SemanticStateService:
         left_rows: list[tuple[Message, MessageRevision]],
         right_rows: list[tuple[Message, MessageRevision]],
         vectors: dict[str, np.ndarray],
+        eligibility_policy: dict[str, Any],
     ) -> dict[str, Any]:
         left_terms, left_tokens = cls._semantic_term_support(left_rows)
         right_terms, right_tokens = cls._semantic_term_support(right_rows)
@@ -1860,11 +2025,7 @@ class SemanticStateService:
                     [vectors[message_id] for message_id in left_ids],
                     [vectors[message_id] for message_id in right_ids],
                 )
-            thresholds = {
-                "minimum_occurrences": None,
-                "minimum_distinct_messages": None,
-                "minimum_distinct_participants": None,
-            }
+            thresholds = eligibility_policy["thresholds"]
             left_eligibility = cls._semantic_window_support_eligibility(left, thresholds)
             right_eligibility = cls._semantic_window_support_eligibility(right, thresholds)
             window_statuses = {left_eligibility["status"], right_eligibility["status"]}
@@ -1884,7 +2045,7 @@ class SemanticStateService:
             if eligibility_status == "unavailable" and not failed_criteria:
                 failed_criteria = ["LAB-01_thresholds_not_established"]
             eligibility = {
-                "schema": "hetaira.semantic-window-eligibility.v2",
+                "schema": "hetaira.semantic-window-eligibility.v3",
                 "policy_version": SEMANTIC_WINDOW_ELIGIBILITY_VERSION,
                 "status": eligibility_status,
                 "required_contract": "LAB-01",
@@ -1902,11 +2063,21 @@ class SemanticStateService:
                     "right": right_eligibility,
                 },
                 "failed_criteria": failed_criteria,
+                "recovery_report_id": eligibility_policy.get("recovery_report_id"),
+                "recovery_report_hash": eligibility_policy.get("recovery_report_hash"),
             }
+            scientific_status = "available" if eligibility_status == "passed" else "unavailable"
+            if eligibility_status == "passed":
+                scientific_reason = None
+            elif eligibility_status == "failed":
+                scientific_reason = "frozen_window_support_eligibility_failed"
+            else:
+                scientific_reason = eligibility_policy.get("reason")
             item = {
                 "term": term,
                 "status": computational_status,
-                "scientific_status": eligibility_status,
+                "scientific_status": scientific_status,
+                "scientific_reason": scientific_reason,
                 "reason": computational_reason,
                 "average_pairwise_cosine_distance": apd,
                 "pair_count": possible_pairs if computational_status == "available" else 0,
@@ -1966,7 +2137,11 @@ class SemanticStateService:
         scientific_reason = (
             None
             if scientifically_eligible
-            else "LAB-01_development_eligibility_thresholds_not_frozen"
+            else (
+                "no_term_passes_frozen_window_support_eligibility"
+                if eligibility_policy["status"] == "available"
+                else eligibility_policy["reason"]
+            )
         )
         return {
             "conversation_id": conversation_id,

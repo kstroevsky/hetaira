@@ -3,11 +3,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.importers import ImportService
-from prometheus_observatory.models import AnalysisRun, Corpus, SpecificationFamily
+from prometheus_observatory.models import (
+    AnalysisRun,
+    Corpus,
+    DependencyFingerprint,
+    SpecificationFamily,
+)
 from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.recovery_lab import RecoveryLabService
 from prometheus_observatory.semantic_state import SemanticStateService
 
 
@@ -122,7 +129,7 @@ def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
         "per_conversation_adjacent_calendar_months"
     )
     family = semantic_change["specification_family"]
-    assert family["id"] == "semantic-change-window-family@0.1.0"
+    assert family["id"] == "semantic-change-window-family@0.2.0"
     assert family["formal_contract"] == "LAB-02_registered"
     assert family["manifest_role"] == "CHALLENGE"
     assert family["budget"] == 4
@@ -505,6 +512,174 @@ def test_semantic_change_exposes_independent_support_and_participant_composition
         "distinct_messages": 0,
         "distinct_participants": 0,
     }
+
+
+def test_semantic_change_applies_frozen_held_out_support_minima(
+    db_session: Session, tmp_path: Path
+) -> None:
+    payload = {
+        "id": "semantic-recovered-support",
+        "name": "Semantic recovered support",
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2025-01-05T10:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "общий узкий",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2025-01-06T10:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "общий узкий",
+            },
+            {
+                "id": 3,
+                "type": "message",
+                "date": "2025-01-07T10:00:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "общий широкий",
+            },
+            {
+                "id": 4,
+                "type": "message",
+                "date": "2025-01-08T10:00:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "общий широкий",
+            },
+            {
+                "id": 5,
+                "type": "message",
+                "date": "2025-02-05T10:00:00+00:00",
+                "from": "Вера",
+                "from_id": "vera",
+                "text": "общий узкий",
+            },
+            {
+                "id": 6,
+                "type": "message",
+                "date": "2025-02-06T10:00:00+00:00",
+                "from": "Вера",
+                "from_id": "vera",
+                "text": "общий узкий",
+            },
+            {
+                "id": 7,
+                "type": "message",
+                "date": "2025-02-07T10:00:00+00:00",
+                "from": "Глеб",
+                "from_id": "gleb",
+                "text": "общий широкий",
+            },
+            {
+                "id": 8,
+                "type": "message",
+                "date": "2025-02-08T10:00:00+00:00",
+                "from": "Глеб",
+                "from_id": "gleb",
+                "text": "общий широкий",
+            },
+        ],
+    }
+    path = tmp_path / "semantic-recovered-support.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    corpus = Corpus(name="Semantic recovered support", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects-recovered-support").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, path.name, "application/json", "telegram"
+    )
+
+    recovery = RecoveryLabService(db_session)
+    template_ids = [
+        "semantic-apd-stationary-adequate",
+        "semantic-apd-shift-adequate",
+        "semantic-apd-sparse-support",
+    ]
+    development = [recovery.run_template(corpus.id, template_id) for template_id in template_ids]
+    with pytest.raises(ValueError, match="held_out_manifest_evaluation"):
+        SemanticStateService(db_session).build(
+            corpus.id,
+            semantic_window_recovery_report_id=development[0].id,
+        )
+    support_rules = {
+        "minimum_occurrences": {"operator": ">=", "value": 2.0},
+        "minimum_distinct_messages": {"operator": ">=", "value": 2.0},
+        "minimum_distinct_participants": {"operator": ">=", "value": 2.0},
+    }
+    contract = recovery.freeze_contract(
+        corpus.id,
+        development_report_ids=[report.id for report in development],
+        recovery_tolerances={"apd_absolute_error_mean": {"operator": "<=", "value": 1.0}},
+        sample_eligibility_rules=support_rules,
+    )
+    held_out = recovery.evaluate_held_out_manifest(corpus.id, contract.id)
+    assert held_out.evidence_status == "held_out_manifest_passed"
+    assert held_out.metrics["sample_ineligible_member_count"] == 1
+
+    artifact = SemanticStateService(db_session).build(
+        corpus.id,
+        semantic_window_recovery_report_id=held_out.id,
+    )
+    semantic = artifact.payload["semantic_change"]
+    policy = semantic["eligibility_policy"]
+    assert policy["status"] == "available"
+    assert policy["thresholds"] == {
+        "minimum_occurrences": 2,
+        "minimum_distinct_messages": 2,
+        "minimum_distinct_participants": 2,
+    }
+    assert policy["recovery_report_id"] == held_out.id
+    assert policy["recovery_report_hash"] == held_out.content_hash
+    assert policy["recovery_contract_report_id"] == contract.id
+    assert policy["recovery_contract_hash"] == contract.content_hash
+
+    comparison = semantic["comparisons"][0]
+    common = next(item for item in comparison["terms"] if item["term"] == "общий")
+    narrow = next(item for item in comparison["terms"] if item["term"] == "узкий")
+    assert common["scientific_status"] == "available"
+    assert common["scientific_eligibility"]["status"] == "passed"
+    assert narrow["scientific_status"] == "unavailable"
+    assert narrow["scientific_reason"] == "frozen_window_support_eligibility_failed"
+    assert narrow["scientific_eligibility"]["failed_criteria"] == [
+        "left:minimum_distinct_participants",
+        "right:minimum_distinct_participants",
+    ]
+    assert comparison["scientific_status"] == "available"
+    assert comparison["scientifically_eligible_term_count"] >= 1
+    assert semantic["specification_family"]["selection_policy"]["support_thresholds"] == (
+        policy["thresholds"]
+    )
+    run = db_session.get(AnalysisRun, artifact.run_id)
+    assert run is not None
+    assert run.configuration["semantic_window_eligibility"] == policy
+    dependencies = list(
+        db_session.scalars(
+            select(DependencyFingerprint).where(DependencyFingerprint.task_id.in_(
+                select(DependencyFingerprint.task_id).where(
+                    DependencyFingerprint.dependency_key == held_out.id
+                )
+            ))
+        )
+    )
+    assert any(
+        item.dependency_type == "semantic_window_recovery_report"
+        and item.fingerprint == held_out.content_hash
+        for item in dependencies
+    )
+    assert any(
+        item.dependency_type == "semantic_window_recovery_contract"
+        and item.fingerprint == contract.content_hash
+        for item in dependencies
+    )
 
 
 def test_predictive_semantic_state_is_prefix_invariant_after_future_append(

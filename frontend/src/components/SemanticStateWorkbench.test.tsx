@@ -29,6 +29,9 @@ it('submits an explicit pinned embedding feature-set selector', async () => {
   fireEvent.change(screen.getByLabelText('ID набора признаков'), {
     target: { value: 'feature-set-1' },
   })
+  fireEvent.change(screen.getByLabelText('ID held-out отчёта LAB-01'), {
+    target: { value: 'recovery-report-1' },
+  })
   fireEvent.click(screen.getByRole('button', { name: 'Построить модели' }))
 
   await waitFor(() => {
@@ -37,6 +40,7 @@ it('submits an explicit pinned embedding feature-set selector', async () => {
     expect(JSON.parse(String(request?.init?.body))).toEqual({
       representation: 'sentence_embedding',
       feature_set_id: 'feature-set-1',
+      semantic_window_recovery_report_id: 'recovery-report-1',
     })
   })
 })
@@ -88,7 +92,7 @@ it('shows semantic discovery separately from LAB-04 reliability diagnostics', as
       },
       eligibility_policy: {
         status: 'unavailable', required_contract: 'LAB-01',
-        reason: 'LAB-01_development_eligibility_thresholds_not_frozen',
+        reason: 'LAB-01_held_out_semantic_APD_recovery_not_bound',
         thresholds: { minimum_occurrences: null, minimum_distinct_messages: null, minimum_distinct_participants: null },
       },
       occurrence_level_change: {
@@ -99,7 +103,7 @@ it('shows semantic discovery separately from LAB-04 reliability diagnostics', as
       comparisons: [{
         conversation_id: 'conversation-1', status: 'available', reason: null,
         scientific_status: 'unavailable',
-        scientific_reason: 'LAB-01_development_eligibility_thresholds_not_frozen',
+        scientific_reason: 'LAB-01_held_out_semantic_APD_recovery_not_bound',
         left: { month: '2025-01', observed_message_count: 3, coverage: { status: 'UNKNOWN' } },
         right: { month: '2025-02', observed_message_count: 4, coverage: { status: 'UNKNOWN' } },
         terms: [{
@@ -225,6 +229,6 @@ it('shows semantic discovery separately from LAB-04 reliability diagnostics', as
   expect(screen.getByText(/scientific eligibility unavailable · requires LAB-01/)).toBeVisible()
   expect(screen.getByText(/2025-01 → 2025-02/)).toBeVisible()
   expect(screen.getByText(/descriptive available · scientific unavailable/)).toBeVisible()
-  expect(screen.getByText('LAB-01_development_eligibility_thresholds_not_frozen')).toBeVisible()
+  expect(screen.getByText('LAB-01_held_out_semantic_APD_recovery_not_bound')).toBeVisible()
   expect(screen.getByText(/coverage UNKNOWN\/UNKNOWN · top команда APD 0.240/)).toBeVisible()
 })
