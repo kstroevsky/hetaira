@@ -31,7 +31,11 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
 
     assert run.status == "completed"
     assert repeated.id == run.id
+    assert run.configuration["temporal_scope"]["fit_availability_status"] == "NOT_APPLICABLE"
+    assert run.configuration["snapshot_fit_temporal_scope"]["fit_availability_status"] == "KNOWN"
+    assert run.configuration["temporal_scope"]["predictive_eligible"] is False
     coordination = result["measurements"]["directional-coordination@0.2.0"]
+    assert coordination["temporal_scope"] == run.configuration["temporal_scope"]
     assert coordination["denominator"] == 1
     assert coordination["sample_size"] == 0
     assert coordination["missingness"]["no_prior_responder_baseline"] == 1
@@ -42,6 +46,7 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
         "immediately_replied_message",
     ]
     survival = result["measurements"]["response-survival@0.2.0"]
+    assert survival["temporal_scope"] == run.configuration["temporal_scope"]
     assert survival["numerator"] == 0
     assert survival["denominator"] == 1
     assert survival["response_opportunity_denominator"] == 1
@@ -58,6 +63,7 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
     assert validity["scientific_validity"] == "provisional"
     assert "pointwise_interval_fields_not_implemented" in validity["unavailable_reasons"]
     relational = result["measurements"]["relational-event-choice@0.2.0"]
+    assert relational["temporal_scope"] == run.configuration["snapshot_fit_temporal_scope"]
     assert relational["causal_status"] == "associational"
     assert relational["uncertainty"]["reason"] == "fewer_than_10_informative_risk_sets"
     assert relational["missingness"]["uninformative_choice_set"] == 1

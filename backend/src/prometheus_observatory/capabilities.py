@@ -136,7 +136,7 @@ def capability_inventory() -> CapabilityInventory:
             intended_behavior="Do not claim Greenwood intervals while interval fields are absent.",
             implementation_evidence=["interaction_dynamics.py"],
             tests=["test_interaction_dynamics.py"],
-            producer="interaction-dynamics@0.2.0",
+            producer="interaction-dynamics@0.3.0",
             configuration=(
                 "point estimate only; conservative observation-boundary censoring; "
                 "previously-observed responder opportunity estimand"

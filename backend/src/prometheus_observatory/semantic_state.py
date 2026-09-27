@@ -15,7 +15,7 @@ from sklearn.metrics import adjusted_rand_score, pairwise_distances
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .availability import AsOfSnapshot, snapshot_as_of, utc
+from .availability import AsOfSnapshot, SnapshotAvailability, snapshot_as_of, snapshot_availability
 from .feature_dependencies import FeatureDependencyRegistry, FeatureRequirement, FeatureResolution
 from .models import (
     AnalysisRun,
@@ -33,7 +33,7 @@ from .models import (
     new_id,
 )
 
-ANALYSIS_VERSION = "semantic-state-dynamics@0.3.0"
+ANALYSIS_VERSION = "semantic-state-dynamics@0.4.0"
 
 
 class SemanticStateService:
@@ -64,6 +64,7 @@ class SemanticStateService:
             raise LookupError("corpus snapshot not found")
         if snapshot.corpus_id != corpus_id:
             raise ValueError("selected snapshot does not belong to the corpus")
+        source_availability = snapshot_availability(self.session, snapshot.id)
         as_of = (
             snapshot_as_of(self.session, snapshot.id, prediction_time)
             if prediction_time
@@ -92,7 +93,7 @@ class SemanticStateService:
             )
         )
         rows = [(message, revision) for message, revision in rows if revision.text != ""]
-        temporal_scope = self._temporal_scope(snapshot, rows, as_of)
+        temporal_scope = self._temporal_scope(rows, as_of, source_availability)
         effective_requirement = (
             feature_requirement.model_copy(update={"prediction_time": prediction_time})
             if feature_requirement is not None and prediction_time is not None
@@ -138,6 +139,10 @@ class SemanticStateService:
         )
         if existing:
             return existing
+        temporal_scope = {
+            **temporal_scope,
+            "computed_at": datetime.now(UTC).isoformat(),
+        }
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot.id,
@@ -313,20 +318,25 @@ class SemanticStateService:
 
     @staticmethod
     def _temporal_scope(
-        snapshot: CorpusSnapshot,
         rows: list[tuple[Message, MessageRevision]],
         as_of: AsOfSnapshot | None,
+        source_availability: SnapshotAvailability,
     ) -> dict[str, Any]:
         if as_of is not None:
+            max_input = (
+                as_of.max_input_available_at.isoformat()
+                if as_of.max_input_available_at
+                else None
+            )
             return {
                 "mode": "PREDICTIVE_AS_OF",
                 "prediction_time": as_of.prediction_time.isoformat(),
                 "input_availability_status": "KNOWN",
-                "max_input_available_at": (
-                    as_of.max_input_available_at.isoformat()
-                    if as_of.max_input_available_at
-                    else None
-                ),
+                "max_input_available_at": max_input,
+                "fit_availability_status": "KNOWN",
+                "max_fit_available_at": max_input,
+                "availability_status": "KNOWN",
+                "available_at": max_input,
                 "support_start_at": (
                     as_of.support_start_at.isoformat() if as_of.support_start_at else None
                 ),
@@ -335,24 +345,45 @@ class SemanticStateService:
                 ),
                 "message_count": len(rows),
                 "revision_ids": [revision.id for _message, revision in rows],
+                "unknown_revision_ids": [],
+                "predictive_eligible": True,
                 "historical_revision_policy": "LATEST_KNOWN_REVISION_AVAILABLE_BY_PREDICTION_TIME",
                 "unknown_revision_policy": "BLOCK_FORWARD_TIME_CLAIM",
             }
-        timestamps = [utc(message.resolved_timestamp) for message, _revision in rows]
-        timestamps = [value for value in timestamps if value is not None]
-        snapshot_created_at = utc(snapshot.created_at)
+        input_status = source_availability.input_availability_status
+        max_input = (
+            source_availability.max_input_available_at.isoformat()
+            if source_availability.max_input_available_at
+            else None
+        )
         return {
             "mode": "RETROSPECTIVE_SNAPSHOT",
             "prediction_time": None,
-            "input_availability_status": "RETROSPECTIVE_BOUND_ONLY",
-            "max_input_available_at": None,
+            "input_availability_status": input_status,
+            "max_input_available_at": max_input,
+            "fit_availability_status": input_status,
+            "max_fit_available_at": max_input,
+            "availability_status": input_status,
+            "available_at": max_input,
             "retrospective_observed_by": (
-                snapshot_created_at.isoformat() if snapshot_created_at else None
+                source_availability.retrospective_observed_by.isoformat()
+                if source_availability.retrospective_observed_by
+                else None
             ),
-            "support_start_at": min(timestamps).isoformat() if timestamps else None,
-            "support_end_at": max(timestamps).isoformat() if timestamps else None,
+            "support_start_at": (
+                source_availability.support_start_at.isoformat()
+                if source_availability.support_start_at
+                else None
+            ),
+            "support_end_at": (
+                source_availability.support_end_at.isoformat()
+                if source_availability.support_end_at
+                else None
+            ),
             "message_count": len(rows),
             "revision_ids": [revision.id for _message, revision in rows],
+            "unknown_revision_ids": source_availability.unknown_revision_ids,
+            "predictive_eligible": False,
             "historical_revision_policy": "SNAPSHOT_SELECTED_REVISION",
             "unknown_revision_policy": "ALLOWED_ONLY_FOR_BOUNDED_RETROSPECTIVE_ANALYSIS",
         }
@@ -362,10 +393,17 @@ class SemanticStateService:
         predictive = temporal_scope["mode"] == "PREDICTIVE_AS_OF"
         return {
             "mode": "FIT_ON_AS_OF_HISTORY" if predictive else "FIT_ON_FULL_SNAPSHOT",
+            "input_availability_status": temporal_scope["input_availability_status"],
+            "fit_availability_status": temporal_scope["fit_availability_status"],
+            "availability_status": temporal_scope["availability_status"],
             "support_start_at": temporal_scope["support_start_at"],
             "support_end_at": temporal_scope["support_end_at"],
             "max_input_available_at": temporal_scope["max_input_available_at"],
+            "max_fit_available_at": temporal_scope["max_fit_available_at"],
+            "available_at": temporal_scope["available_at"],
+            "computed_at": temporal_scope["computed_at"],
             "prediction_time": temporal_scope["prediction_time"],
+            "predictive_eligible": predictive,
             "predictive_use": (
                 "VALID_ONLY_AT_DECLARED_PREDICTION_TIME"
                 if predictive

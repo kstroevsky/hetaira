@@ -48,7 +48,11 @@ def test_statistical_synthesis_runs_nulls_and_hierarchical_reply_model(
     result = artifact.payload
 
     assert repeated.id == artifact.id
+    assert result["temporal_scope"]["fit_availability_status"] == "NOT_APPLICABLE"
+    assert result["snapshot_fit_temporal_scope"]["fit_availability_status"] == "KNOWN"
+    assert result["temporal_scope"]["predictive_eligible"] is False
     nulls = result["null_models"]
+    assert nulls["temporal_scope"] == result["temporal_scope"]
     assert nulls["status"] == "available"
     assert nulls["unit"] == "explicit_reply_event"
     assert nulls["null"] == "receiver_permutation_within_conversation_and_opportunity"
@@ -58,6 +62,7 @@ def test_statistical_synthesis_runs_nulls_and_hierarchical_reply_model(
     assert nulls["opportunity"]["opportunity_set_id"] == result["opportunity_set_id"]
     assert nulls["tests"][0]["permutations"] == 200
     model = result["hierarchical_reply_model"]
+    assert model["temporal_scope"] == result["snapshot_fit_temporal_scope"]
     assert model["status"] == "available"
     assert model["unit"] == "message"
     assert model["causal_status"] == "associational"

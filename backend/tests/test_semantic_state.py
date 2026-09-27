@@ -11,6 +11,18 @@ from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.semantic_state import SemanticStateService
 
 
+def without_computed_at(value):
+    if isinstance(value, dict):
+        return {
+            key: without_computed_at(item)
+            for key, item in value.items()
+            if key != "computed_at"
+        }
+    if isinstance(value, list):
+        return [without_computed_at(item) for item in value]
+    return value
+
+
 def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
     db_session: Session, tmp_path: Path
 ) -> None:
@@ -62,6 +74,9 @@ def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
     )
     assert result["conversation_states"]["predictive_eligible"] is False
     assert result["temporal_scope"]["mode"] == "RETROSPECTIVE_SNAPSHOT"
+    assert result["temporal_scope"]["input_availability_status"] == "KNOWN"
+    assert result["temporal_scope"]["fit_availability_status"] == "KNOWN"
+    assert result["temporal_scope"]["computed_at"] is not None
     assert result["topic_challengers"]["temporal_scope"]["mode"] == "FIT_ON_FULL_SNAPSHOT"
     assert result["semantic_change"]["status"] == "available"
     assert result["semantic_change"]["representation"] == "tfidf_context_fallback"
@@ -175,11 +190,23 @@ def test_predictive_semantic_state_is_prefix_invariant_after_future_append(
     ).payload
 
     assert first["temporal_scope"]["mode"] == "PREDICTIVE_AS_OF"
-    assert first["temporal_scope"] == second["temporal_scope"]
-    assert first["topic_challengers"] == second["topic_challengers"]
-    assert first["semantic_change"] == second["semantic_change"]
-    assert first["change_points"] == second["change_points"]
-    assert first["conversation_states"] == second["conversation_states"]
+    assert first["temporal_scope"]["fit_availability_status"] == "KNOWN"
+    assert first["temporal_scope"]["computed_at"] is not None
+    assert without_computed_at(first["temporal_scope"]) == without_computed_at(
+        second["temporal_scope"]
+    )
+    assert without_computed_at(first["topic_challengers"]) == without_computed_at(
+        second["topic_challengers"]
+    )
+    assert without_computed_at(first["semantic_change"]) == without_computed_at(
+        second["semantic_change"]
+    )
+    assert without_computed_at(first["change_points"]) == without_computed_at(
+        second["change_points"]
+    )
+    assert without_computed_at(first["conversation_states"]) == without_computed_at(
+        second["conversation_states"]
+    )
     assert first["conversation_states"]["inference_mode"] == (
         "FORWARD_FILTER_AT_PREDICTION_TIME"
     )
@@ -203,6 +230,15 @@ def test_predictive_semantic_state_blocks_unknown_revision_availability(
     ImportService(db_session).import_object(
         corpus, stored, path.name, "text/plain", "whatsapp"
     )
+
+    retrospective = SemanticStateService(db_session).build(corpus.id).payload
+
+    assert retrospective["temporal_scope"]["mode"] == "RETROSPECTIVE_SNAPSHOT"
+    assert retrospective["temporal_scope"]["input_availability_status"] == "UNKNOWN"
+    assert retrospective["temporal_scope"]["fit_availability_status"] == "UNKNOWN"
+    assert retrospective["temporal_scope"]["max_input_available_at"] is None
+    assert retrospective["temporal_scope"]["retrospective_observed_by"] is not None
+    assert retrospective["temporal_scope"]["predictive_eligible"] is False
 
     with pytest.raises(ValueError, match="unknown revision availability"):
         SemanticStateService(db_session).build(

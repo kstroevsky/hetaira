@@ -13,6 +13,7 @@ from scipy.optimize import minimize
 from sqlalchemy import select
 from sqlalchemy.orm import Session, aliased
 
+from .availability import retrospective_fit_scope, snapshot_availability
 from .models import (
     AnalysisRun,
     AnalysisTask,
@@ -30,7 +31,7 @@ from .models import (
 )
 from .opportunities import OpportunityService
 
-ANALYSIS_VERSION = "statistical-synthesis@0.2.0"
+ANALYSIS_VERSION = "statistical-synthesis@0.3.0"
 
 
 class StatisticalSynthesisService:
@@ -48,6 +49,7 @@ class StatisticalSynthesisService:
         )
         if snapshot is None:
             raise LookupError("corpus snapshot not found")
+        source_availability = snapshot_availability(self.session, snapshot.id)
         opportunity_service = OpportunityService(self.session)
         opportunity_set = opportunity_service.build(snapshot.id)
         fingerprint = hashlib.sha256(
@@ -116,6 +118,23 @@ class StatisticalSynthesisService:
         hierarchical = self._hierarchical_reply_model(
             messages, events, risk_sets, opportunity_set
         )
+        computed_at = datetime.now(UTC)
+        aggregate_scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+            fit_applicable=False,
+        )
+        fitted_scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+        )
+        null_models["temporal_scope"] = aggregate_scope
+        hierarchical["temporal_scope"] = fitted_scope
+        run.configuration = {
+            **run.configuration,
+            "temporal_scope": aggregate_scope,
+            "snapshot_fit_temporal_scope": fitted_scope,
+        }
         payload = {
             "schema": "hetaira.statistical-synthesis.v1",
             "analysis_version": ANALYSIS_VERSION,
@@ -123,6 +142,8 @@ class StatisticalSynthesisService:
             "snapshot_id": snapshot.id,
             "opportunity_set_id": opportunity_set.id,
             "opportunity_set_hash": opportunity_set.content_hash,
+            "temporal_scope": aggregate_scope,
+            "snapshot_fit_temporal_scope": fitted_scope,
             "null_models": null_models,
             "hierarchical_reply_model": hierarchical,
             "epistemic_status": "associational_provisional",

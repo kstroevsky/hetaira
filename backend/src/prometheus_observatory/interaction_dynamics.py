@@ -13,6 +13,7 @@ from scipy.optimize import minimize
 from sqlalchemy import select
 from sqlalchemy.orm import Session, aliased
 
+from .availability import retrospective_fit_scope, snapshot_availability
 from .execution_provenance import ExecutionProvenanceService
 from .models import (
     AnalysisRun,
@@ -31,7 +32,7 @@ from .models import (
 from .opportunities import OpportunityService
 from .validity import provisional_validity_report, resolved_validity_report
 
-ANALYSIS_VERSION = "interaction-dynamics@0.2.0"
+ANALYSIS_VERSION = "interaction-dynamics@0.3.0"
 FUNCTION_WORDS = {"и", "а", "но", "что", "как", "если", "то", "же", "ли", "бы", "не"}
 PRONOUNS = {"я", "ты", "он", "она", "мы", "вы", "они", "это", "тот", "эта"}
 PARTICLES = {"же", "ли", "бы", "ведь", "вот", "даже", "только", "именно"}
@@ -54,6 +55,7 @@ class InteractionDynamicsService:
         )
         if snapshot is None:
             raise LookupError("corpus snapshot not found")
+        source_availability = snapshot_availability(self.session, snapshot.id)
         opportunity_service = OpportunityService(self.session)
         opportunity_set = opportunity_service.build(snapshot.id)
         fingerprint = hashlib.sha256(
@@ -106,6 +108,24 @@ class InteractionDynamicsService:
             "relational-event-choice@0.2.0": self._relational_event(
                 messages, events, opportunity_set, risk_sets
             ),
+        }
+        computed_at = datetime.now(UTC)
+        aggregate_scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+            fit_applicable=False,
+        )
+        fitted_scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+        )
+        outputs["directional-coordination@0.2.0"]["temporal_scope"] = aggregate_scope
+        outputs["response-survival@0.2.0"]["temporal_scope"] = aggregate_scope
+        outputs["relational-event-choice@0.2.0"]["temporal_scope"] = fitted_scope
+        run.configuration = {
+            **run.configuration,
+            "temporal_scope": aggregate_scope,
+            "snapshot_fit_temporal_scope": fitted_scope,
         }
         for definition_id, payload in outputs.items():
             self._persist(run, corpus_id, definition_id, payload, events)

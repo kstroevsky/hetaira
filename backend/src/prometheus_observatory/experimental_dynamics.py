@@ -15,6 +15,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .availability import retrospective_fit_scope, snapshot_availability
 from .models import (
     AnalysisRun,
     AnalysisTask,
@@ -30,7 +31,7 @@ from .models import (
     new_id,
 )
 
-ANALYSIS_VERSION = "experimental-information-affect@0.1.0"
+ANALYSIS_VERSION = "experimental-information-affect@0.2.0"
 TOKEN = re.compile(r"(?iu)\b[а-яёa-z][а-яёa-z-]*\b")
 LEXICONS = {
     "anger": {"злой", "злость", "бесит", "ярость", "возмущён", "ненавижу"},
@@ -61,6 +62,7 @@ class ExperimentalDynamicsService:
         )
         if snapshot is None:
             raise LookupError("corpus snapshot not found")
+        source_availability = snapshot_availability(self.session, snapshot.id)
         fingerprint = hashlib.sha256(
             f"{snapshot.id}:{snapshot.manifest_hash}:{ANALYSIS_VERSION}".encode()
         ).hexdigest()
@@ -117,11 +119,30 @@ class ExperimentalDynamicsService:
         task.progress = 0.45
         task.checkpoint = {"stage": "affect", "messages": len(rows)}
         information = self._information(rows)
+        computed_at = datetime.now(UTC)
+        aggregate_scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+            fit_applicable=False,
+        )
+        fitted_scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+        )
+        affect["temporal_scope"] = aggregate_scope
+        information["temporal_scope"] = fitted_scope
+        run.configuration = {
+            **run.configuration,
+            "temporal_scope": aggregate_scope,
+            "snapshot_fit_temporal_scope": fitted_scope,
+        }
         payload = {
             "schema": "hetaira.experimental-information-affect.v1",
             "analysis_version": ANALYSIS_VERSION,
             "corpus_id": corpus_id,
             "snapshot_id": snapshot.id,
+            "temporal_scope": aggregate_scope,
+            "snapshot_fit_temporal_scope": fitted_scope,
             "semantic_information_dynamics": information,
             "linguistic_affect_dynamics": affect,
             "epistemic_status": "experimental_provisional",

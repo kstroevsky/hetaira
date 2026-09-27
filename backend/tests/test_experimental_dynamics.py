@@ -49,13 +49,18 @@ def test_experimental_information_and_affect_keep_epistemic_boundaries(
     result = artifact.payload
 
     assert repeated.id == artifact.id
+    assert result["temporal_scope"]["fit_availability_status"] == "NOT_APPLICABLE"
+    assert result["snapshot_fit_temporal_scope"]["fit_availability_status"] == "KNOWN"
+    assert result["temporal_scope"]["predictive_eligible"] is False
     information = result["semantic_information_dynamics"]
+    assert information["temporal_scope"] == result["snapshot_fit_temporal_scope"]
     assert information["status"] == "available"
     assert information["causal_status"] == "predictive_association"
     assert information["bias_warning"] == "finite_sample_bias_and_discretization_sensitivity"
     assert information["transfer_entropy"]
     assert information["partial_information"]
     affect = result["linguistic_affect_dynamics"]
+    assert affect["temporal_scope"] == result["temporal_scope"]
     assert affect["interpretation"] == "linguistic_affect_signal_not_internal_emotion"
     assert affect["messages_with_nonzero_signal"] == len(messages)
     assert db_session.scalar(
