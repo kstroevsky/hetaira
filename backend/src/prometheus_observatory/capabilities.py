@@ -763,6 +763,52 @@ def capability_inventory() -> CapabilityInventory:
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
         CapabilityRecord(
+            id="DOM-04-D1",
+            parent_id="NLP-09",
+            source_reference="algorithmic-nlp-continuation-plan.md#DOM-04",
+            audit_ids=["AUD-28", "AUD-30"],
+            intended_behavior=(
+                "Persist independently evidenced introduction, exposure, acknowledgment, reuse, "
+                "endorsement, transmission and decision-incorporation events against frozen "
+                "concept/proposition identity; keep observed, likely, potential and unknown "
+                "exposure distinct, preserve alternative sources and censoring, and report "
+                "declared actor-concept uptake denominators without forcing a diffusion funnel."
+            ),
+            implementation_evidence=[
+                "knowledge_flow.py@0.1.0",
+                "KnowledgeEvent",
+                "POST /api/corpora/{corpus_id}/knowledge-flow-runs",
+                "GET /api/corpora/{corpus_id}/knowledge-flow",
+                "POST /api/corpora/{corpus_id}/knowledge-events",
+            ],
+            tests=["test_knowledge_flow.py"],
+            producer="knowledge-flow@0.1.0",
+            configuration=(
+                "exact/reviewed semantic identity and segmentation are pinned per run; OBS-02 "
+                "risk sets are opportunity provenance only; source-native replies remain message-"
+                "interaction evidence with UNKNOWN concept-read status; deterministic discovery "
+                "creates provisional INTRODUCED/REUSED records only; human-reviewed EXPOSED needs "
+                "concept-specific evidence; transmission needs explicit source-recipient "
+                "attribution; decision incorporation pins a DOM-03 reached decision and a prior "
+                "matching uptake span; descriptive uptake rates split observed/proxy/unknown "
+                "denominators and first/repeat uptake"
+            ),
+            dependencies=[
+                "RUN-02-B1",
+                "OBS-02-B1",
+                "DOM-01-D1",
+                "DOM-03-D1",
+                "LAB-03-D1",
+            ],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
             id="LAB-01-D1",
             source_reference="algorithmic-nlp-continuation-plan.md#LAB-01",
             audit_ids=["AUD-17", "AUD-20", "AUD-26"],

@@ -5,7 +5,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 4, "PARTIAL": 22}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 4, "PARTIAL": 23}
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.evaluation_state == "REFERENCE_EVALUATED"
@@ -76,6 +76,21 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert outcomes.promotion_state == "PROVISIONAL"
     assert outcomes.audit_ids == ["AUD-31", "AUD-32"]
     assert outcomes.dependencies == ["RUN-02-B1", "DOM-01-D1", "LAB-03-D1"]
+    knowledge_flow = next(record for record in inventory.children if record.id == "DOM-04-D1")
+    assert knowledge_flow.tranche == "D"
+    assert knowledge_flow.parent_id == "NLP-09"
+    assert knowledge_flow.implementation_state == "PARTIAL"
+    assert knowledge_flow.method_role == "PRODUCTION"
+    assert knowledge_flow.evaluation_state == "UNEVALUATED"
+    assert knowledge_flow.promotion_state == "PROVISIONAL"
+    assert knowledge_flow.audit_ids == ["AUD-28", "AUD-30"]
+    assert knowledge_flow.dependencies == [
+        "RUN-02-B1",
+        "OBS-02-B1",
+        "DOM-01-D1",
+        "DOM-03-D1",
+        "LAB-03-D1",
+    ]
     recovery_lab = next(record for record in inventory.children if record.id == "LAB-01-D1")
     assert recovery_lab.tranche == "D"
     assert recovery_lab.implementation_state == "PARTIAL"
