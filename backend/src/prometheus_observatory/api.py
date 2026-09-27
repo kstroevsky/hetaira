@@ -168,6 +168,19 @@ def get_recovery_lab_templates() -> list[dict]:
     return RecoveryLabService.templates()
 
 
+@router.get("/corpora/{corpus_id}/recovery-lab/preflights")
+def get_recovery_lab_preflights(
+    corpus_id: str,
+    session: Session = Depends(get_session),
+) -> dict[str, dict]:
+    try:
+        return RecoveryLabService(session).template_preflights(corpus_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
 @router.post(
     "/corpora/{corpus_id}/recovery-lab/runs",
     response_model=RecoveryReportRead,
@@ -305,6 +318,7 @@ def get_analysis_preflight(
     corpus_id: str,
     run_type: str,
     include_encoder: bool = True,
+    selected_messages: int | None = None,
     session: Session = Depends(get_session),
 ) -> dict:
     if session.get(Corpus, corpus_id) is None:
@@ -326,6 +340,12 @@ def get_analysis_preflight(
             window_size=settings.conversation_graph_candidate_limit,
             include_encoder=include_encoder,
         )
+    if selected_messages is not None:
+        if run_type != "human-annotation":
+            raise HTTPException(422, "selected_messages is only valid for human-annotation")
+        if selected_messages < 0:
+            raise HTTPException(422, "selected_messages must be non-negative")
+        options["selected_messages"] = min(selected_messages, snapshot.message_count)
     try:
         return AnalysisResourceService(session).preflight(snapshot, run_type, **options)
     except ValueError as error:

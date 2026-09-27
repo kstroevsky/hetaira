@@ -88,15 +88,21 @@ def _template(
     }
 
 
-def _scenario_effective_input(scenario: SimulationScenario) -> tuple[int, str]:
+def _effective_input_from_dgp(
+    dgp_parameters: dict[str, Any], repetitions: int
+) -> tuple[int, str]:
     for key in ("event_count", "sample_size", "time_points", "actors"):
-        value = scenario.dgp_parameters.get(key)
+        value = dgp_parameters.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and value > 0:
             return (
-                value * scenario.repetitions,
+                value * repetitions,
                 f"synthetic_{key}_times_declared_repetitions",
             )
-    return scenario.repetitions, "declared_repetitions_without_materialized_dgp_count"
+    return repetitions, "declared_repetitions_without_materialized_dgp_count"
+
+
+def _scenario_effective_input(scenario: SimulationScenario) -> tuple[int, str]:
+    return _effective_input_from_dgp(scenario.dgp_parameters, scenario.repetitions)
 
 
 REFERENCE_SCENARIOS: dict[str, dict[str, Any]] = {
@@ -468,6 +474,26 @@ class RecoveryLabService:
             }
             for template_id, spec in sorted(REFERENCE_SCENARIOS.items())
         ]
+
+    def template_preflights(self, corpus_id: str) -> dict[str, dict[str, Any]]:
+        snapshot = self._snapshot(corpus_id, None)
+        resource_service = AnalysisResourceService(self.session)
+        return {
+            template_id: resource_service.preflight(
+                snapshot,
+                "recovery-laboratory",
+                effective_input_count=effective_input_count,
+                effective_input_unit="synthetic_work_units",
+                effective_input_basis=effective_input_basis,
+            )
+            for template_id, template in sorted(REFERENCE_SCENARIOS.items())
+            for effective_input_count, effective_input_basis in [
+                _effective_input_from_dgp(
+                    template["dgp_parameters"],
+                    template["repetitions"],
+                )
+            ]
+        }
 
     def run_template(
         self,

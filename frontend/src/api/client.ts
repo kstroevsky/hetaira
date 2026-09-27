@@ -54,15 +54,23 @@ export function fetchAnalysisPreflight(
   corpusId: string,
   runType: string,
   includeEncoder?: boolean,
+  selectedMessages?: number,
 ): Promise<AnalysisPreflight> {
   const query = new URLSearchParams()
   if (includeEncoder !== undefined) query.set('include_encoder', String(includeEncoder))
+  if (selectedMessages !== undefined) query.set('selected_messages', String(selectedMessages))
   const suffix = query.size ? `?${query}` : ''
   return request(`/api/corpora/${corpusId}/analysis-preflight/${runType}${suffix}`)
 }
 
 export function fetchRecoveryLabTemplates(): Promise<RecoveryLabTemplate[]> {
   return request('/api/recovery-lab/templates')
+}
+
+export function fetchRecoveryLabPreflights(
+  corpusId: string,
+): Promise<Record<string, AnalysisPreflight>> {
+  return request(`/api/corpora/${corpusId}/recovery-lab/preflights`)
 }
 
 export function fetchRecoveryReports(corpusId: string): Promise<RecoveryReport[]> {

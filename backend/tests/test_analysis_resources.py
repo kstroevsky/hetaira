@@ -5,10 +5,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.analysis_resources import PROFILES, AnalysisResourceService
+from prometheus_observatory.api import get_analysis_preflight
 from prometheus_observatory.config import get_settings
 from prometheus_observatory.models import (
     AnalysisRun,
@@ -183,6 +185,33 @@ def test_derived_runs_require_explicit_effective_input_accounting(db_session: Se
     assert preflight["estimated_input"]["text_codepoints"] == 0
     assert preflight["configured_resource_caps"]["max_input_units"] == 10_000
     assert preflight["estimated_output"]["rows_per_message_assumption"] is None
+
+
+def test_api_preflight_bounds_selected_annotation_workload_to_snapshot(
+    db_session: Session,
+) -> None:
+    snapshot = _snapshot_with_messages(db_session, count=3)
+
+    preflight = get_analysis_preflight(
+        snapshot.corpus_id,
+        "human-annotation",
+        selected_messages=80,
+        session=db_session,
+    )
+
+    assert preflight["estimated_input"]["messages"] == 3
+    assert preflight["estimated_input"]["snapshot_messages"] == 3
+    assert preflight["estimated_input"]["basis"] == (
+        "selected_snapshot_membership_with_snapshot_text_upper_bound"
+    )
+
+    with pytest.raises(HTTPException, match="selected_messages is only valid for human-annotation"):
+        get_analysis_preflight(
+            snapshot.corpus_id,
+            "semantic-identity",
+            selected_messages=1,
+            session=db_session,
+        )
 
 
 def test_small_n_service_refuses_before_creating_analysis_run(

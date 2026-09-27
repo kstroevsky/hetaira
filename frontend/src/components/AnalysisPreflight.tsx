@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Gauge } from 'lucide-react'
 
 import { fetchAnalysisPreflight } from '../api/client'
+import type { AnalysisPreflight as AnalysisPreflightValue } from '../api/types'
 
 const integer = new Intl.NumberFormat('ru-RU')
 const bytes = new Intl.NumberFormat('ru-RU', {
@@ -15,21 +16,7 @@ function capSummary(caps: Record<string, number>) {
     .join(' · ')
 }
 
-export function AnalysisPreflight({
-  corpusId,
-  runType,
-  includeEncoder,
-}: {
-  corpusId: string
-  runType: string
-  includeEncoder?: boolean
-}) {
-  const query = useQuery({
-    queryKey: ['analysis-preflight', corpusId, runType, includeEncoder],
-    queryFn: () => fetchAnalysisPreflight(corpusId, runType, includeEncoder),
-  })
-  if (!query.data) return null
-  const preflight = query.data
+export function AnalysisPreflightDetails({ preflight }: { preflight: AnalysisPreflightValue }) {
   const inputCount = preflight.estimated_input.messages ?? preflight.estimated_input.units
   const inputLabel = preflight.estimated_input.unit === 'messages'
     ? 'сообщений'
@@ -54,4 +41,23 @@ export function AnalysisPreflight({
       </div>
     </aside>
   )
+}
+
+export function AnalysisPreflight({
+  corpusId,
+  runType,
+  includeEncoder,
+  selectedMessages,
+}: {
+  corpusId: string
+  runType: string
+  includeEncoder?: boolean
+  selectedMessages?: number
+}) {
+  const query = useQuery({
+    queryKey: ['analysis-preflight', corpusId, runType, includeEncoder, selectedMessages],
+    queryFn: () => fetchAnalysisPreflight(corpusId, runType, includeEncoder, selectedMessages),
+  })
+  if (!query.data?.estimated_input || !query.data.estimated_output) return null
+  return <AnalysisPreflightDetails preflight={query.data} />
 }

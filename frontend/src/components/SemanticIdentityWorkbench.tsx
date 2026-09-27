@@ -7,6 +7,7 @@ import {
   reviewSemanticIdentityCandidate,
 } from '../api/client'
 import type { SemanticIdentityRelationType } from '../api/types'
+import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
 
@@ -81,6 +82,7 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
           </div>
           <MethodTip tip="semanticIdentity" />
         </header>
+        <AnalysisPreflight corpusId={corpusId} runType="semantic-identity" />
         <button
           className="primary-button"
           disabled={createMutation.isPending}

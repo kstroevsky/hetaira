@@ -76,6 +76,7 @@ def test_simulation_run_is_idempotent_immutable_and_execution_provenanced(
 ) -> None:
     corpus, snapshot = make_corpus(db_session)
     service = RecoveryLabService(db_session)
+    advertised_preflight = service.template_preflights(corpus.id)["receiver-choice-stationary"]
 
     report = service.run_template(corpus.id, "receiver-choice-stationary")
     repeated = service.run_template(corpus.id, "receiver-choice-stationary")
@@ -100,6 +101,7 @@ def test_simulation_run_is_idempotent_immutable_and_execution_provenanced(
     assert run.status == "completed"
     assert run.configuration["snapshot_role"] == "execution_framework_anchor_not_simulation_input"
     preflight = run.configuration["resource_preflight"]
+    assert preflight == advertised_preflight
     assert preflight["estimated_input"]["unit"] == "synthetic_work_units"
     assert preflight["estimated_input"]["units"] == 72 * scenario.repetitions
     assert preflight["estimated_input"]["messages"] is None

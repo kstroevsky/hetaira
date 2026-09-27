@@ -7,6 +7,27 @@ import { RecoveryLabWorkbench } from './RecoveryLabWorkbench'
 
 afterEach(() => cleanup())
 
+function makePreflight(allowed = true) {
+  return {
+    execution_class: 'SMALL-N RESEARCH', allowed,
+    refusal_reason: allowed ? null : 'workload exceeds configured cap',
+    snapshot_id: 's1', snapshot_manifest_hash: 'b'.repeat(64),
+    estimated_input: {
+      units: 288, unit: 'synthetic_work_units', messages: null, snapshot_messages: 0,
+      text_codepoints: 0, text_bytes_upper_bound: 0,
+      basis: 'synthetic_time_points_times_declared_repetitions',
+    },
+    estimated_output: {
+      rows: 576, rows_per_input_assumption: 2, input_unit: 'synthetic_work_units',
+      rows_per_message_assumption: null, bytes: 589824, bytes_per_row_assumption: 1024,
+      basis: 'conservative_registry_heuristic',
+    },
+    peak_memory_strategy: 'Synthetic arrays are bounded by the frozen scenario.',
+    configured_resource_caps: { max_input_units: 10000 }, bounded_state: {},
+    benchmark_status: 'cap_enforced',
+  }
+}
+
 it('shows recovery boundaries and keeps held-out execution contract-gated', async () => {
   const template = {
     id: 'hmm-two-state-weak',
@@ -52,6 +73,9 @@ it('shows recovery boundaries and keeps held-out execution contract-gated', asyn
     if (url.endsWith('/api/recovery-lab/templates')) {
       return new Response(JSON.stringify([template]), { status: 200 })
     }
+    if (url.endsWith('/api/corpora/c1/recovery-lab/preflights')) {
+      return new Response(JSON.stringify({ [template.id]: makePreflight() }), { status: 200 })
+    }
     if (url.endsWith('/recovery-lab/reports')) {
       return new Response(JSON.stringify([report]), { status: 200 })
     }
@@ -75,6 +99,9 @@ it('shows recovery boundaries and keeps held-out execution contract-gated', asyn
   expect(await screen.findByText('hmm-two-state-weak')).toBeVisible()
   expect(screen.getByText(/Production fit gate не меняется автоматически/)).toBeVisible()
   expect(screen.getByText(/held-out abcdef123456/)).toBeVisible()
+  expect(screen.getByLabelText('Оценка ресурсов анализа')).toHaveTextContent(
+    '288 synthetic work units',
+  )
   expect(screen.getByRole('button', { name: /Held-out один раз/ })).toBeDisabled()
   expect(screen.getByText(/state_recovery_accuracy_mean/)).toBeVisible()
   expect(screen.getByText(/production gate updated: no/)).toBeVisible()
@@ -98,4 +125,38 @@ it('shows recovery boundaries and keeps held-out execution contract-gated', asyn
     template_id: 'hmm-two-state-weak',
     manifest_role: 'DEVELOPMENT',
   })
+})
+
+it('disables recovery execution when the server preflight blocks the template', async () => {
+  const template = {
+    id: 'hmm-two-state-weak', engine: 'hmm', scenario_version: 'recovery-scenario@0.1.0',
+    conditions: ['weak_effects'], dgp_parameters: { time_points: 36 }, observation_process: {},
+    estimator_configuration: {}, truth: {}, repetitions: 8, development_seed_schedule: [10, 20],
+    held_out_seed_schedule_hash: 'abcdef1234567890', held_out_seed_values_exposed: false,
+  }
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith('/api/recovery-lab/templates')) {
+      return new Response(JSON.stringify([template]), { status: 200 })
+    }
+    if (url.endsWith('/api/corpora/c1/recovery-lab/preflights')) {
+      return new Response(JSON.stringify({ [template.id]: makePreflight(false) }), { status: 200 })
+    }
+    if (url.endsWith('/recovery-lab/reports') || url.endsWith('/specification-families')) {
+      return new Response(JSON.stringify([]), { status: 200 })
+    }
+    return new Response('not found', { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+  render(
+    <QueryClientProvider client={client}>
+      <RecoveryLabWorkbench corpusId="c1" />
+    </QueryClientProvider>,
+  )
+
+  expect(await screen.findByText('workload exceeds configured cap')).toBeVisible()
+  expect(screen.getByRole('button', { name: /Development/ })).toBeDisabled()
+  expect(screen.getByRole('button', { name: /Held-out один раз/ })).toBeDisabled()
 })

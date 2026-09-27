@@ -2,12 +2,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Play, ShieldCheck } from 'lucide-react'
 
 import {
+  fetchRecoveryLabPreflights,
   fetchRecoveryLabTemplates,
   fetchRecoveryReports,
   fetchSpecificationFamilies,
   runRecoveryLabTemplate,
 } from '../api/client'
 import type { RecoveryReport } from '../api/types'
+import { AnalysisPreflightDetails } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
 
@@ -47,6 +49,10 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
     queryKey: ['recovery-lab-reports', corpusId],
     queryFn: () => fetchRecoveryReports(corpusId),
   })
+  const preflights = useQuery({
+    queryKey: ['recovery-lab-preflights', corpusId],
+    queryFn: () => fetchRecoveryLabPreflights(corpusId),
+  })
   const families = useQuery({
     queryKey: ['specification-families', corpusId],
     queryFn: () => fetchSpecificationFamilies(corpusId),
@@ -66,15 +72,15 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
     },
   })
 
-  if (templates.isLoading || reports.isLoading || families.isLoading) {
+  if (templates.isLoading || reports.isLoading || families.isLoading || preflights.isLoading) {
     return <main className="recovery-empty">Загружаем LAB-01…</main>
   }
-  if (templates.error || reports.error || families.error) {
+  if (templates.error || reports.error || families.error || preflights.error) {
     return (
       <main className="recovery-empty" aria-label="Лаборатория надёжности">
         <ShieldCheck />
         <h1>Не удалось открыть LAB-01</h1>
-        <p>{String(templates.error ?? reports.error ?? families.error)}</p>
+        <p>{String(templates.error ?? reports.error ?? families.error ?? preflights.error)}</p>
       </main>
     )
   }
@@ -108,6 +114,7 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
           </small>
           {templateItems.map((template) => {
             const contract = contracts.find((item) => item.engine === template.engine)
+            const preflight = preflights.data?.[template.id]
             const evaluated = simulationReports.find(
               (item) => item.manifest_role === 'HELD_OUT_EVALUATION'
                 && item.scenarios.some((scenario) => scenario.scenario_key === template.id),
@@ -124,16 +131,17 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
                   </small>
                 </div>
                 <div className="recovery-actions">
+                  {preflight ? <AnalysisPreflightDetails preflight={preflight} /> : null}
                   <button
                     type="button"
-                    disabled={run.isPending}
+                    disabled={run.isPending || !preflight?.allowed}
                     onClick={() => run.mutate({ templateId: template.id, role: 'DEVELOPMENT' })}
                   >
                     <Play /> Development
                   </button>
                   <button
                     type="button"
-                    disabled={run.isPending || !contract || Boolean(evaluated)}
+                    disabled={run.isPending || !preflight?.allowed || !contract || Boolean(evaluated)}
                     title={!contract ? 'Сначала нужен frozen development recovery contract' : undefined}
                     onClick={() => contract && run.mutate({
                       templateId: template.id,
