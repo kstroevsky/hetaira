@@ -1265,6 +1265,33 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .artifact-details-heading > button svg { width: 14px; height: 14px; color: var(--slate-500); }
 .artifact-details-heading strong { font-size: 11px; }
 .artifact-details pre { max-height: 520px; margin: 0; overflow: auto; border-top: 1px solid var(--slate-200); padding: 12px; background: #fafbfc; font-size: 9px; white-space: pre-wrap; }
+.recovery-workbench, .recovery-empty { min-height: 0; overflow: auto; background: #f7f8fb; }
+.recovery-empty { display: grid; place-content: center; justify-items: center; gap: 12px; }
+.recovery-empty > svg { width: 44px; color: var(--violet); }
+.recovery-workbench > header { padding: 22px 26px; border-bottom: 1px solid var(--slate-200); background: #fff; }
+.recovery-workbench > header span { color: var(--violet); font: 9px ui-monospace, monospace; }
+.recovery-workbench h1 { margin: 5px 0; }
+.recovery-workbench > header p { max-width: 900px; margin: 0; color: var(--slate-500); font-size: 11px; }
+.recovery-error { margin: 12px 26px 0; border: 1px solid #f1b8b8; padding: 9px 12px; background: #fff4f4; color: var(--red); font-size: 10px; }
+.recovery-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 18px 26px; }
+.recovery-grid article { border: 1px solid var(--slate-200); background: #fff; }
+.recovery-grid h2 { margin: 0; padding: 11px 13px; border-bottom: 1px solid var(--slate-200); font-size: 13px; }
+.recovery-grid article > small, .recovery-grid article > p { display: block; margin: 0; padding: 8px 12px; color: var(--slate-500); font-size: 9px; }
+.recovery-wide { grid-column: 1 / -1; }
+.recovery-scenario { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 10px 12px; border-top: 1px solid var(--slate-200); }
+.recovery-scenario > div:first-child { display: grid; gap: 3px; }
+.recovery-scenario span, .recovery-scenario small, .recovery-report span, .recovery-report small { color: var(--slate-500); font-size: 9px; }
+.recovery-actions { display: flex; align-items: center; gap: 7px; }
+.recovery-actions button { display: inline-flex; align-items: center; gap: 5px; border: 0; padding: 7px 9px; background: var(--navy-900); color: #fff; font-size: 9px; }
+.recovery-actions button:disabled { opacity: .45; cursor: not-allowed; }
+.recovery-actions svg { width: 13px; height: 13px; }
+.recovery-grid article:not(.recovery-wide) > div { display: grid; gap: 3px; padding: 9px 12px; border-top: 1px solid var(--slate-200); }
+.recovery-report { display: grid; grid-template-columns: 230px minmax(0, 1fr) 160px; gap: 12px; align-items: start; padding: 10px 12px; border-top: 1px solid var(--slate-200); }
+.recovery-report > div:first-child { display: grid; gap: 3px; }
+.recovery-report dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin: 0; }
+.recovery-report dl > div { min-width: 0; padding: 5px 7px; background: #f7f8fb; }
+.recovery-report dt { overflow: hidden; color: var(--slate-500); font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.recovery-report dd { margin: 2px 0 0; font: 9px ui-monospace, monospace; }
 .interaction-workbench, .interaction-empty { min-height: 0; overflow: auto; background: #f7f8fb; }
 .interaction-empty { display: grid; place-content: center; justify-items: center; gap: 12px; }
 .interaction-empty > svg { width: 44px; color: var(--violet); }
@@ -1351,11 +1378,13 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   .linguistic-analysis-pane { padding: 10px; }
   .token-table > div { min-width: 620px; }
   .reasoning-workbench > header, .state-workbench > header, .network-workbench > header,
-  .statistics-workbench > header, .experimental-workbench > header, .interaction-workbench > header { padding: 14px; }
+  .statistics-workbench > header, .experimental-workbench > header, .recovery-workbench > header, .interaction-workbench > header { padding: 14px; }
   .reasoning-workbench > section { margin: 10px; }
   .reasoning-workbench article { grid-template-columns: minmax(0, 1fr); }
   .reasoning-diagnostics, .state-grid, .network-grid, .statistics-grid,
-  .experimental-grid, .interaction-grid { grid-template-columns: minmax(0, 1fr); padding: 10px; }
-  .state-grid .state-wide, .experimental-grid .experimental-wide { grid-column: auto; }
+  .experimental-grid, .recovery-grid, .interaction-grid { grid-template-columns: minmax(0, 1fr); padding: 10px; }
+  .state-grid .state-wide, .experimental-grid .experimental-wide, .recovery-wide { grid-column: auto; }
+  .recovery-scenario, .recovery-report { grid-template-columns: minmax(0, 1fr); }
+  .recovery-report dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .artifact-details { margin: 10px; }
 }

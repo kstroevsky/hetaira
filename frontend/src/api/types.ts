@@ -1367,3 +1367,69 @@ export type AnalysisPreflight = {
   bounded_state: Record<string, number>
   benchmark_status: string
 }
+
+export type RecoveryLabTemplate = {
+  id: string
+  engine: string
+  scenario_version: string
+  conditions: string[]
+  dgp_parameters: Record<string, unknown>
+  observation_process: Record<string, unknown>
+  estimator_configuration: Record<string, unknown>
+  truth: Record<string, unknown>
+  repetitions: number
+  development_seed_schedule: number[]
+  held_out_seed_schedule_hash: string
+  held_out_seed_values_exposed: false
+}
+
+export type RecoveryThresholdSpec = {
+  operator: '<=' | '>='
+  value: number
+}
+
+export type RecoveryReport = {
+  id: string
+  corpus_id: string
+  snapshot_id: string
+  analysis_run_id: string
+  report_kind: 'simulation_result' | 'recovery_contract'
+  report_version: string
+  engine: string
+  manifest_role: 'DEVELOPMENT' | 'HELD_OUT_EVALUATION'
+  simulation_run_ids: string[]
+  source_report_ids: string[]
+  metrics: Record<string, unknown>
+  eligibility_observations: Record<string, unknown>
+  recovery_tolerances: Record<string, RecoveryThresholdSpec>
+  sample_eligibility_rules: Record<string, RecoveryThresholdSpec>
+  contract_evaluation: Record<string, unknown>
+  evidence_status: string
+  interpretation_scope: Record<string, unknown>
+  content_hash: string
+  scenarios: Array<{
+    id: string
+    scenario_key: string
+    scenario_version: string
+    engine: string
+    manifest_role: 'DEVELOPMENT' | 'HELD_OUT_EVALUATION'
+    conditions: string[]
+    dgp_parameters: Record<string, unknown>
+    observation_process: Record<string, unknown>
+    seed_schedule: number[]
+    seed_schedule_hash: string
+    repetitions: number
+    estimator_configuration: Record<string, unknown>
+    truth: Record<string, unknown>
+    content_hash: string
+    simulation_run_id: string
+    simulation_run_hash: string
+    computational_cost: Record<string, unknown>
+    result_summary: {
+      aggregate_metrics: Record<string, unknown>
+      scope: Record<string, unknown>
+      repetition_outcomes: Array<Record<string, unknown>>
+    }
+  }>
+  created_at: string
+}

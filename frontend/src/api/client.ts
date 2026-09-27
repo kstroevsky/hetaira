@@ -20,6 +20,9 @@ import type {
   ObservatoryOverview,
   EpisodeMicroscope,
   ParticipantIdentityProfile,
+  RecoveryLabTemplate,
+  RecoveryReport,
+  RecoveryThresholdSpec,
   Workspace,
 } from './types'
 
@@ -50,6 +53,44 @@ export function fetchAnalysisPreflight(
   if (includeEncoder !== undefined) query.set('include_encoder', String(includeEncoder))
   const suffix = query.size ? `?${query}` : ''
   return request(`/api/corpora/${corpusId}/analysis-preflight/${runType}${suffix}`)
+}
+
+export function fetchRecoveryLabTemplates(): Promise<RecoveryLabTemplate[]> {
+  return request('/api/recovery-lab/templates')
+}
+
+export function fetchRecoveryReports(corpusId: string): Promise<RecoveryReport[]> {
+  return request(`/api/corpora/${corpusId}/recovery-lab/reports`)
+}
+
+export function runRecoveryLabTemplate(
+  corpusId: string,
+  payload: {
+    template_id: string
+    manifest_role?: 'DEVELOPMENT' | 'HELD_OUT_EVALUATION'
+    recovery_contract_report_id?: string
+  },
+): Promise<RecoveryReport> {
+  return request(`/api/corpora/${corpusId}/recovery-lab/runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function freezeRecoveryContract(
+  corpusId: string,
+  payload: {
+    development_report_ids: string[]
+    recovery_tolerances: Record<string, RecoveryThresholdSpec>
+    sample_eligibility_rules: Record<string, RecoveryThresholdSpec>
+  },
+): Promise<RecoveryReport> {
+  return request(`/api/corpora/${corpusId}/recovery-lab/contracts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
 }
 
 export function fetchMicroscope(messageId: string): Promise<Microscope> {

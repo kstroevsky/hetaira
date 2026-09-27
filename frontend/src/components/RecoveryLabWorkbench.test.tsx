@@ -1,0 +1,77 @@
+import '@testing-library/jest-dom/vitest'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+
+import { RecoveryLabWorkbench } from './RecoveryLabWorkbench'
+
+afterEach(() => cleanup())
+
+it('shows recovery boundaries and keeps held-out execution contract-gated', async () => {
+  const template = {
+    id: 'hmm-two-state-weak',
+    engine: 'hmm',
+    scenario_version: 'recovery-scenario@0.1.0',
+    conditions: ['weak_effects'],
+    dgp_parameters: { time_points: 36 },
+    observation_process: { missing_time_points: [] },
+    estimator_configuration: { method: 'two_state_diagonal_gaussian_hmm_hard_em_diagnostic' },
+    truth: { state_count: 2 },
+    repetitions: 8,
+    development_seed_schedule: [10, 20],
+    held_out_seed_schedule_hash: 'abcdef1234567890',
+    held_out_seed_values_exposed: false,
+  }
+  const report = {
+    id: 'report-development', corpus_id: 'c1', snapshot_id: 's1', analysis_run_id: 'r1',
+    report_kind: 'simulation_result', report_version: 'recovery-report@0.1.0', engine: 'hmm',
+    manifest_role: 'DEVELOPMENT', simulation_run_ids: ['sr1'], source_report_ids: [],
+    metrics: { availability_rate: 1, state_recovery_accuracy_mean: 0.81 },
+    eligibility_observations: { time_points: 36 }, recovery_tolerances: {},
+    sample_eligibility_rules: {}, contract_evaluation: { status: 'unavailable' },
+    evidence_status: 'development_measurement_only',
+    interpretation_scope: { scientific_fit_gate_updated: false }, content_hash: 'f'.repeat(64),
+    scenarios: [], created_at: '2026-09-27T05:00:00Z',
+  }
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.endsWith('/api/recovery-lab/templates')) {
+      return new Response(JSON.stringify([template]), { status: 200 })
+    }
+    if (url.endsWith('/recovery-lab/reports')) {
+      return new Response(JSON.stringify([report]), { status: 200 })
+    }
+    if (url.endsWith('/recovery-lab/runs') && init?.method === 'POST') {
+      return new Response(JSON.stringify(report), { status: 201 })
+    }
+    return new Response('not found', { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+  render(
+    <QueryClientProvider client={client}>
+      <RecoveryLabWorkbench corpusId="c1" />
+    </QueryClientProvider>,
+  )
+
+  expect(await screen.findByText('hmm-two-state-weak')).toBeVisible()
+  expect(screen.getByText(/Production fit gate не меняется автоматически/)).toBeVisible()
+  expect(screen.getByText(/held-out abcdef123456/)).toBeVisible()
+  expect(screen.getByRole('button', { name: /Held-out один раз/ })).toBeDisabled()
+  expect(screen.getByText(/state_recovery_accuracy_mean/)).toBeVisible()
+  expect(screen.getByText(/production gate updated: no/)).toBeVisible()
+
+  fireEvent.click(screen.getByRole('button', { name: /Development/ }))
+  await waitFor(() => {
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/corpora/c1/recovery-lab/runs',
+      expect.objectContaining({ method: 'POST' }),
+    )
+  })
+  const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')
+  expect(JSON.parse(String(post?.[1]?.body))).toEqual({
+    template_id: 'hmm-two-state-weak',
+    manifest_role: 'DEVELOPMENT',
+  })
+})

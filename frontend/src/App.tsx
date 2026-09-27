@@ -12,6 +12,7 @@ import { MessageTimeline } from './components/MessageTimeline'
 import { TooltipProvider } from './components/MetricTip'
 import { LinguisticWorkbench } from './components/LinguisticWorkbench'
 import { ReasoningGraphWorkbench } from './components/ReasoningGraphWorkbench'
+import { RecoveryLabWorkbench } from './components/RecoveryLabWorkbench'
 import { SemanticStateWorkbench } from './components/SemanticStateWorkbench'
 import { NetworkSequenceWorkbench } from './components/NetworkSequenceWorkbench'
 import { StatisticalSynthesisWorkbench } from './components/StatisticalSynthesisWorkbench'
@@ -159,6 +160,8 @@ function AppWorkspace() {
           <NetworkSequenceWorkbench corpusId={corpus.id} />
         ) : activeNav === 'Статистика' ? (
           <StatisticalSynthesisWorkbench corpusId={corpus.id} />
+        ) : activeNav === 'Надёжность' ? (
+          <RecoveryLabWorkbench corpusId={corpus.id} />
         ) : activeNav === 'Эксперименты' ? (
           <ExperimentalDynamicsWorkbench corpusId={corpus.id} />
         ) : (
