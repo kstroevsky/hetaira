@@ -649,6 +649,40 @@ def capability_inventory() -> CapabilityInventory:
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
+        CapabilityRecord(
+            id="LAB-01-D1",
+            source_reference="algorithmic-nlp-continuation-plan.md#LAB-01",
+            audit_ids=["AUD-17", "AUD-20", "AUD-26"],
+            intended_behavior=(
+                "Persist versioned development and held-out simulation evidence for current "
+                "statistical engines, freeze recovery rules only from development evidence, and "
+                "evaluate each held-out scenario manifest once without auto-promoting fits."
+            ),
+            implementation_evidence=[
+                "recovery_lab.py",
+                "SimulationScenario",
+                "SimulationRun",
+                "RecoveryReport",
+                "POST /api/corpora/{corpus_id}/recovery-lab/runs",
+            ],
+            tests=["test_recovery_lab.py"],
+            producer="recovery-lab@0.1.0",
+            configuration=(
+                "production-kernel receiver choice, Kaplan-Meier/Greenwood, descriptive change "
+                "points, hard-EM HMM, opportunity-constrained receiver nulls and Leiden; explicit "
+                "stationary/weak/short/churn/gap/missingness/misspecification scenarios; hidden "
+                "held-out seed schedule; explicit reviewer-supplied recovery tolerances; fitted "
+                "Hawkes timing unavailable while only the excitation moment baseline exists"
+            ),
+            dependencies=["STAT-03-C1", "STAT-01-C1", "FIX-03-C1"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
     ]
     dimensions = (
         "implementation_state",

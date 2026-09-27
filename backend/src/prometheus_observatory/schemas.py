@@ -26,6 +26,49 @@ class MeasurementAnalysisPayloadResponse(BaseModel):
     validity_reports: dict[str, ValidityReport]
 
 
+class RecoveryThresholdSpec(BaseModel):
+    operator: Literal["<=", ">="]
+    value: float
+
+
+class RecoveryLabRunCreate(BaseModel):
+    template_id: str = Field(min_length=1)
+    manifest_role: Literal["DEVELOPMENT", "HELD_OUT_EVALUATION"] = "DEVELOPMENT"
+    snapshot_id: str | None = None
+    recovery_contract_report_id: str | None = None
+
+
+class RecoveryContractCreate(BaseModel):
+    development_report_ids: list[str] = Field(min_length=1)
+    recovery_tolerances: dict[str, RecoveryThresholdSpec] = Field(min_length=1)
+    sample_eligibility_rules: dict[str, RecoveryThresholdSpec] = Field(min_length=1)
+
+
+class RecoveryReportRead(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    corpus_id: str
+    snapshot_id: str
+    analysis_run_id: str
+    report_kind: str
+    report_version: str
+    engine: str
+    manifest_role: str
+    simulation_run_ids: list[str]
+    source_report_ids: list[str]
+    metrics: dict[str, Any]
+    eligibility_observations: dict[str, Any]
+    recovery_tolerances: dict[str, Any]
+    sample_eligibility_rules: dict[str, Any]
+    contract_evaluation: dict[str, Any]
+    evidence_status: str
+    interpretation_scope: dict[str, Any]
+    content_hash: str
+    scenarios: list[dict[str, Any]]
+    created_at: datetime
+
+
 class SemanticStateRunCreate(BaseModel):
     representation: Literal["tfidf", "sentence_embedding"] = "tfidf"
     snapshot_id: str | None = None

@@ -38,6 +38,7 @@ from .ontology import PrivacyPolicy
 from .opportunities import OpportunityPolicy, OpportunityService
 from .populations import PopulationManifestService
 from .reasoning_graph import ReasoningGraphService
+from .recovery_lab import RecoveryLabService
 from .research_planner import AnalysisPlan, BoundedPlannerRuntime
 from .retrieval import HybridRetriever
 from .schemas import (
@@ -63,6 +64,9 @@ from .schemas import (
     PopulationManifestRead,
     PopulationPageRead,
     ReasoningRunCreate,
+    RecoveryContractCreate,
+    RecoveryLabRunCreate,
+    RecoveryReportRead,
     RiskSetPageRead,
     RunRead,
     SegmentationRunCreate,
@@ -105,6 +109,80 @@ def health() -> dict:
 @router.get("/capabilities", response_model=CapabilityInventory)
 def get_capabilities() -> CapabilityInventory:
     return capability_inventory()
+
+
+@router.get("/recovery-lab/templates")
+def get_recovery_lab_templates() -> list[dict]:
+    return RecoveryLabService.templates()
+
+
+@router.post(
+    "/corpora/{corpus_id}/recovery-lab/runs",
+    response_model=RecoveryReportRead,
+    status_code=201,
+)
+def run_recovery_lab(
+    corpus_id: str,
+    payload: RecoveryLabRunCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        service = RecoveryLabService(session)
+        report = service.run_template(
+            corpus_id,
+            payload.template_id,
+            manifest_role=payload.manifest_role,
+            snapshot_id=payload.snapshot_id,
+            recovery_contract_report_id=payload.recovery_contract_report_id,
+        )
+        return service.report_payload(report)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/recovery-lab/contracts",
+    response_model=RecoveryReportRead,
+    status_code=201,
+)
+def freeze_recovery_contract(
+    corpus_id: str,
+    payload: RecoveryContractCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        service = RecoveryLabService(session)
+        report = service.freeze_contract(
+            corpus_id,
+            development_report_ids=payload.development_report_ids,
+            recovery_tolerances={
+                key: value.model_dump() for key, value in payload.recovery_tolerances.items()
+            },
+            sample_eligibility_rules={
+                key: value.model_dump() for key, value in payload.sample_eligibility_rules.items()
+            },
+        )
+        return service.report_payload(report)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get(
+    "/corpora/{corpus_id}/recovery-lab/reports",
+    response_model=list[RecoveryReportRead],
+)
+def get_recovery_reports(
+    corpus_id: str,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    try:
+        return RecoveryLabService(session).reports(corpus_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
 
 
 @router.get("/corpora/{corpus_id}/analysis-preflight/{run_type}")
