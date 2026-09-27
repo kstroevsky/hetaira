@@ -8,6 +8,7 @@ import {
   runRecoveryLabTemplate,
 } from '../api/client'
 import type { RecoveryReport } from '../api/types'
+import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
 
 const engineNames: Record<string, string> = {
@@ -255,6 +256,15 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
           ))}
         </article>
       </section>
+
+      <ArtifactDetails
+        title="Полный технический результат лаборатории"
+        value={{
+          templates: templateItems,
+          reports: reportItems,
+          specification_families: familyItems,
+        }}
+      />
     </main>
   )
 }

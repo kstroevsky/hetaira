@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { makeValidityReport } from '../test/validity'
 import { SemanticIdentityWorkbench } from './SemanticIdentityWorkbench'
 
 afterEach(() => {
@@ -23,7 +24,9 @@ it('keeps similarity provisional while exposing review and chronological identit
       completed_at: '2026-09-27T06:01:00Z',
       error: null,
     },
-    validity_report: {},
+    validity_report: makeValidityReport({
+      unavailable_reasons: ['semantic_identity_not_independently_validated'],
+    }),
     identity_contract: {
       levels: [
         'EXACT_IDENTITY',
@@ -134,6 +137,8 @@ it('keeps similarity provisional while exposing review and chronological identit
   expect(screen.getByText(/predicate_arguments_unresolved/)).toBeVisible()
   expect(screen.getByText(/human confirmation validated: no/)).toBeVisible()
   expect(screen.getByText(/validation UNEVALUATED/)).toBeVisible()
+  expect(screen.getByText('Валидность: предварительная')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Полный технический результат' })).toBeVisible()
 
   fireEvent.change(screen.getByLabelText('Reviewer'), { target: { value: 'reviewer-a' } })
   fireEvent.change(screen.getByLabelText('Semantic relation'), {

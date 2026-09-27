@@ -81,6 +81,10 @@ it('shows recovery boundaries and keeps held-out execution contract-gated', asyn
   expect(screen.getByText('semantic-change-window-family@0.1.0')).toBeVisible()
   expect(screen.getByText(/bound 1 · unavailable 1/)).toBeVisible()
   expect(screen.getByText('forbidden')).toBeVisible()
+  expect(screen.getByText('Валидность: не оценена')).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: /Полный технический результат лаборатории/i }),
+  ).toBeVisible()
 
   fireEvent.click(screen.getByRole('button', { name: /Development/ }))
   await waitFor(() => {

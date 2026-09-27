@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, expect, test, vi } from 'vitest'
 
 import type { KnowledgeFlowArtifact } from '../api/types'
+import { makeValidityReport } from '../test/validity'
 import { KnowledgeFlowWorkbench } from './KnowledgeFlowWorkbench'
 
 afterEach(() => {
@@ -33,13 +34,11 @@ const artifact: KnowledgeFlowArtifact = {
     completed_at: '2026-01-01T10:01:00+00:00',
     error: null,
   },
-  validity_report: {
-    scientific_validity: 'provisional',
-    promotion_disposition: 'provisional',
+  validity_report: makeValidityReport({
     unavailable_reasons: [
       'knowledge_flow_is_provisional_until_independent_event_and_exposure_evaluation',
     ],
-  },
+  }),
   dependencies: {
     segmentation_run_id: 'segmentation-1',
     segmentation_fingerprint: 'segmentation-hash-1234567890',
@@ -223,6 +222,8 @@ test('shows interaction evidence, trace gaps, alternatives and separated uptake 
   expect(screen.getByText(/actor×concept pairs with declared exposure provenance/i)).toBeVisible()
   expect(screen.getByText(/descriptive observed reuse rate · not an influence probability/i)).toBeVisible()
   expect(screen.getByText(/validity: provisional/i)).toBeVisible()
+  expect(screen.getByText('Валидность: предварительная')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Полный технический результат' })).toBeVisible()
 })
 
 test('creates a knowledge-flow run when the current snapshot has none', async () => {

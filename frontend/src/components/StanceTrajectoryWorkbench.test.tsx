@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { makeValidityReport } from '../test/validity'
 import { StanceTrajectoryWorkbench } from './StanceTrajectoryWorkbench'
 
 afterEach(() => {
@@ -14,11 +15,9 @@ const artifact = {
   artifact_id: 'artifact-1',
   content_hash: 'content-hash',
   run: { id: 'run-1', configuration: {} },
-  validity_report: {
-    scientific_validity: 'provisional',
-    promotion_disposition: 'provisional',
+  validity_report: makeValidityReport({
     unavailable_reasons: ['identity_clusters_are_not_independently_validated'],
-  },
+  }),
   analysis_version: 'stance-trajectories@0.1.0',
   corpus_id: 'corpus-1',
   snapshot_id: 'snapshot-1',
@@ -105,6 +104,8 @@ test('shows evidence gaps and sends only an explicitly entered time-support spec
   expect(screen.getByText(/attributed to Анна; not speaker position/i)).toBeVisible()
   expect(screen.getByText(/coalition: GATED/i)).toBeVisible()
   expect(screen.getByText(/persuasion: GATED/i)).toBeVisible()
+  expect(screen.getByText('Валидность: предварительная')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Полный технический результат' })).toBeVisible()
 
   fireEvent.change(screen.getByLabelText(/maximum stance observation gap/i), {
     target: { value: '900' },

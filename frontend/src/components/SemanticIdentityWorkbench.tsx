@@ -7,6 +7,7 @@ import {
   reviewSemanticIdentityCandidate,
 } from '../api/client'
 import type { SemanticIdentityRelationType } from '../api/types'
+import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
 
 const relationTypes: SemanticIdentityRelationType[] = [
@@ -287,6 +288,8 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
           ))}
         </div>
       </section>
+
+      <ArtifactDetails value={artifact} />
     </main>
   )
 }

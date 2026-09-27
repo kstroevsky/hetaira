@@ -381,7 +381,7 @@ export type SemanticIdentityRelationType =
 
 export type SemanticIdentityArtifact = {
   run: ConversationGraphRun
-  validity_report: Record<string, unknown>
+  validity_report: ValidityReport
   identity_contract: {
     levels: SemanticIdentityLevel[]
     accepted_grouping_levels: SemanticIdentityLevel[]
@@ -518,12 +518,7 @@ export type StanceTrajectoryArtifact = {
   artifact_id: string
   content_hash: string
   run: ConversationGraphRun
-  validity_report: {
-    scientific_validity?: string
-    promotion_disposition?: string
-    unavailable_reasons?: string[]
-    [key: string]: unknown
-  }
+  validity_report: ValidityReport
   analysis_version: string
   corpus_id: string
   snapshot_id: string
@@ -721,12 +716,7 @@ export type OutcomeArtifact = {
   schema: 'hetaira.outcome-events.v1'
   analysis_version: string
   run: ConversationGraphRun
-  validity_report: {
-    scientific_validity?: string
-    promotion_disposition?: string
-    unavailable_reasons?: string[]
-    [key: string]: unknown
-  }
+  validity_report: ValidityReport
   dependencies: {
     segmentation_run_id: string
     segmentation_fingerprint: string
@@ -831,12 +821,7 @@ export type KnowledgeFlowArtifact = {
   schema: 'hetaira.knowledge-flow.v1'
   analysis_version: string
   run: Run & { snapshot_id: string }
-  validity_report: {
-    scientific_validity?: string
-    promotion_disposition?: string
-    unavailable_reasons?: string[]
-    [key: string]: unknown
-  }
+  validity_report: ValidityReport
   dependencies: {
     segmentation_run_id: string
     segmentation_fingerprint: string

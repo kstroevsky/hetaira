@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { makeValidityReport } from '../test/validity'
 import { OutcomeWorkbench } from './OutcomeWorkbench'
 
 afterEach(() => {
@@ -14,11 +15,9 @@ const artifact = {
   schema: 'hetaira.outcome-events.v1',
   analysis_version: 'outcome-events@0.1.0',
   run: { id: 'outcome-run', snapshot_id: 'snapshot-1', run_type: 'outcome-events', status: 'completed', progress: 1, configuration: {} },
-  validity_report: {
-    scientific_validity: 'provisional',
-    promotion_disposition: 'provisional',
+  validity_report: makeValidityReport({
     unavailable_reasons: ['outcome_endpoints_and_state_judgments_are_not_independently_validated'],
-  },
+  }),
   dependencies: {
     segmentation_run_id: 'segmentation-1234',
     segmentation_fingerprint: 'segmentation-hash',
@@ -113,6 +112,8 @@ test('keeps candidate, accepted truth, disputes, unknown observation and goals v
   expect(screen.getByText(/provisional: planning/i)).toBeVisible()
   expect(screen.getAllByText(/PROVISIONALLY_INFERRED/i)).toHaveLength(2)
   expect(screen.getByText(/scientific validity: provisional/i)).toBeVisible()
+  expect(screen.getByText('Валидность: предварительная')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Полный технический результат' })).toBeVisible()
 })
 
 test('appends a reviewed transition only with an explicitly entered event time', async () => {

@@ -8,6 +8,7 @@ import {
   fetchOutcomes,
 } from '../api/client'
 import type { OutcomeObject } from '../api/types'
+import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
 
 function formatTime(value: string) {
@@ -319,6 +320,8 @@ export function OutcomeWorkbench({ corpusId }: { corpusId: string }) {
         <span>promotion: {artifact.validity_report.promotion_disposition ?? 'provisional'}</span>
         {validityReasons.map((reason) => <small key={reason}>{reason}</small>)}
       </section>
+
+      <ArtifactDetails value={artifact} />
     </main>
   )
 }

@@ -17,28 +17,35 @@ function findValidityReports(value: unknown): ValidityReport[] {
   return reports
 }
 
+function validityLabel(reports: ValidityReport[]) {
+  const states = [...new Set(reports.map((report) => report.scientific_validity))]
+  if (states.length === 1) {
+    if (states[0] === 'unassessed') return 'не оценена'
+    if (states[0] === 'provisional') return 'предварительная'
+    return states[0]
+  }
+  return states.join(' · ')
+}
+
 export function ArtifactDetails({ value, title = 'Полный технический результат' }: {
   value: unknown
   title?: string
 }) {
   const [open, setOpen] = useState(false)
   const validityReports = findValidityReports(value)
-  const unassessed = validityReports.some(
-    (report) => report.scientific_validity === 'unassessed',
-  )
   const unavailable = validityReports.flatMap((report) => report.unavailable_reasons)
   return (
     <section className="artifact-details">
       {validityReports.length ? (
         <div className="validity-summary" aria-label="Научная валидность результата">
-          <strong>Валидность: {unassessed ? 'не оценена' : 'предварительная'}</strong>
+          <strong>Валидность: {validityLabel(validityReports)}</strong>
           <span>Выполнение задачи и научная валидность учитываются отдельно.</span>
           {unavailable.length ? <small>{[...new Set(unavailable)].join(' · ')}</small> : null}
         </div>
       ) : (
         <div className="validity-summary unassessed" aria-label="Научная валидность результата">
           <strong>Валидность: не оценена</strong>
-          <span>У устаревшего результата нет ValidityReport.</span>
+          <span>Для результата нет ValidityReport; научная валидность не оценена.</span>
         </div>
       )}
       <header className="artifact-details-heading">

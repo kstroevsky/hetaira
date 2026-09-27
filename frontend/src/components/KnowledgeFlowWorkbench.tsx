@@ -6,6 +6,7 @@ import type {
   KnowledgeTrace,
   KnowledgeUptakeSummary,
 } from '../api/types'
+import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
 
 function short(value: unknown, length = 12) {
@@ -213,6 +214,8 @@ export function KnowledgeFlowWorkbench({ corpusId }: { corpusId: string }) {
         <span>{artifact.guardrails.join(' · ')}</span>
         {validityReasons.map((reason) => <small key={reason}>{reason}</small>)}
       </section>
+
+      <ArtifactDetails value={artifact} />
     </main>
   )
 }

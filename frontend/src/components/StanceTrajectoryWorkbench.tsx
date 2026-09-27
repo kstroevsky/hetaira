@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 
 import { createStanceTrajectoryRun, fetchStanceTrajectories } from '../api/client'
+import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
 
 function formatTime(value: string) {
@@ -237,6 +238,8 @@ export function StanceTrajectoryWorkbench({ corpusId }: { corpusId: string }) {
         <span>promotion: {artifact.validity_report.promotion_disposition ?? 'provisional'}</span>
         {validityReasons.map((reason) => <small key={reason}>{reason}</small>)}
       </section>
+
+      <ArtifactDetails value={artifact} />
     </main>
   )
 }
