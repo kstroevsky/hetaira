@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.annotation_workbench import AnnotationWorkbenchService
+from prometheus_observatory.api import router
 from prometheus_observatory.codebooks import register_codebooks
 from prometheus_observatory.evaluation import (
     create_chronological_evaluation_manifest,
@@ -22,6 +23,11 @@ from prometheus_observatory.models import (
     Message,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.schemas import (
+    ChronologicalEvaluationManifestCreate,
+    ReferenceDriftProtocolCreate,
+    SplitUnitPolicyFreezeCreate,
+)
 
 FIXTURE = Path(__file__).parent / "fixtures" / "telegram.json"
 
@@ -467,3 +473,34 @@ def test_chronological_manifest_rejects_missing_policy_and_invented_defaults(
             evaluation_splits=["test"],
             operating_policy={},
         )
+
+
+def test_reference_reliability_api_contract_exposes_typed_frozen_inputs() -> None:
+    split_schema = SplitUnitPolicyFreezeCreate.model_json_schema()
+    drift_schema = ReferenceDriftProtocolCreate.model_json_schema()
+    chronological_schema = ChronologicalEvaluationManifestCreate.model_json_schema()
+    assert set(split_schema["required"]) == {"policies"}
+    assert {
+        "original_slot",
+        "sample_size",
+        "seed",
+        "washout_period_seconds",
+        "cadence_seconds",
+        "first_repeat_after",
+    } <= set(drift_schema["required"])
+    assert {
+        "split_policy_ids",
+        "slices",
+        "minimum_support",
+        "evaluation_splits",
+    } <= set(chronological_schema["required"])
+
+    paths = {route.path for route in router.routes}
+    assert "/api/annotation-sets/{annotation_set_id}/split-unit-policies" in paths
+    assert "/api/annotation-sets/{annotation_set_id}/blind-queue/next" in paths
+    assert "/api/reference-drift-protocols/{protocol_id}/summary" in paths
+    assert (
+        "/api/annotation-sets/{annotation_set_id}/evaluations/{analysis_run_id}/"
+        "chronological-manifests"
+    ) in paths
+    assert "/api/chronological-evaluation-manifests/{manifest_id}/evaluate" in paths

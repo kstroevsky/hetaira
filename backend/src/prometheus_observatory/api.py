@@ -13,7 +13,11 @@ from .config import get_settings
 from .conversation_graph import ConversationGraphService
 from .database import get_session
 from .episode_microscope import EpisodeMicroscopeService
-from .evaluation import evaluate_frozen_set
+from .evaluation import (
+    create_chronological_evaluation_manifest,
+    evaluate_chronological_manifest,
+    evaluate_frozen_set,
+)
 from .execution_provenance import ExecutionProvenanceService
 from .experimental_dynamics import ExperimentalDynamicsService
 from .identity import ParticipantIdentityService
@@ -25,11 +29,14 @@ from .models import (
     AnalysisRun,
     AnalyticalArtifact,
     AnnotationSet,
+    ChronologicalEvaluationManifest,
     CodebookArtifact,
     CodebookRelease,
     Corpus,
     CorpusSnapshot,
     ImportRun,
+    ReferenceDriftProtocol,
+    SplitUnitPolicy,
 )
 from .network_sequence import NetworkSequenceService
 from .object_store import ContentAddressedStore
@@ -48,6 +55,8 @@ from .schemas import (
     AnnotationReviewCreate,
     AnnotationSetCreate,
     AnnotationSetRead,
+    ChronologicalEvaluationManifestCreate,
+    ChronologicalEvaluationManifestRead,
     ConversationGraphRunCreate,
     CorpusCreate,
     CorpusRead,
@@ -75,6 +84,9 @@ from .schemas import (
     RecoveryContractCreate,
     RecoveryLabRunCreate,
     RecoveryReportRead,
+    ReferenceDriftCheckFinalize,
+    ReferenceDriftProtocolCreate,
+    ReferenceDriftProtocolRead,
     RiskSetPageRead,
     RunRead,
     SegmentationRunCreate,
@@ -85,6 +97,8 @@ from .schemas import (
     SpecificationEvaluationCreate,
     SpecificationFamilyFreezeCreate,
     SpecificationFamilyRead,
+    SplitUnitPolicyFreezeCreate,
+    SplitUnitPolicyRead,
     StanceTrajectoryRunCreate,
     TaskJudgmentSubmit,
     WorkspaceResponse,
@@ -116,6 +130,27 @@ def _artifact_response(artifact: AnalyticalArtifact, session: Session) -> dict:
             execution_status=run.status if run else "unknown",
         ),
     }
+
+
+def _reference_drift_protocol_response(
+    protocol: ReferenceDriftProtocol,
+) -> ReferenceDriftProtocolRead:
+    return ReferenceDriftProtocolRead(
+        id=protocol.id,
+        source_annotation_set_id=protocol.source_annotation_set_id,
+        original_codebook=(
+            f"{protocol.original_codebook_key}@{protocol.original_codebook_version}"
+        ),
+        repeated_codebook=(
+            f"{protocol.repeated_codebook_key}@{protocol.repeated_codebook_version}"
+        ),
+        washout_period_seconds=protocol.washout_period_seconds,
+        cadence_seconds=protocol.cadence_seconds,
+        first_repeat_after=protocol.first_repeat_after,
+        sentinel_unit_count=len(protocol.sentinel_manifest),
+        manifest_hash=protocol.manifest_hash,
+        frozen_at=protocol.frozen_at,
+    )
 
 
 @router.get("/health")
@@ -1474,7 +1509,10 @@ def create_annotation_set(
     payload: AnnotationSetCreate, session: Session = Depends(get_session)
 ) -> AnnotationSet:
     try:
-        return AnnotationWorkbenchService(session).create_set(**payload.model_dump())
+        return AnnotationWorkbenchService(session).create_set(
+            **payload.model_dump(),
+            split_policy_required=True,
+        )
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
@@ -1515,13 +1553,77 @@ def create_conversation_graph_reference(
 def list_annotation_sets(
     corpus_id: str, session: Session = Depends(get_session)
 ) -> list[AnnotationSet]:
-    return list(
+    annotation_sets = list(
         session.scalars(
             select(AnnotationSet)
             .where(AnnotationSet.corpus_id == corpus_id)
             .order_by(AnnotationSet.created_at.desc())
         )
     )
+    return [
+        annotation_set
+        for annotation_set in annotation_sets
+        if not annotation_set.sampling_spec.get("hidden_from_reference_listing")
+    ]
+
+
+@router.get(
+    "/annotation-sets/{annotation_set_id}/split-unit-policies",
+    response_model=list[SplitUnitPolicyRead],
+)
+def list_split_unit_policies(
+    annotation_set_id: str,
+    session: Session = Depends(get_session),
+) -> list[SplitUnitPolicy]:
+    if session.get(AnnotationSet, annotation_set_id) is None:
+        raise HTTPException(404, "annotation set not found")
+    return list(
+        session.scalars(
+            select(SplitUnitPolicy)
+            .where(SplitUnitPolicy.annotation_set_id == annotation_set_id)
+            .order_by(SplitUnitPolicy.task)
+        )
+    )
+
+
+@router.post(
+    "/annotation-sets/{annotation_set_id}/split-unit-policies",
+    response_model=list[SplitUnitPolicyRead],
+    status_code=201,
+)
+def freeze_split_unit_policies(
+    annotation_set_id: str,
+    payload: SplitUnitPolicyFreezeCreate,
+    session: Session = Depends(get_session),
+) -> list[SplitUnitPolicy]:
+    try:
+        return AnnotationWorkbenchService(session).freeze_split_unit_policies(
+            annotation_set_id,
+            [policy.model_dump() for policy in payload.policies],
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/annotation-sets/{annotation_set_id}/split-unit-policies/inherited-snapshot",
+    response_model=list[SplitUnitPolicyRead],
+    status_code=201,
+)
+def snapshot_inherited_split_unit_policies(
+    annotation_set_id: str,
+    session: Session = Depends(get_session),
+) -> list[SplitUnitPolicy]:
+    try:
+        return AnnotationWorkbenchService(session).snapshot_inherited_split_unit_policies(
+            annotation_set_id
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("/annotation-sets/{annotation_set_id}/units")
@@ -1547,6 +1649,133 @@ def annotation_set_statistics(
 ) -> dict:
     try:
         return AnnotationWorkbenchService(session).statistics(annotation_set_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+
+
+@router.post(
+    "/annotation-sets/{annotation_set_id}/reference-drift-protocols",
+    response_model=ReferenceDriftProtocolRead,
+    status_code=201,
+)
+def create_reference_drift_protocol(
+    annotation_set_id: str,
+    payload: ReferenceDriftProtocolCreate,
+    session: Session = Depends(get_session),
+) -> ReferenceDriftProtocolRead:
+    try:
+        protocol = AnnotationWorkbenchService(session).create_reference_drift_protocol(
+            annotation_set_id,
+            **payload.model_dump(),
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return _reference_drift_protocol_response(protocol)
+
+
+@router.get("/annotation-sets/{annotation_set_id}/blind-queue/next")
+def next_blind_reference_item(
+    annotation_set_id: str,
+    annotator: str,
+    session: Session = Depends(get_session),
+) -> dict | None:
+    try:
+        return AnnotationWorkbenchService(session).next_blind_reference_item(
+            annotation_set_id,
+            annotator=annotator,
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get(
+    "/reference-drift-protocols/{protocol_id}/pairs/{repeated_judgment_id}"
+)
+def reference_drift_pair(
+    protocol_id: str,
+    repeated_judgment_id: str,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return AnnotationWorkbenchService(session).reference_drift_pair(
+            protocol_id,
+            repeated_judgment_id,
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/reference-drift-protocols/{protocol_id}/checks/{repeated_judgment_id}"
+)
+def finalize_reference_drift_check(
+    protocol_id: str,
+    repeated_judgment_id: str,
+    payload: ReferenceDriftCheckFinalize,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        check = AnnotationWorkbenchService(session).finalize_reference_drift_check(
+            protocol_id,
+            repeated_judgment_id,
+            disagreement_reason=payload.disagreement_reason,
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return {
+        "id": check.id,
+        "protocol_id": check.protocol_id,
+        "original_judgment_id": check.original_judgment_id,
+        "repeated_judgment_id": check.repeated_judgment_id,
+        "washout_period_seconds": check.washout_period_seconds,
+        "original_codebook_version": check.original_codebook_version,
+        "repeated_codebook_version": check.repeated_codebook_version,
+        "original_annotator_identity": check.original_annotator_identity,
+        "repeated_annotator_identity": check.repeated_annotator_identity,
+        "eligibility_status": check.eligibility_status,
+        "exact_match": check.exact_match,
+        "endpoint_match": check.endpoint_match,
+        "disagreement_reason": check.disagreement_reason,
+        "repeated_submitted_at": check.repeated_submitted_at,
+        "content_hash": check.content_hash,
+    }
+
+
+@router.post("/reference-drift-protocols/{protocol_id}/missed-checks")
+def record_missed_reference_drift_checks(
+    protocol_id: str,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        checks = AnnotationWorkbenchService(session).record_missed_reference_drift_checks(
+            protocol_id
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return {
+        "created": len(checks),
+        "check_ids": [check.id for check in checks],
+        "eligibility_status": "INCOMPLETE" if checks else None,
+    }
+
+
+@router.get("/reference-drift-protocols/{protocol_id}/summary")
+def reference_drift_summary(
+    protocol_id: str,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return AnnotationWorkbenchService(session).reference_drift_summary(protocol_id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
 
@@ -1685,6 +1914,47 @@ def evaluate_analysis_run(
 ) -> dict:
     try:
         return evaluate_frozen_set(session, annotation_set_id, analysis_run_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/annotation-sets/{annotation_set_id}/evaluations/{analysis_run_id}/chronological-manifests",
+    response_model=ChronologicalEvaluationManifestRead,
+    status_code=201,
+)
+def create_chronological_manifest(
+    annotation_set_id: str,
+    analysis_run_id: str,
+    payload: ChronologicalEvaluationManifestCreate,
+    session: Session = Depends(get_session),
+) -> ChronologicalEvaluationManifest:
+    try:
+        return create_chronological_evaluation_manifest(
+            session,
+            annotation_set_id,
+            analysis_run_id,
+            split_policy_ids=payload.split_policy_ids,
+            slices=[slice_spec.model_dump() for slice_spec in payload.slices],
+            minimum_support=payload.minimum_support,
+            evaluation_splits=list(payload.evaluation_splits),
+            operating_policy=payload.operating_policy,
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post("/chronological-evaluation-manifests/{manifest_id}/evaluate")
+def evaluate_chronological_reference(
+    manifest_id: str,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return evaluate_chronological_manifest(session, manifest_id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:

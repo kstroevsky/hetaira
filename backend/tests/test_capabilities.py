@@ -5,7 +5,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 4, "PARTIAL": 23}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 4, "PARTIAL": 26}
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.evaluation_state == "REFERENCE_EVALUATED"
@@ -89,6 +89,27 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
         "OBS-02-B1",
         "DOM-01-D1",
         "DOM-03-D1",
+        "LAB-03-D1",
+    ]
+    reference_drift = next(record for record in inventory.children if record.id == "REF-03-D1")
+    assert reference_drift.tranche == "D"
+    assert reference_drift.implementation_state == "PARTIAL"
+    assert reference_drift.evaluation_state == "UNEVALUATED"
+    assert reference_drift.promotion_state == "PROVISIONAL"
+    split_policy = next(record for record in inventory.children if record.id == "REF-04-D1")
+    assert split_policy.tranche == "D"
+    assert split_policy.implementation_state == "PARTIAL"
+    assert split_policy.evaluation_state == "UNEVALUATED"
+    assert "DOM-01-D1" in split_policy.dependencies
+    chronological = next(record for record in inventory.children if record.id == "REF-05-D1")
+    assert chronological.tranche == "D"
+    assert chronological.implementation_state == "PARTIAL"
+    assert chronological.evaluation_state == "UNEVALUATED"
+    assert chronological.dependencies == [
+        "REF-02",
+        "REF-03-D1",
+        "REF-04-D1",
+        "OBS-03",
         "LAB-03-D1",
     ]
     recovery_lab = next(record for record in inventory.children if record.id == "LAB-01-D1")

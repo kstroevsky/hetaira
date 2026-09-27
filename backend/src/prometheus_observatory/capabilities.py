@@ -809,6 +809,104 @@ def capability_inventory() -> CapabilityInventory:
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
         CapabilityRecord(
+            id="REF-03-D1",
+            source_reference="algorithmic-nlp-continuation-plan.md#REF-03",
+            intended_behavior=(
+                "Freeze blinded sentinel reannotation schedules before use, preserve original and "
+                "repeated judgments immutably, enforce washout/cadence eligibility, and report "
+                "within-annotator same-codebook stability separately from codebook/reviewer drift."
+            ),
+            implementation_evidence=[
+                "ReferenceDriftProtocol",
+                "ReferenceDriftCheck",
+                "AnnotationWorkbenchService.create_reference_drift_protocol",
+                "GET /api/annotation-sets/{annotation_set_id}/blind-queue/next",
+                "GET /api/reference-drift-protocols/{protocol_id}/summary",
+            ],
+            tests=["test_reference_reliability.py"],
+            producer="reference-drift@0.1.0",
+            configuration=(
+                "pilot-selected sentinel size, washout and cadence have no defaults; sentinel "
+                "repeats reuse exact source revision/context in the ordinary blind judgment path; "
+                "held-out test units are excluded; repeats never count as another independent "
+                "reviewer, extra gold or validation evidence"
+            ),
+            dependencies=["REF-01", "REF-02"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
+            id="REF-04-D1",
+            source_reference="algorithmic-nlp-continuation-plan.md#REF-04",
+            intended_behavior=(
+                "Require a typed split-independence manifest for every new task-specific reference "
+                "and evaluation, connect overlapping grouping constraints before assignment, and "
+                "withhold broad generalization when independent groups are insufficient."
+            ),
+            implementation_evidence=[
+                "SplitUnitPolicy",
+                "AnnotationWorkbenchService.freeze_split_unit_policies",
+                "AnnotationWorkbenchService.snapshot_inherited_split_unit_policies",
+                "POST /api/annotation-sets/{annotation_set_id}/split-unit-policies",
+            ],
+            tests=["test_reference_reliability.py"],
+            producer="split-unit-policy@0.1.0",
+            configuration=(
+                "task, generalization target, independence unit, grouping keys, connected groups, "
+                "group-to-split assignment and source/identity versions are frozen before new "
+                "acquisition; no episode fallback; message/revision identity and overlapping task "
+                "constraints cannot cross splits; the Foundation pilot is represented by an "
+                "explicit inherited adapter without changing historical membership"
+            ),
+            dependencies=["REF-01", "DOM-01-D1", "DOM-02-D1"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
+            id="REF-05-D1",
+            source_reference="algorithmic-nlp-continuation-plan.md#REF-05",
+            intended_behavior=(
+                "Freeze chronological primitive-evaluation slices, support rules, producer, "
+                "codebook, operating policy and SplitUnitPolicy identities before errors are "
+                "observed; retain under-supported slices and composition changes without treating "
+                "retrospective drift as prospective proof."
+            ),
+            implementation_evidence=[
+                "ChronologicalEvaluationManifest",
+                "ChronologicalEvaluationResult",
+                "evaluation.py create_chronological_evaluation_manifest",
+                "evaluation.py evaluate_chronological_manifest",
+                "POST /api/chronological-evaluation-manifests/{manifest_id}/evaluate",
+            ],
+            tests=["test_reference_reliability.py", "test_evaluation_v2.py"],
+            producer="chronological-evaluation@0.1.0",
+            configuration=(
+                "slice boundaries and minimum sample/endpoint/class support are caller-frozen with "
+                "no calendar or support defaults; fixed producer hash and operating policy forbid "
+                "later-slice retuning; unsupported slices remain visible; calibrated-confidence "
+                "metrics are reported only when present; reference/codebook drift remains a "
+                "separate diagnostic and OBS-03 prospective validity is not inferred"
+            ),
+            dependencies=["REF-02", "REF-03-D1", "REF-04-D1", "OBS-03", "LAB-03-D1"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
             id="LAB-01-D1",
             source_reference="algorithmic-nlp-continuation-plan.md#LAB-01",
             audit_ids=["AUD-17", "AUD-20", "AUD-26"],

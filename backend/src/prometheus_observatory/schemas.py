@@ -556,6 +556,100 @@ class AnnotationSetRead(ORMModel):
     created_at: datetime
 
 
+class SplitUnitPolicySpecCreate(BaseModel):
+    task: str = Field(min_length=1, max_length=80)
+    generalization_target: str = Field(min_length=1)
+    independence_unit: str = Field(min_length=1, max_length=80)
+    grouping_keys: list[str] = Field(min_length=1)
+    unit_groups: dict[str, dict[str, list[str]]]
+    source_versions: dict[str, Any] = Field(min_length=1)
+    identity_versions: dict[str, Any] = Field(default_factory=dict)
+    claim_scope: str = Field(min_length=1, max_length=120)
+    unit_split_assignments: dict[
+        str, Literal["train", "development", "test"]
+    ] | None = None
+
+
+class SplitUnitPolicyFreezeCreate(BaseModel):
+    policies: list[SplitUnitPolicySpecCreate] = Field(min_length=1)
+
+
+class SplitUnitPolicyRead(ORMModel):
+    id: str
+    annotation_set_id: str
+    task: str
+    policy_version: str
+    generalization_target: str
+    independence_unit: str
+    grouping_keys: list[str]
+    connected_groups: list[dict[str, Any]]
+    group_to_split: dict[str, str]
+    source_versions: dict[str, Any]
+    identity_versions: dict[str, Any]
+    claim_scope: str
+    limitation: str | None
+    manifest_hash: str
+    frozen_at: datetime
+
+
+class ReferenceDriftProtocolCreate(BaseModel):
+    original_slot: Literal["A", "B", "FINAL"]
+    sample_size: int = Field(ge=1)
+    seed: str = Field(min_length=1, max_length=240)
+    washout_period_seconds: int = Field(gt=0)
+    cadence_seconds: int = Field(gt=0)
+    first_repeat_after: datetime
+    repeated_codebook_key: str | None = None
+    repeated_codebook_version: str | None = None
+
+
+class ReferenceDriftProtocolRead(BaseModel):
+    id: str
+    source_annotation_set_id: str
+    original_codebook: str
+    repeated_codebook: str
+    washout_period_seconds: int
+    cadence_seconds: int
+    first_repeat_after: datetime
+    sentinel_unit_count: int
+    manifest_hash: str
+    frozen_at: datetime
+
+
+class ReferenceDriftCheckFinalize(BaseModel):
+    disagreement_reason: str | None = None
+
+
+class ChronologicalSliceCreate(BaseModel):
+    key: str = Field(min_length=1, max_length=120)
+    start_at: datetime
+    end_at: datetime
+
+
+class ChronologicalEvaluationManifestCreate(BaseModel):
+    split_policy_ids: list[str] = Field(min_length=1)
+    slices: list[ChronologicalSliceCreate] = Field(min_length=1)
+    minimum_support: dict[str, Any] = Field(min_length=1)
+    evaluation_splits: list[Literal["train", "development", "test"]] = Field(min_length=1)
+    operating_policy: dict[str, Any] = Field(default_factory=dict)
+
+
+class ChronologicalEvaluationManifestRead(ORMModel):
+    id: str
+    annotation_set_id: str
+    analysis_run_id: str
+    evaluation_version: str
+    split_policy_ids: list[str]
+    producer_identity: dict[str, Any]
+    producer_hash: str
+    codebook_identity: dict[str, Any]
+    slice_spec: list[dict[str, Any]]
+    minimum_support: dict[str, Any]
+    operating_policy: dict[str, Any]
+    manifest_hash: str
+    frozen_at: datetime
+
+
 class EvidenceSpanCreate(BaseModel):
     start_codepoint: int = Field(ge=0)
     end_codepoint: int = Field(gt=0)
