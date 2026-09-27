@@ -175,6 +175,25 @@ export type AnnotationReview = {
   rationale?: string | null
 }
 
+export type ReplyCandidateFeatureEvidence = {
+  value: unknown
+  availability: {
+    status: 'AVAILABLE' | 'UNAVAILABLE'
+    reason: string | null
+  }
+  provenance: Record<string, unknown>
+}
+
+export type ReplyCandidateFeatureBundle = {
+  schema: 'hetaira.reply-candidate-features.v1'
+  policy_version: string
+  candidate_policy_version: string
+  role: 'challenger_features_only'
+  ranking_effect: 'none'
+  historical_cutoff: 'strictly_before_source_timestamp'
+  features: Record<string, ReplyCandidateFeatureEvidence>
+}
+
 export type ResponseCandidate = {
   id: string
   annotation_id: string
@@ -186,6 +205,7 @@ export type ResponseCandidate = {
   rank: number
   raw_score: number
   score_semantics: 'uncalibrated_similarity'
+  candidate_features: ReplyCandidateFeatureBundle | null
   proposal_eligible: boolean
   eligibility_reasons: string[]
   status: string
@@ -229,12 +249,22 @@ export type ConversationGraph = {
 
 export type ConversationGraphEvaluation = {
   status: string
+  candidate_policy?: Record<string, unknown>
+  candidate_feature_policy?: Record<string, unknown>
   reply_ranking: Record<string, {
     reference_targets?: number
     hits?: number
     candidate_recall?: number | null
+    candidate_precision?: number | null
     mean_reciprocal_rank?: number | null
     coverage?: number | null
+    rank_tradeoff?: Array<{
+      k: number
+      predicted_pairs: number
+      true_positive: number
+      precision: number | null
+      recall: number | null
+    }>
     comparable_sources?: number
     disagreements?: number
     rate?: number | null

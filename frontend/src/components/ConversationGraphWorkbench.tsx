@@ -62,6 +62,31 @@ function MessageExcerpt({
   )
 }
 
+function CandidateFeatures({ edge }: { edge: ResponseCandidate }) {
+  const bundle = edge.candidate_features
+  if (!bundle) return null
+  return (
+    <details className="graph-candidate-features">
+      <summary>
+        Challenger features · {bundle.policy_version} · ranking effect {bundle.ranking_effect}
+      </summary>
+      <div>
+        {Object.entries(bundle.features).map(([name, feature]) => (
+          <div key={name}>
+            <strong>{name}</strong>
+            <span>{feature.availability.status}</span>
+            <code>
+              {feature.availability.status === 'AVAILABLE'
+                ? JSON.stringify(feature.value)
+                : feature.availability.reason}
+            </code>
+          </div>
+        ))}
+      </div>
+    </details>
+  )
+}
+
 export function ConversationGraphWorkbench({
   corpusId,
   onOpenEvidence,
@@ -234,6 +259,7 @@ export function ConversationGraphWorkbench({
               message={messages.get(edge.target_message_id)} role="кандидат"
               onOpen={() => onOpenEvidence(edge.target_message_id)}
             />
+            <CandidateFeatures edge={edge} />
             {reviewButtons(edge)}
           </article>
         ))}
@@ -276,11 +302,14 @@ export function ConversationGraphWorkbench({
         ) : evaluationQuery.data ? (
           <div className="graph-evaluation-grid">
             <div><span>Candidate recall</span><strong>{evaluationQuery.data.reply_ranking['lexical-cosine-ru@0.1.0']?.candidate_recall?.toFixed(3) ?? '—'}</strong></div>
+            <div><span>Candidate precision</span><strong>{evaluationQuery.data.reply_ranking['lexical-cosine-ru@0.1.0']?.candidate_precision?.toFixed(3) ?? '—'}</strong></div>
             <div><span>MRR</span><strong>{evaluationQuery.data.reply_ranking['lexical-cosine-ru@0.1.0']?.mean_reciprocal_rank?.toFixed(3) ?? '—'}</strong></div>
             <div><span>Discourse precision</span><strong>{evaluationQuery.data.discourse.precision?.toFixed(3) ?? '—'}</strong></div>
             <div><span>Discourse recall</span><strong>{evaluationQuery.data.discourse.recall?.toFixed(3) ?? '—'}</strong></div>
             <div><span>Discourse F1</span><strong>{evaluationQuery.data.discourse.f1?.toFixed(3) ?? '—'}</strong></div>
             <div><span>Calibration</span><strong>{evaluationQuery.data.calibration.reason}</strong></div>
+            <div><span>Candidate policy</span><strong>{String(evaluationQuery.data.candidate_policy?.version ?? 'legacy')}</strong></div>
+            <div><span>Feature policy</span><strong>{String(evaluationQuery.data.candidate_feature_policy?.version ?? 'legacy')}</strong></div>
           </div>
         ) : <div className="graph-evaluation-empty"><p>Evaluation недоступна: {String(evaluationQuery.error ?? 'загрузка')}</p></div>}
       </section>

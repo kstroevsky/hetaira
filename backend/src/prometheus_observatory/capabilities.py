@@ -541,6 +541,43 @@ def capability_inventory() -> CapabilityInventory:
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
+        CapabilityRecord(
+            id="NLP-01-FEATURES-D1",
+            parent_id="NLP-01",
+            source_reference="algorithmic-nlp-continuation-plan.md#NLP-01-FEATURES",
+            audit_ids=["AUD-03"],
+            intended_behavior=(
+                "Persist deterministic reply-candidate feature evidence with explicit provenance, "
+                "availability and strict-prior historical state while keeping lexical and encoder "
+                "rankings independently inspectable."
+            ),
+            implementation_evidence=[
+                "conversation_graph.py@0.7.0",
+                "ConversationGraphWorkbench.tsx",
+                "types.ts",
+            ],
+            tests=[
+                "test_conversation_graph.py",
+                "ConversationGraphWorkbench.test.tsx",
+            ],
+            producer="hetaira.reply-candidate-features.v1",
+            configuration=(
+                "reply-candidate-features@0.1.0; strict-prior-reply-candidates@0.2.0; "
+                "time/turn/speaker/mention/quote/entity/noun-phrase/question/dialogue-act/history/"
+                "topic/second-person/lexical features; missing pinned dependencies are "
+                "UNAVAILABLE; "
+                "ranking_effect=none; reference precision and recall evaluated on the frozen "
+                "reference source population"
+            ),
+            dependencies=["FIX-01-A", "RUN-01-B1"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.CHALLENGER,
+            evaluation_state=EvaluationState.REFERENCE_EVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
     ]
     dimensions = (
         "implementation_state",
