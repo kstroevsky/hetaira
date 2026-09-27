@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ from sqlalchemy.orm import Session
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.models import Corpus
 from prometheus_observatory.network_sequence import NetworkSequenceService
+from prometheus_observatory.null_models import RECEIVER_GOF_VERSION, NullModelEngine
 from prometheus_observatory.object_store import ContentAddressedStore
 
 FIXTURE = Path(__file__).parent / "fixtures" / "telegram.json"
@@ -39,6 +41,108 @@ def test_excitation_moment_baseline_is_not_presented_as_fitted_hawkes_model() ->
         "status": "diagnostic_only",
         "reason": "LAB-01_recovery_contract_not_evaluated",
     }
+
+
+def test_receiver_choice_null_conditions_on_sender_time_and_varies_receiver_totals() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    events = [
+        {
+            "source": {
+                "id": "event-1",
+                "conversation_id": "conversation",
+                "sent_at": start,
+                "sender_id": "a",
+            },
+            "target": {"sender_id": "b"},
+        },
+        {
+            "source": {
+                "id": "event-2",
+                "conversation_id": "conversation",
+                "sent_at": start + timedelta(minutes=1),
+                "sender_id": "b",
+            },
+            "target": {"sender_id": "a"},
+        },
+    ]
+    opportunity = SimpleNamespace(
+        id="opportunity",
+        content_hash="hash",
+        policy="test",
+        policy_version="1",
+    )
+    risk_sets = {
+        "event-1": SimpleNamespace(
+            id="risk-1",
+            opportunity_set_id="opportunity",
+            observed_receiver_mismatch=False,
+            exclusion_reason=None,
+            eligible_receiver_ids=["b", "c"],
+        ),
+        "event-2": SimpleNamespace(
+            id="risk-2",
+            opportunity_set_id="opportunity",
+            observed_receiver_mismatch=False,
+            exclusion_reason=None,
+            eligible_receiver_ids=["a", "c"],
+        ),
+    }
+
+    sample = NullModelEngine.receiver_choice_worlds(
+        events,
+        risk_sets,
+        opportunity,
+        requested_draws=100,
+        seed=23,
+    )
+
+    assert sample.metadata["status"] == "available"
+    assert sample.metadata["null"] == RECEIVER_GOF_VERSION
+    assert "source_event_times_and_order" in sample.metadata["preserves"]
+    assert "receiver_event_totals" in sample.metadata["does_not_preserve"]
+    assert len(sample.worlds) == 100
+    assert len({tuple(sorted(Counter(world).items())) for world in sample.worlds}) > 1
+
+
+def test_receiver_choice_null_never_generates_self_receiver_from_malformed_risk_set() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    events = [
+        {
+            "source": {
+                "id": "event-1",
+                "conversation_id": "conversation",
+                "sent_at": start,
+                "sender_id": "a",
+            },
+            "target": {"sender_id": "b"},
+        }
+    ]
+    opportunity = SimpleNamespace(
+        id="opportunity",
+        content_hash="hash",
+        policy="test",
+        policy_version="1",
+    )
+    risk_sets = {
+        "event-1": SimpleNamespace(
+            id="risk-1",
+            opportunity_set_id="opportunity",
+            observed_receiver_mismatch=False,
+            exclusion_reason=None,
+            eligible_receiver_ids=["a", "b", "c"],
+        )
+    }
+
+    sample = NullModelEngine.receiver_choice_worlds(
+        events,
+        risk_sets,
+        opportunity,
+        requested_draws=100,
+        seed=29,
+    )
+
+    assert sample.metadata["status"] == "available"
+    assert all(world[0] != "a" for world in sample.worlds)
 
 
 def _monthly_communities(month: str, groups: list[tuple[int, list[str]]]) -> dict:
@@ -361,3 +465,19 @@ def test_network_motifs_use_the_shared_opportunity_constrained_null(
         if result["null_sd"] == 0:
             assert result["z_score"] is None
             assert result["standardized_score_reason"] == "zero_null_variance"
+
+    gof = artifact.payload["receiver_choice_gof"]
+    assert gof["status"] == "available"
+    assert gof["method"] == RECEIVER_GOF_VERSION
+    assert gof["correction_status"] == "complete"
+    assert set(gof["metrics"]) == {
+        "total_degree_variance",
+        "reciprocal_dyads",
+        "transitive_triads",
+        "receiver_hhi",
+    }
+    assert gof["temporal_gof"]["status"] == "unavailable"
+    assert "does_not_generate_timing" in gof["temporal_gof"]["reason"]
+    for result in gof["metrics"].values():
+        assert result["valid_null_draws"] == 200
+        assert result["adjusted_p"] >= result["raw_p"]

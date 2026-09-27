@@ -11,6 +11,7 @@ from typing import Any
 from .models import OpportunitySet, RiskSet
 
 RECEIVER_NULL_VERSION = "opportunity-receiver-label-permutation-v1"
+RECEIVER_GOF_VERSION = "opportunity-uniform-receiver-choice-gof-v1"
 FULL_CONVERSATION_BLOCK_POLICY = "full_conversation_observation_block-v1"
 
 
@@ -41,22 +42,17 @@ class NullModelEngine:
     """
 
     @classmethod
-    def receiver_worlds(
+    def _eligible_receiver_events(
         cls,
         events: list[dict[str, Any]],
         risk_sets: dict[str, RiskSet],
         opportunity_set: OpportunitySet,
-        *,
-        requested_draws: int,
-        seed: int,
-        proposal_cap: int = 100_000,
-        exact_oracle_max_worlds: int = 10_000,
-    ) -> ReceiverNullSample:
-        if requested_draws < 1:
-            raise ValueError("requested_draws must be positive")
-        if proposal_cap < requested_draws:
-            raise ValueError("proposal_cap must be at least requested_draws")
-
+    ) -> tuple[
+        tuple[ReceiverNullEvent, ...],
+        dict[str, int],
+        list[str],
+        dict[str, Any],
+    ]:
         opportunity = {
             "opportunity_set_id": opportunity_set.id,
             "opportunity_set_hash": opportunity_set.content_hash,
@@ -104,6 +100,38 @@ class NullModelEngine:
                     eligible_receiver_ids=eligible,
                 )
             )
+        ordered = tuple(
+            sorted(
+                items,
+                key=lambda item: (
+                    item.conversation_id,
+                    item.event_at,
+                    item.event_id,
+                ),
+            )
+        )
+        return ordered, dict(excluded), mismatch_risk_set_ids, opportunity
+
+    @classmethod
+    def receiver_worlds(
+        cls,
+        events: list[dict[str, Any]],
+        risk_sets: dict[str, RiskSet],
+        opportunity_set: OpportunitySet,
+        *,
+        requested_draws: int,
+        seed: int,
+        proposal_cap: int = 100_000,
+        exact_oracle_max_worlds: int = 10_000,
+    ) -> ReceiverNullSample:
+        if requested_draws < 1:
+            raise ValueError("requested_draws must be positive")
+        if proposal_cap < requested_draws:
+            raise ValueError("proposal_cap must be at least requested_draws")
+
+        ordered, excluded, mismatch_risk_set_ids, opportunity = cls._eligible_receiver_events(
+            events, risk_sets, opportunity_set
+        )
 
         base_metadata: dict[str, Any] = {
             "null": RECEIVER_NULL_VERSION,
@@ -113,7 +141,7 @@ class NullModelEngine:
             "proposal_cap": proposal_cap,
             "random_seed": seed,
             "unit": "explicit_reply_event",
-            "excluded": dict(excluded),
+            "excluded": excluded,
             "opportunity": opportunity,
             "preserves": [
                 "conversation",
@@ -156,7 +184,7 @@ class NullModelEngine:
                     "duplicate_draws": 0,
                 },
             )
-        if not items:
+        if not ordered:
             return ReceiverNullSample(
                 events=tuple(),
                 worlds=[],
@@ -170,17 +198,6 @@ class NullModelEngine:
                     "duplicate_draws": 0,
                 },
             )
-
-        ordered = tuple(
-            sorted(
-                items,
-                key=lambda item: (
-                    item.conversation_id,
-                    item.event_at,
-                    item.event_id,
-                ),
-            )
-        )
         block_indices: dict[str, list[int]] = defaultdict(list)
         for index, item in enumerate(ordered):
             block_indices[item.conversation_id].append(index)
@@ -271,6 +288,147 @@ class NullModelEngine:
             worlds=worlds,
             exact_worlds=exact_worlds,
             metadata={**common, "status": "available"},
+        )
+
+    @classmethod
+    def receiver_choice_worlds(
+        cls,
+        events: list[dict[str, Any]],
+        risk_sets: dict[str, RiskSet],
+        opportunity_set: OpportunitySet,
+        *,
+        requested_draws: int,
+        seed: int,
+    ) -> ReceiverNullSample:
+        if requested_draws < 1:
+            raise ValueError("requested_draws must be positive")
+        ordered, excluded, mismatch_risk_set_ids, opportunity = cls._eligible_receiver_events(
+            events, risk_sets, opportunity_set
+        )
+        base_metadata = {
+            "null": RECEIVER_GOF_VERSION,
+            "sampling": "independent_uniform_choice_from_event_time_eligible_receivers",
+            "requested_draws": requested_draws,
+            "random_seed": seed,
+            "unit": "explicit_reply_event",
+            "excluded": excluded,
+            "opportunity": opportunity,
+            "preserves": [
+                "conversation",
+                "source_event_times_and_order",
+                "sender_sequence",
+                "event_time_eligible_receiver_sets",
+            ],
+            "does_not_preserve": ["receiver_event_totals", "receiver_concentration"],
+            "interpretation": (
+                "receiver choice is simulated conditionally on each observed sender and event "
+                "time; "
+                "the null does not generate event times"
+            ),
+        }
+        if not events:
+            return ReceiverNullSample(
+                events=tuple(),
+                worlds=[],
+                metadata={
+                    **base_metadata,
+                    "status": "unavailable",
+                    "reason": "no_resolved_explicit_reply_events",
+                    "accepted_draws": 0,
+                    "distinct_worlds": 0,
+                },
+            )
+        if mismatch_risk_set_ids:
+            return ReceiverNullSample(
+                events=tuple(),
+                worlds=[],
+                metadata={
+                    **base_metadata,
+                    "status": "unavailable",
+                    "reason": "observed_receiver_outside_proxy_risk_set",
+                    "mismatch_risk_set_ids": mismatch_risk_set_ids,
+                    "accepted_draws": 0,
+                    "distinct_worlds": 0,
+                },
+            )
+        if not ordered:
+            return ReceiverNullSample(
+                events=tuple(),
+                worlds=[],
+                metadata={
+                    **base_metadata,
+                    "status": "unavailable",
+                    "reason": "no_eligible_explicit_reply_events",
+                    "accepted_draws": 0,
+                    "distinct_worlds": 0,
+                },
+            )
+        simulation_choices = [
+            tuple(
+                receiver
+                for receiver in event.eligible_receiver_ids
+                if receiver != event.sender_id
+            )
+            for event in ordered
+        ]
+        if any(not choices for choices in simulation_choices):
+            return ReceiverNullSample(
+                events=ordered,
+                worlds=[],
+                metadata={
+                    **base_metadata,
+                    "status": "unavailable",
+                    "reason": "no_nonself_eligible_receiver_for_one_or_more_events",
+                    "accepted_draws": 0,
+                    "distinct_worlds": 0,
+                },
+            )
+        world_space_size = math.prod(len(choices) for choices in simulation_choices)
+        if world_space_size <= 1:
+            return ReceiverNullSample(
+                events=ordered,
+                worlds=[],
+                metadata={
+                    **base_metadata,
+                    "status": "unavailable",
+                    "reason": "no_meaningful_counterfactual_variability",
+                    "accepted_draws": 0,
+                    "distinct_worlds": world_space_size,
+                    "world_space_size": world_space_size,
+                },
+            )
+
+        rng = random.Random(seed)
+        worlds = [
+            tuple(rng.choice(choices) for choices in simulation_choices)
+            for _ in range(requested_draws)
+        ]
+        distinct = len(set(worlds))
+        if distinct <= 1:
+            return ReceiverNullSample(
+                events=ordered,
+                worlds=worlds,
+                metadata={
+                    **base_metadata,
+                    "status": "unavailable",
+                    "reason": "sampled_null_has_no_meaningful_counterfactual_variability",
+                    "accepted_draws": len(worlds),
+                    "distinct_worlds": distinct,
+                    "duplicate_draws": len(worlds) - distinct,
+                    "world_space_size": world_space_size,
+                },
+            )
+        return ReceiverNullSample(
+            events=ordered,
+            worlds=worlds,
+            metadata={
+                **base_metadata,
+                "status": "available",
+                "accepted_draws": len(worlds),
+                "distinct_worlds": distinct,
+                "duplicate_draws": len(worlds) - distinct,
+                "world_space_size": world_space_size,
+            },
         )
 
     @staticmethod

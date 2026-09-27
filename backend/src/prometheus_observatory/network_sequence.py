@@ -53,12 +53,12 @@ from .models import (
     Utterance,
     new_id,
 )
-from .null_models import RECEIVER_NULL_VERSION, NullModelEngine
+from .null_models import RECEIVER_GOF_VERSION, RECEIVER_NULL_VERSION, NullModelEngine
 from .opportunities import OpportunityService
 from .reasoning_graph import ReasoningGraphService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "network-sequence-dynamics@0.8.0"
+ANALYSIS_VERSION = "network-sequence-dynamics@0.9.0"
 
 
 def _maximum_overlap_assignment(matrix: list[list[int]]) -> list[tuple[int, int]]:
@@ -162,12 +162,14 @@ class NetworkSequenceService:
         reply_events = self._reply_events(snapshot.id, messages)
         risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
         motif_family = self._motif_family(reply_events, opportunity_set)
+        receiver_gof_family = self._receiver_gof_family(reply_events, opportunity_set)
         sequence_rows = self._sequence_rows(foundation.id)
         sequence_family = self._sequence_family(foundation.id, sequence_rows)
         fingerprint = hashlib.sha256(
             (
                 f"{snapshot.id}:{snapshot.manifest_hash}:{foundation.id}:{reasoning.id}:"
-                f"{opportunity_set.content_hash}:{motif_family.id}:{sequence_family.id}:"
+                f"{opportunity_set.content_hash}:{motif_family.id}:{receiver_gof_family.id}:"
+                f"{sequence_family.id}:"
                 f"{ANALYSIS_VERSION}"
             ).encode()
         ).hexdigest()
@@ -192,6 +194,8 @@ class NetworkSequenceService:
                 "motif_null_sampler": RECEIVER_NULL_VERSION,
                 "motif_null_draws": motif_family.monte_carlo.execution_draws or 0,
                 "motif_hypothesis_family": motif_family.model_dump(mode="json"),
+                "receiver_gof_null_sampler": RECEIVER_GOF_VERSION,
+                "receiver_gof_hypothesis_family": receiver_gof_family.model_dump(mode="json"),
                 "sequence_hypothesis_family": sequence_family.model_dump(mode="json"),
                 "fingerprint": fingerprint,
                 "random_seed": motif_family.monte_carlo.seed_schedule[0],
@@ -233,9 +237,13 @@ class NetworkSequenceService:
         )
         task.progress = 0.45
         motifs = self._motifs(reply_events, risk_sets, opportunity_set, motif_family)
-        task.progress = 0.65
+        task.progress = 0.6
+        receiver_gof = self._receiver_choice_gof(
+            reply_events, risk_sets, opportunity_set, receiver_gof_family
+        )
+        task.progress = 0.7
         sequences = self._sequences(sequence_rows, sequence_family)
-        task.progress = 0.8
+        task.progress = 0.82
         excitation_moment_baseline = self._excitation_moment_baseline(messages)
         computed_at = datetime.now(UTC)
         fitted_scope = retrospective_fit_scope(
@@ -249,7 +257,7 @@ class NetworkSequenceService:
         )
         for component in (layers, excitation_moment_baseline):
             component["temporal_scope"] = fitted_scope
-        for component in (motifs, sequences):
+        for component in (motifs, receiver_gof, sequences):
             component["temporal_scope"] = aggregate_scope
         payload = {
             "schema": "hetaira.network-sequence-dynamics.v1",
@@ -261,6 +269,7 @@ class NetworkSequenceService:
             "excitation_moment_baseline": excitation_moment_baseline,
             "multilayer_communities": layers,
             "network_motifs": motifs,
+            "receiver_choice_gof": receiver_gof,
             "dialogue_sequences": sequences,
             "epistemic_status": "descriptive_associational_provisional",
             "guardrail": (
@@ -1016,6 +1025,191 @@ class NetworkSequenceService:
         for member_id in summary:
             summary[member_id].update(corrections[member_id])
         return {**base, "correction_status": correction_status, "motifs": summary}
+
+    @staticmethod
+    def _receiver_gof_family(
+        replies: list[dict[str, Any]],
+        opportunity_set,
+    ) -> HypothesisFamily:
+        metrics = [
+            ("total_degree_variance", "Total-degree variance"),
+            ("reciprocal_dyads", "Reciprocal dyads"),
+            ("transitive_triads", "Transitive triads"),
+            ("receiver_hhi", "Receiver concentration (HHI)"),
+        ]
+        return make_hypothesis_family(
+            family_key="receiver-choice-gof@1",
+            population={
+                "event_population": "source_native_explicit_reply_events",
+                "event_ids": sorted(event["source"]["id"] for event in replies),
+                "event_count": len(replies),
+                "opportunity_set_id": opportunity_set.id,
+                "opportunity_set_hash": opportunity_set.content_hash,
+                "conditioning": [
+                    "observed_sender",
+                    "observed_event_time",
+                    "event_time_eligible_receiver_set",
+                ],
+            },
+            test_universe=[
+                HypothesisMember(id=metric_id, label=label, metadata={"metric": metric_id})
+                for metric_id, label in metrics
+            ],
+            selection_rule="fixed predeclared receiver-choice GOF metric family",
+            statistic="absolute deviation from the conditional receiver-choice null expectation",
+            direction="two_sided_absolute_deviation",
+            estimand=(
+                "conditional receiver-choice goodness of fit given observed senders, event times, "
+                "and eligibility sets"
+            ),
+            null_sampler_version=RECEIVER_GOF_VERSION,
+            correction=correction_spec("holm"),
+        )
+
+    @staticmethod
+    def _receiver_gof_statistics(edges: list[tuple[str, str, str]]) -> dict[str, float]:
+        receiver_counts = Counter(receiver for _conversation, _sender, receiver in edges)
+        sender_counts = Counter(sender for _conversation, sender, _receiver in edges)
+        actors = sorted(set(receiver_counts) | set(sender_counts))
+        total_degrees = [
+            receiver_counts[actor] + sender_counts[actor]
+            for actor in actors
+        ]
+        motif_counts = NetworkSequenceService._motif_counts(edges)
+        event_count = len(edges)
+        return {
+            "total_degree_variance": (
+                float(np.var(total_degrees, ddof=0)) if total_degrees else 0.0
+            ),
+            "reciprocal_dyads": float(motif_counts["reciprocal_dyads"]),
+            "transitive_triads": float(motif_counts["transitive_triads"]),
+            "receiver_hhi": (
+                sum((count / event_count) ** 2 for count in receiver_counts.values())
+                if event_count
+                else 0.0
+            ),
+        }
+
+    def _receiver_choice_gof(
+        self,
+        replies: list[dict[str, Any]],
+        risk_sets: dict[str, RiskSet],
+        opportunity_set,
+        family: HypothesisFamily,
+    ) -> dict[str, Any]:
+        family_payload = family.model_dump(mode="json")
+        members = {member.id: member for member in family.test_universe}
+        temporal_gof = {
+            "status": "unavailable",
+            "reason": (
+                "receiver_choice_null_conditions_on_observed_event_times_and_"
+                "does_not_generate_timing"
+            ),
+            "required_model": "fitted_REM_or_Hawkes_timing_model_with_simulated_temporal_histories",
+            "required_diagnostics": [
+                "time_rescaling_or_residual_checks",
+                "burstiness",
+                "inter_event_distribution",
+            ],
+            "current_excitation_baseline": (
+                "exponential_excitation_moment_baseline_not_fitted_hawkes"
+            ),
+        }
+        if family.monte_carlo.execution_draws is None:
+            reason = family.monte_carlo.precision_reason or "monte_carlo_plan_unavailable"
+            corrections, correction_status = adjust_family_p_values(
+                {member_id: None for member_id in members}, family
+            )
+            return {
+                "status": "unavailable",
+                "reason": reason,
+                "method": RECEIVER_GOF_VERSION,
+                "hypothesis_family": family_payload,
+                "family_size": len(members),
+                "correction_status": correction_status,
+                "metrics": {
+                    member_id: {"status": "unavailable", "reason": reason, **correction}
+                    for member_id, correction in corrections.items()
+                },
+                "temporal_gof": temporal_gof,
+                "scientific_status": "provisional",
+            }
+
+        sample = NullModelEngine.receiver_choice_worlds(
+            replies,
+            risk_sets,
+            opportunity_set,
+            requested_draws=family.monte_carlo.execution_draws,
+            seed=family.monte_carlo.seed_schedule[0],
+        )
+        base = {
+            **sample.metadata,
+            "method": RECEIVER_GOF_VERSION,
+            "hypothesis_family": family_payload,
+            "family_size": len(members),
+            "temporal_gof": temporal_gof,
+            "scientific_status": "provisional",
+            "interpretation": (
+                "receiver-only conditional goodness of fit; timing and burstiness are outside this "
+                "null's estimand"
+            ),
+        }
+        if sample.metadata["status"] != "available":
+            corrections, correction_status = adjust_family_p_values(
+                {member_id: None for member_id in members}, family
+            )
+            return {
+                **base,
+                "correction_status": correction_status,
+                "metrics": {
+                    member_id: {
+                        "status": "unavailable",
+                        "reason": sample.metadata.get("reason"),
+                        **correction,
+                    }
+                    for member_id, correction in corrections.items()
+                },
+            }
+
+        observed_edges = [
+            (event.conversation_id, event.sender_id, event.observed_receiver_id)
+            for event in sample.events
+        ]
+        observed = self._receiver_gof_statistics(observed_edges)
+        null = [
+            self._receiver_gof_statistics(NullModelEngine.world_edges(sample, world))
+            for world in sample.worlds
+        ]
+        summary: dict[str, dict[str, Any]] = {}
+        raw_p_by_member: dict[str, float | None] = {}
+        for member_id in members:
+            value = observed[member_id]
+            values = [world[member_id] for world in null]
+            mean = float(np.mean(values))
+            sd = float(np.std(values, ddof=1)) if len(values) > 1 else 0.0
+            observed_deviation = abs(value - mean)
+            extreme = sum(abs(candidate - mean) >= observed_deviation for candidate in values)
+            raw_p = (extreme + 1) / (len(values) + 1)
+            raw_p_by_member[member_id] = raw_p
+            summary[member_id] = {
+                "status": "available",
+                "observed": value,
+                "null_mean": mean,
+                "null_sd": sd,
+                "standardized_departure": (value - mean) / sd if sd else None,
+                "standardized_departure_status": "available" if sd else "unavailable",
+                "standardized_departure_reason": None if sd else "zero_null_variance",
+                "two_sided_p": raw_p,
+                "valid_null_draws": len(values),
+            }
+        corrections, correction_status = adjust_family_p_values(raw_p_by_member, family)
+        for member_id, correction in corrections.items():
+            summary[member_id].update(correction)
+        return {
+            **base,
+            "correction_status": correction_status,
+            "metrics": summary,
+        }
 
     def _sequence_rows(self, foundation_run: str) -> list[Any]:
         return list(
