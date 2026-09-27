@@ -5,11 +5,11 @@ import json
 import math
 import re
 from collections import Counter, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from .analysis_resources import AnalysisResourceService
@@ -31,6 +31,7 @@ from .models import (
     Annotation,
     AnnotationReview,
     AnnotationSet,
+    AnnotationUnit,
     Corpus,
     CorpusSnapshot,
     DependencyFingerprint,
@@ -44,6 +45,7 @@ from .models import (
     Participant,
     ResponseRelation,
     SnapshotMessageRevision,
+    Span,
     new_id,
 )
 from .ontology import PrivacyPolicy
@@ -58,10 +60,22 @@ from .text import normalize_text
 from .validity import provisional_validity_report
 from .workspace import sender_display_name
 
-ANALYSIS_VERSION = "conversation-graph-rules-ru@0.6.0"
+ANALYSIS_VERSION = "conversation-graph-rules-ru@0.7.0"
 LEXICAL_METHOD = "lexical-cosine-ru@0.1.0"
 ENCODER_METHOD = "multilingual-e5-cosine@0.1.0"
+CANDIDATE_POLICY_VERSION = "strict-prior-reply-candidates@0.2.0"
+CANDIDATE_FEATURE_POLICY_VERSION = "reply-candidate-features@0.1.0"
 TOKEN_PATTERN = re.compile(r"[\w-]+", re.UNICODE)
+SECOND_PERSON_PATTERN = re.compile(
+    r"\b(?:ты|тебя|тебе|тобой|вы|вас|вам|вами|твой|твоя|твоё|твое|твои|"
+    r"ваш|ваша|ваше|ваши|твоего|твоей|твоим|вашего|вашей|вашим)\b",
+    re.I,
+)
+QUOTE_PATTERNS = (
+    re.compile(r"(?m)^\s*>\s*(.+)$"),
+    re.compile(r"«([^»]+)»"),
+    re.compile(r'"([^"\n]+)"'),
+)
 DISCOURSE_PATTERNS: dict[str, re.Pattern[str]] = {
     "ACKNOWLEDGES": re.compile(r"\b(понял[аи]?|ясно|спасибо|ок(?:ей)?|принято)\b", re.I),
     "CORRECTS": re.compile(r"\b(нет[, :]|не так|поправ(?:ка|лю)|точнее говоря)\b", re.I),
@@ -83,6 +97,7 @@ class MessageRow:
     sent_at: datetime
     text: str
     text_hash: str
+    sequence_index: int | None = None
 
     def checkpoint(self) -> dict[str, Any]:
         return {
@@ -95,6 +110,7 @@ class MessageRow:
             "sent_at": self.sent_at.isoformat(),
             "text": self.text,
             "text_hash": self.text_hash,
+            "sequence_index": self.sequence_index,
         }
 
     @classmethod
@@ -109,6 +125,11 @@ class MessageRow:
             sent_at=datetime.fromisoformat(value["sent_at"]),
             text=value["text"],
             text_hash=value["text_hash"],
+            sequence_index=(
+                int(value["sequence_index"])
+                if value.get("sequence_index") is not None
+                else None
+            ),
         )
 
 
@@ -117,6 +138,7 @@ class RankedCandidate:
     row: MessageRow
     score: float
     source_native: bool
+    features: dict[str, Any] | None = None
 
 
 class ConversationGraphService:
@@ -145,6 +167,12 @@ class ConversationGraphService:
             raise ValueError(
                 "result_limit must be positive and no greater than candidate_limit <= 200"
             )
+        linguistic_dependency = self._completed_dependency_run(
+            snapshot.id, "linguistic-analysis"
+        )
+        dialogue_act_dependency = self._completed_dependency_run(
+            snapshot.id, "deterministic-foundation"
+        )
         codebook_release, codebook_hash = release_identity(
             self.session, "conversation-graph-ru", "0.2.0"
         )
@@ -155,6 +183,29 @@ class ConversationGraphService:
             "candidate_limit": candidate_limit,
             "result_limit": result_limit,
             "gap_hours": self.settings.default_session_gap_hours,
+            "candidate_policy": {
+                "version": CANDIDATE_POLICY_VERSION,
+                "history_cutoff": "strictly_before_source_timestamp",
+                "window": "same_conversation_gap_hours_then_top_result_limit",
+                "source_native_out_of_window_target": "retain",
+                "ranking": LEXICAL_METHOD,
+            },
+            "candidate_feature_policy": {
+                "version": CANDIDATE_FEATURE_POLICY_VERSION,
+                "role": "challenger_features_only",
+                "ranking_effect": "none",
+                "historical_cutoff": "strictly_before_source_timestamp",
+                "linguistic_run_id": (
+                    linguistic_dependency.id if linguistic_dependency is not None else None
+                ),
+                "dialogue_act_run_id": (
+                    dialogue_act_dependency.id if dialogue_act_dependency is not None else None
+                ),
+                "topic_context_dependency": {
+                    "status": "unavailable",
+                    "reason": "pinned_per_message_topic_feature_contract_not_defined",
+                },
+            },
             "batch_size": self.settings.conversation_graph_batch_size,
             "include_encoder": include_encoder,
             "encoder": {
@@ -246,6 +297,21 @@ class ConversationGraphService:
                     fingerprint=fingerprint,
                 )
             )
+            for dependency_type, dependency_run in (
+                ("candidate_linguistic_run", linguistic_dependency),
+                ("candidate_dialogue_act_run", dialogue_act_dependency),
+            ):
+                if dependency_run is None:
+                    continue
+                self.session.add(
+                    DependencyFingerprint(
+                        id=new_id(),
+                        task_id=task.id,
+                        dependency_type=dependency_type,
+                        dependency_key=dependency_run.id,
+                        fingerprint=hashlib.sha256(dependency_run.id.encode()).hexdigest(),
+                    )
+                )
         self.session.commit()
         return self.execute(run.id) if execute else run
 
@@ -308,7 +374,10 @@ class ConversationGraphService:
             self.session.scalars(
                 select(DependencyFingerprint.fingerprint)
                 .join(AnalysisTask, AnalysisTask.id == DependencyFingerprint.task_id)
-                .where(AnalysisTask.run_id == run.id)
+                .where(
+                    AnalysisTask.run_id == run.id,
+                    DependencyFingerprint.dependency_type == "conversation_graph_configuration",
+                )
             )
         )
         if not fingerprints or any(item != expected for item in fingerprints):
@@ -415,6 +484,7 @@ class ConversationGraphService:
             [edge.annotation_id for edge in responses if edge.annotation_id]
             + [edge.annotation_id for edge in discourse]
         )
+        candidate_features = self._response_candidate_feature_map(run.id, responses)
         optional_failures = [
             task["error"] or task["status"]
             for task in self.run_payload(run.id)["tasks"]
@@ -442,6 +512,9 @@ class ConversationGraphService:
                     "rank": edge.rank,
                     "raw_score": edge.confidence,
                     "score_semantics": "uncalibrated_similarity",
+                    "candidate_features": candidate_features.get(
+                        (edge.source_message_id, edge.target_message_id)
+                    ),
                     "status": edge.status,
                     "review": reviews.get(edge.annotation_id),
                     "proposal_eligible": self._proposal_eligibility(
@@ -572,6 +645,20 @@ class ConversationGraphService:
             else {}
         )
         judgment_by_id = {judgment.id: judgment for judgment in judgments}
+        reference_unit_ids = {judgment.unit_id for judgment in judgments}
+        reference_source_ids = (
+            set(
+                self.session.scalars(
+                    select(AnnotationUnit.object_id).where(
+                        AnnotationUnit.id.in_(reference_unit_ids),
+                        AnnotationUnit.annotation_set_id == annotation_set.id,
+                        AnnotationUnit.object_type == "message",
+                    )
+                )
+            )
+            if reference_unit_ids
+            else set()
+        )
         gold_reply: set[tuple[str, str]] = set()
         gold_discourse: set[tuple[str, str, str]] = set()
         for link in links:
@@ -599,24 +686,29 @@ class ConversationGraphService:
                 select(ResponseRelation).where(
                     ResponseRelation.run_id == run.id,
                     ResponseRelation.scoring_method == LEXICAL_METHOD,
+                    ResponseRelation.source_message_id.in_(reference_source_ids),
                 )
             )
-        )
+        ) if reference_source_ids else []
         encoder_rows = list(
             self.session.scalars(
                 select(ResponseRelation).where(
                     ResponseRelation.run_id == run.id,
                     ResponseRelation.scoring_method == ENCODER_METHOD,
+                    ResponseRelation.source_message_id.in_(reference_source_ids),
                 )
             )
-        )
+        ) if reference_source_ids else []
         predicted_discourse = {
             (row.source_message_id, row.target_message_id, row.relation_type)
             for row in self.session.scalars(
-                select(DiscourseRelation).where(DiscourseRelation.run_id == run.id)
+                select(DiscourseRelation).where(
+                    DiscourseRelation.run_id == run.id,
+                    DiscourseRelation.source_message_id.in_(reference_source_ids),
+                )
             )
-        }
-        units = {judgment.unit_id for judgment in judgments}
+        } if reference_source_ids else set()
+        units = reference_unit_ids
         statuses = Counter((judgment.task, judgment.status) for judgment in judgments)
         unknown_judgment_ids: list[str] = []
         reference_times: list[datetime] = []
@@ -640,6 +732,8 @@ class ConversationGraphService:
             "annotation_set_id": annotation_set.id,
             "run_id": run.id,
             "snapshot_id": run.snapshot_id,
+            "candidate_policy": run.configuration.get("candidate_policy"),
+            "candidate_feature_policy": run.configuration.get("candidate_feature_policy"),
             "reply_ranking": {
                 LEXICAL_METHOD: self._ranking_metrics(gold_reply, lexical_rows, len(units)),
                 ENCODER_METHOD: self._ranking_metrics(gold_reply, encoder_rows, len(units)),
@@ -648,6 +742,7 @@ class ConversationGraphService:
             "discourse": self._set_metrics(gold_discourse, predicted_discourse),
             "reference_judgments": {
                 "units": len(units),
+                "evaluated_source_messages": len(reference_source_ids),
                 "reply_target_absent": statuses[("reply_target", "ABSENT")],
                 "reply_target_abstain": statuses[("reply_target", "ABSTAIN")],
                 "discourse_absent": statuses[("discourse_relation", "ABSENT")],
@@ -682,14 +777,37 @@ class ConversationGraphService:
         }
         hits = [rank_by_pair[pair] for pair in gold if pair in rank_by_pair]
         sources = {row.source_message_id for row in rows}
+        predicted_pairs = set(rank_by_pair)
+        max_rank = max((rank for rank in rank_by_pair.values() if rank), default=0)
+        rank_tradeoff = []
+        for cutoff in range(1, max_rank + 1):
+            predicted_at_k = {
+                pair for pair, rank in rank_by_pair.items() if rank and rank <= cutoff
+            }
+            true_positive = len(predicted_at_k & gold)
+            rank_tradeoff.append(
+                {
+                    "k": cutoff,
+                    "predicted_pairs": len(predicted_at_k),
+                    "true_positive": true_positive,
+                    "precision": (
+                        true_positive / len(predicted_at_k) if predicted_at_k else None
+                    ),
+                    "recall": true_positive / len(gold) if gold else None,
+                }
+            )
         return {
             "reference_targets": len(gold),
             "hits": len(hits),
             "candidate_recall": len(hits) / len(gold) if gold else None,
+            "candidate_precision": (
+                len(predicted_pairs & gold) / len(predicted_pairs) if predicted_pairs else None
+            ),
             "mean_reciprocal_rank": (
                 sum(1 / rank for rank in hits if rank) / len(gold) if gold else None
             ),
             "coverage": len(sources) / unit_count if unit_count else None,
+            "rank_tradeoff": rank_tradeoff,
         }
 
     @staticmethod
@@ -766,6 +884,35 @@ class ConversationGraphService:
         pending_history = [
             MessageRow.from_checkpoint(value) for value in checkpoint.get("pending_history", [])
         ]
+        directional_reply_counts = Counter(
+            {
+                (item["source_sender_id"], item["target_sender_id"]): int(item["count"])
+                for item in checkpoint.get("directional_reply_counts", [])
+            }
+        )
+        outbound_reply_counts = Counter(
+            {key: int(value) for key, value in checkpoint.get("outbound_reply_counts", {}).items()}
+        )
+        pending_directional_updates = [
+            (item["source_sender_id"], item["target_sender_id"])
+            for item in checkpoint.get("pending_directional_updates", [])
+        ]
+        pending_event_timestamp = (
+            datetime.fromisoformat(checkpoint["pending_event_timestamp"])
+            if checkpoint.get("pending_event_timestamp")
+            else None
+        )
+        active_conversation_id = checkpoint.get("active_conversation_id")
+        next_sequence_index = int(checkpoint.get("next_sequence_index", 0))
+        participant_names = {
+            participant.id: participant.display_name
+            for participant in self.session.scalars(
+                select(Participant).where(Participant.corpus_id == snapshot.corpus_id)
+            )
+        }
+        linguistic_cache: dict[str, dict[str, Any]] = {}
+        dialogue_act_cache: dict[str, set[str]] = {}
+        payload_storage = ImmutablePayloadStorage(self.session, self.settings.object_store)
         total = (
             self.session.scalar(
                 select(func.count(SnapshotMessageRevision.id)).where(
@@ -782,17 +929,27 @@ class ConversationGraphService:
             if not rows:
                 break
             for row in rows:
-                if pending_history and (
-                    pending_history[-1].conversation_id != row.conversation_id
-                    or pending_history[-1].sent_at != row.sent_at
-                ):
-                    if pending_history[-1].conversation_id == row.conversation_id:
-                        history.extend(pending_history)
-                    else:
-                        history.clear()
-                    pending_history = []
-                if history and history[-1].conversation_id != row.conversation_id:
+                if active_conversation_id != row.conversation_id:
                     history.clear()
+                    pending_history = []
+                    directional_reply_counts.clear()
+                    outbound_reply_counts.clear()
+                    pending_directional_updates = []
+                    pending_event_timestamp = None
+                    active_conversation_id = row.conversation_id
+                    next_sequence_index = 0
+                elif pending_event_timestamp is not None and pending_event_timestamp != row.sent_at:
+                    if pending_history:
+                        history.extend(pending_history)
+                    pending_history = []
+                    for source_sender_id, target_sender_id in pending_directional_updates:
+                        directional_reply_counts[(source_sender_id, target_sender_id)] += 1
+                        outbound_reply_counts[source_sender_id] += 1
+                    pending_directional_updates = []
+                    pending_event_timestamp = None
+                row = replace(row, sequence_index=next_sequence_index)
+                next_sequence_index += 1
+                pending_event_timestamp = row.sent_at
                 horizon = row.sent_at - timedelta(hours=int(run.configuration["gap_hours"]))
                 while history and history[0].sent_at < horizon:
                     history.popleft()
@@ -804,6 +961,13 @@ class ConversationGraphService:
                     diagnostics["missing_explicit_targets"] += 1
                 if explicit is not None and explicit.sent_at < horizon:
                     diagnostics["explicit_targets_outside_horizon"] += 1
+                if (
+                    explicit is not None
+                    and explicit.sent_at < row.sent_at
+                    and row.sender_id is not None
+                    and explicit.sender_id is not None
+                ):
+                    pending_directional_updates.append((row.sender_id, explicit.sender_id))
                 if not row.text.strip():
                     continue
                 if explicit is not None and all(
@@ -811,6 +975,23 @@ class ConversationGraphService:
                 ):
                     candidates.append(explicit)
                 ranked = self._rank(row, candidates, int(run.configuration["result_limit"]))
+                ranked = [
+                    replace(
+                        candidate,
+                        features=self._candidate_feature_bundle(
+                            run,
+                            row,
+                            candidate,
+                            participant_names=participant_names,
+                            directional_reply_counts=directional_reply_counts,
+                            outbound_reply_counts=outbound_reply_counts,
+                            linguistic_cache=linguistic_cache,
+                            dialogue_act_cache=dialogue_act_cache,
+                            payload_storage=payload_storage,
+                        ),
+                    )
+                    for candidate in ranked
+                ]
                 if ranked:
                     self._persist_response_candidates(run, row, ranked, LEXICAL_METHOD)
                     self._persist_discourse(run, row, ranked)
@@ -829,6 +1010,31 @@ class ConversationGraphService:
                 "pending_history": [item.checkpoint() for item in pending_history],
                 "candidate_limit": run.configuration["candidate_limit"],
                 "diagnostics": dict(diagnostics),
+                "active_conversation_id": active_conversation_id,
+                "next_sequence_index": next_sequence_index,
+                "directional_reply_counts": [
+                    {
+                        "source_sender_id": source_sender_id,
+                        "target_sender_id": target_sender_id,
+                        "count": count,
+                    }
+                    for (source_sender_id, target_sender_id), count in sorted(
+                        directional_reply_counts.items()
+                    )
+                ],
+                "outbound_reply_counts": dict(outbound_reply_counts),
+                "pending_directional_updates": [
+                    {
+                        "source_sender_id": source_sender_id,
+                        "target_sender_id": target_sender_id,
+                    }
+                    for source_sender_id, target_sender_id in pending_directional_updates
+                ],
+                "pending_event_timestamp": (
+                    pending_event_timestamp.isoformat()
+                    if pending_event_timestamp is not None
+                    else None
+                ),
             }
             for task in (candidate_task, lexical_task, discourse_task):
                 task.progress = progress
@@ -1200,6 +1406,9 @@ class ConversationGraphService:
                 "method": method,
                 "source_message_id": source.message_id,
                 "score_semantics": "uncalibrated_similarity",
+                "candidate_policy_version": CANDIDATE_POLICY_VERSION,
+                "feature_policy_version": CANDIDATE_FEATURE_POLICY_VERSION,
+                "feature_role": "challenger_features_only",
                 "accepted_edge": False,
             },
             evidence=[self._row_evidence(source)]
@@ -1215,6 +1424,7 @@ class ConversationGraphService:
                         "raw_score": candidate.score,
                         "rank": rank,
                         "source_native": candidate.source_native,
+                        "candidate_features": candidate.features,
                         "proposal_eligible": self._proposal_eligibility(
                             source.reply_to_external_id,
                             candidate.row.external_id,
@@ -1355,6 +1565,395 @@ class ConversationGraphService:
             selected = [*selected[: max(0, result_limit - 1)], explicit]
         return selected
 
+    def _candidate_feature_bundle(
+        self,
+        run: AnalysisRun,
+        source: MessageRow,
+        candidate: RankedCandidate,
+        *,
+        participant_names: dict[str, str],
+        directional_reply_counts: Counter[tuple[str, str]],
+        outbound_reply_counts: Counter[str],
+        linguistic_cache: dict[str, dict[str, Any]],
+        dialogue_act_cache: dict[str, set[str]],
+        payload_storage: ImmutablePayloadStorage,
+    ) -> dict[str, Any]:
+        target = candidate.row
+        common_provenance = {
+            "policy_version": CANDIDATE_FEATURE_POLICY_VERSION,
+            "analysis_version": ANALYSIS_VERSION,
+            "source_revision_id": source.revision_id,
+            "target_revision_id": target.revision_id,
+        }
+
+        def available(value: Any, producer: str, **extra: Any) -> dict[str, Any]:
+            return {
+                "value": value,
+                "availability": {"status": "AVAILABLE", "reason": None},
+                "provenance": {**common_provenance, "producer": producer, **extra},
+            }
+
+        def unavailable(reason: str, producer: str, **extra: Any) -> dict[str, Any]:
+            return {
+                "value": None,
+                "availability": {"status": "UNAVAILABLE", "reason": reason},
+                "provenance": {**common_provenance, "producer": producer, **extra},
+            }
+
+        strict_prior = target.sent_at < source.sent_at
+        if strict_prior:
+            gap_seconds = (source.sent_at - target.sent_at).total_seconds()
+            time_gap = available(
+                {"seconds": gap_seconds, "hours": gap_seconds / 3600},
+                "resolved_timestamp_difference@1",
+            )
+        else:
+            time_gap = unavailable(
+                "target_not_strictly_prior_to_source",
+                "resolved_timestamp_difference@1",
+            )
+
+        if strict_prior and source.sequence_index is not None and target.sequence_index is not None:
+            turn_distance = available(
+                source.sequence_index - target.sequence_index,
+                "stable_snapshot_message_order@1",
+                tie_policy="message_id_stable_order_with_strict_time_history",
+            )
+        else:
+            turn_distance = unavailable(
+                "stable_sequence_index_unavailable_or_target_not_strictly_prior",
+                "stable_snapshot_message_order@1",
+            )
+
+        if source.sender_id is not None and target.sender_id is not None:
+            speaker_pair = available(
+                {
+                    "source_sender_id": source.sender_id,
+                    "target_sender_id": target.sender_id,
+                    "same_speaker": source.sender_id == target.sender_id,
+                },
+                "source_sender_identity@1",
+            )
+        else:
+            speaker_pair = unavailable(
+                "source_or_target_sender_unresolved",
+                "source_sender_identity@1",
+            )
+
+        target_name = participant_names.get(target.sender_id or "", "").strip()
+        if target.sender_id is None or not target_name:
+            explicit_mentions = unavailable(
+                "target_participant_display_name_unavailable",
+                "target_display_name_literal_match@0.1.0",
+            )
+        else:
+            mention_matches = list(
+                re.finditer(rf"(?<!\w){re.escape(target_name)}(?!\w)", source.text, re.I)
+            )
+            explicit_mentions = available(
+                {
+                    "target_display_name": target_name,
+                    "matched": bool(mention_matches),
+                    "match_count": len(mention_matches),
+                    "spans": [
+                        {"start_codepoint": match.start(), "end_codepoint": match.end()}
+                        for match in mention_matches
+                    ],
+                },
+                "target_display_name_literal_match@0.1.0",
+            )
+
+        quote_fragments = self._quote_fragments(source.text)
+        target_terms = self._term_counts(target.text)
+        quote_scores = [
+            self._sparse_cosine(self._term_counts(fragment), target_terms)
+            for fragment in quote_fragments
+        ]
+        quoted_text_overlap = available(
+            {
+                "quote_fragment_count": len(quote_fragments),
+                "max_lexical_cosine": max(quote_scores, default=0.0),
+            },
+            "explicit_quote_lexical_overlap@0.1.0",
+        )
+
+        linguistic_run_id = run.configuration["candidate_feature_policy"].get(
+            "linguistic_run_id"
+        )
+        if linguistic_run_id:
+            source_linguistic = self._linguistic_candidate_resources(
+                linguistic_run_id,
+                source,
+                linguistic_cache,
+                payload_storage,
+            )
+            target_linguistic = self._linguistic_candidate_resources(
+                linguistic_run_id,
+                target,
+                linguistic_cache,
+                payload_storage,
+            )
+            if source_linguistic["status"] == target_linguistic["status"] == "available":
+                entity_overlap = self._set_overlap(
+                    source_linguistic["entities"], target_linguistic["entities"]
+                )
+                noun_phrase_overlap = self._set_overlap(
+                    source_linguistic["noun_phrases"], target_linguistic["noun_phrases"]
+                )
+                named_entities = available(
+                    entity_overlap,
+                    "pymorphy3-entity-baseline-overlap@0.1.0",
+                    dependency_run_id=linguistic_run_id,
+                    quality="heuristic_challenger",
+                )
+                noun_phrases = available(
+                    noun_phrase_overlap,
+                    "pymorphy3-noun-phrase-baseline-overlap@0.1.0",
+                    dependency_run_id=linguistic_run_id,
+                    quality="heuristic_challenger",
+                )
+            else:
+                reason = "pinned_linguistic_features_missing_for_source_or_target"
+                named_entities = unavailable(
+                    reason,
+                    "pymorphy3-entity-baseline-overlap@0.1.0",
+                    dependency_run_id=linguistic_run_id,
+                )
+                noun_phrases = unavailable(
+                    reason,
+                    "pymorphy3-noun-phrase-baseline-overlap@0.1.0",
+                    dependency_run_id=linguistic_run_id,
+                )
+        else:
+            named_entities = unavailable(
+                "pinned_linguistic_dependency_not_resolved",
+                "pymorphy3-entity-baseline-overlap@0.1.0",
+            )
+            noun_phrases = unavailable(
+                "pinned_linguistic_dependency_not_resolved",
+                "pymorphy3-noun-phrase-baseline-overlap@0.1.0",
+            )
+
+        question_answer = available(
+            {
+                "target_has_question_mark": "?" in target.text,
+                "source_has_question_mark": "?" in source.text,
+                "source_token_count": len(TOKEN_PATTERN.findall(source.text)),
+                "compatible": (
+                    "?" in target.text
+                    and "?" not in source.text
+                    and len(TOKEN_PATTERN.findall(source.text)) >= 2
+                ),
+            },
+            "question-answer-lexical-heuristic@0.1.0",
+        )
+
+        dialogue_act_run_id = run.configuration["candidate_feature_policy"].get(
+            "dialogue_act_run_id"
+        )
+        if dialogue_act_run_id:
+            source_acts = self._dialogue_acts_for_revision(
+                dialogue_act_run_id, source.revision_id, dialogue_act_cache
+            )
+            target_acts = self._dialogue_acts_for_revision(
+                dialogue_act_run_id, target.revision_id, dialogue_act_cache
+            )
+            if source_acts and target_acts:
+                compatible_pairs = {
+                    ("QUESTION", "ASSERT"),
+                    ("QUESTION", "ACKNOWLEDGE"),
+                    ("PROPOSE", "AGREE"),
+                    ("PROPOSE", "DISAGREE"),
+                    ("PROPOSE", "COMMIT"),
+                    ("ASSERT", "ACKNOWLEDGE"),
+                }
+                dialogue_act_compatibility = available(
+                    {
+                        "source_acts": sorted(source_acts),
+                        "target_acts": sorted(target_acts),
+                        "compatible": any(
+                            (target_act, source_act) in compatible_pairs
+                            for target_act in target_acts
+                            for source_act in source_acts
+                        ),
+                    },
+                    "deterministic-dialogue-act-pair-compatibility@0.1.0",
+                    dependency_run_id=dialogue_act_run_id,
+                    quality="heuristic_challenger",
+                )
+            else:
+                dialogue_act_compatibility = unavailable(
+                    "pinned_dialogue_act_annotations_missing_for_source_or_target",
+                    "deterministic-dialogue-act-pair-compatibility@0.1.0",
+                    dependency_run_id=dialogue_act_run_id,
+                )
+        else:
+            dialogue_act_compatibility = unavailable(
+                "pinned_dialogue_act_dependency_not_resolved",
+                "deterministic-dialogue-act-pair-compatibility@0.1.0",
+            )
+
+        if source.sender_id is not None and target.sender_id is not None:
+            prior_count = directional_reply_counts[(source.sender_id, target.sender_id)]
+            prior_outbound = outbound_reply_counts[source.sender_id]
+            prior_directional_reply_tendency = available(
+                {
+                    "prior_directional_replies": prior_count,
+                    "prior_outbound_replies": prior_outbound,
+                    "rate": prior_count / prior_outbound if prior_outbound else None,
+                },
+                "strict-prior-source-native-reply-history@0.1.0",
+                cutoff="strictly_before_source_timestamp",
+            )
+        else:
+            prior_directional_reply_tendency = unavailable(
+                "source_or_target_sender_unresolved",
+                "strict-prior-source-native-reply-history@0.1.0",
+                cutoff="strictly_before_source_timestamp",
+            )
+
+        topic_context_similarity = unavailable(
+            "pinned_per_message_topic_feature_contract_not_defined",
+            "topic-context-similarity",
+        )
+        second_person_address = available(
+            {
+                "present": bool(SECOND_PERSON_PATTERN.search(source.text)),
+                "matches": sorted(
+                    {
+                        match.group(0).casefold()
+                        for match in SECOND_PERSON_PATTERN.finditer(source.text)
+                    }
+                ),
+            },
+            "russian-second-person-lexicon@0.1.0",
+        )
+        lexical_similarity = available(
+            candidate.score,
+            LEXICAL_METHOD,
+            score_semantics="uncalibrated_similarity",
+        )
+        return {
+            "schema": "hetaira.reply-candidate-features.v1",
+            "policy_version": CANDIDATE_FEATURE_POLICY_VERSION,
+            "candidate_policy_version": CANDIDATE_POLICY_VERSION,
+            "role": "challenger_features_only",
+            "ranking_effect": "none",
+            "historical_cutoff": "strictly_before_source_timestamp",
+            "features": {
+                "time_gap": time_gap,
+                "turn_distance": turn_distance,
+                "speaker_pair": speaker_pair,
+                "explicit_mentions": explicit_mentions,
+                "quoted_text_overlap": quoted_text_overlap,
+                "named_entities": named_entities,
+                "noun_phrases": noun_phrases,
+                "question_answer_compatibility": question_answer,
+                "dialogue_act_compatibility": dialogue_act_compatibility,
+                "prior_directional_reply_tendency": prior_directional_reply_tendency,
+                "topic_context_similarity": topic_context_similarity,
+                "second_person_address": second_person_address,
+                "lexical_similarity": lexical_similarity,
+            },
+        }
+
+    def _linguistic_candidate_resources(
+        self,
+        run_id: str,
+        row: MessageRow,
+        cache: dict[str, dict[str, Any]],
+        payload_storage: ImmutablePayloadStorage,
+    ) -> dict[str, Any]:
+        cached = cache.get(row.revision_id)
+        if cached is not None:
+            return cached
+        annotations = list(
+            self.session.scalars(
+                select(Annotation).where(
+                    Annotation.run_id == run_id,
+                    Annotation.object_id == row.message_id,
+                    Annotation.kind.in_(["linguistic_features", "entity_mention"]),
+                )
+            )
+        )
+        feature_annotation = next(
+            (item for item in annotations if item.kind == "linguistic_features"), None
+        )
+        if feature_annotation is None:
+            result = {"status": "unavailable", "entities": set(), "noun_phrases": set()}
+            cache[row.revision_id] = result
+            return result
+        feature_payload = payload_storage.read_annotation_value(feature_annotation)
+        noun_phrases = {
+            normalize_text(
+                row.text[int(item["start_codepoint"]) : int(item["end_codepoint"])]
+            ).casefold()
+            for item in feature_payload.get("noun_phrases", [])
+            if int(item["end_codepoint"]) > int(item["start_codepoint"])
+        }
+        entities = {
+            normalize_text(
+                str(payload_storage.read_annotation_value(item).get("text", ""))
+            ).casefold()
+            for item in annotations
+            if item.kind == "entity_mention"
+        }
+        result = {
+            "status": "available",
+            "entities": {item for item in entities if item},
+            "noun_phrases": {item for item in noun_phrases if item},
+        }
+        cache[row.revision_id] = result
+        return result
+
+    def _dialogue_acts_for_revision(
+        self,
+        run_id: str,
+        revision_id: str,
+        cache: dict[str, set[str]],
+    ) -> set[str]:
+        cached = cache.get(revision_id)
+        if cached is not None:
+            return cached
+        annotations = self.session.scalars(
+            select(Annotation)
+            .join(Span, Span.id == Annotation.object_id)
+            .where(
+                Annotation.run_id == run_id,
+                Annotation.kind == "dialogue_act",
+                Span.revision_id == revision_id,
+            )
+        )
+        acts = {
+            str(annotation.value.get("label"))
+            for annotation in annotations
+            if annotation.value.get("label")
+        }
+        cache[revision_id] = acts
+        return acts
+
+    @staticmethod
+    def _quote_fragments(text: str) -> list[str]:
+        fragments: list[str] = []
+        for pattern in QUOTE_PATTERNS:
+            fragments.extend(
+                normalize_text(match.group(1))
+                for match in pattern.finditer(text)
+                if normalize_text(match.group(1))
+            )
+        return fragments
+
+    @staticmethod
+    def _set_overlap(source: set[str], target: set[str]) -> dict[str, Any]:
+        overlap = source & target
+        union = source | target
+        return {
+            "source_items": sorted(source),
+            "target_items": sorted(target),
+            "overlap": sorted(overlap),
+            "jaccard": len(overlap) / len(union) if union else None,
+        }
+
     @staticmethod
     def _proposal_eligibility(
         source_reply_to_external_id: str | None,
@@ -1492,6 +2091,43 @@ class ConversationGraphService:
             )
         ]
 
+    def _completed_dependency_run(
+        self, snapshot_id: str, run_type: str
+    ) -> AnalysisRun | None:
+        return self.session.scalar(
+            select(AnalysisRun)
+            .where(
+                AnalysisRun.snapshot_id == snapshot_id,
+                AnalysisRun.run_type == run_type,
+                AnalysisRun.status == "completed",
+            )
+            .order_by(AnalysisRun.created_at.desc(), AnalysisRun.id.desc())
+            .limit(1)
+        )
+
+    def _stable_message_index(self, snapshot_id: str, message: Message) -> int:
+        value = self.session.scalar(
+            select(func.count(Message.id))
+            .join(
+                SnapshotMessageRevision,
+                and_(
+                    SnapshotMessageRevision.message_id == Message.id,
+                    SnapshotMessageRevision.snapshot_id == snapshot_id,
+                ),
+            )
+            .where(
+                Message.conversation_id == message.conversation_id,
+                or_(
+                    Message.resolved_timestamp < message.resolved_timestamp,
+                    and_(
+                        Message.resolved_timestamp == message.resolved_timestamp,
+                        Message.id < message.id,
+                    ),
+                ),
+            )
+        )
+        return int(value or 0)
+
     def _explicit_target(self, snapshot_id: str, source: MessageRow) -> MessageRow | None:
         if not source.reply_to_external_id:
             return None
@@ -1518,6 +2154,7 @@ class ConversationGraphService:
             sent_at=message.resolved_timestamp,
             text=revision.text,
             text_hash=revision.text_hash,
+            sequence_index=self._stable_message_index(snapshot_id, message),
         )
 
     def _explicit_edges(
@@ -1609,6 +2246,56 @@ class ConversationGraphService:
                 "availability_basis": "human_review_event_and_system_observation",
             }
         return reviews
+
+    def _response_candidate_feature_map(
+        self, run_id: str, responses: list[ResponseRelation]
+    ) -> dict[tuple[str, str], dict[str, Any]]:
+        pairs = {(item.source_message_id, item.target_message_id) for item in responses}
+        if not pairs:
+            return {}
+        source_ids = {source_id for source_id, _target_id in pairs}
+        target_ids = {target_id for _source_id, target_id in pairs}
+        lexical_rows = list(
+            self.session.scalars(
+                select(ResponseRelation).where(
+                    ResponseRelation.run_id == run_id,
+                    ResponseRelation.scoring_method == LEXICAL_METHOD,
+                    ResponseRelation.source_message_id.in_(source_ids),
+                    ResponseRelation.target_message_id.in_(target_ids),
+                )
+            )
+        )
+        annotation_ids = {item.annotation_id for item in lexical_rows if item.annotation_id}
+        annotations = (
+            {
+                annotation.id: annotation
+                for annotation in self.session.scalars(
+                    select(Annotation).where(Annotation.id.in_(annotation_ids))
+                )
+            }
+            if annotation_ids
+            else {}
+        )
+        result: dict[tuple[str, str], dict[str, Any]] = {}
+        for relation in lexical_rows:
+            annotation = annotations.get(relation.annotation_id or "")
+            if annotation is None:
+                continue
+            alternative = next(
+                (
+                    item.get("value", {})
+                    for item in annotation.alternatives
+                    if item.get("value", {}).get("target_message_id")
+                    == relation.target_message_id
+                ),
+                None,
+            )
+            if alternative is None:
+                continue
+            feature_bundle = alternative.get("candidate_features")
+            if feature_bundle is not None:
+                result[(relation.source_message_id, relation.target_message_id)] = feature_bundle
+        return result
 
     def _graph_run(self, corpus_id: str, run_id: str | None) -> AnalysisRun:
         statement = (

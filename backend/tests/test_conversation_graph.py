@@ -8,9 +8,11 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from prometheus_observatory.analyzer import DeterministicAnalyzer
 from prometheus_observatory.annotation_workbench import AnnotationWorkbenchService
 from prometheus_observatory.conversation_graph import ConversationGraphService, MessageRow
 from prometheus_observatory.importers import ImportService
+from prometheus_observatory.linguistic_analysis import LinguisticAnalysisService
 from prometheus_observatory.model_gateway import (
     EmbeddingResult,
     EvidenceBundle,
@@ -71,10 +73,49 @@ def test_corpus_graph_keeps_source_reply_and_provisional_rankings_separate(
     assert candidate["method"].startswith("lexical-cosine")
     assert candidate["score_semantics"] == "uncalibrated_similarity"
     assert candidate["status"] == "provisional"
+    feature_bundle = candidate["candidate_features"]
+    assert feature_bundle["schema"] == "hetaira.reply-candidate-features.v1"
+    assert feature_bundle["policy_version"] == "reply-candidate-features@0.1.0"
+    assert feature_bundle["role"] == "challenger_features_only"
+    assert feature_bundle["ranking_effect"] == "none"
+    features = feature_bundle["features"]
+    assert {
+        "time_gap",
+        "turn_distance",
+        "speaker_pair",
+        "explicit_mentions",
+        "quoted_text_overlap",
+        "named_entities",
+        "noun_phrases",
+        "question_answer_compatibility",
+        "dialogue_act_compatibility",
+        "prior_directional_reply_tendency",
+        "topic_context_similarity",
+        "second_person_address",
+        "lexical_similarity",
+    } == set(features)
+    assert features["time_gap"]["availability"]["status"] == "AVAILABLE"
+    assert features["turn_distance"]["availability"]["status"] == "AVAILABLE"
+    assert features["named_entities"]["availability"] == {
+        "status": "UNAVAILABLE",
+        "reason": "pinned_linguistic_dependency_not_resolved",
+    }
+    assert features["noun_phrases"]["availability"]["status"] == "UNAVAILABLE"
+    assert features["dialogue_act_compatibility"]["availability"]["status"] == (
+        "UNAVAILABLE"
+    )
+    assert features["topic_context_similarity"]["availability"]["status"] == "UNAVAILABLE"
+    assert features["prior_directional_reply_tendency"]["value"] == {
+        "prior_directional_replies": 0,
+        "prior_outbound_replies": 0,
+        "rate": None,
+    }
     annotation = db_session.get(Annotation, candidate["annotation_id"])
     assert annotation is not None
     assert annotation.raw_confidence is None
     assert annotation.value["accepted_edge"] is False
+    assert annotation.value["feature_policy_version"] == "reply-candidate-features@0.1.0"
+    assert annotation.alternatives[0]["value"]["candidate_features"] == feature_bundle
     assert {item["revision_id"] for item in annotation.evidence}
     assert db_session.scalar(select(ResponseRelation).where(ResponseRelation.run_id == run.id))
     assert db_session.scalar(select(DiscourseRelation).where(DiscourseRelation.run_id == run.id))
@@ -94,6 +135,120 @@ def test_corpus_graph_keeps_source_reply_and_provisional_rankings_separate(
     assert (
         ConversationGraphService(db_session).create(corpus.id, include_encoder=False).id == run.id
     )
+
+
+def test_candidate_reply_tendency_uses_only_strictly_prior_timestamps(
+    db_session: Session, tmp_path: Path
+) -> None:
+    payload = {
+        "name": "History group",
+        "id": "history-chat",
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2025-01-01T09:00:00+00:00",
+                "from": "Анна",
+                "from_id": "user-anna",
+                "text": "Вопрос?",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2025-01-01T09:01:00+00:00",
+                "from": "Борис",
+                "from_id": "user-boris",
+                "text": "Первый ответ",
+                "reply_to_message_id": 1,
+            },
+            {
+                "id": 3,
+                "type": "message",
+                "date": "2025-01-01T09:01:00+00:00",
+                "from": "Борис",
+                "from_id": "user-boris",
+                "text": "Второй ответ в ту же минуту",
+                "reply_to_message_id": 1,
+            },
+            {
+                "id": 4,
+                "type": "message",
+                "date": "2025-01-01T09:02:00+00:00",
+                "from": "Борис",
+                "from_id": "user-boris",
+                "text": "Третий ответ позже",
+                "reply_to_message_id": 1,
+            },
+        ],
+    }
+    corpus = Corpus(name="История", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    source_path = tmp_path / "history.json"
+    source_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    with source_path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "history-objects").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, source_path.name, "application/json", "telegram"
+    )
+
+    service = ConversationGraphService(db_session)
+    run = service.create(corpus.id, include_encoder=False)
+    graph = service.graph(corpus.id, run_id=run.id)
+    external_by_id = {
+        message.id: message.external_id for message in db_session.scalars(select(Message))
+    }
+    candidates = {
+        external_by_id[item["source_message_id"]]: item
+        for item in graph["response_candidates"]
+        if external_by_id[item["target_message_id"]] == "1"
+    }
+
+    same_timestamp = candidates["3"]["candidate_features"]["features"][
+        "prior_directional_reply_tendency"
+    ]["value"]
+    later = candidates["4"]["candidate_features"]["features"][
+        "prior_directional_reply_tendency"
+    ]["value"]
+    assert same_timestamp == {
+        "prior_directional_replies": 0,
+        "prior_outbound_replies": 0,
+        "rate": None,
+    }
+    assert later == {
+        "prior_directional_replies": 2,
+        "prior_outbound_replies": 2,
+        "rate": 1,
+    }
+
+
+def test_candidate_features_pin_available_linguistic_and_dialogue_dependencies(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus = imported_corpus(db_session, tmp_path)
+    dialogue_run = DeterministicAnalyzer(db_session).analyze(corpus.id)
+    linguistic_run = LinguisticAnalysisService(db_session).create(
+        corpus.id, include_local_parser=False
+    )
+
+    service = ConversationGraphService(db_session)
+    pending_run = service.create(corpus.id, include_encoder=False, execute=False)
+    service.cancel(pending_run.id)
+    run = service.resume(pending_run.id)
+    result = service.graph(corpus.id, run_id=run.id)
+    candidate = result["response_candidates"][0]
+    features = candidate["candidate_features"]["features"]
+
+    policy = run.configuration["candidate_feature_policy"]
+    assert policy["linguistic_run_id"] == linguistic_run.id
+    assert policy["dialogue_act_run_id"] == dialogue_run.id
+    assert features["named_entities"]["availability"]["status"] == "AVAILABLE"
+    assert features["noun_phrases"]["availability"]["status"] == "AVAILABLE"
+    assert features["dialogue_act_compatibility"]["availability"]["status"] == "AVAILABLE"
+    assert features["named_entities"]["provenance"]["dependency_run_id"] == linguistic_run.id
+    assert features["dialogue_act_compatibility"]["provenance"][
+        "dependency_run_id"
+    ] == dialogue_run.id
 
 
 def test_discourse_rule_evidence_keeps_repeated_unicode_cues_minimal() -> None:
@@ -388,9 +543,22 @@ def test_frozen_single_human_reference_reports_endpoint_metrics(
     report = graph_service.evaluate_reference(annotation_set.id, run.id)
 
     assert report["status"] == "single_human_provisional"
+    assert report["candidate_policy"]["version"] == "strict-prior-reply-candidates@0.2.0"
+    assert report["candidate_feature_policy"]["version"] == "reply-candidate-features@0.1.0"
+    assert report["candidate_feature_policy"]["ranking_effect"] == "none"
     lexical = report["reply_ranking"]["lexical-cosine-ru@0.1.0"]
     assert lexical["candidate_recall"] == 1
+    assert lexical["candidate_precision"] == 1
     assert lexical["mean_reciprocal_rank"] == 1
+    assert lexical["rank_tradeoff"] == [
+        {
+            "k": 1,
+            "predicted_pairs": 1,
+            "true_positive": 1,
+            "precision": 1,
+            "recall": 1,
+        }
+    ]
     assert report["discourse"]["by_label"]["ACCEPTS"]["recall"] == 1
     assert report["calibration"]["ece"] is None
     assert report["reference_availability"]["availability_status"] == "KNOWN"
