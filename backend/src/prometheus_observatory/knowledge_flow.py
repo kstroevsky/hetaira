@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .analysis_resources import AnalysisResourceService
 from .models import (
     AnalysisRun,
     AnalysisTask,
@@ -143,13 +144,21 @@ class KnowledgeFlowService:
         if existing is not None:
             return existing
 
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot,
+            RUN_TYPE,
+        )
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot.id,
             run_type=RUN_TYPE,
             status="running",
             progress=0,
-            configuration={**configuration, "fingerprint": fingerprint},
+            configuration={
+                **configuration,
+                "fingerprint": fingerprint,
+                "resource_preflight": resource_preflight,
+            },
             started_at=datetime.now(UTC),
         )
         task = AnalysisTask(

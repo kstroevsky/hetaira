@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 
 import { createStanceTrajectoryRun, fetchStanceTrajectories } from '../api/client'
+import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
 
@@ -56,6 +57,7 @@ export function StanceTrajectoryWorkbench({ corpusId }: { corpusId: string }) {
           </div>
           <MethodTip tip="stanceTrajectories" />
         </header>
+        <AnalysisPreflight corpusId={corpusId} runType="stance-trajectories" />
         <div className="stance-build-controls">
           <label>
             Max observation gap, seconds (optional)

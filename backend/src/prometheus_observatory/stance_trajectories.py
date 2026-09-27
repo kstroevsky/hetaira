@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .analysis_resources import AnalysisResourceService
 from .availability import (
     KNOWN,
     retrospective_fit_scope,
@@ -156,6 +157,10 @@ class StanceTrajectoryService:
         if existing is not None:
             return existing
 
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot,
+            RUN_TYPE,
+        )
         computed_at = datetime.now(UTC)
         run = AnalysisRun(
             id=new_id(),
@@ -163,7 +168,11 @@ class StanceTrajectoryService:
             run_type=RUN_TYPE,
             status="running",
             progress=0,
-            configuration={**configuration, "fingerprint": fingerprint},
+            configuration={
+                **configuration,
+                "fingerprint": fingerprint,
+                "resource_preflight": resource_preflight,
+            },
             started_at=computed_at,
         )
         task = AnalysisTask(

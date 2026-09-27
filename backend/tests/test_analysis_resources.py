@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import ast
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from sqlalchemy import select
@@ -109,20 +111,39 @@ def test_preflight_advertises_sizes_caps_and_conservative_classes(db_session: Se
 
 
 def test_every_analysis_run_type_has_a_resource_profile() -> None:
-    assert set(PROFILES) == {
-        "human-annotation",
-        "deterministic-foundation",
-        "conversation-graph",
-        "linguistic-analysis",
-        "reasoning-graph",
-        "semantic-identity",
-        "interaction-dynamics",
-        "semantic-state-dynamics",
-        "network-sequence-dynamics",
-        "statistical-synthesis",
-        "experimental-information-affect",
-        "observatory-overview",
-    }
+    source_root = Path(__file__).parents[1] / "src" / "prometheus_observatory"
+    run_types: set[str] = set()
+    for path in source_root.glob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        constants = {
+            node.targets[0].id: node.value.value
+            for node in tree.body
+            if isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        }
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "AnalysisRun"
+            ):
+                continue
+            keyword = next((item for item in node.keywords if item.arg == "run_type"), None)
+            assert keyword is not None, f"AnalysisRun without run_type in {path.name}"
+            if isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str):
+                run_types.add(keyword.value.value)
+            elif isinstance(keyword.value, ast.Name) and keyword.value.id in constants:
+                run_types.add(constants[keyword.value.id])
+            else:
+                raise AssertionError(
+                    f"resource-profile coverage cannot resolve run_type in {path.name}:"
+                    f"{getattr(keyword.value, 'lineno', '?')}"
+                )
+
+    assert run_types == set(PROFILES)
 
 
 def test_small_n_preflight_refuses_over_limit_without_truncation(

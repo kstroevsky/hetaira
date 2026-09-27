@@ -12,6 +12,7 @@ from prometheus_observatory.availability import utc
 from prometheus_observatory.config import get_settings
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.models import (
+    AnalysisRun,
     Corpus,
     EpistemicObservation,
     Participant,
@@ -125,7 +126,10 @@ def test_stance_trajectories_use_observed_endpoints_and_explicit_time_support(
         time_support_seconds=600,
     )
     payload = service.payload(corpus.id, run_id=artifact.run_id)
+    run = db_session.get(AnalysisRun, artifact.run_id)
 
+    assert run is not None
+    assert run.configuration["resource_preflight"]["execution_class"] == "SMALL-N RESEARCH"
     assert repeated.id == artifact.id
     assert payload["state_specification"] == {
         "carry_forward_policy": "NONE",

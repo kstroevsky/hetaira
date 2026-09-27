@@ -11,6 +11,7 @@ from prometheus_observatory.analyzer import DeterministicAnalyzer
 from prometheus_observatory.config import get_settings
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.models import (
+    AnalysisRun,
     Corpus,
     EpisodeGoal,
     Message,
@@ -162,7 +163,10 @@ def test_deterministic_candidates_do_not_turn_reply_silence_or_acceptance_into_o
 ) -> None:
     _corpus, service, run_id = _outcome_fixture(db_session, tmp_path)
     payload = service.payload(_corpus.id, run_id=run_id)
+    run = db_session.get(AnalysisRun, run_id)
 
+    assert run is not None
+    assert run.configuration["resource_preflight"]["execution_class"] == "SMALL-N RESEARCH"
     question = _object(payload, "QUESTION")
     assert question["candidate_status"] == "open"
     assert question["accepted_status"] is None

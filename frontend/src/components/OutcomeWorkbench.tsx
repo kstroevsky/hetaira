@@ -8,6 +8,7 @@ import {
   fetchOutcomes,
 } from '../api/client'
 import type { OutcomeObject } from '../api/types'
+import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
 
@@ -127,6 +128,7 @@ export function OutcomeWorkbench({ corpusId }: { corpusId: string }) {
           </div>
           <MethodTip tip="outcomes" />
         </header>
+        <AnalysisPreflight corpusId={corpusId} runType="outcome-events" />
         <button disabled={buildMutation.isPending} onClick={() => buildMutation.mutate()} type="button">
           {buildMutation.isPending ? 'Строим…' : 'Построить outcome candidates'}
         </button>

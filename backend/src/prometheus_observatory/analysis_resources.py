@@ -55,6 +55,45 @@ PROFILES: dict[str, ResourceProfile] = {
     "statistical-synthesis": SMALL_N_PROFILE,
     "experimental-information-affect": SMALL_N_PROFILE,
     "observatory-overview": SMALL_N_PROFILE,
+    "stance-trajectories": SMALL_N_PROFILE,
+    "outcome-events": SMALL_N_PROFILE,
+    "knowledge-flow": SMALL_N_PROFILE,
+    "specification-family-evaluation": ResourceProfile(
+        execution_class=ExecutionClass.SMALL_N_RESEARCH,
+        peak_memory_strategy=(
+            "Evaluation materializes the predeclared finite specification family and supplied "
+            "member outcomes; effective input is the bounded family membership."
+        ),
+        output_rows_per_message_estimate=2,
+        bounded_state={},
+    ),
+    "reference-drift-repeat": ResourceProfile(
+        execution_class=ExecutionClass.SMALL_N_RESEARCH,
+        peak_memory_strategy=(
+            "Repeat annotation operates on an explicitly selected bounded annotation-unit set; "
+            "effective input is the selected repeat set."
+        ),
+        output_rows_per_message_estimate=4,
+        bounded_state={},
+    ),
+    "recovery-laboratory": ResourceProfile(
+        execution_class=ExecutionClass.SMALL_N_RESEARCH,
+        peak_memory_strategy=(
+            "Synthetic recovery simulations materialize arrays declared by the scenario and its "
+            "fixed repetition schedule; snapshot membership is only an execution anchor."
+        ),
+        output_rows_per_message_estimate=2,
+        bounded_state={},
+    ),
+    "recovery-contract-freeze": ResourceProfile(
+        execution_class=ExecutionClass.SMALL_N_RESEARCH,
+        peak_memory_strategy=(
+            "Contract freezing materializes only the explicitly supplied development reports and "
+            "their compact metrics before canonical serialization."
+        ),
+        output_rows_per_message_estimate=1,
+        bounded_state={},
+    ),
     "linguistic-analysis": ResourceProfile(
         execution_class=ExecutionClass.STREAMING,
         peak_memory_strategy=(

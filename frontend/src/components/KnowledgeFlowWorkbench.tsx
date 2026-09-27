@@ -6,6 +6,7 @@ import type {
   KnowledgeTrace,
   KnowledgeUptakeSummary,
 } from '../api/types'
+import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
 
@@ -144,6 +145,7 @@ export function KnowledgeFlowWorkbench({ corpusId }: { corpusId: string }) {
           </div>
           <MethodTip tip="knowledgeFlow" />
         </header>
+        <AnalysisPreflight corpusId={corpusId} runType="knowledge-flow" />
         <button
           className="primary-button"
           disabled={createMutation.isPending}

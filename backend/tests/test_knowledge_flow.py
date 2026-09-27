@@ -12,6 +12,7 @@ from prometheus_observatory.config import get_settings
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.knowledge_flow import KnowledgeFlowService
 from prometheus_observatory.models import (
+    AnalysisRun,
     ConceptMention,
     Corpus,
     KnowledgeEvent,
@@ -219,7 +220,10 @@ def test_reply_interaction_is_not_concept_exposure_and_reuse_can_remain_unknown(
         db_session, tmp_path
     )
     payload = service.payload(corpus.id, run_id=run_id)
+    run = db_session.get(AnalysisRun, run_id)
 
+    assert run is not None
+    assert run.configuration["resource_preflight"]["execution_class"] == "SMALL-N RESEARCH"
     assert any(item["event_type"] == "INTRODUCED" for item in payload["events"])
     assert any(item["event_type"] == "REUSED" for item in payload["events"])
     assert not any(item["event_type"] == "EXPOSED" for item in payload["events"])
