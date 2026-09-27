@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.models import (
@@ -108,7 +109,8 @@ def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
     }
     assert result["conversation_states"]["scientific_state_estimates"] == {
         "status": "unavailable",
-        "reason": "LAB-01_recovery_contract_not_evaluated",
+        "reason": "failed_variation_or_identifiability_checks",
+        "recovery_status": "unavailable",
     }
     state_reliability = result["conversation_states"]["reliability"]
     assert state_reliability["schema"] == "hetaira.latent-state-reliability.v1"
@@ -699,6 +701,186 @@ def test_semantic_change_applies_frozen_held_out_support_minima(
         and item.fingerprint == contract.content_hash
         for item in dependencies
     )
+
+
+def test_latent_state_recovery_binding_applies_frozen_hmm_eligibility(
+    db_session: Session, tmp_path: Path
+) -> None:
+    messages = []
+    for month in range(1, 13):
+        for index in range(3):
+            messages.append(
+                {
+                    "id": len(messages) + 1,
+                    "type": "message",
+                    "date": f"2025-{month:02d}-{index + 1:02d}T10:00:00+00:00",
+                    "from": ["Анна", "Борис", "Вера"][index],
+                    "from_id": ["anna", "boris", "vera"][index],
+                    "reply_to_message_id": len(messages) if index else None,
+                    "text": (
+                        f"месяц {month} сообщение {index} "
+                        + ("Почему меняется сигнал?" if (month + index) % 3 == 0 else "сигнал")
+                    ),
+                }
+            )
+    path = tmp_path / "latent-state-recovery.json"
+    path.write_text(
+        json.dumps(
+            {"id": "latent-state-recovery", "name": "Latent state recovery", "messages": messages},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    corpus = Corpus(name="Latent state recovery", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects-latent-recovery").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, path.name, "application/json", "telegram"
+    )
+
+    recovery = RecoveryLabService(db_session)
+    template_ids = [
+        "hmm-stationary-one-state",
+        "hmm-two-state-weak",
+        "hmm-short-history",
+    ]
+    development = [recovery.run_template(corpus.id, template_id) for template_id in template_ids]
+    with pytest.raises(ValueError, match="held_out_manifest_evaluation"):
+        SemanticStateService(db_session).build(
+            corpus.id,
+            latent_state_recovery_report_id=development[0].id,
+        )
+
+    # Mechanical thresholds exercise frozen-contract wiring only. Production provides no default.
+    contract = recovery.freeze_contract(
+        corpus.id,
+        development_report_ids=[report.id for report in development],
+        recovery_tolerances={"availability_rate": {"operator": ">=", "value": 0.0}},
+        sample_eligibility_rules={"time_points": {"operator": ">=", "value": 20.0}},
+    )
+    held_out = recovery.evaluate_held_out_manifest(corpus.id, contract.id)
+    assert held_out.evidence_status == "held_out_manifest_passed"
+    assert held_out.contract_evaluation["status"] == "passed_for_held_out_manifest"
+
+    service = SemanticStateService(db_session)
+    binding = service._engine_recovery_binding(
+        corpus.id,
+        held_out.id,
+        engine="hmm",
+    )
+    artifact = service.build(
+        corpus.id,
+        latent_state_recovery_report_id=held_out.id,
+    )
+    recovery_eligibility = artifact.payload["conversation_states"]["fit_eligibility"][
+        "recovery_eligibility"
+    ]
+    assert recovery_eligibility["status"] == "failed"
+    assert recovery_eligibility["sample_eligibility_checks"]["time_points"] == {
+        "status": "failed",
+        "observed": 12.0,
+        "operator": ">=",
+        "requirement": 20.0,
+        "reason": None,
+    }
+    assert recovery_eligibility["recovery_report_id"] == held_out.id
+    assert recovery_eligibility["recovery_report_hash"] == held_out.content_hash
+    assert recovery_eligibility["recovery_contract_report_id"] == contract.id
+    assert recovery_eligibility["recovery_contract_hash"] == contract.content_hash
+    assert artifact.payload["conversation_states"]["scientific_state_estimates"] == {
+        "status": "unavailable",
+        "reason": "failed_variation_or_identifiability_checks",
+        "recovery_status": "failed",
+    }
+
+    run = db_session.get(AnalysisRun, artifact.run_id)
+    assert run is not None
+    assert run.configuration["latent_state_recovery"]["recovery_report_id"] == held_out.id
+    dependencies = list(
+        db_session.scalars(
+            select(DependencyFingerprint).where(
+                DependencyFingerprint.task_id.in_(
+                    select(DependencyFingerprint.task_id).where(
+                        DependencyFingerprint.dependency_key == held_out.id
+                    )
+                )
+            )
+        )
+    )
+    assert any(
+        item.dependency_type == "latent_state_recovery_report"
+        and item.fingerprint == held_out.content_hash
+        for item in dependencies
+    )
+    assert any(
+        item.dependency_type == "latent_state_recovery_contract"
+        and item.fingerprint == contract.content_hash
+        for item in dependencies
+    )
+
+    observations = [
+        {
+            "month": f"t{index:02d}",
+            "message_count": 20.0 + index + (index % 3) * 0.2,
+            "question_rate": ((index * 7) % 11) / 10,
+            "reply_rate": ((index * 5) % 13) / 12,
+            "participant_entropy": ((index * index + 3) % 17) / 16,
+            "mean_length": 40.0 + ((index * 11) % 19),
+        }
+        for index in range(30)
+    ]
+    fitted = service._fit_state_parameters(observations)
+    assert fitted is not None
+    below_frozen_minimum = observations[:19]
+    below_minimum_fit = service._fit_state_parameters(below_frozen_minimum)
+    assert below_minimum_fit is not None
+    below_minimum_eligibility = service._state_fit_eligibility(
+        below_frozen_minimum,
+        below_minimum_fit,
+        recovery_binding=binding,
+    )
+    assert below_minimum_eligibility["recovery_eligibility"]["status"] == "failed"
+    assert below_minimum_eligibility["scientific_eligibility"] == {
+        "status": "diagnostic_only",
+        "reason": "frozen_sample_eligibility_rules_failed",
+        "blocking_checks": [],
+    }
+    fit_eligibility = service._state_fit_eligibility(
+        observations,
+        fitted,
+        recovery_binding=binding,
+    )
+    assert fit_eligibility["recovery_eligibility"]["status"] == "passed"
+    assert fit_eligibility["scientific_eligibility"]["status"] == "eligible"
+    assert service._scientific_state_estimates(
+        fit_eligibility,
+        reliability_status="partial",
+    ) == {
+        "status": "unavailable",
+        "reason": "LAB-04_latent_state_reliability_incomplete",
+        "recovery_status": "passed",
+        "reliability_status": "partial",
+    }
+    assert service._scientific_state_estimates(fit_eligibility) == {
+        "status": "eligible",
+        "reason": None,
+        "recovery_status": "passed",
+        "interpretation_scope": (
+            "unlabeled_two_state_baseline_under_frozen_HMM_recovery_contract_only"
+        ),
+        "model_selection_claim": "none",
+        "promotion_claim": "none",
+    }
+
+    set_committed_value(
+        held_out,
+        "sample_eligibility_rules",
+        {"time_points": {"operator": ">=", "value": 999.0}},
+    )
+    with pytest.raises(ValueError, match="changed frozen sample eligibility rules"):
+        service._engine_recovery_binding(corpus.id, held_out.id, engine="hmm")
 
 
 def test_semantic_window_sensitivities_use_frozen_boundaries_without_fallback(

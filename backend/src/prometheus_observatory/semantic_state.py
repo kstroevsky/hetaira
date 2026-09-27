@@ -59,10 +59,11 @@ from .populations import PopulationManifestService, PopulationMember
 from .specification_families import CHALLENGE, SpecificationFamilyService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "semantic-state-dynamics@0.15.0"
+ANALYSIS_VERSION = "semantic-state-dynamics@0.16.0"
 SEMANTIC_WINDOW_POLICY_VERSION = "adjacent-calendar-months@0.1.0"
 SEMANTIC_WINDOW_ELIGIBILITY_VERSION = "semantic-window-eligibility@0.3.0"
 SEMANTIC_WINDOW_RECOVERY_ENGINE = "semantic_change_apd"
+LATENT_STATE_RECOVERY_ENGINE = "hmm"
 SEMANTIC_WINDOW_ELIGIBILITY_KEYS = (
     "minimum_occurrences",
     "minimum_distinct_messages",
@@ -322,6 +323,193 @@ class SemanticStateService:
             "development_grid_hash": development_grid.get("content_hash"),
         }
 
+    @staticmethod
+    def _unavailable_engine_recovery_binding(engine: str) -> dict[str, Any]:
+        return {
+            "schema": "hetaira.production-recovery-binding.v1",
+            "status": "unavailable",
+            "engine": engine,
+            "required_contract": "LAB-01",
+            "reason": LAB_01_RECOVERY_REASON,
+        }
+
+    def _engine_recovery_binding(
+        self,
+        corpus_id: str,
+        recovery_report_id: str | None,
+        *,
+        engine: str,
+    ) -> dict[str, Any]:
+        if recovery_report_id is None:
+            return self._unavailable_engine_recovery_binding(engine)
+        report = self.session.get(RecoveryReport, recovery_report_id)
+        if report is None:
+            raise LookupError(f"{engine} recovery report not found")
+        if report.corpus_id != corpus_id:
+            raise ValueError(f"{engine} recovery report belongs to a different corpus")
+        if report.engine != engine:
+            raise ValueError(f"{engine} recovery report targets a different engine")
+        if report.report_kind != "held_out_manifest_evaluation":
+            raise ValueError(
+                f"{engine} recovery binding requires a held_out_manifest_evaluation report"
+            )
+        if report.manifest_role != "HELD_OUT_EVALUATION":
+            raise ValueError(f"{engine} recovery report is not held-out evidence")
+        if (
+            report.evidence_status != "held_out_manifest_passed"
+            or report.contract_evaluation.get("status") != "passed_for_held_out_manifest"
+        ):
+            raise ValueError(f"{engine} recovery report did not pass its held-out manifest")
+        development_grid = report.interpretation_scope.get("development_grid")
+        if (
+            not isinstance(development_grid, dict)
+            or development_grid.get("coverage_status") != "complete"
+        ):
+            raise ValueError(f"{engine} recovery report requires a complete development grid")
+        contract_id = report.contract_evaluation.get("recovery_contract_report_id")
+        contract_hash = report.contract_evaluation.get("recovery_contract_hash")
+        held_out_manifest_hash = report.contract_evaluation.get("held_out_manifest_hash")
+        if not all(
+            isinstance(value, str) and value
+            for value in (contract_id, contract_hash, held_out_manifest_hash)
+        ):
+            raise ValueError(f"{engine} recovery report is missing frozen contract identity")
+        contract = self.session.get(RecoveryReport, contract_id)
+        if contract is None:
+            raise LookupError(f"{engine} recovery contract report not found")
+        if (
+            contract.corpus_id != corpus_id
+            or contract.report_kind != "recovery_contract"
+            or contract.engine != engine
+            or contract.evidence_status != "frozen_development_contract"
+        ):
+            raise ValueError(f"{engine} recovery contract is not valid frozen development evidence")
+        if contract.content_hash != contract_hash or contract.id not in report.source_report_ids:
+            raise ValueError(
+                f"{engine} recovery contract identity does not match held-out evidence"
+            )
+        contract_grid = contract.interpretation_scope.get("development_grid")
+        if (
+            not isinstance(contract_grid, dict)
+            or contract_grid.get("content_hash") != development_grid.get("content_hash")
+        ):
+            raise ValueError(f"{engine} held-out development grid does not match its contract")
+        contract_manifest = contract.interpretation_scope.get("held_out_manifest")
+        if (
+            not isinstance(contract_manifest, dict)
+            or contract_manifest.get("content_hash") != held_out_manifest_hash
+        ):
+            raise ValueError(f"{engine} held-out manifest identity does not match its contract")
+        if contract.sample_eligibility_rules != report.sample_eligibility_rules:
+            raise ValueError(f"{engine} held-out report changed frozen sample eligibility rules")
+        if contract.recovery_tolerances != report.recovery_tolerances:
+            raise ValueError(f"{engine} held-out report changed frozen recovery tolerances")
+        return {
+            "schema": "hetaira.production-recovery-binding.v1",
+            "status": "bound",
+            "engine": engine,
+            "required_contract": "LAB-01",
+            "reason": None,
+            "recovery_report_id": report.id,
+            "recovery_report_hash": report.content_hash,
+            "recovery_contract_report_id": contract.id,
+            "recovery_contract_hash": contract.content_hash,
+            "held_out_manifest_hash": held_out_manifest_hash,
+            "development_grid_hash": development_grid.get("content_hash"),
+            "sample_eligibility_rules": report.sample_eligibility_rules,
+            "recovery_tolerances": report.recovery_tolerances,
+            "validated_domain": report.interpretation_scope.get("validated_domain"),
+            "interpretation_scope": (
+                "statistical_engine_under_frozen_synthetic_DGP_contract_only"
+            ),
+        }
+
+    @staticmethod
+    def _production_recovery_eligibility(
+        binding: dict[str, Any],
+        observations: dict[str, Any],
+    ) -> dict[str, Any]:
+        if binding.get("status") != "bound":
+            return {
+                "status": "unavailable",
+                "required_contract": "LAB-01",
+                "reason": binding.get("reason") or LAB_01_RECOVERY_REASON,
+                "engine": binding.get("engine"),
+                "sample_eligibility_checks": {},
+            }
+        rules = binding.get("sample_eligibility_rules")
+        if not isinstance(rules, dict) or not rules:
+            return {
+                "status": "unavailable",
+                "required_contract": "LAB-01",
+                "reason": "frozen_sample_eligibility_rules_missing",
+                "engine": binding.get("engine"),
+                "sample_eligibility_checks": {},
+            }
+        checks: dict[str, dict[str, Any]] = {}
+        for name, specification in sorted(rules.items()):
+            observed = observations.get(name)
+            operator = specification.get("operator") if isinstance(specification, dict) else None
+            requirement = specification.get("value") if isinstance(specification, dict) else None
+            if (
+                isinstance(observed, bool)
+                or not isinstance(observed, (int, float))
+                or isinstance(requirement, bool)
+                or not isinstance(requirement, (int, float))
+            ):
+                checks[name] = {
+                    "status": "unavailable",
+                    "observed": observed,
+                    "operator": operator,
+                    "requirement": requirement,
+                    "reason": "numeric_production_observation_or_requirement_unavailable",
+                }
+                continue
+            if operator == ">=":
+                passed = float(observed) >= float(requirement)
+            elif operator == "<=":
+                passed = float(observed) <= float(requirement)
+            else:
+                checks[name] = {
+                    "status": "unavailable",
+                    "observed": float(observed),
+                    "operator": operator,
+                    "requirement": float(requirement),
+                    "reason": "unsupported_threshold_operator",
+                }
+                continue
+            checks[name] = {
+                "status": "passed" if passed else "failed",
+                "observed": float(observed),
+                "operator": operator,
+                "requirement": float(requirement),
+                "reason": None,
+            }
+        statuses = {item["status"] for item in checks.values()}
+        if "unavailable" in statuses:
+            status = "unavailable"
+            reason = "frozen_sample_eligibility_rules_not_observable_in_production"
+        elif "failed" in statuses:
+            status = "failed"
+            reason = "frozen_sample_eligibility_rules_failed"
+        else:
+            status = "passed"
+            reason = None
+        return {
+            "status": status,
+            "required_contract": "LAB-01",
+            "reason": reason,
+            "engine": binding.get("engine"),
+            "sample_eligibility_checks": checks,
+            "recovery_report_id": binding.get("recovery_report_id"),
+            "recovery_report_hash": binding.get("recovery_report_hash"),
+            "recovery_contract_report_id": binding.get("recovery_contract_report_id"),
+            "recovery_contract_hash": binding.get("recovery_contract_hash"),
+            "held_out_manifest_hash": binding.get("held_out_manifest_hash"),
+            "development_grid_hash": binding.get("development_grid_hash"),
+            "interpretation_scope": binding.get("interpretation_scope"),
+        }
+
     def build(
         self,
         corpus_id: str,
@@ -330,6 +518,7 @@ class SemanticStateService:
         feature_requirement: FeatureRequirement | None = None,
         prediction_time: datetime | None = None,
         semantic_window_recovery_report_id: str | None = None,
+        latent_state_recovery_report_id: str | None = None,
         window_sensitivity: dict[str, Any] | None = None,
     ) -> AnalyticalArtifact:
         corpus = self.session.get(Corpus, corpus_id)
@@ -351,6 +540,11 @@ class SemanticStateService:
         semantic_window_eligibility = self._semantic_window_eligibility_policy(
             corpus_id,
             semantic_window_recovery_report_id,
+        )
+        latent_state_recovery = self._engine_recovery_binding(
+            corpus_id,
+            latent_state_recovery_report_id,
+            engine=LATENT_STATE_RECOVERY_ENGINE,
         )
         semantic_window_family = self._semantic_window_family_configuration(window_sensitivity)
         resource_preflight = AnalysisResourceService(self.session).require_allowed(
@@ -497,6 +691,7 @@ class SemanticStateService:
                     "observation_coverage": observation_dependency,
                     "semantic_window_policy": SEMANTIC_WINDOW_POLICY_VERSION,
                     "semantic_window_eligibility": semantic_window_eligibility,
+                    "latent_state_recovery": latent_state_recovery,
                     "semantic_window_family": semantic_window_family,
                     "temporal_scope": temporal_scope,
                     "semantic_term_hypothesis_family_id": semantic_term_family.id,
@@ -529,6 +724,7 @@ class SemanticStateService:
                 "observation_coverage": observation_dependency,
                 "semantic_window_policy": SEMANTIC_WINDOW_POLICY_VERSION,
                 "semantic_window_eligibility": semantic_window_eligibility,
+                "latent_state_recovery": latent_state_recovery,
                 "semantic_window_family": semantic_window_family,
                 "temporal_scope": temporal_scope,
                 "semantic_term_hypothesis_family": semantic_term_family.model_dump(mode="json"),
@@ -581,6 +777,25 @@ class SemanticStateService:
                             "recovery_contract_report_id"
                         ],
                         fingerprint=semantic_window_eligibility["recovery_contract_hash"],
+                    ),
+                ]
+            )
+        if latent_state_recovery["status"] == "bound":
+            self.session.add_all(
+                [
+                    DependencyFingerprint(
+                        id=new_id(),
+                        task_id=task.id,
+                        dependency_type="latent_state_recovery_report",
+                        dependency_key=latent_state_recovery["recovery_report_id"],
+                        fingerprint=latent_state_recovery["recovery_report_hash"],
+                    ),
+                    DependencyFingerprint(
+                        id=new_id(),
+                        task_id=task.id,
+                        dependency_type="latent_state_recovery_contract",
+                        dependency_key=latent_state_recovery["recovery_contract_report_id"],
+                        fingerprint=latent_state_recovery["recovery_contract_hash"],
                     ),
                 ]
             )
@@ -667,9 +882,9 @@ class SemanticStateService:
         }
         task.progress = 0.8
         state_model = (
-            self._filtered_state_model(temporal, temporal_scope)
+            self._filtered_state_model(temporal, temporal_scope, latent_state_recovery)
             if prediction_time is not None
-            else self._state_model(temporal, temporal_scope)
+            else self._state_model(temporal, temporal_scope, latent_state_recovery)
         )
         payload = {
             "schema": "hetaira.semantic-state-dynamics.v1",
@@ -3905,14 +4120,17 @@ class SemanticStateService:
     def _state_reliability_report(
         cls,
         observations: list[dict[str, Any]],
+        *,
+        scientific_state_estimates: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        estimate_status = scientific_state_estimates or {
+            "status": "unavailable",
+            "reason": LAB_01_RECOVERY_REASON,
+        }
         base = {
             "schema": "hetaira.latent-state-reliability.v1",
             "scientific_status": "diagnostic_only",
-            "scientific_state_estimates": {
-                "status": "unavailable",
-                "reason": LAB_01_RECOVERY_REASON,
-            },
+            "scientific_state_estimates": estimate_status,
             "comparison_policy": {
                 "state_counts": [1, 2, 3],
                 "initialization_seeds": list(STATE_COMPARISON_INITIALIZATION_SEEDS),
@@ -3987,10 +4205,20 @@ class SemanticStateService:
         cls,
         observations: list[dict[str, Any]],
         temporal_scope: dict[str, Any],
+        recovery_binding: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        reliability = cls._state_reliability_report(observations)
         fitted = cls._fit_state_parameters(observations)
-        fit_eligibility = cls._state_fit_eligibility(observations, fitted)
+        fit_eligibility = cls._state_fit_eligibility(
+            observations,
+            fitted,
+            recovery_binding=recovery_binding,
+        )
+        reliability = cls._state_reliability_report(observations)
+        scientific_state_estimates = cls._scientific_state_estimates(
+            fit_eligibility,
+            reliability_status=reliability["status"],
+        )
+        reliability["scientific_state_estimates"] = scientific_state_estimates
         if fitted is None:
             return {
                 "status": "unavailable",
@@ -3998,10 +4226,7 @@ class SemanticStateService:
                 "inference_mode": "FULL_SERIES_VITERBI_SMOOTHING",
                 "predictive_eligible": False,
                 "fit_eligibility": fit_eligibility,
-                "scientific_state_estimates": {
-                    "status": "unavailable",
-                    "reason": LAB_01_RECOVERY_REASON,
-                },
+                "scientific_state_estimates": scientific_state_estimates,
                 "reliability": reliability,
                 "temporal_scope": cls._fit_scope(temporal_scope),
             }
@@ -4024,10 +4249,7 @@ class SemanticStateService:
             "state_means_standardized": means.tolist(),
             "state_variances_standardized": variances.tolist(),
             "fit_eligibility": fit_eligibility,
-            "scientific_state_estimates": {
-                "status": "unavailable",
-                "reason": LAB_01_RECOVERY_REASON,
-            },
+            "scientific_state_estimates": scientific_state_estimates,
             "reliability": reliability,
             "temporal_scope": cls._fit_scope(temporal_scope),
         }
@@ -4037,10 +4259,20 @@ class SemanticStateService:
         cls,
         observations: list[dict[str, Any]],
         temporal_scope: dict[str, Any],
+        recovery_binding: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        reliability = cls._state_reliability_report(observations)
         fitted = cls._fit_state_parameters(observations)
-        fit_eligibility = cls._state_fit_eligibility(observations, fitted)
+        fit_eligibility = cls._state_fit_eligibility(
+            observations,
+            fitted,
+            recovery_binding=recovery_binding,
+        )
+        reliability = cls._state_reliability_report(observations)
+        scientific_state_estimates = cls._scientific_state_estimates(
+            fit_eligibility,
+            reliability_status=reliability["status"],
+        )
+        reliability["scientific_state_estimates"] = scientific_state_estimates
         if fitted is None:
             return {
                 "status": "unavailable",
@@ -4048,10 +4280,7 @@ class SemanticStateService:
                 "inference_mode": "FORWARD_FILTER_AT_PREDICTION_TIME",
                 "predictive_eligible": True,
                 "fit_eligibility": fit_eligibility,
-                "scientific_state_estimates": {
-                    "status": "unavailable",
-                    "reason": LAB_01_RECOVERY_REASON,
-                },
+                "scientific_state_estimates": scientific_state_estimates,
                 "reliability": reliability,
                 "temporal_scope": cls._fit_scope(temporal_scope),
             }
@@ -4097,10 +4326,7 @@ class SemanticStateService:
             "state_means_standardized": means.tolist(),
             "state_variances_standardized": variances.tolist(),
             "fit_eligibility": fit_eligibility,
-            "scientific_state_estimates": {
-                "status": "unavailable",
-                "reason": LAB_01_RECOVERY_REASON,
-            },
+            "scientific_state_estimates": scientific_state_estimates,
             "reliability": reliability,
             "temporal_scope": cls._fit_scope(temporal_scope),
         }
@@ -4156,6 +4382,8 @@ class SemanticStateService:
         cls,
         observations: list[dict[str, Any]],
         fitted: dict[str, Any] | None,
+        *,
+        recovery_binding: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         keys = list(STATE_FEATURES)
         matrix = (
@@ -4193,6 +4421,11 @@ class SemanticStateService:
             "feature_count": len(keys),
             "observed_transition_opportunities": max(len(observations) - 1, 0),
         }
+        recovery_eligibility = cls._production_recovery_eligibility(
+            recovery_binding
+            or cls._unavailable_engine_recovery_binding(LATENT_STATE_RECOVERY_ENGINE),
+            effective_information,
+        )
         if fitted is None:
             return recovery_gated_fit_eligibility(
                 computational_guard_payload=guard,
@@ -4219,6 +4452,7 @@ class SemanticStateService:
                 ),
                 fit_available=False,
                 unavailable_reason="fewer_than_6_time_points",
+                recovery_eligibility=recovery_eligibility,
             )
 
         labels = fitted["labels"]
@@ -4313,7 +4547,40 @@ class SemanticStateService:
             unavailable_reason=(
                 None if fitted["converged"] else "hard_em_iteration_limit_reached"
             ),
+            recovery_eligibility=recovery_eligibility,
         )
+
+    @staticmethod
+    def _scientific_state_estimates(
+        fit_eligibility: dict[str, Any],
+        *,
+        reliability_status: str = "available",
+    ) -> dict[str, Any]:
+        scientific = fit_eligibility["scientific_eligibility"]
+        recovery = fit_eligibility["recovery_eligibility"]
+        if scientific.get("status") != "eligible":
+            return {
+                "status": "unavailable",
+                "reason": scientific.get("reason") or LAB_01_RECOVERY_REASON,
+                "recovery_status": recovery.get("status"),
+            }
+        if reliability_status != "available":
+            return {
+                "status": "unavailable",
+                "reason": "LAB-04_latent_state_reliability_incomplete",
+                "recovery_status": "passed",
+                "reliability_status": reliability_status,
+            }
+        return {
+            "status": "eligible",
+            "reason": None,
+            "recovery_status": "passed",
+            "interpretation_scope": (
+                "unlabeled_two_state_baseline_under_frozen_HMM_recovery_contract_only"
+            ),
+            "model_selection_claim": "none",
+            "promotion_claim": "none",
+        }
 
     @staticmethod
     def _state_parameters(

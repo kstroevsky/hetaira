@@ -29,8 +29,11 @@ it('submits an explicit pinned embedding feature-set selector', async () => {
   fireEvent.change(screen.getByLabelText('ID набора признаков'), {
     target: { value: 'feature-set-1' },
   })
-  fireEvent.change(screen.getByLabelText('ID held-out отчёта LAB-01'), {
+  fireEvent.change(screen.getByLabelText('ID held-out отчёта LAB-01 · SEM-01'), {
     target: { value: 'recovery-report-1' },
+  })
+  fireEvent.change(screen.getByLabelText('ID held-out отчёта LAB-01 · HMM'), {
+    target: { value: 'hmm-recovery-report-1' },
   })
   fireEvent.change(screen.getByLabelText('Rolling-окно, месяцев (LAB-02)'), {
     target: { value: '3' },
@@ -47,6 +50,7 @@ it('submits an explicit pinned embedding feature-set selector', async () => {
       representation: 'sentence_embedding',
       feature_set_id: 'feature-set-1',
       semantic_window_recovery_report_id: 'recovery-report-1',
+      latent_state_recovery_report_id: 'hmm-recovery-report-1',
       window_sensitivity: {
         rolling_window_months: 3,
         occurrence_balanced_target_occurrences: 8,

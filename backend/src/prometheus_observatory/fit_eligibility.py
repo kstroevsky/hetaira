@@ -75,7 +75,13 @@ def recovery_gated_fit_eligibility(
     optimization: dict[str, Any],
     fit_available: bool,
     unavailable_reason: str | None = None,
+    recovery_eligibility: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    recovery = recovery_eligibility or {
+        "status": "unavailable",
+        "required_contract": "LAB-01",
+        "reason": LAB_01_RECOVERY_REASON,
+    }
     blocking_checks = [
         {
             "category": category,
@@ -95,9 +101,12 @@ def recovery_gated_fit_eligibility(
     elif blocking_checks:
         scientific_status = "unavailable"
         scientific_reason = STRUCTURAL_ELIGIBILITY_REASON
+    elif recovery.get("status") == "passed":
+        scientific_status = "eligible"
+        scientific_reason = None
     else:
         scientific_status = "diagnostic_only"
-        scientific_reason = LAB_01_RECOVERY_REASON
+        scientific_reason = recovery.get("reason") or LAB_01_RECOVERY_REASON
     return {
         "schema": FIT_ELIGIBILITY_SCHEMA,
         "computational_guard": computational_guard_payload,
@@ -109,11 +118,7 @@ def recovery_gated_fit_eligibility(
         "variation": variation_checks,
         "identifiability": identifiability_checks,
         "optimization": optimization,
-        "recovery_eligibility": {
-            "status": "unavailable",
-            "required_contract": "LAB-01",
-            "reason": LAB_01_RECOVERY_REASON,
-        },
+        "recovery_eligibility": recovery,
         "scientific_eligibility": {
             "status": scientific_status,
             "reason": scientific_reason,

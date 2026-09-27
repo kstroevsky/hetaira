@@ -1366,6 +1366,7 @@ def capability_inventory() -> CapabilityInventory:
                 "semantic_state.py TopicReliabilityReport",
                 "semantic_state.py change-point-inference@2",
                 "semantic_state.py hetaira.latent-state-reliability.v1",
+                "semantic_state.py LAB-01 held-out HMM production recovery binding",
                 "recovery_lab.py change-point and HMM scenarios",
                 "SemanticStateWorkbench.tsx",
             ],
@@ -1374,7 +1375,7 @@ def capability_inventory() -> CapabilityInventory:
                 "test_recovery_lab.py",
                 "SemanticStateWorkbench.test.tsx",
             ],
-            producer="semantic-state-dynamics@0.15.0",
+            producer="semantic-state-dynamics@0.16.0",
             configuration=(
                 "conversation-block topic bootstrap plus aligned seed/k/preprocessing sensitivity, "
                 "explicit NMF/LDA disagreement and baseline-failure coverage; "
@@ -1383,13 +1384,18 @@ def capability_inventory() -> CapabilityInventory:
                 "two/three-state hard-EM challengers with deterministic multistarts, chronological "
                 "held-out likelihood, diagnostic AIC/BIC, forward-backward posterior "
                 "probabilities, "
-                "occupancy/transition support and aligned time-block bootstrap. Scientific state "
-                "estimates and effect-threshold promotion remain unavailable pending LAB-01."
+                "occupancy/transition support and aligned time-block bootstrap. An explicitly "
+                "bound held-out HMM RecoveryReport must match its frozen development contract, "
+                "complete grid, manifest hashes, tolerances and sample rules; production sample "
+                "rules are then applied without defaults. Passing recovery makes the unlabeled "
+                "two-state baseline eligible only when LAB-04 reliability is complete and only "
+                "within that bounded engine contract; it does not select it over the one-state "
+                "baseline or promote the capability."
             ),
             dependencies=["LAB-01-D1", "LAB-02-D1", "STAT-03-C1", "NLP-12", "NLP-13", "NLP-14"],
             tranche="D",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,

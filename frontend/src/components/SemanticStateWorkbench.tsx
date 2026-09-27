@@ -12,6 +12,7 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
   const [representation, setRepresentation] = useState<'tfidf' | 'sentence_embedding'>('tfidf')
   const [featureSetId, setFeatureSetId] = useState('')
   const [recoveryReportId, setRecoveryReportId] = useState('')
+  const [latentStateRecoveryReportId, setLatentStateRecoveryReportId] = useState('')
   const [rollingWindowMonths, setRollingWindowMonths] = useState('')
   const [occurrenceTarget, setOccurrenceTarget] = useState('')
   const state = useQuery({ queryKey: ['semantic-state', corpusId], queryFn: () => fetchSemanticState(corpusId), retry: false })
@@ -30,6 +31,9 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
         ...(featureSetId.trim() ? { feature_set_id: featureSetId.trim() } : {}),
         ...(recoveryReportId.trim()
           ? { semantic_window_recovery_report_id: recoveryReportId.trim() }
+          : {}),
+        ...(latentStateRecoveryReportId.trim()
+          ? { latent_state_recovery_report_id: latentStateRecoveryReportId.trim() }
           : {}),
         ...(Object.keys(windowSensitivity).length ? { window_sensitivity: windowSensitivity } : {}),
       })
@@ -50,11 +54,18 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
     {representation === 'sentence_embedding' ? <label>ID набора признаков
       <input value={featureSetId} onChange={(event) => setFeatureSetId(event.target.value)} placeholder="UUID или единственный доступный набор" />
     </label> : null}
-    <label>ID held-out отчёта LAB-01
+    <label>ID held-out отчёта LAB-01 · SEM-01
       <input
         value={recoveryReportId}
         onChange={(event) => setRecoveryReportId(event.target.value)}
         placeholder="UUID отчёта semantic_change_apd"
+      />
+    </label>
+    <label>ID held-out отчёта LAB-01 · HMM
+      <input
+        value={latentStateRecoveryReportId}
+        onChange={(event) => setLatentStateRecoveryReportId(event.target.value)}
+        placeholder="UUID held-out отчёта hmm"
       />
     </label>
     <label>Rolling-окно, месяцев (LAB-02)
@@ -155,7 +166,10 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
           {' · '}recovery {data.conversation_states.fit_eligibility.recovery_eligibility.status}
         </small> : null}
         {data.conversation_states.scientific_state_estimates ? <small>
-          scientific state estimates {data.conversation_states.scientific_state_estimates.status}: {data.conversation_states.scientific_state_estimates.reason}
+          scientific state estimates {data.conversation_states.scientific_state_estimates.status}
+          {data.conversation_states.scientific_state_estimates.reason
+            ? `: ${data.conversation_states.scientific_state_estimates.reason}`
+            : ''}
         </small> : null}
         {stateReliability ? <>
           <small>1/2/3-state reliability {stateReliability.status} · held-out {stateReliability.held_out_policy.status} · future rows in fit {stateReliability.held_out_policy.future_rows_allowed_in_fit ? 'allowed' : 'forbidden'}</small>

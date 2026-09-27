@@ -132,12 +132,27 @@ export type FitEligibility = {
     iterations: number | null
   }
   recovery_eligibility: {
-    status: 'unavailable'
+    status: 'unavailable' | 'failed' | 'passed'
     required_contract: 'LAB-01'
-    reason: string
+    reason: string | null
+    engine?: string
+    sample_eligibility_checks?: Record<string, {
+      status: 'passed' | 'failed' | 'unavailable'
+      observed: number | null
+      operator: string | null
+      requirement: number | null
+      reason: string | null
+    }>
+    recovery_report_id?: string
+    recovery_report_hash?: string
+    recovery_contract_report_id?: string
+    recovery_contract_hash?: string
+    held_out_manifest_hash?: string
+    development_grid_hash?: string
+    interpretation_scope?: string
   }
   scientific_eligibility: {
-    status: 'diagnostic_only' | 'unavailable'
+    status: 'eligible' | 'diagnostic_only' | 'unavailable'
     reason: string | null
     blocking_checks?: Array<{
       category: 'variation' | 'identifiability'
@@ -1027,7 +1042,7 @@ export type LatentStateReliabilityReport = {
   status: 'available' | 'partial' | 'unavailable'
   reason?: string | null
   scientific_status: 'diagnostic_only'
-  scientific_state_estimates: { status: string; reason: string }
+  scientific_state_estimates: ScientificStateEstimateStatus
   held_out_policy: {
     status: string
     reason?: string | null
@@ -1037,6 +1052,16 @@ export type LatentStateReliabilityReport = {
     future_rows_allowed_in_fit?: boolean
   }
   models: Record<string, LatentStateReliabilityModel>
+}
+
+export type ScientificStateEstimateStatus = {
+  status: string
+  reason: string | null
+  recovery_status?: string
+  reliability_status?: string
+  interpretation_scope?: string
+  model_selection_claim?: string
+  promotion_claim?: string
 }
 
 export type SemanticStateArtifact = {
@@ -1230,7 +1255,7 @@ export type SemanticStateArtifact = {
     features?: string[]
     reason?: string
     fit_eligibility?: FitEligibility
-    scientific_state_estimates?: { status: string; reason: string }
+    scientific_state_estimates?: ScientificStateEstimateStatus
     reliability?: LatentStateReliabilityReport
     as_of_state?: {
       month: string
@@ -1246,6 +1271,7 @@ export type SemanticStateBuildRequest = {
   feature_set_id?: string
   prediction_time?: string
   semantic_window_recovery_report_id?: string
+  latent_state_recovery_report_id?: string
   window_sensitivity?: {
     rolling_window_months?: number
     occurrence_balanced_target_occurrences?: number

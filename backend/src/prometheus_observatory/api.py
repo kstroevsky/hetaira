@@ -1414,6 +1414,7 @@ def build_semantic_state(
             semantic_window_recovery_report_id=(
                 specification.semantic_window_recovery_report_id
             ),
+            latent_state_recovery_report_id=specification.latent_state_recovery_report_id,
             window_sensitivity=specification.window_sensitivity.model_dump(mode="json"),
         )
         return _artifact_response(artifact, session)

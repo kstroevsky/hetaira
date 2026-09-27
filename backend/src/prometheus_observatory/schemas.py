@@ -122,6 +122,7 @@ class SemanticStateRunCreate(BaseModel):
     snapshot_id: str | None = None
     prediction_time: datetime | None = None
     semantic_window_recovery_report_id: str | None = None
+    latent_state_recovery_report_id: str | None = None
     window_sensitivity: SemanticWindowSensitivityCreate = Field(
         default_factory=SemanticWindowSensitivityCreate
     )
