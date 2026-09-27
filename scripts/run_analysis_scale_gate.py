@@ -83,9 +83,6 @@ def dataset_spec(count: int) -> dict[str, Any]:
 
 
 def _prepare_database(path: Path, count: int) -> dict[str, Any]:
-    from sqlalchemy import func, insert, select, text
-    from sqlalchemy.orm import sessionmaker
-
     from prometheus_observatory.database import Base, create_configured_engine
     from prometheus_observatory.models import (
         Conversation,
@@ -96,6 +93,8 @@ def _prepare_database(path: Path, count: int) -> dict[str, Any]:
         Participant,
         SnapshotMessageRevision,
     )
+    from sqlalchemy import func, insert, select, text
+    from sqlalchemy.orm import sessionmaker
 
     spec = dataset_spec(count)
     manifest_hash = canonical_hash(spec)
@@ -317,8 +316,6 @@ def _directory_file_bytes(root: Path) -> int:
 
 
 def _output_counts(session: Any, run_id: str) -> dict[str, int]:
-    from sqlalchemy import func, select
-
     from prometheus_observatory.models import (
         Annotation,
         DerivationEdge,
@@ -327,6 +324,7 @@ def _output_counts(session: Any, run_id: str) -> dict[str, int]:
         MessageFeature,
         ResponseRelation,
     )
+    from sqlalchemy import func, select
 
     models = {
         "annotations": Annotation,
@@ -399,15 +397,14 @@ def _run_worker(
     os.environ["PROMETHEUS_LINGUISTIC_ANALYSIS_BATCH_SIZE"] = str(batch_size)
     os.environ["PROMETHEUS_CONVERSATION_GRAPH_BATCH_SIZE"] = str(batch_size)
 
-    from sqlalchemy import event, func, select
-    from sqlalchemy.orm import sessionmaker
-
     from prometheus_observatory.config import get_settings
     from prometheus_observatory.conversation_graph import ConversationGraphService
     from prometheus_observatory.database import create_configured_engine
     from prometheus_observatory.execution_provenance import ExecutionProvenanceService
     from prometheus_observatory.linguistic_analysis import LinguisticAnalysisService
     from prometheus_observatory.models import AnalysisTask, CorpusSnapshot
+    from sqlalchemy import event, func, select
+    from sqlalchemy.orm import sessionmaker
 
     get_settings.cache_clear()
     engine = create_configured_engine(f"sqlite:///{database}")
