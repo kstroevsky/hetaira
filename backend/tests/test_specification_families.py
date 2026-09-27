@@ -204,6 +204,40 @@ def test_unavailable_member_requires_complete_requested_run_identity(db_session:
         )
 
 
+def test_family_instances_are_content_addressed_within_one_population(
+    db_session: Session,
+) -> None:
+    corpus, snapshot, population = make_context(db_session)
+    tfidf_run = make_run(db_session, snapshot, window="adjacent_months")
+    embedding_run = make_run(db_session, snapshot, window="adjacent_months")
+    embedding_run.configuration = {
+        **embedding_run.configuration,
+        "representation": {
+            "producer": "sentence-encoder",
+            "revision": "pinned-revision",
+        },
+    }
+    db_session.commit()
+
+    first = register_basic_family(
+        db_session,
+        corpus,
+        population,
+        [member(tfidf_run, "adjacent-months", "adjacent_months")],
+    )
+    second = register_basic_family(
+        db_session,
+        corpus,
+        population,
+        [member(embedding_run, "adjacent-months", "adjacent_months")],
+    )
+
+    assert first.id != second.id
+    assert first.content_hash != second.content_hash
+    assert first.family_key == second.family_key
+    assert first.family_version == second.family_version
+
+
 def test_frozen_family_preserves_declarations_and_cannot_be_refrozen(
     db_session: Session,
 ) -> None:

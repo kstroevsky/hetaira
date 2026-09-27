@@ -189,18 +189,9 @@ class SpecificationFamilyService:
         }
         content_hash = _canonical_hash(identity)
         existing = self.session.scalar(
-            select(SpecificationFamily).where(
-                SpecificationFamily.population_manifest_id == population.id,
-                SpecificationFamily.family_key == family_key,
-                SpecificationFamily.family_version == family_version,
-                SpecificationFamily.manifest_role == manifest_role,
-            )
+            select(SpecificationFamily).where(SpecificationFamily.content_hash == content_hash)
         )
         if existing is not None:
-            if existing.content_hash != content_hash:
-                raise ValueError(
-                    "specification family identity is immutable; create a new family version"
-                )
             return existing
 
         family = SpecificationFamily(

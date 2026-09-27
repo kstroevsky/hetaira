@@ -1261,15 +1261,6 @@ class SpecificationFamily(Base, Timestamped):
     negative_control_policy: Mapped[dict[str, Any]] = mapped_column(JSON)
     population_hash: Mapped[str] = mapped_column(String(64), index=True)
     content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    __table_args__ = (
-        UniqueConstraint(
-            "population_manifest_id",
-            "family_key",
-            "family_version",
-            "manifest_role",
-            name="uq_specification_family_manifest",
-        ),
-    )
 
 
 class SpecificationEvaluation(Base, Timestamped):
