@@ -34,11 +34,13 @@ from .models import (
     Participant,
     ReferenceDriftCheck,
     ReferenceDriftProtocol,
+    SegmentationMembership,
     SnapshotMessageRevision,
     SplitUnitPolicy,
     new_id,
 )
 from .ontology import RunStatus
+from .segmentation import SnapshotSegmentationService
 from .text import sentence_spans, text_hash
 from .workspace import sender_display_name
 
@@ -108,6 +110,7 @@ class AnnotationWorkbenchService:
             required_tasks=list(GOLD_TASKS),
             judgment_protocol="blind_ab_final_v1",
             split_policy_required=False,
+            require_full_target=True,
         )
 
     def create_conversation_graph_reference(self, corpus_id: str) -> AnnotationSet:
@@ -185,6 +188,7 @@ class AnnotationWorkbenchService:
         required_tasks: list[str] | None = None,
         judgment_protocol: str = "legacy_review",
         split_policy_required: bool = False,
+        require_full_target: bool = False,
     ) -> AnnotationSet:
         corpus = self.session.get(Corpus, corpus_id)
         snapshot = self.session.get(CorpusSnapshot, snapshot_id)
@@ -228,6 +232,11 @@ class AnnotationWorkbenchService:
             "human-annotation",
             selected_messages=min(target_size, snapshot.message_count),
         )
+        segmentation_run = (
+            SnapshotSegmentationService(self.session).build(snapshot_id)
+            if judgment_protocol in {"blind_ab_final_v1", "single_final_reference_v1"}
+            else None
+        )
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot_id,
@@ -265,6 +274,17 @@ class AnnotationWorkbenchService:
                 "judgment_protocol": judgment_protocol,
                 "split_policy_required": split_policy_required,
                 "split_policy_state": "required_unfrozen" if split_policy_required else "legacy",
+                "require_full_target": require_full_target,
+                **(
+                    {
+                        "segmentation_run_id": segmentation_run.id,
+                        "segmentation_fingerprint": segmentation_run.fingerprint,
+                        "segmentation_algorithm": segmentation_run.algorithm,
+                        "segmentation_provenance": segmentation_run.legacy_provenance,
+                    }
+                    if segmentation_run is not None
+                    else {}
+                ),
                 "context_policy": {
                     "previous_turns": 3,
                     "reply_target": True,
@@ -277,11 +297,20 @@ class AnnotationWorkbenchService:
         self.session.flush()
         if judgment_protocol in {"blind_ab_final_v1", "single_final_reference_v1"}:
             candidates, sampling_diagnostics = self._whole_snapshot_candidates(
-                snapshot_id, target_size, seed
+                snapshot_id,
+                target_size,
+                seed,
+                segmentation_run_id=segmentation_run.id,
             )
+            if require_full_target and len(candidates) != target_size:
+                raise ValueError(
+                    "reference population does not contain enough eligible Russian-text anchors: "
+                    f"required {target_size}, found {len(candidates)}"
+                )
             annotation_set.sampling_spec = {
                 **annotation_set.sampling_spec,
                 **sampling_diagnostics,
+                "cohort_complete": len(candidates) == target_size,
             }
         else:
             candidates = [
@@ -887,15 +916,35 @@ class AnnotationWorkbenchService:
         if source_set.status != "draft":
             return None
         self._require_split_policy_frozen(source_set)
-        normal_judgment = self.session.scalar(
-            select(GoldTaskJudgment)
-            .where(
-                GoldTaskJudgment.annotation_set_id == source_set.id,
-                GoldTaskJudgment.slot.in_(["A", "B"]),
-                GoldTaskJudgment.status == "NOT_ANNOTATED",
+        protocol = source_set.sampling_spec.get("judgment_protocol")
+        candidate_slots = ["FINAL"] if protocol == "single_final_reference_v1" else ["A", "B"]
+        pending_judgments = list(
+            self.session.scalars(
+                select(GoldTaskJudgment)
+                .where(
+                    GoldTaskJudgment.annotation_set_id == source_set.id,
+                    GoldTaskJudgment.slot.in_(candidate_slots),
+                    GoldTaskJudgment.status == "NOT_ANNOTATED",
+                )
+                .order_by(GoldTaskJudgment.created_at, GoldTaskJudgment.id)
             )
-            .order_by(GoldTaskJudgment.created_at, GoldTaskJudgment.id)
         )
+        normal_judgment = None
+        for candidate in pending_judgments:
+            if candidate.slot not in {"A", "B"}:
+                normal_judgment = candidate
+                break
+            other_slot = "B" if candidate.slot == "A" else "A"
+            counterpart = self.session.scalar(
+                select(GoldTaskJudgment).where(
+                    GoldTaskJudgment.unit_id == candidate.unit_id,
+                    GoldTaskJudgment.task == candidate.task,
+                    GoldTaskJudgment.slot == other_slot,
+                )
+            )
+            if counterpart is None or counterpart.annotator != annotator:
+                normal_judgment = candidate
+                break
         if normal_judgment is None:
             return None
         context = self.unit_context(normal_judgment.unit_id, normal_judgment.slot)
@@ -1296,16 +1345,18 @@ class AnnotationWorkbenchService:
         snapshot_id: str,
         target_size: int,
         seed: str,
+        *,
+        segmentation_run_id: str,
     ) -> tuple[
-        list[tuple[Message, MessageRevision, EpisodeMessage | None, dict[str, Any]]],
+        list[tuple[Message, MessageRevision, SegmentationMembership, dict[str, Any]]],
         dict[str, Any],
     ]:
         episode_sizes = {
             episode_id: count
             for episode_id, count in self.session.execute(
-                select(EpisodeMessage.episode_id, func.count(EpisodeMessage.id)).group_by(
-                    EpisodeMessage.episode_id
-                )
+                select(SegmentationMembership.episode_id, func.count(SegmentationMembership.id))
+                .where(SegmentationMembership.segmentation_run_id == segmentation_run_id)
+                .group_by(SegmentationMembership.episode_id)
             )
         }
         per_bucket_limit = 2
@@ -1316,16 +1367,23 @@ class AnnotationWorkbenchService:
         eligible = 0
         excluded: Counter[str] = Counter()
         statement = (
-            select(Message, MessageRevision, EpisodeMessage, Conversation)
+            select(Message, MessageRevision, SegmentationMembership, Conversation)
             .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
             .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
             .join(Conversation, Conversation.id == Message.conversation_id)
-            .outerjoin(EpisodeMessage, EpisodeMessage.message_id == Message.id)
-            .where(SnapshotMessageRevision.snapshot_id == snapshot_id)
+            .join(
+                SegmentationMembership,
+                (SegmentationMembership.message_id == Message.id)
+                & (SegmentationMembership.revision_id == MessageRevision.id),
+            )
+            .where(
+                SnapshotMessageRevision.snapshot_id == snapshot_id,
+                SegmentationMembership.segmentation_run_id == segmentation_run_id,
+            )
             .order_by(Message.id)
             .execution_options(yield_per=1000)
         )
-        for message, revision, episode_message, conversation in self.session.execute(statement):
+        for message, revision, episode_membership, conversation in self.session.execute(statement):
             scanned += 1
             eligible_for_ru, exclusion_reason = self._russian_candidate_eligibility(
                 message, revision
@@ -1334,9 +1392,7 @@ class AnnotationWorkbenchService:
                 excluded[exclusion_reason] += 1
                 continue
             eligible += 1
-            episode_size = episode_sizes.get(
-                episode_message.episode_id if episode_message else "", 0
-            )
+            episode_size = episode_sizes.get(episode_membership.episode_id, 0)
             strata = self._gold_strata(message, revision, conversation, episode_size)
             bucket_key = json.dumps(
                 {
@@ -1359,7 +1415,7 @@ class AnnotationWorkbenchService:
                 hashlib.sha256(f"{seed}:whole-snapshot:{message.id}".encode()).hexdigest(),
                 16,
             )
-            candidate = (message, revision, episode_message, strata)
+            candidate = (message, revision, episode_membership, strata)
             self._offer_candidate(
                 buckets[bucket_key], priority, message.id, candidate, per_bucket_limit
             )
@@ -1372,7 +1428,7 @@ class AnnotationWorkbenchService:
             key: [item[2] for item in sorted(buckets[key], key=lambda item: -item[0])]
             for key in bucket_order
         }
-        selected: list[tuple[Message, MessageRevision, EpisodeMessage | None, dict[str, Any]]] = []
+        selected: list[tuple[Message, MessageRevision, SegmentationMembership, dict[str, Any]]] = []
         selected_ids: set[str] = set()
         depth = 0
         while len(selected) < target_size:
@@ -1409,6 +1465,7 @@ class AnnotationWorkbenchService:
             "language_eligibility": "contains_cyrillic_user_text_v1",
             "candidate_buckets": len(buckets),
             "sampled_units": len(selected),
+            "segmentation_run_id": segmentation_run_id,
             "strata_dimensions": [
                 "time_period",
                 "conversation_id",
@@ -1813,27 +1870,33 @@ class AnnotationWorkbenchService:
             if target_list := value.get("target_message_ids"):
                 value["target_revision_ids"] = [revisions[target_id] for target_id in target_list]
 
-    def unit_context(self, unit_id: str, slot: str) -> dict[str, Any]:
-        if slot not in JUDGMENT_SLOTS:
-            raise ValueError("judgment slot must be A, B, or FINAL")
-        unit = self.session.get(AnnotationUnit, unit_id)
-        if unit is None:
-            raise LookupError("annotation unit not found")
-        annotation_set = self._set(unit.annotation_set_id)
-        anchor = self.session.get(Message, unit.object_id)
-        if anchor is None:
-            raise RuntimeError("annotation anchor message is missing")
-        episode_message = self.session.scalar(
-            select(EpisodeMessage).where(EpisodeMessage.message_id == anchor.id)
-        )
-        context_rows: list[tuple[Message, MessageRevision, Participant | None, str]] = []
-        episode_id = episode_message.episode_id if episode_message else None
-        episode_size = 0
-        if episode_message:
-            episode_rows = list(
+    def _reference_episode_rows(
+        self,
+        annotation_set: AnnotationSet,
+        unit: AnnotationUnit,
+        anchor: Message,
+    ) -> tuple[
+        str | None,
+        list[tuple[Message, MessageRevision, Participant | None, int]],
+    ]:
+        segmentation_run_id = annotation_set.sampling_spec.get("segmentation_run_id")
+        if segmentation_run_id:
+            membership = self.session.scalar(
+                select(SegmentationMembership).where(
+                    SegmentationMembership.segmentation_run_id == segmentation_run_id,
+                    SegmentationMembership.message_id == anchor.id,
+                    SegmentationMembership.revision_id == unit.revision_id,
+                )
+            )
+            if membership is None:
+                raise RuntimeError("pinned reference segmentation membership is missing")
+            rows = list(
                 self.session.execute(
-                    select(Message, MessageRevision, Participant, EpisodeMessage.ordinal)
-                    .join(EpisodeMessage, EpisodeMessage.message_id == Message.id)
+                    select(Message, MessageRevision, Participant, SegmentationMembership.ordinal)
+                    .join(
+                        SegmentationMembership,
+                        SegmentationMembership.message_id == Message.id,
+                    )
                     .join(
                         SnapshotMessageRevision,
                         SnapshotMessageRevision.message_id == Message.id,
@@ -1844,13 +1907,57 @@ class AnnotationWorkbenchService:
                     )
                     .outerjoin(Participant, Participant.id == Message.sender_id)
                     .where(
-                        EpisodeMessage.episode_id == episode_message.episode_id,
+                        SegmentationMembership.segmentation_run_id == segmentation_run_id,
+                        SegmentationMembership.episode_id == membership.episode_id,
+                        SegmentationMembership.revision_id == MessageRevision.id,
                         SnapshotMessageRevision.snapshot_id == annotation_set.snapshot_id,
                     )
-                    .order_by(EpisodeMessage.ordinal)
+                    .order_by(SegmentationMembership.ordinal)
                 )
             )
-            episode_size = len(episode_rows)
+            return membership.episode_id, rows
+
+        episode_message = self.session.scalar(
+            select(EpisodeMessage).where(EpisodeMessage.message_id == anchor.id)
+        )
+        if episode_message is None:
+            return None, []
+        rows = list(
+            self.session.execute(
+                select(Message, MessageRevision, Participant, EpisodeMessage.ordinal)
+                .join(EpisodeMessage, EpisodeMessage.message_id == Message.id)
+                .join(
+                    SnapshotMessageRevision,
+                    SnapshotMessageRevision.message_id == Message.id,
+                )
+                .join(
+                    MessageRevision,
+                    MessageRevision.id == SnapshotMessageRevision.revision_id,
+                )
+                .outerjoin(Participant, Participant.id == Message.sender_id)
+                .where(
+                    EpisodeMessage.episode_id == episode_message.episode_id,
+                    SnapshotMessageRevision.snapshot_id == annotation_set.snapshot_id,
+                )
+                .order_by(EpisodeMessage.ordinal)
+            )
+        )
+        return episode_message.episode_id, rows
+
+    def unit_context(self, unit_id: str, slot: str) -> dict[str, Any]:
+        if slot not in JUDGMENT_SLOTS:
+            raise ValueError("judgment slot must be A, B, or FINAL")
+        unit = self.session.get(AnnotationUnit, unit_id)
+        if unit is None:
+            raise LookupError("annotation unit not found")
+        annotation_set = self._set(unit.annotation_set_id)
+        anchor = self.session.get(Message, unit.object_id)
+        if anchor is None:
+            raise RuntimeError("annotation anchor message is missing")
+        context_rows: list[tuple[Message, MessageRevision, Participant | None, str]] = []
+        episode_id, episode_rows = self._reference_episode_rows(annotation_set, unit, anchor)
+        episode_size = len(episode_rows)
+        if episode_rows:
             anchor_index = next(
                 index for index, row in enumerate(episode_rows) if row[0].id == anchor.id
             )
@@ -1928,7 +2035,9 @@ class AnnotationWorkbenchService:
             "split": unit.split,
             "strata": unit.strata,
             "slot": slot,
-            "blind": slot in {"A", "B"},
+            "blind": slot in {"A", "B"}
+            or annotation_set.sampling_spec.get("judgment_protocol")
+            == "single_final_reference_v1",
             "anchor_message_id": anchor.id,
             "anchor_conversation_id": anchor.conversation_id,
             "anchor_revision_id": unit.revision_id,

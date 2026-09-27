@@ -1574,6 +1574,8 @@ def create_reference_pilot(
         return AnnotationWorkbenchService(session).create_reference_pilot(corpus_id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.post(
