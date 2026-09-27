@@ -44,6 +44,32 @@ def _risk(index: int, eligible: list[str]) -> RiskSet:
     )
 
 
+def test_receiver_event_population_excludes_policy_mismatches_for_all_consumers() -> None:
+    events = [
+        _event(1, sender="S", receiver="A"),
+        _event(2, sender="S", receiver="B"),
+    ]
+    risks = {
+        "source-1": _risk(1, ["A", "B"]),
+        "source-2": _risk(2, ["A"]),
+    }
+    risks["source-2"].observed_receiver_mismatch = True
+
+    population = NullModelEngine.receiver_event_population(events, risks, _opportunity())
+
+    assert population["event_ids"] == ["source-1"]
+    assert population["event_count"] == 1
+    assert population["source_event_count"] == 2
+    assert population["selection_exclusions"] == {
+        "observed_receiver_outside_proxy_risk_set": 1
+    }
+    assert population["mismatch_risk_set_ids"] == ["risk-2"]
+
+    family = StatisticalSynthesisService._dyad_family(events, risks, _opportunity())
+    assert family.population["event_ids"] == ["source-1"]
+    assert family.population["selection_exclusions"] == population["selection_exclusions"]
+
+
 def test_receiver_null_exact_oracle_and_rejection_sampler_share_legal_worlds() -> None:
     events = [
         _event(1, sender="S", receiver="A"),

@@ -11,7 +11,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .importers.base import ObservationBoundaryMetadata
+from .importers.base import MembershipHistoryMetadata, ObservationBoundaryMetadata
 from .importers.service import PARSERS
 from .models import (
     Conversation,
@@ -26,7 +26,7 @@ from .models import (
     new_id,
 )
 
-OBSERVATION_PROFILE_VERSION = "source-completeness-v2"
+OBSERVATION_PROFILE_VERSION = "source-completeness-v3"
 KNOWN = "KNOWN"
 UNKNOWN = "UNKNOWN"
 UNAVAILABLE = "UNAVAILABLE"
@@ -108,7 +108,12 @@ class ObservationCompletenessService:
             raise ValueError("conversation is not present in the selected snapshot")
 
         source = self._source_context(snapshot, conversation.id)
-        source_evidence, source_warnings, boundary_metadata = self._source_evidence(source)
+        (
+            source_evidence,
+            source_warnings,
+            boundary_metadata,
+            membership_metadata,
+        ) = self._source_evidence(source)
         lineage = self._source_lineage(snapshot, conversation, source)
         observed_start = messages[0].resolved_timestamp
         observed_end = messages[-1].resolved_timestamp
@@ -180,6 +185,9 @@ class ObservationCompletenessService:
             messages,
             platform=source.import_run.platform if source else None,
             source_evidence=source_evidence,
+            membership_metadata=membership_metadata,
+            observed_start=observed_start,
+            observed_end=observed_end,
         )
         profile_payload = {
             "observation_window_hash": window.content_hash,
@@ -283,16 +291,31 @@ class ObservationCompletenessService:
 
     def _source_evidence(
         self, source: SourceContext | None
-    ) -> tuple[dict[str, Any], list[str], ObservationBoundaryMetadata | None]:
+    ) -> tuple[
+        dict[str, Any],
+        list[str],
+        ObservationBoundaryMetadata | None,
+        MembershipHistoryMetadata | None,
+    ]:
         if source is None:
-            return {}, ["source_lineage_unknown_for_selected_conversation"], None
+            return {}, ["source_lineage_unknown_for_selected_conversation"], None, None
         warnings = list(source.import_run.warnings or [])
         path = Path(source.import_run.object_path)
         parser = PARSERS.get(source.import_run.platform)
         if parser is None:
-            return {}, [*warnings, "source_parser_unavailable_for_completeness_profile"], None
+            return (
+                {},
+                [*warnings, "source_parser_unavailable_for_completeness_profile"],
+                None,
+                None,
+            )
         if not path.exists():
-            return {}, [*warnings, "source_artifact_missing_for_completeness_profile"], None
+            return (
+                {},
+                [*warnings, "source_artifact_missing_for_completeness_profile"],
+                None,
+                None,
+            )
 
         metadata = parser.metadata(path)
 
@@ -335,6 +358,7 @@ class ObservationCompletenessService:
             },
             list(dict.fromkeys([*warnings, *metadata.warnings])),
             metadata.observation_boundary,
+            metadata.membership_history,
         )
 
     @classmethod
@@ -437,6 +461,9 @@ class ObservationCompletenessService:
         *,
         platform: str | None,
         source_evidence: dict[str, Any],
+        membership_metadata: MembershipHistoryMetadata | None,
+        observed_start: datetime,
+        observed_end: datetime,
     ) -> dict[str, dict[str, Any]]:
         external_ids = {message.external_id for message in messages}
         source_available = bool(source_evidence)
@@ -494,29 +521,15 @@ class ObservationCompletenessService:
             "source format has no edit structure",
         )
 
-        service_count = source_evidence.get("service_event_count") if source_available else None
-        if platform in {"telegram", "telegram_html"} and source_available:
-            join_leave_event_coverage = {
-                "status": UNKNOWN,
-                "service_event_count": service_count,
-                "basis": "service_events_preserved_but_join_leave_semantics_not_normalized",
-                "reason": (
-                    "membership-event completeness cannot be established from current "
-                    "parser output"
-                ),
-            }
-        elif platform in {"telegram", "telegram_html"}:
-            join_leave_event_coverage = self._unobserved_dimension(
-                UNKNOWN, "source evidence unavailable"
-            )
-        elif platform is None:
-            join_leave_event_coverage = self._unobserved_dimension(
-                UNKNOWN, "source format and lineage are unknown"
-            )
-        else:
-            join_leave_event_coverage = self._unobserved_dimension(
-                UNAVAILABLE, "source format has no normalized membership-event structure"
-            )
+        join_leave_event_coverage = self._membership_coverage(
+            messages,
+            platform=platform,
+            source_available=source_available,
+            source_evidence=source_evidence,
+            metadata=membership_metadata,
+            observed_start=observed_start,
+            observed_end=observed_end,
+        )
 
         unknown_count = sum(message.sender_id is None for message in messages)
         user_messages = [message for message in messages if message.message_type == "message"]
@@ -556,6 +569,153 @@ class ObservationCompletenessService:
             "reaction_coverage": reaction_coverage,
             "edit_coverage": edit_coverage,
             "timestamp_confidence": timestamp_confidence,
+        }
+
+    @classmethod
+    def _membership_coverage(
+        cls,
+        messages: list[Message],
+        *,
+        platform: str | None,
+        source_available: bool,
+        source_evidence: dict[str, Any],
+        metadata: MembershipHistoryMetadata | None,
+        observed_start: datetime,
+        observed_end: datetime,
+    ) -> dict[str, Any]:
+        service_count = source_evidence.get("service_event_count") if source_available else None
+        if metadata is None or not metadata.complete_and_trustworthy:
+            if platform in {"telegram", "telegram_html"} and source_available:
+                return {
+                    "status": UNKNOWN,
+                    "service_event_count": service_count,
+                    "basis": "service_events_preserved_but_join_leave_semantics_not_normalized",
+                    "reason": (
+                        "membership-event completeness cannot be established from current "
+                        "parser output"
+                    ),
+                }
+            if platform in {"telegram", "telegram_html"}:
+                return cls._unobserved_dimension(UNKNOWN, "source evidence unavailable")
+            if platform is None:
+                return cls._unobserved_dimension(
+                    UNKNOWN, "source format and lineage are unknown"
+                )
+            return cls._unobserved_dimension(
+                UNAVAILABLE, "source format has no normalized membership-event structure"
+            )
+
+        if not source_available:
+            return cls._unobserved_dimension(
+                UNKNOWN, "declared membership history cannot be verified without source evidence"
+            )
+        if (
+            not metadata.basis
+            or metadata.coverage_start_at is None
+            or metadata.coverage_end_at is None
+        ):
+            return cls._unobserved_dimension(
+                UNKNOWN, "trustworthy membership history is missing basis or coverage bounds"
+            )
+
+        start = cls._aware(metadata.coverage_start_at)
+        end = cls._aware(metadata.coverage_end_at)
+        if start > end:
+            return cls._unobserved_dimension(
+                UNKNOWN, "trustworthy membership history has an invalid coverage interval"
+            )
+        initial_external_ids = list(metadata.initial_member_external_ids)
+        if any(not item for item in initial_external_ids) or len(initial_external_ids) != len(
+            set(initial_external_ids)
+        ):
+            return cls._unobserved_dimension(
+                UNKNOWN, "trustworthy membership history has invalid initial member identities"
+            )
+
+        source_orders = [event.source_order for event in metadata.events]
+        if any(order < 0 for order in source_orders) or len(source_orders) != len(
+            set(source_orders)
+        ):
+            return cls._unobserved_dimension(
+                UNKNOWN, "trustworthy membership history requires unique nonnegative source order"
+            )
+        normalized_events = sorted(
+            metadata.events,
+            key=lambda event: (cls._aware(event.occurred_at), event.source_order),
+        )
+        active = set(initial_external_ids)
+        for event in normalized_events:
+            event_at = cls._aware(event.occurred_at)
+            if event.action not in {"JOIN", "LEAVE"} or not event.participant_external_id:
+                return cls._unobserved_dimension(
+                    UNKNOWN, "trustworthy membership history contains an invalid event"
+                )
+            if event_at < start or event_at > end:
+                return cls._unobserved_dimension(
+                    UNKNOWN, "trustworthy membership event falls outside declared coverage"
+                )
+            if event.action == "JOIN":
+                if event.participant_external_id in active:
+                    return cls._unobserved_dimension(
+                        UNKNOWN, "trustworthy membership history contains an inconsistent join"
+                    )
+                active.add(event.participant_external_id)
+            else:
+                if event.participant_external_id not in active:
+                    return cls._unobserved_dimension(
+                        UNKNOWN, "trustworthy membership history contains an inconsistent leave"
+                    )
+                active.remove(event.participant_external_id)
+
+        resolved_by_external: dict[str, str] = {}
+        conflicts: set[str] = set()
+        for message in messages:
+            external_id = message.raw_metadata.get("sender_external_id")
+            if not isinstance(external_id, str) or not external_id or message.sender_id is None:
+                continue
+            prior = resolved_by_external.get(external_id)
+            if prior is not None and prior != message.sender_id:
+                conflicts.add(external_id)
+            else:
+                resolved_by_external[external_id] = message.sender_id
+        for external_id in conflicts:
+            resolved_by_external.pop(external_id, None)
+
+        all_external_ids = set(initial_external_ids) | {
+            event.participant_external_id for event in normalized_events
+        }
+        unresolved = sorted(all_external_ids - set(resolved_by_external))
+        serialized_events = [
+            {
+                "participant_external_id": event.participant_external_id,
+                "participant_id": resolved_by_external.get(event.participant_external_id),
+                "action": event.action,
+                "occurred_at": cls._iso(cls._aware(event.occurred_at)),
+                "source_order": event.source_order,
+                "source_external_id": event.source_external_id,
+            }
+            for event in normalized_events
+        ]
+        return {
+            "status": KNOWN,
+            "basis": metadata.basis,
+            "coverage_start_at": cls._iso(start),
+            "coverage_end_at": cls._iso(end),
+            "covers_observation_window": (
+                start <= cls._aware(observed_start) and end >= cls._aware(observed_end)
+            ),
+            "initial_members": [
+                {
+                    "participant_external_id": external_id,
+                    "participant_id": resolved_by_external.get(external_id),
+                }
+                for external_id in sorted(initial_external_ids)
+            ],
+            "events": serialized_events,
+            "event_count": len(serialized_events),
+            "unresolved_member_external_ids": unresolved,
+            "unresolved_member_reference_count": len(unresolved),
+            "tie_policy": "membership_events_require_strictly_pre_event_timestamp",
         }
 
     @staticmethod

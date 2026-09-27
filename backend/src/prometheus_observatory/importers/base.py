@@ -56,6 +56,25 @@ class ObservationBoundaryMetadata:
 
 
 @dataclass(slots=True)
+class MembershipEventMetadata:
+    participant_external_id: str
+    action: str
+    occurred_at: datetime
+    source_order: int
+    source_external_id: str | None = None
+
+
+@dataclass(slots=True)
+class MembershipHistoryMetadata:
+    complete_and_trustworthy: bool = False
+    basis: str | None = None
+    coverage_start_at: datetime | None = None
+    coverage_end_at: datetime | None = None
+    initial_member_external_ids: list[str] = field(default_factory=list)
+    events: list[MembershipEventMetadata] = field(default_factory=list)
+
+
+@dataclass(slots=True)
 class ConversationMetadata:
     external_id: str
     title: str
@@ -64,6 +83,9 @@ class ConversationMetadata:
     warnings: list[str] = field(default_factory=list)
     observation_boundary: ObservationBoundaryMetadata = field(
         default_factory=ObservationBoundaryMetadata
+    )
+    membership_history: MembershipHistoryMetadata = field(
+        default_factory=MembershipHistoryMetadata
     )
 
 

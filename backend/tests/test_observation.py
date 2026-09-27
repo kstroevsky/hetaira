@@ -201,7 +201,7 @@ def test_trustworthy_source_boundary_controls_censoring_and_prior_history(
     )
     window = artifacts.window
 
-    assert artifacts.profile.profile_version == "source-completeness-v2"
+    assert artifacts.profile.profile_version == "source-completeness-v3"
     assert window.export_cutoff_status == "KNOWN"
     assert ObservationCompletenessService._aware(window.export_cutoff_at) == cutoff
     assert ObservationCompletenessService._aware(window.censor_at) == cutoff

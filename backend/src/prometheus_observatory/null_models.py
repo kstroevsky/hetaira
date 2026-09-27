@@ -113,6 +113,27 @@ class NullModelEngine:
         return ordered, dict(excluded), mismatch_risk_set_ids, opportunity
 
     @classmethod
+    def receiver_event_population(
+        cls,
+        events: list[dict[str, Any]],
+        risk_sets: dict[str, RiskSet],
+        opportunity_set: OpportunitySet,
+    ) -> dict[str, Any]:
+        ordered, excluded, mismatch_risk_set_ids, opportunity = cls._eligible_receiver_events(
+            events, risk_sets, opportunity_set
+        )
+        return {
+            "event_population": "opportunity_eligible_explicit_reply_events",
+            "source_event_population": "source_native_explicit_reply_events",
+            "source_event_count": len(events),
+            "event_ids": [event.event_id for event in ordered],
+            "event_count": len(ordered),
+            "selection_exclusions": excluded,
+            "mismatch_risk_set_ids": mismatch_risk_set_ids,
+            "opportunity": opportunity,
+        }
+
+    @classmethod
     def receiver_worlds(
         cls,
         events: list[dict[str, Any]],

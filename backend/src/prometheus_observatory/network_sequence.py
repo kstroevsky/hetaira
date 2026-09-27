@@ -64,7 +64,7 @@ from .recovery_bindings import validated_engine_recovery_binding
 from .segmentation import SnapshotSegmentationService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "network-sequence-dynamics@0.13.0"
+ANALYSIS_VERSION = "network-sequence-dynamics@0.14.0"
 NETWORK_POPULATION_SELECTOR_VERSION = "network-sequence-message-population@1"
 COMMUNITY_RECOVERY_ENGINE = "community"
 COMMUNITY_LINEAGE_POLICY_VERSION = "community-lineage-policy@0.1.0"
@@ -347,8 +347,10 @@ class NetworkSequenceService:
         population_dependency = population_service.payload(population_manifest.id)
         reply_events = self._reply_events(snapshot.id, messages)
         risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
-        motif_family = self._motif_family(reply_events, opportunity_set)
-        receiver_gof_family = self._receiver_gof_family(reply_events, opportunity_set)
+        motif_family = self._motif_family(reply_events, risk_sets, opportunity_set)
+        receiver_gof_family = self._receiver_gof_family(
+            reply_events, risk_sets, opportunity_set
+        )
         sequence_rows = self._sequence_rows(snapshot.id, foundation.id, segmentation.id)
         sequence_family = self._sequence_family(
             foundation.id,
@@ -1186,15 +1188,17 @@ class NetworkSequenceService:
     @staticmethod
     def _motif_family(
         replies: list[dict[str, Any]],
+        risk_sets: dict[str, RiskSet],
         opportunity_set,
     ) -> HypothesisFamily:
+        inferential_population = NullModelEngine.receiver_event_population(
+            replies, risk_sets, opportunity_set
+        )
         return make_hypothesis_family(
-            family_key="network-motifs@1",
+            family_key="network-motifs@2",
             population={
-                "event_population": "source_native_explicit_reply_events",
+                **inferential_population,
                 "event_selector_version": "explicit-reply-source-events@1",
-                "event_ids": sorted(event["source"]["id"] for event in replies),
-                "event_count": len(replies),
                 "opportunity_set_id": opportunity_set.id,
                 "opportunity_set_hash": opportunity_set.content_hash,
                 "opportunity_policy": opportunity_set.policy,
@@ -1366,8 +1370,12 @@ class NetworkSequenceService:
     @staticmethod
     def _receiver_gof_family(
         replies: list[dict[str, Any]],
+        risk_sets: dict[str, RiskSet],
         opportunity_set,
     ) -> HypothesisFamily:
+        inferential_population = NullModelEngine.receiver_event_population(
+            replies, risk_sets, opportunity_set
+        )
         metrics = [
             ("total_degree_variance", "Total-degree variance"),
             ("reciprocal_dyads", "Reciprocal dyads"),
@@ -1375,11 +1383,9 @@ class NetworkSequenceService:
             ("receiver_hhi", "Receiver concentration (HHI)"),
         ]
         return make_hypothesis_family(
-            family_key="receiver-choice-gof@1",
+            family_key="receiver-choice-gof@2",
             population={
-                "event_population": "source_native_explicit_reply_events",
-                "event_ids": sorted(event["source"]["id"] for event in replies),
-                "event_count": len(replies),
+                **inferential_population,
                 "opportunity_set_id": opportunity_set.id,
                 "opportunity_set_hash": opportunity_set.content_hash,
                 "conditioning": [

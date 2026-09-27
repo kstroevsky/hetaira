@@ -5,7 +5,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 36, "PARTIAL": 1}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 37}
     feature_dependencies = next(record for record in inventory.children if record.id == "RUN-01-B1")
     assert feature_dependencies.implementation_state == "IMPLEMENTED"
     assert feature_dependencies.evaluation_state == "UNEVALUATED"
@@ -38,8 +38,14 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert observation.implementation_state == "IMPLEMENTED"
     assert observation.evaluation_state == "UNEVALUATED"
     assert observation.promotion_state == "PROVISIONAL"
-    assert observation.producer == "hetaira.source-completeness.v2"
+    assert observation.producer == "hetaira.source-completeness.v3"
     assert "trust-gated documented export boundaries" in observation.configuration
+    opportunity = next(record for record in inventory.children if record.id == "OBS-02-B1")
+    assert opportunity.implementation_state == "IMPLEMENTED"
+    assert opportunity.evaluation_state == "UNEVALUATED"
+    assert opportunity.promotion_state == "PROVISIONAL"
+    assert opportunity.producer == "hetaira.opportunity-policy.v2"
+    assert "trustworthy pre-event membership" in opportunity.configuration
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.implementation_state == "IMPLEMENTED"
@@ -251,7 +257,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert network_lab.evaluation_state == "UNEVALUATED"
     assert network_lab.promotion_state == "PROVISIONAL"
     assert network_lab.audit_ids == ["AUD-10", "AUD-19", "AUD-20", "AUD-21"]
-    assert network_lab.producer == "network-sequence-dynamics@0.12.0"
+    assert network_lab.producer == "network-sequence-dynamics@0.14.0"
     assert network_lab.dependencies == ["RUN-02-B1", "OBS-02-B1", "STAT-02-C1", "LAB-01-D1"]
     validity = next(record for record in inventory.children if record.id == "UI-01-A")
     assert validity.implementation_state == "IMPLEMENTED"

@@ -380,11 +380,12 @@ def capability_inventory() -> CapabilityInventory:
                 "GET /api/source-completeness-profiles/{profile_id}",
             ],
             tests=["test_observation.py", "test_opportunities.py", "test_knowledge_flow.py"],
-            producer="hetaira.source-completeness.v2",
+            producer="hetaira.source-completeness.v3",
             configuration=(
                 "snapshot conversation membership; ancestral source lineage; trust-gated "
                 "documented export boundaries with conservative last-observed fallback; pinned "
-                "coverage effects propagated to opportunity and knowledge-flow denominators"
+                "coverage effects propagated to opportunity and knowledge-flow denominators; "
+                "trust-gated complete membership-history intervals retain unresolved identities"
             ),
             dependencies=["RUN-03-B1"],
             tranche="B",
@@ -405,26 +406,32 @@ def capability_inventory() -> CapabilityInventory:
             ),
             implementation_evidence=[
                 "opportunities.py",
+                "null_models.py receiver_event_population",
                 "interaction_dynamics.py@0.2.0",
                 "statistical_synthesis.py@0.2.0",
+                "network_sequence.py receiver-choice families",
                 "f7a8b9c0d1e2",
                 "POST /api/corpora/{corpus_id}/opportunity-sets",
                 "GET /api/opportunity-sets/{opportunity_set_id}/risk-sets",
             ],
             tests=[
                 "test_opportunities.py",
+                "test_null_models.py",
                 "test_interaction_dynamics.py",
                 "test_statistical_synthesis.py",
+                "test_network_sequence.py",
             ],
-            producer="hetaira.opportunity-policy.v1",
+            producer="hetaira.opportunity-policy.v2",
             configuration=(
-                "strict prior participation proxy; equal timestamps excluded from prior history; "
-                "optional frozen recent-activity sensitivity"
+                "trustworthy pre-event membership when available with event-local coverage; "
+                "strict prior participation fallback; equal timestamps excluded from causal "
+                "history; optional frozen recent-activity sensitivity; receiver mismatches "
+                "excluded from shared inferential event populations"
             ),
             dependencies=["OBS-01-B1", "RUN-02-B1"],
             tranche="B",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,
@@ -1490,7 +1497,7 @@ def capability_inventory() -> CapabilityInventory:
             implementation_evidence=[
                 "network_sequence.py community_lineage",
                 "network_sequence.py dialogue-sequence-inference@2",
-                "network_sequence.py receiver-choice-gof@1",
+                "network_sequence.py receiver-choice-gof@2",
                 "recovery_bindings.py production RecoveryReport binding",
                 "null_models.py opportunity-uniform-receiver-choice-gof-v1",
                 "recovery_lab.py community-planted-churn lineage recovery",
@@ -1502,7 +1509,7 @@ def capability_inventory() -> CapabilityInventory:
                 "test_recovery_lab.py",
                 "NetworkSequenceWorkbench.test.tsx",
             ],
-            producer="network-sequence-dynamics@0.12.0",
+            producer="network-sequence-dynamics@0.14.0",
             configuration=(
                 "adjacent-month Hungarian maximum-overlap alignment with full overlap matrices, "
                 "explicit ambiguous/zero-overlap lineage, split/merge and membership-change "

@@ -50,7 +50,7 @@ from .opportunities import OpportunityService
 from .populations import PopulationManifestService, PopulationMember
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "statistical-synthesis@0.8.0"
+ANALYSIS_VERSION = "statistical-synthesis@0.9.0"
 STATISTICAL_POPULATION_SELECTOR_VERSION = "statistical-synthesis-message-population@1"
 
 
@@ -332,9 +332,11 @@ class StatisticalSynthesisService:
         risk_sets: dict[str, RiskSet],
         opportunity_set: OpportunitySet,
     ) -> HypothesisFamily:
+        inferential_population = NullModelEngine.receiver_event_population(
+            events, risk_sets, opportunity_set
+        )
+        inferential_event_ids = set(inferential_population["event_ids"])
         exposure = Counter()
-        selected_event_ids: list[str] = []
-        excluded = Counter()
         for event in sorted(
             events,
             key=lambda item: (
@@ -344,29 +346,17 @@ class StatisticalSynthesisService:
             ),
         ):
             source = event["source"]
-            risk_set = risk_sets.get(source["id"])
-            if risk_set is None:
-                excluded["missing_shared_risk_set"] += 1
+            if source["id"] not in inferential_event_ids:
                 continue
-            if risk_set.opportunity_set_id != opportunity_set.id:
-                excluded["risk_set_from_different_opportunity_set"] += 1
-                continue
-            if risk_set.exclusion_reason is not None:
-                excluded[risk_set.exclusion_reason.casefold()] += 1
-                continue
+            risk_set = risk_sets[source["id"]]
             sender_id = source["sender_id"]
             if not sender_id:
-                excluded["unresolved_sender"] += 1
-                continue
+                raise RuntimeError("inferential receiver event unexpectedly has unresolved sender")
             eligible_receivers = sorted(
                 receiver_id
                 for receiver_id in set(risk_set.eligible_receiver_ids)
                 if receiver_id != sender_id
             )
-            if not eligible_receivers:
-                excluded["no_eligible_receivers"] += 1
-                continue
-            selected_event_ids.append(source["id"])
             for receiver_id in eligible_receivers:
                 exposure[(sender_id, receiver_id)] += 1
 
@@ -387,13 +377,10 @@ class StatisticalSynthesisService:
                 )
             )
         return make_hypothesis_family(
-            family_key="dyad-receiver-counts@1",
+            family_key="dyad-receiver-counts@2",
             population={
-                "event_population": "source_native_explicit_reply_events",
+                **inferential_population,
                 "event_selector_version": "explicit-reply-source-events@1",
-                "event_ids": selected_event_ids,
-                "event_count": len(selected_event_ids),
-                "selection_exclusions": dict(sorted(excluded.items())),
                 "opportunity_set_id": opportunity_set.id,
                 "opportunity_set_hash": opportunity_set.content_hash,
                 "opportunity_policy": opportunity_set.policy,
@@ -590,7 +577,7 @@ class StatisticalSynthesisService:
             "opportunity_set_hash": opportunity_set.content_hash,
             "policy": opportunity_set.policy,
             "policy_version": opportunity_set.policy_version,
-            "estimand": "reply_by_participant_observed_before_focal_message",
+            "estimand": "reply_by_event_time_eligible_participant",
             "observed_replies_outside_estimand": replies_outside_estimand,
         }
         non_events = len(rows) - positives

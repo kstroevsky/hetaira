@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.importers import ImportService
+from prometheus_observatory.importers.base import (
+    MembershipEventMetadata,
+    MembershipHistoryMetadata,
+)
+from prometheus_observatory.importers.service import PARSERS
 from prometheus_observatory.models import Conversation, Corpus, Message, RiskSet
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.opportunities import OpportunityPolicy, OpportunityService
@@ -95,6 +101,10 @@ def test_observed_history_excludes_future_and_equal_time_participants(
 
     assert by_external["1"].eligible_receiver_ids == []
     assert by_external["2"].eligible_receiver_ids == []
+    assert by_external["1"].response_opportunity is False
+    assert by_external["1"].choice_informative is False
+    assert by_external["2"].response_opportunity is False
+    assert by_external["2"].choice_informative is False
     assert by_external["3"].eligible_receiver_ids == sorted(
         [by_external["1"].sender_id, by_external["2"].sender_id]
     )
@@ -104,6 +114,37 @@ def test_observed_history_excludes_future_and_equal_time_participants(
     assert opportunity.configuration["timestamp_tie_history_policy"] == (
         "STRICTLY_EARLIER_TIMESTAMP_ONLY"
     )
+
+
+def test_single_choice_risk_set_is_preserved_as_uninformative_denominator(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus = make_corpus(db_session)
+    imported = import_payload(
+        db_session,
+        tmp_path,
+        corpus,
+        {
+            "id": "denominators",
+            "name": "Denominators",
+            "messages": [
+                message(1, "2026-01-01T10:00:00+00:00", "a"),
+                message(2, "2026-01-01T10:01:00+00:00", "b"),
+                message(3, "2026-01-01T10:02:00+00:00", "c"),
+            ],
+        },
+        name="denominators.json",
+    )
+    service = OpportunityService(db_session)
+    opportunity = service.build(imported.snapshot_id)
+    rows = service.risk_sets(opportunity.id)
+
+    assert [row.eligible_receiver_count for row in rows] == [0, 1, 2]
+    assert [row.response_opportunity for row in rows] == [False, True, True]
+    assert [row.choice_informative for row in rows] == [False, False, True]
+    assert opportunity.risk_set_count == 3
+    assert opportunity.response_opportunity_count == 2
+    assert opportunity.choice_informative_count == 1
 
 
 def test_history_is_scoped_to_conversation(db_session: Session, tmp_path: Path) -> None:
@@ -278,12 +319,111 @@ def test_recent_activity_is_a_distinct_frozen_sensitivity_policy(
 
     assert baseline.id != sensitivity.id
     assert baseline.content_hash != sensitivity.content_hash
-    assert baseline.policy == "OBSERVED_STRICT_PRIOR_PARTICIPATION"
-    assert sensitivity.policy == "OBSERVED_RECENT_ACTIVITY"
+    assert baseline.policy == "MEMBERSHIP_AWARE_WITH_OBSERVED_HISTORY_FALLBACK"
+    assert sensitivity.policy == "MEMBERSHIP_AWARE_RECENT_ACTIVITY_SENSITIVITY"
     assert sensitivity.configuration["recent_activity_seconds"] == 7200
+    assert baseline_last.eligibility_basis == "OBSERVED_STRICT_PRIOR_PARTICIPATION"
+    assert sensitivity_last.eligibility_basis == "OBSERVED_RECENT_ACTIVITY"
     assert baseline_last.eligible_receiver_count == 2
     assert sensitivity_last.eligible_receiver_count == 1
     assert set(sensitivity_last.eligible_receiver_ids) < set(baseline_last.eligible_receiver_ids)
+
+
+def test_trustworthy_membership_history_drives_event_time_risk_sets(
+    db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original_parser = PARSERS["telegram"]
+
+    class TrustedMembershipParser:
+        platform = "telegram"
+
+        def metadata(self, path: Path):
+            metadata = original_parser.metadata(path)
+            metadata.membership_history = MembershipHistoryMetadata(
+                complete_and_trustworthy=True,
+                basis="source_native_membership_ledger",
+                coverage_start_at=datetime(2026, 1, 1, 9, 0, tzinfo=UTC),
+                coverage_end_at=datetime(2026, 1, 1, 11, 0, tzinfo=UTC),
+                initial_member_external_ids=["a", "b", "ghost"],
+                events=[
+                    MembershipEventMetadata(
+                        participant_external_id="c",
+                        action="JOIN",
+                        occurred_at=datetime(2026, 1, 1, 10, 2, tzinfo=UTC),
+                        source_order=0,
+                        source_external_id="join-c",
+                    ),
+                    MembershipEventMetadata(
+                        participant_external_id="b",
+                        action="LEAVE",
+                        occurred_at=datetime(2026, 1, 1, 10, 4, tzinfo=UTC),
+                        source_order=1,
+                        source_external_id="leave-b",
+                    ),
+                ],
+            )
+            return metadata
+
+        def iter_messages(self, path: Path):
+            yield from original_parser.iter_messages(path)
+
+    monkeypatch.setitem(PARSERS, "telegram", TrustedMembershipParser())
+    corpus = make_corpus(db_session)
+    imported = import_payload(
+        db_session,
+        tmp_path,
+        corpus,
+        {
+            "id": "membership",
+            "name": "Membership",
+            "messages": [
+                message(1, "2026-01-01T10:00:00+00:00", "a"),
+                message(2, "2026-01-01T10:01:00+00:00", "b"),
+                message(3, "2026-01-01T10:02:00+00:00", "a"),
+                message(4, "2026-01-01T10:03:00+00:00", "c"),
+                message(5, "2026-01-01T10:04:00+00:00", "a"),
+                message(6, "2026-01-01T10:05:00+00:00", "a"),
+            ],
+        },
+        name="membership.json",
+    )
+    service = OpportunityService(db_session)
+    opportunity = service.build(imported.snapshot_id)
+    rows = {
+        db_session.get(Message, row.event_message_id).external_id: row
+        for row in service.risk_sets(opportunity.id)
+    }
+    sender_ids = {
+        db_session.get(Message, row.event_message_id).external_id: row.sender_id
+        for row in service.risk_sets(opportunity.id)
+    }
+
+    assert rows["1"].eligible_receiver_ids == [sender_ids["2"]]
+    assert rows["2"].eligible_receiver_ids == [sender_ids["1"]]
+    assert rows["3"].eligible_receiver_ids == [sender_ids["2"]]
+    assert set(rows["4"].eligible_receiver_ids) == {sender_ids["1"], sender_ids["2"]}
+    assert set(rows["5"].eligible_receiver_ids) == {sender_ids["2"], sender_ids["4"]}
+    assert rows["6"].eligible_receiver_ids == [sender_ids["4"]]
+    assert all(row.eligibility_basis == "TRUSTWORTHY_MEMBERSHIP_HISTORY" for row in rows.values())
+    assert all(row.uncertainty["known_membership_history_used"] for row in rows.values())
+    assert all(not row.uncertainty["eligibility_is_proxy"] for row in rows.values())
+    assert rows["3"].uncertainty["timestamp_tie_history_policy"] == (
+        "equal_timestamp_events_are_not_prior_history"
+    )
+
+    coverage = service.payload(opportunity.id)["observation_coverage"]
+    profile = next(iter(coverage["profiles"].values()))
+    assert profile["membership_event_coverage_status"] == "KNOWN"
+    assert profile["membership_history_basis"] == "source_native_membership_ledger"
+    assert profile["membership_covers_observation_window"] is True
+    assert profile["membership_unresolved_member_reference_count"] == 1
+    assert all(
+        row.uncertainty["membership_unresolved_member_reference_count"] == 1
+        for row in rows.values()
+    )
+    assert coverage["denominator_effects"]["person_level_opportunity"][
+        "conversations_with_trustworthy_membership_coverage"
+    ] == 1
 
 
 def test_opportunity_set_is_idempotent_pageable_and_immutable(

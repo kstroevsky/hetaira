@@ -27,7 +27,13 @@ from .observation import ObservationCompletenessService
 INTERPERSONAL_RECEIVER_ESTIMAND = "INTERPERSONAL_RECEIVER_OPPORTUNITY"
 OBSERVED_PRIOR_POLICY = "OBSERVED_STRICT_PRIOR_PARTICIPATION"
 OBSERVED_RECENT_POLICY = "OBSERVED_RECENT_ACTIVITY"
-OPPORTUNITY_POLICY_VERSION = "opportunity-policy-v1"
+MEMBERSHIP_AWARE_POLICY = "MEMBERSHIP_AWARE_WITH_OBSERVED_HISTORY_FALLBACK"
+MEMBERSHIP_AWARE_RECENT_POLICY = "MEMBERSHIP_AWARE_RECENT_ACTIVITY_SENSITIVITY"
+TRUSTWORTHY_MEMBERSHIP_BASIS = "TRUSTWORTHY_MEMBERSHIP_HISTORY"
+TRUSTWORTHY_MEMBERSHIP_RECENT_BASIS = (
+    "TRUSTWORTHY_MEMBERSHIP_WITH_RECENT_ACTIVITY_SENSITIVITY"
+)
+OPPORTUNITY_POLICY_VERSION = "opportunity-policy-v2"
 
 
 @dataclass(frozen=True)
@@ -43,7 +49,11 @@ class OpportunityPolicy:
 
     @property
     def policy(self) -> str:
-        return OBSERVED_RECENT_POLICY if self.recent_activity_seconds else OBSERVED_PRIOR_POLICY
+        return (
+            MEMBERSHIP_AWARE_RECENT_POLICY
+            if self.recent_activity_seconds
+            else MEMBERSHIP_AWARE_POLICY
+        )
 
     def configuration(self) -> dict[str, Any]:
         return {
@@ -51,9 +61,22 @@ class OpportunityPolicy:
             "policy": self.policy,
             "policy_version": OPPORTUNITY_POLICY_VERSION,
             "recent_activity_seconds": self.recent_activity_seconds,
+            "eligibility_priority": [
+                TRUSTWORTHY_MEMBERSHIP_BASIS,
+                OBSERVED_PRIOR_POLICY,
+            ],
+            "recent_activity_semantics": (
+                "NAMED_SENSITIVITY_INTERSECTION"
+                if self.recent_activity_seconds is not None
+                else "DISABLED"
+            ),
             "self_receiver_policy": "EXCLUDE_FOR_INTERPERSONAL_ESTIMAND",
             "unresolved_actor_policy": "EXCLUDE_FROM_PERSON_LEVEL_OPPORTUNITY",
             "timestamp_tie_history_policy": "STRICTLY_EARLIER_TIMESTAMP_ONLY",
+            "membership_override_policy": "REQUIRE_TRUSTWORTHY_PRE_EVENT_EVIDENCE",
+            "observed_receiver_mismatch_policy": "REPORT_AND_EXCLUDE_FROM_INFERENTIAL_FITS",
+            "choice_information_policy": "PRESERVE_EMPTY_AND_SINGLE_CHOICE_AS_UNINFORMATIVE",
+            "cross_conversation_history": "NONE",
             "stable_processing_order": [
                 "conversation_id",
                 "resolved_timestamp",
@@ -76,6 +99,36 @@ class _ObservedReceiver:
     target_message_id: str | None
     receiver_id: str | None
     ambiguous: bool = False
+
+
+@dataclass
+class _MembershipCursor:
+    coverage_start_at: datetime
+    coverage_end_at: datetime
+    basis: str
+    active_external_ids: set[str]
+    participant_ids: dict[str, str]
+    events: list[tuple[datetime, int, str, str]]
+    unresolved_member_reference_count: int
+    index: int = 0
+
+    def eligible_at(self, event_at: datetime) -> list[str] | None:
+        if event_at < self.coverage_start_at or event_at > self.coverage_end_at:
+            return None
+        while self.index < len(self.events) and self.events[self.index][0] < event_at:
+            _occurred_at, _source_order, external_id, action = self.events[self.index]
+            if action == "JOIN":
+                self.active_external_ids.add(external_id)
+            else:
+                self.active_external_ids.discard(external_id)
+            self.index += 1
+        return sorted(
+            {
+                participant_id
+                for external_id in self.active_external_ids
+                if (participant_id := self.participant_ids.get(external_id)) is not None
+            }
+        )
 
 
 class OpportunityService:
@@ -120,7 +173,7 @@ class OpportunityService:
         if not events:
             raise ValueError("selected snapshot has no message events")
         observed_receivers = self._observed_receivers(snapshot.id)
-        profile_ids, profile_hashes, profile_statuses = self._observation_profiles(
+        profile_ids, profile_hashes, membership_coverage = self._observation_profiles(
             snapshot, events
         )
         risk_records = self._risk_records(
@@ -129,7 +182,7 @@ class OpportunityService:
             selected_policy,
             profile_ids,
             profile_hashes,
-            profile_statuses,
+            membership_coverage,
         )
         configuration = selected_policy.configuration()
         canonical_risk_records = [
@@ -277,6 +330,19 @@ class OpportunityService:
                 "observation_window_id": window.id,
                 "observation_window_hash": window.content_hash,
                 "membership_event_coverage_status": membership_status,
+                "membership_history_basis": profile.join_leave_event_coverage.get("basis"),
+                "membership_coverage_start_at": profile.join_leave_event_coverage.get(
+                    "coverage_start_at"
+                ),
+                "membership_coverage_end_at": profile.join_leave_event_coverage.get(
+                    "coverage_end_at"
+                ),
+                "membership_covers_observation_window": profile.join_leave_event_coverage.get(
+                    "covers_observation_window"
+                ),
+                "membership_unresolved_member_reference_count": (
+                    profile.join_leave_event_coverage.get("unresolved_member_reference_count")
+                ),
                 "missing_reply_targets_status": reply_status,
                 "known_missing_reply_target_count": missing_target_count,
                 "unresolved_user_sender_count": unknown_sender_count,
@@ -296,9 +362,12 @@ class OpportunityService:
                 "person_level_opportunity": {
                     "eligibility_policy": opportunity_set.policy,
                     "conversations_without_known_membership_coverage": membership_unknown,
+                    "conversations_with_trustworthy_membership_coverage": (
+                        len(profiles) - membership_unknown
+                    ),
                     "effect": (
-                        "eligibility_uses_declared_opportunity_policy_and_retains_membership_"
-                        "coverage_uncertainty"
+                        "trustworthy_event_time_membership_is_used_inside_its_declared_interval;_"
+                        "otherwise_the_declared_observed_history_proxy_is_used"
                     ),
                 },
                 "explicit_reply_endpoints": {
@@ -420,20 +489,18 @@ class OpportunityService:
 
     def _observation_profiles(
         self, snapshot: CorpusSnapshot, events: list[_MessageEvent]
-    ) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    ) -> tuple[dict[str, str], dict[str, str], dict[str, dict[str, Any]]]:
         conversation_ids = sorted({event.conversation_id for event in events})
         service = ObservationCompletenessService(self.session)
         profile_ids: dict[str, str] = {}
         profile_hashes: dict[str, str] = {}
-        statuses: dict[str, str] = {}
+        membership_coverage: dict[str, dict[str, Any]] = {}
         for conversation_id in conversation_ids:
             artifacts = service.build(snapshot.id, conversation_id)
             profile_ids[conversation_id] = artifacts.profile.id
             profile_hashes[conversation_id] = artifacts.profile.content_hash
-            statuses[conversation_id] = artifacts.profile.join_leave_event_coverage.get(
-                "status", "UNKNOWN"
-            )
-        return profile_ids, profile_hashes, statuses
+            membership_coverage[conversation_id] = artifacts.profile.join_leave_event_coverage
+        return profile_ids, profile_hashes, membership_coverage
 
     def _risk_records(
         self,
@@ -442,7 +509,7 @@ class OpportunityService:
         policy: OpportunityPolicy,
         profile_ids: dict[str, str],
         profile_hashes: dict[str, str],
-        membership_statuses: dict[str, str],
+        membership_coverage: dict[str, dict[str, Any]],
     ) -> list[dict[str, Any]]:
         records: list[dict[str, Any]] = []
         by_conversation: dict[str, list[_MessageEvent]] = defaultdict(list)
@@ -452,6 +519,8 @@ class OpportunityService:
         ordinal = 0
         for conversation_id in sorted(by_conversation):
             conversation_events = by_conversation[conversation_id]
+            coverage = membership_coverage[conversation_id]
+            membership_cursor = self._membership_cursor(coverage)
             last_seen: dict[str, datetime] = {}
             index = 0
             while index < len(conversation_events):
@@ -464,17 +533,57 @@ class OpportunityService:
                     tied.append(conversation_events[index])
                     index += 1
                 for event in tied:
-                    eligible = self._eligible_receivers(last_seen, event, policy)
+                    membership_eligible = (
+                        membership_cursor.eligible_at(event.event_at)
+                        if membership_cursor is not None
+                        else None
+                    )
+                    known_membership_used = membership_eligible is not None
+                    if known_membership_used:
+                        eligible = [
+                            participant_id
+                            for participant_id in membership_eligible
+                            if participant_id != event.sender_id
+                        ]
+                        eligibility_basis = TRUSTWORTHY_MEMBERSHIP_BASIS
+                        if policy.recent_activity_seconds is not None:
+                            eligible = self._recent_activity_intersection(
+                                eligible, last_seen, event, policy.recent_activity_seconds
+                            )
+                            eligibility_basis = TRUSTWORTHY_MEMBERSHIP_RECENT_BASIS
+                    else:
+                        eligible = self._observed_history_receivers(last_seen, event, policy)
+                        eligibility_basis = (
+                            OBSERVED_RECENT_POLICY
+                            if policy.recent_activity_seconds is not None
+                            else OBSERVED_PRIOR_POLICY
+                        )
                     observed = observed_receivers.get(event.id)
                     status, exclusion_reason, mismatch = self._event_status(
                         event, observed, eligible
                     )
                     uncertainty = {
-                        "eligibility_is_proxy": True,
-                        "known_membership_history_used": False,
-                        "membership_event_coverage_status": membership_statuses[
-                            conversation_id
-                        ],
+                        "eligibility_is_proxy": not known_membership_used,
+                        "known_membership_history_used": known_membership_used,
+                        "membership_event_coverage_status": coverage.get("status", "UNKNOWN"),
+                        "membership_history_basis": coverage.get("basis"),
+                        "membership_coverage_start_at": coverage.get("coverage_start_at"),
+                        "membership_coverage_end_at": coverage.get("coverage_end_at"),
+                        "membership_unresolved_member_reference_count": coverage.get(
+                            "unresolved_member_reference_count"
+                        ),
+                        "membership_fallback_reason": (
+                            None
+                            if known_membership_used
+                            else (
+                                "NO_TRUSTWORTHY_MEMBERSHIP_HISTORY"
+                                if coverage.get("status") != "KNOWN"
+                                else "EVENT_OUTSIDE_TRUSTWORTHY_MEMBERSHIP_INTERVAL"
+                            )
+                        ),
+                        "recent_activity_sensitivity_applied": (
+                            policy.recent_activity_seconds is not None
+                        ),
                         "observation_profile_id": profile_ids[conversation_id],
                         "observation_profile_hash": profile_hashes[conversation_id],
                         "timestamp_tie_history_policy": (
@@ -495,7 +604,7 @@ class OpportunityService:
                             "observed_receiver_id": observed.receiver_id if observed else None,
                             "eligible_receiver_ids": eligible,
                             "eligible_receiver_count": len(eligible),
-                            "eligibility_basis": policy.policy,
+                            "eligibility_basis": eligibility_basis,
                             "event_status": status,
                             "exclusion_reason": exclusion_reason,
                             "observed_receiver_mismatch": mismatch,
@@ -518,7 +627,7 @@ class OpportunityService:
         return records
 
     @staticmethod
-    def _eligible_receivers(
+    def _observed_history_receivers(
         last_seen: dict[str, datetime], event: _MessageEvent, policy: OpportunityPolicy
     ) -> list[str]:
         cutoff = (
@@ -530,6 +639,80 @@ class OpportunityService:
             participant_id
             for participant_id, seen_at in last_seen.items()
             if participant_id != event.sender_id and (cutoff is None or seen_at >= cutoff)
+        )
+
+    @staticmethod
+    def _recent_activity_intersection(
+        eligible: list[str],
+        last_seen: dict[str, datetime],
+        event: _MessageEvent,
+        recent_activity_seconds: int,
+    ) -> list[str]:
+        cutoff = event.event_at - timedelta(seconds=recent_activity_seconds)
+        return sorted(
+            participant_id
+            for participant_id in eligible
+            if (seen_at := last_seen.get(participant_id)) is not None and seen_at >= cutoff
+        )
+
+    @classmethod
+    def _membership_cursor(cls, coverage: dict[str, Any]) -> _MembershipCursor | None:
+        if coverage.get("status") != "KNOWN":
+            return None
+        start = coverage.get("coverage_start_at")
+        end = coverage.get("coverage_end_at")
+        basis = coverage.get("basis")
+        if not isinstance(start, str) or not isinstance(end, str) or not isinstance(basis, str):
+            return None
+        initial = coverage.get("initial_members")
+        events = coverage.get("events")
+        if not isinstance(initial, list) or not isinstance(events, list):
+            return None
+        participant_ids: dict[str, str] = {}
+        active_external_ids: set[str] = set()
+        for member in initial:
+            if not isinstance(member, dict):
+                return None
+            external_id = member.get("participant_external_id")
+            participant_id = member.get("participant_id")
+            if not isinstance(external_id, str):
+                return None
+            active_external_ids.add(external_id)
+            if isinstance(participant_id, str):
+                participant_ids[external_id] = participant_id
+
+        normalized_events: list[tuple[datetime, int, str, str]] = []
+        for item in events:
+            if not isinstance(item, dict):
+                return None
+            occurred_at = item.get("occurred_at")
+            source_order = item.get("source_order")
+            external_id = item.get("participant_external_id")
+            participant_id = item.get("participant_id")
+            action = item.get("action")
+            if (
+                not isinstance(occurred_at, str)
+                or not isinstance(source_order, int)
+                or not isinstance(external_id, str)
+                or action not in {"JOIN", "LEAVE"}
+            ):
+                return None
+            if isinstance(participant_id, str):
+                participant_ids[external_id] = participant_id
+            normalized_events.append(
+                (cls._aware(datetime.fromisoformat(occurred_at)), source_order, external_id, action)
+            )
+        normalized_events.sort(key=lambda item: (item[0], item[1]))
+        return _MembershipCursor(
+            coverage_start_at=cls._aware(datetime.fromisoformat(start)),
+            coverage_end_at=cls._aware(datetime.fromisoformat(end)),
+            basis=basis,
+            active_external_ids=active_external_ids,
+            participant_ids=participant_ids,
+            events=normalized_events,
+            unresolved_member_reference_count=int(
+                coverage.get("unresolved_member_reference_count", 0) or 0
+            ),
         )
 
     @staticmethod
