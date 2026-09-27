@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 from collections import Counter, defaultdict
+from datetime import UTC, datetime
 from statistics import mean
 from typing import Any
 
@@ -14,8 +18,16 @@ from .models import (
     AnnotationSet,
     AnnotationSetAnnotation,
     AnnotationUnit,
+    ChronologicalEvaluationManifest,
+    ChronologicalEvaluationResult,
     GoldJudgmentAnnotation,
     GoldTaskJudgment,
+    Message,
+    MessageRevision,
+    ReferenceDriftCheck,
+    ReferenceDriftProtocol,
+    SplitUnitPolicy,
+    new_id,
 )
 
 
@@ -61,6 +73,19 @@ def evaluate_frozen_set(
         raise ValueError("evaluation requires a frozen annotation set")
     if run.snapshot_id != annotation_set.snapshot_id:
         raise ValueError("analysis run and gold set must use the same snapshot")
+    if annotation_set.sampling_spec.get("split_policy_required"):
+        if annotation_set.sampling_spec.get("split_policy_state") != "frozen":
+            raise ValueError("evaluation requires the task-specific SplitUnitPolicy to be frozen")
+        required_tasks = set(annotation_set.sampling_spec.get("required_tasks", []))
+        policy_tasks = set(
+            session.scalars(
+                select(SplitUnitPolicy.task).where(
+                    SplitUnitPolicy.annotation_set_id == annotation_set.id
+                )
+            )
+        )
+        if policy_tasks != required_tasks:
+            raise ValueError("evaluation requires a frozen SplitUnitPolicy for every task")
     if annotation_set.sampling_spec.get("judgment_protocol") == "blind_ab_final_v1":
         return evaluate_task_judgments(session, annotation_set, run)
     units = list(
@@ -361,21 +386,35 @@ def evaluate_task_judgments(
     session: Session,
     annotation_set: AnnotationSet,
     run: AnalysisRun,
+    *,
+    units: list[AnnotationUnit] | None = None,
 ) -> dict[str, Any]:
-    units = list(
-        session.scalars(
-            select(AnnotationUnit).where(AnnotationUnit.annotation_set_id == annotation_set.id)
-        )
-    )
-    revision_by_unit = {unit.id: unit.revision_id for unit in units}
-    unit_by_revision = {unit.revision_id: unit.id for unit in units}
-    final_judgments = list(
-        session.scalars(
-            select(GoldTaskJudgment).where(
-                GoldTaskJudgment.annotation_set_id == annotation_set.id,
-                GoldTaskJudgment.slot == "FINAL",
+    units = (
+        list(
+            session.scalars(
+                select(AnnotationUnit).where(
+                    AnnotationUnit.annotation_set_id == annotation_set.id
+                )
             )
         )
+        if units is None
+        else list(units)
+    )
+    unit_ids = [unit.id for unit in units]
+    revision_by_unit = {unit.id: unit.revision_id for unit in units}
+    unit_by_revision = {unit.revision_id: unit.id for unit in units}
+    final_judgments = (
+        list(
+            session.scalars(
+                select(GoldTaskJudgment).where(
+                    GoldTaskJudgment.annotation_set_id == annotation_set.id,
+                    GoldTaskJudgment.unit_id.in_(unit_ids),
+                    GoldTaskJudgment.slot == "FINAL",
+                )
+            )
+        )
+        if unit_ids
+        else []
     )
     if any(judgment.status == "NOT_ANNOTATED" for judgment in final_judgments):
         raise ValueError("frozen judgment set contains incomplete FINAL tasks")
@@ -434,24 +473,45 @@ def evaluate_task_judgments(
         gold_abstain = 0
         explicit_absent = 0
         absent_correct = 0
+        evaluated_units = 0
+        exact_units = 0
+        endpoint_support = 0
         class_counts: dict[str, Counter[str]] = defaultdict(Counter)
+        gold_class_support: Counter[str] = Counter()
+        task_probabilities: list[tuple[float, int]] = []
         for unit in units:
             revision_id = unit.revision_id
-            status = judgment_status_by_task_revision[(task, revision_id)]
+            status = judgment_status_by_task_revision.get((task, revision_id))
+            if status is None:
+                raise ValueError("frozen judgment set is missing a FINAL task judgment")
             gold = gold_by_task_revision[(task, revision_id)]
             predicted = predicted_by_task_revision[(task, revision_id)]
             if status == "ABSTAIN":
                 gold_abstain += 1
                 continue
+            evaluated_units += 1
             if status == "ABSENT":
                 explicit_absent += 1
                 absent_correct += int(not predicted)
+                gold_class_support["__ABSENT__"] += 1
             matches = greedy_matches(evaluator, gold, predicted)
             matched_gold = {item[0] for item in matches}
             matched_predicted = {item[1] for item in matches}
+            if status == "PRESENT":
+                endpoint_support += len(gold)
+                for annotation in gold:
+                    gold_class_support[evaluator.class_label(annotation)] += 1
             task_tp += len(matches)
             task_fn += len(gold) - len(matches)
             task_fp += len(predicted) - len(matches)
+            exact_units += int(
+                (status == "ABSENT" and not predicted)
+                or (
+                    status == "PRESENT"
+                    and len(matches) == len(gold)
+                    and len(matches) == len(predicted)
+                )
+            )
             for gold_index, predicted_index, _score in matches:
                 label = evaluator.class_label(gold[gold_index])
                 class_counts[label]["tp"] += 1
@@ -471,7 +531,9 @@ def evaluate_task_judgments(
                 if not matched:
                     class_counts[evaluator.class_label(annotation)]["fp"] += 1
                 if annotation.calibrated_confidence is not None:
-                    probabilities.append((annotation.calibrated_confidence, int(matched)))
+                    probability = (annotation.calibrated_confidence, int(matched))
+                    probabilities.append(probability)
+                    task_probabilities.append(probability)
         has_positive_evaluation = bool(task_tp + task_fp + task_fn)
         precision = task_tp / (task_tp + task_fp) if task_tp + task_fp else 0 if task_fn else None
         recall = task_tp / (task_tp + task_fn) if task_tp + task_fn else 0 if task_fp else None
@@ -512,8 +574,45 @@ def evaluate_task_judgments(
             "recall": recall,
             "f1": f1,
             "gold_abstain_units": gold_abstain,
+            "sample_support": {
+                "total_units": len(units),
+                "evaluated_units": evaluated_units,
+                "reference_abstain_units": gold_abstain,
+            },
+            "endpoint_support": endpoint_support,
+            "class_support": dict(sorted(gold_class_support.items())),
+            "accuracy": exact_units / evaluated_units if evaluated_units else None,
+            "error_rate": 1 - (exact_units / evaluated_units) if evaluated_units else None,
             "explicit_absent_units": explicit_absent,
             "absence_accuracy": (absent_correct / explicit_absent if explicit_absent else None),
+            "coverage": {
+                "status": "unavailable",
+                "accepted_predictions": None,
+                "abstained_predictions": None,
+                "coverage": None,
+                "reason": "prediction_abstention_decisions_are_not_persisted_per_eligible_unit",
+            },
+            "calibration": {
+                "status": "available" if task_probabilities else "unavailable",
+                "probability_source": (
+                    "annotation.calibrated_confidence" if task_probabilities else None
+                ),
+                "sample_size": len(task_probabilities),
+                "brier_score": (
+                    mean(
+                        (probability - outcome) ** 2
+                        for probability, outcome in task_probabilities
+                    )
+                    if task_probabilities
+                    else None
+                ),
+                "ece_10_bin": expected_calibration_error(task_probabilities),
+                "reason": (
+                    None
+                    if task_probabilities
+                    else "no_calibrated_prediction_probabilities"
+                ),
+            },
             "by_class": by_class,
         }
         total_tp += task_tp
@@ -528,6 +627,7 @@ def evaluate_task_judgments(
         "analysis_run_id": run.id,
         "snapshot_id": run.snapshot_id,
         "gold_source": "FINAL_adjudicated_task_judgments",
+        "sample_units": len(units),
         "task_macro_f1": (
             mean(result["f1"] for result in task_results.values() if result["f1"] is not None)
             if any(result["f1"] is not None for result in task_results.values())
@@ -553,6 +653,580 @@ def evaluate_task_judgments(
         },
         "by_task": task_results,
     }
+
+
+def create_chronological_evaluation_manifest(
+    session: Session,
+    annotation_set_id: str,
+    analysis_run_id: str,
+    *,
+    split_policy_ids: list[str],
+    slices: list[dict[str, Any]],
+    minimum_support: dict[str, Any],
+    evaluation_splits: list[str],
+    operating_policy: dict[str, Any],
+) -> ChronologicalEvaluationManifest:
+    annotation_set = session.get(AnnotationSet, annotation_set_id)
+    run = session.get(AnalysisRun, analysis_run_id)
+    if annotation_set is None or run is None:
+        raise LookupError("annotation set or analysis run not found")
+    if annotation_set.status != "frozen":
+        raise ValueError("chronological evaluation requires a frozen reference set")
+    if run.snapshot_id != annotation_set.snapshot_id:
+        raise ValueError("analysis run and reference set must use the same snapshot")
+    if annotation_set.sampling_spec.get("judgment_protocol") != "blind_ab_final_v1":
+        raise ValueError("chronological primitive evaluation requires FINAL task judgments")
+    required_tasks = set(annotation_set.sampling_spec.get("required_tasks", []))
+    if not split_policy_ids:
+        raise ValueError("chronological evaluation requires typed SplitUnitPolicy identities")
+    policies = list(
+        session.scalars(
+            select(SplitUnitPolicy).where(SplitUnitPolicy.id.in_(split_policy_ids))
+        )
+    )
+    if len(policies) != len(set(split_policy_ids)):
+        raise ValueError("one or more SplitUnitPolicy identities are missing")
+    if any(policy.annotation_set_id != annotation_set.id for policy in policies):
+        raise ValueError("SplitUnitPolicy belongs to a different reference population")
+    if {policy.task for policy in policies} != required_tasks:
+        raise ValueError("SplitUnitPolicy identities must cover every evaluated task exactly once")
+
+    normalized_slices = _normalize_chronological_slices(slices)
+    normalized_support = _validate_minimum_support(minimum_support, required_tasks)
+    normalized_splits = sorted(set(evaluation_splits))
+    if not normalized_splits:
+        raise ValueError("evaluation_splits must be chosen explicitly")
+    if set(normalized_splits) - {"train", "development", "test"}:
+        raise ValueError("evaluation_splits must use train, development, or test")
+    if not isinstance(operating_policy, dict):
+        raise ValueError("operating_policy must be an explicit object")
+
+    producer_identity = _producer_identity(run)
+    producer_hash = _canonical_hash(producer_identity)
+    codebook_identity = {
+        "key": annotation_set.codebook_key,
+        "version": annotation_set.codebook_version,
+        "artifact_hash": annotation_set.codebook_artifact_hash,
+    }
+    frozen_operating_policy = {
+        **operating_policy,
+        "evaluation_splits": normalized_splits,
+        "test_time_retuning_allowed": False,
+    }
+    payload = {
+        "annotation_set_id": annotation_set.id,
+        "annotation_set_manifest_hash": annotation_set.manifest_hash,
+        "analysis_run_id": run.id,
+        "evaluation_version": "chronological-evaluation@0.1.0",
+        "split_policy_ids": sorted(split_policy_ids),
+        "split_policy_hashes": sorted(policy.manifest_hash for policy in policies),
+        "producer_identity": producer_identity,
+        "producer_hash": producer_hash,
+        "codebook_identity": codebook_identity,
+        "slice_spec": normalized_slices,
+        "minimum_support": normalized_support,
+        "operating_policy": frozen_operating_policy,
+    }
+    manifest_hash = _canonical_hash(payload)
+    existing = session.scalar(
+        select(ChronologicalEvaluationManifest).where(
+            ChronologicalEvaluationManifest.manifest_hash == manifest_hash
+        )
+    )
+    if existing is not None:
+        return existing
+    manifest = ChronologicalEvaluationManifest(
+        id=new_id(),
+        annotation_set_id=annotation_set.id,
+        analysis_run_id=run.id,
+        evaluation_version="chronological-evaluation@0.1.0",
+        split_policy_ids=sorted(split_policy_ids),
+        producer_identity=producer_identity,
+        producer_hash=producer_hash,
+        codebook_identity=codebook_identity,
+        slice_spec=normalized_slices,
+        minimum_support=normalized_support,
+        operating_policy=frozen_operating_policy,
+        manifest_hash=manifest_hash,
+        frozen_at=datetime.now(UTC),
+    )
+    session.add(manifest)
+    session.commit()
+    return manifest
+
+
+def evaluate_chronological_manifest(
+    session: Session,
+    manifest_id: str,
+) -> dict[str, Any]:
+    manifest = session.get(ChronologicalEvaluationManifest, manifest_id)
+    if manifest is None:
+        raise LookupError("chronological evaluation manifest not found")
+    existing = session.scalar(
+        select(ChronologicalEvaluationResult).where(
+            ChronologicalEvaluationResult.manifest_id == manifest.id
+        )
+    )
+    if existing is not None:
+        return existing.report
+    annotation_set = session.get(AnnotationSet, manifest.annotation_set_id)
+    run = session.get(AnalysisRun, manifest.analysis_run_id)
+    if annotation_set is None or run is None:
+        raise RuntimeError("chronological evaluation dependencies are missing")
+    if annotation_set.status != "frozen":
+        raise ValueError("reference set is no longer frozen")
+    if _canonical_hash(_producer_identity(run)) != manifest.producer_hash:
+        raise ValueError("analysis producer identity changed after evaluation manifest freeze")
+    current_codebook = {
+        "key": annotation_set.codebook_key,
+        "version": annotation_set.codebook_version,
+        "artifact_hash": annotation_set.codebook_artifact_hash,
+    }
+    if current_codebook != manifest.codebook_identity:
+        raise ValueError("codebook identity changed after evaluation manifest freeze")
+    policies = list(
+        session.scalars(
+            select(SplitUnitPolicy).where(SplitUnitPolicy.id.in_(manifest.split_policy_ids))
+        )
+    )
+    required_tasks = set(annotation_set.sampling_spec.get("required_tasks", []))
+    if len(policies) != len(set(manifest.split_policy_ids)) or {
+        policy.task for policy in policies
+    } != required_tasks:
+        raise ValueError("frozen SplitUnitPolicy identities are incomplete")
+    if any(policy.annotation_set_id != annotation_set.id for policy in policies):
+        raise ValueError("frozen SplitUnitPolicy points at another reference population")
+
+    evaluation_splits = set(manifest.operating_policy.get("evaluation_splits", []))
+    if not evaluation_splits:
+        raise ValueError("frozen evaluation manifest has no evaluation split")
+    units = list(
+        session.scalars(
+            select(AnnotationUnit)
+            .where(
+                AnnotationUnit.annotation_set_id == annotation_set.id,
+                AnnotationUnit.split.in_(evaluation_splits),
+            )
+            .order_by(AnnotationUnit.ordinal)
+        )
+    )
+    aggregate_metrics = evaluate_task_judgments(
+        session,
+        annotation_set,
+        run,
+        units=units,
+    )
+    aggregate_support = _support_assessment(aggregate_metrics, manifest.minimum_support)
+    unit_rows = _evaluation_unit_rows(session, units)
+    aggregate_composition, aggregate_sets = _composition_profile(unit_rows)
+
+    slice_results: list[dict[str, Any]] = []
+    previous_sets: dict[str, set[str]] | None = None
+    for slice_spec in manifest.slice_spec:
+        start = _parse_frozen_datetime(str(slice_spec["start_at"]))
+        end = _parse_frozen_datetime(str(slice_spec["end_at"]))
+        slice_unit_ids = {
+            row["unit_id"]
+            for row in unit_rows
+            if start <= row["resolved_timestamp"] < end
+        }
+        slice_units = [unit for unit in units if unit.id in slice_unit_ids]
+        metrics = evaluate_task_judgments(
+            session,
+            annotation_set,
+            run,
+            units=slice_units,
+        )
+        support = _support_assessment(metrics, manifest.minimum_support)
+        slice_rows = [row for row in unit_rows if row["unit_id"] in slice_unit_ids]
+        composition, composition_sets = _composition_profile(slice_rows)
+        composition_change = _composition_change(previous_sets, composition_sets)
+        aggregate_composition_difference = _composition_change(
+            aggregate_sets,
+            composition_sets,
+        )
+        probabilistic_tasks = sorted(
+            task
+            for task, task_result in metrics["by_task"].items()
+            if task_result["calibration"]["status"] == "available"
+        )
+        slice_results.append(
+            {
+                "slice": slice_spec,
+                "evidence_status": (
+                    "SUPPORTED" if support["sufficient"] else "INSUFFICIENT_SUPPORT"
+                ),
+                "support": support,
+                "metrics": metrics,
+                "uncertainty": {
+                    "probabilistic_tasks": probabilistic_tasks,
+                    "calibration_reported_in_task_metrics": bool(probabilistic_tasks),
+                    "sampling_intervals": {
+                        "status": "unavailable",
+                        "reason": "no_predeclared_interval_procedure_in_evaluation_manifest",
+                    },
+                },
+                "composition": composition,
+                "composition_change_from_previous_slice": composition_change,
+                "composition_difference_from_aggregate": aggregate_composition_difference,
+            }
+        )
+        previous_sets = composition_sets
+
+    reference_drift = _reference_drift_context(session, annotation_set.id)
+    report = {
+        "schema": "hetaira.chronological-evaluation-report.v1",
+        "manifest_id": manifest.id,
+        "manifest_hash": manifest.manifest_hash,
+        "annotation_set_id": annotation_set.id,
+        "annotation_set_manifest_hash": annotation_set.manifest_hash,
+        "analysis_run_id": run.id,
+        "producer_identity": manifest.producer_identity,
+        "producer_hash": manifest.producer_hash,
+        "codebook_identity": manifest.codebook_identity,
+        "split_unit_policies": [
+            {
+                "id": policy.id,
+                "task": policy.task,
+                "manifest_hash": policy.manifest_hash,
+                "generalization_target": policy.generalization_target,
+                "claim_scope": policy.claim_scope,
+                "limitation": policy.limitation,
+            }
+            for policy in sorted(policies, key=lambda item: item.task)
+        ],
+        "operating_policy": manifest.operating_policy,
+        "minimum_support": manifest.minimum_support,
+        "aggregate_holdout": {
+            "evaluation_splits": sorted(evaluation_splits),
+            "evidence_status": (
+                "SUPPORTED"
+                if aggregate_support["sufficient"]
+                else "INSUFFICIENT_SUPPORT"
+            ),
+            "support": aggregate_support,
+            "metrics": aggregate_metrics,
+            "composition": aggregate_composition,
+        },
+        "chronological_slices": slice_results,
+        "reference_and_codebook_drift": reference_drift,
+        "interpretation": {
+            "performance_change_and_reference_drift_are_separate": True,
+            "performance_change_is_not_attributed_to_one_cause": True,
+            "retrospective_fixed_producer_report": True,
+            "prospective_performance_proof": False,
+            "later_slices_may_retune_earlier_model_or_threshold": False,
+            "obs_03_fit_and_feature_availability_boundary": {
+                "status": "NOT_ESTABLISHED_BY_REF_05",
+                "reason": (
+                    "prospective claims require producer-level fitting and feature-availability "
+                    "evidence outside this retrospective report"
+                ),
+            },
+            "activates_supervised_training": False,
+            "activates_forecasting": False,
+            "activates_scientific_promotion": False,
+        },
+    }
+    content_hash = _canonical_hash(report)
+    result = ChronologicalEvaluationResult(
+        id=new_id(),
+        manifest_id=manifest.id,
+        report=report,
+        content_hash=content_hash,
+    )
+    session.add(result)
+    session.commit()
+    return report
+
+
+def _producer_identity(run: AnalysisRun) -> dict[str, Any]:
+    return {
+        "analysis_run_id": run.id,
+        "run_type": run.run_type,
+        "snapshot_id": run.snapshot_id,
+        "configuration": run.configuration,
+    }
+
+
+def _canonical_hash(payload: Any) -> str:
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _normalize_chronological_slices(slices: list[dict[str, Any]]) -> list[dict[str, str]]:
+    if not slices:
+        raise ValueError("chronological slice boundaries must be predeclared explicitly")
+    normalized: list[dict[str, str]] = []
+    keys: set[str] = set()
+    for slice_spec in slices:
+        key = str(slice_spec.get("key", "")).strip()
+        if not key or key in keys:
+            raise ValueError("chronological slice keys must be unique and non-empty")
+        keys.add(key)
+        start = slice_spec.get("start_at")
+        end = slice_spec.get("end_at")
+        if not isinstance(start, datetime) or not isinstance(end, datetime):
+            raise ValueError("chronological slice boundaries must be datetimes")
+        start = _aware_utc(start)
+        end = _aware_utc(end)
+        if end <= start:
+            raise ValueError("chronological slice end must be after its start")
+        normalized.append(
+            {
+                "key": key,
+                "start_at": start.isoformat(),
+                "end_at": end.isoformat(),
+                "boundary_semantics": "start_inclusive_end_exclusive",
+            }
+        )
+    normalized.sort(key=lambda item: (item["start_at"], item["end_at"], item["key"]))
+    for previous, current in zip(normalized, normalized[1:], strict=False):
+        if current["start_at"] < previous["end_at"]:
+            raise ValueError("chronological slices must not overlap")
+    return normalized
+
+
+def _validate_minimum_support(
+    rules: dict[str, Any], required_tasks: set[str]
+) -> dict[str, Any]:
+    if not isinstance(rules, dict) or not rules:
+        raise ValueError("minimum-support rules must be chosen before evaluation")
+    allowed = {"sample_units", "endpoint_instances", "class_instances"}
+    if set(rules) - allowed:
+        raise ValueError("unsupported minimum-support rule")
+    normalized: dict[str, Any] = {}
+    if "sample_units" in rules:
+        value = rules["sample_units"]
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ValueError("sample_units minimum support must be a positive integer")
+        normalized["sample_units"] = value
+    if "endpoint_instances" in rules:
+        endpoints = rules["endpoint_instances"]
+        if not isinstance(endpoints, dict) or not endpoints:
+            raise ValueError("endpoint_instances must contain explicit task thresholds")
+        unknown = set(endpoints) - required_tasks
+        if unknown:
+            raise ValueError(f"minimum support references unknown tasks: {sorted(unknown)}")
+        normalized["endpoint_instances"] = {}
+        for task, value in endpoints.items():
+            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                raise ValueError("endpoint minimum support must be positive integers")
+            normalized["endpoint_instances"][str(task)] = value
+    if "class_instances" in rules:
+        classes = rules["class_instances"]
+        if not isinstance(classes, dict) or not classes:
+            raise ValueError("class_instances must contain explicit task/class thresholds")
+        unknown = set(classes) - required_tasks
+        if unknown:
+            raise ValueError(f"minimum support references unknown tasks: {sorted(unknown)}")
+        normalized["class_instances"] = {}
+        for task, task_classes in classes.items():
+            if not isinstance(task_classes, dict) or not task_classes:
+                raise ValueError("class support requires at least one named class")
+            normalized["class_instances"][str(task)] = {}
+            for label, value in task_classes.items():
+                if not str(label).strip():
+                    raise ValueError("class support labels cannot be blank")
+                if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                    raise ValueError("class minimum support must be positive integers")
+                normalized["class_instances"][str(task)][str(label)] = value
+    return normalized
+
+
+def _support_assessment(report: dict[str, Any], rules: dict[str, Any]) -> dict[str, Any]:
+    failures: list[dict[str, Any]] = []
+    sample_units = int(report.get("sample_units", 0))
+    if (minimum := rules.get("sample_units")) is not None and sample_units < minimum:
+        failures.append(
+            {
+                "dimension": "sample_units",
+                "observed": sample_units,
+                "minimum": minimum,
+            }
+        )
+    for task, minimum in rules.get("endpoint_instances", {}).items():
+        observed = int(report["by_task"].get(task, {}).get("endpoint_support", 0))
+        if observed < minimum:
+            failures.append(
+                {
+                    "dimension": "endpoint_instances",
+                    "task": task,
+                    "observed": observed,
+                    "minimum": minimum,
+                }
+            )
+    for task, class_rules in rules.get("class_instances", {}).items():
+        support = report["by_task"].get(task, {}).get("class_support", {})
+        for label, minimum in class_rules.items():
+            observed = int(support.get(label, 0))
+            if observed < minimum:
+                failures.append(
+                    {
+                        "dimension": "class_instances",
+                        "task": task,
+                        "class": label,
+                        "observed": observed,
+                        "minimum": minimum,
+                    }
+                )
+    return {
+        "sufficient": not failures,
+        "failures": failures,
+        "rules": rules,
+        "unsupported_results_remain_visible": True,
+    }
+
+
+def _evaluation_unit_rows(
+    session: Session,
+    units: list[AnnotationUnit],
+) -> list[dict[str, Any]]:
+    if not units:
+        return []
+    unit_by_id = {unit.id: unit for unit in units}
+    rows = session.execute(
+        select(AnnotationUnit.id, Message, MessageRevision)
+        .join(Message, Message.id == AnnotationUnit.object_id)
+        .join(MessageRevision, MessageRevision.id == AnnotationUnit.revision_id)
+        .where(AnnotationUnit.id.in_(unit_by_id))
+    )
+    return [
+        {
+            "unit_id": unit_id,
+            "participant_id": message.sender_id or "UNRESOLVED",
+            "resolved_timestamp": _aware_utc(message.resolved_timestamp),
+            "text": revision.text,
+        }
+        for unit_id, message, revision in rows
+    ]
+
+
+def _composition_profile(
+    rows: list[dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, set[str]]]:
+    participant_counts: Counter[str] = Counter()
+    terms: Counter[str] = Counter()
+    for row in rows:
+        participant_counts[str(row["participant_id"])] += 1
+        terms.update(
+            token.casefold()
+            for token in re.findall(r"[^\W\d_]+(?:['’\-][^\W\d_]+)*", str(row["text"]), re.UNICODE)
+        )
+    public = {
+        "sample_units": len(rows),
+        "participant_count": len(participant_counts),
+        "participant_message_counts": dict(sorted(participant_counts.items())),
+        "terminology": {
+            "token_count": sum(terms.values()),
+            "unique_terms": len(terms),
+            "top_terms": [
+                {"term": term, "count": count}
+                for term, count in sorted(terms.items(), key=lambda item: (-item[1], item[0]))[:20]
+            ],
+        },
+    }
+    return public, {
+        "participants": set(participant_counts),
+        "terms": set(terms),
+    }
+
+
+def _composition_change(
+    baseline: dict[str, set[str]] | None,
+    current: dict[str, set[str]],
+) -> dict[str, Any]:
+    if baseline is None:
+        return {
+            "status": "not_applicable_no_previous_slice",
+            "participant_jaccard": None,
+            "terminology_jaccard": None,
+        }
+    return {
+        "status": "descriptive_only",
+        "participant_jaccard": _jaccard(baseline["participants"], current["participants"]),
+        "terminology_jaccard": _jaccard(baseline["terms"], current["terms"]),
+        "causal_attribution": False,
+    }
+
+
+def _jaccard(left: set[str], right: set[str]) -> float | None:
+    union = left | right
+    if not union:
+        return None
+    return len(left & right) / len(union)
+
+
+def _reference_drift_context(session: Session, annotation_set_id: str) -> dict[str, Any]:
+    protocols = list(
+        session.scalars(
+            select(ReferenceDriftProtocol)
+            .where(ReferenceDriftProtocol.source_annotation_set_id == annotation_set_id)
+            .order_by(ReferenceDriftProtocol.frozen_at, ReferenceDriftProtocol.id)
+        )
+    )
+    protocol_reports: list[dict[str, Any]] = []
+    for protocol in protocols:
+        checks = list(
+            session.scalars(
+                select(ReferenceDriftCheck).where(
+                    ReferenceDriftCheck.protocol_id == protocol.id
+                )
+            )
+        )
+        protocol_reports.append(
+            {
+                "protocol_id": protocol.id,
+                "manifest_hash": protocol.manifest_hash,
+                "original_codebook": (
+                    f"{protocol.original_codebook_key}@{protocol.original_codebook_version}"
+                ),
+                "repeated_codebook": (
+                    f"{protocol.repeated_codebook_key}@{protocol.repeated_codebook_version}"
+                ),
+                "eligible_checks": sum(
+                    check.eligibility_status == "ELIGIBLE" for check in checks
+                ),
+                "ineligible_checks": sum(
+                    check.eligibility_status == "INELIGIBLE" for check in checks
+                ),
+                "incomplete_checks": sum(
+                    check.eligibility_status == "INCOMPLETE" for check in checks
+                ),
+                "same_codebook_checks": sum(
+                    check.eligibility_status == "ELIGIBLE"
+                    and check.original_codebook_version == check.repeated_codebook_version
+                    for check in checks
+                ),
+                "codebook_revision_checks": sum(
+                    check.eligibility_status == "ELIGIBLE"
+                    and check.original_codebook_version != check.repeated_codebook_version
+                    for check in checks
+                ),
+            }
+        )
+    return {
+        "status": "available" if protocol_reports else "unavailable",
+        "protocols": protocol_reports,
+        "pooled_with_model_performance_change": False,
+        "causal_attribution": False,
+        "reason": None if protocol_reports else "no_reference_drift_protocol_has_been_run",
+    }
+
+
+def _aware_utc(value: datetime) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _parse_frozen_datetime(value: str) -> datetime:
+    return _aware_utc(datetime.fromisoformat(value))
 
 
 def expected_calibration_error(values: list[tuple[float, int]]) -> float | None:
