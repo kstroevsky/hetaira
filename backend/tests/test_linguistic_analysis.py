@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from prometheus_observatory.config import get_settings
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.linguistic_analysis import LinguisticAnalysisService
 from prometheus_observatory.model_gateway import (
@@ -21,6 +22,7 @@ from prometheus_observatory.object_store import ContentAddressedStore
 
 
 def import_linguistic_fixture(db_session: Session, tmp_path: Path) -> Corpus:
+    get_settings().object_store = tmp_path / "analysis-objects"
     payload = {
         "id": "linguistic-chat",
         "name": "Лингвистический тест",
@@ -73,12 +75,21 @@ def test_morphology_entities_and_coreference_are_evidence_linked_and_provisional
     assert repeated.id == run.id
     assert len(linguistic) == 2
     first = linguistic[0]
+    hydrated = service.message_analysis(corpus.id, first.object_id, run_id=run.id)
+    first_value = next(
+        item["value"] for item in hydrated["annotations"] if item["id"] == first.id
+    )
     assert first.status == "provisional"
     assert first.raw_confidence is None
-    assert first.value["capability_status"]["dependencies"] == ("unavailable_without_local_parser")
-    assert any(token["lemma"] == "не" for token in first.value["tokens"])
-    assert first.value["negation_scopes"]
-    for token in first.value["tokens"]:
+    assert first.value["storage"] == "immutable_payload_chunk"
+    assert first.payload_chunk_id is not None
+    assert first.payload_row_index is not None
+    assert first_value["capability_status"]["dependencies"] == (
+        "unavailable_without_local_parser"
+    )
+    assert any(token["lemma"] == "не" for token in first_value["tokens"])
+    assert first_value["negation_scopes"]
+    for token in first_value["tokens"]:
         start, end = token["start_codepoint"], token["end_codepoint"]
         revision = db_session.get(MessageRevision, first.evidence[0]["revision_id"])
         assert revision is not None
@@ -146,6 +157,7 @@ def test_coreference_history_excludes_equal_timestamp_messages_across_batches(
     )
     service = LinguisticAnalysisService(db_session)
     monkeypatch.setattr(service.settings, "linguistic_analysis_batch_size", 2)
+    monkeypatch.setattr(service.settings, "object_store", tmp_path / "analysis-objects")
 
     run = service.create(corpus.id, include_local_parser=False, execute=False)
     original_is_cancelled = service._is_cancelled
@@ -283,10 +295,16 @@ def test_pinned_local_parser_output_is_validated_and_persisted(
     assert run.status == "completed"
     assert task["status"] == "completed"
     assert len(parser_annotations) == 2
-    assert all(
-        item.value["capability_status"]["semantic_roles"] == "available"
-        for item in parser_annotations
-    )
+    for item in parser_annotations:
+        hydrated = service.message_analysis(corpus.id, item.object_id, run_id=run.id)
+        value = next(
+            candidate["value"]
+            for candidate in hydrated["annotations"]
+            if candidate["id"] == item.id
+        )
+        assert value["capability_status"]["semantic_roles"] == "available"
+        assert item.value["storage"] == "immutable_payload_chunk"
+        assert item.payload_chunk_id is not None
 
 
 def test_invalid_local_parser_offsets_fail_only_the_optional_stage(

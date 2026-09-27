@@ -47,6 +47,21 @@ def canonical_hash(value: dict[str, Any]) -> str:
     ).hexdigest()
 
 
+def database_schema_hash(metadata: Any) -> str:
+    from sqlalchemy.dialects import sqlite
+    from sqlalchemy.schema import CreateIndex, CreateTable
+
+    dialect = sqlite.dialect()
+    statements: list[str] = []
+    for table in sorted(metadata.tables.values(), key=lambda item: item.name):
+        statements.append(str(CreateTable(table).compile(dialect=dialect)))
+        statements.extend(
+            str(CreateIndex(index).compile(dialect=dialect))
+            for index in sorted(table.indexes, key=lambda item: item.name or "")
+        )
+    return hashlib.sha256("\n".join(statements).encode()).hexdigest()
+
+
 def dataset_spec(count: int) -> dict[str, Any]:
     return {
         "schema": DATASET_SCHEMA,
@@ -61,13 +76,16 @@ def dataset_spec(count: int) -> dict[str, Any]:
         "text_templates": list(TEXT_TEMPLATES),
         "reply_targets": "none",
         "purpose": (
-            "resource-envelope fixture; sparse text limits output volume while recurring 50-message "
-            "bursts fill the conversation-graph candidate window"
+            "resource-envelope fixture; sparse text limits output volume while recurring "
+            "50-message bursts fill the conversation-graph candidate window"
         ),
     }
 
 
 def _prepare_database(path: Path, count: int) -> dict[str, Any]:
+    from sqlalchemy import func, insert, select, text
+    from sqlalchemy.orm import sessionmaker
+
     from prometheus_observatory.database import Base, create_configured_engine
     from prometheus_observatory.models import (
         Conversation,
@@ -78,15 +96,20 @@ def _prepare_database(path: Path, count: int) -> dict[str, Any]:
         Participant,
         SnapshotMessageRevision,
     )
-    from sqlalchemy import func, insert, select, text
-    from sqlalchemy.orm import sessionmaker
 
     spec = dataset_spec(count)
     manifest_hash = canonical_hash(spec)
+    fixture_spec = {
+        "dataset_spec": spec,
+        "database_schema_hash": database_schema_hash(Base.metadata),
+    }
     sidecar = path.with_suffix(".dataset.json")
     if path.exists() and sidecar.exists():
         existing = json.loads(sidecar.read_text(encoding="utf-8"))
-        if existing.get("dataset_spec") == spec and existing.get("manifest_hash") == manifest_hash:
+        if (
+            existing.get("fixture_spec") == fixture_spec
+            and existing.get("manifest_hash") == manifest_hash
+        ):
             return existing
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -232,6 +255,7 @@ def _prepare_database(path: Path, count: int) -> dict[str, Any]:
 
     report = {
         "dataset_spec": spec,
+        "fixture_spec": fixture_spec,
         "corpus_id": CORPUS_ID,
         "snapshot_id": SNAPSHOT_ID,
         "manifest_hash": manifest_hash,
@@ -286,7 +310,15 @@ def _sqlite_used_bytes(session: Any) -> int:
     return (page_count - free_pages) * page_size
 
 
+def _directory_file_bytes(root: Path) -> int:
+    if not root.exists():
+        return 0
+    return sum(path.stat().st_size for path in root.rglob("*") if path.is_file())
+
+
 def _output_counts(session: Any, run_id: str) -> dict[str, int]:
+    from sqlalchemy import func, select
+
     from prometheus_observatory.models import (
         Annotation,
         DerivationEdge,
@@ -295,7 +327,6 @@ def _output_counts(session: Any, run_id: str) -> dict[str, int]:
         MessageFeature,
         ResponseRelation,
     )
-    from sqlalchemy import func, select
 
     models = {
         "annotations": Annotation,
@@ -346,7 +377,11 @@ def _streaming_violations(
         (elapsed_seconds, float(caps["max_elapsed_seconds"]), "elapsed seconds"),
         (result_bytes, int(caps["max_result_bytes"]), "result bytes"),
     )
-    return [f"{name} {actual} exceeds cap {limit}" for actual, limit, name in checks if actual > limit]
+    return [
+        f"{name} {actual} exceeds cap {limit}"
+        for actual, limit, name in checks
+        if actual > limit
+    ]
 
 
 def _run_worker(
@@ -357,10 +392,15 @@ def _run_worker(
     batch_size: int,
     interrupt_after: int,
 ) -> dict[str, Any]:
+    object_root = database.with_suffix(".objects")
     os.environ["PROMETHEUS_DATABASE_URL"] = f"sqlite:///{database}"
+    os.environ["PROMETHEUS_OBJECT_STORE"] = str(object_root)
     os.environ["PROMETHEUS_SEED_DEMO"] = "false"
     os.environ["PROMETHEUS_LINGUISTIC_ANALYSIS_BATCH_SIZE"] = str(batch_size)
     os.environ["PROMETHEUS_CONVERSATION_GRAPH_BATCH_SIZE"] = str(batch_size)
+
+    from sqlalchemy import event, func, select
+    from sqlalchemy.orm import sessionmaker
 
     from prometheus_observatory.config import get_settings
     from prometheus_observatory.conversation_graph import ConversationGraphService
@@ -368,8 +408,6 @@ def _run_worker(
     from prometheus_observatory.execution_provenance import ExecutionProvenanceService
     from prometheus_observatory.linguistic_analysis import LinguisticAnalysisService
     from prometheus_observatory.models import AnalysisTask, CorpusSnapshot
-    from sqlalchemy import event, func, select
-    from sqlalchemy.orm import sessionmaker
 
     get_settings.cache_clear()
     engine = create_configured_engine(f"sqlite:///{database}")
@@ -446,7 +484,9 @@ def _run_worker(
         result_rows = sum(output_counts.values())
         task_rows = int(
             session.scalar(
-                select(func.count()).select_from(AnalysisTask).where(AnalysisTask.run_id == completed.id)
+                select(func.count())
+                .select_from(AnalysisTask)
+                .where(AnalysisTask.run_id == completed.id)
             )
             or 0
         )
@@ -457,7 +497,9 @@ def _run_worker(
 
     engine.dispose()
     rss_bytes = _process_max_rss_bytes()
-    result_bytes = max(0, after_bytes - before_bytes)
+    database_result_bytes = max(0, after_bytes - before_bytes)
+    object_result_bytes = _directory_file_bytes(object_root)
+    result_bytes = database_result_bytes + object_result_bytes
     violations = _streaming_violations(
         preflight,
         rss_bytes=rss_bytes,
@@ -487,15 +529,19 @@ def _run_worker(
                 **statements.payload(),
                 "snapshot_rows_processed": processed,
                 "row_accounting_basis": (
-                    "exact durable scan checkpoint plus SQL statement counts; metadata SELECT result "
-                    "rows are not materialized solely for instrumentation"
+                    "exact durable scan checkpoint plus SQL statement counts; "
+                    "metadata SELECT result rows are not materialized solely for instrumentation"
                 ),
             },
             "output_rows": output_counts,
             "output_rows_total": result_rows,
             "analysis_task_rows": task_rows,
             "result_bytes": result_bytes,
-            "result_size_basis": "SQLite used-page growth including analysis metadata and indexes",
+            "database_result_bytes": database_result_bytes,
+            "object_store_result_bytes": object_result_bytes,
+            "result_size_basis": (
+                "SQLite used-page growth plus content-addressed object bytes produced by the worker"
+            ),
         },
         "execution_environment": _environment_summary(attempts[-1]["environment"]),
         "benchmark_seed": BENCHMARK_SEED,
@@ -609,6 +655,7 @@ def main(arguments: list[str] | None = None) -> int:
         finally:
             if not args.keep_worker_databases:
                 worker_database.unlink(missing_ok=True)
+                shutil.rmtree(worker_database.with_suffix(".objects"), ignore_errors=True)
 
     result = {
         "schema": BENCHMARK_SCHEMA,

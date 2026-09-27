@@ -509,6 +509,7 @@ class ImmutablePayloadChunk(Base, Timestamped):
             "run_id",
             "payload_kind",
             "object_hash",
+            "row_map_hash",
             name="uq_payload_chunk_run_object",
         ),
     )

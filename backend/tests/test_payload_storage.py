@@ -191,3 +191,60 @@ def test_structured_payload_round_trip_and_legacy_annotation_reader(
 
     assert storage.read_annotation_value(annotation) == payloads[0]
     assert storage.read_annotation_value(legacy) == legacy.value
+
+
+def test_payload_chunk_metadata_is_immutable_after_commit(
+    db_session: Session, tmp_path: Path
+) -> None:
+    snapshot, run = payload_context(db_session)
+    storage = ImmutablePayloadStorage(db_session, tmp_path / "objects")
+    chunk = storage.write_dense_chunk(
+        snapshot_id=snapshot.id,
+        run_id=run.id,
+        payload_kind="sentence_embedding",
+        revision_ids=["revision-a"],
+        vectors=[[1.0, 2.0]],
+    )
+    db_session.commit()
+
+    chunk.row_count = 2
+    with pytest.raises(ValueError, match="ImmutablePayloadChunk is immutable"):
+        db_session.commit()
+    db_session.rollback()
+
+
+def test_payload_chunk_identity_includes_ordered_revision_row_map(
+    db_session: Session, tmp_path: Path
+) -> None:
+    snapshot, run = payload_context(db_session)
+    storage = ImmutablePayloadStorage(db_session, tmp_path / "objects")
+    payload = [{"tokens": []}]
+    first = storage.write_json_chunk(
+        snapshot_id=snapshot.id,
+        run_id=run.id,
+        payload_kind="linguistic_features",
+        revision_ids=["revision-a"],
+        payloads=payload,
+        schema="linguistic-features-payload.v1",
+    )
+    repeated = storage.write_json_chunk(
+        snapshot_id=snapshot.id,
+        run_id=run.id,
+        payload_kind="linguistic_features",
+        revision_ids=["revision-a"],
+        payloads=payload,
+        schema="linguistic-features-payload.v1",
+    )
+    second_row_map = storage.write_json_chunk(
+        snapshot_id=snapshot.id,
+        run_id=run.id,
+        payload_kind="linguistic_features",
+        revision_ids=["revision-b"],
+        payloads=payload,
+        schema="linguistic-features-payload.v1",
+    )
+
+    assert repeated.id == first.id
+    assert second_row_map.id != first.id
+    assert second_row_map.object_hash == first.object_hash
+    assert second_row_map.row_map_hash != first.row_map_hash

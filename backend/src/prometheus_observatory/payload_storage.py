@@ -10,6 +10,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .config import get_settings
@@ -239,6 +240,26 @@ class ImmutablePayloadStorage:
     ) -> ImmutablePayloadChunk:
         stored = self.store.put_bytes(payload)
         self.store.verify(stored.sha256, size_bytes=stored.size_bytes)
+        row_map_hash = _row_map_hash(revision_ids)
+        existing = self.session.scalar(
+            select(ImmutablePayloadChunk).where(
+                ImmutablePayloadChunk.snapshot_id == snapshot_id,
+                ImmutablePayloadChunk.run_id == run_id,
+                ImmutablePayloadChunk.payload_kind == payload_kind,
+                ImmutablePayloadChunk.object_hash == stored.sha256,
+                ImmutablePayloadChunk.row_map_hash == row_map_hash,
+            )
+        )
+        if existing is not None:
+            if (
+                existing.storage_format != storage_format
+                or existing.object_size_bytes != stored.size_bytes
+                or existing.revision_ids != revision_ids
+                or existing.dimensions != dimensions
+                or existing.dtype != dtype
+            ):
+                raise ValueError("existing payload chunk identity conflicts with its manifest")
+            return existing
         chunk = ImmutablePayloadChunk(
             id=new_id(),
             snapshot_id=snapshot_id,
@@ -249,13 +270,15 @@ class ImmutablePayloadStorage:
             object_size_bytes=stored.size_bytes,
             row_count=len(revision_ids),
             revision_ids=revision_ids,
-            row_map_hash=_row_map_hash(revision_ids),
+            row_map_hash=row_map_hash,
             dimensions=dimensions,
             dtype=dtype,
             metadata_json=metadata,
         )
         self.session.add(chunk)
-        self.session.flush()
+        # Publish the verified chunk row before any already-flushed consumer row can point at it.
+        # Limiting the flush to the chunk avoids flushing unrelated pending analysis output.
+        self.session.flush([chunk])
         return chunk
 
     @staticmethod

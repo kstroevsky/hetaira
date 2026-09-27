@@ -38,6 +38,7 @@ from .models import (
     new_id,
 )
 from .ontology import PrivacyPolicy
+from .payload_storage import ImmutablePayloadStorage
 from .snapshot_scan import (
     SnapshotCursor,
     restore_snapshot_scan,
@@ -47,7 +48,7 @@ from .snapshot_scan import (
 from .text import normalize_text
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "linguistic-features-ru@0.3.0"
+ANALYSIS_VERSION = "linguistic-features-ru@0.4.0"
 TOKEN_PATTERN = re.compile(r"[\w-]+|[^\w\s]", re.UNICODE)
 WORD_PATTERN = re.compile(r"^[\w-]+$", re.UNICODE)
 PRONOUNS = {
@@ -351,6 +352,7 @@ class LinguisticAnalysisService:
                 .order_by(Annotation.created_at, Annotation.id)
             )
         )
+        payload_storage = ImmutablePayloadStorage(self.session, self.settings.object_store)
         return {
             "run": self.run_payload(run.id),
             "validity_report": provisional_validity_report(
@@ -369,7 +371,7 @@ class LinguisticAnalysisService:
                 {
                     "id": annotation.id,
                     "kind": annotation.kind,
-                    "value": annotation.value,
+                    "value": payload_storage.read_annotation_value(annotation),
                     "evidence": annotation.evidence,
                     "status": annotation.status,
                     "raw_confidence": annotation.raw_confidence,
@@ -423,6 +425,9 @@ class LinguisticAnalysisService:
             rows = self._rows(run.snapshot_id, cursor, batch_size)
             if not rows:
                 break
+            payload_annotations: list[Annotation] = []
+            payload_revision_ids: list[str] = []
+            payloads: list[dict[str, Any]] = []
             for message, revision in rows:
                 message_at = utc(message.resolved_timestamp)
                 if message_at is None:
@@ -447,12 +452,18 @@ class LinguisticAnalysisService:
                     message,
                     revision,
                     "linguistic_features",
-                    features,
+                    {
+                        "storage": "immutable_payload_chunk",
+                        "payload_schema": "linguistic-features-payload.v1",
+                    },
                     0,
                     len(revision.text),
                     "pymorphy3-baseline",
                 )
                 self.session.add(annotation)
+                payload_annotations.append(annotation)
+                payload_revision_ids.append(revision.id)
+                payloads.append(features)
                 self._derive(revision.id, annotation.id, run.id, "DERIVES_LINGUISTIC_FEATURES")
                 mentions = self._mentions(message, revision, tokens, participants)
                 current_history: list[dict[str, Any]] = []
@@ -510,6 +521,19 @@ class LinguisticAnalysisService:
                         }
                     )
                 pending_history.extend(current_history)
+            chunk = ImmutablePayloadStorage(
+                self.session, self.settings.object_store
+            ).write_json_chunk(
+                snapshot_id=run.snapshot_id,
+                run_id=run.id,
+                payload_kind="linguistic_features",
+                revision_ids=payload_revision_ids,
+                payloads=payloads,
+                schema="linguistic-features-payload.v1",
+            )
+            for index, annotation in enumerate(payload_annotations):
+                annotation.payload_chunk_id = chunk.id
+                annotation.payload_row_index = index
             cursor = SnapshotCursor.from_message(rows[-1][0])
             processed += len(rows)
             progress = processed / total if total else 1
@@ -594,25 +618,32 @@ class LinguisticAnalysisService:
                 ),
                 reason="local dependency, NER, coreference, and SRL analysis",
             )
+            payload_annotations: list[Annotation] = []
+            payload_revision_ids: list[str] = []
+            payloads: list[dict[str, Any]] = []
             for (message, revision), analysis in zip(rows, result.analyses, strict=True):
                 self._validate_parser_analysis(revision.text, analysis)
+                payload = {
+                    "tokens": analysis["tokens"],
+                    "dependencies": analysis["dependencies"],
+                    "entities": analysis["entities"],
+                    "semantic_roles": analysis["semantic_roles"],
+                    "coreference": analysis.get("coreference", []),
+                    "capability_status": {
+                        "dependencies": "available",
+                        "named_entities": "available",
+                        "coreference": "available",
+                        "semantic_roles": "available",
+                    },
+                }
                 annotation = self._annotation(
                     run,
                     message,
                     revision,
                     "linguistic_parser_output",
                     {
-                        "tokens": analysis["tokens"],
-                        "dependencies": analysis["dependencies"],
-                        "entities": analysis["entities"],
-                        "semantic_roles": analysis["semantic_roles"],
-                        "coreference": analysis.get("coreference", []),
-                        "capability_status": {
-                            "dependencies": "available",
-                            "named_entities": "available",
-                            "coreference": "available",
-                            "semantic_roles": "available",
-                        },
+                        "storage": "immutable_payload_chunk",
+                        "payload_schema": "linguistic-parser-payload.v1",
                     },
                     0,
                     len(revision.text),
@@ -621,7 +652,23 @@ class LinguisticAnalysisService:
                     model_revision=adapter.model_revision,
                 )
                 self.session.add(annotation)
+                payload_annotations.append(annotation)
+                payload_revision_ids.append(revision.id)
+                payloads.append(payload)
                 self._derive(revision.id, annotation.id, run.id, "DERIVES_PARSER_ANALYSIS")
+            chunk = ImmutablePayloadStorage(
+                self.session, self.settings.object_store
+            ).write_json_chunk(
+                snapshot_id=run.snapshot_id,
+                run_id=run.id,
+                payload_kind="linguistic_parser_output",
+                revision_ids=payload_revision_ids,
+                payloads=payloads,
+                schema="linguistic-parser-payload.v1",
+            )
+            for index, annotation in enumerate(payload_annotations):
+                annotation.payload_chunk_id = chunk.id
+                annotation.payload_row_index = index
             cursor = SnapshotCursor.from_message(rows[-1][0])
             processed += len(rows)
             task.checkpoint = {

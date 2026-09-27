@@ -131,8 +131,9 @@ result size exceed the configured class caps:
 
 The report records snapshot/manifest identity, benchmark seed, execution provenance, SQL statement
 counts, exact durable snapshot rows processed, output row counts, process RSS (including native
-allocations), elapsed time, and SQLite used-page growth. The synthetic fixture is generated directly
-for the analysis gate so importer cost is not included in analysis timing.
+allocations), elapsed time, and total persisted result bytes across SQLite used-page growth plus
+content-addressed objects. The synthetic fixture is generated directly for the analysis gate so
+importer cost is not included in analysis timing.
 
 Create and inspect the corpus-specific Russian reference pilot (also available through the **Разметка** UI). It samples 80 anchor messages from the complete snapshot, marks 24 for blind A/B annotation, and keeps FINAL adjudication separate:
 
