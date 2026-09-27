@@ -1,0 +1,46 @@
+# OPS-01 analysis scale gate evidence
+
+The STREAMING resource claim was verified from a clean working tree at commit
+`49f8af8f0817c359cc0503e9405487dd12054a63`. The benchmark uses the production
+`LinguisticAnalysisService` and deterministic-baseline `ConversationGraphService`, with local
+parser and encoder challengers disabled because those modes are registered separately from the
+STREAMING baseline.
+
+Each run operates on a deterministic frozen synthetic snapshot, records seed `20260927`, uses a
+2,000-message batch cap, forces cancellation after a committed checkpoint, resumes the same run,
+and requires the final durable checkpoint to equal the frozen population size. The worker runs in
+an isolated process so `ru_maxrss` covers Python and native allocations. Result size is SQLite
+used-page growth, including analysis metadata and indexes. SQL statement counts and exact durable
+snapshot rows processed are recorded in the machine-readable reports.
+
+| Frozen messages | Analysis | Peak RSS MiB | Elapsed s | Result MiB | Output rows | Final processed |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | linguistic-analysis | 144.703 | 1.900 | 29.16 | 20,000 | 10,000 |
+| 10,000 | conversation-graph | 107.062 | 0.846 | 7.26 | 5,968 | 10,000 |
+| 100,000 | linguistic-analysis | 157.188 | 20.090 | 292.66 | 200,000 | 100,000 |
+| 100,000 | conversation-graph | 109.344 | 8.534 | 73.00 | 59,968 | 100,000 |
+| 1,000,000 | linguistic-analysis | 161.406 | 480.402 | 2,932.11 | 2,000,000 | 1,000,000 |
+| 1,000,000 | conversation-graph | 111.078 | 209.707 | 736.49 | 599,968 | 1,000,000 |
+
+All six runs passed. The 1M runs stayed below the configured STREAMING caps of 2,048 MiB RSS,
+7,200 seconds elapsed time, and 16 GiB persisted result growth. Linguistic RSS rose only about
+16.7 MiB from 10k to 1M messages, while conversation-graph RSS rose about 4.0 MiB. Persisted output
+continued to grow with produced rows, while process memory remained close to the bounded
+batch/history envelope.
+
+The 1M linguistic run cancelled after 334,000 committed rows and resumed to 1,000,000; its two
+execution attempts are recorded as `cancelled` then `completed`. The 1M conversation-graph run did
+the same. Neither execution provenance record contains an uncommitted-changes hash.
+
+Machine-readable evidence:
+
+- `ops-01-analysis-scale-10k-49f8af8.json`
+- `ops-01-analysis-scale-100k-49f8af8.json`
+- `ops-01-analysis-scale-1m-49f8af8.json`
+
+The fixture is a resource-envelope fixture rather than a representativeness claim: one frozen
+conversation, three participants, one-second event spacing, and recurring 50-message non-empty
+text bursts every 1,000 messages. The bursts exercise the bounded conversation candidate history;
+empty messages keep persisted semantic output tractable and the lexical graph now explicitly
+abstains on empty source text. The gate proves bounded execution and durable processing for the
+advertised production STREAMING paths, not scientific quality on natural-language populations.
