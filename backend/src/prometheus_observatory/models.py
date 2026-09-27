@@ -747,6 +747,21 @@ class MessageFeature(Base, Timestamped):
     dimensions: Mapped[int] = mapped_column(Integer)
     values: Mapped[list[float]] = mapped_column(JSON)
     truncated: Mapped[bool] = mapped_column(Boolean, default=False)
+    event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    input_available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    input_availability_status: Mapped[str] = mapped_column(
+        String(32), default="UNKNOWN", index=True
+    )
+    fit_available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    fit_availability_status: Mapped[str] = mapped_column(
+        String(32), default="UNKNOWN", index=True
+    )
+    available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    availability_status: Mapped[str] = mapped_column(String(32), default="UNKNOWN", index=True)
+    support_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    support_end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    computed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    availability_provenance: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     __table_args__ = (
         UniqueConstraint(
             "snapshot_id",
@@ -785,6 +800,20 @@ class FeatureSetManifest(Base, Timestamped):
     truncation: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     language_routing: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     fit_population: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    max_input_available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    input_availability_status: Mapped[str] = mapped_column(
+        String(32), default="UNKNOWN", index=True
+    )
+    max_fit_available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    fit_availability_status: Mapped[str] = mapped_column(
+        String(32), default="UNKNOWN", index=True
+    )
+    available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    availability_status: Mapped[str] = mapped_column(String(32), default="UNKNOWN", index=True)
+    support_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    support_end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    computed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    availability_provenance: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
 
 

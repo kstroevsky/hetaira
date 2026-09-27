@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from .availability import NOT_APPLICABLE, feature_available_at, revision_availability
 from .codebooks import release_identity
 from .config import get_settings
 from .execution_provenance import ExecutionProvenanceService
@@ -1049,7 +1050,15 @@ class ConversationGraphService:
                     )
                 )
             }
+            computed_at = datetime.now(UTC)
             for index, (revision, vector) in enumerate(zip(missing, result.vectors, strict=True)):
+                source_availability = revision_availability(self.session, revision.id)
+                availability_status, available_at = feature_available_at(
+                    input_status=source_availability.status,
+                    input_available_at=source_availability.evidence_available_at,
+                    fit_status=NOT_APPLICABLE,
+                    fit_available_at=None,
+                )
                 feature = MessageFeature(
                     id=new_id(),
                     snapshot_id=run.snapshot_id,
@@ -1061,6 +1070,23 @@ class ConversationGraphService:
                     dimensions=len(vector),
                     values=vector,
                     truncated=result.truncated[index] if result.truncated else False,
+                    event_at=source_availability.event_at,
+                    input_available_at=source_availability.evidence_available_at,
+                    input_availability_status=source_availability.status,
+                    fit_available_at=None,
+                    fit_availability_status=NOT_APPLICABLE,
+                    available_at=available_at,
+                    availability_status=availability_status,
+                    support_start_at=source_availability.event_at,
+                    support_end_at=source_availability.event_at,
+                    computed_at=computed_at,
+                    availability_provenance={
+                        "input": source_availability.provenance,
+                        "fit": {
+                            "status": NOT_APPLICABLE,
+                            "basis": "pretrained_encoder_not_fit_on_snapshot",
+                        },
+                    },
                 )
                 self.session.add(feature)
                 existing[revision.id] = feature

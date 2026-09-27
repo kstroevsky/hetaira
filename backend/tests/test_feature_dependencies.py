@@ -1,12 +1,20 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from prometheus_observatory.availability import (
+    NOT_APPLICABLE,
+    UNKNOWN,
+    feature_available_at,
+    revision_availability,
+    utc,
+)
 from prometheus_observatory.feature_dependencies import (
     FeatureDependencyRegistry,
     FeatureRequirement,
@@ -91,7 +99,18 @@ def add_feature(
     membership: SnapshotMessageRevision,
     producer_hash: str,
     values: list[float],
+    *,
+    force_unknown: bool = False,
 ) -> None:
+    source_availability = revision_availability(session, membership.revision_id)
+    input_status = UNKNOWN if force_unknown else source_availability.status
+    input_available_at = None if force_unknown else source_availability.evidence_available_at
+    availability_status, available_at = feature_available_at(
+        input_status=input_status,
+        input_available_at=input_available_at,
+        fit_status=NOT_APPLICABLE,
+        fit_available_at=None,
+    )
     session.add(
         MessageFeature(
             id=new_id(),
@@ -104,6 +123,17 @@ def add_feature(
             dimensions=len(values),
             values=values,
             truncated=False,
+            event_at=source_availability.event_at,
+            input_available_at=input_available_at,
+            input_availability_status=input_status,
+            fit_available_at=None,
+            fit_availability_status=NOT_APPLICABLE,
+            available_at=available_at,
+            availability_status=availability_status,
+            support_start_at=source_availability.event_at,
+            support_end_at=source_availability.event_at,
+            computed_at=run.created_at,
+            availability_provenance={"input": source_availability.provenance},
         )
     )
     session.flush()
@@ -150,6 +180,93 @@ def test_registry_resolves_one_exact_completed_feature_set(
     assert resolution.content_hash == manifest.content_hash
     assert resolution.coverage_count == 1
     assert resolution.missing_count == len(memberships) - 1
+
+
+def test_manifest_records_input_fit_support_and_computation_availability(
+    db_session: Session, tmp_path: Path
+) -> None:
+    _corpus, snapshot, run, memberships = feature_context(db_session, tmp_path)
+    add_feature(db_session, snapshot, run, memberships[0], "a" * 64, [1.0, 0.0])
+    add_feature(db_session, snapshot, run, memberships[1], "a" * 64, [0.0, 1.0])
+
+    manifest = commit_manifest(
+        FeatureDependencyRegistry(db_session), snapshot, run, "encoder-a", "a" * 64
+    )
+
+    rows = list(
+        db_session.scalars(
+            select(MessageFeature)
+            .where(MessageFeature.run_id == run.id)
+            .order_by(MessageFeature.event_at)
+        )
+    )
+    assert manifest.input_availability_status == "KNOWN"
+    assert manifest.fit_availability_status == "NOT_APPLICABLE"
+    assert manifest.availability_status == "KNOWN"
+    assert utc(manifest.max_input_available_at) == utc(rows[-1].input_available_at)
+    assert utc(manifest.available_at) == utc(rows[-1].available_at)
+    assert utc(manifest.support_start_at) == utc(rows[0].support_start_at)
+    assert utc(manifest.support_end_at) == utc(rows[-1].support_end_at)
+    assert manifest.computed_at is not None
+
+
+def test_predictive_resolution_rejects_future_or_unknown_feature_availability(
+    db_session: Session, tmp_path: Path
+) -> None:
+    _corpus, snapshot, run, memberships = feature_context(db_session, tmp_path)
+    registry = FeatureDependencyRegistry(db_session)
+    add_feature(db_session, snapshot, run, memberships[0], "a" * 64, [1.0, 0.0])
+    known = commit_manifest(registry, snapshot, run, "encoder-a", "a" * 64)
+    assert known.available_at is not None
+
+    too_early = registry.resolve(
+        snapshot.id,
+        FeatureRequirement(
+            feature_type="sentence_embedding",
+            feature_set_id=known.id,
+            prediction_time=known.available_at - timedelta(seconds=1),
+        ),
+    )
+    available = registry.resolve(
+        snapshot.id,
+        FeatureRequirement(
+            feature_type="sentence_embedding",
+            feature_set_id=known.id,
+            prediction_time=known.available_at,
+        ),
+    )
+
+    assert too_early.status == "unavailable"
+    assert too_early.reason == "feature_available_after_prediction_time"
+    assert available.status == "resolved"
+
+    add_feature(
+        db_session,
+        snapshot,
+        run,
+        memberships[1],
+        "b" * 64,
+        [0.0, 1.0],
+        force_unknown=True,
+    )
+    unknown = commit_manifest(registry, snapshot, run, "encoder-b", "b" * 64)
+    retrospective = registry.resolve(
+        snapshot.id,
+        FeatureRequirement(feature_type="sentence_embedding", feature_set_id=unknown.id),
+    )
+    predictive = registry.resolve(
+        snapshot.id,
+        FeatureRequirement(
+            feature_type="sentence_embedding",
+            feature_set_id=unknown.id,
+            prediction_time=known.available_at,
+        ),
+    )
+
+    assert retrospective.status == "resolved"
+    assert retrospective.availability_status == "UNKNOWN"
+    assert predictive.status == "unavailable"
+    assert predictive.reason == "feature_availability_unknown_at_prediction_time"
 
 
 def test_registry_never_mixes_producers_or_silently_selects_an_ambiguous_set(

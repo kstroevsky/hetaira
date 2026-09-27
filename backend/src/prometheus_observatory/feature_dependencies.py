@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from .availability import KNOWN, NOT_APPLICABLE, UNKNOWN, utc
 from .models import (
     AnalysisRun,
     FeatureSetManifest,
@@ -27,6 +30,7 @@ class FeatureRequirement(BaseModel):
     model_revision: str | None = None
     producer_hash: str | None = None
     configuration_hash: str | None = None
+    prediction_time: datetime | None = None
 
 
 class FeatureResolution(BaseModel):
@@ -39,6 +43,15 @@ class FeatureResolution(BaseModel):
     coverage_count: int = 0
     missing_count: int = 0
     dimensions: int | None = None
+    max_input_available_at: datetime | None = None
+    input_availability_status: str | None = None
+    max_fit_available_at: datetime | None = None
+    fit_availability_status: str | None = None
+    available_at: datetime | None = None
+    availability_status: str | None = None
+    support_start_at: datetime | None = None
+    support_end_at: datetime | None = None
+    computed_at: datetime | None = None
     candidate_manifest_ids: list[str] = Field(default_factory=list)
 
 
@@ -84,6 +97,7 @@ class FeatureDependencyRegistry:
         )
         if len(dimensions) != 1 or invalid_vector:
             raise ValueError("feature set contains incompatible dimensions")
+        availability = self._availability_summary(features)
         eligible_revisions = list(
             self.session.scalars(
                 select(SnapshotMessageRevision.revision_id)
@@ -134,6 +148,7 @@ class FeatureDependencyRegistry:
                 ],
                 "language_routing": language_routing or {},
                 "fit_population": fit_population or {},
+                "availability": availability,
             }
         )
         existing = self.session.scalar(
@@ -167,6 +182,16 @@ class FeatureDependencyRegistry:
             },
             language_routing=language_routing or {},
             fit_population=fit_population or {},
+            max_input_available_at=availability["max_input_available_at"],
+            input_availability_status=availability["input_availability_status"],
+            max_fit_available_at=availability["max_fit_available_at"],
+            fit_availability_status=availability["fit_availability_status"],
+            available_at=availability["available_at"],
+            availability_status=availability["availability_status"],
+            support_start_at=availability["support_start_at"],
+            support_end_at=availability["support_end_at"],
+            computed_at=availability["computed_at"],
+            availability_provenance=availability["availability_provenance"],
             content_hash=content_hash,
         )
         self.session.add(manifest)
@@ -209,8 +234,33 @@ class FeatureDependencyRegistry:
                 candidate_manifest_ids=[manifest.id for manifest in candidates],
             )
         manifest = candidates[0]
+        if requirement.prediction_time is not None:
+            prediction_time = utc(requirement.prediction_time)
+            available_at = utc(manifest.available_at)
+            if manifest.availability_status != KNOWN or available_at is None:
+                return self._resolution(
+                    manifest,
+                    status="unavailable",
+                    reason="feature_availability_unknown_at_prediction_time",
+                )
+            if prediction_time is None or available_at > prediction_time:
+                return self._resolution(
+                    manifest,
+                    status="unavailable",
+                    reason="feature_available_after_prediction_time",
+                )
+        return self._resolution(manifest, status="resolved")
+
+    @staticmethod
+    def _resolution(
+        manifest: FeatureSetManifest,
+        *,
+        status: Literal["resolved", "unavailable"],
+        reason: str | None = None,
+    ) -> FeatureResolution:
         return FeatureResolution(
-            status="resolved",
+            status=status,
+            reason=reason,
             manifest_id=manifest.id,
             content_hash=manifest.content_hash,
             producer=manifest.producer,
@@ -218,11 +268,119 @@ class FeatureDependencyRegistry:
             coverage_count=manifest.coverage_count,
             missing_count=manifest.missing_count,
             dimensions=manifest.dimensions,
+            max_input_available_at=manifest.max_input_available_at,
+            input_availability_status=manifest.input_availability_status,
+            max_fit_available_at=manifest.max_fit_available_at,
+            fit_availability_status=manifest.fit_availability_status,
+            available_at=manifest.available_at,
+            availability_status=manifest.availability_status,
+            support_start_at=manifest.support_start_at,
+            support_end_at=manifest.support_end_at,
+            computed_at=manifest.computed_at,
             candidate_manifest_ids=[manifest.id],
         )
+
+    @staticmethod
+    def _availability_summary(features: list[MessageFeature]) -> dict[str, object]:
+        input_statuses = Counter(
+            feature.input_availability_status or UNKNOWN for feature in features
+        )
+        fit_statuses = Counter(feature.fit_availability_status or UNKNOWN for feature in features)
+        availability_statuses = Counter(
+            feature.availability_status or UNKNOWN for feature in features
+        )
+
+        input_values = [utc(feature.input_available_at) for feature in features]
+        input_known = all(
+            feature.input_availability_status == KNOWN and value is not None
+            for feature, value in zip(features, input_values, strict=True)
+        )
+        fit_values = [utc(feature.fit_available_at) for feature in features]
+        if all(feature.fit_availability_status == NOT_APPLICABLE for feature in features):
+            fit_status = NOT_APPLICABLE
+            max_fit_available_at = None
+        elif all(
+            feature.fit_availability_status == KNOWN and value is not None
+            for feature, value in zip(features, fit_values, strict=True)
+        ):
+            fit_status = KNOWN
+            max_fit_available_at = max(value for value in fit_values if value is not None)
+        else:
+            fit_status = UNKNOWN
+            max_fit_available_at = None
+
+        available_values = [utc(feature.available_at) for feature in features]
+        all_available = all(
+            feature.availability_status == KNOWN and value is not None
+            for feature, value in zip(features, available_values, strict=True)
+        )
+        support_starts = [utc(feature.support_start_at) for feature in features]
+        support_ends = [utc(feature.support_end_at) for feature in features]
+        support_complete = all(value is not None for value in [*support_starts, *support_ends])
+        computed_values = [utc(feature.computed_at or feature.created_at) for feature in features]
+
+        max_input_available_at = (
+            max(value for value in input_values if value is not None) if input_known else None
+        )
+        available_at = (
+            max(value for value in available_values if value is not None) if all_available else None
+        )
+        support_start_at = (
+            min(value for value in support_starts if value is not None)
+            if support_complete
+            else None
+        )
+        support_end_at = (
+            max(value for value in support_ends if value is not None) if support_complete else None
+        )
+        computed_at = max(value for value in computed_values if value is not None)
+
+        def iso(value: datetime | None) -> str | None:
+            return value.isoformat() if value else None
+
+        return {
+            "max_input_available_at": max_input_available_at,
+            "input_availability_status": KNOWN if input_known else UNKNOWN,
+            "max_fit_available_at": max_fit_available_at,
+            "fit_availability_status": fit_status,
+            "available_at": available_at,
+            "availability_status": KNOWN if all_available else UNKNOWN,
+            "support_start_at": support_start_at,
+            "support_end_at": support_end_at,
+            "computed_at": computed_at,
+            "availability_provenance": {
+                "input_status_counts": dict(sorted(input_statuses.items())),
+                "fit_status_counts": dict(sorted(fit_statuses.items())),
+                "availability_status_counts": dict(sorted(availability_statuses.items())),
+                "latest_known_input_available_at": iso(
+                    max((value for value in input_values if value is not None), default=None)
+                ),
+                "latest_known_fit_available_at": iso(
+                    max((value for value in fit_values if value is not None), default=None)
+                ),
+                "latest_known_available_at": iso(
+                    max((value for value in available_values if value is not None), default=None)
+                ),
+                "support_complete": support_complete,
+            },
+        }
+
     @staticmethod
     def _hash(value: object) -> str:
         encoded = json.dumps(
-            value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=FeatureDependencyRegistry._json_default,
         ).encode()
         return hashlib.sha256(encoded).hexdigest()
+
+    @staticmethod
+    def _json_default(value: object) -> str:
+        if isinstance(value, datetime):
+            normalized = utc(value)
+            if normalized is None:
+                raise TypeError("datetime normalization unexpectedly returned None")
+            return normalized.isoformat()
+        raise TypeError(f"unsupported feature-manifest hash value: {type(value).__name__}")
