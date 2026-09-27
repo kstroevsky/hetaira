@@ -640,6 +640,116 @@ class GoldJudgmentAnnotation(Base, Timestamped):
     )
 
 
+class SplitUnitPolicy(Base, Timestamped):
+    __tablename__ = "split_unit_policies"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    annotation_set_id: Mapped[str] = mapped_column(
+        ForeignKey("annotation_sets.id", ondelete="RESTRICT"), index=True
+    )
+    task: Mapped[str] = mapped_column(String(80), index=True)
+    policy_version: Mapped[str] = mapped_column(String(40), default="split-unit-policy@0.1.0")
+    generalization_target: Mapped[str] = mapped_column(Text)
+    independence_unit: Mapped[str] = mapped_column(String(80))
+    grouping_keys: Mapped[list[str]] = mapped_column(JSON)
+    connected_groups: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    group_to_split: Mapped[dict[str, str]] = mapped_column(JSON)
+    source_versions: Mapped[dict[str, Any]] = mapped_column(JSON)
+    identity_versions: Mapped[dict[str, Any]] = mapped_column(JSON)
+    claim_scope: Mapped[str] = mapped_column(String(120))
+    limitation: Mapped[str | None] = mapped_column(Text)
+    manifest_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    frozen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        UniqueConstraint(
+            "annotation_set_id", "task", name="uq_split_unit_policy_annotation_set_task"
+        ),
+    )
+
+
+class ReferenceDriftProtocol(Base, Timestamped):
+    __tablename__ = "reference_drift_protocols"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    source_annotation_set_id: Mapped[str] = mapped_column(
+        ForeignKey("annotation_sets.id", ondelete="RESTRICT"), index=True
+    )
+    repeat_annotation_set_id: Mapped[str] = mapped_column(
+        ForeignKey("annotation_sets.id", ondelete="RESTRICT"), unique=True, index=True
+    )
+    seed: Mapped[str] = mapped_column(String(240))
+    original_codebook_key: Mapped[str] = mapped_column(String(120))
+    original_codebook_version: Mapped[str] = mapped_column(String(40))
+    original_codebook_artifact_hash: Mapped[str] = mapped_column(String(64))
+    repeated_codebook_key: Mapped[str] = mapped_column(String(120))
+    repeated_codebook_version: Mapped[str] = mapped_column(String(40))
+    repeated_codebook_artifact_hash: Mapped[str] = mapped_column(String(64))
+    washout_period_seconds: Mapped[int] = mapped_column(Integer)
+    cadence_seconds: Mapped[int] = mapped_column(Integer)
+    first_repeat_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    sentinel_manifest: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    manifest_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    frozen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ReferenceDriftCheck(Base, Timestamped):
+    __tablename__ = "reference_drift_checks"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    protocol_id: Mapped[str] = mapped_column(
+        ForeignKey("reference_drift_protocols.id", ondelete="RESTRICT"), index=True
+    )
+    original_judgment_id: Mapped[str] = mapped_column(
+        ForeignKey("gold_task_judgments.id", ondelete="RESTRICT"), index=True
+    )
+    repeated_judgment_id: Mapped[str | None] = mapped_column(
+        ForeignKey("gold_task_judgments.id", ondelete="RESTRICT"), index=True
+    )
+    washout_period_seconds: Mapped[int] = mapped_column(Integer)
+    original_codebook_version: Mapped[str] = mapped_column(String(160))
+    repeated_codebook_version: Mapped[str | None] = mapped_column(String(160))
+    original_annotator_identity: Mapped[str] = mapped_column(String(240))
+    repeated_annotator_identity: Mapped[str | None] = mapped_column(String(240))
+    eligibility_status: Mapped[str] = mapped_column(String(24), index=True)
+    exact_match: Mapped[bool | None] = mapped_column(Boolean)
+    endpoint_match: Mapped[bool | None] = mapped_column(Boolean)
+    disagreement_reason: Mapped[str | None] = mapped_column(Text)
+    repeated_submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+
+
+class ChronologicalEvaluationManifest(Base, Timestamped):
+    __tablename__ = "chronological_evaluation_manifests"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    annotation_set_id: Mapped[str] = mapped_column(
+        ForeignKey("annotation_sets.id", ondelete="RESTRICT"), index=True
+    )
+    analysis_run_id: Mapped[str] = mapped_column(
+        ForeignKey("analysis_runs.id", ondelete="RESTRICT"), index=True
+    )
+    evaluation_version: Mapped[str] = mapped_column(
+        String(40), default="chronological-evaluation@0.1.0"
+    )
+    split_policy_ids: Mapped[list[str]] = mapped_column(JSON)
+    producer_identity: Mapped[dict[str, Any]] = mapped_column(JSON)
+    producer_hash: Mapped[str] = mapped_column(String(64), index=True)
+    codebook_identity: Mapped[dict[str, Any]] = mapped_column(JSON)
+    slice_spec: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    minimum_support: Mapped[dict[str, Any]] = mapped_column(JSON)
+    operating_policy: Mapped[dict[str, Any]] = mapped_column(JSON)
+    manifest_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    frozen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ChronologicalEvaluationResult(Base, Timestamped):
+    __tablename__ = "chronological_evaluation_results"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    manifest_id: Mapped[str] = mapped_column(
+        ForeignKey("chronological_evaluation_manifests.id", ondelete="RESTRICT"),
+        unique=True,
+        index=True,
+    )
+    report: Mapped[dict[str, Any]] = mapped_column(JSON)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+
+
 class AnnotationReview(Base, Timestamped):
     __tablename__ = "annotation_reviews"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -1699,6 +1809,11 @@ IMMUTABLE_MODELS = (
     OutcomeEvent,
     EpisodeGoal,
     KnowledgeEvent,
+    SplitUnitPolicy,
+    ReferenceDriftProtocol,
+    ReferenceDriftCheck,
+    ChronologicalEvaluationManifest,
+    ChronologicalEvaluationResult,
 )
 
 
