@@ -5,6 +5,12 @@ collapsible **Полный технический результат** view so c
 missingness, uncertainty, unavailable reasons, and fields not promoted into summary cards remain
 inspectable.
 
+`ValidityReport` is a separate scientific contract from run completion. Surfaces that receive a
+typed report show its scientific state and unavailable reasons while retaining the full payload.
+Surfaces whose current API has no validity report show **Валидность: не оценена** rather than
+inferring validity from successful execution. Legacy payloads therefore remain inspectable without
+silent promotion.
+
 Every methodology-bearing section and metric has an adjacent help control. The explanations define
 the method in plain language, tell the reader how to interpret the displayed value, and state the
 main epistemic limitation. The same guidance covers the source timeline, per-message microscope,
@@ -28,6 +34,18 @@ and clamp width, height, and coordinates to a 12 px viewport margin. This contra
 | NLP-09, NLP-15–17 | Сети | Hawkes status/matrix, layer and monthly communities, unavailable layers, motif/null comparison, dialogue transitions and frequent patterns |
 | NLP-18–19 | Статистика | Dyad permutation statistics, preserved-null details, fixed effects, participant/conversation intercepts, controls, uncertainty/sample gates |
 | NLP-20–21 | Эксперименты | Transfer entropy/null p-values, estimator bias, PID components, multidimensional affect trajectories and interpretation boundary |
+| DOM-01 | Идентичность | Raw similarity evidence and score semantics, unavailable signal reasons, alternatives, chronological mentions, reversible cluster history, human review state, typed validity and full technical payload |
+| DOM-02 | Позиции | Exact-target stance observations, observed endpoint differences, explicit unobserved gaps, no carry-forward, agreement time-support gate, missingness, attributed-view boundary, typed validity and full technical payload |
+| DOM-03 | Исходы | Candidate state, accepted truth and reviewed observation shown separately; disputes, alternatives, explicit event time, goal provenance, typed validity and full technical payload |
+| DOM-04 | Потоки знаний | Exposure levels, concept-exposure proxies, gaps and alternatives, first/repeat uptake denominators and rate semantics, typed validity and full technical payload |
+| LAB-01–03 | Надёжность | Frozen recovery scenarios/contracts, held-out gating, specification-family membership/dependence/evaluation, uncertainty outputs present in reports, explicit unassessed validity where no `ValidityReport` exists, and full laboratory payload |
+| UI-01 | Shared analysis detail | Execution and scientific validity kept separate; unavailable/provisional reasons, complete typed report when present, explicit unassessed fallback when absent, Russian method help and collapsible raw technical payload |
+
+The workbenches expose the statistical fields their producers actually emit. This includes score
+semantics for similarity evidence, uncertainty/interval fields for measured effects, hypothesis
+family correction metadata, sensitivity or alternative specifications, and explicit unavailable
+states. A missing interval, correction, calibration or uncertainty result remains visible in the
+technical payload or its unavailable reason; the UI does not synthesize one.
 
 Environment-backed local model provisioning remains configured outside corpus results. Each run
 shows the effective model endpoint/model/revision configuration without exposing credentials.

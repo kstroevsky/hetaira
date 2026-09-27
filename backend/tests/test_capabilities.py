@@ -139,3 +139,8 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert validity.evaluation_state == "UNEVALUATED"
     assert validity.promotion_state == "PROVISIONAL"
     assert validity.implementation_commit is None
+    assert "RecoveryLabWorkbench.tsx" in validity.implementation_evidence
+    reliability = next(record for record in inventory.children if record.id == "REL-01-A")
+    assert reliability.implementation_state == "PARTIAL"
+    assert "PostgreSQL 18 + pgvector" in reliability.configuration
+    assert "e4f5a6b7c8d9" in reliability.implementation_evidence
