@@ -753,7 +753,7 @@ def capability_inventory() -> CapabilityInventory:
                 "identity and LAB-01-gated support eligibility."
             ),
             implementation_evidence=[
-                "semantic_state.py@0.7.0",
+                "semantic_state.py@0.8.0",
                 "SemanticStateWorkbench.tsx",
                 "MethodTip.tsx",
             ],
@@ -767,7 +767,9 @@ def capability_inventory() -> CapabilityInventory:
                 "per-conversation adjacent calendar months; empty months retained with unknown "
                 "coverage unless completeness is established; bounded exact APD over distinct "
                 "message contexts; sentence embeddings remain contextual-message proxies; token "
-                "occurrence change unavailable; LAB-01 support thresholds intentionally unset"
+                "occurrence change unavailable; independent left/right support checks and "
+                "participant-composition diagnostics are explicit; LAB-01 support thresholds "
+                "intentionally unset"
             ),
             dependencies=["RUN-01-B1", "OBS-01-B1"],
             tranche="D",

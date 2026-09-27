@@ -98,6 +98,8 @@ it('shows semantic discovery separately from LAB-04 reliability diagnostics', as
       },
       comparisons: [{
         conversation_id: 'conversation-1', status: 'available', reason: null,
+        scientific_status: 'unavailable',
+        scientific_reason: 'LAB-01_development_eligibility_thresholds_not_frozen',
         left: { month: '2025-01', observed_message_count: 3, coverage: { status: 'UNKNOWN' } },
         right: { month: '2025-02', observed_message_count: 4, coverage: { status: 'UNKNOWN' } },
         terms: [{
@@ -221,5 +223,7 @@ it('shows semantic discovery separately from LAB-04 reliability diagnostics', as
   expect(screen.getByText(/occurrence-level unavailable: token_occurrence_encoder_contract_not_defined/)).toBeVisible()
   expect(screen.getByText(/scientific eligibility unavailable · requires LAB-01/)).toBeVisible()
   expect(screen.getByText(/2025-01 → 2025-02/)).toBeVisible()
+  expect(screen.getByText(/descriptive available · scientific unavailable/)).toBeVisible()
+  expect(screen.getByText('LAB-01_development_eligibility_thresholds_not_frozen')).toBeVisible()
   expect(screen.getByText(/coverage UNKNOWN\/UNKNOWN · top команда APD 0.240/)).toBeVisible()
 })

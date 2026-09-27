@@ -416,6 +416,97 @@ def test_semantic_change_never_compares_across_conversations(
         assert comparison["conversation_id"] == comparison["right"]["conversation_id"]
 
 
+def test_semantic_change_exposes_independent_support_and_participant_composition(
+    db_session: Session, tmp_path: Path
+) -> None:
+    payload = {
+        "id": "semantic-support",
+        "name": "Semantic support",
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2025-01-05T10:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "общий январский",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2025-01-06T10:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "общий январский",
+            },
+            {
+                "id": 3,
+                "type": "message",
+                "date": "2025-02-05T10:00:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "общий февральский",
+            },
+            {
+                "id": 4,
+                "type": "message",
+                "date": "2025-02-06T10:00:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "общий февральский",
+            },
+        ],
+    }
+    path = tmp_path / "semantic-support.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    corpus = Corpus(name="Semantic support", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects-support").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, path.name, "application/json", "telegram"
+    )
+
+    semantic = SemanticStateService(db_session).build(corpus.id).payload["semantic_change"]
+    comparison = semantic["comparisons"][0]
+
+    assert comparison["status"] == "available"
+    assert comparison["scientific_status"] == "unavailable"
+    assert comparison["scientifically_eligible_term_count"] == 0
+    common = next(item for item in comparison["terms"] if item["term"] == "общий")
+    eligibility = common["scientific_eligibility"]
+    assert eligibility["status"] == "unavailable"
+    assert eligibility["failed_criteria"] == ["LAB-01_thresholds_not_established"]
+    assert eligibility["windows"]["left"]["observed"] == {
+        "occurrences": 2,
+        "distinct_messages": 2,
+        "distinct_participants": 1,
+    }
+    assert eligibility["windows"]["right"]["observed"] == {
+        "occurrences": 2,
+        "distinct_messages": 2,
+        "distinct_participants": 1,
+    }
+    participant_control = common["controls"]["participant_composition"]
+    assert participant_control["left_distinct_participants"] == 1
+    assert participant_control["right_distinct_participants"] == 1
+    assert participant_control["shared_participants"] == 0
+    assert participant_control["participant_jaccard"] == 0
+    assert participant_control["occurrence_share_total_variation"] == 1
+
+    january_only = next(
+        item for item in comparison["unavailable_terms"] if item["term"] == "январский"
+    )
+    assert january_only["reason"] == "term_absent_in_one_or_both_windows"
+    assert january_only["support"]["right"]["occurrences"] == 0
+    assert january_only["scientific_eligibility"]["windows"]["right"]["observed"] == {
+        "occurrences": 0,
+        "distinct_messages": 0,
+        "distinct_participants": 0,
+    }
+
+
 def test_predictive_semantic_state_is_prefix_invariant_after_future_append(
     db_session: Session, tmp_path: Path
 ) -> None:

@@ -66,7 +66,8 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
         {data.semantic_change.inference_reason ? <small>{data.semantic_change.inference_reason}</small> : null}
         {(data.semantic_change.comparisons ?? []).slice(0, 8).map((comparison) => <div key={`${comparison.conversation_id}:${comparison.left.month}:${comparison.right.month}`}>
           <strong>{comparison.left.month} → {comparison.right.month}</strong>
-          <span>{comparison.status} · coverage {comparison.left.coverage.status}/{comparison.right.coverage.status}{comparison.terms[0]?.average_pairwise_cosine_distance != null ? ` · top ${comparison.terms[0].term} APD ${comparison.terms[0].average_pairwise_cosine_distance.toFixed(3)}` : ''}</span>
+          <span>descriptive {comparison.status} · scientific {comparison.scientific_status ?? 'legacy_unknown'} · coverage {comparison.left.coverage.status}/{comparison.right.coverage.status}{comparison.terms[0]?.average_pairwise_cosine_distance != null ? ` · top ${comparison.terms[0].term} APD ${comparison.terms[0].average_pairwise_cosine_distance.toFixed(3)}` : ''}</span>
+          {comparison.scientific_reason ? <small>{comparison.scientific_reason}</small> : null}
         </div>)}
         {(data.semantic_change.comparisons ?? []).length === 0
           ? data.semantic_change.terms.slice(0, 8).map((item) => <div key={item.term}><strong>{item.term}</strong><span>{item.average_pairwise_cosine_distance.toFixed(3)}</span></div>)

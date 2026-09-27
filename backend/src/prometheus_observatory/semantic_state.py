@@ -58,9 +58,9 @@ from .populations import PopulationManifestService, PopulationMember
 from .specification_families import CHALLENGE, SpecificationFamilyService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "semantic-state-dynamics@0.11.0"
+ANALYSIS_VERSION = "semantic-state-dynamics@0.12.0"
 SEMANTIC_WINDOW_POLICY_VERSION = "adjacent-calendar-months@0.1.0"
-SEMANTIC_WINDOW_ELIGIBILITY_VERSION = "semantic-window-eligibility-lab01-pending@0.1.0"
+SEMANTIC_WINDOW_ELIGIBILITY_VERSION = "semantic-window-eligibility-lab01-pending@0.2.0"
 SEMANTIC_SPECIFICATION_FAMILY_VERSION = "semantic-change-window-family@0.1.0"
 SEMANTIC_SPECIFICATION_ARTIFACT_VERSION = "0.1.0"
 SEMANTIC_POPULATION_SELECTOR_VERSION = "semantic-state-population@0.1.0"
@@ -1501,10 +1501,13 @@ class SemanticStateService:
                 ],
             },
             "eligibility_policy": {
-                "schema": "hetaira.semantic-window-eligibility.v1",
+                "schema": "hetaira.semantic-window-eligibility.v2",
                 "version": SEMANTIC_WINDOW_ELIGIBILITY_VERSION,
                 "status": "unavailable",
                 "required_contract": "LAB-01",
+                "application_unit": "term_with_independent_left_and_right_window_checks",
+                "independent_window_checks": True,
+                "failure_policy": "term_specification_unavailable",
                 "thresholds": {
                     "minimum_occurrences": None,
                     "minimum_distinct_messages": None,
@@ -1749,10 +1752,10 @@ class SemanticStateService:
         left_terms, left_tokens = cls._semantic_term_support(left_rows)
         right_terms, right_tokens = cls._semantic_term_support(right_rows)
         terms: list[dict[str, Any]] = []
-        unavailable_terms = 0
-        for term in sorted(set(left_terms) & set(right_terms)):
-            left = left_terms[term]
-            right = right_terms[term]
+        unavailable_terms: list[dict[str, Any]] = []
+        for term in sorted(set(left_terms) | set(right_terms)):
+            left = left_terms.get(term, cls._empty_semantic_term_support())
+            right = right_terms.get(term, cls._empty_semantic_term_support())
             left_ids = sorted(
                 message_id for message_id in left["message_ids"] if message_id in vectors
             )
@@ -1763,7 +1766,10 @@ class SemanticStateService:
             computational_status = "available"
             computational_reason = None
             apd: float | None = None
-            if not left_ids or not right_ids:
+            if left["occurrences"] == 0 or right["occurrences"] == 0:
+                computational_status = "unavailable"
+                computational_reason = "term_absent_in_one_or_both_windows"
+            elif not left_ids or not right_ids:
                 computational_status = "unavailable"
                 computational_reason = "message_proxy_vector_missing_in_one_or_both_windows"
             elif possible_pairs > MAX_EXACT_SEMANTIC_PAIRS:
@@ -1774,10 +1780,33 @@ class SemanticStateService:
                     [vectors[message_id] for message_id in left_ids],
                     [vectors[message_id] for message_id in right_ids],
                 )
+            thresholds = {
+                "minimum_occurrences": None,
+                "minimum_distinct_messages": None,
+                "minimum_distinct_participants": None,
+            }
+            left_eligibility = cls._semantic_window_support_eligibility(left, thresholds)
+            right_eligibility = cls._semantic_window_support_eligibility(right, thresholds)
+            window_statuses = {left_eligibility["status"], right_eligibility["status"]}
+            if "unavailable" in window_statuses:
+                eligibility_status = "unavailable"
+            elif "failed" in window_statuses:
+                eligibility_status = "failed"
+            else:
+                eligibility_status = "passed"
+            failed_criteria = [
+                f"left:{criterion}"
+                for criterion in left_eligibility["failed_criteria"]
+            ] + [
+                f"right:{criterion}"
+                for criterion in right_eligibility["failed_criteria"]
+            ]
+            if eligibility_status == "unavailable" and not failed_criteria:
+                failed_criteria = ["LAB-01_thresholds_not_established"]
             eligibility = {
-                "schema": "hetaira.semantic-window-eligibility.v1",
+                "schema": "hetaira.semantic-window-eligibility.v2",
                 "policy_version": SEMANTIC_WINDOW_ELIGIBILITY_VERSION,
-                "status": "unavailable",
+                "status": eligibility_status,
                 "required_contract": "LAB-01",
                 "observed": {
                     "left_occurrences": left["occurrences"],
@@ -1787,16 +1816,17 @@ class SemanticStateService:
                     "left_distinct_participants": len(left["participant_ids"]),
                     "right_distinct_participants": len(right["participant_ids"]),
                 },
-                "thresholds": {
-                    "minimum_occurrences": None,
-                    "minimum_distinct_messages": None,
-                    "minimum_distinct_participants": None,
+                "thresholds": thresholds,
+                "windows": {
+                    "left": left_eligibility,
+                    "right": right_eligibility,
                 },
-                "failed_criteria": ["LAB-01_thresholds_not_established"],
+                "failed_criteria": failed_criteria,
             }
             item = {
                 "term": term,
                 "status": computational_status,
+                "scientific_status": eligibility_status,
                 "reason": computational_reason,
                 "average_pairwise_cosine_distance": apd,
                 "pair_count": possible_pairs if computational_status == "available" else 0,
@@ -1814,6 +1844,10 @@ class SemanticStateService:
                         "distinct_participants": len(right["participant_ids"]),
                     },
                 },
+                "coverage": {
+                    "left": left_window["coverage"],
+                    "right": right_window["coverage"],
+                },
                 "controls": {
                     "frequency": {
                         "status": "available",
@@ -1823,12 +1857,10 @@ class SemanticStateService:
                         "right_occurrence_rate": right["occurrences"] / right_tokens
                         if right_tokens
                         else None,
+                        "left_token_denominator": left_tokens,
+                        "right_token_denominator": right_tokens,
                     },
-                    "participant_composition": {
-                        "status": "available",
-                        "left_distinct_participants": len(left["participant_ids"]),
-                        "right_distinct_participants": len(right["participant_ids"]),
-                    },
+                    "participant_composition": cls._participant_composition_control(left, right),
                     "topic": {
                         "status": "unavailable",
                         "reason": "pinned_per_message_topic_control_contract_not_defined",
@@ -1839,19 +1871,35 @@ class SemanticStateService:
             if computational_status == "available":
                 terms.append(item)
             else:
-                unavailable_terms += 1
+                unavailable_terms.append(item)
         terms.sort(
             key=lambda item: item["average_pairwise_cosine_distance"] or 0,
             reverse=True,
+        )
+        unavailable_terms.sort(key=lambda item: item["term"])
+        scientifically_eligible = [
+            item for item in terms if item["scientific_eligibility"]["status"] == "passed"
+        ]
+        scientific_status = (
+            "available" if scientifically_eligible else "unavailable"
+        )
+        scientific_reason = (
+            None
+            if scientifically_eligible
+            else "LAB-01_development_eligibility_thresholds_not_frozen"
         )
         return {
             "conversation_id": conversation_id,
             "left": left_window,
             "right": right_window,
             "status": "available" if terms else "unavailable",
-            "reason": None if terms else "no_shared_terms_with_message_proxy_vector_support",
+            "reason": None if terms else "no_terms_with_message_proxy_vector_support",
+            "scientific_status": scientific_status,
+            "scientific_reason": scientific_reason,
+            "scientifically_eligible_term_count": len(scientifically_eligible),
             "terms": terms[:50],
-            "unavailable_term_count": unavailable_terms,
+            "unavailable_terms": unavailable_terms[:50],
+            "unavailable_term_count": len(unavailable_terms),
             "composition": {
                 "left_messages": len(left_rows),
                 "right_messages": len(right_rows),
@@ -1862,11 +1910,119 @@ class SemanticStateService:
         }
 
     @staticmethod
+    def _empty_semantic_term_support() -> dict[str, Any]:
+        return {
+            "occurrences": 0,
+            "message_ids": set(),
+            "participant_ids": set(),
+            "participant_occurrences": Counter(),
+            "unknown_participant_occurrences": 0,
+        }
+
+    @staticmethod
+    def _semantic_window_support_eligibility(
+        support: dict[str, Any], thresholds: dict[str, int | None]
+    ) -> dict[str, Any]:
+        observed = {
+            "occurrences": int(support["occurrences"]),
+            "distinct_messages": len(support["message_ids"]),
+            "distinct_participants": len(support["participant_ids"]),
+        }
+        criteria = {
+            "minimum_occurrences": "occurrences",
+            "minimum_distinct_messages": "distinct_messages",
+            "minimum_distinct_participants": "distinct_participants",
+        }
+        checks: dict[str, dict[str, Any]] = {}
+        failed: list[str] = []
+        unavailable = False
+        for criterion, observed_key in criteria.items():
+            threshold = thresholds.get(criterion)
+            if threshold is None:
+                checks[criterion] = {
+                    "status": "unavailable",
+                    "observed": observed[observed_key],
+                    "threshold": None,
+                    "reason": "LAB-01_threshold_not_established",
+                }
+                unavailable = True
+                continue
+            passed = observed[observed_key] >= threshold
+            checks[criterion] = {
+                "status": "passed" if passed else "failed",
+                "observed": observed[observed_key],
+                "threshold": threshold,
+            }
+            if not passed:
+                failed.append(criterion)
+        status = "unavailable" if unavailable else "failed" if failed else "passed"
+        return {
+            "status": status,
+            "observed": observed,
+            "checks": checks,
+            "failed_criteria": failed,
+        }
+
+    @staticmethod
+    def _participant_composition_control(
+        left: dict[str, Any], right: dict[str, Any]
+    ) -> dict[str, Any]:
+        left_counts: Counter[str] = left["participant_occurrences"]
+        right_counts: Counter[str] = right["participant_occurrences"]
+        left_total = sum(left_counts.values())
+        right_total = sum(right_counts.values())
+        if not left_total or not right_total:
+            return {
+                "status": "unavailable",
+                "reason": "participant_occurrence_distribution_missing_in_one_or_both_windows",
+                "left_distinct_participants": len(left["participant_ids"]),
+                "right_distinct_participants": len(right["participant_ids"]),
+                "left_unknown_participant_occurrences": left[
+                    "unknown_participant_occurrences"
+                ],
+                "right_unknown_participant_occurrences": right[
+                    "unknown_participant_occurrences"
+                ],
+            }
+        participants = set(left_counts) | set(right_counts)
+        shared = set(left_counts) & set(right_counts)
+        total_variation = 0.5 * sum(
+            abs(left_counts[key] / left_total - right_counts[key] / right_total)
+            for key in participants
+        )
+        left_unknown = left["unknown_participant_occurrences"]
+        right_unknown = right["unknown_participant_occurrences"]
+        status = "partial" if left_unknown or right_unknown else "available"
+        return {
+            "status": status,
+            "reason": (
+                "unknown_sender_occurrences_excluded_from_composition_distribution"
+                if status == "partial"
+                else None
+            ),
+            "left_distinct_participants": len(left["participant_ids"]),
+            "right_distinct_participants": len(right["participant_ids"]),
+            "shared_participants": len(shared),
+            "union_participants": len(participants),
+            "participant_jaccard": len(shared) / len(participants) if participants else None,
+            "occurrence_share_total_variation": float(total_variation),
+            "left_unknown_participant_occurrences": left_unknown,
+            "right_unknown_participant_occurrences": right_unknown,
+            "interpretation": "descriptive_composition_shift_control_not_effect_adjustment",
+        }
+
+    @staticmethod
     def _semantic_term_support(
         rows: list[tuple[Message, MessageRevision]],
     ) -> tuple[dict[str, dict[str, Any]], int]:
         terms: dict[str, dict[str, Any]] = defaultdict(
-            lambda: {"occurrences": 0, "message_ids": set(), "participant_ids": set()}
+            lambda: {
+                "occurrences": 0,
+                "message_ids": set(),
+                "participant_ids": set(),
+                "participant_occurrences": Counter(),
+                "unknown_participant_occurrences": 0,
+            }
         )
         token_count = 0
         for message, revision in rows:
@@ -1879,6 +2035,9 @@ class SemanticStateService:
                 support["message_ids"].add(message.id)
                 if message.sender_id:
                     support["participant_ids"].add(message.sender_id)
+                    support["participant_occurrences"][message.sender_id] += count
+                else:
+                    support["unknown_participant_occurrences"] += count
         return terms, token_count
 
     @staticmethod

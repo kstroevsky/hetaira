@@ -1051,11 +1051,35 @@ export type SemanticStateArtifact = {
       conversation_id: string
       status: string
       reason: string | null
+      scientific_status?: string
+      scientific_reason?: string | null
+      scientifically_eligible_term_count?: number
       left: { month: string; observed_message_count: number; coverage: { status: string } }
       right: { month: string; observed_message_count: number; coverage: { status: string } }
       terms: Array<{
         term: string
         status: string
+        scientific_status?: string
+        average_pairwise_cosine_distance: number | null
+        support: {
+          left: { occurrences: number; distinct_messages: number; distinct_participants: number }
+          right: { occurrences: number; distinct_messages: number; distinct_participants: number }
+        }
+        scientific_eligibility: {
+          status: string
+          required_contract: string
+          failed_criteria?: string[]
+          windows?: {
+            left: { status: string; observed: Record<string, number>; failed_criteria: string[] }
+            right: { status: string; observed: Record<string, number>; failed_criteria: string[] }
+          }
+        }
+      }>
+      unavailable_terms?: Array<{
+        term: string
+        status: string
+        reason: string | null
+        scientific_status?: string
         average_pairwise_cosine_distance: number | null
         support: {
           left: { occurrences: number; distinct_messages: number; distinct_participants: number }
