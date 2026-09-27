@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from .analysis_resources import AnalysisResourceService
 from .analyzer import DeterministicAnalyzer
+from .availability import KNOWN, retrospective_fit_scope, snapshot_availability, utc
 from .feature_dependencies import FeatureDependencyRegistry, FeatureRequirement, FeatureResolution
 from .linguistic_analysis import PRONOUNS, LinguisticAnalysisService
 from .models import (
@@ -47,7 +48,7 @@ from .ontology import SemanticIdentityLevel, SemanticIdentityReference, Semantic
 from .payload_storage import ImmutablePayloadStorage
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "semantic-identity@0.1.0"
+ANALYSIS_VERSION = "semantic-identity@0.2.0"
 PROPOSITION_EXACT_KEY_VERSION = "proposition-exact-identity@0.1.0"
 CONCEPT_EXACT_KEY_VERSION = "concept-exact-identity@0.1.0"
 CANDIDATE_POLICY_VERSION = "semantic-neighborhood-candidates@0.1.0"
@@ -203,6 +204,7 @@ class SemanticIdentityService:
             "semantic-identity",
             window_size=MAX_PRIOR_PROPOSITIONS,
         )
+        source_availability = snapshot_availability(self.session, snapshot.id)
         foundation = self._dependency_run(
             snapshot.id,
             "deterministic-foundation",
@@ -274,14 +276,24 @@ class SemanticIdentityService:
         )
         if existing is not None:
             return existing
+        computed_at = datetime.now(UTC)
+        temporal_scope = self._temporal_scope(
+            source_availability,
+            encoder_resolution,
+            computed_at=computed_at,
+        )
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot.id,
             run_type="semantic-identity",
             status="running",
             progress=0,
-            configuration={**configuration, "fingerprint": fingerprint},
-            started_at=datetime.now(UTC),
+            configuration={
+                **configuration,
+                "fingerprint": fingerprint,
+                "temporal_scope": temporal_scope,
+            },
+            started_at=computed_at,
         )
         self.session.add(run)
         self.session.flush()
@@ -553,6 +565,7 @@ class SemanticIdentityService:
         reviews_by_candidate: dict[str, list[SemanticIdentityReview]] = defaultdict(list)
         for review in reviews:
             reviews_by_candidate[review.candidate_id].append(review)
+        reviews_by_id = {review.id: review for review in reviews}
         clusters = list(
             self.session.scalars(
                 select(PropositionCluster)
@@ -574,6 +587,15 @@ class SemanticIdentityService:
         for membership in cluster_memberships:
             members_by_cluster[membership.cluster_id].append(membership)
         latest_cluster_by_member = self._latest_cluster_by_member(clusters, members_by_cluster)
+        cluster_availability_by_id = {
+            cluster.id: self._cluster_availability(
+                cluster,
+                members_by_cluster[cluster.id],
+                run,
+                reviews_by_id,
+            )
+            for cluster in clusters
+        }
         concepts = list(
             self.session.scalars(
                 select(ConceptMention)
@@ -598,6 +620,23 @@ class SemanticIdentityService:
         concept_members_by_cluster: dict[str, list[ConceptClusterMembership]] = defaultdict(list)
         for membership in concept_memberships:
             concept_members_by_cluster[membership.cluster_id].append(membership)
+        concept_cluster_availability_by_id = {
+            cluster.id: self._cluster_availability(
+                cluster,
+                concept_members_by_cluster[cluster.id],
+                run,
+                reviews_by_id,
+            )
+            for cluster in concept_clusters
+        }
+        current_temporal_scope = self._current_temporal_scope(
+            run,
+            reviews,
+            [
+                *cluster_availability_by_id.values(),
+                *concept_cluster_availability_by_id.values(),
+            ],
+        )
         relations = list(
             self.session.scalars(
                 select(SemanticIdentityRelation)
@@ -625,6 +664,7 @@ class SemanticIdentityService:
                     "semantic_identity_is_provisional_until_independent_endpoint_pair_and_cluster_evaluation"
                 ],
             ),
+            "temporal_scope": current_temporal_scope,
             "identity_contract": {
                 "levels": [EXACT, REVIEWED, PROVISIONAL],
                 "accepted_grouping_levels": [EXACT, REVIEWED],
@@ -639,6 +679,7 @@ class SemanticIdentityService:
                     item,
                     keys.get(item["proposition"].id),
                     latest_cluster_by_member.get(item["proposition"].id),
+                    cluster_availability_by_id,
                 )
                 for item in proposition_rows
             ],
@@ -671,6 +712,7 @@ class SemanticIdentityService:
                             "relation_type": review.relation_type,
                             "evidence": review.evidence,
                             "reviewed_at": review.reviewed_at,
+                            "availability": self._review_availability(review),
                         }
                         for review in reviews_by_candidate.get(candidate.id, [])
                     ],
@@ -678,11 +720,21 @@ class SemanticIdentityService:
                 for candidate in candidates
             ],
             "proposition_clusters": [
-                self._proposition_cluster_payload(cluster, members_by_cluster[cluster.id])
+                self._proposition_cluster_payload(
+                    cluster,
+                    members_by_cluster[cluster.id],
+                    run,
+                    reviews_by_id,
+                )
                 for cluster in clusters
             ],
             "concept_clusters": [
-                self._concept_cluster_payload(cluster, concept_members_by_cluster[cluster.id])
+                self._concept_cluster_payload(
+                    cluster,
+                    concept_members_by_cluster[cluster.id],
+                    run,
+                    reviews_by_id,
+                )
                 for cluster in concept_clusters
             ],
             "relations": [
@@ -696,6 +748,11 @@ class SemanticIdentityService:
                     "identity_level": relation.identity_level,
                     "review_id": relation.review_id,
                     "evidence": relation.evidence,
+                    "availability": self._relation_availability(
+                        relation,
+                        run,
+                        reviews_by_id,
+                    ),
                 }
                 for relation in relations
             ],
@@ -705,6 +762,7 @@ class SemanticIdentityService:
                         item,
                         keys.get(item["proposition"].id),
                         latest_cluster_by_member.get(item["proposition"].id),
+                        cluster_availability_by_id,
                     )
                     for item in proposition_rows
                 ],
@@ -1598,6 +1656,7 @@ class SemanticIdentityService:
         item: dict[str, Any],
         exact_key: dict[str, Any] | None,
         cluster: tuple[PropositionCluster, PropositionClusterMembership] | None,
+        cluster_availability_by_id: dict[str, dict[str, Any]],
     ) -> dict[str, Any]:
         identity_reference = None
         if cluster is not None:
@@ -1611,6 +1670,7 @@ class SemanticIdentityService:
                 exact_identity_key=membership.exact_identity_key,
                 validation_status=cluster_row.validation_status,
             ).model_dump(mode="json")
+            identity_reference["availability"] = cluster_availability_by_id[cluster_row.id]
         proposition = item["proposition"]
         span = item["span"]
         message = item["message"]
@@ -1644,10 +1704,12 @@ class SemanticIdentityService:
             "evidence": mention.evidence,
         }
 
-    @staticmethod
     def _proposition_cluster_payload(
+        self,
         cluster: PropositionCluster,
         memberships: list[PropositionClusterMembership],
+        run: AnalysisRun,
+        reviews_by_id: dict[str, SemanticIdentityReview],
     ) -> dict[str, Any]:
         return {
             "id": cluster.id,
@@ -1659,6 +1721,12 @@ class SemanticIdentityService:
             "identity_key_version": cluster.identity_key_version,
             "validation_status": cluster.validation_status,
             "validation_evidence": cluster.validation_evidence,
+            "availability": self._cluster_availability(
+                cluster,
+                memberships,
+                run,
+                reviews_by_id,
+            ),
             "members": [
                 {
                     "proposition_id": membership.proposition_id,
@@ -1670,10 +1738,12 @@ class SemanticIdentityService:
             ],
         }
 
-    @staticmethod
     def _concept_cluster_payload(
+        self,
         cluster: ConceptCluster,
         memberships: list[ConceptClusterMembership],
+        run: AnalysisRun,
+        reviews_by_id: dict[str, SemanticIdentityReview],
     ) -> dict[str, Any]:
         return {
             "id": cluster.id,
@@ -1684,6 +1754,12 @@ class SemanticIdentityService:
             "identity_level": cluster.identity_level,
             "identity_key_version": cluster.identity_key_version,
             "validation_status": cluster.validation_status,
+            "availability": self._cluster_availability(
+                cluster,
+                memberships,
+                run,
+                reviews_by_id,
+            ),
             "members": [
                 {
                     "mention_id": membership.mention_id,
@@ -1694,6 +1770,263 @@ class SemanticIdentityService:
                 for membership in memberships
             ],
         }
+
+    @staticmethod
+    def _payload_temporal_scope(run: AnalysisRun) -> dict[str, Any]:
+        scope = run.configuration.get("temporal_scope")
+        if isinstance(scope, dict):
+            return scope
+        return {
+            "mode": "LEGACY_UNASSESSED",
+            "prediction_time": None,
+            "availability_status": "UNKNOWN",
+            "available_at": None,
+            "computed_at": run.completed_at.isoformat() if run.completed_at else None,
+            "predictive_eligible": False,
+            "predictive_reason": "legacy_run_has_no_temporal_availability_contract",
+        }
+
+    @classmethod
+    def _temporal_scope(
+        cls,
+        source_availability: Any,
+        encoder_resolution: FeatureResolution | None,
+        *,
+        computed_at: datetime,
+    ) -> dict[str, Any]:
+        scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+            fit_applicable=False,
+        )
+        input_available = cls._parse_optional_datetime(scope.get("max_input_available_at"))
+        input_known = (
+            scope.get("input_availability_status") == KNOWN and input_available is not None
+        )
+        if encoder_resolution is None or encoder_resolution.status != "resolved":
+            return {
+                **scope,
+                "availability_status": KNOWN if input_known else "UNKNOWN",
+                "available_at": input_available.isoformat() if input_known else None,
+                "feature_dependency_consumed": False,
+            }
+
+        feature_available = utc(encoder_resolution.available_at)
+        feature_known = (
+            encoder_resolution.availability_status == KNOWN and feature_available is not None
+        )
+        support_starts = [
+            value
+            for value in (
+                cls._parse_optional_datetime(scope.get("support_start_at")),
+                utc(encoder_resolution.support_start_at),
+            )
+            if value is not None
+        ]
+        support_ends = [
+            value
+            for value in (
+                cls._parse_optional_datetime(scope.get("support_end_at")),
+                utc(encoder_resolution.support_end_at),
+            )
+            if value is not None
+        ]
+        support_start = min(support_starts) if support_starts else None
+        support_end = max(support_ends) if support_ends else None
+        known = input_known and feature_known
+        available_at = max(input_available, feature_available) if known else None
+        return {
+            **scope,
+            "availability_status": KNOWN if known else "UNKNOWN",
+            "available_at": available_at.isoformat() if available_at else None,
+            "max_fit_available_at": (
+                utc(encoder_resolution.max_fit_available_at).isoformat()
+                if utc(encoder_resolution.max_fit_available_at)
+                else None
+            ),
+            "fit_availability_status": encoder_resolution.fit_availability_status,
+            "support_start_at": support_start.isoformat() if support_start else None,
+            "support_end_at": support_end.isoformat() if support_end else None,
+            "feature_dependency_consumed": True,
+            "feature_set_id": encoder_resolution.manifest_id,
+        }
+
+    @staticmethod
+    def _review_availability(review: SemanticIdentityReview) -> dict[str, Any]:
+        reviewed_at = utc(review.reviewed_at)
+        created_at = utc(review.created_at)
+        available_at = max(value for value in (reviewed_at, created_at) if value is not None)
+        return {
+            "availability_status": KNOWN,
+            "available_at": available_at.isoformat(),
+            "reviewed_at": reviewed_at.isoformat() if reviewed_at else None,
+            "computed_at": created_at.isoformat() if created_at else None,
+            "basis": "human_review_event_and_system_observation",
+        }
+
+    @classmethod
+    def _current_temporal_scope(
+        cls,
+        run: AnalysisRun,
+        reviews: list[SemanticIdentityReview],
+        cluster_availabilities: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        scope = cls._payload_temporal_scope(run)
+        base_status = scope.get("availability_status", scope.get("input_availability_status"))
+        base_available = cls._parse_optional_datetime(
+            scope.get("available_at") or scope.get("max_input_available_at")
+        )
+        review_times = [
+            max(
+                value
+                for value in (utc(review.reviewed_at), utc(review.created_at))
+                if value is not None
+            )
+            for review in reviews
+        ]
+        learned_times = list(review_times)
+        cluster_times = [
+            cls._parse_optional_datetime(availability.get("available_at"))
+            for availability in cluster_availabilities
+            if availability.get("availability_status") == KNOWN
+        ]
+        learned_times.extend(value for value in cluster_times if value is not None)
+        cluster_availability_known = all(
+            availability.get("availability_status") == KNOWN
+            and cls._parse_optional_datetime(availability.get("available_at")) is not None
+            for availability in cluster_availabilities
+        )
+        if base_status != KNOWN or base_available is None:
+            return {
+                **scope,
+                "availability_status": "UNKNOWN",
+                "available_at": None,
+                "current_state_review_count": len(reviews),
+                "current_state_cluster_count": len(cluster_availabilities),
+            }
+        if not cluster_availability_known:
+            return {
+                **scope,
+                "availability_status": "UNKNOWN",
+                "available_at": None,
+                "current_state_review_count": len(reviews),
+                "current_state_cluster_count": len(cluster_availabilities),
+                "predictive_eligible": False,
+                "predictive_reason": "current_identity_cluster_availability_is_incomplete",
+            }
+        available_at = max([base_available, *learned_times])
+        return {
+            **scope,
+            "availability_status": KNOWN,
+            "available_at": available_at.isoformat(),
+            "max_review_available_at": (
+                max(review_times).isoformat() if review_times else None
+            ),
+            "current_state_review_count": len(reviews),
+            "current_state_cluster_count": len(cluster_availabilities),
+            "predictive_eligible": False,
+            "predictive_reason": "current_identity_state_includes_full_snapshot_and_later_reviews",
+        }
+
+    def _cluster_availability(
+        self,
+        cluster: PropositionCluster | ConceptCluster,
+        memberships: list[PropositionClusterMembership] | list[ConceptClusterMembership],
+        run: AnalysisRun,
+        reviews_by_id: dict[str, SemanticIdentityReview],
+    ) -> dict[str, Any]:
+        scope = self._payload_temporal_scope(run)
+        if cluster.identity_level == REVIEWED:
+            base_status = scope.get("availability_status")
+            base_available = self._parse_optional_datetime(scope.get("available_at"))
+        else:
+            base_status = scope.get("input_availability_status", scope.get("availability_status"))
+            base_available = self._parse_optional_datetime(scope.get("max_input_available_at"))
+        review_ids = sorted(
+            {
+                membership.review_id
+                for membership in memberships
+                if membership.review_id is not None
+            }
+        )
+        review_times = [
+            self._parse_optional_datetime(self._review_availability(reviews_by_id[review_id])["available_at"])
+            for review_id in review_ids
+            if review_id in reviews_by_id
+        ]
+        learned_at = None
+        basis = "deterministic_full_snapshot_identity"
+        status = base_status
+        if cluster.identity_level == REVIEWED:
+            basis = "full_snapshot_identity_plus_human_review"
+            if review_ids and len(review_times) != len(review_ids):
+                status = "UNKNOWN"
+            elif review_times:
+                learned_at = max(value for value in review_times if value is not None)
+            else:
+                learned_at = utc(cluster.created_at)
+                basis = "full_snapshot_identity_plus_manual_cluster_revision"
+        if status != KNOWN or base_available is None:
+            available_at = None
+            status = "UNKNOWN"
+        else:
+            available_at = max(
+                value for value in (base_available, learned_at) if value is not None
+            )
+        return {
+            "availability_status": status,
+            "available_at": available_at.isoformat() if available_at else None,
+            "max_input_available_at": base_available.isoformat() if base_available else None,
+            "support_start_at": scope.get("support_start_at"),
+            "support_end_at": scope.get("support_end_at"),
+            "review_ids": review_ids,
+            "computed_at": utc(cluster.created_at).isoformat() if cluster.created_at else None,
+            "basis": basis,
+            "predictive_eligible": False,
+            "predictive_reason": "identity_state_materialized_from_full_snapshot",
+        }
+
+    def _relation_availability(
+        self,
+        relation: SemanticIdentityRelation,
+        run: AnalysisRun,
+        reviews_by_id: dict[str, SemanticIdentityReview],
+    ) -> dict[str, Any]:
+        scope = self._payload_temporal_scope(run)
+        base_available = self._parse_optional_datetime(scope.get("available_at"))
+        if (
+            scope.get("availability_status") != KNOWN
+            or base_available is None
+        ):
+            return {
+                "availability_status": "UNKNOWN",
+                "available_at": None,
+                "review_id": relation.review_id,
+                "computed_at": utc(relation.created_at).isoformat(),
+                "basis": "source_availability_unknown",
+            }
+        review = reviews_by_id.get(relation.review_id) if relation.review_id else None
+        learned_at = (
+            self._parse_optional_datetime(self._review_availability(review)["available_at"])
+            if review is not None
+            else utc(relation.created_at)
+        )
+        available_at = max(value for value in (base_available, learned_at) if value is not None)
+        return {
+            "availability_status": KNOWN,
+            "available_at": available_at.isoformat(),
+            "review_id": relation.review_id,
+            "computed_at": utc(relation.created_at).isoformat(),
+            "basis": "full_snapshot_identity_plus_relation_review",
+        }
+
+    @staticmethod
+    def _parse_optional_datetime(value: Any) -> datetime | None:
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            return utc(value)
+        return utc(datetime.fromisoformat(str(value)))
 
     def _scope_text(self, scope: str, object_id: str) -> str | None:
         if scope == "PROPOSITION_MENTION":

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.analyzer import DeterministicAnalyzer
+from prometheus_observatory.availability import utc
 from prometheus_observatory.config import get_settings
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.models import (
@@ -129,6 +131,11 @@ def test_stance_trajectories_use_observed_endpoints_and_explicit_time_support(
         "carry_forward_policy": "NONE",
         "carry_forward_is_observed": False,
     }
+    assert payload["analysis_version"] == "stance-trajectories@0.2.0"
+    assert payload["temporal_scope"]["mode"] == "RETROSPECTIVE_SNAPSHOT"
+    assert payload["temporal_scope"]["predictive_eligible"] is False
+    assert payload["temporal_scope"]["availability_status"] == "KNOWN"
+    assert payload["temporal_scope"]["dependency_availability"]["all_known"] is True
     assert payload["agreement_graph"]["status"] == "AVAILABLE"
     assert payload["agreement_graph"]["layer"] == "STANCE_POSITION_ONLY"
     assert payload["agreement_graph"]["edges"]
@@ -168,6 +175,24 @@ def test_stance_trajectories_use_observed_endpoints_and_explicit_time_support(
     assert all(
         event["sampling_eligibility"]["status"] == "unavailable"
         for event in payload["stance_events"]
+    )
+    assert all(
+        event["availability"]["availability_status"] == "KNOWN"
+        and utc(datetime.fromisoformat(event["availability"]["event_at"]))
+        == utc(datetime.fromisoformat(event["occurred_at"]))
+        and utc(datetime.fromisoformat(event["availability"]["available_at"]))
+        >= utc(datetime.fromisoformat(event["occurred_at"]))
+        for event in payload["stance_events"]
+    )
+    identity_bound_events = [
+        event
+        for event in payload["stance_events"]
+        if event.get("target", {}).get("identity_reference") is not None
+    ]
+    assert identity_bound_events
+    assert all(
+        event["availability"]["semantic_identity_available_at"] is not None
+        for event in identity_bound_events
     )
 
 

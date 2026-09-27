@@ -11,6 +11,13 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .availability import (
+    KNOWN,
+    retrospective_fit_scope,
+    revision_availability,
+    snapshot_availability,
+    utc,
+)
 from .measurement_uncertainty import probability_status, sampling_eligibility
 from .models import (
     AnalysisRun,
@@ -40,7 +47,7 @@ from .ontology import (
 from .semantic_identity import SemanticIdentityService
 from .validity import provisional_validity_report, resolved_validity_report
 
-ANALYSIS_VERSION = "stance-trajectories@0.1.0"
+ANALYSIS_VERSION = "stance-trajectories@0.2.0"
 ARTIFACT_TYPE = "stance-trajectories"
 RUN_TYPE = "stance-trajectories"
 NO_CARRY_FORWARD = "NONE"
@@ -86,6 +93,7 @@ class StanceTrajectoryService:
         if corpus is None:
             raise LookupError("corpus not found")
         snapshot = self._snapshot(corpus_id, snapshot_id)
+        source_availability = snapshot_availability(self.session, snapshot.id)
         identity_run = self._dependency_run(
             snapshot.id,
             "semantic-identity",
@@ -148,6 +156,7 @@ class StanceTrajectoryService:
         if existing is not None:
             return existing
 
+        computed_at = datetime.now(UTC)
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot.id,
@@ -155,7 +164,7 @@ class StanceTrajectoryService:
             status="running",
             progress=0,
             configuration={**configuration, "fingerprint": fingerprint},
-            started_at=datetime.now(UTC),
+            started_at=computed_at,
         )
         task = AnalysisTask(
             id=new_id(),
@@ -186,6 +195,16 @@ class StanceTrajectoryService:
             trajectories = self._trajectories([*stance_events, *epistemic_events])
             agreement_graph = self._agreement_graph(stance_events, time_support_seconds)
             participants = self._participants(corpus_id)
+            temporal_scope = self._temporal_scope(
+                source_availability,
+                identity_map,
+                reviews,
+                computed_at=computed_at,
+            )
+            run.configuration = {
+                **run.configuration,
+                "temporal_scope": temporal_scope,
+            }
             unresolved = [
                 event
                 for event in stance_events
@@ -203,6 +222,7 @@ class StanceTrajectoryService:
                     "semantic_identity_state_hash": identity_state_hash,
                     "observation_state_hash": observation_state_hash,
                 },
+                "temporal_scope": temporal_scope,
                 "state_specification": configuration["state_specification"],
                 "participants": participants,
                 "stance_events": stance_events,
@@ -414,6 +434,12 @@ class StanceTrajectoryService:
                     "source_message_id": source.get("message_id"),
                     "source_revision_id": source.get("revision_id"),
                     "source_text": source.get("text"),
+                    "availability": self._event_availability(
+                        annotation,
+                        source_revision_id=source.get("revision_id"),
+                        review=review,
+                        target=target,
+                    ),
                     "position": (
                         observation.position
                         if observation is not None
@@ -498,6 +524,12 @@ class StanceTrajectoryService:
                     "occurred_at": context["occurred_at"],
                     "source_message_id": context["message_id"],
                     "source_revision_id": context["revision_id"],
+                    "availability": self._event_availability(
+                        annotation,
+                        source_revision_id=context["revision_id"],
+                        review=review,
+                        target=target,
+                    ),
                     "polarity": observation.polarity,
                     "commitment": observation.commitment,
                     "certainty": observation.certainty,
@@ -571,6 +603,139 @@ class StanceTrajectoryService:
                 }
             )
         return output
+
+    def _event_availability(
+        self,
+        annotation: Annotation,
+        *,
+        source_revision_id: str | None,
+        review: AnnotationReview | None,
+        target: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        if source_revision_id is None:
+            return {
+                "availability_status": "UNKNOWN",
+                "available_at": None,
+                "reason": "source_revision_availability_unknown",
+                "computed_at": utc(annotation.created_at).isoformat(),
+            }
+        source = revision_availability(self.session, source_revision_id)
+        known = source.status == KNOWN and source.evidence_available_at is not None
+        dependency_times = [source.evidence_available_at] if source.evidence_available_at else []
+        reasons: list[str] = []
+        if not known:
+            reasons.append("source_revision_availability_unknown")
+
+        identity_available_at = None
+        identity_reference = target.get("identity_reference") if target else None
+        if identity_reference is not None:
+            identity_availability = identity_reference.get("availability")
+            if not isinstance(identity_availability, dict):
+                known = False
+                reasons.append("semantic_identity_availability_unknown")
+            else:
+                identity_available_at = self._optional_datetime(
+                    identity_availability.get("available_at")
+                )
+                if (
+                    identity_availability.get("availability_status") != KNOWN
+                    or identity_available_at is None
+                ):
+                    known = False
+                    reasons.append("semantic_identity_availability_unknown")
+                else:
+                    dependency_times.append(identity_available_at)
+
+        reviewed_at = None
+        if review is not None:
+            reviewed_at = max(
+                value
+                for value in (utc(review.reviewed_at), utc(review.created_at))
+                if value is not None
+            )
+            dependency_times.append(reviewed_at)
+
+        available_at = max(dependency_times) if known and dependency_times else None
+        return {
+            "availability_status": KNOWN if available_at is not None else "UNKNOWN",
+            "available_at": available_at.isoformat() if available_at else None,
+            "event_at": source.event_at.isoformat(),
+            "source_evidence_available_at": (
+                source.evidence_available_at.isoformat() if source.evidence_available_at else None
+            ),
+            "semantic_identity_available_at": (
+                identity_available_at.isoformat() if identity_available_at else None
+            ),
+            "reviewed_at": reviewed_at.isoformat() if reviewed_at else None,
+            "computed_at": utc(annotation.created_at).isoformat(),
+            "reason": ",".join(sorted(set(reasons))) if reasons else None,
+        }
+
+    @classmethod
+    def _temporal_scope(
+        cls,
+        source_availability: Any,
+        identity_map: dict[str, dict[str, Any] | None],
+        reviews: dict[str, AnnotationReview],
+        *,
+        computed_at: datetime,
+    ) -> dict[str, Any]:
+        scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+            fit_applicable=False,
+        )
+        dependency_times: list[datetime] = []
+        source_time = cls._optional_datetime(scope.get("max_input_available_at"))
+        dependencies_known = scope.get("input_availability_status") == KNOWN
+        if source_time is not None:
+            dependency_times.append(source_time)
+
+        identity_reference_count = 0
+        for identity_reference in identity_map.values():
+            if identity_reference is None:
+                continue
+            identity_reference_count += 1
+            availability = identity_reference.get("availability")
+            if not isinstance(availability, dict):
+                dependencies_known = False
+                continue
+            available_at = cls._optional_datetime(availability.get("available_at"))
+            if availability.get("availability_status") != KNOWN or available_at is None:
+                dependencies_known = False
+            else:
+                dependency_times.append(available_at)
+
+        for review in reviews.values():
+            reviewed_at = max(
+                value
+                for value in (utc(review.reviewed_at), utc(review.created_at))
+                if value is not None
+            )
+            dependency_times.append(reviewed_at)
+
+        available_at = max(dependency_times) if dependencies_known and dependency_times else None
+        return {
+            **scope,
+            "availability_status": KNOWN if available_at is not None else "UNKNOWN",
+            "available_at": available_at.isoformat() if available_at else None,
+            "max_dependency_available_at": available_at.isoformat() if available_at else None,
+            "dependency_availability": {
+                "semantic_identity_references": identity_reference_count,
+                "annotation_reviews": len(reviews),
+                "all_known": dependencies_known,
+            },
+            "predictive_eligible": False,
+            "predictive_reason": "stance_history_materialized_from_full_snapshot_dependencies",
+        }
+
+    @staticmethod
+    def _optional_datetime(value: Any) -> datetime | None:
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            return utc(value)
+        return utc(datetime.fromisoformat(str(value)))
 
     def _agreement_graph(
         self,

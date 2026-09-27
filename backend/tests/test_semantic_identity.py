@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -340,6 +341,52 @@ def test_only_reviewed_equivalence_unions_identity_and_review_history_is_append_
     }
     assert latest.validation_status == "UNEVALUATED"
     assert latest.validation_evidence["human_review_does_not_establish_scientific_validation"]
+
+    payload = service.payload(corpus.id, run_id=run.id)
+    assert payload["temporal_scope"]["mode"] == "RETROSPECTIVE_SNAPSHOT"
+    assert payload["temporal_scope"]["predictive_eligible"] is False
+    assert payload["temporal_scope"]["current_state_review_count"] == 2
+
+    candidate_payload = next(
+        item for item in payload["candidate_pairs"] if item["id"] == candidate.id
+    )
+    equivalent_payload = next(
+        item for item in candidate_payload["reviews"] if item["id"] == equivalent.id
+    )
+    review_available_at = datetime.fromisoformat(
+        equivalent_payload["availability"]["available_at"]
+    )
+    assert review_available_at >= equivalent.reviewed_at
+
+    cluster_payload = next(
+        item for item in payload["proposition_clusters"] if item["id"] == latest.id
+    )
+    cluster_available_at = datetime.fromisoformat(cluster_payload["availability"]["available_at"])
+    assert cluster_payload["availability"]["availability_status"] == "KNOWN"
+    assert equivalent.id in cluster_payload["availability"]["review_ids"]
+    assert cluster_available_at >= review_available_at
+
+    relation_payload = next(
+        item for item in payload["relations"] if item["review_id"] == equivalent.id
+    )
+    assert datetime.fromisoformat(relation_payload["availability"]["available_at"]) >= (
+        review_available_at
+    )
+    assert datetime.fromisoformat(payload["temporal_scope"]["available_at"]) >= review_available_at
+
+    reviewed_references = [
+        item["identity_reference"]
+        for item in payload["proposition_mentions"]
+        if item["identity_reference"]
+        and item["identity_reference"]["identity_level"] == REVIEWED
+    ]
+    assert reviewed_references
+    assert all(
+        reference["availability"]["availability_status"] == "KNOWN"
+        and datetime.fromisoformat(reference["availability"]["available_at"])
+        >= review_available_at
+        for reference in reviewed_references
+    )
 
 
 def test_cluster_split_appends_versions_and_keeps_old_targets_resolvable(

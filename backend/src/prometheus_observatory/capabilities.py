@@ -683,7 +683,7 @@ def capability_inventory() -> CapabilityInventory:
                 "human grouping can union identity."
             ),
             implementation_evidence=[
-                "semantic_identity.py@0.1.0",
+                "semantic_identity.py@0.2.0",
                 "ConceptMention",
                 "ConceptCluster",
                 "PropositionCluster",
@@ -694,13 +694,15 @@ def capability_inventory() -> CapabilityInventory:
                 "POST /api/semantic-identity/candidates/{candidate_id}/reviews",
             ],
             tests=["test_semantic_identity.py"],
-            producer="semantic-identity@0.1.0",
+            producer="semantic-identity@0.2.0",
             configuration=(
                 "versioned exact proposition key preserves predicate arguments, resolved "
                 "referents/context, attribution, negation, modality, time and numeric qualifiers; "
                 "bounded lexical/lemma/entity/SRL/pinned-encoder candidate evidence remains "
                 "uncalibrated; only exact identity or reviewed semantic equivalence forms accepted "
-                "groups; independent endpoint/pair and cluster validation remains required"
+                "groups; source/fit support and later review availability are exposed separately "
+                "from event/computation time; independent endpoint/pair and cluster validation "
+                "remains required"
             ),
             dependencies=["NLP-22-BASE", "NLP-03-LANGUAGE-D1", "RUN-01-B1", "LAB-03-D1"],
             tranche="D",
@@ -723,17 +725,19 @@ def capability_inventory() -> CapabilityInventory:
                 "an explicitly declared time-support specification."
             ),
             implementation_evidence=[
-                "stance_trajectories.py@0.1.0",
+                "stance_trajectories.py@0.2.0",
                 "AnalyticalArtifact:stance-trajectories",
                 "POST /api/corpora/{corpus_id}/stance-trajectory-runs",
                 "GET /api/corpora/{corpus_id}/stance-trajectories",
             ],
             tests=["test_stance_trajectories.py"],
-            producer="stance-trajectories@0.1.0",
+            producer="stance-trajectories@0.2.0",
             configuration=(
                 "persisted semantic-identity and observation-state hashes; no implicit carry-"
                 "forward; ABSTAIN/DISPUTED and weighted alternatives retained through the LAB-03 "
                 "uncertainty contract; attributed/quoted views excluded from speaker position; "
+                "event time, source evidence availability, semantic-identity availability and "
+                "review availability remain distinct under an explicit retrospective scope; "
                 "agreement is unavailable until an explicit maximum observation gap is supplied; "
                 "coalition and persuasion interpretation remain gated"
             ),
