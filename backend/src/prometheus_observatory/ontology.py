@@ -134,6 +134,7 @@ class MeasurementUncertaintyInput(BaseModel):
         "REVIEWED",
         "PROVISIONAL",
         "DISPUTED",
+        "REJECTED",
         "ABSTAIN",
         "UNAVAILABLE",
     ]

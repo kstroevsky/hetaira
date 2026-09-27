@@ -4,7 +4,13 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from .ontology import MeasurementUncertaintyInput
+from .models import Annotation, ResponseRelation
+from .ontology import (
+    MeasurementAlternative,
+    MeasurementReviewIdentity,
+    MeasurementSourceIdentity,
+    MeasurementUncertaintyInput,
+)
 
 NON_PROBABILITY_SCORE_SEMANTICS = {
     "uncalibrated_similarity",
@@ -21,6 +27,145 @@ REPLY_EDGE_SENSITIVITY_SPECIFICATIONS = (
     "alternative_ranking_threshold",
     "disputed_endpoint_sensitivity",
 )
+
+
+def source_native_reply_uncertainty_input(
+    *,
+    source_message_id: str,
+    target_message_id: str,
+    source_revision_id: str,
+    target_revision_id: str,
+    analysis_run_id: str,
+) -> MeasurementUncertaintyInput:
+    return MeasurementUncertaintyInput(
+        source=MeasurementSourceIdentity(
+            object_type="source_native_reply_markup",
+            object_id=f"{source_message_id}->{target_message_id}",
+            revision_id=source_revision_id,
+            analysis_run_id=analysis_run_id,
+        ),
+        validity_state="SOURCE_NATIVE",
+        score_semantics="source_markup_certainty",
+        raw_score=1.0,
+        calibrated_probability=None,
+        alternatives=[
+            MeasurementAlternative(
+                alternative_id=target_message_id,
+                value={
+                    "target_message_id": target_message_id,
+                    "target_revision_id": target_revision_id,
+                },
+                raw_score=1.0,
+            )
+        ],
+        endpoint_state="RESOLVED",
+        dependencies=[
+            MeasurementSourceIdentity(
+                object_type="message_revision",
+                object_id=target_message_id,
+                revision_id=target_revision_id,
+            )
+        ],
+    )
+
+
+def response_candidate_uncertainty_input(
+    relation: ResponseRelation,
+    annotation: Annotation | None,
+    review: dict[str, Any] | None,
+) -> MeasurementUncertaintyInput:
+    score_semantics = (
+        str(annotation.value.get("score_semantics", "uncalibrated_similarity"))
+        if annotation is not None
+        else "uncalibrated_similarity"
+    )
+    alternatives: list[MeasurementAlternative] = []
+    if annotation is not None:
+        for item in annotation.alternatives:
+            value = item.get("value", {})
+            target_message_id = value.get("target_message_id")
+            if not target_message_id:
+                continue
+            alternatives.append(
+                MeasurementAlternative(
+                    alternative_id=str(target_message_id),
+                    value={
+                        "target_message_id": target_message_id,
+                        "target_revision_id": value.get("target_revision_id"),
+                        "rank": value.get("rank"),
+                    },
+                    raw_score=(
+                        float(value["raw_score"])
+                        if isinstance(value.get("raw_score"), (int, float))
+                        else None
+                    ),
+                    calibrated_probability=None,
+                    mutual_exclusion_group=f"reply-target:{relation.source_message_id}",
+                )
+            )
+    if not alternatives:
+        alternatives.append(
+            MeasurementAlternative(
+                alternative_id=relation.target_message_id,
+                value={
+                    "target_message_id": relation.target_message_id,
+                    "target_revision_id": relation.target_revision_id,
+                    "rank": relation.rank,
+                },
+                raw_score=relation.confidence,
+                mutual_exclusion_group=f"reply-target:{relation.source_message_id}",
+            )
+        )
+
+    review_identity = None
+    if review is not None:
+        review_identity = MeasurementReviewIdentity(
+            review_type="annotation_review_of_candidate_ranking",
+            review_id=str(review["id"]),
+            decision=str(review["decision"]),
+            reviewer=review.get("reviewer"),
+            reviewed_at=review.get("reviewed_at"),
+        )
+
+    decision = str(review.get("decision")) if review is not None else None
+    if (annotation is not None and annotation.status == "disputed") or decision == "disputed":
+        validity_state = "DISPUTED"
+        endpoint_state = "DISPUTED"
+    elif decision == "rejected":
+        validity_state = "REJECTED"
+        endpoint_state = "UNAVAILABLE"
+    elif decision == "confirmed":
+        validity_state = "REVIEWED"
+        endpoint_state = "NO_LINK_ALLOWED"
+    else:
+        validity_state = "PROVISIONAL"
+        endpoint_state = "NO_LINK_ALLOWED"
+
+    dependencies = [
+        MeasurementSourceIdentity(
+            object_type="message_revision",
+            object_id=str(alternative.value["target_message_id"]),
+            revision_id=alternative.value.get("target_revision_id"),
+        )
+        for alternative in alternatives
+    ]
+    return MeasurementUncertaintyInput(
+        source=MeasurementSourceIdentity(
+            object_type="response_candidate",
+            object_id=relation.id,
+            revision_id=relation.source_revision_id,
+            analysis_run_id=relation.run_id,
+        ),
+        review=review_identity,
+        validity_state=validity_state,
+        score_semantics=score_semantics,
+        raw_score=relation.confidence,
+        calibrated_probability=None,
+        alternatives=alternatives,
+        endpoint_state=endpoint_state,
+        dependencies=dependencies,
+        sampling_contract=None,
+    )
 
 
 class SensitivitySpecificationResult(BaseModel):

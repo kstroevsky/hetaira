@@ -18,6 +18,12 @@ from .codebooks import release_identity
 from .config import get_settings
 from .execution_provenance import ExecutionProvenanceService
 from .feature_dependencies import FeatureDependencyRegistry
+from .measurement_uncertainty import (
+    probability_status,
+    response_candidate_uncertainty_input,
+    sampling_eligibility,
+    source_native_reply_uncertainty_input,
+)
 from .model_gateway import (
     EvidenceItem,
     LocalOpenAICompatibleEmbeddingAdapter,
@@ -485,6 +491,16 @@ class ConversationGraphService:
             + [edge.annotation_id for edge in discourse]
         )
         candidate_features = self._response_candidate_feature_map(run.id, responses)
+        response_annotations = {
+            annotation.id: annotation
+            for annotation in self.session.scalars(
+                select(Annotation).where(
+                    Annotation.id.in_(
+                        [edge.annotation_id for edge in responses if edge.annotation_id]
+                    )
+                )
+            )
+        }
         optional_failures = [
             task["error"] or task["status"]
             for task in self.run_payload(run.id)["tasks"]
@@ -499,7 +515,27 @@ class ConversationGraphService:
                 unavailable_reasons=optional_failures,
             ),
             "messages": messages,
-            "explicit_replies": explicit,
+            "explicit_replies": [
+                {
+                    **edge,
+                    "measurement_uncertainty": (
+                        native_input := source_native_reply_uncertainty_input(
+                            source_message_id=edge["source_message_id"],
+                            target_message_id=edge["target_message_id"],
+                            source_revision_id=message_by_id[edge["source_message_id"]][
+                                "revision_id"
+                            ],
+                            target_revision_id=message_by_id[edge["target_message_id"]][
+                                "revision_id"
+                            ],
+                            analysis_run_id=run.id,
+                        )
+                    ).model_dump(mode="json"),
+                    "probability_status": probability_status(native_input),
+                    "sampling_eligibility": sampling_eligibility(native_input),
+                }
+                for edge in explicit
+            ],
             "response_candidates": [
                 {
                     "id": edge.id,
@@ -529,6 +565,15 @@ class ConversationGraphService:
                         edge.rank or 0,
                         edge.confidence,
                     )[1],
+                    "measurement_uncertainty": (
+                        uncertainty_input := response_candidate_uncertainty_input(
+                            edge,
+                            response_annotations.get(edge.annotation_id or ""),
+                            reviews.get(edge.annotation_id),
+                        )
+                    ).model_dump(mode="json"),
+                    "probability_status": probability_status(uncertainty_input),
+                    "sampling_eligibility": sampling_eligibility(uncertainty_input),
                 }
                 for edge in responses
             ],

@@ -68,11 +68,30 @@ def test_corpus_graph_keeps_source_reply_and_provisional_rankings_separate(
     assert explicit["semantic_response_confidence"] is None
     assert explicit["score_semantics"] == "source_markup_certainty"
     assert explicit["legacy_confidence"] == explicit["confidence"] == 1
+    explicit_uncertainty = explicit["measurement_uncertainty"]
+    assert explicit_uncertainty["validity_state"] == "SOURCE_NATIVE"
+    assert explicit_uncertainty["calibrated_probability"] is None
+    assert explicit["probability_status"]["raw_score_is_probability"] is False
+    assert explicit["sampling_eligibility"] == {
+        "status": "unavailable",
+        "reason": "calibrated_joint_or_conditional_model_unavailable",
+    }
     assert len(result["response_candidates"]) == 1
     candidate = result["response_candidates"][0]
     assert candidate["method"].startswith("lexical-cosine")
     assert candidate["score_semantics"] == "uncalibrated_similarity"
     assert candidate["status"] == "provisional"
+    candidate_uncertainty = candidate["measurement_uncertainty"]
+    assert candidate_uncertainty["validity_state"] == "PROVISIONAL"
+    assert candidate_uncertainty["endpoint_state"] == "NO_LINK_ALLOWED"
+    assert candidate_uncertainty["calibrated_probability"] is None
+    assert candidate_uncertainty["alternatives"]
+    assert all(
+        alternative["calibrated_probability"] is None
+        for alternative in candidate_uncertainty["alternatives"]
+    )
+    assert candidate["probability_status"]["status"] == "unavailable"
+    assert candidate["sampling_eligibility"]["status"] == "unavailable"
     feature_bundle = candidate["candidate_features"]
     assert feature_bundle["schema"] == "hetaira.reply-candidate-features.v1"
     assert feature_bundle["policy_version"] == "reply-candidate-features@0.1.0"
