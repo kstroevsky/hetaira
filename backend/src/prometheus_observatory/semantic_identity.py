@@ -1,0 +1,1858 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import unicodedata
+from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+import numpy as np
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from .analysis_resources import AnalysisResourceService
+from .analyzer import DeterministicAnalyzer
+from .feature_dependencies import FeatureDependencyRegistry, FeatureRequirement, FeatureResolution
+from .linguistic_analysis import PRONOUNS, LinguisticAnalysisService
+from .models import (
+    AnalysisRun,
+    AnalysisTask,
+    Annotation,
+    ConceptCluster,
+    ConceptClusterMembership,
+    ConceptMention,
+    Corpus,
+    CorpusSnapshot,
+    EpistemicObservation,
+    FeatureSetManifest,
+    Message,
+    MessageFeature,
+    MessageRevision,
+    PropositionCluster,
+    PropositionClusterMembership,
+    PropositionMention,
+    SemanticIdentityCandidate,
+    SemanticIdentityRelation,
+    SemanticIdentityReview,
+    Span,
+    Utterance,
+    new_id,
+)
+from .ontology import SemanticIdentityLevel, SemanticIdentityReference, SemanticRelationType
+from .payload_storage import ImmutablePayloadStorage
+from .validity import provisional_validity_report
+
+ANALYSIS_VERSION = "semantic-identity@0.1.0"
+PROPOSITION_EXACT_KEY_VERSION = "proposition-exact-identity@0.1.0"
+CONCEPT_EXACT_KEY_VERSION = "concept-exact-identity@0.1.0"
+CANDIDATE_POLICY_VERSION = "semantic-neighborhood-candidates@0.1.0"
+MAX_PRIOR_PROPOSITIONS = 50
+MAX_CANDIDATES_PER_PROPOSITION = 5
+
+EXACT = SemanticIdentityLevel.EXACT_IDENTITY.value
+REVIEWED = SemanticIdentityLevel.REVIEWED_SEMANTIC_IDENTITY.value
+PROVISIONAL = SemanticIdentityLevel.PROVISIONAL_SEMANTIC_NEIGHBORHOOD.value
+
+ALLOWED_RELATIONS = {item.value for item in SemanticRelationType}
+IDENTITY_UNION_RELATIONS = {SemanticRelationType.SEMANTICALLY_EQUIVALENT.value}
+
+WORD = re.compile(r"(?u)[\w-]+")
+NUMBER = re.compile(r"(?<!\w)[+-]?(?:\d+(?:[.,]\d+)?|\d{1,3}(?:[ .]\d{3})+)(?!\w)")
+TIME = re.compile(
+    r"(?iu)(?:\b\d{1,2}[:.]\d{2}\b|\b\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?\b)"
+)
+ATTRIBUTION = re.compile(r"(?iu)\b(по словам|считает|утверждает|говорит|говорят|якобы)\b")
+TEMPORAL_LEMMAS = {
+    "сегодня",
+    "завтра",
+    "вчера",
+    "сейчас",
+    "позже",
+    "раньше",
+    "утро",
+    "день",
+    "вечер",
+    "неделя",
+    "месяц",
+    "год",
+}
+
+
+def _canonical_hash(value: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def normalize_identity_text(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    normalized = " ".join(normalized.split())
+    return normalized.rstrip(".!?… ")
+
+
+@dataclass(frozen=True, slots=True)
+class ExactIdentityResult:
+    status: str
+    identity_key: str | None
+    key_version: str
+    structure: dict[str, Any]
+    unavailable_reasons: tuple[str, ...]
+
+    def payload(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "identity_level": EXACT if self.identity_key else None,
+            "identity_key": self.identity_key,
+            "key_version": self.key_version,
+            "structure": self.structure,
+            "unavailable_reasons": list(self.unavailable_reasons),
+            "scientific_status": "provisional_until_independent_identity_validation",
+        }
+
+
+def build_exact_proposition_identity(
+    *,
+    text: str,
+    language: str,
+    predicate_arguments: list[dict[str, Any]] | None,
+    resolved_referents: list[dict[str, Any]],
+    attribution: dict[str, Any],
+    negation: list[dict[str, Any]],
+    modality: list[dict[str, Any]],
+    temporal_qualifiers: list[dict[str, Any]],
+    numeric_qualifiers: list[dict[str, Any]],
+    unresolved_context: Iterable[str] = (),
+) -> ExactIdentityResult:
+    def canonical_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return sorted(
+            items,
+            key=lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True),
+        )
+
+    reasons = list(dict.fromkeys(unresolved_context))
+    if predicate_arguments is None:
+        reasons.append("predicate_arguments_unresolved")
+    structure = {
+        "normalized_proposition": normalize_identity_text(text),
+        "language": language,
+        "predicate_arguments": (
+            canonical_items(predicate_arguments) if predicate_arguments is not None else None
+        ),
+        "resolved_referents": canonical_items(resolved_referents),
+        "attribution": attribution,
+        "negation": canonical_items(negation),
+        "modality": canonical_items(modality),
+        "temporal_qualifiers": canonical_items(temporal_qualifiers),
+        "numeric_qualifiers": canonical_items(numeric_qualifiers),
+    }
+    if reasons:
+        return ExactIdentityResult(
+            status="unavailable",
+            identity_key=None,
+            key_version=PROPOSITION_EXACT_KEY_VERSION,
+            structure=structure,
+            unavailable_reasons=tuple(dict.fromkeys(reasons)),
+        )
+    return ExactIdentityResult(
+        status="available",
+        identity_key=_canonical_hash(
+            {"key_version": PROPOSITION_EXACT_KEY_VERSION, **structure}
+        ),
+        key_version=PROPOSITION_EXACT_KEY_VERSION,
+        structure=structure,
+        unavailable_reasons=(),
+    )
+
+
+class SemanticIdentityService:
+    """Reversible concept/proposition identity with explicit evidence and review boundaries."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def create(
+        self,
+        corpus_id: str,
+        *,
+        feature_requirement: FeatureRequirement | None = None,
+    ) -> AnalysisRun:
+        corpus = self.session.get(Corpus, corpus_id)
+        if corpus is None:
+            raise LookupError("corpus not found")
+        snapshot = self._latest_snapshot(corpus_id)
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot,
+            "semantic-identity",
+            window_size=MAX_PRIOR_PROPOSITIONS,
+        )
+        foundation = self._latest_run(snapshot.id, "deterministic-foundation")
+        if foundation is None:
+            foundation = DeterministicAnalyzer(self.session).analyze(corpus_id)
+        linguistic = self._latest_run(snapshot.id, "linguistic-analysis")
+        if linguistic is None:
+            linguistic = LinguisticAnalysisService(self.session).create(
+                corpus_id,
+                include_local_parser=False,
+            )
+        propositions = self._propositions(foundation.id)
+        required_revisions = sorted({item["revision"].id for item in propositions})
+        encoder_resolution = (
+            FeatureDependencyRegistry(self.session).resolve(
+                snapshot.id,
+                feature_requirement,
+                required_revision_ids=required_revisions,
+            )
+            if feature_requirement is not None
+            else None
+        )
+        encoder_dependency = self._encoder_dependency(feature_requirement, encoder_resolution)
+        configuration = {
+            "analysis_version": ANALYSIS_VERSION,
+            "foundation_run_id": foundation.id,
+            "linguistic_run_id": linguistic.id,
+            "proposition_exact_key_version": PROPOSITION_EXACT_KEY_VERSION,
+            "concept_exact_key_version": CONCEPT_EXACT_KEY_VERSION,
+            "candidate_policy": {
+                "version": CANDIDATE_POLICY_VERSION,
+                "prior_proposition_window": MAX_PRIOR_PROPOSITIONS,
+                "maximum_candidates_per_proposition": MAX_CANDIDATES_PER_PROPOSITION,
+                "ranking": "mean_of_available_similarity_signals",
+                "score_semantics": "operational_similarity_evidence_not_probability",
+                "transitivity": "forbidden_for_provisional_similarity",
+            },
+            "encoder_dependency": encoder_dependency,
+            "resource_preflight": resource_preflight,
+        }
+        fingerprint = _canonical_hash({"snapshot_id": snapshot.id, **configuration})
+        existing = next(
+            (
+                run
+                for run in self.session.scalars(
+                    select(AnalysisRun).where(
+                        AnalysisRun.snapshot_id == snapshot.id,
+                        AnalysisRun.run_type == "semantic-identity",
+                    )
+                )
+                if run.configuration.get("fingerprint") == fingerprint
+            ),
+            None,
+        )
+        if existing is not None:
+            return existing
+        run = AnalysisRun(
+            id=new_id(),
+            snapshot_id=snapshot.id,
+            run_type="semantic-identity",
+            status="running",
+            progress=0,
+            configuration={**configuration, "fingerprint": fingerprint},
+            started_at=datetime.now(UTC),
+        )
+        self.session.add(run)
+        self.session.flush()
+        for task_key in ("concept_mentions", "exact_identity_keys", "candidate_neighborhoods"):
+            self.session.add(
+                AnalysisTask(
+                    id=new_id(),
+                    run_id=run.id,
+                    task_key=task_key,
+                    status="pending",
+                    progress=0,
+                    idempotency_key=f"{run.id}:{task_key}",
+                    checkpoint={},
+                )
+            )
+        self.session.commit()
+        try:
+            evidence = self._linguistic_evidence(linguistic.id)
+            concept_mentions = self._commit_concept_mentions(run, corpus, evidence)
+            exact_keys = self._commit_exact_proposition_keys(run, propositions, evidence)
+            self._commit_exact_proposition_clusters(run, exact_keys)
+            self._commit_exact_concept_clusters(run, concept_mentions)
+            vectors = self._encoder_vectors(snapshot.id, encoder_resolution)
+            self._commit_proposition_candidates(run, propositions, evidence, vectors)
+            run = self._run(run.id)
+            run.status = "completed"
+            run.progress = 1
+            run.completed_at = datetime.now(UTC)
+            self.session.commit()
+            return run
+        except Exception as error:
+            self.session.rollback()
+            run = self.session.get(AnalysisRun, run.id)
+            if run is not None:
+                run.status = "failed"
+                run.error = str(error)
+                self.session.commit()
+            raise
+
+    def review_candidate(
+        self,
+        candidate_id: str,
+        *,
+        reviewer: str,
+        decision: str,
+        relation_type: str | None = None,
+        evidence: list[dict[str, Any]] | None = None,
+    ) -> SemanticIdentityReview:
+        candidate = self.session.get(SemanticIdentityCandidate, candidate_id)
+        if candidate is None:
+            raise LookupError("semantic identity candidate not found")
+        reviewer = reviewer.strip()
+        if not reviewer:
+            raise ValueError("reviewer is required")
+        decision = decision.upper()
+        if decision not in {"CONFIRMED", "REJECTED", "DISPUTED", "ABSTAIN"}:
+            raise ValueError("unsupported semantic identity review decision")
+        if relation_type is not None:
+            relation_type = relation_type.upper()
+            if relation_type not in ALLOWED_RELATIONS:
+                raise ValueError("unsupported semantic identity relation type")
+        if decision == "CONFIRMED" and relation_type is None:
+            raise ValueError("confirmed semantic review requires a typed relation")
+        sequence = (
+            self.session.scalar(
+                select(func.max(SemanticIdentityReview.review_sequence)).where(
+                    SemanticIdentityReview.candidate_id == candidate.id
+                )
+            )
+            or 0
+        ) + 1
+        reviewed_at = datetime.now(UTC)
+        review_payload = {
+            "candidate_id": candidate.id,
+            "review_sequence": sequence,
+            "reviewer": reviewer,
+            "decision": decision,
+            "relation_type": relation_type,
+            "evidence": evidence or [],
+            "reviewed_at": reviewed_at.isoformat(),
+        }
+        review = SemanticIdentityReview(
+            id=new_id(),
+            candidate_id=candidate.id,
+            review_sequence=sequence,
+            reviewer=reviewer,
+            decision=decision,
+            relation_type=relation_type,
+            evidence=evidence or [],
+            reviewed_at=reviewed_at,
+            content_hash=_canonical_hash(review_payload),
+        )
+        self.session.add(review)
+        self.session.flush()
+        if decision == "CONFIRMED" and relation_type is not None:
+            self._commit_reviewed_relation(candidate, review, relation_type)
+            if relation_type in IDENTITY_UNION_RELATIONS:
+                self._apply_reviewed_equivalence(candidate, review)
+        self.session.commit()
+        return review
+
+    def append_proposition_cluster_version(
+        self,
+        *,
+        run_id: str,
+        predecessor_ids: list[str],
+        proposition_ids: list[str],
+        decision_type: str,
+        identity_level: str,
+        review_id: str | None = None,
+        membership_basis: dict[str, tuple[str, str | None, str | None]] | None = None,
+    ) -> PropositionCluster:
+        run = self._run(run_id)
+        decision_type = decision_type.upper()
+        if decision_type not in {"CREATE", "REVISE", "MERGE", "SPLIT"}:
+            raise ValueError("unsupported proposition cluster decision type")
+        if identity_level == PROVISIONAL:
+            raise ValueError("provisional semantic neighborhoods cannot become accepted clusters")
+        if identity_level not in {EXACT, REVIEWED}:
+            raise ValueError("unsupported accepted proposition identity level")
+        members = sorted(set(proposition_ids))
+        if not members:
+            raise ValueError("proposition cluster requires at least one member")
+        existing_members = set(
+            self.session.scalars(
+                select(PropositionMention.id).where(PropositionMention.id.in_(members))
+            )
+        )
+        if existing_members != set(members):
+            raise ValueError("proposition cluster contains an unknown proposition mention")
+        predecessors = [self.session.get(PropositionCluster, item) for item in predecessor_ids]
+        if any(item is None for item in predecessors):
+            raise ValueError("proposition cluster predecessor not found")
+        predecessor_rows = [item for item in predecessors if item is not None]
+        if any(item.run_id != run.id for item in predecessor_rows):
+            raise ValueError("proposition cluster predecessors must belong to the same run")
+        if decision_type == "MERGE" and len(predecessor_rows) < 2:
+            raise ValueError("MERGE requires at least two predecessor clusters")
+        if decision_type == "SPLIT" and len(predecessor_rows) != 1:
+            raise ValueError("SPLIT requires exactly one predecessor cluster")
+        if decision_type == "REVISE" and len(predecessor_rows) != 1:
+            raise ValueError("REVISE requires exactly one predecessor cluster")
+        if decision_type == "CREATE" and predecessor_rows:
+            raise ValueError("CREATE cannot have predecessor clusters")
+        if decision_type == "REVISE":
+            cluster_key = predecessor_rows[0].cluster_key
+            version = (
+                self.session.scalar(
+                    select(func.max(PropositionCluster.version)).where(
+                        PropositionCluster.cluster_key == cluster_key
+                    )
+                )
+                or 0
+            ) + 1
+        else:
+            cluster_key = _canonical_hash(
+                {
+                    "run_id": run.id,
+                    "decision_type": decision_type,
+                    "predecessor_ids": sorted(predecessor_ids),
+                    "members": members,
+                    "review_id": review_id,
+                }
+            )
+            version = 1
+        payload = {
+            "run_id": run.id,
+            "cluster_key": cluster_key,
+            "version": version,
+            "predecessor_ids": sorted(predecessor_ids),
+            "decision_type": decision_type,
+            "identity_level": identity_level,
+            "identity_key_version": PROPOSITION_EXACT_KEY_VERSION,
+            "validation_status": "UNEVALUATED",
+            "validation_evidence": {
+                "human_review_does_not_establish_scientific_validation": True,
+                "required_independent_gates": [
+                    "endpoint_pair_evaluation",
+                    "cluster_level_evaluation",
+                ],
+            },
+            "members": members,
+        }
+        cluster = PropositionCluster(
+            id=new_id(),
+            run_id=run.id,
+            cluster_key=cluster_key,
+            version=version,
+            predecessor_ids=sorted(predecessor_ids),
+            decision_type=decision_type,
+            identity_level=identity_level,
+            identity_key_version=PROPOSITION_EXACT_KEY_VERSION,
+            validation_status="UNEVALUATED",
+            validation_evidence=payload["validation_evidence"],
+            status="RECORDED",
+            content_hash=_canonical_hash(payload),
+        )
+        self.session.add(cluster)
+        self.session.flush()
+        basis_map = membership_basis or {}
+        for proposition_id in members:
+            basis, exact_key, source_review_id = basis_map.get(
+                proposition_id,
+                (identity_level, None, review_id),
+            )
+            membership_payload = {
+                "cluster_id": cluster.id,
+                "proposition_id": proposition_id,
+                "membership_basis": basis,
+                "exact_identity_key": exact_key,
+                "review_id": source_review_id,
+            }
+            self.session.add(
+                PropositionClusterMembership(
+                    id=new_id(),
+                    cluster_id=cluster.id,
+                    proposition_id=proposition_id,
+                    membership_basis=basis,
+                    exact_identity_key=exact_key,
+                    review_id=source_review_id,
+                    content_hash=_canonical_hash(membership_payload),
+                )
+            )
+        self.session.flush()
+        return cluster
+
+    def payload(self, corpus_id: str, *, run_id: str | None = None) -> dict[str, Any]:
+        snapshot = self._latest_snapshot(corpus_id)
+        run = self._run(run_id) if run_id else self._latest_run(snapshot.id, "semantic-identity")
+        if run is None:
+            raise LookupError("semantic identity run not found")
+        if run.snapshot_id != snapshot.id:
+            raise ValueError("semantic identity run does not belong to the active snapshot")
+        proposition_rows = self._propositions(run.configuration["foundation_run_id"])
+        key_annotations = list(
+            self.session.scalars(
+                select(Annotation).where(
+                    Annotation.run_id == run.id,
+                    Annotation.kind == "proposition_identity_key",
+                )
+            )
+        )
+        keys = {item.object_id: item.value for item in key_annotations}
+        candidates = list(
+            self.session.scalars(
+                select(SemanticIdentityCandidate)
+                .where(SemanticIdentityCandidate.run_id == run.id)
+                .order_by(SemanticIdentityCandidate.created_at, SemanticIdentityCandidate.id)
+            )
+        )
+        reviews = list(
+            self.session.scalars(
+                select(SemanticIdentityReview)
+                .join(
+                    SemanticIdentityCandidate,
+                    SemanticIdentityCandidate.id == SemanticIdentityReview.candidate_id,
+                )
+                .where(SemanticIdentityCandidate.run_id == run.id)
+                .order_by(
+                    SemanticIdentityReview.candidate_id,
+                    SemanticIdentityReview.review_sequence,
+                )
+            )
+        )
+        reviews_by_candidate: dict[str, list[SemanticIdentityReview]] = defaultdict(list)
+        for review in reviews:
+            reviews_by_candidate[review.candidate_id].append(review)
+        clusters = list(
+            self.session.scalars(
+                select(PropositionCluster)
+                .where(PropositionCluster.run_id == run.id)
+                .order_by(PropositionCluster.created_at, PropositionCluster.id)
+            )
+        )
+        cluster_memberships = list(
+            self.session.scalars(
+                select(PropositionClusterMembership)
+                .join(
+                    PropositionCluster,
+                    PropositionCluster.id == PropositionClusterMembership.cluster_id,
+                )
+                .where(PropositionCluster.run_id == run.id)
+            )
+        )
+        members_by_cluster: dict[str, list[PropositionClusterMembership]] = defaultdict(list)
+        for membership in cluster_memberships:
+            members_by_cluster[membership.cluster_id].append(membership)
+        latest_cluster_by_member = self._latest_cluster_by_member(clusters, members_by_cluster)
+        concepts = list(
+            self.session.scalars(
+                select(ConceptMention)
+                .where(ConceptMention.run_id == run.id)
+                .order_by(ConceptMention.created_at, ConceptMention.id)
+            )
+        )
+        concept_clusters = list(
+            self.session.scalars(
+                select(ConceptCluster)
+                .where(ConceptCluster.run_id == run.id)
+                .order_by(ConceptCluster.created_at, ConceptCluster.id)
+            )
+        )
+        concept_memberships = list(
+            self.session.scalars(
+                select(ConceptClusterMembership)
+                .join(ConceptCluster, ConceptCluster.id == ConceptClusterMembership.cluster_id)
+                .where(ConceptCluster.run_id == run.id)
+            )
+        )
+        concept_members_by_cluster: dict[str, list[ConceptClusterMembership]] = defaultdict(list)
+        for membership in concept_memberships:
+            concept_members_by_cluster[membership.cluster_id].append(membership)
+        relations = list(
+            self.session.scalars(
+                select(SemanticIdentityRelation)
+                .where(SemanticIdentityRelation.run_id == run.id)
+                .order_by(SemanticIdentityRelation.created_at, SemanticIdentityRelation.id)
+            )
+        )
+        return {
+            "run": {
+                "id": run.id,
+                "snapshot_id": run.snapshot_id,
+                "run_type": run.run_type,
+                "status": run.status,
+                "progress": run.progress,
+                "configuration": run.configuration,
+                "started_at": run.started_at,
+                "completed_at": run.completed_at,
+                "error": run.error,
+            },
+            "validity_report": provisional_validity_report(
+                run_id=run.id,
+                execution_status=run.status,
+                sample_size=len(proposition_rows),
+                unavailable_reasons=[
+                    "semantic_identity_is_provisional_until_independent_endpoint_pair_and_cluster_evaluation"
+                ],
+            ),
+            "identity_contract": {
+                "levels": [EXACT, REVIEWED, PROVISIONAL],
+                "accepted_grouping_levels": [EXACT, REVIEWED],
+                "provisional_neighborhoods_are_clusters": False,
+                "similarity_is_transitive": False,
+                "identity_union_relations": sorted(IDENTITY_UNION_RELATIONS),
+                "non_union_relations": sorted(ALLOWED_RELATIONS - IDENTITY_UNION_RELATIONS),
+                "human_confirmation_is_scientific_validation": False,
+            },
+            "proposition_mentions": [
+                self._proposition_payload(
+                    item,
+                    keys.get(item["proposition"].id),
+                    latest_cluster_by_member.get(item["proposition"].id),
+                )
+                for item in proposition_rows
+            ],
+            "concept_mentions": [self._concept_payload(item) for item in concepts],
+            "candidate_pairs": [
+                {
+                    "id": candidate.id,
+                    "source_scope": candidate.source_scope,
+                    "source_id": candidate.source_id,
+                    "source_text": self._scope_text(candidate.source_scope, candidate.source_id),
+                    "target_scope": candidate.target_scope,
+                    "target_id": candidate.target_id,
+                    "target_text": self._scope_text(candidate.target_scope, candidate.target_id),
+                    "lexical_signal": candidate.lexical_signal,
+                    "lemma_signal": candidate.lemma_signal,
+                    "entity_signal": candidate.entity_signal,
+                    "srl_signal": candidate.srl_signal,
+                    "encoder_signal": candidate.encoder_signal,
+                    "raw_similarity": candidate.raw_similarity,
+                    "calibrated_probability": candidate.calibrated_probability,
+                    "score_semantics": candidate.score_semantics,
+                    "candidate_state": candidate.candidate_state,
+                    "reviews": [
+                        {
+                            "id": review.id,
+                            "sequence": review.review_sequence,
+                            "reviewer": review.reviewer,
+                            "decision": review.decision,
+                            "relation_type": review.relation_type,
+                            "evidence": review.evidence,
+                            "reviewed_at": review.reviewed_at,
+                        }
+                        for review in reviews_by_candidate.get(candidate.id, [])
+                    ],
+                }
+                for candidate in candidates
+            ],
+            "proposition_clusters": [
+                self._proposition_cluster_payload(cluster, members_by_cluster[cluster.id])
+                for cluster in clusters
+            ],
+            "concept_clusters": [
+                self._concept_cluster_payload(cluster, concept_members_by_cluster[cluster.id])
+                for cluster in concept_clusters
+            ],
+            "relations": [
+                {
+                    "id": relation.id,
+                    "source_scope": relation.source_scope,
+                    "source_id": relation.source_id,
+                    "target_scope": relation.target_scope,
+                    "target_id": relation.target_id,
+                    "relation_type": relation.relation_type,
+                    "identity_level": relation.identity_level,
+                    "review_id": relation.review_id,
+                    "evidence": relation.evidence,
+                }
+                for relation in relations
+            ],
+            "chronological_mentions": sorted(
+                [
+                    self._proposition_payload(
+                        item,
+                        keys.get(item["proposition"].id),
+                        latest_cluster_by_member.get(item["proposition"].id),
+                    )
+                    for item in proposition_rows
+                ],
+                key=lambda item: (item["occurred_at"], item["message_id"], item["start_codepoint"]),
+            ),
+            "guardrails": [
+                "candidate similarity is ranking evidence, not a calibrated probability",
+                "nearest-neighbor chains never merge accepted identity clusters",
+                "REFINES/SPECIALIZES/REVISES/CONTRADICTS/RELATED never union identity",
+                (
+                    "human-confirmed equivalence remains scientifically provisional until "
+                    "independent validation"
+                ),
+            ],
+        }
+
+    def _commit_concept_mentions(
+        self,
+        run: AnalysisRun,
+        corpus: Corpus,
+        evidence: dict[str, dict[str, Any]],
+    ) -> list[ConceptMention]:
+        task = self._tasks(run.id)["concept_mentions"]
+        task.status = "running"
+        created: list[ConceptMention] = []
+        seen: set[tuple[str, int, int, str]] = set()
+        for revision_id, item in evidence.items():
+            revision = self.session.get(MessageRevision, revision_id)
+            if revision is None:
+                continue
+            message = self.session.get(Message, revision.message_id)
+            if message is None:
+                continue
+            features = item.get("features") or {}
+            for noun_phrase in features.get("noun_phrases", []):
+                start = int(noun_phrase["start_codepoint"])
+                end = int(noun_phrase["end_codepoint"])
+                key = (revision.id, start, end, "NOUN_PHRASE")
+                if key in seen:
+                    continue
+                seen.add(key)
+                created.append(
+                    self._concept_mention(
+                        run,
+                        corpus,
+                        message,
+                        revision,
+                        start,
+                        end,
+                        mention_kind="NOUN_PHRASE",
+                        producer="linguistic-noun-phrase-baseline",
+                        source_annotation_id=item.get("features_annotation_id"),
+                        evidence=[{"token_ids": noun_phrase.get("token_ids", [])}],
+                    )
+                )
+            for annotation, mention in item.get("entity_mentions", []):
+                start = int(mention["start_codepoint"])
+                end = int(mention["end_codepoint"])
+                key = (revision.id, start, end, "ENTITY")
+                if key in seen:
+                    continue
+                seen.add(key)
+                mention_evidence = {
+                    "entity_type": mention.get("entity_type"),
+                    "participant_id": mention.get("participant_id"),
+                    "source_mention_id": mention.get("mention_id"),
+                    "resolution_status": (
+                        "RESOLVED" if mention.get("participant_id") else "UNRESOLVED"
+                    ),
+                }
+                created.append(
+                    self._concept_mention(
+                        run,
+                        corpus,
+                        message,
+                        revision,
+                        start,
+                        end,
+                        mention_kind="ENTITY",
+                        producer=annotation.provenance.get("model", "linguistic-entity-baseline"),
+                        source_annotation_id=annotation.id,
+                        evidence=[mention_evidence],
+                    )
+                )
+        task.status = "completed"
+        task.progress = 1
+        task.checkpoint = {"concept_mentions": len(created)}
+        self.session.commit()
+        return created
+
+    def _concept_mention(
+        self,
+        run: AnalysisRun,
+        corpus: Corpus,
+        message: Message,
+        revision: MessageRevision,
+        start: int,
+        end: int,
+        *,
+        mention_kind: str,
+        producer: str,
+        source_annotation_id: str | None,
+        evidence: list[dict[str, Any]],
+    ) -> ConceptMention:
+        if not 0 <= start < end <= len(revision.text):
+            raise ValueError("concept mention offsets are outside the source revision")
+        exact_text = revision.text[start:end]
+        payload = {
+            "snapshot_id": run.snapshot_id,
+            "run_id": run.id,
+            "message_id": message.id,
+            "revision_id": revision.id,
+            "start_codepoint": start,
+            "end_codepoint": end,
+            "exact_text_hash": hashlib.sha256(exact_text.encode()).hexdigest(),
+            "normalized_text": normalize_identity_text(exact_text),
+            "mention_kind": mention_kind,
+            "language": revision.language or corpus.language,
+            "producer": producer,
+            "source_annotation_id": source_annotation_id,
+            "evidence": evidence,
+        }
+        existing = self.session.scalar(
+            select(ConceptMention).where(ConceptMention.content_hash == _canonical_hash(payload))
+        )
+        if existing is not None:
+            return existing
+        mention = ConceptMention(
+            id=new_id(),
+            snapshot_id=run.snapshot_id,
+            run_id=run.id,
+            source_annotation_id=source_annotation_id,
+            message_id=message.id,
+            revision_id=revision.id,
+            start_codepoint=start,
+            end_codepoint=end,
+            exact_text=exact_text,
+            exact_text_hash=payload["exact_text_hash"],
+            normalized_text=payload["normalized_text"],
+            mention_kind=mention_kind,
+            language=payload["language"],
+            producer=producer,
+            evidence=evidence,
+            content_hash=_canonical_hash(payload),
+        )
+        self.session.add(mention)
+        self.session.flush()
+        return mention
+
+    def _commit_exact_proposition_keys(
+        self,
+        run: AnalysisRun,
+        propositions: list[dict[str, Any]],
+        evidence: dict[str, dict[str, Any]],
+    ) -> dict[str, ExactIdentityResult]:
+        task = self._tasks(run.id)["exact_identity_keys"]
+        task.status = "running"
+        results: dict[str, ExactIdentityResult] = {}
+        for index, item in enumerate(propositions, start=1):
+            result = self._exact_proposition_identity(item, evidence.get(item["revision"].id, {}))
+            proposition = item["proposition"]
+            results[proposition.id] = result
+            annotation = Annotation(
+                id=new_id(),
+                snapshot_id=run.snapshot_id,
+                run_id=run.id,
+                object_type="proposition",
+                object_id=proposition.id,
+                kind="proposition_identity_key",
+                value=result.payload(),
+                evidence=item["annotation"].evidence,
+                status="provisional",
+                raw_confidence=None,
+                calibrated_confidence=None,
+                alternatives=[],
+                provenance={
+                    "analysis_version": ANALYSIS_VERSION,
+                    "producer": PROPOSITION_EXACT_KEY_VERSION,
+                    "analysis_run_id": run.id,
+                    "created_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            self.session.add(annotation)
+            task.progress = index / len(propositions) if propositions else 1
+        task.status = "completed"
+        task.progress = 1
+        task.checkpoint = {
+            "available": sum(result.identity_key is not None for result in results.values()),
+            "unavailable": sum(result.identity_key is None for result in results.values()),
+        }
+        self.session.commit()
+        return results
+
+    def _exact_proposition_identity(
+        self,
+        item: dict[str, Any],
+        evidence: dict[str, Any],
+    ) -> ExactIdentityResult:
+        proposition: PropositionMention = item["proposition"]
+        span: Span = item["span"]
+        text = item["revision"].text[span.start_codepoint : span.end_codepoint]
+        features = evidence.get("features") or {}
+        parser = evidence.get("parser")
+        tokens = [
+            token
+            for token in features.get("tokens", [])
+            if span.start_codepoint <= int(token["start_codepoint"])
+            and int(token["end_codepoint"]) <= span.end_codepoint
+        ]
+        token_ids = {token.get("id") for token in tokens}
+        token_by_id = {token.get("id"): token for token in features.get("tokens", [])}
+        has_predicate = any(token.get("upos") == "VERB" for token in tokens)
+        predicate_arguments: list[dict[str, Any]] | None = []
+        unresolved: list[str] = []
+        if has_predicate:
+            if not parser:
+                predicate_arguments = None
+            else:
+                parser_tokens = {token.get("id"): token for token in parser.get("tokens", [])}
+                parser_ids_in_span = {
+                    token_id
+                    for token_id, token in parser_tokens.items()
+                    if span.start_codepoint <= int(token.get("start_codepoint", -1))
+                    and int(token.get("end_codepoint", len(item["revision"].text) + 1))
+                    <= span.end_codepoint
+                }
+                frames = [
+                    frame
+                    for frame in parser.get("semantic_roles", [])
+                    if frame.get("predicate_token_id") in parser_ids_in_span
+                ]
+                if not frames:
+                    predicate_arguments = None
+                else:
+                    predicate_arguments = [
+                        {
+                            "predicate": self._parser_token_signature(
+                                parser_tokens.get(frame.get("predicate_token_id"))
+                            ),
+                            "arguments": sorted(
+                                [
+                                    {
+                                        "role": argument.get("role"),
+                                        "token": self._parser_token_signature(
+                                            parser_tokens.get(argument.get("token_id"))
+                                        ),
+                                    }
+                                    for argument in frame.get("arguments", [])
+                                ],
+                                key=lambda value: (
+                                    str(value.get("role")),
+                                    json.dumps(
+                                        value.get("token"),
+                                        ensure_ascii=False,
+                                        sort_keys=True,
+                                    ),
+                                ),
+                            ),
+                        }
+                        for frame in frames
+                    ]
+        entity_mentions = [
+            mention
+            for _annotation, mention in evidence.get("entity_mentions", [])
+            if span.start_codepoint <= int(mention["start_codepoint"])
+            and int(mention["end_codepoint"]) <= span.end_codepoint
+        ]
+        coreference = {
+            annotation.value.get("mention_id"): annotation
+            for annotation in evidence.get("coreference", [])
+        }
+        resolved_referents: list[dict[str, Any]] = []
+        for mention in entity_mentions:
+            participant_id = mention.get("participant_id")
+            if participant_id:
+                resolved_referents.append(
+                    {
+                        "mention_id": mention.get("mention_id"),
+                        "referent_type": "participant",
+                        "referent_id": participant_id,
+                    }
+                )
+                continue
+            mention_id = mention.get("mention_id")
+            reference = coreference.get(mention_id)
+            accepted = reference.value.get("accepted_target") if reference is not None else None
+            if accepted:
+                resolved_referents.append(
+                    {
+                        "mention_id": mention_id,
+                        "referent_type": accepted.get("target_type", "mention"),
+                        "referent_id": (
+                            accepted.get("target_id") or accepted.get("target_mention_id")
+                        ),
+                    }
+                )
+            elif mention.get("entity_type") in {
+                "PERSON",
+                "ORGANIZATION",
+                "LOCATION",
+                "PRODUCT",
+                "PRONOUN",
+            }:
+                unresolved.append("unresolved_referent")
+        if any(token.get("lemma") in PRONOUNS for token in tokens) and not entity_mentions:
+            unresolved.append("unresolved_referent")
+        epistemic = self.session.scalar(
+            select(EpistemicObservation).where(
+                EpistemicObservation.proposition_id == proposition.id
+            )
+        )
+        attributed_source = epistemic.attributed_source_id if epistemic is not None else None
+        if ATTRIBUTION.search(text) and not attributed_source:
+            unresolved.append("attribution_unresolved")
+        attribution = {
+            "status": "resolved" if attributed_source else "none_observed",
+            "source_id": attributed_source,
+        }
+        negation = []
+        for scope in features.get("negation_scopes", []):
+            if scope.get("marker_token_id") not in token_ids:
+                continue
+            negation.append(
+                {
+                    "marker": self._token_signature(token_by_id.get(scope.get("marker_token_id"))),
+                    "governed": self._token_signature(
+                        token_by_id.get(scope.get("governed_token_id"))
+                    ),
+                    "scope_status": scope.get("status"),
+                }
+            )
+        modality = [
+            {
+                "token": self._token_signature(token_by_id.get(modal.get("token_id"))),
+                "lemma": modal.get("lemma"),
+            }
+            for modal in features.get("modals", [])
+            if modal.get("token_id") in token_ids
+        ]
+        temporal = [
+            self._token_signature(token)
+            for token in tokens
+            if token.get("lemma") in TEMPORAL_LEMMAS or TIME.fullmatch(str(token.get("text", "")))
+        ]
+        if parser:
+            temporal.extend(
+                {
+                    "text": entity.get("text"),
+                    "entity_type": entity.get("entity_type"),
+                }
+                for entity in parser.get("entities", [])
+                if entity.get("entity_type") in {"DATE", "TIME"}
+                and span.start_codepoint <= int(entity.get("start_codepoint", -1))
+                and int(entity.get("end_codepoint", len(item["revision"].text) + 1))
+                <= span.end_codepoint
+            )
+        numeric = [
+            self._token_signature(token) for token in tokens if token.get("upos") == "NUM"
+        ]
+        represented_numeric = {str(item.get("text")) for item in numeric}
+        for match in NUMBER.finditer(text):
+            if match.group() not in represented_numeric:
+                numeric.append({"text": match.group()})
+        return build_exact_proposition_identity(
+            text=proposition.normalized_text,
+            language=proposition.language,
+            predicate_arguments=predicate_arguments,
+            resolved_referents=resolved_referents,
+            attribution=attribution,
+            negation=negation,
+            modality=modality,
+            temporal_qualifiers=temporal,
+            numeric_qualifiers=numeric,
+            unresolved_context=unresolved,
+        )
+
+    def _commit_exact_proposition_clusters(
+        self,
+        run: AnalysisRun,
+        exact_keys: dict[str, ExactIdentityResult],
+    ) -> None:
+        groups: dict[str, list[str]] = defaultdict(list)
+        for proposition_id, result in exact_keys.items():
+            if result.identity_key is not None:
+                groups[result.identity_key].append(proposition_id)
+        for identity_key, proposition_ids in sorted(groups.items()):
+            self.append_proposition_cluster_version(
+                run_id=run.id,
+                predecessor_ids=[],
+                proposition_ids=proposition_ids,
+                decision_type="CREATE",
+                identity_level=EXACT,
+                membership_basis={
+                    proposition_id: (EXACT, identity_key, None)
+                    for proposition_id in proposition_ids
+                },
+            )
+        self.session.commit()
+
+    def _commit_exact_concept_clusters(
+        self,
+        run: AnalysisRun,
+        concepts: list[ConceptMention],
+    ) -> None:
+        groups: dict[str, list[ConceptMention]] = defaultdict(list)
+        for mention in concepts:
+            if mention.mention_kind != "ENTITY":
+                continue
+            referent = next(
+                (
+                    item
+                    for item in mention.evidence
+                    if item.get("resolution_status") == "RESOLVED" and item.get("participant_id")
+                ),
+                None,
+            )
+            if referent is None:
+                continue
+            identity_key = _canonical_hash(
+                {
+                    "key_version": CONCEPT_EXACT_KEY_VERSION,
+                    "normalized_text": mention.normalized_text,
+                    "language": mention.language,
+                    "entity_type": referent.get("entity_type"),
+                    "participant_id": referent["participant_id"],
+                }
+            )
+            groups[identity_key].append(mention)
+        for identity_key, mentions in sorted(groups.items()):
+            cluster_payload = {
+                "run_id": run.id,
+                "cluster_key": _canonical_hash(
+                    {"scope": "CONCEPT", "exact_identity_key": identity_key, "run_id": run.id}
+                ),
+                "version": 1,
+                "members": sorted(item.id for item in mentions),
+                "identity_level": EXACT,
+                "identity_key_version": CONCEPT_EXACT_KEY_VERSION,
+            }
+            cluster = ConceptCluster(
+                id=new_id(),
+                run_id=run.id,
+                cluster_key=cluster_payload["cluster_key"],
+                version=1,
+                predecessor_ids=[],
+                decision_type="CREATE",
+                identity_level=EXACT,
+                identity_key_version=CONCEPT_EXACT_KEY_VERSION,
+                validation_status="UNEVALUATED",
+                validation_evidence={
+                    "required_independent_gates": [
+                        "endpoint_pair_evaluation",
+                        "cluster_level_evaluation",
+                    ]
+                },
+                status="RECORDED",
+                content_hash=_canonical_hash(cluster_payload),
+            )
+            self.session.add(cluster)
+            self.session.flush()
+            for mention in mentions:
+                membership_payload = {
+                    "cluster_id": cluster.id,
+                    "mention_id": mention.id,
+                    "membership_basis": EXACT,
+                    "exact_identity_key": identity_key,
+                }
+                self.session.add(
+                    ConceptClusterMembership(
+                        id=new_id(),
+                        cluster_id=cluster.id,
+                        mention_id=mention.id,
+                        membership_basis=EXACT,
+                        exact_identity_key=identity_key,
+                        review_id=None,
+                        content_hash=_canonical_hash(membership_payload),
+                    )
+                )
+        self.session.commit()
+
+    def _commit_proposition_candidates(
+        self,
+        run: AnalysisRun,
+        propositions: list[dict[str, Any]],
+        evidence: dict[str, dict[str, Any]],
+        vectors: dict[str, np.ndarray],
+    ) -> None:
+        task = self._tasks(run.id)["candidate_neighborhoods"]
+        task.status = "running"
+        by_conversation: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for item in propositions:
+            by_conversation[item["message"].conversation_id].append(item)
+        total = len(propositions)
+        processed = 0
+        for rows in by_conversation.values():
+            rows.sort(
+                key=lambda item: (
+                    item["message"].resolved_timestamp,
+                    item["message"].id,
+                    item["span"].start_codepoint,
+                )
+            )
+            for index, source in enumerate(rows):
+                pool = rows[max(0, index - MAX_PRIOR_PROPOSITIONS) : index]
+                scored = [
+                    self._candidate_signals(source, target, evidence, vectors)
+                    for target in pool
+                    if target["proposition"].language == source["proposition"].language
+                ]
+                scored = [item for item in scored if item["raw_similarity"] is not None]
+                scored.sort(
+                    key=lambda item: (
+                        -float(item["raw_similarity"]),
+                        item["target"]["proposition"].id,
+                    )
+                )
+                top = scored[:MAX_CANDIDATES_PER_PROPOSITION]
+                alternative_manifest = [
+                    {
+                        "target_id": item["target"]["proposition"].id,
+                        "rank": rank,
+                        "raw_similarity": item["raw_similarity"],
+                    }
+                    for rank, item in enumerate(top, start=1)
+                ]
+                for rank, item in enumerate(top, start=1):
+                    source_id = source["proposition"].id
+                    target_id = item["target"]["proposition"].id
+                    payload = {
+                        "run_id": run.id,
+                        "source_scope": "PROPOSITION_MENTION",
+                        "source_id": source_id,
+                        "target_scope": "PROPOSITION_MENTION",
+                        "target_id": target_id,
+                        "signals": item["signals"],
+                        "raw_similarity": item["raw_similarity"],
+                        "score_semantics": "operational_similarity_evidence_not_probability",
+                        "rank": rank,
+                        "alternatives": alternative_manifest,
+                    }
+                    self.session.add(
+                        SemanticIdentityCandidate(
+                            id=new_id(),
+                            run_id=run.id,
+                            source_scope="PROPOSITION_MENTION",
+                            source_id=source_id,
+                            target_scope="PROPOSITION_MENTION",
+                            target_id=target_id,
+                            lexical_signal=item["signals"]["lexical"],
+                            lemma_signal=item["signals"]["lemma"],
+                            entity_signal=item["signals"]["entity"],
+                            srl_signal=item["signals"]["srl"],
+                            encoder_signal=item["signals"]["encoder"],
+                            raw_similarity=item["raw_similarity"],
+                            calibrated_probability=None,
+                            score_semantics="operational_similarity_evidence_not_probability",
+                            candidate_state=PROVISIONAL,
+                            alternatives=alternative_manifest,
+                            content_hash=_canonical_hash(payload),
+                        )
+                    )
+                processed += 1
+                task.progress = processed / total if total else 1
+        task.status = "completed"
+        task.progress = 1
+        task.checkpoint = {
+            "propositions": total,
+            "candidates": self.session.scalar(
+                select(func.count(SemanticIdentityCandidate.id)).where(
+                    SemanticIdentityCandidate.run_id == run.id
+                )
+            )
+            or 0,
+        }
+        self.session.commit()
+
+    def _candidate_signals(
+        self,
+        source: dict[str, Any],
+        target: dict[str, Any],
+        evidence: dict[str, dict[str, Any]],
+        vectors: dict[str, np.ndarray],
+    ) -> dict[str, Any]:
+        source_text = source["proposition"].normalized_text
+        target_text = target["proposition"].normalized_text
+        source_words = {word.casefold() for word in WORD.findall(source_text)}
+        target_words = {word.casefold() for word in WORD.findall(target_text)}
+        lexical_score = self._jaccard(source_words, target_words)
+        source_evidence = evidence.get(source["revision"].id, {})
+        target_evidence = evidence.get(target["revision"].id, {})
+        source_lemmas = self._span_lemmas(source, source_evidence)
+        target_lemmas = self._span_lemmas(target, target_evidence)
+        lemma_score = (
+            self._jaccard(source_lemmas, target_lemmas)
+            if source_lemmas is not None and target_lemmas is not None
+            else None
+        )
+        source_entities = self._span_entities(source, source_evidence)
+        target_entities = self._span_entities(target, target_evidence)
+        entity_score = (
+            self._jaccard(source_entities, target_entities)
+            if source_entities is not None and target_entities is not None
+            else None
+        )
+        source_srl = self._span_srl(source, source_evidence)
+        target_srl = self._span_srl(target, target_evidence)
+        srl_score = (
+            self._jaccard(source_srl, target_srl)
+            if source_srl is not None and target_srl is not None
+            else None
+        )
+        source_vector = vectors.get(source["revision"].id)
+        target_vector = vectors.get(target["revision"].id)
+        encoder_score = (
+            self._cosine(source_vector, target_vector)
+            if source_vector is not None and target_vector is not None
+            else None
+        )
+        values = [
+            value
+            for value in (lexical_score, lemma_score, entity_score, srl_score, encoder_score)
+            if value is not None
+        ]
+        return {
+            "target": target,
+            "raw_similarity": sum(values) / len(values) if values else None,
+            "signals": {
+                "lexical": self._signal("bounded_token_jaccard", lexical_score),
+                "lemma": self._signal("bounded_lemma_jaccard", lemma_score),
+                "entity": self._signal("resolved_entity_overlap", entity_score),
+                "srl": self._signal("semantic_role_signature_overlap", srl_score),
+                "encoder": self._signal(
+                    "pinned_message_embedding_cosine_context_proxy",
+                    encoder_score,
+                    unavailable_reason="pinned_encoder_feature_set_unavailable",
+                ),
+            },
+        }
+
+    @staticmethod
+    def _signal(
+        method: str,
+        value: float | None,
+        *,
+        unavailable_reason: str = "required_structured_signal_unavailable",
+    ) -> dict[str, Any]:
+        return {
+            "status": "available" if value is not None else "unavailable",
+            "method": method,
+            "raw_similarity": value,
+            "calibrated_probability": None,
+            "score_semantics": "similarity_evidence_not_probability",
+            "reason": None if value is not None else unavailable_reason,
+        }
+
+    def _linguistic_evidence(self, run_id: str) -> dict[str, dict[str, Any]]:
+        run = self._run(run_id, expected_type="linguistic-analysis")
+        storage = ImmutablePayloadStorage(self.session)
+        evidence: dict[str, dict[str, Any]] = defaultdict(
+            lambda: {"entity_mentions": [], "coreference": []}
+        )
+        for annotation in self.session.scalars(
+            select(Annotation).where(
+                Annotation.run_id == run.id,
+                Annotation.kind.in_(
+                    [
+                        "linguistic_features",
+                        "linguistic_parser_output",
+                        "entity_mention",
+                        "coreference_candidates",
+                    ]
+                ),
+            )
+        ):
+            revision_id = next(
+                (
+                    str(item["revision_id"])
+                    for item in annotation.evidence
+                    if item.get("revision_id")
+                ),
+                None,
+            )
+            if revision_id is None:
+                continue
+            bucket = evidence[revision_id]
+            if annotation.kind == "linguistic_features":
+                bucket["features"] = storage.read_annotation_value(annotation)
+                bucket["features_annotation_id"] = annotation.id
+            elif annotation.kind == "linguistic_parser_output":
+                bucket["parser"] = storage.read_annotation_value(annotation)
+                bucket["parser_annotation_id"] = annotation.id
+            elif annotation.kind == "entity_mention":
+                bucket["entity_mentions"].append((annotation, annotation.value))
+            elif annotation.kind == "coreference_candidates":
+                bucket["coreference"].append(annotation)
+        return evidence
+
+    def _encoder_dependency(
+        self,
+        requirement: FeatureRequirement | None,
+        resolution: FeatureResolution | None,
+    ) -> dict[str, Any]:
+        if requirement is None:
+            return {
+                "status": "unavailable",
+                "reason": "pinned_encoder_feature_set_not_requested",
+                "requirement": None,
+                "resolution": None,
+            }
+        return {
+            "status": resolution.status if resolution is not None else "unavailable",
+            "reason": resolution.reason if resolution is not None else "resolution_missing",
+            "requirement": requirement.model_dump(mode="json"),
+            "resolution": resolution.model_dump(mode="json") if resolution is not None else None,
+        }
+
+    def _encoder_vectors(
+        self,
+        snapshot_id: str,
+        resolution: FeatureResolution | None,
+    ) -> dict[str, np.ndarray]:
+        if resolution is None or resolution.status != "resolved" or resolution.manifest_id is None:
+            return {}
+        manifest = self.session.get(FeatureSetManifest, resolution.manifest_id)
+        if manifest is None or manifest.status != "completed":
+            raise ValueError("resolved encoder feature set is not completed")
+        if manifest.feature_type != "sentence_embedding":
+            raise ValueError("semantic identity encoder dependency must be sentence_embedding")
+        features = list(
+            self.session.scalars(
+                select(MessageFeature).where(
+                    MessageFeature.snapshot_id == snapshot_id,
+                    MessageFeature.feature_type == manifest.feature_type,
+                    MessageFeature.producer_hash == manifest.producer_hash,
+                    MessageFeature.revision_id.in_(manifest.revision_ids),
+                    MessageFeature.run_id.in_(manifest.producer_run_ids),
+                )
+            )
+        )
+        if len(features) != manifest.coverage_count:
+            raise ValueError("semantic identity encoder feature set membership is incomplete")
+        vectors = ImmutablePayloadStorage(self.session).read_feature_vectors(features)
+        return {
+            revision_id: np.asarray(vector, dtype=float)
+            for revision_id, vector in vectors.items()
+        }
+
+    def _commit_reviewed_relation(
+        self,
+        candidate: SemanticIdentityCandidate,
+        review: SemanticIdentityReview,
+        relation_type: str,
+    ) -> SemanticIdentityRelation:
+        payload = {
+            "run_id": candidate.run_id,
+            "source_scope": candidate.source_scope,
+            "source_id": candidate.source_id,
+            "target_scope": candidate.target_scope,
+            "target_id": candidate.target_id,
+            "relation_type": relation_type,
+            "review_id": review.id,
+        }
+        relation = SemanticIdentityRelation(
+            id=new_id(),
+            run_id=candidate.run_id,
+            source_scope=candidate.source_scope,
+            source_id=candidate.source_id,
+            target_scope=candidate.target_scope,
+            target_id=candidate.target_id,
+            relation_type=relation_type,
+            identity_level=REVIEWED,
+            review_id=review.id,
+            evidence=review.evidence,
+            content_hash=_canonical_hash(payload),
+        )
+        self.session.add(relation)
+        self.session.flush()
+        return relation
+
+    def _apply_reviewed_equivalence(
+        self,
+        candidate: SemanticIdentityCandidate,
+        review: SemanticIdentityReview,
+    ) -> PropositionCluster:
+        if candidate.source_scope != "PROPOSITION_MENTION" or candidate.target_scope != (
+            "PROPOSITION_MENTION"
+        ):
+            raise ValueError(
+                "only proposition candidate equivalence can update proposition clusters"
+            )
+        source_cluster = self._latest_cluster_for_member(candidate.run_id, candidate.source_id)
+        target_cluster = self._latest_cluster_for_member(candidate.run_id, candidate.target_id)
+        if (
+            source_cluster is not None
+            and target_cluster is not None
+            and source_cluster.id == target_cluster.id
+        ):
+            return source_cluster
+        predecessor_ids = sorted(
+            {
+                cluster.id
+                for cluster in (source_cluster, target_cluster)
+                if cluster is not None
+            }
+        )
+        basis_map: dict[str, tuple[str, str | None, str | None]] = {}
+        members = {candidate.source_id, candidate.target_id}
+        for cluster in (source_cluster, target_cluster):
+            if cluster is None:
+                continue
+            for membership in self.session.scalars(
+                select(PropositionClusterMembership).where(
+                    PropositionClusterMembership.cluster_id == cluster.id
+                )
+            ):
+                members.add(membership.proposition_id)
+                basis_map[membership.proposition_id] = (
+                    membership.membership_basis,
+                    membership.exact_identity_key,
+                    membership.review_id,
+                )
+        basis_map.setdefault(candidate.source_id, (REVIEWED, None, review.id))
+        basis_map.setdefault(candidate.target_id, (REVIEWED, None, review.id))
+        decision = (
+            "MERGE"
+            if len(predecessor_ids) >= 2
+            else "REVISE"
+            if predecessor_ids
+            else "CREATE"
+        )
+        return self.append_proposition_cluster_version(
+            run_id=candidate.run_id,
+            predecessor_ids=predecessor_ids,
+            proposition_ids=sorted(members),
+            decision_type=decision,
+            identity_level=REVIEWED,
+            review_id=review.id,
+            membership_basis=basis_map,
+        )
+
+    def _latest_cluster_for_member(
+        self,
+        run_id: str,
+        proposition_id: str,
+    ) -> PropositionCluster | None:
+        memberships = list(
+            self.session.execute(
+                select(PropositionCluster, PropositionClusterMembership)
+                .join(
+                    PropositionClusterMembership,
+                    PropositionClusterMembership.cluster_id == PropositionCluster.id,
+                )
+                .where(
+                    PropositionCluster.run_id == run_id,
+                    PropositionClusterMembership.proposition_id == proposition_id,
+                )
+                .order_by(PropositionCluster.created_at.desc(), PropositionCluster.id.desc())
+            )
+        )
+        if not memberships:
+            return None
+        candidates = [cluster for cluster, _membership in memberships]
+        predecessor_ids = {
+            predecessor_id
+            for cluster in self.session.scalars(
+                select(PropositionCluster).where(PropositionCluster.run_id == run_id)
+            )
+            for predecessor_id in cluster.predecessor_ids
+        }
+        current = [cluster for cluster in candidates if cluster.id not in predecessor_ids]
+        return current[0] if current else candidates[0]
+
+    @staticmethod
+    def _latest_cluster_by_member(
+        clusters: list[PropositionCluster],
+        members_by_cluster: dict[str, list[PropositionClusterMembership]],
+    ) -> dict[str, tuple[PropositionCluster, PropositionClusterMembership]]:
+        predecessor_ids = {
+            predecessor_id for cluster in clusters for predecessor_id in cluster.predecessor_ids
+        }
+        current = [cluster for cluster in clusters if cluster.id not in predecessor_ids]
+        current.sort(key=lambda item: (item.created_at, item.id), reverse=True)
+        result: dict[str, tuple[PropositionCluster, PropositionClusterMembership]] = {}
+        for cluster in current:
+            for membership in members_by_cluster.get(cluster.id, []):
+                result.setdefault(membership.proposition_id, (cluster, membership))
+        return result
+
+    def _proposition_payload(
+        self,
+        item: dict[str, Any],
+        exact_key: dict[str, Any] | None,
+        cluster: tuple[PropositionCluster, PropositionClusterMembership] | None,
+    ) -> dict[str, Any]:
+        identity_reference = None
+        if cluster is not None:
+            cluster_row, membership = cluster
+            identity_reference = SemanticIdentityReference(
+                identity_level=cluster_row.identity_level,
+                cluster_id=cluster_row.id,
+                cluster_key=cluster_row.cluster_key,
+                cluster_version=cluster_row.version,
+                identity_key_version=cluster_row.identity_key_version,
+                exact_identity_key=membership.exact_identity_key,
+                validation_status=cluster_row.validation_status,
+            ).model_dump(mode="json")
+        proposition = item["proposition"]
+        span = item["span"]
+        message = item["message"]
+        return {
+            "id": proposition.id,
+            "message_id": message.id,
+            "revision_id": item["revision"].id,
+            "start_codepoint": span.start_codepoint,
+            "end_codepoint": span.end_codepoint,
+            "text": proposition.normalized_text,
+            "language": proposition.language,
+            "proposition_type": proposition.proposition_type,
+            "occurred_at": message.resolved_timestamp.isoformat(),
+            "exact_identity": exact_key,
+            "identity_reference": identity_reference,
+        }
+
+    @staticmethod
+    def _concept_payload(mention: ConceptMention) -> dict[str, Any]:
+        return {
+            "id": mention.id,
+            "message_id": mention.message_id,
+            "revision_id": mention.revision_id,
+            "start_codepoint": mention.start_codepoint,
+            "end_codepoint": mention.end_codepoint,
+            "exact_text": mention.exact_text,
+            "normalized_text": mention.normalized_text,
+            "mention_kind": mention.mention_kind,
+            "language": mention.language,
+            "producer": mention.producer,
+            "evidence": mention.evidence,
+        }
+
+    @staticmethod
+    def _proposition_cluster_payload(
+        cluster: PropositionCluster,
+        memberships: list[PropositionClusterMembership],
+    ) -> dict[str, Any]:
+        return {
+            "id": cluster.id,
+            "cluster_key": cluster.cluster_key,
+            "version": cluster.version,
+            "predecessor_ids": cluster.predecessor_ids,
+            "decision_type": cluster.decision_type,
+            "identity_level": cluster.identity_level,
+            "identity_key_version": cluster.identity_key_version,
+            "validation_status": cluster.validation_status,
+            "validation_evidence": cluster.validation_evidence,
+            "members": [
+                {
+                    "proposition_id": membership.proposition_id,
+                    "membership_basis": membership.membership_basis,
+                    "exact_identity_key": membership.exact_identity_key,
+                    "review_id": membership.review_id,
+                }
+                for membership in memberships
+            ],
+        }
+
+    @staticmethod
+    def _concept_cluster_payload(
+        cluster: ConceptCluster,
+        memberships: list[ConceptClusterMembership],
+    ) -> dict[str, Any]:
+        return {
+            "id": cluster.id,
+            "cluster_key": cluster.cluster_key,
+            "version": cluster.version,
+            "predecessor_ids": cluster.predecessor_ids,
+            "decision_type": cluster.decision_type,
+            "identity_level": cluster.identity_level,
+            "identity_key_version": cluster.identity_key_version,
+            "validation_status": cluster.validation_status,
+            "members": [
+                {
+                    "mention_id": membership.mention_id,
+                    "membership_basis": membership.membership_basis,
+                    "exact_identity_key": membership.exact_identity_key,
+                    "review_id": membership.review_id,
+                }
+                for membership in memberships
+            ],
+        }
+
+    def _scope_text(self, scope: str, object_id: str) -> str | None:
+        if scope == "PROPOSITION_MENTION":
+            proposition = self.session.get(PropositionMention, object_id)
+            return proposition.normalized_text if proposition is not None else None
+        if scope == "CONCEPT_MENTION":
+            mention = self.session.get(ConceptMention, object_id)
+            return mention.exact_text if mention is not None else None
+        return None
+
+    def _span_lemmas(
+        self,
+        proposition: dict[str, Any],
+        evidence: dict[str, Any],
+    ) -> set[str] | None:
+        features = evidence.get("features")
+        if not features:
+            return None
+        span = proposition["span"]
+        return {
+            str(token.get("lemma", "")).casefold()
+            for token in features.get("tokens", [])
+            if span.start_codepoint <= int(token.get("start_codepoint", -1))
+            and int(token.get("end_codepoint", span.end_codepoint + 1)) <= span.end_codepoint
+            and token.get("upos") != "PUNCT"
+            and token.get("lemma")
+        }
+
+    def _span_entities(
+        self,
+        proposition: dict[str, Any],
+        evidence: dict[str, Any],
+    ) -> set[str] | None:
+        if "entity_mentions" not in evidence:
+            return None
+        span = proposition["span"]
+        values = set()
+        for _annotation, mention in evidence.get("entity_mentions", []):
+            if not (
+                span.start_codepoint <= int(mention["start_codepoint"])
+                and int(mention["end_codepoint"]) <= span.end_codepoint
+            ):
+                continue
+            if mention.get("participant_id"):
+                values.add(f"participant:{mention['participant_id']}")
+            else:
+                normalized = normalize_identity_text(str(mention.get("text", "")))
+                values.add(f"surface:{mention.get('entity_type')}:{normalized}")
+        return values
+
+    def _span_srl(
+        self,
+        proposition: dict[str, Any],
+        evidence: dict[str, Any],
+    ) -> set[str] | None:
+        parser = evidence.get("parser")
+        if not parser:
+            return None
+        span = proposition["span"]
+        parser_tokens = {token.get("id"): token for token in parser.get("tokens", [])}
+        ids = {
+            token_id
+            for token_id, token in parser_tokens.items()
+            if span.start_codepoint <= int(token.get("start_codepoint", -1))
+            and int(token.get("end_codepoint", span.end_codepoint + 1)) <= span.end_codepoint
+        }
+        signatures = set()
+        for frame in parser.get("semantic_roles", []):
+            if frame.get("predicate_token_id") not in ids:
+                continue
+            predicate = parser_tokens.get(frame.get("predicate_token_id"), {})
+            for argument in frame.get("arguments", []):
+                argument_token = parser_tokens.get(argument.get("token_id"), {})
+                signatures.add(
+                    f"{normalize_identity_text(str(predicate.get('text', '')))}:"
+                    f"{argument.get('role')}:"
+                    f"{normalize_identity_text(str(argument_token.get('text', '')))}"
+                )
+        return signatures
+
+    @staticmethod
+    def _jaccard(left: set[str], right: set[str]) -> float:
+        if not left and not right:
+            return 1.0
+        union = left | right
+        return len(left & right) / len(union) if union else 0.0
+
+    @staticmethod
+    def _cosine(left: np.ndarray, right: np.ndarray) -> float | None:
+        if left.shape != right.shape or left.ndim != 1:
+            return None
+        denominator = float(np.linalg.norm(left) * np.linalg.norm(right))
+        if denominator == 0 or not math.isfinite(denominator):
+            return None
+        value = float(np.dot(left, right) / denominator)
+        return max(-1.0, min(1.0, value)) if math.isfinite(value) else None
+
+    @staticmethod
+    def _token_signature(token: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not token:
+            return None
+        return {
+            "text": token.get("text"),
+            "lemma": token.get("lemma"),
+            "upos": token.get("upos"),
+            "grammemes": sorted(token.get("grammemes", [])),
+        }
+
+    @staticmethod
+    def _parser_token_signature(token: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not token:
+            return None
+        return {
+            "text": token.get("text"),
+            "lemma": token.get("lemma"),
+            "upos": token.get("upos"),
+        }
+
+    def _propositions(self, foundation_run_id: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "proposition": proposition,
+                "annotation": annotation,
+                "span": span,
+                "utterance": utterance,
+                "revision": revision,
+                "message": message,
+            }
+            for proposition, annotation, span, utterance, revision, message in self.session.execute(
+                select(
+                    PropositionMention,
+                    Annotation,
+                    Span,
+                    Utterance,
+                    MessageRevision,
+                    Message,
+                )
+                .join(Annotation, Annotation.id == PropositionMention.annotation_id)
+                .join(Span, Span.id == PropositionMention.span_id)
+                .join(Utterance, Utterance.id == PropositionMention.utterance_id)
+                .join(MessageRevision, MessageRevision.id == Utterance.revision_id)
+                .join(Message, Message.id == MessageRevision.message_id)
+                .where(Annotation.run_id == foundation_run_id)
+                .order_by(
+                    Message.resolved_timestamp,
+                    Message.id,
+                    Span.start_codepoint,
+                    PropositionMention.id,
+                )
+            )
+        ]
+
+    def _tasks(self, run_id: str) -> dict[str, AnalysisTask]:
+        return {
+            task.task_key: task
+            for task in self.session.scalars(
+                select(AnalysisTask).where(AnalysisTask.run_id == run_id)
+            )
+        }
+
+    def _run(self, run_id: str, *, expected_type: str | None = None) -> AnalysisRun:
+        run = self.session.get(AnalysisRun, run_id)
+        if run is None:
+            raise LookupError("analysis run not found")
+        if expected_type is not None and run.run_type != expected_type:
+            raise ValueError(f"analysis run must be {expected_type}")
+        return run
+
+    def _latest_run(self, snapshot_id: str, run_type: str) -> AnalysisRun | None:
+        return self.session.scalar(
+            select(AnalysisRun)
+            .where(
+                AnalysisRun.snapshot_id == snapshot_id,
+                AnalysisRun.run_type == run_type,
+                AnalysisRun.status == "completed",
+            )
+            .order_by(
+                AnalysisRun.completed_at.desc(),
+                AnalysisRun.created_at.desc(),
+                AnalysisRun.id,
+            )
+        )
+
+    def _latest_snapshot(self, corpus_id: str) -> CorpusSnapshot:
+        snapshot = self.session.scalar(
+            select(CorpusSnapshot)
+            .where(CorpusSnapshot.corpus_id == corpus_id)
+            .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+        )
+        if snapshot is None:
+            raise LookupError("corpus snapshot not found")
+        return snapshot
