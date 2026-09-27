@@ -11,6 +11,7 @@ import pymorphy3
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .availability import utc
 from .codebooks import release_identity
 from .config import get_settings
 from .execution_provenance import ExecutionProvenanceService
@@ -39,7 +40,7 @@ from .ontology import PrivacyPolicy
 from .text import normalize_text
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "linguistic-features-ru@0.1.0"
+ANALYSIS_VERSION = "linguistic-features-ru@0.2.0"
 TOKEN_PATTERN = re.compile(r"[\w-]+|[^\w\s]", re.UNICODE)
 WORD_PATTERN = re.compile(r"^[\w-]+$", re.UNICODE)
 PRONOUNS = {
@@ -181,7 +182,11 @@ class LinguisticAnalysisService:
                 status="pending",
                 progress=0,
                 idempotency_key=f"{run.id}:{task_key}",
-                checkpoint={"offset": 0, "mention_history": []}
+                checkpoint={
+                    "offset": 0,
+                    "mention_history": [],
+                    "pending_mention_history": [],
+                }
                 if task_key == "morphosyntax"
                 else {},
             )
@@ -368,9 +373,16 @@ class LinguisticAnalysisService:
         if morph_task.status == entity_task.status == "completed":
             return
         morph_task.status = entity_task.status = "running"
-        checkpoint = morph_task.checkpoint or {"offset": 0, "mention_history": []}
+        checkpoint = morph_task.checkpoint or {
+            "offset": 0,
+            "mention_history": [],
+            "pending_mention_history": [],
+        }
         offset = int(checkpoint.get("offset", 0))
         history: deque[dict[str, Any]] = deque(checkpoint.get("mention_history", []), maxlen=200)
+        pending_history: list[dict[str, Any]] = list(
+            checkpoint.get("pending_mention_history", [])
+        )
         total = (
             self.session.scalar(
                 select(func.count(SnapshotMessageRevision.id)).where(
@@ -394,6 +406,22 @@ class LinguisticAnalysisService:
             if not rows:
                 break
             for message, revision in rows:
+                message_at = utc(message.resolved_timestamp)
+                if message_at is None:
+                    raise ValueError(f"message {message.id} is missing resolved_timestamp")
+                if pending_history:
+                    pending_at = utc(datetime.fromisoformat(pending_history[-1]["sent_at"]))
+                    if (
+                        pending_history[-1]["conversation_id"] != message.conversation_id
+                        or pending_at != message_at
+                    ):
+                        if pending_history[-1]["conversation_id"] == message.conversation_id:
+                            history.extend(pending_history)
+                        else:
+                            history.clear()
+                        pending_history = []
+                if history and history[-1]["conversation_id"] != message.conversation_id:
+                    history.clear()
                 tokens = self._tokens(revision.text)
                 features = self._feature_payload(tokens)
                 annotation = self._annotation(
@@ -466,12 +494,13 @@ class LinguisticAnalysisService:
                             **mention,
                         }
                     )
-                history.extend(current_history)
+                pending_history.extend(current_history)
             offset += len(rows)
             progress = offset / total if total else 1
             morph_task.checkpoint = {
                 "offset": offset,
                 "mention_history": list(history),
+                "pending_mention_history": pending_history,
             }
             morph_task.progress = entity_task.progress = progress
             run.progress = progress * 0.8
@@ -745,8 +774,14 @@ class LinguisticAnalysisService:
     ) -> list[dict[str, Any]]:
         candidates: list[dict[str, Any]] = []
         mention_grammemes = set(mention.get("grammemes", []))
+        message_at = utc(message.resolved_timestamp)
+        if message_at is None:
+            return candidates
         for distance, previous in enumerate(reversed(history), start=1):
             if previous["conversation_id"] != message.conversation_id:
+                continue
+            previous_at = utc(datetime.fromisoformat(previous["sent_at"]))
+            if previous_at is None or previous_at >= message_at:
                 continue
             same_surface = previous["normalized"] == mention["normalized"]
             pronoun = mention["entity_type"] == "PRONOUN"

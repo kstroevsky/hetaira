@@ -435,6 +435,67 @@ def test_graph_records_empty_and_missing_context_without_crossing_time_horizon(
     assert final_annotation.evidence[0]["end_codepoint"] == len("Да 🙂")
 
 
+def test_response_history_excludes_equal_timestamp_messages_across_batches(
+    db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = {
+        "id": "response-ties",
+        "name": "Response ties",
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T09:59:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Совсем другая ранняя тема.",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-01-01T10:00:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Проверим новый отчёт сегодня.",
+            },
+            {
+                "id": 3,
+                "type": "message",
+                "date": "2026-01-01T10:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Новый отчёт проверим сегодня.",
+            },
+        ],
+    }
+    source_path = tmp_path / "response-ties.json"
+    source_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    corpus = Corpus(name="Response ties", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with source_path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, source_path.name, "application/json", "telegram"
+    )
+    service = ConversationGraphService(db_session)
+    monkeypatch.setattr(service.settings, "conversation_graph_batch_size", 2)
+
+    run = service.create(corpus.id, include_encoder=False)
+    messages = {message.external_id: message for message in db_session.scalars(select(Message))}
+    tied_targets = list(
+        db_session.scalars(
+            select(ResponseRelation).where(
+                ResponseRelation.run_id == run.id,
+                ResponseRelation.source_message_id == messages["3"].id,
+                ResponseRelation.target_message_id == messages["2"].id,
+            )
+        )
+    )
+
+    assert tied_targets == []
+
+
 def test_encoder_failure_preserves_completed_baseline(
     db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

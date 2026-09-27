@@ -15,7 +15,7 @@ from prometheus_observatory.model_gateway import (
     LocalLinguisticAnalysisAdapter,
     ModelPolicy,
 )
-from prometheus_observatory.models import Annotation, Corpus, MessageRevision
+from prometheus_observatory.models import Annotation, Corpus, Message, MessageRevision
 from prometheus_observatory.object_store import ContentAddressedStore
 
 
@@ -98,6 +98,82 @@ def test_morphology_entities_and_coreference_are_evidence_linked_and_provisional
         item for item in service.run_payload(run.id)["tasks"] if item["task_key"] == "local_parser"
     )
     assert task["status"] == "disabled"
+
+
+def test_coreference_history_excludes_equal_timestamp_messages_across_batches(
+    db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = {
+        "id": "linguistic-ties",
+        "name": "Лингвистические ничьи",
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T09:59:00+00:00",
+                "from": "Мария",
+                "from_id": "maria",
+                "text": "Мария проверила отчёт.",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-01-01T10:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Анна открыла документ.",
+            },
+            {
+                "id": 3,
+                "type": "message",
+                "date": "2026-01-01T10:00:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Она его отправила.",
+            },
+        ],
+    }
+    source_path = tmp_path / "linguistic-ties.json"
+    source_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    corpus = Corpus(name="Лингвистические ничьи", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with source_path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, source_path.name, "application/json", "telegram"
+    )
+    service = LinguisticAnalysisService(db_session)
+    monkeypatch.setattr(service.settings, "linguistic_analysis_batch_size", 2)
+
+    run = service.create(corpus.id, include_local_parser=False)
+    messages = {message.external_id: message for message in db_session.scalars(select(Message))}
+    mentions = list(
+        db_session.scalars(
+            select(Annotation).where(
+                Annotation.run_id == run.id,
+                Annotation.kind == "entity_mention",
+            )
+        )
+    )
+    coreference = list(
+        db_session.scalars(
+            select(Annotation).where(
+                Annotation.run_id == run.id,
+                Annotation.kind == "coreference_candidates",
+            )
+        )
+    )
+    pronoun_ids = {
+        mention.value["mention_id"] for mention in mentions if mention.value["text"] == "Она"
+    }
+    pronoun = next(item for item in coreference if item.value["mention_id"] in pronoun_ids)
+    target_message_ids = {
+        alternative["value"].get("target_message_id") for alternative in pronoun.alternatives
+    }
+
+    assert messages["1"].id in target_message_ids
+    assert messages["2"].id not in target_message_ids
 
 
 def test_linguistic_run_can_cancel_and_resume_from_its_checkpoint(

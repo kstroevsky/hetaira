@@ -50,7 +50,7 @@ from .text import normalize_text
 from .validity import provisional_validity_report
 from .workspace import sender_display_name
 
-ANALYSIS_VERSION = "conversation-graph-rules-ru@0.2.0"
+ANALYSIS_VERSION = "conversation-graph-rules-ru@0.3.0"
 LEXICAL_METHOD = "lexical-cosine-ru@0.1.0"
 ENCODER_METHOD = "multilingual-e5-cosine@0.1.0"
 TOKEN_PATTERN = re.compile(r"[\w-]+", re.UNICODE)
@@ -206,7 +206,9 @@ class ConversationGraphService:
                 status="pending",
                 progress=0,
                 idempotency_key=f"{run.id}:{task_key}",
-                checkpoint={} if index else {"offset": 0, "history": []},
+                checkpoint={}
+                if index
+                else {"offset": 0, "history": [], "pending_history": []},
             )
             self.session.add(task)
             self.session.flush()
@@ -726,13 +728,20 @@ class ConversationGraphService:
             task.status = "running"
             task.error = None
         self.session.commit()
-        checkpoint = candidate_task.checkpoint or {"offset": 0, "history": []}
+        checkpoint = candidate_task.checkpoint or {
+            "offset": 0,
+            "history": [],
+            "pending_history": [],
+        }
         offset = int(checkpoint.get("offset", 0))
         diagnostics = Counter(checkpoint.get("diagnostics", {}))
         history = deque(
             (MessageRow.from_checkpoint(value) for value in checkpoint.get("history", [])),
             maxlen=int(run.configuration["candidate_limit"]),
         )
+        pending_history = [
+            MessageRow.from_checkpoint(value) for value in checkpoint.get("pending_history", [])
+        ]
         total = (
             self.session.scalar(
                 select(func.count(SnapshotMessageRevision.id)).where(
@@ -749,12 +758,21 @@ class ConversationGraphService:
             if not rows:
                 break
             for row in rows:
-                while history and history[0].conversation_id != row.conversation_id:
-                    history.popleft()
+                if pending_history and (
+                    pending_history[-1].conversation_id != row.conversation_id
+                    or pending_history[-1].sent_at != row.sent_at
+                ):
+                    if pending_history[-1].conversation_id == row.conversation_id:
+                        history.extend(pending_history)
+                    else:
+                        history.clear()
+                    pending_history = []
+                if history and history[-1].conversation_id != row.conversation_id:
+                    history.clear()
                 horizon = row.sent_at - timedelta(hours=int(run.configuration["gap_hours"]))
                 while history and history[0].sent_at < horizon:
                     history.popleft()
-                candidates = list(history)
+                candidates = [item for item in history if item.sent_at < row.sent_at]
                 explicit = self._explicit_target(run.snapshot_id, row)
                 if not row.text.strip():
                     diagnostics["empty_source_messages"] += 1
@@ -771,12 +789,13 @@ class ConversationGraphService:
                     self._persist_response_candidates(run, row, ranked, LEXICAL_METHOD)
                     self._persist_discourse(run, row, ranked)
                 if row.text.strip():
-                    history.append(row)
+                    pending_history.append(row)
             offset += len(rows)
             progress = offset / total if total else 1
             candidate_task.checkpoint = {
                 "offset": offset,
                 "history": [item.checkpoint() for item in history],
+                "pending_history": [item.checkpoint() for item in pending_history],
                 "candidate_limit": run.configuration["candidate_limit"],
                 "diagnostics": dict(diagnostics),
             }
