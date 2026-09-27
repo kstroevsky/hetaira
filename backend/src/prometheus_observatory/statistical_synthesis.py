@@ -5,9 +5,8 @@ import json
 import math
 import random
 from collections import Counter, defaultdict
-from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any, TypeVar
+from typing import Any
 
 import numpy as np
 from scipy.optimize import minimize
@@ -25,42 +24,13 @@ from .models import (
     Message,
     MessageRevision,
     ResponseRelation,
+    RiskSet,
     SnapshotMessageRevision,
     new_id,
 )
+from .opportunities import OpportunityService
 
-ANALYSIS_VERSION = "statistical-synthesis@0.1.0"
-T = TypeVar("T")
-
-
-class NullModelEngine:
-    """Deterministic constrained randomization with explicit statistic and denominator."""
-
-    def __init__(self, *, permutations: int = 200, seed: int = 42) -> None:
-        self.permutations = permutations
-        self.seed = seed
-
-    def test(
-        self,
-        observed_items: list[T],
-        statistic: Callable[[list[T]], float],
-        permute: Callable[[list[T], random.Random], list[T]],
-    ) -> dict[str, Any]:
-        observed = float(statistic(observed_items))
-        rng = random.Random(self.seed)
-        null = [float(statistic(permute(observed_items, rng))) for _ in range(self.permutations)]
-        mean = sum(null) / len(null) if null else 0.0
-        sd = float(np.std(null, ddof=1)) if len(null) > 1 else 0.0
-        extreme = sum(value >= observed for value in null)
-        return {
-            "observed": observed,
-            "null_mean": mean,
-            "null_sd": sd,
-            "z_score": (observed - mean) / sd if sd else None,
-            "one_sided_p": (extreme + 1) / (len(null) + 1),
-            "permutations": self.permutations,
-            "random_seed": self.seed,
-        }
+ANALYSIS_VERSION = "statistical-synthesis@0.2.0"
 
 
 class StatisticalSynthesisService:
@@ -78,8 +48,13 @@ class StatisticalSynthesisService:
         )
         if snapshot is None:
             raise LookupError("corpus snapshot not found")
+        opportunity_service = OpportunityService(self.session)
+        opportunity_set = opportunity_service.build(snapshot.id)
         fingerprint = hashlib.sha256(
-            f"{snapshot.id}:{snapshot.manifest_hash}:{ANALYSIS_VERSION}".encode()
+            (
+                f"{snapshot.id}:{snapshot.manifest_hash}:{ANALYSIS_VERSION}:"
+                f"{opportunity_set.content_hash}"
+            ).encode()
         ).hexdigest()
         existing = self.session.scalar(
             select(AnalyticalArtifact).where(AnalyticalArtifact.fingerprint == fingerprint)
@@ -98,6 +73,9 @@ class StatisticalSynthesisService:
                 "fingerprint": fingerprint,
                 "permutations": 200,
                 "random_seed": 42,
+                "opportunity_set_id": opportunity_set.id,
+                "opportunity_set_hash": opportunity_set.content_hash,
+                "opportunity_policy": opportunity_set.configuration,
             },
         )
         task = AnalysisTask(
@@ -111,26 +89,40 @@ class StatisticalSynthesisService:
         )
         self.session.add_all([run, task])
         self.session.flush()
-        self.session.add(
-            DependencyFingerprint(
-                id=new_id(),
-                task_id=task.id,
-                dependency_type="snapshot_manifest",
-                dependency_key=snapshot.id,
-                fingerprint=snapshot.manifest_hash,
-            )
+        self.session.add_all(
+            [
+                DependencyFingerprint(
+                    id=new_id(),
+                    task_id=task.id,
+                    dependency_type="snapshot_manifest",
+                    dependency_key=snapshot.id,
+                    fingerprint=snapshot.manifest_hash,
+                ),
+                DependencyFingerprint(
+                    id=new_id(),
+                    task_id=task.id,
+                    dependency_type="opportunity_set",
+                    dependency_key=opportunity_set.id,
+                    fingerprint=opportunity_set.content_hash,
+                ),
+            ]
         )
         messages = self._messages(snapshot.id)
         events = self._events(snapshot.id, messages)
-        null_models = self._dyad_nulls(events)
+        risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
+        null_models = self._dyad_nulls(events, risk_sets, opportunity_set)
         task.progress = 0.5
         task.checkpoint = {"stage": "null_models", "reply_events": len(events)}
-        hierarchical = self._hierarchical_reply_model(messages, events)
+        hierarchical = self._hierarchical_reply_model(
+            messages, events, risk_sets, opportunity_set
+        )
         payload = {
             "schema": "hetaira.statistical-synthesis.v1",
             "analysis_version": ANALYSIS_VERSION,
             "corpus_id": corpus_id,
             "snapshot_id": snapshot.id,
+            "opportunity_set_id": opportunity_set.id,
+            "opportunity_set_hash": opportunity_set.content_hash,
             "null_models": null_models,
             "hierarchical_reply_model": hierarchical,
             "epistemic_status": "associational_provisional",
@@ -168,6 +160,17 @@ class StatisticalSynthesisService:
                 run_id=run.id,
             )
             for message in messages.values()
+        )
+        self.session.add(
+            DerivationEdge(
+                id=new_id(),
+                source_type="opportunity_set",
+                source_id=opportunity_set.id,
+                target_type="analytical_artifact",
+                target_id=artifact.id,
+                relation="USES_OPPORTUNITY_SET",
+                run_id=run.id,
+            )
         )
         task.status = "completed"
         task.progress = 1
@@ -236,76 +239,218 @@ class StatisticalSynthesisService:
         ]
 
     @staticmethod
-    def _dyad_nulls(events: list[dict[str, Any]]) -> dict[str, Any]:
+    def _dyad_nulls(
+        events: list[dict[str, Any]],
+        risk_sets: dict[str, RiskSet],
+        opportunity_set,
+    ) -> dict[str, Any]:
+        opportunity = {
+            "opportunity_set_id": opportunity_set.id,
+            "opportunity_set_hash": opportunity_set.content_hash,
+            "policy": opportunity_set.policy,
+            "policy_version": opportunity_set.policy_version,
+        }
         if not events:
-            return {"status": "unavailable", "reason": "no_resolved_explicit_reply_events"}
-        tuples = [
-            (
-                event["source"]["conversation_id"],
-                event["source"]["sender_id"],
-                event["target"]["sender_id"],
+            return {
+                "status": "unavailable",
+                "reason": "no_resolved_explicit_reply_events",
+                "opportunity": opportunity,
+            }
+
+        items: list[dict[str, Any]] = []
+        excluded = Counter()
+        mismatch_risk_set_ids: list[str] = []
+        for event in events:
+            source, target = event["source"], event["target"]
+            risk_set = risk_sets.get(source["id"])
+            if risk_set is None:
+                excluded["missing_shared_risk_set"] += 1
+                continue
+            if risk_set.observed_receiver_mismatch:
+                mismatch_risk_set_ids.append(risk_set.id)
+                excluded["observed_receiver_outside_proxy_risk_set"] += 1
+                continue
+            if risk_set.exclusion_reason is not None:
+                excluded[risk_set.exclusion_reason.casefold()] += 1
+                continue
+            sender = source["sender_id"]
+            receiver = target["sender_id"]
+            if not sender or not receiver:
+                excluded["unresolved_actor"] += 1
+                continue
+            eligible = tuple(risk_set.eligible_receiver_ids)
+            if receiver not in eligible:
+                excluded["observed_receiver_not_eligible"] += 1
+                continue
+            items.append(
+                {
+                    "conversation_id": source["conversation_id"],
+                    "sender_id": sender,
+                    "receiver_id": receiver,
+                    "eligible_receiver_ids": eligible,
+                }
             )
-            for event in events
+
+        if mismatch_risk_set_ids:
+            return {
+                "status": "unavailable",
+                "reason": "observed_receiver_outside_proxy_risk_set",
+                "unit": "explicit_reply_event",
+                "excluded": dict(excluded),
+                "mismatch_risk_set_ids": mismatch_risk_set_ids,
+                "opportunity": opportunity,
+            }
+        if not items:
+            return {
+                "status": "unavailable",
+                "reason": "no_eligible_explicit_reply_events",
+                "unit": "explicit_reply_event",
+                "excluded": dict(excluded),
+                "opportunity": opportunity,
+            }
+
+        grouped_indices: dict[str, list[int]] = defaultdict(list)
+        for index, item in enumerate(items):
+            grouped_indices[item["conversation_id"]].append(index)
+
+        rng = random.Random(42)
+        worlds: list[list[tuple[str, str, str]]] = []
+        rejected_proposals = 0
+        proposal_cap_per_world = 5000
+        for _ in range(200):
+            accepted_world: list[tuple[str, str, str]] | None = None
+            for _attempt in range(proposal_cap_per_world):
+                world: list[tuple[str, str, str]] = []
+                legal = True
+                for conversation_id, indices in grouped_indices.items():
+                    proposed_receivers = [items[index]["receiver_id"] for index in indices]
+                    rng.shuffle(proposed_receivers)
+                    for index, receiver_id in zip(indices, proposed_receivers, strict=True):
+                        item = items[index]
+                        if receiver_id not in item["eligible_receiver_ids"]:
+                            legal = False
+                            break
+                        world.append((conversation_id, item["sender_id"], receiver_id))
+                    if not legal:
+                        break
+                if legal:
+                    accepted_world = world
+                    break
+                rejected_proposals += 1
+            if accepted_world is None:
+                return {
+                    "status": "unavailable",
+                    "reason": "opportunity_constrained_proposal_cap_exhausted",
+                    "unit": "explicit_reply_event",
+                    "accepted_worlds": len(worlds),
+                    "requested_worlds": 200,
+                    "proposal_cap_per_world": proposal_cap_per_world,
+                    "rejected_proposals": rejected_proposals,
+                    "excluded": dict(excluded),
+                    "opportunity": opportunity,
+                }
+            worlds.append(accepted_world)
+
+        observed_tuples = [
+            (item["conversation_id"], item["sender_id"], item["receiver_id"])
+            for item in items
         ]
-        observed = Counter((source, target) for _conversation, source, target in tuples)
-        engine = NullModelEngine(permutations=200, seed=42)
-
-        def permute(
-            items: list[tuple[str, str, str]], rng: random.Random
-        ) -> list[tuple[str, str, str]]:
-            grouped: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
-            for item in items:
-                grouped[item[0]].append(item)
-            output = []
-            for conversation, group in grouped.items():
-                targets = [item[2] for item in group]
-                rng.shuffle(targets)
-                output.extend(
-                    (conversation, item[1], targets[index]) for index, item in enumerate(group)
-                )
-            return output
-
+        observed = Counter((source, target) for _conversation, source, target in observed_tuples)
         tests = []
         for (source, target), count in observed.most_common(50):
-            result = engine.test(
-                tuples,
-                lambda items, pair=(source, target): sum(
-                    item[1] == pair[0] and item[2] == pair[1] for item in items
-                ),
-                permute,
-            )
+            null = [
+                float(
+                    sum(
+                        world_source == source and world_target == target
+                        for _conversation, world_source, world_target in world
+                    )
+                )
+                for world in worlds
+            ]
+            mean = sum(null) / len(null)
+            sd = float(np.std(null, ddof=1)) if len(null) > 1 else 0.0
+            extreme = sum(value >= count for value in null)
             tests.append(
                 {
                     "source_id": source,
                     "target_id": target,
                     "event_count": count,
-                    **result,
+                    "observed": float(count),
+                    "null_mean": mean,
+                    "null_sd": sd,
+                    "z_score": (count - mean) / sd if sd else None,
+                    "one_sided_p": (extreme + 1) / (len(null) + 1),
+                    "permutations": len(null),
+                    "random_seed": 42,
                 }
             )
+        distinct_worlds = len(
+            {
+                tuple(world)
+                for world in worlds
+            }
+        )
         return {
             "status": "available",
-            "null": "shuffle_receivers_within_conversation",
+            "null": "receiver_permutation_within_conversation_and_opportunity",
+            "sampling": "whole_proposal_rejection",
             "preserves": [
                 "sender_sequence",
-                "receiver_event_counts",
+                "receiver_event_counts_within_conversation",
                 "conversation",
                 "event_count",
+                "event_time_eligible_receiver_sets",
             ],
             "unit": "explicit_reply_event",
+            "accepted_worlds": len(worlds),
+            "distinct_worlds": distinct_worlds,
+            "rejected_proposals": rejected_proposals,
+            "proposal_cap_per_world": proposal_cap_per_world,
+            "excluded": dict(excluded),
+            "opportunity": opportunity,
             "tests": tests,
         }
 
     @staticmethod
     def _hierarchical_reply_model(
-        messages: dict[str, dict[str, Any]], events: list[dict[str, Any]]
+        messages: dict[str, dict[str, Any]],
+        events: list[dict[str, Any]],
+        risk_sets: dict[str, RiskSet],
+        opportunity_set,
     ) -> dict[str, Any]:
-        received = {event["target"]["id"] for event in events}
+        received: set[str] = set()
+        replies_outside_estimand = 0
+        for event in events:
+            target_id = event["target"]["id"]
+            responder_id = event["source"]["sender_id"]
+            target_risk_set = risk_sets.get(target_id)
+            if (
+                responder_id
+                and target_risk_set
+                and responder_id in target_risk_set.eligible_receiver_ids
+            ):
+                received.add(target_id)
+            else:
+                replies_outside_estimand += 1
         rows = [
-            message for message in messages.values() if message["sender_id"] and message["text"]
+            message
+            for message in messages.values()
+            if message["sender_id"]
+            and message["text"]
+            and (risk_set := risk_sets.get(message["id"])) is not None
+            and risk_set.response_opportunity
         ]
         positives = sum(row["id"] in received for row in rows)
         participants = sorted({row["sender_id"] for row in rows})
         conversations = sorted({row["conversation_id"] for row in rows})
+        opportunity = {
+            "opportunity_set_id": opportunity_set.id,
+            "opportunity_set_hash": opportunity_set.content_hash,
+            "policy": opportunity_set.policy,
+            "policy_version": opportunity_set.policy_version,
+            "estimand": "reply_by_participant_observed_before_focal_message",
+            "observed_replies_outside_estimand": replies_outside_estimand,
+        }
         if len(rows) < 50 or positives < 5 or len(rows) - positives < 5 or len(participants) < 3:
             return {
                 "status": "unavailable",
@@ -314,6 +459,7 @@ class StatisticalSynthesisService:
                 "events": positives,
                 "participants": len(participants),
                 "conversations": len(conversations),
+                "opportunity": opportunity,
             }
         participant_index = {value: index for index, value in enumerate(participants)}
         conversation_index = {value: index for index, value in enumerate(conversations)}
@@ -356,7 +502,7 @@ class StatisticalSynthesisService:
         return {
             "status": "available" if fit.success else "nonconverged",
             "method": "hierarchical_logistic_map_gaussian_group_priors",
-            "outcome": "message_receives_first_or_later_explicit_reply",
+            "outcome": "message_receives_reply_from_previously_observed_participant",
             "unit": "message",
             "sample_size": len(rows),
             "events": positives,
@@ -379,6 +525,7 @@ class StatisticalSynthesisService:
                 )
             },
             "controls": ["message_length", "question", "hour", "participant", "conversation"],
+            "opportunity": opportunity,
             "uncertainty": {
                 "method": "MAP_point_estimates",
                 "intervals": "unavailable_without_full_hessian_or_posterior_sampling",

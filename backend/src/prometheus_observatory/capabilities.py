@@ -136,8 +136,11 @@ def capability_inventory() -> CapabilityInventory:
             intended_behavior="Do not claim Greenwood intervals while interval fields are absent.",
             implementation_evidence=["interaction_dynamics.py"],
             tests=["test_interaction_dynamics.py"],
-            producer="interaction-dynamics@0.1.0",
-            configuration="point estimate only; right censor at observed conversation end",
+            producer="interaction-dynamics@0.2.0",
+            configuration=(
+                "point estimate only; conservative observation-boundary censoring; "
+                "previously-observed responder opportunity estimand"
+            ),
             dependencies=[],
             tranche="A",
             disposition=PlanDisposition.ACTIVE,
@@ -295,6 +298,41 @@ def capability_inventory() -> CapabilityInventory:
                 "last-observed censor boundary"
             ),
             dependencies=["RUN-03-B1"],
+            tranche="B",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
+            id="OBS-02-B1",
+            source_reference="algorithmic-nlp-continuation-plan.md#OBS-02",
+            audit_ids=["AUD-07", "AUD-16", "AUD-28"],
+            intended_behavior=(
+                "Freeze event-time person-level opportunities with explicit eligibility policy, "
+                "uncertainty, exclusions and observed-receiver mismatches."
+            ),
+            implementation_evidence=[
+                "opportunities.py",
+                "interaction_dynamics.py@0.2.0",
+                "statistical_synthesis.py@0.2.0",
+                "f7a8b9c0d1e2",
+                "POST /api/corpora/{corpus_id}/opportunity-sets",
+                "GET /api/opportunity-sets/{opportunity_set_id}/risk-sets",
+            ],
+            tests=[
+                "test_opportunities.py",
+                "test_interaction_dynamics.py",
+                "test_statistical_synthesis.py",
+            ],
+            producer="hetaira.opportunity-policy.v1",
+            configuration=(
+                "strict prior participation proxy; equal timestamps excluded from prior history; "
+                "optional frozen recent-activity sensitivity"
+            ),
+            dependencies=["OBS-01-B1", "RUN-02-B1"],
             tranche="B",
             disposition=PlanDisposition.ACTIVE,
             implementation_state=ImplementationState.PARTIAL,

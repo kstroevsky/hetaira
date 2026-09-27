@@ -432,7 +432,7 @@ export type InteractionDynamicsArtifact = {
       missingness: Record<string, number>
       controls: string[]
     }
-    'response-survival@0.1.0': {
+    'response-survival@0.1.0'?: {
       estimate: { median_minutes: number | null; survival_curve: Array<{ minutes: number; survival: number; at_risk: number; replies: number; censored: number }> }
       sample_size: number
       numerator: number
@@ -441,7 +441,18 @@ export type InteractionDynamicsArtifact = {
       missingness: Record<string, number>
       controls: string[]
     }
-    'relational-event-choice@0.1.0': {
+    'response-survival@0.2.0'?: {
+      estimate: { median_minutes: number | null; survival_curve: Array<{ minutes: number; survival: number; at_risk: number; replies: number; censored: number }> }
+      estimand: string
+      sample_size: number
+      numerator: number
+      denominator: number
+      uncertainty: Record<string, unknown>
+      missingness: Record<string, number>
+      controls: string[]
+      opportunity_set_id: string
+    }
+    'relational-event-choice@0.1.0'?: {
       estimate: { coefficients?: Record<string, number>; relative_choice_odds?: Record<string, number>; converged?: boolean }
       sample_size: number
       denominator: number
@@ -449,6 +460,16 @@ export type InteractionDynamicsArtifact = {
       missingness: Record<string, number>
       controls: string[]
       causal_status: string
+    }
+    'relational-event-choice@0.2.0'?: {
+      estimate: { coefficients?: Record<string, number>; relative_choice_odds?: Record<string, number>; converged?: boolean }
+      sample_size: number
+      denominator: number
+      uncertainty: Record<string, unknown>
+      missingness: Record<string, number>
+      controls: string[]
+      causal_status: string
+      opportunity: Record<string, unknown>
     }
   }
   validity_reports: Record<string, ValidityReport>

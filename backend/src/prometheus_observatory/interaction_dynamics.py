@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import math
 import re
 from collections import Counter, defaultdict
@@ -23,12 +24,14 @@ from .models import (
     Message,
     MessageRevision,
     ResponseRelation,
+    RiskSet,
     SnapshotMessageRevision,
     new_id,
 )
+from .opportunities import OpportunityService
 from .validity import provisional_validity_report, resolved_validity_report
 
-ANALYSIS_VERSION = "interaction-dynamics@0.1.0"
+ANALYSIS_VERSION = "interaction-dynamics@0.2.0"
 FUNCTION_WORDS = {"и", "а", "но", "что", "как", "если", "то", "же", "ли", "бы", "не"}
 PRONOUNS = {"я", "ты", "он", "она", "мы", "вы", "они", "это", "тот", "эта"}
 PARTICLES = {"же", "ли", "бы", "ведь", "вот", "даже", "только", "именно"}
@@ -51,8 +54,13 @@ class InteractionDynamicsService:
         )
         if snapshot is None:
             raise LookupError("corpus snapshot not found")
+        opportunity_service = OpportunityService(self.session)
+        opportunity_set = opportunity_service.build(snapshot.id)
         fingerprint = hashlib.sha256(
-            f"{snapshot.id}:{snapshot.manifest_hash}:{ANALYSIS_VERSION}:explicit-replies".encode()
+            (
+                f"{snapshot.id}:{snapshot.manifest_hash}:{ANALYSIS_VERSION}:explicit-replies:"
+                f"{opportunity_set.content_hash}"
+            ).encode()
         ).hexdigest()
         existing = next(
             (
@@ -79,6 +87,9 @@ class InteractionDynamicsService:
             configuration={
                 "analysis_version": ANALYSIS_VERSION,
                 "event_source": "source_native_REPLIES_TO_only",
+                "opportunity_set_id": opportunity_set.id,
+                "opportunity_set_hash": opportunity_set.content_hash,
+                "opportunity_policy": opportunity_set.configuration,
                 "fingerprint": fingerprint,
             },
         )
@@ -86,10 +97,15 @@ class InteractionDynamicsService:
         self.session.flush()
         messages = self._messages(snapshot.id)
         events = self._events(snapshot.id, messages)
+        risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
         outputs = {
             "directional-coordination@0.1.0": self._coordination(messages, events),
-            "response-survival@0.1.0": self._survival(messages, events),
-            "relational-event-choice@0.1.0": self._relational_event(messages, events),
+            "response-survival@0.2.0": self._survival(
+                messages, events, opportunity_set, risk_sets
+            ),
+            "relational-event-choice@0.2.0": self._relational_event(
+                messages, events, opportunity_set, risk_sets
+            ),
         }
         for definition_id, payload in outputs.items():
             self._persist(run, corpus_id, definition_id, payload, events)
@@ -254,14 +270,28 @@ class InteractionDynamicsService:
         }
 
     def _survival(
-        self, messages: dict[str, dict[str, Any]], events: list[dict[str, Any]]
+        self,
+        messages: dict[str, dict[str, Any]],
+        events: list[dict[str, Any]],
+        opportunity_set,
+        risk_sets: dict[str, RiskSet],
     ) -> dict[str, Any]:
         first_reply: dict[str, datetime] = {}
+        replies_outside_opportunity = 0
         for event in events:
             target_id = event["target"]["id"]
             timestamp = event["source"]["sent_at"]
-            if timestamp >= event["target"]["sent_at"]:
+            responder_id = event["source"]["sender_id"]
+            target_risk_set = risk_sets.get(target_id)
+            responder_was_eligible = bool(
+                responder_id
+                and target_risk_set
+                and responder_id in target_risk_set.eligible_receiver_ids
+            )
+            if timestamp >= event["target"]["sent_at"] and responder_was_eligible:
                 first_reply[target_id] = min(timestamp, first_reply.get(target_id, timestamp))
+            elif timestamp >= event["target"]["sent_at"]:
+                replies_outside_opportunity += 1
         end_by_conversation: dict[str, datetime] = {}
         for message in messages.values():
             end_by_conversation[message["conversation_id"]] = max(
@@ -269,8 +299,15 @@ class InteractionDynamicsService:
                 end_by_conversation.get(message["conversation_id"], message["sent_at"]),
             )
         observations = []
+        sender_text_messages = 0
+        excluded_no_opportunity = 0
         for message in messages.values():
             if not message["sender_id"] or not message["text"]:
+                continue
+            sender_text_messages += 1
+            risk_set = risk_sets.get(message["id"])
+            if risk_set is None or not risk_set.response_opportunity:
+                excluded_no_opportunity += 1
                 continue
             end = first_reply.get(message["id"], end_by_conversation[message["conversation_id"]])
             observations.append(
@@ -283,6 +320,7 @@ class InteractionDynamicsService:
         median = next((point["minutes"] for point in curve if point["survival"] <= 0.5), None)
         return {
             "estimate": {"median_minutes": median, "survival_curve": curve},
+            "estimand": "reply_by_participant_observed_before_focal_message",
             "sample_size": len(observations),
             "denominator": len(observations),
             "numerator": sum(observed for _duration, observed in observations),
@@ -291,48 +329,142 @@ class InteractionDynamicsService:
                 "method": None,
                 "reason": "pointwise_interval_fields_not_implemented",
             },
-            "missingness": {"messages_without_sender_or_text": len(messages) - len(observations)},
-            "controls": ["right_censor_at_conversation_end", "first_explicit_reply_only"],
+            "missingness": {
+                "messages_without_sender_or_text": len(messages) - sender_text_messages,
+                "messages_without_response_opportunity": excluded_no_opportunity,
+                "observed_replies_outside_estimand": replies_outside_opportunity,
+            },
+            "opportunity_set_id": opportunity_set.id,
+            "opportunity_set_hash": opportunity_set.content_hash,
+            "opportunity_policy": opportunity_set.configuration,
+            "response_opportunity_denominator": opportunity_set.response_opportunity_count,
+            "controls": [
+                "right_censor_at_conservative_observation_boundary",
+                "first_explicit_reply_only",
+                "shared_observed_history_opportunity_service",
+            ],
             "null_model": None,
             "causal_status": "descriptive",
         }
 
     def _relational_event(
-        self, messages: dict[str, dict[str, Any]], events: list[dict[str, Any]]
+        self,
+        messages: dict[str, dict[str, Any]],
+        events: list[dict[str, Any]],
+        opportunity_set,
+        risk_sets_by_message: dict[str, RiskSet],
     ) -> dict[str, Any]:
-        participants: dict[str, set[str]] = defaultdict(set)
-        for message in messages.values():
-            if message["sender_id"]:
-                participants[message["conversation_id"]].add(message["sender_id"])
         dyad = Counter()
         incoming = Counter()
-        last: dict[tuple[str, str], datetime] = {}
+        last: dict[tuple[str, str, str], datetime] = {}
         risk_sets = []
-        for event in sorted(events, key=lambda item: item["source"]["sent_at"]):
-            source, target = event["source"], event["target"]
-            sender, receiver = source["sender_id"], target["sender_id"]
-            choices = sorted(participants[source["conversation_id"]] - {sender}) if sender else []
-            if receiver in choices and len(choices) > 1:
+        excluded = Counter()
+        mismatch_risk_set_ids: list[str] = []
+        ordered_events = sorted(
+            events,
+            key=lambda item: (
+                item["source"]["conversation_id"],
+                item["source"]["sent_at"],
+                item["source"]["id"],
+            ),
+        )
+        for (_conversation_id, _event_at), group_iter in itertools.groupby(
+            ordered_events,
+            key=lambda item: (
+                item["source"]["conversation_id"],
+                item["source"]["sent_at"],
+            ),
+        ):
+            tied_group = list(group_iter)
+            for event in tied_group:
+                source, target = event["source"], event["target"]
+                conversation_id = source["conversation_id"]
+                sender, receiver = source["sender_id"], target["sender_id"]
+                risk_set = risk_sets_by_message.get(source["id"])
+                if risk_set is None:
+                    excluded["missing_shared_risk_set"] += 1
+                    continue
+                if risk_set.observed_receiver_mismatch:
+                    excluded["observed_receiver_outside_proxy_risk_set"] += 1
+                    mismatch_risk_set_ids.append(risk_set.id)
+                    continue
+                if risk_set.exclusion_reason is not None:
+                    excluded[risk_set.exclusion_reason.casefold()] += 1
+                    continue
+                if not sender or not receiver:
+                    excluded["unresolved_actor"] += 1
+                    continue
+                choices = list(risk_set.eligible_receiver_ids)
+                if receiver not in choices:
+                    excluded["observed_receiver_not_eligible"] += 1
+                    continue
+                if len(choices) <= 1:
+                    excluded["uninformative_choice_set"] += 1
+                    continue
                 matrix = []
                 for candidate in choices:
-                    previous = last.get((sender, candidate))
+                    previous = last.get((conversation_id, sender, candidate))
                     hours = (
-                        (source["sent_at"] - previous).total_seconds() / 3600 if previous else None
+                        (source["sent_at"] - previous).total_seconds() / 3600
+                        if previous
+                        else None
                     )
                     matrix.append(
                         [
-                            math.log1p(dyad[(sender, candidate)]),
-                            math.log1p(dyad[(candidate, sender)]),
-                            math.log1p(incoming[candidate]),
+                            math.log1p(dyad[(conversation_id, sender, candidate)]),
+                            math.log1p(dyad[(conversation_id, candidate, sender)]),
+                            math.log1p(incoming[(conversation_id, candidate)]),
                             math.exp(-hours / 24) if hours is not None and hours >= 0 else 0,
                         ]
                     )
                 risk_sets.append((np.asarray(matrix), choices.index(receiver)))
-            if sender and receiver:
-                dyad[(sender, receiver)] += 1
-                incoming[receiver] += 1
-                last[(sender, receiver)] = source["sent_at"]
+
+            # Apply event history only after all events at this conversation/time
+            # have been scored. Stable ordering is for reproducibility, not causality.
+            for event in tied_group:
+                source, target = event["source"], event["target"]
+                conversation_id = source["conversation_id"]
+                sender, receiver = source["sender_id"], target["sender_id"]
+                if sender and receiver and sender != receiver:
+                    dyad[(conversation_id, sender, receiver)] += 1
+                    incoming[(conversation_id, receiver)] += 1
+                    last[(conversation_id, sender, receiver)] = source["sent_at"]
         names = ["repetition", "reciprocity", "receiver_popularity", "dyad_recency_24h"]
+        opportunity = {
+            "opportunity_set_id": opportunity_set.id,
+            "opportunity_set_hash": opportunity_set.content_hash,
+            "policy": opportunity_set.policy,
+            "policy_version": opportunity_set.policy_version,
+            "configuration": opportunity_set.configuration,
+            "risk_set_count": opportunity_set.risk_set_count,
+            "choice_informative_count": opportunity_set.choice_informative_count,
+            "observed_receiver_mismatch_count": (
+                opportunity_set.observed_receiver_mismatch_count
+            ),
+            "mismatch_risk_set_ids": mismatch_risk_set_ids,
+        }
+        controls = [
+            "sender",
+            "shared_conversation_risk_set",
+            "conversation_local_event_history",
+            "strictly_prior_timestamp_history",
+        ]
+        if mismatch_risk_set_ids:
+            return {
+                "estimate": {},
+                "sample_size": len(risk_sets),
+                "denominator": len(events),
+                "numerator": None,
+                "uncertainty": {
+                    "method": "not_estimated",
+                    "reason": "observed_receiver_outside_proxy_risk_set",
+                },
+                "missingness": dict(excluded),
+                "controls": controls,
+                "opportunity": opportunity,
+                "null_model": None,
+                "causal_status": "associational",
+            }
         if len(risk_sets) < 10:
             return {
                 "estimate": {},
@@ -343,8 +475,9 @@ class InteractionDynamicsService:
                     "method": "not_estimated",
                     "reason": "fewer_than_10_informative_risk_sets",
                 },
-                "missingness": {"uninformative_or_unresolved_events": len(events) - len(risk_sets)},
-                "controls": ["sender", "conversation_risk_set", "event_history"],
+                "missingness": dict(excluded),
+                "controls": controls,
+                "opportunity": opportunity,
                 "null_model": None,
                 "causal_status": "associational",
             }
@@ -374,8 +507,9 @@ class InteractionDynamicsService:
                 "method": "regularized_conditional_choice_likelihood",
                 "optimizer": "BFGS",
             },
-            "missingness": {"uninformative_or_unresolved_events": len(events) - len(risk_sets)},
-            "controls": ["sender", "conversation_risk_set", "event_history"],
+            "missingness": dict(excluded),
+            "controls": controls,
+            "opportunity": opportunity,
             "null_model": None,
             "causal_status": "associational",
         }
@@ -444,7 +578,7 @@ class InteractionDynamicsService:
             self.session.add(
                 MeasurementDefinition(
                     id=definition_id,
-                    version="0.1.0",
+                    version=definition_id.split("@", 1)[-1],
                     title=definition_id,
                     description="Provisional interaction-dynamics measurement",
                     unit_of_analysis="reply_event",
@@ -491,3 +625,18 @@ class InteractionDynamicsService:
             )
             for event in events
         )
+        opportunity_set_id = payload.get("opportunity_set_id") or payload.get(
+            "opportunity", {}
+        ).get("opportunity_set_id")
+        if opportunity_set_id:
+            self.session.add(
+                DerivationEdge(
+                    id=new_id(),
+                    source_type="opportunity_set",
+                    source_id=str(opportunity_set_id),
+                    target_type="measurement",
+                    target_id=result.id,
+                    relation="USES_OPPORTUNITY_SET",
+                    run_id=run.id,
+                )
+            )

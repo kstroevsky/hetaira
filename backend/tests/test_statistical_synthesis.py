@@ -1,10 +1,11 @@
 import json
 from pathlib import Path
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.importers import ImportService
-from prometheus_observatory.models import Corpus
+from prometheus_observatory.models import Corpus, DependencyFingerprint
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.statistical_synthesis import StatisticalSynthesisService
 
@@ -50,11 +51,20 @@ def test_statistical_synthesis_runs_nulls_and_hierarchical_reply_model(
     nulls = result["null_models"]
     assert nulls["status"] == "available"
     assert nulls["unit"] == "explicit_reply_event"
+    assert nulls["null"] == "receiver_permutation_within_conversation_and_opportunity"
+    assert nulls["sampling"] == "whole_proposal_rejection"
+    assert nulls["accepted_worlds"] == 200
+    assert "event_time_eligible_receiver_sets" in nulls["preserves"]
+    assert nulls["opportunity"]["opportunity_set_id"] == result["opportunity_set_id"]
     assert nulls["tests"][0]["permutations"] == 200
     model = result["hierarchical_reply_model"]
     assert model["status"] == "available"
     assert model["unit"] == "message"
     assert model["causal_status"] == "associational"
+    assert model["outcome"] == (
+        "message_receives_reply_from_previously_observed_participant"
+    )
+    assert model["opportunity"]["opportunity_set_id"] == result["opportunity_set_id"]
     assert set(model["fixed_effects"]) == {
         "intercept",
         "log_length_z",
@@ -63,3 +73,13 @@ def test_statistical_synthesis_runs_nulls_and_hierarchical_reply_model(
         "hour_cos",
     }
     assert model["uncertainty"]["intervals"].startswith("unavailable")
+    opportunity_dependencies = list(
+        db_session.scalars(
+            select(DependencyFingerprint).where(
+                DependencyFingerprint.dependency_type == "opportunity_set"
+            )
+        )
+    )
+    assert len(opportunity_dependencies) == 1
+    assert opportunity_dependencies[0].dependency_key == result["opportunity_set_id"]
+    assert opportunity_dependencies[0].fingerprint == result["opportunity_set_hash"]
