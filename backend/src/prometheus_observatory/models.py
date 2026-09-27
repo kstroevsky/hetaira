@@ -1234,6 +1234,72 @@ class RecoveryReport(Base, Timestamped):
     content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
 
 
+class SpecificationFamily(Base, Timestamped):
+    __tablename__ = "specification_families"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(
+        ForeignKey("corpora.id", ondelete="RESTRICT"), index=True
+    )
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="RESTRICT"), index=True
+    )
+    population_manifest_id: Mapped[str] = mapped_column(
+        ForeignKey("population_manifests.id", ondelete="RESTRICT"), index=True
+    )
+    source_family_id: Mapped[str | None] = mapped_column(
+        ForeignKey("specification_families.id", ondelete="RESTRICT"), index=True
+    )
+    family_key: Mapped[str] = mapped_column(String(160), index=True)
+    family_version: Mapped[str] = mapped_column(String(40))
+    manifest_role: Mapped[str] = mapped_column(String(32), index=True)
+    estimand: Mapped[str] = mapped_column(Text)
+    budget: Mapped[int] = mapped_column(Integer)
+    dimensions: Mapped[dict[str, Any]] = mapped_column(JSON)
+    members: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    selection_policy: Mapped[dict[str, Any]] = mapped_column(JSON)
+    dependence_policy: Mapped[dict[str, Any]] = mapped_column(JSON)
+    negative_control_policy: Mapped[dict[str, Any]] = mapped_column(JSON)
+    population_hash: Mapped[str] = mapped_column(String(64), index=True)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    __table_args__ = (
+        UniqueConstraint(
+            "population_manifest_id",
+            "family_key",
+            "family_version",
+            "manifest_role",
+            name="uq_specification_family_manifest",
+        ),
+    )
+
+
+class SpecificationEvaluation(Base, Timestamped):
+    __tablename__ = "specification_evaluations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(
+        ForeignKey("corpora.id", ondelete="RESTRICT"), index=True
+    )
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="RESTRICT"), index=True
+    )
+    family_id: Mapped[str] = mapped_column(
+        ForeignKey("specification_families.id", ondelete="RESTRICT"), index=True
+    )
+    analysis_run_id: Mapped[str] = mapped_column(
+        ForeignKey("analysis_runs.id", ondelete="RESTRICT"), unique=True, index=True
+    )
+    evaluation_version: Mapped[str] = mapped_column(String(40))
+    member_results: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    summary: Mapped[dict[str, Any]] = mapped_column(JSON)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    __table_args__ = (
+        UniqueConstraint(
+            "family_id",
+            "evaluation_version",
+            name="uq_specification_evaluation_family_version",
+        ),
+    )
+
+
 IMMUTABLE_MODELS = (
     SourceArtifact,
     Message,
@@ -1254,6 +1320,8 @@ IMMUTABLE_MODELS = (
     SimulationScenario,
     SimulationRun,
     RecoveryReport,
+    SpecificationFamily,
+    SpecificationEvaluation,
 )
 
 
