@@ -438,3 +438,60 @@ def test_predictive_semantic_state_blocks_unknown_revision_availability(
             corpus.id,
             prediction_time=datetime(2025, 1, 2, tzinfo=UTC),
         )
+
+
+def test_topic_reliability_resamples_conversation_blocks_and_aligns_topics() -> None:
+    documents = [
+        "сервер релиз ошибка команда",
+        "сервер релиз деплой команда",
+        "сервер ошибка инфраструктура команда",
+        "модель данные обучение команда",
+        "модель данные признаки команда",
+        "модель обучение качество команда",
+        "сервер релиз мониторинг команда",
+        "сервер ошибка логирование команда",
+        "модель данные валидация команда",
+        "модель обучение эксперимент команда",
+        "сервер деплой инфраструктура команда",
+        "модель признаки качество команда",
+    ]
+    months = [f"2025-{index + 1:02d}" for index in range(len(documents))]
+    conversation_ids = [
+        "conversation-a",
+        "conversation-a",
+        "conversation-a",
+        "conversation-b",
+        "conversation-b",
+        "conversation-b",
+        "conversation-c",
+        "conversation-c",
+        "conversation-c",
+        "conversation-d",
+        "conversation-d",
+        "conversation-d",
+    ]
+
+    result = SemanticStateService._topic_challengers(
+        documents,
+        months,
+        conversation_ids,
+    )
+    report = result["reliability"]
+
+    assert report["schema"] == "hetaira.topic-reliability-report.v1"
+    assert report["scientific_status"] == "diagnostic_only"
+    assert report["bootstrap_stability"]["resampling_unit"] == "conversation"
+    assert report["bootstrap_stability"]["status"] == "available"
+    assert report["bootstrap_stability"]["unique_resampling_units"] == 4
+    assert report["topic_count_sensitivity"]["status"] == "available"
+    assert report["preprocessing_sensitivity"]["status"] == "available"
+    assert report["coverage"]["successful_fits"] > 0
+    assert report["coverage"]["successful_fits"] <= report["coverage"]["requested_fits"]
+    for method in ("nmf", "lda"):
+        stability = report["seed_stability"][method]
+        assert stability["status"] == "available"
+        assert 0 <= stability["mean_document_assignment_agreement"] <= 1
+        assert 0 <= stability["mean_top_term_jaccard"] <= 1
+        bootstrap = report["bootstrap_stability"]["methods"][method]
+        assert bootstrap["successful_draws"] > 0
+        assert -1 <= bootstrap["mean_adjusted_rand_index"] <= 1

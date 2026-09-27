@@ -6,9 +6,11 @@ import math
 import re
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
-from typing import Any
+from itertools import permutations
+from typing import Any, Literal
 
 import numpy as np
+from pydantic import BaseModel, Field
 from sklearn.decomposition import NMF, LatentDirichletAllocation
 from sklearn.feature_extraction.text import CountVectorizer, TfidfVectorizer
 from sklearn.metrics import adjusted_rand_score, pairwise_distances
@@ -49,7 +51,7 @@ from .populations import PopulationManifestService, PopulationMember
 from .specification_families import CHALLENGE, SpecificationFamilyService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "semantic-state-dynamics@0.7.0"
+ANALYSIS_VERSION = "semantic-state-dynamics@0.8.0"
 SEMANTIC_WINDOW_POLICY_VERSION = "adjacent-calendar-months@0.1.0"
 SEMANTIC_WINDOW_ELIGIBILITY_VERSION = "semantic-window-eligibility-lab01-pending@0.1.0"
 SEMANTIC_SPECIFICATION_FAMILY_VERSION = "semantic-change-window-family@0.1.0"
@@ -63,6 +65,23 @@ STATE_FEATURES = (
     "participant_entropy",
     "mean_length",
 )
+
+
+class TopicReliabilityReport(BaseModel):
+    schema_version: str = Field(
+        default="hetaira.topic-reliability-report.v1",
+        serialization_alias="schema",
+    )
+    status: Literal["available", "partial", "unavailable"]
+    scientific_status: Literal["diagnostic_only"] = "diagnostic_only"
+    scientific_reason: str = "LAB-01_recovery_contract_not_evaluated"
+    training_history_policy: str
+    seed_stability: dict[str, Any] = Field(default_factory=dict)
+    bootstrap_stability: dict[str, Any] = Field(default_factory=dict)
+    topic_count_sensitivity: dict[str, Any] = Field(default_factory=dict)
+    preprocessing_sensitivity: dict[str, Any] = Field(default_factory=dict)
+    coverage: dict[str, int] = Field(default_factory=dict)
+    failures: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class SemanticStateService:
@@ -357,7 +376,11 @@ class SemanticStateService:
         )
         documents = [revision.text for _message, revision in rows]
         months = [message.resolved_timestamp.strftime("%Y-%m") for message, _revision in rows]
-        topic = self._topic_challengers(documents, months)
+        topic = self._topic_challengers(
+            documents,
+            months,
+            [message.conversation_id for message, _revision in rows],
+        )
         topic["temporal_scope"] = self._fit_scope(temporal_scope)
         task.progress = 0.35
         task.checkpoint = {"stage": "topic_challengers", "documents": len(documents)}
@@ -753,79 +776,614 @@ class SemanticStateService:
         }
 
     @staticmethod
-    def _topic_challengers(documents: list[str], months: list[str]) -> dict[str, Any]:
+    def _fit_topic_method(
+        documents: list[str],
+        months: list[str],
+        *,
+        method: Literal["nmf", "lda"],
+        topic_count: int,
+        min_df: int,
+        random_state: int,
+        nmf_init: Literal["nndsvda", "random"] = "nndsvda",
+        evaluation_documents: list[str] | None = None,
+        evaluation_months: list[str] | None = None,
+    ) -> dict[str, Any]:
+        evaluation_documents = evaluation_documents or documents
+        evaluation_months = evaluation_months or months
+        vectorizer = CountVectorizer(
+            token_pattern=r"(?u)\b[а-яёa-z][а-яёa-z]+\b",
+            min_df=min_df,
+        )
+        try:
+            count_matrix = vectorizer.fit_transform(documents)
+        except ValueError:
+            return {"status": "unavailable", "reason": "insufficient_vocabulary"}
+        if count_matrix.shape[1] < topic_count or count_matrix.shape[0] < topic_count:
+            return {
+                "status": "unavailable",
+                "reason": "insufficient_documents_or_vocabulary_for_topic_count",
+            }
+
+        evaluation_count = vectorizer.transform(evaluation_documents)
+        names = vectorizer.get_feature_names_out()
+        if method == "nmf":
+            tfidf = TfidfVectorizer(vocabulary=vectorizer.vocabulary_)
+            training_matrix = tfidf.fit_transform(documents)
+            evaluation_matrix = tfidf.transform(evaluation_documents)
+            model = NMF(
+                n_components=topic_count,
+                init=nmf_init,
+                random_state=random_state,
+                max_iter=400,
+            ).fit(training_matrix)
+            components = model.components_
+            weights = model.transform(evaluation_matrix)
+            method_name = "tfidf_nmf"
+        else:
+            model = LatentDirichletAllocation(
+                n_components=topic_count,
+                random_state=random_state,
+                learning_method="batch",
+            ).fit(count_matrix)
+            components = model.components_
+            weights = model.transform(evaluation_count)
+            method_name = "count_lda"
+
+        labels = weights.argmax(axis=1)
+        unique_months = sorted(set(evaluation_months))
+        topics = []
+        for topic_id in range(topic_count):
+            top = components[topic_id].argsort()[::-1][:8]
+            topics.append(
+                {
+                    "topic_id": topic_id,
+                    "terms": [str(names[index]) for index in top],
+                    "trajectory": [
+                        {
+                            "month": month,
+                            "documents": int(
+                                sum(
+                                    labels[index] == topic_id
+                                    and evaluation_months[index] == month
+                                    for index in range(len(labels))
+                                )
+                            ),
+                            "share": float(
+                                sum(
+                                    labels[index] == topic_id
+                                    and evaluation_months[index] == month
+                                    for index in range(len(labels))
+                                )
+                                / max(1, evaluation_months.count(month))
+                            ),
+                        }
+                        for month in unique_months
+                    ],
+                }
+            )
+        return {
+            "status": "available",
+            "method": method_name,
+            "topic_count": topic_count,
+            "topics": topics,
+            "assignments": labels.tolist(),
+            "fit_document_count": len(documents),
+            "evaluation_document_count": len(evaluation_documents),
+            "preprocessing": {"min_df": min_df},
+            "random_state": random_state,
+            "initialization": nmf_init if method == "nmf" else "sklearn_batch_default",
+        }
+
+    @staticmethod
+    def _topic_alignment_metrics(
+        reference: dict[str, Any],
+        candidate: dict[str, Any],
+    ) -> dict[str, Any]:
+        if reference.get("status") != "available" or candidate.get("status") != "available":
+            return {"status": "unavailable", "reason": "one_or_more_topic_fits_unavailable"}
+        reference_assignments = list(reference.get("assignments", []))
+        candidate_assignments = list(candidate.get("assignments", []))
+        if len(reference_assignments) != len(candidate_assignments):
+            return {"status": "unavailable", "reason": "evaluation_populations_differ"}
+
+        reference_topics = {
+            int(topic["topic_id"]): set(topic.get("terms", []))
+            for topic in reference.get("topics", [])
+        }
+        candidate_topics = {
+            int(topic["topic_id"]): set(topic.get("terms", []))
+            for topic in candidate.get("topics", [])
+        }
+        reference_ids = sorted(reference_topics)
+        candidate_ids = sorted(candidate_topics)
+        if not reference_ids or not candidate_ids:
+            return {"status": "unavailable", "reason": "topics_missing_from_fit"}
+
+        def similarity(reference_id: int, candidate_id: int) -> float:
+            left = reference_topics[reference_id]
+            right = candidate_topics[candidate_id]
+            union = left | right
+            return len(left & right) / len(union) if union else 1.0
+
+        if len(reference_ids) <= len(candidate_ids):
+            best_pairs = max(
+                (
+                    list(zip(reference_ids, permutation, strict=True))
+                    for permutation in permutations(candidate_ids, len(reference_ids))
+                ),
+                key=lambda pairs: (
+                    sum(
+                        similarity(reference_id, candidate_id)
+                        for reference_id, candidate_id in pairs
+                    ),
+                    tuple(-candidate_id for _reference_id, candidate_id in pairs),
+                ),
+            )
+        else:
+            best_pairs = max(
+                (
+                    list(zip(permutation, candidate_ids, strict=True))
+                    for permutation in permutations(reference_ids, len(candidate_ids))
+                ),
+                key=lambda pairs: (
+                    sum(
+                        similarity(reference_id, candidate_id)
+                        for reference_id, candidate_id in pairs
+                    ),
+                    tuple(-reference_id for reference_id, _candidate_id in pairs),
+                ),
+            )
+
+        candidate_to_reference = {
+            candidate_id: reference_id for reference_id, candidate_id in best_pairs
+        }
+        unmatched_base = max(reference_ids) + 1
+        aligned_candidate = [
+            candidate_to_reference.get(label, unmatched_base + int(label))
+            for label in candidate_assignments
+        ]
+        assignment_agreement = float(
+            np.mean(np.asarray(reference_assignments) == np.asarray(aligned_candidate))
+        )
+        top_term_scores = [
+            similarity(reference_id, candidate_id)
+            for reference_id, candidate_id in best_pairs
+        ]
+        return {
+            "status": "available",
+            "alignment": [
+                {
+                    "reference_topic_id": reference_id,
+                    "candidate_topic_id": candidate_id,
+                    "top_term_jaccard": similarity(reference_id, candidate_id),
+                }
+                for reference_id, candidate_id in best_pairs
+            ],
+            "mean_top_term_jaccard": float(np.mean(top_term_scores)),
+            "document_assignment_agreement": assignment_agreement,
+            "adjusted_rand_index": float(
+                adjusted_rand_score(reference_assignments, candidate_assignments)
+            ),
+        }
+
+    @classmethod
+    def _topic_reliability_report(
+        cls,
+        documents: list[str],
+        months: list[str],
+        block_ids: list[str] | None,
+        baseline_models: dict[str, dict[str, Any]],
+        topic_count: int,
+    ) -> TopicReliabilityReport:
+        failures: list[dict[str, Any]] = []
+        requested_fits = 0
+        successful_fits = 0
+
+        seed_schedule = [11, 29, 47]
+        seed_stability: dict[str, Any] = {}
+        for method in ("nmf", "lda"):
+            fits: list[tuple[int, dict[str, Any]]] = []
+            for seed in seed_schedule:
+                requested_fits += 1
+                fit = cls._fit_topic_method(
+                    documents,
+                    months,
+                    method=method,
+                    topic_count=topic_count,
+                    min_df=2,
+                    random_state=seed,
+                    nmf_init="random" if method == "nmf" else "nndsvda",
+                )
+                if fit.get("status") == "available":
+                    successful_fits += 1
+                    fits.append((seed, fit))
+                else:
+                    failures.append(
+                        {
+                            "section": "seed_stability",
+                            "method": method,
+                            "seed": seed,
+                            "reason": fit.get("reason", "fit_failed"),
+                        }
+                    )
+            comparisons = [
+                cls._topic_alignment_metrics(fits[0][1], fit)
+                for _seed, fit in fits[1:]
+            ] if len(fits) >= 2 else []
+            available = [item for item in comparisons if item.get("status") == "available"]
+            seed_stability[method] = (
+                {
+                    "status": "available",
+                    "initialization_policy": (
+                        "random_initialization_seed_sensitivity"
+                        if method == "nmf"
+                        else "batch_lda_seed_sensitivity"
+                    ),
+                    "seed_schedule": seed_schedule,
+                    "successful_fits": len(fits),
+                    "comparison_count": len(available),
+                    "mean_top_term_jaccard": float(
+                        np.mean([item["mean_top_term_jaccard"] for item in available])
+                    ),
+                    "mean_document_assignment_agreement": float(
+                        np.mean([item["document_assignment_agreement"] for item in available])
+                    ),
+                    "mean_adjusted_rand_index": float(
+                        np.mean([item["adjusted_rand_index"] for item in available])
+                    ),
+                    "comparisons": available,
+                }
+                if available
+                else {
+                    "status": "unavailable",
+                    "reason": "fewer_than_two_successful_seeded_fits",
+                    "seed_schedule": seed_schedule,
+                    "successful_fits": len(fits),
+                }
+            )
+
+        bootstrap_seeds = [101, 211, 307]
+        valid_blocks = (
+            block_ids is not None
+            and len(block_ids) == len(documents)
+            and len(set(block_ids)) >= 2
+        )
+        bootstrap_stability: dict[str, Any] = {
+            "resampling_unit": "conversation",
+            "seed_schedule": bootstrap_seeds,
+            "unique_resampling_units": len(set(block_ids or [])),
+        }
+        if not valid_blocks:
+            bootstrap_stability.update(
+                {
+                    "status": "unavailable",
+                    "reason": "fewer_than_two_conversation_resampling_units",
+                    "methods": {},
+                }
+            )
+        else:
+            unique_blocks = sorted(set(block_ids or []))
+            draw_results: dict[str, list[dict[str, Any]]] = {"nmf": [], "lda": []}
+            draw_metadata: list[dict[str, Any]] = []
+            for seed in bootstrap_seeds:
+                rng = np.random.default_rng(seed)
+                sampled_blocks = rng.choice(
+                    unique_blocks,
+                    size=len(unique_blocks),
+                    replace=True,
+                ).tolist()
+                sampled_indices = [
+                    index
+                    for sampled_block in sampled_blocks
+                    for index, block_id in enumerate(block_ids or [])
+                    if block_id == sampled_block
+                ]
+                draw_metadata.append(
+                    {
+                        "seed": seed,
+                        "sampled_units": sampled_blocks,
+                        "sampled_document_count": len(sampled_indices),
+                    }
+                )
+                sampled_documents = [documents[index] for index in sampled_indices]
+                sampled_months = [months[index] for index in sampled_indices]
+                for method in ("nmf", "lda"):
+                    requested_fits += 1
+                    fit = cls._fit_topic_method(
+                        sampled_documents,
+                        sampled_months,
+                        method=method,
+                        topic_count=topic_count,
+                        min_df=2,
+                        random_state=42,
+                        evaluation_documents=documents,
+                        evaluation_months=months,
+                    )
+                    if fit.get("status") != "available":
+                        failures.append(
+                            {
+                                "section": "bootstrap_stability",
+                                "method": method,
+                                "seed": seed,
+                                "reason": fit.get("reason", "fit_failed"),
+                            }
+                        )
+                        continue
+                    successful_fits += 1
+                    metrics = cls._topic_alignment_metrics(baseline_models[method], fit)
+                    if metrics.get("status") == "available":
+                        draw_results[method].append({"seed": seed, **metrics})
+                    else:
+                        failures.append(
+                            {
+                                "section": "bootstrap_alignment",
+                                "method": method,
+                                "seed": seed,
+                                "reason": metrics.get("reason", "alignment_failed"),
+                            }
+                        )
+            methods = {}
+            for method, results in draw_results.items():
+                methods[method] = (
+                    {
+                        "status": "available",
+                        "successful_draws": len(results),
+                        "requested_draws": len(bootstrap_seeds),
+                        "mean_top_term_jaccard": float(
+                            np.mean([item["mean_top_term_jaccard"] for item in results])
+                        ),
+                        "mean_document_assignment_agreement": float(
+                            np.mean([item["document_assignment_agreement"] for item in results])
+                        ),
+                        "mean_adjusted_rand_index": float(
+                            np.mean([item["adjusted_rand_index"] for item in results])
+                        ),
+                        "draws": results,
+                    }
+                    if results
+                    else {
+                        "status": "unavailable",
+                        "successful_draws": 0,
+                        "requested_draws": len(bootstrap_seeds),
+                        "reason": "no_successful_block_bootstrap_fit",
+                    }
+                )
+            bootstrap_stability.update(
+                {
+                    "status": (
+                        "available"
+                        if all(item["status"] == "available" for item in methods.values())
+                        else "partial"
+                    ),
+                    "methods": methods,
+                    "draws": draw_metadata,
+                }
+            )
+
+        candidate_topic_counts = sorted(
+            {
+                count
+                for count in (topic_count - 1, topic_count + 1)
+                if count >= 2 and count <= 6
+            }
+        )
+        topic_count_results: dict[str, list[dict[str, Any]]] = {"nmf": [], "lda": []}
+        for method in ("nmf", "lda"):
+            for candidate_count in candidate_topic_counts:
+                requested_fits += 1
+                fit = cls._fit_topic_method(
+                    documents,
+                    months,
+                    method=method,
+                    topic_count=candidate_count,
+                    min_df=2,
+                    random_state=42,
+                )
+                if fit.get("status") != "available":
+                    failures.append(
+                        {
+                            "section": "topic_count_sensitivity",
+                            "method": method,
+                            "topic_count": candidate_count,
+                            "reason": fit.get("reason", "fit_failed"),
+                        }
+                    )
+                    continue
+                successful_fits += 1
+                metrics = cls._topic_alignment_metrics(baseline_models[method], fit)
+                if metrics.get("status") == "available":
+                    topic_count_results[method].append(
+                        {"topic_count": candidate_count, **metrics}
+                    )
+        topic_count_sensitivity = {
+            "status": (
+                "available"
+                if any(topic_count_results.values())
+                else "unavailable"
+            ),
+            "baseline_topic_count": topic_count,
+            "candidate_topic_counts": candidate_topic_counts,
+            "methods": topic_count_results,
+        }
+        if topic_count_sensitivity["status"] == "unavailable":
+            topic_count_sensitivity["reason"] = "no_valid_topic_count_challenger"
+
+        preprocessing_results: dict[str, list[dict[str, Any]]] = {"nmf": [], "lda": []}
+        for method in ("nmf", "lda"):
+            requested_fits += 1
+            fit = cls._fit_topic_method(
+                documents,
+                months,
+                method=method,
+                topic_count=topic_count,
+                min_df=1,
+                random_state=42,
+            )
+            if fit.get("status") != "available":
+                failures.append(
+                    {
+                        "section": "preprocessing_sensitivity",
+                        "method": method,
+                        "specification": "min_df_1",
+                        "reason": fit.get("reason", "fit_failed"),
+                    }
+                )
+                continue
+            successful_fits += 1
+            metrics = cls._topic_alignment_metrics(baseline_models[method], fit)
+            if metrics.get("status") == "available":
+                preprocessing_results[method].append(
+                    {"specification": "min_df_1", "min_df": 1, **metrics}
+                )
+        preprocessing_sensitivity = {
+            "status": (
+                "available"
+                if any(preprocessing_results.values())
+                else "unavailable"
+            ),
+            "baseline": {"min_df": 2},
+            "methods": preprocessing_results,
+        }
+        if preprocessing_sensitivity["status"] == "unavailable":
+            preprocessing_sensitivity["reason"] = "no_valid_preprocessing_challenger"
+
+        required_sections_available = [
+            all(item.get("status") == "available" for item in seed_stability.values()),
+            bootstrap_stability.get("status") == "available",
+            topic_count_sensitivity.get("status") == "available",
+            preprocessing_sensitivity.get("status") == "available",
+        ]
+        report_status: Literal["available", "partial", "unavailable"] = (
+            "available"
+            if all(required_sections_available)
+            else "partial"
+            if successful_fits
+            else "unavailable"
+        )
+        return TopicReliabilityReport(
+            status=report_status,
+            training_history_policy=(
+                "all topic transforms fit only on rows admitted by the enclosing temporal scope; "
+                "bootstrap fits resample complete conversation blocks and evaluate on that same "
+                "already-admitted history"
+            ),
+            seed_stability=seed_stability,
+            bootstrap_stability=bootstrap_stability,
+            topic_count_sensitivity=topic_count_sensitivity,
+            preprocessing_sensitivity=preprocessing_sensitivity,
+            coverage={
+                "requested_fits": requested_fits,
+                "successful_fits": successful_fits,
+                "failed_or_unavailable_fits": requested_fits - successful_fits,
+            },
+            failures=failures,
+        )
+
+    @classmethod
+    def _topic_challengers(
+        cls,
+        documents: list[str],
+        months: list[str],
+        block_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        if len(documents) != len(months):
+            raise ValueError("topic documents and months must have equal length")
+        if block_ids is not None and len(block_ids) != len(documents):
+            raise ValueError("topic block ids must match the document population")
         if len(documents) < 6:
             unavailable = {"status": "unavailable", "reason": "fewer_than_6_documents"}
-            return {"models": {"nmf": unavailable, "lda": unavailable}, "agreement": None}
+            return {
+                "models": {"nmf": unavailable, "lda": unavailable},
+                "agreement": None,
+                "reliability": TopicReliabilityReport(
+                    status="unavailable",
+                    training_history_policy="no_fit_below_minimum_document_guard",
+                    bootstrap_stability={
+                        "status": "unavailable",
+                        "resampling_unit": "conversation",
+                        "reason": "fewer_than_6_documents",
+                    },
+                    topic_count_sensitivity={"status": "unavailable"},
+                    preprocessing_sensitivity={"status": "unavailable"},
+                    coverage={
+                        "requested_fits": 0,
+                        "successful_fits": 0,
+                        "failed_or_unavailable_fits": 0,
+                    },
+                ).model_dump(mode="json", by_alias=True),
+            }
         count = CountVectorizer(token_pattern=r"(?u)\b[а-яёa-z][а-яёa-z]+\b", min_df=2)
         try:
             count_matrix = count.fit_transform(documents)
         except ValueError:
             unavailable = {"status": "unavailable", "reason": "insufficient_vocabulary"}
-            return {"models": {"nmf": unavailable, "lda": unavailable}, "agreement": None}
+            return {
+                "models": {"nmf": unavailable, "lda": unavailable},
+                "agreement": None,
+                "reliability": TopicReliabilityReport(
+                    status="unavailable",
+                    training_history_policy="fit_blocked_by_vocabulary_guard",
+                    coverage={
+                        "requested_fits": 0,
+                        "successful_fits": 0,
+                        "failed_or_unavailable_fits": 0,
+                    },
+                    failures=[{"section": "baseline", "reason": "insufficient_vocabulary"}],
+                ).model_dump(mode="json", by_alias=True),
+            }
         if count_matrix.shape[1] < 2:
             unavailable = {"status": "unavailable", "reason": "insufficient_feature_variance"}
-            return {"models": {"nmf": unavailable, "lda": unavailable}, "agreement": None}
-        k = min(5, max(2, round(math.sqrt(len(documents) / 2))), count_matrix.shape[1])
-        tfidf = TfidfVectorizer(vocabulary=count.vocabulary_).fit_transform(documents)
-        nmf = NMF(n_components=k, init="nndsvda", random_state=42, max_iter=400).fit(tfidf)
-        lda = LatentDirichletAllocation(
-            n_components=k, random_state=42, learning_method="batch"
-        ).fit(count_matrix)
-        nmf_weights = nmf.transform(tfidf)
-        lda_weights = lda.transform(count_matrix)
-        names = count.get_feature_names_out()
-        unique_months = sorted(set(months))
-
-        def describe(method: str, components: np.ndarray, weights: np.ndarray) -> dict[str, Any]:
-            labels = weights.argmax(axis=1)
-            topics = []
-            for topic_id in range(k):
-                top = components[topic_id].argsort()[::-1][:8]
-                topics.append(
-                    {
-                        "topic_id": topic_id,
-                        "terms": [str(names[index]) for index in top],
-                        "trajectory": [
-                            {
-                                "month": month,
-                                "documents": int(
-                                    sum(
-                                        (labels[index] == topic_id and months[index] == month)
-                                        for index in range(len(labels))
-                                    )
-                                ),
-                                "share": float(
-                                    sum(
-                                        (labels[index] == topic_id and months[index] == month)
-                                        for index in range(len(labels))
-                                    )
-                                    / max(1, months.count(month))
-                                ),
-                            }
-                            for month in unique_months
-                        ],
-                    }
-                )
             return {
-                "status": "available",
-                "method": method,
-                "topic_count": k,
-                "topics": topics,
-                "assignments": labels.tolist(),
+                "models": {"nmf": unavailable, "lda": unavailable},
+                "agreement": None,
+                "reliability": TopicReliabilityReport(
+                    status="unavailable",
+                    training_history_policy="fit_blocked_by_feature_variance_guard",
+                    coverage={
+                        "requested_fits": 0,
+                        "successful_fits": 0,
+                        "failed_or_unavailable_fits": 0,
+                    },
+                    failures=[
+                        {"section": "baseline", "reason": "insufficient_feature_variance"}
+                    ],
+                ).model_dump(mode="json", by_alias=True),
             }
-
-        nmf_payload = describe("tfidf_nmf", nmf.components_, nmf_weights)
-        lda_payload = describe("count_lda", lda.components_, lda_weights)
+        topic_count = min(
+            5,
+            max(2, round(math.sqrt(len(documents) / 2))),
+            count_matrix.shape[1],
+        )
+        models = {
+            method: cls._fit_topic_method(
+                documents,
+                months,
+                method=method,
+                topic_count=topic_count,
+                min_df=2,
+                random_state=42,
+            )
+            for method in ("nmf", "lda")
+        }
+        if any(model.get("status") != "available" for model in models.values()):
+            return {"models": models, "agreement": None}
         agreement = float(
-            adjusted_rand_score(nmf_payload["assignments"], lda_payload["assignments"])
+            adjusted_rand_score(models["nmf"]["assignments"], models["lda"]["assignments"])
+        )
+        reliability = cls._topic_reliability_report(
+            documents,
+            months,
+            block_ids,
+            models,
+            topic_count,
         )
         return {
-            "models": {"nmf": nmf_payload, "lda": lda_payload},
+            "models": models,
             "agreement": {
                 "adjusted_rand_index": agreement,
                 "interpretation": "method_disagreement_is_uncertainty",
             },
+            "reliability": reliability.model_dump(mode="json", by_alias=True),
         }
 
     def _semantic_change(
