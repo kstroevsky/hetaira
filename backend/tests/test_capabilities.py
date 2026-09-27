@@ -14,6 +14,10 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert reply_evidence.evaluation_state == "REFERENCE_EVALUATED"
     assert reply_evidence.promotion_state == "PROVISIONAL"
     assert reply_evidence.producer == "conversation-graph-rules-ru@0.7.0"
+    argument_abstention = next(record for record in inventory.children if record.id == "FIX-02-A")
+    assert argument_abstention.implementation_state == "IMPLEMENTED"
+    assert argument_abstention.promotion_state == "PROVISIONAL"
+    assert argument_abstention.producer == "argument-relation-rules@0.4.0"
     coordination = next(record for record in inventory.children if record.id == "FIX-04-C1")
     assert coordination.tranche == "C"
     assert coordination.implementation_state == "PARTIAL"

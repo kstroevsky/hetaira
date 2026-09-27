@@ -117,8 +117,11 @@ def capability_inventory() -> CapabilityInventory:
             intended_behavior="Discourse-only and quoted cues abstain from argument edges.",
             implementation_evidence=["reasoning_graph.py"],
             tests=["test_reasoning_graph.py"],
-            producer="argument-relation-rules@0.3.0",
-            configuration="single proposition endpoints; unquoted target-bound lexical cue",
+            producer="argument-relation-rules@0.4.0",
+            configuration=(
+                "single proposition endpoints; unquoted cue must share lexical content with the "
+                "target proposition, while standalone/deictic cues require a source-native reply"
+            ),
             dependencies=["FIX-01-A"],
             tranche="A",
             disposition=PlanDisposition.ACTIVE,

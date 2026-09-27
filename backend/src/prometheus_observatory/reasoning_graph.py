@@ -44,12 +44,39 @@ from .models import (
 from .ontology import PrivacyPolicy
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "reasoning-graph-ru@0.3.0"
+ANALYSIS_VERSION = "reasoning-graph-ru@0.4.0"
 PREMISE = re.compile(r"\b(потому что|так как|поскольку|ведь|поэтому|следовательно)\b", re.I)
 EVIDENCE = re.compile(r"\b(по данным|исследовани\w*|показыва\w*|наблюдени\w*|согласно)\b", re.I)
 SUPPORT = re.compile(r"\b(соглас\w*|верно|поддержива\w*|именно|да[, ])\b", re.I)
 ATTACK = re.compile(r"\b(не соглас\w*|неверно|нет[, :]|ошиб\w*|против|однако|но )\b", re.I)
 QUOTED_TEXT = re.compile(r"«[^»]*»|“[^”]*”|\"[^\"]*\"|'[^']*'", re.DOTALL)
+CLAUSE_BOUNDARY = re.compile(r"[;:\n—]")
+ARGUMENT_WORD = re.compile(r"[^\W_]+", re.UNICODE)
+TARGET_DEICTICS = {"это", "этот", "эта", "эти", "так", "this", "that", "it"}
+ARGUMENT_STOPWORDS = {
+    "а",
+    "и",
+    "или",
+    "но",
+    "не",
+    "с",
+    "со",
+    "я",
+    "мы",
+    "он",
+    "она",
+    "они",
+    "the",
+    "a",
+    "an",
+    "and",
+    "or",
+    "but",
+    "not",
+    "i",
+    "we",
+    *TARGET_DEICTICS,
+}
 
 
 class ReasoningGraphService:
@@ -427,6 +454,15 @@ class ReasoningGraphService:
             message_pair = (source["message_id"], target["message_id"])
             source_propositions[message_pair].add(source["proposition"].id)
             target_propositions[message_pair].add(target["proposition"].id)
+        message_ids = {
+            item["message_id"]
+            for source, target in pairs
+            for item in (source, target)
+        }
+        message_by_id = {
+            message.id: message
+            for message in self.session.scalars(select(Message).where(Message.id.in_(message_ids)))
+        }
         for index, (source, target) in enumerate(pairs, start=1):
             message_pair = (source["message_id"], target["message_id"])
             discourse_types = discourse.get(message_pair, set())
@@ -434,8 +470,20 @@ class ReasoningGraphService:
                 len(source_propositions[message_pair]) > 1
                 or len(target_propositions[message_pair]) > 1
             )
+            source_message = message_by_id.get(source["message_id"])
+            target_message = message_by_id.get(target["message_id"])
+            source_native = bool(
+                source_message is not None
+                and target_message is not None
+                and source_message.conversation_id == target_message.conversation_id
+                and source_message.reply_to_external_id == target_message.external_id
+            )
             relation_type, abstention_reasons, lexical_cues = self._relation_signal(
-                source["text"], discourse_types, ambiguous_endpoints
+                source["text"],
+                target["text"],
+                discourse_types,
+                ambiguous_endpoints,
+                source_native=source_native,
             )
             candidate = self._annotation(
                 run,
@@ -449,17 +497,22 @@ class ReasoningGraphService:
                     "candidate_features": {
                         "discourse_relations": sorted(discourse_types),
                         "unquoted_lexical_cues": lexical_cues,
+                        "source_native_reply_target": source_native,
                     },
                     "proposal_eligible": relation_type is not None,
                     "eligibility_reasons": (
-                        ["single_proposition_endpoints", "target_bound_unquoted_lexical_cue"]
+                        [
+                            "single_proposition_endpoints",
+                            *(["source_native_reply_target"] if source_native else []),
+                            "target_bound_unquoted_lexical_cue",
+                        ]
                         if relation_type
                         else []
                     ),
                     "abstention_reasons": abstention_reasons,
                 },
                 source["annotation"].evidence + target["annotation"].evidence,
-                "argument-pair-candidates@0.3.0",
+                "argument-pair-candidates@0.4.0",
             )
             self.session.add(candidate)
             if relation_type:
@@ -474,7 +527,7 @@ class ReasoningGraphService:
                         "accepted_edge": False,
                     },
                     source["annotation"].evidence + target["annotation"].evidence,
-                    "argument-relation-rules@0.3.0",
+                    "argument-relation-rules@0.4.0",
                 )
                 self.session.add(annotation)
                 self.session.flush()
@@ -488,7 +541,7 @@ class ReasoningGraphService:
                         relation_type=relation_type,
                         annotation_id=annotation.id,
                         confidence=None,
-                        scoring_method="argument-relation-rules@0.3.0",
+                        scoring_method="argument-relation-rules@0.4.0",
                         status="provisional",
                     )
                 )
@@ -499,7 +552,12 @@ class ReasoningGraphService:
 
     @staticmethod
     def _relation_signal(
-        text: str, discourse_types: set[str], ambiguous_endpoints: bool
+        text: str,
+        target_text: str,
+        discourse_types: set[str],
+        ambiguous_endpoints: bool,
+        *,
+        source_native: bool,
     ) -> tuple[str | None, list[str], list[dict[str, Any]]]:
         visible = list(text)
         for quoted in QUOTED_TEXT.finditer(text):
@@ -529,15 +587,75 @@ class ReasoningGraphService:
         cues = sorted([*support, *attack], key=lambda item: int(item["start_codepoint"]))
         if ambiguous_endpoints:
             return None, ["ambiguous_multi_proposition_endpoints"], cues
-        if support and attack:
+        for cue in cues:
+            target_bound, binding_basis = ReasoningGraphService._cue_targets_proposition(
+                text,
+                target_text,
+                int(cue["start_codepoint"]),
+                int(cue["end_codepoint"]),
+                source_native=source_native,
+            )
+            cue["target_bound"] = target_bound
+            cue["binding_basis"] = binding_basis
+        bound_support = [item for item in support if item.get("target_bound")]
+        bound_attack = [item for item in attack if item.get("target_bound")]
+        if cues and not bound_support and not bound_attack:
+            return None, ["argument_cue_not_target_bound"], cues
+        if bound_support and bound_attack:
             return None, ["conflicting_support_and_attack_cues"], cues
-        if attack:
+        if bound_attack:
             return "ATTACKS", [], cues
-        if support:
+        if bound_support:
             return "SUPPORTS", [], cues
         if discourse_types:
             return None, ["discourse_features_insufficient_for_argument_edge"], cues
         return None, ["no_target_bound_argument_cue"], cues
+
+    @staticmethod
+    def _cue_targets_proposition(
+        source_text: str,
+        target_text: str,
+        cue_start: int,
+        cue_end: int,
+        *,
+        source_native: bool,
+    ) -> tuple[bool, str]:
+        left = max(
+            (match.end() for match in CLAUSE_BOUNDARY.finditer(source_text, 0, cue_start)),
+            default=0,
+        )
+        right_match = CLAUSE_BOUNDARY.search(source_text, cue_end)
+        right = right_match.start() if right_match is not None else len(source_text)
+        clause = source_text[left:right]
+        local_start = cue_start - left
+        local_end = cue_end - left
+        without_cue = f"{clause[:local_start]} {clause[local_end:]}"
+        clause_words = {word.casefold() for word in ARGUMENT_WORD.findall(clause)}
+        remaining_terms = ReasoningGraphService._argument_content_terms(without_cue)
+        if not remaining_terms:
+            return (
+                (True, "standalone_relational_cue_in_source_native_reply")
+                if source_native
+                else (False, "standalone_cue_requires_source_native_target")
+            )
+        if clause_words & TARGET_DEICTICS:
+            return (
+                (True, "deictic_reference_in_source_native_cue_clause")
+                if source_native
+                else (False, "deictic_cue_requires_source_native_target")
+            )
+        target_terms = ReasoningGraphService._argument_content_terms(target_text)
+        if remaining_terms & target_terms:
+            return True, "cue_clause_target_lexical_overlap"
+        return False, "cue_clause_has_no_target_binding"
+
+    @staticmethod
+    def _argument_content_terms(text: str) -> set[str]:
+        return {
+            word.casefold()
+            for word in ARGUMENT_WORD.findall(text)
+            if len(word) > 1 and word.casefold() not in ARGUMENT_STOPWORDS
+        }
 
     def _nli(
         self,
