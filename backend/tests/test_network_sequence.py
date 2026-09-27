@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy.orm import Session
@@ -9,6 +10,34 @@ from prometheus_observatory.network_sequence import NetworkSequenceService
 from prometheus_observatory.object_store import ContentAddressedStore
 
 FIXTURE = Path(__file__).parent / "fixtures" / "telegram.json"
+
+
+def test_excitation_moment_baseline_is_not_presented_as_fitted_hawkes_model() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    participants = ["a", "b", "c"]
+    messages = {
+        f"message-{index}": {
+            "id": f"message-{index}",
+            "sender_id": participants[index % len(participants)],
+            "text": "event",
+            "sent_at": start + timedelta(hours=index),
+        }
+        for index in range(24)
+    }
+
+    result = NetworkSequenceService._excitation_moment_baseline(messages)
+
+    assert result["status"] == "available"
+    assert result["method"] == "exponential_excitation_moment_baseline"
+    assert result["spectral_radius_interpretation"] == (
+        "diagnostic_of_reported_moment_matrix_not_fitted_hawkes_stability"
+    )
+    assert result["fit_eligibility"]["parameter_count"]["count"] == 12
+    assert result["fit_eligibility"]["optimization"]["status"] == "not_applicable"
+    assert result["fit_eligibility"]["scientific_eligibility"] == {
+        "status": "diagnostic_only",
+        "reason": "LAB-01_recovery_contract_not_evaluated",
+    }
 
 
 def test_network_sequence_artifact_keeps_layers_nulls_and_associational_guards(
@@ -64,8 +93,12 @@ def test_network_sequence_artifact_keeps_layers_nulls_and_associational_guards(
     assert result["dialogue_sequences"]["inference_status"] == "unavailable"
     assert result["dialogue_sequences"]["descriptive_only"] is True
     assert result["dialogue_sequences"]["outcome_association"]["status"] == "unavailable"
-    assert result["hawkes"]["temporal_scope"] == result["snapshot_fit_temporal_scope"]
-    assert result["hawkes"]["status"] == "unavailable"
+    excitation = result["excitation_moment_baseline"]
+    assert excitation["temporal_scope"] == result["snapshot_fit_temporal_scope"]
+    assert excitation["status"] == "unavailable"
+    assert excitation["method"] == "exponential_excitation_moment_baseline"
+    assert excitation["fit_eligibility"]["computational_guard"]["status"] == "failed"
+    assert excitation["fit_eligibility"]["scientific_eligibility"]["status"] == "unavailable"
     assert "do not establish influence" in result["guardrail"]
 
 

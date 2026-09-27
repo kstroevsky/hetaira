@@ -18,6 +18,13 @@ from sqlalchemy.orm import Session
 from .analysis_resources import AnalysisResourceService
 from .availability import AsOfSnapshot, SnapshotAvailability, snapshot_as_of, snapshot_availability
 from .feature_dependencies import FeatureDependencyRegistry, FeatureRequirement, FeatureResolution
+from .fit_eligibility import (
+    LAB_01_RECOVERY_REASON,
+    computational_guard,
+    eligibility_check,
+    optimization_diagnostics,
+    recovery_gated_fit_eligibility,
+)
 from .hypothesis_families import discovery_only_family
 from .models import (
     AnalysisRun,
@@ -36,7 +43,14 @@ from .models import (
 )
 from .payload_storage import ImmutablePayloadStorage
 
-ANALYSIS_VERSION = "semantic-state-dynamics@0.5.0"
+ANALYSIS_VERSION = "semantic-state-dynamics@0.6.0"
+STATE_FEATURES = (
+    "message_count",
+    "question_rate",
+    "reply_rate",
+    "participant_entropy",
+    "mean_length",
+)
 
 
 class SemanticStateService:
@@ -712,21 +726,30 @@ class SemanticStateService:
         temporal_scope: dict[str, Any],
     ) -> dict[str, Any]:
         fitted = cls._fit_state_parameters(observations)
+        fit_eligibility = cls._state_fit_eligibility(observations, fitted)
         if fitted is None:
             return {
                 "status": "unavailable",
                 "reason": "fewer_than_6_time_points",
                 "inference_mode": "FULL_SERIES_VITERBI_SMOOTHING",
                 "predictive_eligible": False,
+                "fit_eligibility": fit_eligibility,
+                "scientific_state_estimates": {
+                    "status": "unavailable",
+                    "reason": LAB_01_RECOVERY_REASON,
+                },
                 "temporal_scope": cls._fit_scope(temporal_scope),
             }
-        keys, _values, labels, means, variances, transitions, _log_emit = fitted
+        labels = fitted["labels"]
+        means = fitted["means"]
+        variances = fitted["variances"]
+        transitions = fitted["transitions"]
         return {
             "status": "available",
-            "method": "two_state_diagonal_gaussian_hmm_hard_em",
+            "method": "two_state_diagonal_gaussian_hmm_hard_em_diagnostic",
             "inference_mode": "FULL_SERIES_VITERBI_SMOOTHING",
             "predictive_eligible": False,
-            "features": keys,
+            "features": fitted["keys"],
             "states_are_unlabeled": True,
             "sequence": [
                 {"month": item["month"], "state": f"state_{int(state)}"}
@@ -735,6 +758,11 @@ class SemanticStateService:
             "transition_matrix": transitions.tolist(),
             "state_means_standardized": means.tolist(),
             "state_variances_standardized": variances.tolist(),
+            "fit_eligibility": fit_eligibility,
+            "scientific_state_estimates": {
+                "status": "unavailable",
+                "reason": LAB_01_RECOVERY_REASON,
+            },
             "temporal_scope": cls._fit_scope(temporal_scope),
         }
 
@@ -745,15 +773,24 @@ class SemanticStateService:
         temporal_scope: dict[str, Any],
     ) -> dict[str, Any]:
         fitted = cls._fit_state_parameters(observations)
+        fit_eligibility = cls._state_fit_eligibility(observations, fitted)
         if fitted is None:
             return {
                 "status": "unavailable",
                 "reason": "fewer_than_6_time_points",
                 "inference_mode": "FORWARD_FILTER_AT_PREDICTION_TIME",
                 "predictive_eligible": True,
+                "fit_eligibility": fit_eligibility,
+                "scientific_state_estimates": {
+                    "status": "unavailable",
+                    "reason": LAB_01_RECOVERY_REASON,
+                },
                 "temporal_scope": cls._fit_scope(temporal_scope),
             }
-        keys, _values, _labels, means, variances, transitions, log_emit = fitted
+        means = fitted["means"]
+        variances = fitted["variances"]
+        transitions = fitted["transitions"]
+        log_emit = fitted["log_emit"]
         log_alpha = np.full((len(observations), 2), -np.inf)
         log_alpha[0] = math.log(0.5) + log_emit[0]
         log_alpha[0] -= cls._logsumexp(log_alpha[0])
@@ -769,10 +806,10 @@ class SemanticStateService:
         state = int(np.argmax(probabilities))
         return {
             "status": "available",
-            "method": "two_state_diagonal_gaussian_hmm_hard_em_forward_filter",
+            "method": "two_state_diagonal_gaussian_hmm_hard_em_forward_filter_diagnostic",
             "inference_mode": "FORWARD_FILTER_AT_PREDICTION_TIME",
             "predictive_eligible": True,
-            "features": keys,
+            "features": fitted["keys"],
             "states_are_unlabeled": True,
             "sequence": [
                 {
@@ -791,36 +828,30 @@ class SemanticStateService:
             "transition_matrix": transitions.tolist(),
             "state_means_standardized": means.tolist(),
             "state_variances_standardized": variances.tolist(),
+            "fit_eligibility": fit_eligibility,
+            "scientific_state_estimates": {
+                "status": "unavailable",
+                "reason": LAB_01_RECOVERY_REASON,
+            },
             "temporal_scope": cls._fit_scope(temporal_scope),
         }
 
     @classmethod
     def _fit_state_parameters(
         cls, observations: list[dict[str, Any]]
-    ) -> tuple[
-        list[str],
-        np.ndarray,
-        np.ndarray,
-        np.ndarray,
-        np.ndarray,
-        np.ndarray,
-        np.ndarray,
-    ] | None:
+    ) -> dict[str, Any] | None:
         if len(observations) < 6:
             return None
-        keys = [
-            "message_count",
-            "question_rate",
-            "reply_rate",
-            "participant_entropy",
-            "mean_length",
-        ]
+        keys = list(STATE_FEATURES)
         matrix = np.asarray([[item[key] for key in keys] for item in observations], dtype=float)
         scale = matrix.std(axis=0)
         scale[scale == 0] = 1
         values = (matrix - matrix.mean(axis=0)) / scale
         labels = (values[:, 0] > np.median(values[:, 0])).astype(int)
-        for _iteration in range(8):
+        converged = False
+        iteration_count = 0
+        for iteration in range(8):
+            iteration_count = iteration + 1
             means, variances, transitions, log_emit = cls._state_parameters(values, labels)
             dp = np.zeros_like(log_emit)
             back = np.zeros_like(log_emit, dtype=int)
@@ -835,10 +866,185 @@ class SemanticStateService:
             for index in range(len(values) - 2, -1, -1):
                 updated[index] = back[index + 1, updated[index + 1]]
             if np.array_equal(updated, labels):
+                converged = True
                 break
             labels = updated
         means, variances, transitions, log_emit = cls._state_parameters(values, labels)
-        return keys, values, labels, means, variances, transitions, log_emit
+        return {
+            "keys": keys,
+            "values": values,
+            "labels": labels,
+            "means": means,
+            "variances": variances,
+            "transitions": transitions,
+            "log_emit": log_emit,
+            "converged": converged,
+            "iterations": iteration_count,
+        }
+
+    @classmethod
+    def _state_fit_eligibility(
+        cls,
+        observations: list[dict[str, Any]],
+        fitted: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        keys = list(STATE_FEATURES)
+        matrix = (
+            np.asarray([[item[key] for key in keys] for item in observations], dtype=float)
+            if observations
+            else np.empty((0, len(keys)), dtype=float)
+        )
+        guard_passed = len(observations) >= 6
+        guard = computational_guard(
+            "hmm_minimum_time_points",
+            passed=guard_passed,
+            requirements={"time_points_minimum": 6},
+            observed={"time_points": len(observations)},
+            reason=None if guard_passed else "fewer_than_6_time_points",
+        )
+        variation_checks = [
+            eligibility_check(
+                f"feature_variation:{name}",
+                bool(len(observations) > 1 and np.ptp(matrix[:, index]) > 1e-12),
+                observed=(
+                    float(np.ptp(matrix[:, index])) if len(observations) > 1 else 0.0
+                ),
+                requirement="nonzero_observed_range",
+                reason=(
+                    None
+                    if len(observations) > 1 and np.ptp(matrix[:, index]) > 1e-12
+                    else "feature_has_no_observed_variation"
+                ),
+            )
+            for index, name in enumerate(keys)
+        ]
+        parameter_count = 4 * len(keys) + 2
+        effective_information: dict[str, Any] = {
+            "time_points": len(observations),
+            "feature_count": len(keys),
+            "observed_transition_opportunities": max(len(observations) - 1, 0),
+        }
+        if fitted is None:
+            return recovery_gated_fit_eligibility(
+                computational_guard_payload=guard,
+                parameter_count=parameter_count,
+                parameter_count_basis=(
+                    "two_states_times_diagonal_gaussian_means_and_variances_plus_"
+                    "two_free_transition_probabilities; equal_initial_distribution_fixed"
+                ),
+                effective_information=effective_information,
+                variation_checks=variation_checks,
+                identifiability_checks=[
+                    eligibility_check(
+                        "state_occupancy_and_transition_support",
+                        None,
+                        reason="fit_not_attempted_below_legacy_computational_guard",
+                    )
+                ],
+                optimization=optimization_diagnostics(
+                    "hard_em_viterbi_reassignment",
+                    attempted=False,
+                    converged=None,
+                    status="not_attempted",
+                    message="fewer_than_6_time_points",
+                ),
+                fit_available=False,
+                unavailable_reason="fewer_than_6_time_points",
+            )
+
+        labels = fitted["labels"]
+        occupancy = {
+            f"state_{state}": int(np.count_nonzero(labels == state)) for state in range(2)
+        }
+        transition_counts = np.zeros((2, 2), dtype=int)
+        for left, right in zip(labels[:-1], labels[1:], strict=True):
+            transition_counts[int(left), int(right)] += 1
+        outgoing_transition_counts = transition_counts.sum(axis=1)
+        centered = matrix - matrix.mean(axis=0, keepdims=True)
+        feature_rank = int(np.linalg.matrix_rank(centered)) if centered.size else 0
+        effective_information.update(
+            {
+                "state_occupancy": occupancy,
+                "observed_transition_counts": transition_counts.tolist(),
+            }
+        )
+        identifiability_checks = [
+            eligibility_check(
+                "both_states_occupied",
+                all(count > 0 for count in occupancy.values()),
+                observed=occupancy,
+                requirement="positive_occupancy_for_each_state",
+                reason=(
+                    None
+                    if all(count > 0 for count in occupancy.values())
+                    else "one_or_more_states_have_zero_occupancy"
+                ),
+            ),
+            eligibility_check(
+                "observed_feature_rank",
+                feature_rank == len(keys),
+                observed=feature_rank,
+                requirement=len(keys),
+                reason=(
+                    None
+                    if feature_rank == len(keys)
+                    else "observed_feature_rank_below_feature_count"
+                ),
+            ),
+            eligibility_check(
+                "outgoing_transition_support",
+                all(
+                    outgoing_transition_counts[state] > 0
+                    for state in range(2)
+                    if occupancy[f"state_{state}"] > 0
+                ),
+                observed=outgoing_transition_counts.tolist(),
+                requirement="at_least_one_observed_outgoing_transition_per_occupied_state",
+                reason=(
+                    None
+                    if all(
+                        outgoing_transition_counts[state] > 0
+                        for state in range(2)
+                        if occupancy[f"state_{state}"] > 0
+                    )
+                    else "transition_row_supported_only_by_pseudocounts"
+                ),
+            ),
+            eligibility_check(
+                "state_label_identity",
+                None,
+                observed="unlabeled_exchangeable_states",
+                requirement="label_alignment_for_cross_run_state_identity",
+                reason="latent_state_labels_are_exchangeable",
+            ),
+        ]
+        return recovery_gated_fit_eligibility(
+            computational_guard_payload=guard,
+            parameter_count=parameter_count,
+            parameter_count_basis=(
+                "two_states_times_diagonal_gaussian_means_and_variances_plus_"
+                "two_free_transition_probabilities; equal_initial_distribution_fixed"
+            ),
+            effective_information=effective_information,
+            variation_checks=variation_checks,
+            identifiability_checks=identifiability_checks,
+            optimization=optimization_diagnostics(
+                "hard_em_viterbi_reassignment",
+                attempted=True,
+                converged=bool(fitted["converged"]),
+                status="converged" if fitted["converged"] else "iteration_limit_reached",
+                message=(
+                    "label_sequence_stabilized"
+                    if fitted["converged"]
+                    else "hard_em_iteration_limit_reached"
+                ),
+                iterations=int(fitted["iterations"]),
+            ),
+            fit_available=bool(fitted["converged"]),
+            unavailable_reason=(
+                None if fitted["converged"] else "hard_em_iteration_limit_reached"
+            ),
+        )
 
     @staticmethod
     def _state_parameters(

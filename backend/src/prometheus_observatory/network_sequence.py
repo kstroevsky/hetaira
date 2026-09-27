@@ -18,6 +18,12 @@ from sqlalchemy.orm import Session, aliased
 from .analysis_resources import AnalysisResourceService
 from .analyzer import DeterministicAnalyzer
 from .availability import retrospective_fit_scope, snapshot_availability
+from .fit_eligibility import (
+    computational_guard,
+    eligibility_check,
+    optimization_diagnostics,
+    recovery_gated_fit_eligibility,
+)
 from .hypothesis_families import (
     HypothesisFamily,
     HypothesisMember,
@@ -51,7 +57,7 @@ from .null_models import RECEIVER_NULL_VERSION, NullModelEngine
 from .opportunities import OpportunityService
 from .reasoning_graph import ReasoningGraphService
 
-ANALYSIS_VERSION = "network-sequence-dynamics@0.5.0"
+ANALYSIS_VERSION = "network-sequence-dynamics@0.6.0"
 
 
 class NetworkSequenceService:
@@ -159,7 +165,7 @@ class NetworkSequenceService:
         task.progress = 0.65
         sequences = self._sequences(sequence_rows, sequence_family)
         task.progress = 0.8
-        hawkes = self._hawkes(messages)
+        excitation_moment_baseline = self._excitation_moment_baseline(messages)
         computed_at = datetime.now(UTC)
         fitted_scope = retrospective_fit_scope(
             source_availability,
@@ -170,7 +176,7 @@ class NetworkSequenceService:
             computed_at=computed_at,
             fit_applicable=False,
         )
-        for component in (layers, hawkes):
+        for component in (layers, excitation_moment_baseline):
             component["temporal_scope"] = fitted_scope
         for component in (motifs, sequences):
             component["temporal_scope"] = aggregate_scope
@@ -181,7 +187,7 @@ class NetworkSequenceService:
             "snapshot_id": snapshot.id,
             "temporal_scope": aggregate_scope,
             "snapshot_fit_temporal_scope": fitted_scope,
-            "hawkes": hawkes,
+            "excitation_moment_baseline": excitation_moment_baseline,
             "multilayer_communities": layers,
             "network_motifs": motifs,
             "dialogue_sequences": sequences,
@@ -698,19 +704,89 @@ class NetworkSequenceService:
         }
 
     @staticmethod
-    def _hawkes(messages: dict[str, dict[str, Any]]) -> dict[str, Any]:
-        events = [item for item in messages.values() if item["sender_id"] and item["text"]]
-        if len(events) < 20:
-            return {"status": "unavailable", "reason": "fewer_than_20_message_events"}
+    def _excitation_moment_baseline(messages: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        events = sorted(
+            (item for item in messages.values() if item["sender_id"] and item["text"]),
+            key=lambda item: (item["sent_at"], item["id"]),
+        )
         active = [
             sender
             for sender, _count in Counter(item["sender_id"] for item in events).most_common(10)
         ]
+        counts = Counter(item["sender_id"] for item in events)
+        parameter_count = len(active) + len(active) ** 2
+        guard_passed = len(events) >= 20
+        guard = computational_guard(
+            "excitation_moment_minimum_message_events",
+            passed=guard_passed,
+            requirements={"message_events_minimum": 20},
+            observed={"message_events": len(events)},
+            reason=None if guard_passed else "fewer_than_20_message_events",
+        )
+        unique_event_times = len({item["sent_at"] for item in events})
+        variation_checks = [
+            eligibility_check(
+                "event_time_variation",
+                unique_event_times > 1,
+                observed=unique_event_times,
+                requirement="more_than_one_distinct_event_time",
+                reason=None if unique_event_times > 1 else "event_times_do_not_vary",
+            ),
+            eligibility_check(
+                "participant_event_support",
+                all(counts[sender] > 0 for sender in active),
+                observed={sender: counts[sender] for sender in active},
+                requirement="nonzero_events_for_each_reported_participant",
+            ),
+        ]
+        identifiability_checks = [
+            eligibility_check(
+                "cross_participant_dimension",
+                len(active) > 1,
+                observed=len(active),
+                requirement="at_least_two_active_participants_for_cross_participant_moments",
+                reason=None if len(active) > 1 else "cross_participant_excitation_not_identifiable",
+            )
+        ]
+        optimization = optimization_diagnostics(
+            "not_applicable",
+            attempted=False,
+            converged=None,
+            status="not_applicable",
+            message="moment_baseline_has_no_optimizer_or_fitted_point_process_likelihood",
+        )
+        fit_eligibility = recovery_gated_fit_eligibility(
+            computational_guard_payload=guard,
+            parameter_count=parameter_count,
+            parameter_count_basis=(
+                "reported_baseline_rates_plus_excitation_moment_cells; "
+                "not_a_fitted_hawkes_likelihood_parameter_count"
+            ),
+            effective_information={
+                "message_events": len(events),
+                "active_participants": len(active),
+                "distinct_event_times": unique_event_times,
+                "reported_baseline_rates": len(active),
+                "reported_excitation_moment_cells": len(active) ** 2,
+            },
+            variation_checks=variation_checks,
+            identifiability_checks=identifiability_checks,
+            optimization=optimization,
+            fit_available=guard_passed,
+            unavailable_reason="fewer_than_20_message_events" if not guard_passed else None,
+        )
+        if not guard_passed:
+            return {
+                "status": "unavailable",
+                "method": "exponential_excitation_moment_baseline",
+                "reason": "fewer_than_20_message_events",
+                "fit_eligibility": fit_eligibility,
+                "causal_status": "associational",
+            }
         index = {sender: offset for offset, sender in enumerate(active)}
         beta_hours = 24.0
         first, last = events[0]["sent_at"], events[-1]["sent_at"]
         duration = max((last - first).total_seconds() / 3600, 1)
-        counts = Counter(item["sender_id"] for item in events)
         baseline = {sender: counts[sender] / duration for sender in active}
         excitation = np.zeros((len(active), len(active)))
         active_events = [item for item in events if item["sender_id"] in index]
@@ -733,14 +809,18 @@ class NetworkSequenceService:
         radius = float(max(abs(np.linalg.eigvals(excitation)))) if excitation.size else 0
         return {
             "status": "available",
-            "method": "exponential_kernel_moment_baseline",
+            "method": "exponential_excitation_moment_baseline",
             "decay_hours": beta_hours,
             "participants": active,
             "baseline_events_per_hour": baseline,
             "excitation_matrix": excitation.tolist(),
             "spectral_radius": radius,
-            "stability_warning": radius >= 1,
+            "spectral_radius_ge_one": radius >= 1,
+            "spectral_radius_interpretation": (
+                "diagnostic_of_reported_moment_matrix_not_fitted_hawkes_stability"
+            ),
             "causal_status": "associational",
+            "fit_eligibility": fit_eligibility,
         }
 
     def _proposition_senders(self) -> dict[str, str | None]:

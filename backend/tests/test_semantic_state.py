@@ -68,11 +68,24 @@ def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
         "cusum_max_deviation",
     }
     assert result["conversation_states"]["status"] == "available"
+    assert result["conversation_states"]["method"] == (
+        "two_state_diagonal_gaussian_hmm_hard_em_diagnostic"
+    )
     assert result["conversation_states"]["states_are_unlabeled"] is True
     assert result["conversation_states"]["inference_mode"] == (
         "FULL_SERIES_VITERBI_SMOOTHING"
     )
     assert result["conversation_states"]["predictive_eligible"] is False
+    state_eligibility = result["conversation_states"]["fit_eligibility"]
+    assert state_eligibility["schema"] == "hetaira.fit-eligibility.v1"
+    assert state_eligibility["computational_guard"]["status"] == "passed"
+    assert state_eligibility["parameter_count"]["count"] == 22
+    assert state_eligibility["optimization"]["status"] == "converged"
+    assert state_eligibility["scientific_eligibility"]["status"] == "diagnostic_only"
+    assert result["conversation_states"]["scientific_state_estimates"] == {
+        "status": "unavailable",
+        "reason": "LAB-01_recovery_contract_not_evaluated",
+    }
     assert result["temporal_scope"]["mode"] == "RETROSPECTIVE_SNAPSHOT"
     assert result["temporal_scope"]["input_availability_status"] == "KNOWN"
     assert result["temporal_scope"]["fit_availability_status"] == "KNOWN"
@@ -131,6 +144,13 @@ def test_semantic_state_reports_unavailable_models_for_small_corpus(
 
     assert payload["topic_challengers"]["models"]["nmf"]["status"] == "unavailable"
     assert payload["conversation_states"]["status"] == "unavailable"
+    assert payload["conversation_states"]["fit_eligibility"]["computational_guard"][
+        "status"
+    ] == "failed"
+    assert payload["conversation_states"]["fit_eligibility"]["parameter_count"]["count"] == 22
+    assert payload["conversation_states"]["fit_eligibility"]["scientific_eligibility"][
+        "status"
+    ] == "unavailable"
     assert payload["change_points"]["message_activity"] == []
     assert payload["semantic_change"]["hypothesis_family"]["test_universe"] == []
     assert payload["change_points"]["hypothesis_family"]["test_universe"] == []
