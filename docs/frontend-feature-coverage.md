@@ -30,7 +30,7 @@ and clamp width, height, and coordinates to a 12 px viewport margin. This contra
 | NLP-04 | Граф диалога / Лингвистика | Encoder and parser task availability, pinned run configuration, challenger results |
 | NLP-05–06 | Аргументы | Components, relation candidates and abstention reasons, support/attack edges, NLI scores and truth guardrail |
 | NLP-07–08, NLP-10 | Динамика | Ordered-pair coordination intervals, Kaplan–Meier risk/censoring rows, relational-event coefficients or sample gate, controls and missingness |
-| NLP-11–14 | Состояния | Semantic-change ranking/representation, NMF/LDA topics and trajectories, ARI disagreement, activity/topic change points, HMM sequence/transition/emission diagnostics |
+| NLP-11–14 | Состояния | Semantic-change ranking/representation; NMF/LDA topics plus separate cross-method disagreement and within-method seed/conversation-block/k/preprocessing reliability; activity/topic change points with explicit calendar gaps, search-aware no-change null and Holm family correction; legacy two-state sequence plus 1/2/3-state held-out/posterior/support/bootstrap diagnostics |
 | NLP-09, NLP-15–17 | Сети | Hawkes status/matrix, layer and monthly communities, unavailable layers, motif/null comparison, dialogue transitions and frequent patterns |
 | NLP-18–19 | Статистика | Dyad permutation statistics, preserved-null details, fixed effects, participant/conversation intercepts, controls, uncertainty/sample gates |
 | NLP-20–21 | Эксперименты | Transfer entropy/null p-values, estimator bias, PID components, multidimensional affect trajectories and interpretation boundary |
@@ -39,6 +39,7 @@ and clamp width, height, and coordinates to a 12 px viewport margin. This contra
 | DOM-03 | Исходы | Candidate state, accepted truth and reviewed observation shown separately; disputes, alternatives, explicit event time, goal provenance, typed validity and full technical payload |
 | DOM-04 | Потоки знаний | Exposure levels, concept-exposure proxies, gaps and alternatives, first/repeat uptake denominators and rate semantics, typed validity and full technical payload |
 | LAB-01–03 | Надёжность | Frozen recovery scenarios/contracts, held-out gating, specification-family membership/dependence/evaluation, uncertainty outputs present in reports, explicit unassessed validity where no `ValidityReport` exists, and full laboratory payload |
+| LAB-04 | Состояния / Надёжность | Topic stability coverage/failures, dependence-respecting conversation bootstrap, search-aware change-point decisions with effect/location diagnostics and explicit gaps, 1/2/3-state multistart/held-out/AIC-BIC/posterior/support/bootstrap diagnostics; scientific promotion remains explicitly unavailable pending LAB-01 evidence |
 | UI-01 | Shared analysis detail | Execution and scientific validity kept separate; unavailable/provisional reasons, complete typed report when present, explicit unassessed fallback when absent, Russian method help and collapsible raw technical payload |
 
 The workbenches expose the statistical fields their producers actually emit. This includes score

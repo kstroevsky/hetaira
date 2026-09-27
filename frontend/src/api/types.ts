@@ -840,6 +840,127 @@ export type KnowledgeFlowArtifact = {
   guardrails: string[]
 }
 
+export type TopicReliabilityReport = {
+  schema: string
+  status: 'available' | 'partial' | 'unavailable'
+  scientific_status: 'diagnostic_only'
+  scientific_reason: string
+  seed_stability: Record<string, {
+    status: string
+    successful_fits?: number
+    comparison_count?: number
+    mean_top_term_jaccard?: number
+    mean_document_assignment_agreement?: number
+    mean_adjusted_rand_index?: number
+  }>
+  bootstrap_stability: {
+    status: string
+    resampling_unit: string
+    unique_resampling_units?: number
+    methods?: Record<string, {
+      status: string
+      successful_draws?: number
+      requested_draws?: number
+      mean_top_term_jaccard?: number
+      mean_document_assignment_agreement?: number
+      mean_adjusted_rand_index?: number
+    }>
+    reason?: string
+  }
+  topic_count_sensitivity: { status: string; baseline_topic_count?: number }
+  preprocessing_sensitivity: { status: string }
+  coverage: {
+    requested_fits: number
+    successful_fits: number
+    failed_or_unavailable_fits: number
+  }
+  failures: Array<Record<string, unknown>>
+}
+
+export type ChangePointInferenceTest = {
+  member_id: string
+  label: string
+  metadata: Record<string, unknown>
+  status: string
+  reason?: string | null
+  decision: 'no_change' | 'change_candidate' | 'unavailable'
+  raw_p: number | null
+  adjusted_p: number | null
+  correction: string
+  decision_level?: number
+  observed?: {
+    month: string
+    score: number
+    absolute_mean_shift: number
+    standardized_mean_shift: number
+  }
+  location_uncertainty?: {
+    status: string
+    lower_month?: string
+    upper_month?: string
+    interpretation?: string
+  }
+  scientific_change_claim?: { status: string; reason: string }
+}
+
+export type LatentStateReliabilityModel = {
+  status: string
+  reason?: string | null
+  state_count: number
+  role: string
+  states_are_unlabeled?: boolean
+  initializations: Array<{
+    seed: number
+    status: string
+    converged: boolean
+    log_likelihood?: number
+  }>
+  occupancy?: Record<string, number>
+  transition_counts?: number[][]
+  posterior_probabilities?: Array<{
+    month: string
+    probabilities: Record<string, number>
+  }>
+  posterior_probability_semantics?: string
+  information_criteria?: {
+    status: string
+    parameter_count: number
+    aic: number | null
+    bic: number | null
+  }
+  held_out_likelihood?: {
+    status: string
+    reason?: string
+    fit_scope: string
+    mean_log_likelihood_per_time_point?: number
+  }
+  bootstrap_stability?: {
+    status: string
+    reason?: string
+    successful_draws?: number
+    requested_draws?: number
+    mean_aligned_assignment_agreement?: number
+    mean_adjusted_rand_index?: number
+  }
+}
+
+export type LatentStateReliabilityReport = {
+  schema: string
+  status: 'available' | 'partial' | 'unavailable'
+  reason?: string | null
+  scientific_status: 'diagnostic_only'
+  scientific_state_estimates: { status: string; reason: string }
+  held_out_policy: {
+    status: string
+    reason?: string | null
+    training_fraction: number
+    minimum_training_time_points: number
+    minimum_held_out_time_points: number
+    future_rows_allowed_in_fit?: boolean
+  }
+  models: Record<string, LatentStateReliabilityModel>
+}
+
 export type SemanticStateArtifact = {
   artifact_id: string
   content_hash: string
@@ -931,6 +1052,7 @@ export type SemanticStateArtifact = {
       }>
     }>
     agreement: { adjusted_rand_index: number; interpretation: string } | null
+    reliability?: TopicReliabilityReport
   }
   change_points: {
     inference_status?: string
@@ -942,9 +1064,24 @@ export type SemanticStateArtifact = {
       test_universe: Array<{ id: string; label: string; metadata: Record<string, unknown> }>
       correction: { method: string; rationale: string; discovery_flag_policy?: string; promotion_flag_policy?: string }
     }
+    calendar_timeline?: Array<{
+      month: string
+      status: string
+      message_activity: number | null
+    }>
+    search_aware_inference?: {
+      status: string
+      reason?: string | null
+      family_size: number
+      available_tests: number
+      unavailable_tests: number
+      correction_status: string
+      tests: ChangePointInferenceTest[]
+    }
     message_activity: Array<{ method: string; month: string; score: number }>
     topic_prevalence?: Record<string, Array<{
       topic_id: number
+      series?: Array<{ month: string; share: number | null; status: string }>
       candidates: Array<{ method: string; month: string; score: number }>
     }>>
   }
@@ -961,6 +1098,7 @@ export type SemanticStateArtifact = {
     reason?: string
     fit_eligibility?: FitEligibility
     scientific_state_estimates?: { status: string; reason: string }
+    reliability?: LatentStateReliabilityReport
     as_of_state?: {
       month: string
       state: string

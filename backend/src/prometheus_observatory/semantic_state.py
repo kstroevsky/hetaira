@@ -58,7 +58,7 @@ from .populations import PopulationManifestService, PopulationMember
 from .specification_families import CHALLENGE, SpecificationFamilyService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "semantic-state-dynamics@0.9.0"
+ANALYSIS_VERSION = "semantic-state-dynamics@0.10.0"
 SEMANTIC_WINDOW_POLICY_VERSION = "adjacent-calendar-months@0.1.0"
 SEMANTIC_WINDOW_ELIGIBILITY_VERSION = "semantic-window-eligibility-lab01-pending@0.1.0"
 SEMANTIC_SPECIFICATION_FAMILY_VERSION = "semantic-change-window-family@0.1.0"

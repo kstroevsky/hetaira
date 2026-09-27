@@ -5,7 +5,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 4, "PARTIAL": 26}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 4, "PARTIAL": 27}
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.evaluation_state == "REFERENCE_EVALUATED"
@@ -133,6 +133,15 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert uncertainty_lab.evaluation_state == "UNEVALUATED"
     assert uncertainty_lab.promotion_state == "PROVISIONAL"
     assert uncertainty_lab.audit_ids == ["AUD-23"]
+    topic_state_lab = next(record for record in inventory.children if record.id == "LAB-04-D1")
+    assert topic_state_lab.tranche == "D"
+    assert topic_state_lab.implementation_state == "PARTIAL"
+    assert topic_state_lab.method_role == "PRODUCTION"
+    assert topic_state_lab.evaluation_state == "UNEVALUATED"
+    assert topic_state_lab.promotion_state == "PROVISIONAL"
+    assert topic_state_lab.audit_ids == ["AUD-13", "AUD-14", "AUD-17", "AUD-18"]
+    assert topic_state_lab.producer == "semantic-state-dynamics@0.10.0"
+    assert "LAB-01-D1" in topic_state_lab.dependencies
     validity = next(record for record in inventory.children if record.id == "UI-01-A")
     assert validity.implementation_state == "PARTIAL"
     assert validity.method_role == "PRODUCTION"

@@ -45,11 +45,19 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
   )
   if (!state.data) return <main className="state-empty">Загружаем модели…</main>
   const data = state.data
+  const topicReliability = data.topic_challengers.reliability
+  const changeInference = data.change_points.search_aware_inference
+  const stateReliability = data.conversation_states.reliability
   return <main className="state-workbench" aria-label="Семантика и состояния">
     <header><div><span>PROVISIONAL · MULTI-METHOD</span><h1>Семантика и состояния</h1><p>{data.guardrail}</p><small>Зависимость: {data.resolved_dependencies?.representation ?? 'legacy_unresolved'}</small>{data.temporal_scope ? <small> · Временной режим: {data.temporal_scope.mode}{data.temporal_scope.prediction_time ? ` @ ${data.temporal_scope.prediction_time}` : ''}</small> : null}</div>{buildControls}</header>
     <section className="state-grid">
       <article><h2 className="method-heading">Тематические challengers <MethodTip tip="topicChallengers" /></h2>{Object.entries(data.topic_challengers.models).map(([name, model]) => <div key={name}><strong>{name.toUpperCase()}</strong><span>{model.status} · {model.topic_count ?? model.reason}</span></div>)}
-        <p>ARI: {data.topic_challengers.agreement?.adjusted_rand_index.toFixed(3) ?? '—'} · disagreement = uncertainty</p></article>
+        <p>ARI: {data.topic_challengers.agreement?.adjusted_rand_index.toFixed(3) ?? '—'} · disagreement = uncertainty</p>
+        {topicReliability ? <>
+          <small>reliability {topicReliability.status} · fits {topicReliability.coverage.successful_fits}/{topicReliability.coverage.requested_fits} · block bootstrap {topicReliability.bootstrap_stability.status}</small>
+          <small>k sensitivity {topicReliability.topic_count_sensitivity.status} · preprocessing sensitivity {topicReliability.preprocessing_sensitivity.status}</small>
+          <small>scientific {topicReliability.scientific_status}: {topicReliability.scientific_reason}</small>
+        </> : null}</article>
       <article className="state-wide"><h2 className="method-heading">Семантическое изменение <MethodTip tip="semanticChange" /></h2><small>{data.semantic_change.representation ?? data.semantic_change.status}{data.semantic_change.representation_role ? ` · ${data.semantic_change.representation_role}` : ''}</small>
         {data.semantic_change.window_policy ? <small>baseline {data.semantic_change.window_policy.version} · {data.semantic_change.window_policy.policy}</small> : null}
         {data.semantic_change.occurrence_level_change ? <small>occurrence-level {data.semantic_change.occurrence_level_change.status}: {data.semantic_change.occurrence_level_change.reason}</small> : null}
@@ -67,6 +75,13 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
       <article><h2 className="method-heading">Кандидаты точек изменения <MethodTip tip="changePoints" /></h2>
         {data.change_points.hypothesis_family ? <small>{data.change_points.descriptive_only ? 'descriptive discovery only' : 'inferential'} · family {data.change_points.hypothesis_family.test_universe.length} · {data.change_points.hypothesis_family.correction.method} · inference {data.change_points.inference_status ?? 'unknown'}</small> : null}
         {data.change_points.inference_reason ? <small>{data.change_points.inference_reason}</small> : null}
+        {data.change_points.calendar_timeline ? <small>calendar gaps {data.change_points.calendar_timeline.filter((item) => item.status === 'calendar_gap').length} · gaps are retained, never compressed</small> : null}
+        {changeInference ? <small>search-aware null · {changeInference.available_tests}/{changeInference.family_size} tests available · correction {changeInference.correction_status}</small> : null}
+        {changeInference?.tests.slice(0, 6).map((item) => <div key={item.member_id}>
+          <strong>{item.label}</strong>
+          <span>{item.decision}{item.adjusted_p != null ? ` · adjusted p ${item.adjusted_p.toFixed(3)}` : ''}{item.observed ? ` · |Δmean| ${item.observed.absolute_mean_shift.toFixed(3)}` : ''}</span>
+          {item.scientific_change_claim ? <small>scientific claim {item.scientific_change_claim.status}: {item.scientific_change_claim.reason}</small> : null}
+        </div>)}
         {data.change_points.message_activity.map((item) => <div key={item.method}><strong>{item.month}</strong><span>{item.method} · {item.score.toFixed(3)}</span></div>)}</article>
       <article><h2 className="method-heading">Hard-EM latent-state diagnostic <MethodTip tip="latentStates" /></h2><small>{data.conversation_states.status} · {data.conversation_states.inference_mode ?? 'legacy inference'} · {data.conversation_states.predictive_eligible ? 'as-of eligible' : 'retrospective only'}</small>
         {data.conversation_states.fit_eligibility ? <small>
@@ -76,6 +91,13 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
         {data.conversation_states.scientific_state_estimates ? <small>
           scientific state estimates {data.conversation_states.scientific_state_estimates.status}: {data.conversation_states.scientific_state_estimates.reason}
         </small> : null}
+        {stateReliability ? <>
+          <small>1/2/3-state reliability {stateReliability.status} · held-out {stateReliability.held_out_policy.status} · future rows in fit {stateReliability.held_out_policy.future_rows_allowed_in_fit ? 'allowed' : 'forbidden'}</small>
+          {Object.entries(stateReliability.models).map(([stateCount, model]) => <div key={`state-reliability-${stateCount}`}>
+            <strong>{stateCount} state{stateCount === '1' ? '' : 's'} · {model.role}</strong>
+            <span>{model.status}{model.held_out_likelihood?.mean_log_likelihood_per_time_point != null ? ` · held-out mean LL ${model.held_out_likelihood.mean_log_likelihood_per_time_point.toFixed(3)}` : ''}{model.information_criteria?.bic != null ? ` · BIC ${model.information_criteria.bic.toFixed(1)}` : ''}{model.bootstrap_stability?.mean_aligned_assignment_agreement != null ? ` · aligned bootstrap ${model.bootstrap_stability.mean_aligned_assignment_agreement.toFixed(3)}` : ''}</span>
+          </div>)}
+        </> : null}
         {data.conversation_states.sequence?.map((item) => <div key={item.month}><strong>{item.month}</strong><span>{item.state}</span></div>)}</article>
       <article className="state-wide"><h2 className="method-heading">Темы и траектории <MethodTip tip="topicTrajectories" /></h2>
         {Object.entries(data.topic_challengers.models).flatMap(([method, model]) =>
@@ -86,7 +108,7 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
         )}
       </article>
       <article className="state-wide"><h2 className="method-heading">HMM diagnostics <MethodTip tip="hmmDiagnostics" /></h2>
-        <pre>{JSON.stringify({ features: data.conversation_states.features, transition_matrix: data.conversation_states.transition_matrix, state_means_standardized: data.conversation_states.state_means_standardized, fit_eligibility: data.conversation_states.fit_eligibility }, null, 2)}</pre>
+        <pre>{JSON.stringify({ features: data.conversation_states.features, transition_matrix: data.conversation_states.transition_matrix, state_means_standardized: data.conversation_states.state_means_standardized, fit_eligibility: data.conversation_states.fit_eligibility, reliability: data.conversation_states.reliability }, null, 2)}</pre>
       </article>
     </section>
     <ArtifactDetails value={data} />

@@ -947,11 +947,12 @@ def capability_inventory() -> CapabilityInventory:
             tests=["test_recovery_lab.py"],
             producer="recovery-lab@0.1.0",
             configuration=(
-                "production-kernel receiver choice, Kaplan-Meier/Greenwood, descriptive change "
-                "points, hard-EM HMM, opportunity-constrained receiver nulls and Leiden; explicit "
-                "stationary/weak/short/churn/gap/missingness/misspecification scenarios; hidden "
-                "held-out seed schedule; explicit reviewer-supplied recovery tolerances; fitted "
-                "Hawkes timing unavailable while only the excitation moment baseline exists"
+                "production-kernel receiver choice, Kaplan-Meier/Greenwood, search-aware change "
+                "points, one/two/three-state HMM diagnostics, opportunity-constrained receiver "
+                "nulls and Leiden; explicit stationary/weak/short/churn/gap/missingness/"
+                "misspecification scenarios; hidden held-out seed schedule; explicit reviewer-"
+                "supplied recovery tolerances; fitted Hawkes timing unavailable while only the "
+                "excitation moment baseline exists"
             ),
             dependencies=["STAT-03-C1", "STAT-01-C1", "FIX-03-C1"],
             tranche="D",
@@ -1038,6 +1039,48 @@ def capability_inventory() -> CapabilityInventory:
                 "unavailable until their review representation exists; materiality has no default."
             ),
             dependencies=["LAB-02-D1", "OBS-02-B1", "STAT-03-C1"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
+            id="LAB-04-D1",
+            source_reference="algorithmic-nlp-continuation-plan.md#LAB-04",
+            audit_ids=["AUD-13", "AUD-14", "AUD-17", "AUD-18"],
+            intended_behavior=(
+                "Measure within-method topic reliability, allow search-aware no-change outcomes, "
+                "and compare one/two/three-state latent models with held-out, posterior, support "
+                "and label-aligned stability diagnostics while withholding scientific state "
+                "claims until the recovery contract is independently satisfied."
+            ),
+            implementation_evidence=[
+                "semantic_state.py TopicReliabilityReport",
+                "semantic_state.py change-point-inference@2",
+                "semantic_state.py hetaira.latent-state-reliability.v1",
+                "recovery_lab.py change-point and HMM scenarios",
+                "SemanticStateWorkbench.tsx",
+            ],
+            tests=[
+                "test_semantic_state.py",
+                "test_recovery_lab.py",
+                "SemanticStateWorkbench.test.tsx",
+            ],
+            producer="semantic-state-dynamics@0.10.0",
+            configuration=(
+                "conversation-block topic bootstrap plus aligned seed/k/preprocessing sensitivity; "
+                "fixed two-month block search-aware maximum-SSE null with Holm family correction, "
+                "explicit calendar gaps and diagnostic location bootstrap; one-state baseline and "
+                "two/three-state hard-EM challengers with deterministic multistarts, chronological "
+                "held-out likelihood, diagnostic AIC/BIC, forward-backward posterior "
+                "probabilities, "
+                "occupancy/transition support and aligned time-block bootstrap. Scientific state "
+                "estimates and effect-threshold promotion remain unavailable pending LAB-01."
+            ),
+            dependencies=["LAB-01-D1", "LAB-02-D1", "STAT-03-C1", "NLP-12", "NLP-13", "NLP-14"],
             tranche="D",
             disposition=PlanDisposition.ACTIVE,
             implementation_state=ImplementationState.PARTIAL,
