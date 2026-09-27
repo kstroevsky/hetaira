@@ -58,6 +58,8 @@ def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
     result = artifact.payload
 
     assert repeated.id == artifact.id
+    assert artifact.validity_report is not None
+    assert artifact.validity_report["scientific_validity"] == "provisional"
     assert result["topic_challengers"]["models"]["nmf"]["status"] == "available"
     assert result["topic_challengers"]["models"]["lda"]["status"] == "available"
     assert result["topic_challengers"]["agreement"]["interpretation"] == (

@@ -58,6 +58,8 @@ def test_network_sequence_artifact_keeps_layers_nulls_and_associational_guards(
     result = artifact.payload
 
     assert repeated.id == artifact.id
+    assert artifact.validity_report is not None
+    assert artifact.validity_report["scientific_validity"] == "provisional"
     assert result["multilayer_communities"]["layers"]["interaction"]["status"] == "available"
     assert result["multilayer_communities"]["knowledge_flow"]["status"] == "unavailable"
     assert result["multilayer_communities"]["stance"]["availability_status"] == "UNAVAILABLE"

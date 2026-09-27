@@ -38,6 +38,7 @@ from .models import (
     SnapshotMessageRevision,
     new_id,
 )
+from .validity import provisional_validity_report
 
 ANALYSIS_VERSION = "experimental-information-affect@0.3.0"
 TE_NULL_VERSION = "circular-source-shift-v1"
@@ -207,6 +208,13 @@ class ExperimentalDynamicsService:
             fingerprint=fingerprint,
             content_hash=hashlib.sha256(encoded).hexdigest(),
             payload=payload,
+            validity_report=provisional_validity_report(
+                run_id=run.id,
+                execution_status="completed",
+                unavailable_reasons=[
+                    "experimental_dynamics_not_independently_validated"
+                ],
+            ),
         )
         self.session.add(artifact)
         self.session.flush()

@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import hashlib
-import math
 import re
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
 
@@ -24,13 +23,10 @@ from .models import (
     DerivationEdge,
     EpistemicObservation,
     Finding,
-    MeasurementDefinition,
-    MeasurementResult,
     Message,
     MessageRevision,
     Participant,
     PropositionMention,
-    ResponseRelation,
     SnapshotMessageRevision,
     Span,
     StanceObservation,
@@ -604,168 +600,6 @@ class DeterministicAnalyzer:
                 run.id,
             )
         return
-
-        definitions = [
-            ("participation-share@1", "Распределение участия", "participant"),
-            ("reply-reciprocity@1", "Взаимность ответов", "dyad"),
-        ]
-        for key, title, unit in definitions:
-            if self.session.get(MeasurementDefinition, key) is None:
-                self.session.add(
-                    MeasurementDefinition(
-                        id=key,
-                        version="1",
-                        title=title,
-                        description=(
-                            "Детерминированное базовое измерение "
-                            "с видимым числителем и знаменателем."
-                        ),
-                        unit_of_analysis=unit,
-                        manifest={"provisional": False, "causal": False},
-                    )
-                )
-        self.session.flush()
-        counts = Counter(message.sender_id for message, _, _ in rows if message.sender_id)
-        total = sum(counts.values())
-        shares = (
-            {participant_id: count / total for participant_id, count in counts.items()}
-            if total
-            else {}
-        )
-        entropy = -sum(value * math.log(value, 2) for value in shares.values() if value)
-        participation_result = MeasurementResult(
-            definition_id="participation-share@1",
-            run_id=run.id,
-            subject_type="corpus",
-            subject_id=corpus.id,
-            result={
-                "estimate": shares,
-                "entropy_bits": entropy,
-                "numerator": counts,
-                "denominator": total,
-                "sample_size": total,
-                "uncertainty": {"method": "descriptive", "explanation": []},
-                "provenance": {"snapshot_id": snapshot.id, "run_id": run.id},
-            },
-            provenance={"snapshot_id": snapshot.id, "run_id": run.id},
-        )
-        self.session.add(participation_result)
-        self.session.flush()
-        for message, _revision, _participant in rows:
-            self._derive(
-                "message",
-                message.id,
-                "measurement",
-                participation_result.id,
-                "USES_OBSERVATION",
-                run.id,
-            )
-        replies = self.session.execute(
-            select(Message.sender_id, Message.id, ResponseRelation.target_message_id)
-            .join(ResponseRelation, ResponseRelation.source_message_id == Message.id)
-            .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-            .where(
-                SnapshotMessageRevision.snapshot_id == snapshot.id,
-                ResponseRelation.explicit.is_(True),
-                ResponseRelation.relation_type == "REPLIES_TO",
-            )
-        ).all()
-        target_sender = {message.id: message.sender_id for message, _, _ in rows}
-        directed = Counter(
-            (sender, target_sender.get(target_id))
-            for sender, _source_id, target_id in replies
-            if sender and target_sender.get(target_id) and sender != target_sender.get(target_id)
-        )
-        reciprocated = sum(
-            min(count, directed.get((target, source), 0))
-            for (source, target), count in directed.items()
-        )
-        reply_total = sum(directed.values())
-        reciprocity = reciprocated / reply_total if reply_total else 0
-        reciprocity_result = MeasurementResult(
-            definition_id="reply-reciprocity@1",
-            run_id=run.id,
-            subject_type="corpus",
-            subject_id=corpus.id,
-            result={
-                "estimate": reciprocity,
-                "numerator": reciprocated,
-                "denominator": reply_total,
-                "sample_size": reply_total,
-                "directed_edges": {
-                    f"{source}->{target}": count for (source, target), count in directed.items()
-                },
-                "uncertainty": {
-                    "method": "descriptive",
-                    "explanation": ["Только явные ответы"],
-                },
-                "provenance": {"snapshot_id": snapshot.id, "run_id": run.id},
-            },
-            provenance={"snapshot_id": snapshot.id, "run_id": run.id},
-        )
-        self.session.add(reciprocity_result)
-        self.session.flush()
-        response_ids = self.session.scalars(
-            select(ResponseRelation.id)
-            .join(Message, Message.id == ResponseRelation.source_message_id)
-            .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-            .where(
-                SnapshotMessageRevision.snapshot_id == snapshot.id,
-                ResponseRelation.explicit.is_(True),
-                ResponseRelation.relation_type == "REPLIES_TO",
-            )
-        )
-        for response_id in response_ids:
-            self._derive(
-                "response_relation",
-                response_id,
-                "measurement",
-                reciprocity_result.id,
-                "USES_OBSERVATION",
-                run.id,
-            )
-        top = max(shares.items(), key=lambda item: item[1], default=(None, 0))
-        if top[0]:
-            participant = self.session.get(Participant, top[0])
-            evidence_message = next(
-                (message for message, _, _ in rows if message.sender_id == top[0]), None
-            )
-            evidence = (
-                [{"object_type": "message", "object_id": evidence_message.id}]
-                if evidence_message
-                else []
-            )
-            measurement = self.session.scalar(
-                select(MeasurementResult)
-                .where(MeasurementResult.run_id == run.id)
-                .order_by(MeasurementResult.created_at)
-            )
-            finding = Finding(
-                run_id=run.id,
-                claim=(
-                    f"{participant.display_name if participant else 'Участник'} "
-                    f"написал(а) наибольшую долю сообщений: {top[1]:.0%}."
-                ),
-                epistemic_level=EpistemicLevel.MEASUREMENT,
-                causal_status=CausalStatus.DESCRIPTIVE,
-                supporting_evidence=evidence,
-                counterevidence=[],
-                alternative_explanations=["Доля сообщений не является мерой влияния или власти."],
-                sensitivity_results=[],
-                dependency_dag_root=(measurement.id if measurement else "participation-share@1"),
-                provenance={"snapshot_id": snapshot.id, "run_id": run.id},
-            )
-            self.session.add(finding)
-            self.session.flush()
-            if measurement:
-                self._derive(
-                    "measurement",
-                    measurement.id,
-                    "finding",
-                    finding.id,
-                    "SUPPORTS_FINDING",
-                    run.id,
-                )
 
 
 def select_conversation_ids(corpus_id: str):

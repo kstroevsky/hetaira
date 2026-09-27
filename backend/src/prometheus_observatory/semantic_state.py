@@ -47,6 +47,7 @@ from .observation import ObservationArtifacts, ObservationCompletenessService
 from .payload_storage import ImmutablePayloadStorage
 from .populations import PopulationManifestService, PopulationMember
 from .specification_families import CHALLENGE, SpecificationFamilyService
+from .validity import provisional_validity_report
 
 ANALYSIS_VERSION = "semantic-state-dynamics@0.7.0"
 SEMANTIC_WINDOW_POLICY_VERSION = "adjacent-calendar-months@0.1.0"
@@ -457,6 +458,13 @@ class SemanticStateService:
             fingerprint=fingerprint,
             content_hash=hashlib.sha256(encoded).hexdigest(),
             payload=payload,
+            validity_report=provisional_validity_report(
+                run_id=run.id,
+                execution_status="completed",
+                unavailable_reasons=[
+                    "semantic_state_artifact_not_independently_validated"
+                ],
+            ),
         )
         self.session.add(artifact)
         self.session.flush()

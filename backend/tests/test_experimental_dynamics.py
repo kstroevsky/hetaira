@@ -49,6 +49,8 @@ def test_experimental_information_and_affect_keep_epistemic_boundaries(
     result = artifact.payload
 
     assert repeated.id == artifact.id
+    assert artifact.validity_report is not None
+    assert artifact.validity_report["scientific_validity"] == "provisional"
     assert result["temporal_scope"]["fit_availability_status"] == "NOT_APPLICABLE"
     assert result["snapshot_fit_temporal_scope"]["fit_availability_status"] == "KNOWN"
     assert result["temporal_scope"]["predictive_eligible"] is False

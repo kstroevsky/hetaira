@@ -49,6 +49,7 @@ from .models import (
     new_id,
 )
 from .ontology import CausalStatus, EpistemicLevel, RunStatus
+from .validity import provisional_validity_report
 
 ANALYSIS_VERSION = "observatory-overview@1.6.0"
 WORD_PATTERN = re.compile(r"[а-яё]{4,}", re.IGNORECASE)
@@ -399,6 +400,13 @@ class ObservatoryBuilder:
                 fingerprint=fingerprint if not force else hashlib.sha256(encoded).hexdigest(),
                 content_hash=hashlib.sha256(encoded).hexdigest(),
                 payload=artifact_payload,
+                validity_report=provisional_validity_report(
+                    run_id=run.id,
+                    execution_status="completed",
+                    unavailable_reasons=[
+                        "observatory_artifact_not_independently_validated"
+                    ],
+                ),
             )
             self.session.add(artifact)
             self.session.flush()
@@ -1344,6 +1352,16 @@ class ObservatoryBuilder:
                     "run_id": run.id,
                     "analysis_version": ANALYSIS_VERSION,
                 },
+                validity_report=provisional_validity_report(
+                    run_id=run.id,
+                    execution_status="running",
+                    sample_size=(payload.get("sample_size") if isinstance(payload, dict) else None),
+                    uncertainty_available=(
+                        isinstance(payload, dict)
+                        and isinstance(payload.get("uncertainty"), dict)
+                        and payload["uncertainty"].get("status") == "available"
+                    ),
+                ),
             )
             self.session.add(result)
             results[dimension] = result

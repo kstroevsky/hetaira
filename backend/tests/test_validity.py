@@ -3,6 +3,7 @@ from pydantic import ValidationError
 
 from prometheus_observatory.validity import (
     ValidityReport,
+    provisional_validity_report,
     resolved_validity_report,
     unassessed_validity_report,
 )
@@ -23,3 +24,21 @@ def test_validity_report_rejects_unknown_contract_fields() -> None:
 
     with pytest.raises(ValidationError):
         ValidityReport.model_validate(payload)
+
+
+def test_resolved_validity_uses_current_execution_status_without_promoting_science() -> None:
+    stored = provisional_validity_report(
+        run_id="run-1",
+        execution_status="running",
+        sample_size=12,
+    )
+
+    resolved = resolved_validity_report(
+        stored,
+        run_id="run-1",
+        execution_status="completed",
+    )
+
+    assert resolved["execution_status"] == "completed"
+    assert resolved["scientific_validity"] == "provisional"
+    assert resolved["promotion_disposition"] == "provisional"

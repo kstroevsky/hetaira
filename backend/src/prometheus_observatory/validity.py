@@ -121,5 +121,8 @@ def resolved_validity_report(
     stored: dict[str, Any] | None, *, run_id: str, execution_status: str
 ) -> dict[str, Any]:
     if stored:
-        return ValidityReport.model_validate(stored).model_dump(mode="json", by_alias=True)
+        report = ValidityReport.model_validate(stored).model_copy(
+            update={"execution_status": execution_status}
+        )
+        return report.model_dump(mode="json", by_alias=True)
     return unassessed_validity_report(run_id=run_id, execution_status=execution_status)

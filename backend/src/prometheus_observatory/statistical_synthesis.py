@@ -45,6 +45,7 @@ from .models import (
 )
 from .null_models import RECEIVER_NULL_VERSION, NullModelEngine
 from .opportunities import OpportunityService
+from .validity import provisional_validity_report
 
 ANALYSIS_VERSION = "statistical-synthesis@0.6.0"
 
@@ -191,6 +192,13 @@ class StatisticalSynthesisService:
             fingerprint=fingerprint,
             content_hash=hashlib.sha256(encoded).hexdigest(),
             payload=payload,
+            validity_report=provisional_validity_report(
+                run_id=run.id,
+                execution_status="completed",
+                unavailable_reasons=[
+                    "statistical_synthesis_not_independently_validated"
+                ],
+            ),
         )
         self.session.add(artifact)
         self.session.flush()

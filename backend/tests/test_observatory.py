@@ -50,6 +50,8 @@ def test_observatory_persists_multidimensional_snapshot_and_reuses_fingerprint(
         "data_quality",
     }
     assert first.payload["epistemic_status"] == "descriptive_provisional"
+    assert first.validity_report is not None
+    assert first.validity_report["scientific_validity"] == "provisional"
     assert first.payload["temporal_scope"]["mode"] == "RETROSPECTIVE_SNAPSHOT"
     assert first.payload["temporal_scope"]["fit_availability_status"] == "NOT_APPLICABLE"
     assert first.payload["snapshot_fit_temporal_scope"]["fit_availability_status"] == "KNOWN"
@@ -90,6 +92,12 @@ def test_observatory_persists_multidimensional_snapshot_and_reuses_fingerprint(
     )
     assert db_session.scalar(select(func.count()).select_from(AnalyticalArtifact)) == 1
     assert db_session.scalar(select(func.count()).select_from(MeasurementResult)) == 10
+    measurements = list(
+        db_session.scalars(
+            select(MeasurementResult).where(MeasurementResult.run_id == first.run_id)
+        )
+    )
+    assert all(item.validity_report for item in measurements)
     assert db_session.scalar(select(func.count()).select_from(Finding)) >= 2
     assert db_session.scalar(select(func.count()).select_from(DerivationEdge)) >= 10
     forced = builder.build(corpus.id, force=True)
