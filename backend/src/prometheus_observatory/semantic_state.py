@@ -60,7 +60,7 @@ from .recovery_bindings import validated_engine_recovery_binding
 from .specification_families import CHALLENGE, SpecificationFamilyService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "semantic-state-dynamics@0.16.0"
+ANALYSIS_VERSION = "semantic-state-dynamics@0.17.0"
 SEMANTIC_WINDOW_POLICY_VERSION = "adjacent-calendar-months@0.1.0"
 SEMANTIC_WINDOW_ELIGIBILITY_VERSION = "semantic-window-eligibility@0.3.0"
 SEMANTIC_WINDOW_RECOVERY_ENGINE = "semantic_change_apd"
@@ -79,6 +79,10 @@ CHANGE_POINT_MIN_SEGMENT_LENGTH = 2
 CHANGE_POINT_NULL_VERSION = "calendar-block-permutation@0.1.0"
 CHANGE_POINT_NULL_BLOCK_SIZE = 2
 CHANGE_POINT_LOCATION_BOOTSTRAP_DRAWS = 199
+CHANGE_POINT_LOCATION_SEED_OFFSET = 10_000
+TOPIC_BASE_RANDOM_STATE = 42
+TOPIC_SEED_STABILITY_SEEDS = (11, 29, 47)
+TOPIC_BOOTSTRAP_SEEDS = (101, 211, 307)
 STATE_COMPARISON_INITIALIZATION_SEEDS = (11, 29, 47, 83)
 STATE_BOOTSTRAP_SEEDS = (401, 503, 607)
 STATE_BOOTSTRAP_BLOCK_SIZE = 2
@@ -575,6 +579,17 @@ class SemanticStateService:
             exclusions=[],
             resolved_dependency_runs={},
         )
+        population_dependency = {
+            "id": population_manifest.id,
+            "content_hash": population_manifest.content_hash,
+            "population_hash": population_manifest.population_hash,
+            "membership_object_hash": population_manifest.membership_object_hash,
+            "exclusion_object_hash": population_manifest.exclusion_object_hash,
+            "selector": population_manifest.selector,
+            "selector_version": population_manifest.selector_version,
+            "population_count": population_manifest.population_count,
+            "exclusion_count": population_manifest.exclusion_count,
+        }
         semantic_term_family = discovery_only_family(
             family_key="semantic-change-term-inference@2",
             population={
@@ -595,17 +610,47 @@ class SemanticStateService:
             family_population,
             documents,
         )
+        randomness_policy = {
+            "topic_baseline_random_state": TOPIC_BASE_RANDOM_STATE,
+            "topic_seed_stability": list(TOPIC_SEED_STABILITY_SEEDS),
+            "topic_conversation_bootstrap": list(TOPIC_BOOTSTRAP_SEEDS),
+            "change_point_monte_carlo": change_point_family.monte_carlo.model_dump(mode="json"),
+            "change_point_location_bootstrap_draws": CHANGE_POINT_LOCATION_BOOTSTRAP_DRAWS,
+            "change_point_location_seed_offset": CHANGE_POINT_LOCATION_SEED_OFFSET,
+            "latent_state_initialization": list(STATE_COMPARISON_INITIALIZATION_SEEDS),
+            "latent_state_bootstrap": list(STATE_BOOTSTRAP_SEEDS),
+            "latent_state_bootstrap_block_size": STATE_BOOTSTRAP_BLOCK_SIZE,
+        }
+        representation_policy = {
+            "representation": dependency_specification["representation"],
+            "automatic_fallback": False,
+            "requested_embedding_unavailable_policy": (
+                "typed_unavailable_no_tfidf_substitution"
+                if effective_requirement is not None
+                else "not_applicable_explicit_tfidf_specification"
+            ),
+        }
+        dependency_identity = {
+            "schema": "hetaira.analysis-dependency-identity.v1",
+            "snapshot": {
+                "id": snapshot.id,
+                "manifest_hash": snapshot.manifest_hash,
+            },
+            "feature": dependency_specification,
+            "population": population_dependency,
+            "observation_coverage": observation_dependency,
+            "semantic_window_eligibility": semantic_window_eligibility,
+            "latent_state_recovery": latent_state_recovery,
+            "codebook_dependency": None,
+            "representation_policy": representation_policy,
+            "randomness_policy": randomness_policy,
+        }
         fingerprint = hashlib.sha256(
             json.dumps(
                 {
-                    "snapshot_id": snapshot.id,
-                    "snapshot_manifest_hash": snapshot.manifest_hash,
                     "analysis_version": ANALYSIS_VERSION,
-                    "feature_dependency": dependency_specification,
-                    "observation_coverage": observation_dependency,
+                    "dependency_identity": dependency_identity,
                     "semantic_window_policy": SEMANTIC_WINDOW_POLICY_VERSION,
-                    "semantic_window_eligibility": semantic_window_eligibility,
-                    "latent_state_recovery": latent_state_recovery,
                     "semantic_window_family": semantic_window_family,
                     "temporal_scope": temporal_scope,
                     "semantic_term_hypothesis_family_id": semantic_term_family.id,
@@ -634,8 +679,12 @@ class SemanticStateService:
             configuration={
                 "analysis_version": ANALYSIS_VERSION,
                 "fingerprint": fingerprint,
+                "dependency_identity": dependency_identity,
                 "feature_dependency": dependency_specification,
                 "observation_coverage": observation_dependency,
+                "population_manifest": population_dependency,
+                "representation_policy": representation_policy,
+                "randomness_policy": randomness_policy,
                 "semantic_window_policy": SEMANTIC_WINDOW_POLICY_VERSION,
                 "semantic_window_eligibility": semantic_window_eligibility,
                 "latent_state_recovery": latent_state_recovery,
@@ -807,6 +856,7 @@ class SemanticStateService:
             "snapshot_id": snapshot.id,
             "temporal_scope": temporal_scope,
             "resolved_dependencies": dependency_specification,
+            "dependency_identity": dependency_identity,
             "semantic_change": semantic_change,
             "specification_family_artifact": {
                 "id": specification_family.id,
@@ -1487,7 +1537,7 @@ class SemanticStateService:
                 failures=failures,
             )
 
-        seed_schedule = [11, 29, 47]
+        seed_schedule = list(TOPIC_SEED_STABILITY_SEEDS)
         seed_stability: dict[str, Any] = {}
         for method in ("nmf", "lda"):
             fits: list[tuple[int, dict[str, Any]]] = []
@@ -1550,7 +1600,7 @@ class SemanticStateService:
                 }
             )
 
-        bootstrap_seeds = [101, 211, 307]
+        bootstrap_seeds = list(TOPIC_BOOTSTRAP_SEEDS)
         valid_blocks = (
             block_ids is not None
             and len(block_ids) == len(documents)
@@ -1603,7 +1653,7 @@ class SemanticStateService:
                         method=method,
                         topic_count=topic_count,
                         min_df=2,
-                        random_state=42,
+                        random_state=TOPIC_BASE_RANDOM_STATE,
                         evaluation_documents=documents,
                         evaluation_months=months,
                     )
@@ -1685,7 +1735,7 @@ class SemanticStateService:
                     method=method,
                     topic_count=candidate_count,
                     min_df=2,
-                    random_state=42,
+                    random_state=TOPIC_BASE_RANDOM_STATE,
                 )
                 if fit.get("status") != "available":
                     failures.append(
@@ -1725,7 +1775,7 @@ class SemanticStateService:
                 method=method,
                 topic_count=topic_count,
                 min_df=1,
-                random_state=42,
+                random_state=TOPIC_BASE_RANDOM_STATE,
             )
             if fit.get("status") != "available":
                 failures.append(
@@ -1902,7 +1952,7 @@ class SemanticStateService:
                 method=method,
                 topic_count=topic_count,
                 min_df=2,
-                random_state=42,
+                random_state=TOPIC_BASE_RANDOM_STATE,
             )
             for method in ("nmf", "lda")
         }
@@ -3267,7 +3317,7 @@ class SemanticStateService:
                 array,
                 labels,
                 observed,
-                seed=seed + 10_000,
+                seed=seed + CHANGE_POINT_LOCATION_SEED_OFFSET,
             ),
         }
 

@@ -11,6 +11,7 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
   const client = useQueryClient()
   const [representation, setRepresentation] = useState<'tfidf' | 'sentence_embedding'>('tfidf')
   const [featureSetId, setFeatureSetId] = useState('')
+  const [featureRunId, setFeatureRunId] = useState('')
   const [recoveryReportId, setRecoveryReportId] = useState('')
   const [latentStateRecoveryReportId, setLatentStateRecoveryReportId] = useState('')
   const [rollingWindowMonths, setRollingWindowMonths] = useState('')
@@ -29,6 +30,7 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
       return buildSemanticState(corpusId, {
         representation,
         ...(featureSetId.trim() ? { feature_set_id: featureSetId.trim() } : {}),
+        ...(featureRunId.trim() ? { feature_run_id: featureRunId.trim() } : {}),
         ...(recoveryReportId.trim()
           ? { semantic_window_recovery_report_id: recoveryReportId.trim() }
           : {}),
@@ -45,7 +47,10 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
       <select value={representation} onChange={(event) => {
         const next = event.target.value as 'tfidf' | 'sentence_embedding'
         setRepresentation(next)
-        if (next === 'tfidf') setFeatureSetId('')
+        if (next === 'tfidf') {
+          setFeatureSetId('')
+          setFeatureRunId('')
+        }
       }}>
         <option value="tfidf">TF-IDF · отдельная спецификация</option>
         <option value="sentence_embedding">Закреплённый набор embeddings</option>
@@ -53,6 +58,9 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
     </label>
     {representation === 'sentence_embedding' ? <label>ID набора признаков
       <input value={featureSetId} onChange={(event) => setFeatureSetId(event.target.value)} placeholder="UUID или единственный доступный набор" />
+    </label> : null}
+    {representation === 'sentence_embedding' ? <label>ID producer run признаков
+      <input value={featureRunId} onChange={(event) => setFeatureRunId(event.target.value)} placeholder="опционально: точный AnalysisRun производителя" />
     </label> : null}
     <label>ID held-out отчёта LAB-01 · SEM-01
       <input

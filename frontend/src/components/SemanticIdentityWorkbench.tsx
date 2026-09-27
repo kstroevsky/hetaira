@@ -22,13 +22,18 @@ const relationTypes: SemanticIdentityRelationType[] = [
 
 export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
   const queryClient = useQueryClient()
+  const [featureSetId, setFeatureSetId] = useState('')
+  const [featureRunId, setFeatureRunId] = useState('')
   const identityQuery = useQuery({
     queryKey: ['semantic-identity', corpusId],
     queryFn: () => fetchSemanticIdentity(corpusId),
     retry: false,
   })
   const createMutation = useMutation({
-    mutationFn: () => createSemanticIdentityRun(corpusId),
+    mutationFn: () => createSemanticIdentityRun(corpusId, {
+      ...(featureSetId.trim() ? { feature_set_id: featureSetId.trim() } : {}),
+      ...(featureRunId.trim() ? { feature_run_id: featureRunId.trim() } : {}),
+    }),
     onSuccess: (data) => {
       queryClient.setQueryData(['semantic-identity', corpusId], data)
     },
@@ -93,6 +98,20 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
           <MethodTip tip="semanticIdentity" />
         </header>
         <AnalysisPreflight corpusId={corpusId} runType="semantic-identity" />
+        <label>Embedding feature-set ID
+          <input
+            value={featureSetId}
+            onChange={(event) => setFeatureSetId(event.target.value)}
+            placeholder="опционально: точный FeatureSetManifest"
+          />
+        </label>
+        <label>Embedding producer run ID
+          <input
+            value={featureRunId}
+            onChange={(event) => setFeatureRunId(event.target.value)}
+            placeholder="опционально: точный AnalysisRun производителя"
+          />
+        </label>
         <button
           className="primary-button"
           disabled={createMutation.isPending}

@@ -132,6 +132,7 @@ class SemanticStateRunCreate(BaseModel):
         default_factory=SemanticWindowSensitivityCreate
     )
     feature_set_id: str | None = None
+    feature_run_id: str | None = None
     producer: str | None = None
     model_revision: str | None = None
     producer_hash: str | None = None
@@ -143,6 +144,7 @@ class SemanticStateRunCreate(BaseModel):
             raise ValueError("prediction_time must include an explicit timezone")
         selectors = (
             self.feature_set_id,
+            self.feature_run_id,
             self.producer,
             self.model_revision,
             self.producer_hash,
@@ -158,6 +160,7 @@ class SemanticStateRunCreate(BaseModel):
         return FeatureRequirement(
             feature_type="sentence_embedding",
             feature_set_id=self.feature_set_id,
+            feature_run_id=self.feature_run_id,
             producer=self.producer,
             model_revision=self.model_revision,
             producer_hash=self.producer_hash,
@@ -171,6 +174,7 @@ class SemanticIdentityRunCreate(BaseModel):
     foundation_run_id: str | None = None
     linguistic_run_id: str | None = None
     feature_set_id: str | None = None
+    feature_run_id: str | None = None
     producer: str | None = None
     model_revision: str | None = None
     producer_hash: str | None = None
@@ -179,6 +183,7 @@ class SemanticIdentityRunCreate(BaseModel):
     def feature_requirement(self) -> FeatureRequirement | None:
         selectors = (
             self.feature_set_id,
+            self.feature_run_id,
             self.producer,
             self.model_revision,
             self.producer_hash,
@@ -189,6 +194,7 @@ class SemanticIdentityRunCreate(BaseModel):
         return FeatureRequirement(
             feature_type="sentence_embedding",
             feature_set_id=self.feature_set_id,
+            feature_run_id=self.feature_run_id,
             producer=self.producer,
             model_revision=self.model_revision,
             producer_hash=self.producer_hash,

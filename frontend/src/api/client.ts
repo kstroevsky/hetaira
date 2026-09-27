@@ -365,6 +365,7 @@ export function createSemanticIdentityRun(
     foundation_run_id?: string
     linguistic_run_id?: string
     feature_set_id?: string
+    feature_run_id?: string
     producer?: string
     model_revision?: string
     producer_hash?: string

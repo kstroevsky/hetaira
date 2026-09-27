@@ -5,7 +5,13 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 31, "PARTIAL": 6}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 32, "PARTIAL": 5}
+    feature_dependencies = next(record for record in inventory.children if record.id == "RUN-01-B1")
+    assert feature_dependencies.implementation_state == "IMPLEMENTED"
+    assert feature_dependencies.evaluation_state == "UNEVALUATED"
+    assert feature_dependencies.promotion_state == "PROVISIONAL"
+    assert "SemanticStateWorkbench.test.tsx" in feature_dependencies.tests
+    assert "no embedding-to-TF-IDF fallback" in feature_dependencies.configuration
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.implementation_state == "IMPLEMENTED"
@@ -208,7 +214,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert topic_state_lab.evaluation_state == "UNEVALUATED"
     assert topic_state_lab.promotion_state == "PROVISIONAL"
     assert topic_state_lab.audit_ids == ["AUD-13", "AUD-14", "AUD-17", "AUD-18"]
-    assert topic_state_lab.producer == "semantic-state-dynamics@0.16.0"
+    assert topic_state_lab.producer == "semantic-state-dynamics@0.17.0"
     assert "LAB-01-D1" in topic_state_lab.dependencies
     network_lab = next(record for record in inventory.children if record.id == "LAB-05-D1")
     assert network_lab.tranche == "D"

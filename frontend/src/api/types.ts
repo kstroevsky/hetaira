@@ -1269,6 +1269,7 @@ export type SemanticStateArtifact = {
 export type SemanticStateBuildRequest = {
   representation: 'tfidf' | 'sentence_embedding'
   feature_set_id?: string
+  feature_run_id?: string
   prediction_time?: string
   semantic_window_recovery_report_id?: string
   latent_state_recovery_report_id?: string

@@ -27,6 +27,7 @@ class FeatureRequirement(BaseModel):
 
     feature_type: str
     feature_set_id: str | None = None
+    feature_run_id: str | None = None
     producer: str | None = None
     model_revision: str | None = None
     producer_hash: str | None = None
@@ -38,12 +39,23 @@ class FeatureResolution(BaseModel):
     status: Literal["resolved", "unavailable"]
     reason: str | None = None
     manifest_id: str | None = None
+    snapshot_id: str | None = None
+    feature_type: str | None = None
     content_hash: str | None = None
     producer: str | None = None
     model_revision: str | None = None
+    producer_hash: str | None = None
+    producer_run_ids: list[str] = Field(default_factory=list)
+    configuration_hash: str | None = None
+    membership_hash: str | None = None
     coverage_count: int = 0
     missing_count: int = 0
     dimensions: int | None = None
+    dtype: str | None = None
+    normalization: str | None = None
+    truncation: dict = Field(default_factory=dict)
+    language_routing: dict = Field(default_factory=dict)
+    fit_population: dict = Field(default_factory=dict)
     max_input_available_at: datetime | None = None
     input_availability_status: str | None = None
     max_fit_available_at: datetime | None = None
@@ -124,6 +136,26 @@ class FeatureDependencyRegistry:
             if revision_id not in feature_by_revision
         ]
         configuration_hash = self._hash(configuration)
+        prior_identities = list(
+            self.session.scalars(
+                select(FeatureSetManifest).where(
+                    FeatureSetManifest.snapshot_id == snapshot_id,
+                    FeatureSetManifest.feature_type == feature_type,
+                    FeatureSetManifest.producer_hash == producer_hash,
+                )
+            )
+        )
+        if any(
+            manifest.producer != producer
+            or manifest.model_revision != model_revision
+            or manifest.configuration_hash != configuration_hash
+            for manifest in prior_identities
+        ):
+            raise ValueError(
+                "producer hash cannot be reused across producer, model revision, or configuration"
+            )
+        if availability["fit_availability_status"] != NOT_APPLICABLE and not fit_population:
+            raise ValueError("learned feature set requires an explicit fit_population identity")
         producer_run_ids = sorted({feature.run_id for feature in features})
         membership_hash = self._hash(revision_ids)
         content_hash = self._hash(
@@ -232,8 +264,26 @@ class FeatureDependencyRegistry:
                 statement.order_by(FeatureSetManifest.created_at, FeatureSetManifest.id)
             )
         )
+        if requirement.feature_run_id:
+            candidates = [
+                manifest
+                for manifest in candidates
+                if requirement.feature_run_id in manifest.producer_run_ids
+            ]
         if not candidates:
             return FeatureResolution(status="unavailable", reason="requested_feature_set_not_found")
+        incomplete = [
+            manifest
+            for manifest in candidates
+            if not self._producer_runs_completed(manifest.producer_run_ids)
+        ]
+        candidates = [manifest for manifest in candidates if manifest not in incomplete]
+        if not candidates:
+            return FeatureResolution(
+                status="unavailable",
+                reason="feature_set_producer_run_not_completed",
+                candidate_manifest_ids=[manifest.id for manifest in incomplete],
+            )
         if len(candidates) > 1:
             return FeatureResolution(
                 status="unavailable",
@@ -280,6 +330,14 @@ class FeatureDependencyRegistry:
                         reason=reason,
                     )
         return self._resolution(manifest, status="resolved")
+
+    def _producer_runs_completed(self, run_ids: list[str]) -> bool:
+        if not run_ids:
+            return False
+        runs = list(
+            self.session.scalars(select(AnalysisRun).where(AnalysisRun.id.in_(run_ids)))
+        )
+        return len(runs) == len(set(run_ids)) and all(run.status == "completed" for run in runs)
 
     def _as_of_feature_summary(
         self,
@@ -395,12 +453,23 @@ class FeatureDependencyRegistry:
             status=status,
             reason=reason,
             manifest_id=manifest.id,
+            snapshot_id=manifest.snapshot_id,
+            feature_type=manifest.feature_type,
             content_hash=manifest.content_hash,
             producer=manifest.producer,
             model_revision=manifest.model_revision,
+            producer_hash=manifest.producer_hash,
+            producer_run_ids=list(manifest.producer_run_ids),
+            configuration_hash=manifest.configuration_hash,
+            membership_hash=manifest.membership_hash,
             coverage_count=manifest.coverage_count,
             missing_count=manifest.missing_count,
             dimensions=manifest.dimensions,
+            dtype=manifest.dtype,
+            normalization=manifest.normalization,
+            truncation=dict(manifest.truncation),
+            language_routing=dict(manifest.language_routing),
+            fit_population=dict(manifest.fit_population),
             max_input_available_at=available.get(
                 "max_input_available_at", manifest.max_input_available_at
             ),

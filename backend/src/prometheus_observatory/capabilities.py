@@ -224,15 +224,27 @@ def capability_inventory() -> CapabilityInventory:
             implementation_evidence=[
                 "feature_dependencies.py",
                 "a31b7c9d2e40",
-                "semantic_state.py@0.2.0",
+                "semantic_state.py@0.17.0",
+                "semantic_identity.py@0.3.0",
+                "SemanticStateWorkbench.tsx",
+                "SemanticIdentityWorkbench.tsx",
             ],
-            tests=["test_feature_dependencies.py", "test_semantic_state.py"],
+            tests=[
+                "test_feature_dependencies.py",
+                "test_semantic_state.py",
+                "SemanticStateWorkbench.test.tsx",
+                "SemanticIdentityWorkbench.test.tsx",
+            ],
             producer="hetaira.feature-set-manifest.v1",
-            configuration="exact completed feature set or explicit TF-IDF specification",
+            configuration=(
+                "exact completed feature set or producer run; immutable producer/model/config, "
+                "coverage/membership/fit-population identity; explicit TF-IDF specification; "
+                "no embedding-to-TF-IDF fallback"
+            ),
             dependencies=[],
             tranche="B",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,
@@ -802,7 +814,7 @@ def capability_inventory() -> CapabilityInventory:
                 "human grouping can union identity."
             ),
             implementation_evidence=[
-                "semantic_identity.py@0.2.0",
+                "semantic_identity.py@0.3.0",
                 "SemanticIdentityWorkbench.tsx",
                 "ConceptMention",
                 "ConceptCluster",
@@ -814,7 +826,7 @@ def capability_inventory() -> CapabilityInventory:
                 "POST /api/semantic-identity/candidates/{candidate_id}/reviews",
             ],
             tests=["test_semantic_identity.py"],
-            producer="semantic-identity@0.2.0",
+            producer="semantic-identity@0.3.0",
             configuration=(
                 "versioned exact proposition key preserves predicate arguments, resolved "
                 "referents/context, attribution, negation, modality, time and numeric qualifiers; "
@@ -1393,7 +1405,7 @@ def capability_inventory() -> CapabilityInventory:
                 "test_recovery_lab.py",
                 "SemanticStateWorkbench.test.tsx",
             ],
-            producer="semantic-state-dynamics@0.16.0",
+            producer="semantic-state-dynamics@0.17.0",
             configuration=(
                 "conversation-block topic bootstrap plus aligned seed/k/preprocessing sensitivity, "
                 "explicit NMF/LDA disagreement and baseline-failure coverage; "

@@ -207,6 +207,54 @@ it('shows resource preflight before creating a semantic identity run', async () 
   expect(await screen.findByLabelText('Оценка ресурсов анализа')).toHaveTextContent('12 сообщений')
 })
 
+it('submits exact embedding dependency selectors when creating semantic identity', async () => {
+  const requests: Array<{ url: string; init?: RequestInit }> = []
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    requests.push({ url, init })
+    if (url.endsWith('/api/corpora/c1/semantic-identity') && !init?.method) {
+      return new Response('not found', { status: 404 })
+    }
+    if (url.endsWith('/api/corpora/c1/analysis-preflight/semantic-identity')) {
+      return new Response(JSON.stringify({
+        execution_class: 'SMALL-N RESEARCH', allowed: true, refusal_reason: null,
+        snapshot_id: 'snapshot-1', snapshot_manifest_hash: 'a'.repeat(64),
+        estimated_input: { units: 1, unit: 'messages', messages: 1, snapshot_messages: 1, text_codepoints: 1, text_bytes_upper_bound: 4, basis: 'test' },
+        estimated_output: { rows: 1, rows_per_input_assumption: 1, input_unit: 'messages', rows_per_message_assumption: 1, bytes: 1, bytes_per_row_assumption: 1, basis: 'test' },
+        peak_memory_strategy: 'test', configured_resource_caps: {}, bounded_state: {}, benchmark_status: 'cap_enforced',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (url.endsWith('/api/corpora/c1/semantic-identity-runs') && init?.method === 'POST') {
+      return new Response('fixture stops after request capture', { status: 422 })
+    }
+    return new Response('not found', { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <SemanticIdentityWorkbench corpusId="c1" />
+    </QueryClientProvider>,
+  )
+
+  fireEvent.change(await screen.findByLabelText('Embedding feature-set ID'), {
+    target: { value: 'feature-set-1' },
+  })
+  fireEvent.change(screen.getByLabelText('Embedding producer run ID'), {
+    target: { value: 'feature-run-1' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Построить identity run' }))
+
+  await waitFor(() => {
+    const request = requests.find((item) => item.url.endsWith('/semantic-identity-runs'))
+    expect(request).toBeDefined()
+    expect(JSON.parse(String(request?.init?.body))).toEqual({
+      feature_set_id: 'feature-set-1',
+      feature_run_id: 'feature-run-1',
+    })
+  })
+})
+
 function signal(method: string, rawSimilarity: number) {
   return {
     status: 'available',

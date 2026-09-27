@@ -57,7 +57,7 @@ from .ontology import (
 from .payload_storage import ImmutablePayloadStorage
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "semantic-identity@0.2.0"
+ANALYSIS_VERSION = "semantic-identity@0.3.0"
 PROPOSITION_EXACT_KEY_VERSION = "proposition-exact-identity@0.1.0"
 CONCEPT_EXACT_KEY_VERSION = "concept-exact-identity@0.1.0"
 CANDIDATE_POLICY_VERSION = "semantic-neighborhood-candidates@0.1.0"
