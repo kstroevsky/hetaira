@@ -881,6 +881,76 @@ class SourceCompletenessProfile(Base, Timestamped):
     )
 
 
+class OpportunitySet(Base, Timestamped):
+    __tablename__ = "opportunity_sets"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="RESTRICT"), index=True
+    )
+    estimand: Mapped[str] = mapped_column(String(80), index=True)
+    policy: Mapped[str] = mapped_column(String(120), index=True)
+    policy_version: Mapped[str] = mapped_column(String(80), index=True)
+    configuration: Mapped[dict[str, Any]] = mapped_column(JSON)
+    observation_profile_ids: Mapped[dict[str, str]] = mapped_column(JSON)
+    observation_profile_hashes: Mapped[dict[str, str]] = mapped_column(JSON)
+    risk_set_count: Mapped[int] = mapped_column(Integer)
+    resolved_sender_event_count: Mapped[int] = mapped_column(Integer)
+    response_opportunity_count: Mapped[int] = mapped_column(Integer)
+    choice_informative_count: Mapped[int] = mapped_column(Integer)
+    observed_receiver_mismatch_count: Mapped[int] = mapped_column(Integer)
+    excluded_observed_event_count: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(24), default="completed", index=True)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+
+
+class RiskSet(Base, Timestamped):
+    __tablename__ = "risk_sets"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    opportunity_set_id: Mapped[str] = mapped_column(
+        ForeignKey("opportunity_sets.id", ondelete="RESTRICT"), index=True
+    )
+    ordinal: Mapped[int] = mapped_column(Integer)
+    event_message_id: Mapped[str] = mapped_column(
+        ForeignKey("messages.id", ondelete="RESTRICT"), index=True
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("conversations.id", ondelete="RESTRICT"), index=True
+    )
+    event_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    sender_id: Mapped[str | None] = mapped_column(ForeignKey("participants.id"), index=True)
+    observed_relation_id: Mapped[str | None] = mapped_column(
+        ForeignKey("response_relations.id", ondelete="RESTRICT"), index=True
+    )
+    observed_target_message_id: Mapped[str | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="RESTRICT"), index=True
+    )
+    observed_receiver_id: Mapped[str | None] = mapped_column(
+        ForeignKey("participants.id"), index=True
+    )
+    eligible_receiver_ids: Mapped[list[str]] = mapped_column(JSON)
+    eligible_receiver_count: Mapped[int] = mapped_column(Integer)
+    eligibility_basis: Mapped[str] = mapped_column(String(120), index=True)
+    event_status: Mapped[str] = mapped_column(String(64), index=True)
+    exclusion_reason: Mapped[str | None] = mapped_column(String(120), index=True)
+    observed_receiver_mismatch: Mapped[bool] = mapped_column(Boolean, default=False)
+    response_opportunity: Mapped[bool] = mapped_column(Boolean, default=False)
+    choice_informative: Mapped[bool] = mapped_column(Boolean, default=False)
+    stable_order_key: Mapped[dict[str, Any]] = mapped_column(JSON)
+    uncertainty: Mapped[dict[str, Any]] = mapped_column(JSON)
+    __table_args__ = (
+        UniqueConstraint(
+            "opportunity_set_id",
+            "ordinal",
+            name="uq_risk_set_opportunity_ordinal",
+        ),
+        UniqueConstraint(
+            "opportunity_set_id",
+            "event_message_id",
+            name="uq_risk_set_opportunity_event",
+        ),
+    )
+
+
 class ModelInvocation(Base, Timestamped):
     __tablename__ = "model_invocations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -1011,6 +1081,8 @@ IMMUTABLE_MODELS = (
     PopulationManifest,
     ObservationWindow,
     SourceCompletenessProfile,
+    OpportunitySet,
+    RiskSet,
     ExecutionEnvironmentManifest,
     SegmentationRun,
     SegmentationSession,

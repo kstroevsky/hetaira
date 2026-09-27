@@ -33,6 +33,7 @@ from .object_store import ContentAddressedStore
 from .observation import ObservationCompletenessService
 from .observatory import ObservatoryBuilder
 from .ontology import PrivacyPolicy
+from .opportunities import OpportunityPolicy, OpportunityService
 from .populations import PopulationManifestService
 from .reasoning_graph import ReasoningGraphService
 from .research_planner import AnalysisPlan, BoundedPlannerRuntime
@@ -54,10 +55,13 @@ from .schemas import (
     MicroscopeResponse,
     ObservationArtifactsRead,
     ObservationProfilesCreate,
+    OpportunitySetCreate,
+    OpportunitySetRead,
     PopulationManifestCreate,
     PopulationManifestRead,
     PopulationPageRead,
     ReasoningRunCreate,
+    RiskSetPageRead,
     RunRead,
     SegmentationRunCreate,
     SegmentationRunRead,
@@ -272,6 +276,63 @@ def get_source_completeness_profile(
         return ObservationCompletenessService(session).payload(profile_id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/opportunity-sets",
+    response_model=OpportunitySetRead,
+    status_code=201,
+)
+def build_opportunity_set(
+    corpus_id: str,
+    payload: OpportunitySetCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    service = OpportunityService(session)
+    try:
+        opportunity_set = service.build_for_corpus(
+            corpus_id,
+            snapshot_id=payload.snapshot_id,
+            policy=OpportunityPolicy(
+                recent_activity_seconds=payload.recent_activity_seconds
+            ),
+        )
+        session.commit()
+        return service.payload(opportunity_set.id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get("/opportunity-sets/{opportunity_set_id}", response_model=OpportunitySetRead)
+def get_opportunity_set(
+    opportunity_set_id: str, session: Session = Depends(get_session)
+) -> dict:
+    try:
+        return OpportunityService(session).payload(opportunity_set_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+
+
+@router.get(
+    "/opportunity-sets/{opportunity_set_id}/risk-sets",
+    response_model=RiskSetPageRead,
+)
+def get_risk_sets(
+    opportunity_set_id: str,
+    after_ordinal: int | None = None,
+    limit: int = 100,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return OpportunityService(session).page_risk_sets(
+            opportunity_set_id, after_ordinal=after_ordinal, limit=limit
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("/corpora", response_model=list[CorpusRead])

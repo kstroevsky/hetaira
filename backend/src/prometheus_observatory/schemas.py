@@ -155,6 +155,35 @@ class ObservationArtifactsRead(BaseModel):
     profile: SourceCompletenessProfileRead
 
 
+class OpportunitySetCreate(BaseModel):
+    snapshot_id: str | None = None
+    recent_activity_seconds: int | None = Field(default=None, ge=1)
+
+
+class OpportunitySetRead(BaseModel):
+    id: str
+    snapshot_id: str
+    estimand: str
+    policy: str
+    policy_version: str
+    configuration: dict[str, Any]
+    observation_profile_ids: dict[str, str]
+    observation_profile_hashes: dict[str, str]
+    risk_set_count: int
+    resolved_sender_event_count: int
+    response_opportunity_count: int
+    choice_informative_count: int
+    observed_receiver_mismatch_count: int
+    excluded_observed_event_count: int
+    status: str
+    content_hash: str
+
+
+class RiskSetPageRead(BaseModel):
+    items: list[dict[str, Any]]
+    next_cursor: int | None
+
+
 class CorpusCreate(BaseModel):
     name: str = Field(min_length=1, max_length=240)
     language: str = "ru"
