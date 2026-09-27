@@ -2355,6 +2355,7 @@ class ConversationGraphService:
             .where(
                 CorpusSnapshot.corpus_id == corpus_id,
                 AnalysisRun.run_type == "conversation-graph",
+                AnalysisRun.status == "completed",
             )
         )
         if run_id:

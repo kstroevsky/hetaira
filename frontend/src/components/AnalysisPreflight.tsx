@@ -30,6 +30,10 @@ export function AnalysisPreflight({
   })
   if (!query.data) return null
   const preflight = query.data
+  const inputCount = preflight.estimated_input.messages ?? preflight.estimated_input.units
+  const inputLabel = preflight.estimated_input.unit === 'messages'
+    ? 'сообщений'
+    : preflight.estimated_input.unit.replaceAll('_', ' ')
   return (
     <aside
       className={`analysis-preflight ${preflight.allowed ? '' : 'blocked'}`}
@@ -39,7 +43,7 @@ export function AnalysisPreflight({
       <div>
         <strong>{preflight.execution_class}</strong>
         <span>
-          {integer.format(preflight.estimated_input.messages)} сообщений · вход ≤{' '}
+          {integer.format(inputCount)} {inputLabel} · вход ≤{' '}
           {bytes.format(preflight.estimated_input.text_bytes_upper_bound)} B · выход ≈{' '}
           {integer.format(preflight.estimated_output.rows)} строк /{' '}
           {bytes.format(preflight.estimated_output.bytes)} B

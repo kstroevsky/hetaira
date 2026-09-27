@@ -1,8 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Braces, Play } from 'lucide-react'
+import { Braces, PauseCircle, Play, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
 
-import { createLinguisticRun, fetchMessageLinguistics } from '../api/client'
+import {
+  cancelLinguisticRun,
+  createLinguisticRun,
+  fetchLinguisticRun,
+  fetchMessageLinguistics,
+  resumeLinguisticRun,
+} from '../api/client'
 import type { LinguisticAnnotation, MessageItem } from '../api/types'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
@@ -103,6 +109,7 @@ export function LinguisticWorkbench({
 }: LinguisticWorkbenchProps) {
   const client = useQueryClient()
   const [selectedMessageId, setSelectedMessageId] = useState(initialMessageId)
+  const [activeRunId, setActiveRunId] = useState('')
   const effectiveMessageId = selectedMessageId || initialMessageId || messages[0]?.id || ''
   const analysisQuery = useQuery({
     queryKey: ['message-linguistics', corpusId, effectiveMessageId],
@@ -110,12 +117,40 @@ export function LinguisticWorkbench({
     enabled: Boolean(effectiveMessageId),
     retry: false,
   })
+  const activeRunQuery = useQuery({
+    queryKey: ['linguistic-run', activeRunId],
+    queryFn: () => fetchLinguisticRun(activeRunId),
+    enabled: Boolean(activeRunId),
+    refetchInterval: (query) => {
+      const status = query.state.data?.status
+      return status && ['completed', 'failed', 'cancelled'].includes(status) ? false : 500
+    },
+  })
+  const resumeRun = useMutation({
+    mutationFn: (runId: string) => resumeLinguisticRun(runId),
+    onSuccess: async (run) => {
+      client.setQueryData(['linguistic-run', run.id], run)
+      if (run.status === 'completed') {
+        await client.invalidateQueries({ queryKey: ['message-linguistics', corpusId] })
+        setActiveRunId('')
+      }
+    },
+  })
+  const cancelRun = useMutation({
+    mutationFn: (runId: string) => cancelLinguisticRun(runId),
+    onSuccess: (run) => client.setQueryData(['linguistic-run', run.id], run),
+  })
   const createRun = useMutation({
-    mutationFn: () => createLinguisticRun(corpusId),
-    onSuccess: () => client.invalidateQueries({ queryKey: ['message-linguistics', corpusId] }),
+    mutationFn: () => createLinguisticRun(corpusId, false),
+    onSuccess: (run) => {
+      setActiveRunId(run.id)
+      client.setQueryData(['linguistic-run', run.id], run)
+      resumeRun.mutate(run.id)
+    },
   })
 
   if (analysisQuery.error && !analysisQuery.data) {
+    const activeRun = activeRunQuery.data
     return (
       <main className="linguistic-empty" aria-label="Лингвистический анализ">
         <Braces aria-hidden="true" />
@@ -125,9 +160,35 @@ export function LinguisticWorkbench({
           языковые маркеры и неопределённые кандидаты кореференции.
         </p>
         <AnalysisPreflight corpusId={corpusId} runType="linguistic-analysis" />
-        <button type="button" onClick={() => createRun.mutate()} disabled={createRun.isPending}>
+        {activeRun ? (
+          <section className="graph-run-card" aria-label="Прогресс лингвистического анализа">
+            <strong>{activeRun.status}</strong>
+            <span>{Math.round(activeRun.progress * 100)}%</span>
+            <button
+              type="button"
+              onClick={() => resumeRun.mutate(activeRun.id)}
+              disabled={activeRun.status === 'completed' || resumeRun.isPending}
+            >
+              <RotateCcw /> Продолжить
+            </button>
+            <button
+              type="button"
+              onClick={() => cancelRun.mutate(activeRun.id)}
+              disabled={['completed', 'cancelled', 'failed'].includes(activeRun.status)}
+            >
+              <PauseCircle /> Остановить
+            </button>
+          </section>
+        ) : null}
+        <button
+          type="button"
+          onClick={() => createRun.mutate()}
+          disabled={createRun.isPending || Boolean(activeRunId)}
+        >
           <Play /> {createRun.isPending ? 'Анализируем…' : 'Запустить анализ'}
         </button>
+        {resumeRun.error ? <p>{String(resumeRun.error)}</p> : null}
+        {cancelRun.error ? <p>{String(cancelRun.error)}</p> : null}
       </main>
     )
   }
@@ -156,7 +217,7 @@ export function LinguisticWorkbench({
           <p>{analysis.guardrail}</p>
         </div>
         <div>
-          <strong>{analysis.run.status}</strong>
+          <strong>{analysis.run.status} · {Math.round(analysis.run.progress * 100)}%</strong>
           <small>локальный parser: {parserTask?.status ?? '—'}</small>
         </div>
       </header>

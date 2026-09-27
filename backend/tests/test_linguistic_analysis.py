@@ -17,7 +17,7 @@ from prometheus_observatory.model_gateway import (
     LocalLinguisticAnalysisAdapter,
     ModelPolicy,
 )
-from prometheus_observatory.models import Annotation, Corpus, Message, MessageRevision
+from prometheus_observatory.models import AnalysisRun, Annotation, Corpus, Message, MessageRevision
 from prometheus_observatory.object_store import ContentAddressedStore
 
 
@@ -311,6 +311,31 @@ def test_linguistic_run_can_cancel_and_resume_from_its_checkpoint(
     assert service.cancel(run.id).status == "cancelled"
     assert service.resume(run.id).status == "completed"
     assert service.create(corpus.id, include_local_parser=False).id == run.id
+
+
+def test_default_linguistic_artifact_never_publishes_incomplete_run(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus = import_linguistic_fixture(db_session, tmp_path)
+    service = LinguisticAnalysisService(db_session)
+    completed = service.create(corpus.id, include_local_parser=False)
+    message = db_session.scalar(select(Message).order_by(Message.external_id))
+    assert message is not None
+
+    incomplete = AnalysisRun(
+        snapshot_id=completed.snapshot_id,
+        run_type="linguistic-analysis",
+        status="cancelled",
+        progress=0.5,
+        configuration={"fingerprint": "incomplete"},
+    )
+    db_session.add(incomplete)
+    db_session.commit()
+
+    published = service.message_analysis(corpus.id, message.id)
+    assert published["run"]["id"] == completed.id
+    with pytest.raises(LookupError, match="linguistic analysis run not found"):
+        service.message_analysis(corpus.id, message.id, run_id=incomplete.id)
 
 
 def test_pinned_local_parser_output_is_validated_and_persisted(

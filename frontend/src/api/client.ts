@@ -227,17 +227,22 @@ export function fetchEpisodeMicroscope(
 export function createConversationGraphRun(
   corpusId: string,
   includeEncoder = true,
+  execute = true,
 ): Promise<ConversationGraphRun> {
   return request(`/api/corpora/${corpusId}/conversation-graph-runs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       include_encoder: includeEncoder,
-      execute: true,
+      execute,
       candidate_limit: 40,
       result_limit: 5,
     }),
   })
+}
+
+export function fetchConversationGraphRun(runId: string): Promise<ConversationGraphRun> {
+  return request(`/api/conversation-graph-runs/${runId}`)
 }
 
 export function fetchConversationGraph(
@@ -291,12 +296,27 @@ export function fetchConversationMessages(
   )
 }
 
-export function createLinguisticRun(corpusId: string): Promise<ConversationGraphRun> {
+export function createLinguisticRun(
+  corpusId: string,
+  execute = true,
+): Promise<ConversationGraphRun> {
   return request(`/api/corpora/${corpusId}/linguistic-runs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ include_local_parser: true, execute: true }),
+    body: JSON.stringify({ include_local_parser: true, execute }),
   })
+}
+
+export function fetchLinguisticRun(runId: string): Promise<ConversationGraphRun> {
+  return request(`/api/linguistic-runs/${runId}`)
+}
+
+export function cancelLinguisticRun(runId: string): Promise<ConversationGraphRun> {
+  return request(`/api/linguistic-runs/${runId}/cancel`, { method: 'POST' })
+}
+
+export function resumeLinguisticRun(runId: string): Promise<ConversationGraphRun> {
+  return request(`/api/linguistic-runs/${runId}/resume`, { method: 'POST' })
 }
 
 export function fetchMessageLinguistics(

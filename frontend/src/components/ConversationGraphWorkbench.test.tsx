@@ -93,3 +93,72 @@ it('keeps deterministic reply features inspectable and unavailable dependencies 
   expect(screen.getByText('pinned_per_message_topic_feature_contract_not_defined')).toBeVisible()
   expect(screen.getByText(/uncertainty PROVISIONAL · endpoint NO_LINK_ALLOWED/)).toBeVisible()
 })
+
+it('creates a durable graph run before execution and exposes live progress', async () => {
+  const pendingRun = {
+    id: 'graph-run-ops', snapshot_id: 'snapshot-1', run_type: 'conversation-graph',
+    status: 'pending', progress: 0, configuration: {}, started_at: null, completed_at: null,
+    error: null, tasks: [],
+  }
+  const runningRun = { ...pendingRun, status: 'running', progress: 0.6 }
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/analysis-preflight/')) {
+      return new Response(JSON.stringify({
+        execution_class: 'STREAMING', allowed: true, refusal_reason: null,
+        snapshot_id: 'snapshot-1', snapshot_manifest_hash: 'manifest',
+        estimated_input: {
+          units: 100, unit: 'messages', messages: 100, snapshot_messages: 100,
+          text_codepoints: 1000, text_bytes_upper_bound: 4000, basis: 'snapshot',
+        },
+        estimated_output: {
+          rows: 800, rows_per_input_assumption: 8, input_unit: 'messages',
+          rows_per_message_assumption: 8, bytes: 819200, bytes_per_row_assumption: 1024,
+          basis: 'heuristic',
+        },
+        peak_memory_strategy: 'bounded batches', configured_resource_caps: {}, bounded_state: {},
+        benchmark_status: 'verified',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (url.includes('/annotation-sets')) {
+      return new Response(JSON.stringify([]), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (url.endsWith('/conversation-graph-runs/graph-run-ops/resume')) {
+      return new Response(JSON.stringify(runningRun), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (url.endsWith('/conversation-graph-runs') && init?.method === 'POST') {
+      expect(JSON.parse(String(init.body))).toMatchObject({ execute: false })
+      return new Response(JSON.stringify(pendingRun), {
+        status: 201, headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (url.endsWith('/conversation-graph-runs/graph-run-ops')) {
+      return new Response(JSON.stringify(runningRun), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (url.includes('/conversation-graph')) {
+      return new Response(JSON.stringify({ detail: 'not found' }), {
+        status: 404, headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    throw new Error(`unexpected request: ${url}`)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <ConversationGraphWorkbench corpusId="c1" onOpenEvidence={() => undefined} />
+    </QueryClientProvider>,
+  )
+
+  fireEvent.click(await screen.findByRole('button', { name: /Построить граф/ }))
+  const progress = await screen.findByRole('region', { name: 'Прогресс графового анализа' })
+  expect(progress).toHaveTextContent('running')
+  expect(progress).toHaveTextContent('60%')
+  expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/graph-run-ops/resume'))).toBe(true)
+})

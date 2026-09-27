@@ -1315,6 +1315,7 @@ class LinguisticAnalysisService:
             .where(
                 CorpusSnapshot.corpus_id == corpus_id,
                 AnalysisRun.run_type == "linguistic-analysis",
+                AnalysisRun.status == "completed",
             )
         )
         if run_id:

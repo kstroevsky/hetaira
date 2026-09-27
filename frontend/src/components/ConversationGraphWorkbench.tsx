@@ -9,6 +9,7 @@ import {
   fetchAnnotationSets,
   fetchConversationGraph,
   fetchConversationGraphEvaluation,
+  fetchConversationGraphRun,
   resumeConversationGraphRun,
   reviewManualAnnotation,
 } from '../api/client'
@@ -94,6 +95,7 @@ export function ConversationGraphWorkbench({
   const client = useQueryClient()
   const [selectedMessageId, setSelectedMessageId] = useState('')
   const [reviewer, setReviewer] = useState('local-reviewer')
+  const [activeRunId, setActiveRunId] = useState('')
   const graphQuery = useQuery({
     queryKey: ['conversation-graph', corpusId, selectedMessageId],
     queryFn: () => fetchConversationGraph(corpusId, selectedMessageId || undefined),
@@ -107,17 +109,36 @@ export function ConversationGraphWorkbench({
     (item) => item.sampling_spec?.judgment_protocol === 'single_final_reference_v1',
   )
   const refresh = () => client.invalidateQueries({ queryKey: ['conversation-graph', corpusId] })
-  const createRun = useMutation({
-    mutationFn: () => createConversationGraphRun(corpusId, true),
-    onSuccess: refresh,
+  const activeRunQuery = useQuery({
+    queryKey: ['conversation-graph-run', activeRunId],
+    queryFn: () => fetchConversationGraphRun(activeRunId),
+    enabled: Boolean(activeRunId),
+    refetchInterval: (query) => {
+      const status = query.state.data?.status
+      return status && ['completed', 'failed', 'cancelled'].includes(status) ? false : 500
+    },
   })
   const cancelRun = useMutation({
     mutationFn: (runId: string) => cancelConversationGraphRun(runId),
-    onSuccess: refresh,
+    onSuccess: (run) => client.setQueryData(['conversation-graph-run', run.id], run),
   })
   const resumeRun = useMutation({
     mutationFn: (runId: string) => resumeConversationGraphRun(runId),
-    onSuccess: refresh,
+    onSuccess: async (run) => {
+      client.setQueryData(['conversation-graph-run', run.id], run)
+      if (run.status === 'completed') {
+        await refresh()
+        setActiveRunId('')
+      }
+    },
+  })
+  const createRun = useMutation({
+    mutationFn: () => createConversationGraphRun(corpusId, true, false),
+    onSuccess: (run) => {
+      setActiveRunId(run.id)
+      client.setQueryData(['conversation-graph-run', run.id], run)
+      resumeRun.mutate(run.id)
+    },
   })
   const review = useMutation({
     mutationFn: ({ annotationId, decision }: {
@@ -146,6 +167,7 @@ export function ConversationGraphWorkbench({
     return <main className="conversation-graph-empty">Загружаем граф диалога…</main>
   }
   if (graphQuery.error && !run) {
+    const activeRun = activeRunQuery.data
     return (
       <main className="conversation-graph-empty" aria-label="Граф диалога">
         <GitFork aria-hidden="true" />
@@ -155,10 +177,36 @@ export function ConversationGraphWorkbench({
           дискурсивные связи останутся отдельными и будут привязаны к ревизиям сообщений.
         </p>
         <AnalysisPreflight corpusId={corpusId} runType="conversation-graph" includeEncoder />
-        <button type="button" onClick={() => createRun.mutate()} disabled={createRun.isPending}>
+        {activeRun ? (
+          <section className="graph-run-card" aria-label="Прогресс графового анализа">
+            <strong>{activeRun.status}</strong>
+            <span>{Math.round(activeRun.progress * 100)}%</span>
+            <button
+              type="button"
+              onClick={() => resumeRun.mutate(activeRun.id)}
+              disabled={activeRun.status === 'completed' || resumeRun.isPending}
+            >
+              <RotateCcw /> Продолжить
+            </button>
+            <button
+              type="button"
+              onClick={() => cancelRun.mutate(activeRun.id)}
+              disabled={['completed', 'cancelled', 'failed'].includes(activeRun.status)}
+            >
+              <PauseCircle /> Остановить
+            </button>
+          </section>
+        ) : null}
+        <button
+          type="button"
+          onClick={() => createRun.mutate()}
+          disabled={createRun.isPending || Boolean(activeRunId)}
+        >
           <Play aria-hidden="true" /> {createRun.isPending ? 'Анализируем…' : 'Построить граф'}
         </button>
         {createRun.error ? <strong className="annotation-error">{String(createRun.error)}</strong> : null}
+        {resumeRun.error ? <strong className="annotation-error">{String(resumeRun.error)}</strong> : null}
+        {cancelRun.error ? <strong className="annotation-error">{String(cancelRun.error)}</strong> : null}
       </main>
     )
   }

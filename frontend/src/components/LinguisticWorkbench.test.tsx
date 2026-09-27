@@ -65,3 +65,70 @@ it('shows heuristic language routing and inspectable morphology alternatives', a
   expect(screen.getByText('pymorphy_rank_score_not_calibrated_probability')).toBeVisible()
   expect(screen.getByText(/замокнуть/)).toBeVisible()
 })
+
+it('starts a durable run before execution and exposes live progress controls', async () => {
+  const messages: MessageItem[] = [{
+    id: 'm1', external_id: '1', sender_id: 'p1', sender_name: 'Анна', sender_initials: 'А',
+    sent_at: '2026-01-01T10:00:00Z', text: 'Тест', reply_count: 0, selected: true,
+  }]
+  const pendingRun = {
+    id: 'run-ops', snapshot_id: 'snapshot-1', run_type: 'linguistic-analysis', status: 'pending',
+    progress: 0, configuration: {}, started_at: null, completed_at: null, error: null, tasks: [],
+  }
+  const runningRun = { ...pendingRun, status: 'running', progress: 0.45 }
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/analysis-preflight/')) {
+      return new Response(JSON.stringify({
+        execution_class: 'STREAMING', allowed: true, refusal_reason: null,
+        snapshot_id: 'snapshot-1', snapshot_manifest_hash: 'manifest',
+        estimated_input: {
+          units: 100, unit: 'messages', messages: 100, snapshot_messages: 100,
+          text_codepoints: 1000, text_bytes_upper_bound: 4000, basis: 'snapshot',
+        },
+        estimated_output: {
+          rows: 600, rows_per_input_assumption: 6, input_unit: 'messages',
+          rows_per_message_assumption: 6, bytes: 614400, bytes_per_row_assumption: 1024,
+          basis: 'heuristic',
+        },
+        peak_memory_strategy: 'bounded batches', configured_resource_caps: {}, bounded_state: {},
+        benchmark_status: 'verified',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (url.endsWith('/linguistic-runs/run-ops/resume')) {
+      return new Response(JSON.stringify(runningRun), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (url.endsWith('/linguistic-runs') && init?.method === 'POST') {
+      expect(JSON.parse(String(init.body))).toMatchObject({ execute: false })
+      return new Response(JSON.stringify(pendingRun), {
+        status: 201, headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (url.endsWith('/linguistic-runs/run-ops')) {
+      return new Response(JSON.stringify(runningRun), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (url.includes('/messages/m1/linguistics')) {
+      return new Response(JSON.stringify({ detail: 'not found' }), {
+        status: 404, headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    throw new Error(`unexpected request: ${url}`)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <LinguisticWorkbench corpusId="c1" messages={messages} initialMessageId="m1" onOpenEvidence={() => undefined} />
+    </QueryClientProvider>,
+  )
+
+  fireEvent.click(await screen.findByRole('button', { name: /Запустить анализ/ }))
+  const progress = await screen.findByRole('region', { name: 'Прогресс лингвистического анализа' })
+  expect(progress).toHaveTextContent('running')
+  expect(progress).toHaveTextContent('45%')
+  expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/run-ops/resume'))).toBe(true)
+})

@@ -20,6 +20,7 @@ from prometheus_observatory.model_gateway import (
     ModelPolicy,
 )
 from prometheus_observatory.models import (
+    AnalysisRun,
     AnalysisTask,
     Annotation,
     AnnotationReview,
@@ -424,6 +425,29 @@ def test_graph_run_can_cancel_before_execution_and_resume_idempotently(
         task.status in {"completed", "disabled"}
         for task in db_session.scalars(select(AnalysisTask).where(AnalysisTask.run_id == run.id))
     )
+
+
+def test_default_graph_artifact_never_publishes_incomplete_run(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus = imported_corpus(db_session, tmp_path)
+    service = ConversationGraphService(db_session)
+    completed = service.create(corpus.id, include_encoder=False)
+
+    incomplete = AnalysisRun(
+        snapshot_id=completed.snapshot_id,
+        run_type="conversation-graph",
+        status="failed",
+        progress=0.5,
+        configuration={"fingerprint": "incomplete"},
+    )
+    db_session.add(incomplete)
+    db_session.commit()
+
+    published = service.graph(corpus.id)
+    assert published["run"]["id"] == completed.id
+    with pytest.raises(LookupError, match="conversation graph run not found"):
+        service.graph(corpus.id, run_id=incomplete.id)
 
 
 def test_machine_graph_proposal_accepts_human_review_without_becoming_gold(

@@ -2106,7 +2106,9 @@ export type AnalysisPreflight = {
   snapshot_id: string
   snapshot_manifest_hash: string
   estimated_input: {
-    messages: number
+    units: number
+    unit: string
+    messages: number | null
     snapshot_messages: number
     text_codepoints: number
     text_bytes_upper_bound: number
@@ -2114,7 +2116,9 @@ export type AnalysisPreflight = {
   }
   estimated_output: {
     rows: number
-    rows_per_message_assumption: number
+    rows_per_input_assumption: number
+    input_unit: string
+    rows_per_message_assumption: number | null
     bytes: number
     bytes_per_row_assumption: number
     basis: string
