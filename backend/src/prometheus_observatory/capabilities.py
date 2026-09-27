@@ -753,7 +753,7 @@ def capability_inventory() -> CapabilityInventory:
                 "identity and LAB-01-gated support eligibility."
             ),
             implementation_evidence=[
-                "semantic_state.py@0.14.0",
+                "semantic_state.py@0.15.0",
                 "recovery_lab.py@0.3.0 semantic_change_apd",
                 "SemanticStateWorkbench.tsx",
                 "MethodTip.tsx",
@@ -1263,7 +1263,8 @@ def capability_inventory() -> CapabilityInventory:
                 "SpecificationFamily",
                 "SpecificationEvaluation",
                 "GET /api/corpora/{corpus_id}/specification-families",
-                "semantic_state.py semantic-change-window-family@0.2.0",
+                "semantic_state.py semantic-change-window-family@0.3.0",
+                "semantic_state.py semantic-window-boundary-family@0.1.0",
                 "RecoveryLabWorkbench.tsx",
             ],
             tests=[
@@ -1278,9 +1279,12 @@ def capability_inventory() -> CapabilityInventory:
                 "range/sign consistency only within declared effect groups and compatible scales; "
                 "correlated specs are never independent replications; no best-result field; bound "
                 "negative-control runs must declare the matching control, explicit null, same "
-                "population source hash and legal shuffle blocks where required. SEM-01 adjacent-"
-                "month baseline is registered while quarterly/rolling/occurrence-balanced members "
-                "remain explicitly unavailable."
+                "population source hash and legal shuffle blocks where required. SEM-01 registers "
+                "adjacent-month, calendar-quarter and explicitly predeclared rolling/occurrence-"
+                "balanced members under one frozen boundary-family identity; unavailable optional "
+                "members remain explicit and never become automatic fallbacks. Generic negative-"
+                "control binding is enforced, while production placebo-transform execution remains "
+                "an unfinished LAB-02 requirement."
             ),
             dependencies=["LAB-01-D1", "SEM-01-D1"],
             tranche="D",
@@ -1358,7 +1362,7 @@ def capability_inventory() -> CapabilityInventory:
                 "test_recovery_lab.py",
                 "SemanticStateWorkbench.test.tsx",
             ],
-            producer="semantic-state-dynamics@0.14.0",
+            producer="semantic-state-dynamics@0.15.0",
             configuration=(
                 "conversation-block topic bootstrap plus aligned seed/k/preprocessing sensitivity, "
                 "explicit NMF/LDA disagreement and baseline-failure coverage; "

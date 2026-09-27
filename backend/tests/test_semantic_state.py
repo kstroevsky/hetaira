@@ -129,7 +129,7 @@ def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
         "per_conversation_adjacent_calendar_months"
     )
     family = semantic_change["specification_family"]
-    assert family["id"] == "semantic-change-window-family@0.2.0"
+    assert family["id"] == "semantic-change-window-family@0.3.0"
     assert family["formal_contract"] == "LAB-02_registered"
     assert family["manifest_role"] == "CHALLENGE"
     assert family["budget"] == 4
@@ -141,7 +141,11 @@ def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
         "occurrence_balanced_windows",
     ]
     assert family["members"][0]["status"] == "active"
-    assert all(member["status"] == "unavailable" for member in family["members"][1:])
+    assert family["members"][1]["status"] == "active"
+    assert family["members"][2]["status"] == "unavailable"
+    assert family["members"][2]["reason"] == "rolling_window_width_not_predeclared"
+    assert family["members"][3]["status"] == "unavailable"
+    assert family["members"][3]["reason"] == "occurrence_target_not_predeclared"
     assert family["dependence_policy"][
         "correlated_specifications_are_independent_replications"
     ] is False
@@ -154,10 +158,25 @@ def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
     assert persisted_family.content_hash == family_artifact["content_hash"]
     assert persisted_family.population_hash == family_artifact["population_hash"]
     assert persisted_family.members[0]["analysis_run_id"] == artifact.run_id
+    assert persisted_family.members[1]["analysis_run_id"] == artifact.run_id
     assert all(
         member.get("requested_run_identity_hash")
-        for member in persisted_family.members[1:]
+        for member in persisted_family.members[2:]
     )
+    boundary_family = semantic_change["boundary_family"]
+    assert boundary_family["version"] == "semantic-window-boundary-family@0.1.0"
+    assert boundary_family["content_hash"] == family["selection_policy"]["boundary_family_hash"]
+    quarter = semantic_change["sensitivity_specifications"]["calendar_quarters"]
+    assert quarter["status"] == "available"
+    assert len(quarter["window_inventory"]) == 4
+    assert len(quarter["comparisons"]) == 3
+    assert quarter["realized_boundary_manifest_hash"]
+    assert semantic_change["sensitivity_specifications"]["rolling_calendar_windows"][
+        "status"
+    ] == "unavailable"
+    assert semantic_change["sensitivity_specifications"]["occurrence_balanced_windows"][
+        "status"
+    ] == "unavailable"
     assert semantic_change["occurrence_level_change"]["status"] == "unavailable"
     assert semantic_change["eligibility_policy"]["required_contract"] == "LAB-01"
     assert semantic_change["eligibility_policy"]["thresholds"] == {
@@ -682,6 +701,124 @@ def test_semantic_change_applies_frozen_held_out_support_minima(
     )
 
 
+def test_semantic_window_sensitivities_use_frozen_boundaries_without_fallback(
+    db_session: Session, tmp_path: Path
+) -> None:
+    messages = []
+    for month in range(1, 7):
+        for index in range(4):
+            messages.append(
+                {
+                    "id": len(messages) + 1,
+                    "type": "message",
+                    "date": f"2025-{month:02d}-{index + 1:02d}T10:00:00+00:00",
+                    "from": "Анна" if index % 2 == 0 else "Борис",
+                    "from_id": "anna" if index % 2 == 0 else "boris",
+                    "text": "общий сигнал",
+                }
+            )
+    path = tmp_path / "semantic-sensitivities.json"
+    path.write_text(
+        json.dumps(
+            {
+                "id": "semantic-sensitivities",
+                "name": "Semantic sensitivities",
+                "messages": messages,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    corpus = Corpus(name="Semantic sensitivities", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects-sensitivities").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, path.name, "application/json", "telegram"
+    )
+
+    service = SemanticStateService(db_session)
+    sensitivity = {
+        "rolling_window_months": 2,
+        "occurrence_balanced_target_occurrences": 4,
+    }
+    artifact = service.build(corpus.id, window_sensitivity=sensitivity)
+    repeated = service.build(corpus.id, window_sensitivity=sensitivity)
+    changed = service.build(
+        corpus.id,
+        window_sensitivity={
+            "rolling_window_months": 3,
+            "occurrence_balanced_target_occurrences": 4,
+        },
+    )
+    with_incomplete_tail = service.build(
+        corpus.id,
+        window_sensitivity={"occurrence_balanced_target_occurrences": 5},
+    )
+    assert repeated.id == artifact.id
+    assert changed.id != artifact.id
+
+    semantic = artifact.payload["semantic_change"]
+    boundary_family = semantic["boundary_family"]
+    assert boundary_family["members"]["rolling_calendar_windows"]["window_width_months"] == 2
+    assert boundary_family["members"]["occurrence_balanced_windows"][
+        "target_occurrences_per_window"
+    ] == 4
+    assert boundary_family["automatic_fallback"] is False
+    assert boundary_family["outcome_dependent_selection"] == "forbidden"
+    run = db_session.get(AnalysisRun, artifact.run_id)
+    assert run is not None
+    assert run.configuration["semantic_window_family"] == boundary_family
+
+    family_artifact = artifact.payload["specification_family_artifact"]
+    family = db_session.get(SpecificationFamily, family_artifact["id"])
+    assert family is not None
+    assert all(member["analysis_run_id"] == artifact.run_id for member in family.members)
+    assert family.selection_policy["automatic_fallback"] is False
+    assert family.selection_policy["boundary_family_hash"] == boundary_family["content_hash"]
+
+    quarter = semantic["sensitivity_specifications"]["calendar_quarters"]
+    assert quarter["status"] == "available"
+    assert len(quarter["window_inventory"]) == 2
+    assert len(quarter["comparisons"]) == 1
+    assert quarter["construction_frozen_before_effect_evaluation"] is True
+    assert quarter["boundary_selection_uses_effect"] is False
+
+    rolling = semantic["sensitivity_specifications"]["rolling_calendar_windows"]
+    assert rolling["status"] == "available"
+    assert rolling["rolling_width_months"] == 2
+    assert len(rolling["window_inventory"]) == 5
+    assert len(rolling["comparisons"]) == 4
+    assert rolling["comparisons"][0]["boundary_overlap"]["months"] == ["2025-02"]
+    assert rolling["comparisons"][0]["boundary_overlap"]["message_count"] == 4
+    assert rolling["realized_boundary_manifest_hash"]
+
+    balanced = semantic["sensitivity_specifications"]["occurrence_balanced_windows"]
+    assert balanced["status"] == "available"
+    assert balanced["target_occurrences_per_window"] == 4
+    assert balanced["predictive_use"] == "forbidden"
+    assert balanced["realized_boundary_manifest_hash"]
+    assert balanced["comparisons"]
+    for comparison in balanced["comparisons"]:
+        assert comparison["target_term"]
+        surfaced_terms = comparison["terms"] + comparison["unavailable_terms"]
+        assert {item["term"] for item in surfaced_terms} <= {comparison["target_term"]}
+        assert comparison["boundary_target_occurrences"] == 4
+
+    tail_balanced = with_incomplete_tail.payload["semantic_change"][
+        "sensitivity_specifications"
+    ]["occurrence_balanced_windows"]
+    assert any(window["target_met"] is False for window in tail_balanced["window_inventory"])
+    assert all(
+        comparison["left"]["target_met"] and comparison["right"]["target_met"]
+        for comparison in tail_balanced["comparisons"]
+    )
+
+    with pytest.raises(ValueError, match="rolling_window_months"):
+        service.build(corpus.id, window_sensitivity={"rolling_window_months": 1})
+
+
 def test_predictive_semantic_state_is_prefix_invariant_after_future_append(
     db_session: Session, tmp_path: Path
 ) -> None:
@@ -727,6 +864,7 @@ def test_predictive_semantic_state_is_prefix_invariant_after_future_append(
     first = SemanticStateService(db_session).build(
         corpus.id,
         prediction_time=prediction_time,
+        window_sensitivity={"occurrence_balanced_target_occurrences": 4},
     ).payload
 
     future_messages = [
@@ -752,6 +890,7 @@ def test_predictive_semantic_state_is_prefix_invariant_after_future_append(
     second = SemanticStateService(db_session).build(
         corpus.id,
         prediction_time=prediction_time,
+        window_sensitivity={"occurrence_balanced_target_occurrences": 4},
     ).payload
 
     assert first["temporal_scope"]["mode"] == "PREDICTIVE_AS_OF"
@@ -765,6 +904,13 @@ def test_predictive_semantic_state_is_prefix_invariant_after_future_append(
     )
     assert without_computed_at(first["semantic_change"]) == without_computed_at(
         second["semantic_change"]
+    )
+    occurrence_sensitivity = first["semantic_change"]["sensitivity_specifications"][
+        "occurrence_balanced_windows"
+    ]
+    assert occurrence_sensitivity["status"] == "unavailable"
+    assert occurrence_sensitivity["reason"] == (
+        "retrospective_occurrence_balancing_not_admitted_for_predictive_as_of"
     )
     assert without_computed_at(first["change_points"]) == without_computed_at(
         second["change_points"]

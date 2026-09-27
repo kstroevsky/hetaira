@@ -12,15 +12,28 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
   const [representation, setRepresentation] = useState<'tfidf' | 'sentence_embedding'>('tfidf')
   const [featureSetId, setFeatureSetId] = useState('')
   const [recoveryReportId, setRecoveryReportId] = useState('')
+  const [rollingWindowMonths, setRollingWindowMonths] = useState('')
+  const [occurrenceTarget, setOccurrenceTarget] = useState('')
   const state = useQuery({ queryKey: ['semantic-state', corpusId], queryFn: () => fetchSemanticState(corpusId), retry: false })
   const build = useMutation({
-    mutationFn: () => buildSemanticState(corpusId, {
-      representation,
-      ...(featureSetId.trim() ? { feature_set_id: featureSetId.trim() } : {}),
-      ...(recoveryReportId.trim()
-        ? { semantic_window_recovery_report_id: recoveryReportId.trim() }
-        : {}),
-    }),
+    mutationFn: () => {
+      const windowSensitivity = {
+        ...(rollingWindowMonths.trim()
+          ? { rolling_window_months: Number(rollingWindowMonths) }
+          : {}),
+        ...(occurrenceTarget.trim()
+          ? { occurrence_balanced_target_occurrences: Number(occurrenceTarget) }
+          : {}),
+      }
+      return buildSemanticState(corpusId, {
+        representation,
+        ...(featureSetId.trim() ? { feature_set_id: featureSetId.trim() } : {}),
+        ...(recoveryReportId.trim()
+          ? { semantic_window_recovery_report_id: recoveryReportId.trim() }
+          : {}),
+        ...(Object.keys(windowSensitivity).length ? { window_sensitivity: windowSensitivity } : {}),
+      })
+    },
     onSuccess: () => client.invalidateQueries({ queryKey: ['semantic-state', corpusId] }),
   })
   const buildControls = <div className="semantic-build-controls">
@@ -44,6 +57,27 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
         placeholder="UUID отчёта semantic_change_apd"
       />
     </label>
+    <label>Rolling-окно, месяцев (LAB-02)
+      <input
+        type="number"
+        min="2"
+        step="1"
+        value={rollingWindowMonths}
+        onChange={(event) => setRollingWindowMonths(event.target.value)}
+        placeholder="не задано"
+      />
+    </label>
+    <label>Occurrences на окно (LAB-02)
+      <input
+        type="number"
+        min="1"
+        step="1"
+        value={occurrenceTarget}
+        onChange={(event) => setOccurrenceTarget(event.target.value)}
+        placeholder="не задано"
+      />
+    </label>
+    <small>Пустое поле оставляет соответствующую sensitivity-спецификацию unavailable; автоматического fallback нет.</small>
     <AnalysisPreflight corpusId={corpusId} runType="semantic-state-dynamics" />
     <button type="button" onClick={() => build.mutate()} disabled={build.isPending}>
       <Play />{build.isPending ? 'Анализируем…' : 'Построить модели'}
@@ -78,6 +112,21 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
             ? ` · minima ${Object.entries(data.semantic_change.eligibility_policy.thresholds).map(([key, value]) => `${key}=${value}`).join(', ')}`
             : ''}
         </small> : null}
+        {data.semantic_change.boundary_family ? <small>
+          window family {data.semantic_change.boundary_family.version}
+          {' · '}hash {data.semantic_change.boundary_family.content_hash.slice(0, 12)}…
+          {' · '}automatic fallback {data.semantic_change.boundary_family.automatic_fallback ? 'enabled' : 'forbidden'}
+        </small> : null}
+        {Object.entries(data.semantic_change.sensitivity_specifications ?? {}).map(([name, sensitivity]) => <div key={`semantic-sensitivity:${name}`}>
+          <strong>{name}</strong>
+          <span>
+            {sensitivity.status} · scientific {sensitivity.scientific_status ?? 'unavailable'}
+            {' · '}windows {sensitivity.window_inventory?.length ?? 0}
+            {' · '}comparisons {sensitivity.comparisons?.length ?? 0}
+            {sensitivity.realized_boundary_manifest_hash ? ` · boundary ${sensitivity.realized_boundary_manifest_hash.slice(0, 12)}…` : ''}
+          </span>
+          {sensitivity.reason ? <small>{sensitivity.reason}</small> : null}
+        </div>)}
         {data.semantic_change.hypothesis_family ? <small>{data.semantic_change.descriptive_only ? 'descriptive discovery only' : 'inferential'} · family {data.semantic_change.hypothesis_family.test_universe.length} · {data.semantic_change.hypothesis_family.correction.method} · inference {data.semantic_change.inference_status ?? 'unknown'}</small> : null}
         {data.semantic_change.inference_reason ? <small>{data.semantic_change.inference_reason}</small> : null}
         {(data.semantic_change.comparisons ?? []).slice(0, 8).map((comparison) => <div key={`${comparison.conversation_id}:${comparison.left.month}:${comparison.right.month}`}>

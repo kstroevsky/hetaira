@@ -32,6 +32,12 @@ it('submits an explicit pinned embedding feature-set selector', async () => {
   fireEvent.change(screen.getByLabelText('ID held-out отчёта LAB-01'), {
     target: { value: 'recovery-report-1' },
   })
+  fireEvent.change(screen.getByLabelText('Rolling-окно, месяцев (LAB-02)'), {
+    target: { value: '3' },
+  })
+  fireEvent.change(screen.getByLabelText('Occurrences на окно (LAB-02)'), {
+    target: { value: '8' },
+  })
   fireEvent.click(screen.getByRole('button', { name: 'Построить модели' }))
 
   await waitFor(() => {
@@ -41,6 +47,10 @@ it('submits an explicit pinned embedding feature-set selector', async () => {
       representation: 'sentence_embedding',
       feature_set_id: 'feature-set-1',
       semantic_window_recovery_report_id: 'recovery-report-1',
+      window_sensitivity: {
+        rolling_window_months: 3,
+        occurrence_balanced_target_occurrences: 8,
+      },
     })
   })
 })
@@ -99,6 +109,24 @@ it('shows semantic discovery separately from LAB-04 reliability diagnostics', as
         status: 'unavailable',
         required_contract: 'pinned_local_encoder_exact_token_offsets_layer_and_pooling_metadata',
         reason: 'token_occurrence_encoder_contract_not_defined',
+      },
+      boundary_family: {
+        schema: 'hetaira.semantic-window-boundary-family.v1',
+        version: 'semantic-window-boundary-family@0.1.0',
+        content_hash: '0123456789abcdef',
+        automatic_fallback: false,
+        outcome_dependent_selection: 'forbidden',
+        members: {},
+      },
+      sensitivity_specifications: {
+        calendar_quarters: {
+          status: 'available', policy: 'calendar_quarters', scientific_status: 'unavailable',
+          realized_boundary_manifest_hash: 'abcdef0123456789', window_inventory: [{ month: '2025-Q1' }], comparisons: [],
+        },
+        rolling_calendar_windows: {
+          status: 'unavailable', reason: 'rolling_window_width_not_predeclared',
+          policy: 'rolling_calendar_windows', scientific_status: 'unavailable', window_inventory: [], comparisons: [],
+        },
       },
       comparisons: [{
         conversation_id: 'conversation-1', status: 'available', reason: null,
@@ -227,6 +255,11 @@ it('shows semantic discovery separately from LAB-04 reliability diagnostics', as
   expect(screen.getByText(/adjacent-calendar-months@0.1.0/)).toBeVisible()
   expect(screen.getByText(/occurrence-level unavailable: token_occurrence_encoder_contract_not_defined/)).toBeVisible()
   expect(screen.getByText(/scientific eligibility unavailable · requires LAB-01/)).toBeVisible()
+  expect(screen.getByText(/window family semantic-window-boundary-family@0.1.0/)).toBeVisible()
+  expect(screen.getByText(/hash 0123456789ab… · automatic fallback forbidden/)).toBeVisible()
+  expect(screen.getByText('calendar_quarters')).toBeVisible()
+  expect(screen.getByText(/available · scientific unavailable · windows 1 · comparisons 0 · boundary abcdef012345…/)).toBeVisible()
+  expect(screen.getByText('rolling_window_width_not_predeclared')).toBeVisible()
   expect(screen.getByText(/2025-01 → 2025-02/)).toBeVisible()
   expect(screen.getByText(/descriptive available · scientific unavailable/)).toBeVisible()
   expect(screen.getByText('LAB-01_held_out_semantic_APD_recovery_not_bound')).toBeVisible()

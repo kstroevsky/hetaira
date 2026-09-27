@@ -59,7 +59,7 @@ from .populations import PopulationManifestService, PopulationMember
 from .specification_families import CHALLENGE, SpecificationFamilyService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "semantic-state-dynamics@0.14.0"
+ANALYSIS_VERSION = "semantic-state-dynamics@0.15.0"
 SEMANTIC_WINDOW_POLICY_VERSION = "adjacent-calendar-months@0.1.0"
 SEMANTIC_WINDOW_ELIGIBILITY_VERSION = "semantic-window-eligibility@0.3.0"
 SEMANTIC_WINDOW_RECOVERY_ENGINE = "semantic_change_apd"
@@ -68,8 +68,9 @@ SEMANTIC_WINDOW_ELIGIBILITY_KEYS = (
     "minimum_distinct_messages",
     "minimum_distinct_participants",
 )
-SEMANTIC_SPECIFICATION_FAMILY_VERSION = "semantic-change-window-family@0.2.0"
-SEMANTIC_SPECIFICATION_ARTIFACT_VERSION = "0.2.0"
+SEMANTIC_WINDOW_BOUNDARY_FAMILY_VERSION = "semantic-window-boundary-family@0.1.0"
+SEMANTIC_SPECIFICATION_FAMILY_VERSION = "semantic-change-window-family@0.3.0"
+SEMANTIC_SPECIFICATION_ARTIFACT_VERSION = "0.3.0"
 SEMANTIC_POPULATION_SELECTOR_VERSION = "semantic-state-population@0.1.0"
 MAX_EXACT_SEMANTIC_PAIRS = 100_000
 CHANGE_POINT_MIN_SEGMENT_LENGTH = 2
@@ -120,6 +121,74 @@ class SemanticStateService:
         if self.population_store is None:
             self.population_store = ContentAddressedStore(get_settings().object_store)
         return PopulationManifestService(self.session, self.population_store)
+
+    @staticmethod
+    def _semantic_window_family_configuration(
+        raw: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        raw = raw or {}
+        rolling = raw.get("rolling_window_months")
+        occurrence_target = raw.get("occurrence_balanced_target_occurrences")
+        if rolling is not None and (
+            isinstance(rolling, bool) or not isinstance(rolling, int) or rolling < 2
+        ):
+            raise ValueError("rolling_window_months must be an integer >= 2")
+        if occurrence_target is not None and (
+            isinstance(occurrence_target, bool)
+            or not isinstance(occurrence_target, int)
+            or occurrence_target < 1
+        ):
+            raise ValueError(
+                "occurrence_balanced_target_occurrences must be a positive integer"
+            )
+        identity = {
+            "schema": "hetaira.semantic-window-boundary-family.v1",
+            "version": SEMANTIC_WINDOW_BOUNDARY_FAMILY_VERSION,
+            "selection_stage": "pre_effect_evaluation",
+            "automatic_fallback": False,
+            "outcome_dependent_selection": "forbidden",
+            "members": {
+                "adjacent_calendar_months": {
+                    "status": "enabled",
+                    "construction": "adjacent_complete_calendar_month_labels",
+                    "step_months": 1,
+                },
+                "calendar_quarters": {
+                    "status": "enabled",
+                    "construction": "calendar_year_quarters_from_resolved_month_labels",
+                },
+                "rolling_calendar_windows": {
+                    "status": "enabled" if rolling is not None else "unavailable",
+                    "construction": "contiguous_calendar_months_sliding_by_one_month",
+                    "window_width_months": rolling,
+                    "reason": (
+                        None if rolling is not None else "rolling_window_width_not_predeclared"
+                    ),
+                },
+                "occurrence_balanced_windows": {
+                    "status": "enabled" if occurrence_target is not None else "unavailable",
+                    "construction": (
+                        "per_term_greedy_nonoverlapping_message_boundary_windows_closed_at_or_"
+                        "after_frozen_occurrence_target"
+                    ),
+                    "target_occurrences_per_window": occurrence_target,
+                    "boundary_granularity": "message",
+                    "target_semantics": (
+                        "minimum_occurrences_per_complete_window_at_message_boundary"
+                    ),
+                    "future_informed_balancing": "forbidden_for_predictive_as_of",
+                    "reason": (
+                        None
+                        if occurrence_target is not None
+                        else "occurrence_target_not_predeclared"
+                    ),
+                },
+            },
+        }
+        content_hash = hashlib.sha256(
+            json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        return {**identity, "content_hash": content_hash}
 
     @staticmethod
     def _unavailable_semantic_window_eligibility_policy() -> dict[str, Any]:
@@ -261,6 +330,7 @@ class SemanticStateService:
         feature_requirement: FeatureRequirement | None = None,
         prediction_time: datetime | None = None,
         semantic_window_recovery_report_id: str | None = None,
+        window_sensitivity: dict[str, Any] | None = None,
     ) -> AnalyticalArtifact:
         corpus = self.session.get(Corpus, corpus_id)
         if corpus is None:
@@ -282,6 +352,7 @@ class SemanticStateService:
             corpus_id,
             semantic_window_recovery_report_id,
         )
+        semantic_window_family = self._semantic_window_family_configuration(window_sensitivity)
         resource_preflight = AnalysisResourceService(self.session).require_allowed(
             snapshot, "semantic-state-dynamics"
         )
@@ -426,6 +497,7 @@ class SemanticStateService:
                     "observation_coverage": observation_dependency,
                     "semantic_window_policy": SEMANTIC_WINDOW_POLICY_VERSION,
                     "semantic_window_eligibility": semantic_window_eligibility,
+                    "semantic_window_family": semantic_window_family,
                     "temporal_scope": temporal_scope,
                     "semantic_term_hypothesis_family_id": semantic_term_family.id,
                     "change_point_hypothesis_family_id": change_point_family.id,
@@ -457,6 +529,7 @@ class SemanticStateService:
                 "observation_coverage": observation_dependency,
                 "semantic_window_policy": SEMANTIC_WINDOW_POLICY_VERSION,
                 "semantic_window_eligibility": semantic_window_eligibility,
+                "semantic_window_family": semantic_window_family,
                 "temporal_scope": temporal_scope,
                 "semantic_term_hypothesis_family": semantic_term_family.model_dump(mode="json"),
                 "change_point_hypothesis_family": change_point_family.model_dump(mode="json"),
@@ -479,6 +552,7 @@ class SemanticStateService:
             run,
             population_manifest.id,
             semantic_window_eligibility,
+            semantic_window_family,
         )
         self.session.add(
             DependencyFingerprint(
@@ -566,6 +640,7 @@ class SemanticStateService:
             observation_artifacts=observation_artifacts,
             predictive_as_of=prediction_time is not None,
             eligibility_policy=semantic_window_eligibility,
+            window_family=semantic_window_family,
         )
         semantic_change["specification_family"] = self._specification_family_payload(
             specification_family
@@ -674,12 +749,14 @@ class SemanticStateService:
         run: AnalysisRun,
         population_manifest_id: str,
         eligibility_policy: dict[str, Any],
+        window_family: dict[str, Any],
     ):
         requested_base = {
             "snapshot_id": run.snapshot_id,
             "run_type": run.run_type,
             "configuration": run.configuration,
         }
+        family_members = window_family["members"]
         members = [
             {
                 "member_id": "adjacent_calendar_months",
@@ -688,76 +765,99 @@ class SemanticStateService:
                     "window_policy": SEMANTIC_WINDOW_POLICY_VERSION,
                     "role": "baseline",
                     "fallback": False,
+                    "boundary_family_hash": window_family["content_hash"],
+                    "boundary_construction": family_members["adjacent_calendar_months"],
+                    "output_path": "semantic_change.comparisons",
                 },
                 "effect_scale": "average_pairwise_cosine_distance",
             },
             {
                 "member_id": "calendar_quarters",
-                "status": "unavailable",
-                "reason": "LAB-02_boundary_manifest_not_frozen",
+                "analysis_run_id": run.id,
                 "specification": {
                     "window_policy": "calendar-quarters",
                     "role": "sensitivity",
                     "fallback": False,
+                    "boundary_family_hash": window_family["content_hash"],
+                    "boundary_construction": family_members["calendar_quarters"],
+                    "output_path": "semantic_change.sensitivity_specifications.calendar_quarters",
                 },
                 "effect_scale": "average_pairwise_cosine_distance",
-                "requested_run_identity": {
-                    **requested_base,
-                    "configuration": {
-                        **run.configuration,
-                        "semantic_window_policy": "calendar-quarters",
-                        "boundary_manifest": None,
-                        "blocked_by": "LAB-02_boundary_manifest_not_frozen",
-                    },
-                },
-            },
-            {
-                "member_id": "rolling_calendar_windows",
-                "status": "unavailable",
-                "reason": "LAB-02_window_width_and_boundary_manifest_not_frozen",
-                "specification": {
-                    "window_policy": "rolling-calendar-windows",
-                    "role": "sensitivity",
-                    "fallback": False,
-                    "window_width": None,
-                },
-                "effect_scale": "average_pairwise_cosine_distance",
-                "requested_run_identity": {
-                    **requested_base,
-                    "configuration": {
-                        **run.configuration,
-                        "semantic_window_policy": "rolling-calendar-windows",
-                        "window_width": None,
-                        "boundary_manifest": None,
-                        "blocked_by": (
-                            "LAB-02_window_width_and_boundary_manifest_not_frozen"
-                        ),
-                    },
-                },
-            },
-            {
-                "member_id": "occurrence_balanced_windows",
-                "status": "unavailable",
-                "reason": "LAB-02_boundary_manifest_not_frozen",
-                "specification": {
-                    "window_policy": "occurrence-balanced-windows",
-                    "role": "sensitivity",
-                    "fallback": False,
-                    "future_informed_balancing": "forbidden",
-                },
-                "effect_scale": "average_pairwise_cosine_distance",
-                "requested_run_identity": {
-                    **requested_base,
-                    "configuration": {
-                        **run.configuration,
-                        "semantic_window_policy": "occurrence-balanced-windows",
-                        "boundary_manifest": None,
-                        "future_informed_balancing": "forbidden",
-                        "blocked_by": "LAB-02_boundary_manifest_not_frozen",
-                    },
-                },
             },
         ]
+        rolling = family_members["rolling_calendar_windows"]
+        if rolling["status"] == "enabled":
+            members.append(
+                {
+                    "member_id": "rolling_calendar_windows",
+                    "analysis_run_id": run.id,
+                    "specification": {
+                        "window_policy": "rolling-calendar-windows",
+                        "role": "sensitivity",
+                        "fallback": False,
+                        "boundary_family_hash": window_family["content_hash"],
+                        "boundary_construction": rolling,
+                        "output_path": (
+                            "semantic_change.sensitivity_specifications.rolling_calendar_windows"
+                        ),
+                    },
+                    "effect_scale": "average_pairwise_cosine_distance",
+                }
+            )
+        else:
+            members.append(
+                {
+                    "member_id": "rolling_calendar_windows",
+                    "status": "unavailable",
+                    "reason": rolling["reason"],
+                    "specification": {
+                        "window_policy": "rolling-calendar-windows",
+                        "role": "sensitivity",
+                        "fallback": False,
+                        "boundary_family_hash": window_family["content_hash"],
+                        "boundary_construction": rolling,
+                    },
+                    "effect_scale": "average_pairwise_cosine_distance",
+                    "requested_run_identity": requested_base,
+                }
+            )
+        occurrence_balanced = family_members["occurrence_balanced_windows"]
+        if occurrence_balanced["status"] == "enabled":
+            members.append(
+                {
+                    "member_id": "occurrence_balanced_windows",
+                    "analysis_run_id": run.id,
+                    "specification": {
+                        "window_policy": "occurrence-balanced-windows",
+                        "role": "sensitivity",
+                        "fallback": False,
+                        "boundary_family_hash": window_family["content_hash"],
+                        "boundary_construction": occurrence_balanced,
+                        "output_path": (
+                            "semantic_change.sensitivity_specifications."
+                            "occurrence_balanced_windows"
+                        ),
+                    },
+                    "effect_scale": "average_pairwise_cosine_distance",
+                }
+            )
+        else:
+            members.append(
+                {
+                    "member_id": "occurrence_balanced_windows",
+                    "status": "unavailable",
+                    "reason": occurrence_balanced["reason"],
+                    "specification": {
+                        "window_policy": "occurrence-balanced-windows",
+                        "role": "sensitivity",
+                        "fallback": False,
+                        "boundary_family_hash": window_family["content_hash"],
+                        "boundary_construction": occurrence_balanced,
+                    },
+                    "effect_scale": "average_pairwise_cosine_distance",
+                    "requested_run_identity": requested_base,
+                }
+            )
         return SpecificationFamilyService(self.session).register_family(
             corpus_id,
             population_manifest_id=population_manifest_id,
@@ -782,6 +882,9 @@ class SemanticStateService:
                 "baseline": "adjacent_calendar_months",
                 "automatic_fallback": False,
                 "outcome_dependent_selection": "forbidden",
+                "boundary_family_version": window_family["version"],
+                "boundary_family_hash": window_family["content_hash"],
+                "boundary_construction_frozen_before_effect_evaluation": True,
                 "support_eligibility_contract": (
                     "LAB-01_held_out_recovery_passed"
                     if eligibility_policy["status"] == "available"
@@ -1709,6 +1812,7 @@ class SemanticStateService:
         observation_artifacts: dict[str, ObservationArtifacts],
         predictive_as_of: bool,
         eligibility_policy: dict[str, Any],
+        window_family: dict[str, Any],
     ) -> dict[str, Any]:
         base = {
             "window_policy": {
@@ -1720,43 +1824,10 @@ class SemanticStateService:
                 "empty_month_policy": (
                     "retain_explicitly_without_converting_unknown_coverage_to_zero"
                 ),
-                "rolling_windows": "separate_sensitivity_specification_not_implemented_here",
+                "rolling_windows": "separate_predeclared_sensitivity_specification",
                 "change_point_selected_windows": "exploratory_not_reused_for_this_baseline",
             },
-            "specification_family": {
-                "id": SEMANTIC_SPECIFICATION_FAMILY_VERSION,
-                "formal_contract": "LAB-02_pending",
-                "fallback_policy": "none",
-                "members": [
-                    {
-                        "id": "adjacent_calendar_months",
-                        "role": "baseline",
-                        "status": "active",
-                        "boundary_policy": SEMANTIC_WINDOW_POLICY_VERSION,
-                    },
-                    {
-                        "id": "calendar_quarters",
-                        "role": "sensitivity",
-                        "status": "unavailable",
-                        "reason": "LAB-02_boundary_manifest_not_frozen",
-                    },
-                    {
-                        "id": "rolling_calendar_windows",
-                        "role": "sensitivity",
-                        "status": "unavailable",
-                        "reason": "LAB-02_window_width_and_boundary_manifest_not_frozen",
-                    },
-                    {
-                        "id": "occurrence_balanced_windows",
-                        "role": "sensitivity",
-                        "status": "unavailable",
-                        "reason": "LAB-02_boundary_manifest_not_frozen",
-                        "as_of_constraint": (
-                            "outcome_dependent_or_future_informed_balancing_forbidden"
-                        ),
-                    },
-                ],
-            },
+            "boundary_family": window_family,
             "eligibility_policy": eligibility_policy,
             "occurrence_level_change": {
                 "status": "unavailable",
@@ -1781,6 +1852,7 @@ class SemanticStateService:
             "terms_status": "no_cross_window_or_cross_conversation_pooling",
             "window_inventory": [],
             "comparisons": [],
+            "sensitivity_specifications": {},
         }
         if feature_resolution is not None and feature_resolution.status == "unavailable":
             return {
@@ -1856,6 +1928,9 @@ class SemanticStateService:
         inventory: list[dict[str, Any]] = []
         comparisons: list[dict[str, Any]] = []
         for conversation_id, conversation_rows in sorted(by_conversation.items()):
+            conversation_rows.sort(
+                key=lambda item: (item[0].resolved_timestamp, item[0].id)
+            )
             grouped: dict[str, list[tuple[Message, MessageRevision]]] = defaultdict(list)
             for message, revision in conversation_rows:
                 grouped[self._semantic_month(message.resolved_timestamp)].append(
@@ -1887,6 +1962,14 @@ class SemanticStateService:
                         eligibility_policy,
                     )
                 )
+        sensitivity_specifications = self._semantic_sensitivity_specifications(
+            by_conversation,
+            vectors,
+            observation_artifacts=observation_artifacts,
+            predictive_as_of=predictive_as_of,
+            eligibility_policy=eligibility_policy,
+            window_family=window_family,
+        )
         if not comparisons:
             return {
                 **base,
@@ -1896,6 +1979,7 @@ class SemanticStateService:
                 "representation_role": representation_role,
                 "feature_set_id": feature_set_id,
                 "window_inventory": inventory,
+                "sensitivity_specifications": sensitivity_specifications,
             }
         return {
             **base,
@@ -1905,6 +1989,7 @@ class SemanticStateService:
             "feature_set_id": feature_set_id,
             "window_inventory": inventory,
             "comparisons": comparisons,
+            "sensitivity_specifications": sensitivity_specifications,
         }
 
     @staticmethod
@@ -1983,6 +2068,452 @@ class SemanticStateService:
             "coverage": coverage,
         }
 
+    @staticmethod
+    def _semantic_boundary_hash(payload: dict[str, Any]) -> str:
+        return hashlib.sha256(
+            json.dumps(
+                payload,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
+            ).encode("utf-8")
+        ).hexdigest()
+
+    @classmethod
+    def _semantic_composite_window(
+        cls,
+        conversation_id: str,
+        window_id: str,
+        months: list[str],
+        rows: list[tuple[Message, MessageRevision]],
+        observation: ObservationArtifacts | None,
+        *,
+        predictive_as_of: bool,
+    ) -> dict[str, Any]:
+        grouped: dict[str, list[tuple[Message, MessageRevision]]] = defaultdict(list)
+        for message, revision in rows:
+            grouped[cls._semantic_month(message.resolved_timestamp)].append((message, revision))
+        components = [
+            cls._semantic_month_window(
+                conversation_id,
+                month,
+                grouped.get(month, []),
+                observation,
+                predictive_as_of=predictive_as_of,
+            )
+            for month in months
+        ]
+        statuses = {component["coverage"]["status"] for component in components}
+        coverage_status = next(iter(statuses)) if len(statuses) == 1 else "UNKNOWN"
+        coverage = {
+            "status": coverage_status,
+            "reason": (
+                None
+                if coverage_status != "UNKNOWN"
+                else "one_or_more_component_months_have_unknown_coverage"
+            ),
+            "components": [
+                {"month": component["month"], **component["coverage"]}
+                for component in components
+            ],
+        }
+        participants = sorted(
+            {message.sender_id for message, _revision in rows if message.sender_id}
+        )
+        assumptions = sorted(
+            {
+                message.source_timezone_assumption
+                or "SOURCE_TIMESTAMP_EXPLICIT_OR_UNSPECIFIED"
+                for message, _revision in rows
+            }
+        )
+        return {
+            "conversation_id": conversation_id,
+            "window_id": window_id,
+            "months": months,
+            "start_month": months[0],
+            "end_month": months[-1],
+            "source_message_ids": [message.id for message, _revision in rows],
+            "observed_message_count": len(rows),
+            "distinct_participants": len(participants),
+            "activity_status": "OBSERVED_NONZERO" if rows else "NO_OBSERVED_MESSAGES",
+            "source_timezone_assumptions": assumptions,
+            "coverage": coverage,
+        }
+
+    @classmethod
+    def _semantic_calendar_sensitivity(
+        cls,
+        by_conversation: dict[str, list[tuple[Message, MessageRevision]]],
+        vectors: dict[str, np.ndarray],
+        *,
+        observation_artifacts: dict[str, ObservationArtifacts],
+        predictive_as_of: bool,
+        eligibility_policy: dict[str, Any],
+        policy: str,
+        rolling_width_months: int | None = None,
+    ) -> dict[str, Any]:
+        inventory: list[dict[str, Any]] = []
+        comparisons: list[dict[str, Any]] = []
+        boundary_conversations: list[dict[str, Any]] = []
+        for conversation_id, conversation_rows in sorted(by_conversation.items()):
+            grouped: dict[str, list[tuple[Message, MessageRevision]]] = defaultdict(list)
+            for message, revision in conversation_rows:
+                grouped[cls._semantic_month(message.resolved_timestamp)].append(
+                    (message, revision)
+                )
+            month_keys = cls._calendar_months(min(grouped), max(grouped))
+            declared: list[tuple[str, list[str]]]
+            if policy == "calendar_quarters":
+                quarter_months: dict[str, list[str]] = {}
+                for month in month_keys:
+                    year, month_number = (int(value) for value in month.split("-"))
+                    quarter = ((month_number - 1) // 3) + 1
+                    quarter_months.setdefault(f"{year:04d}-Q{quarter}", []).append(month)
+                declared = list(quarter_months.items())
+            elif policy == "rolling_calendar_windows":
+                if rolling_width_months is None:
+                    raise ValueError("rolling sensitivity requires a frozen window width")
+                declared = [
+                    (
+                        f"{months[0]}..{months[-1]}",
+                        months,
+                    )
+                    for index in range(0, max(0, len(month_keys) - rolling_width_months + 1))
+                    if (months := month_keys[index : index + rolling_width_months])
+                ]
+            else:
+                raise ValueError(f"unsupported calendar sensitivity policy: {policy}")
+
+            windows: list[tuple[dict[str, Any], list[tuple[Message, MessageRevision]]]] = []
+            for window_id, months in declared:
+                window_rows = [
+                    item for month in months for item in grouped.get(month, [])
+                ]
+                window = cls._semantic_composite_window(
+                    conversation_id,
+                    window_id,
+                    months,
+                    window_rows,
+                    observation_artifacts.get(conversation_id),
+                    predictive_as_of=predictive_as_of,
+                )
+                inventory.append(window)
+                windows.append((window, window_rows))
+            boundary_conversations.append(
+                {
+                    "conversation_id": conversation_id,
+                    "windows": [
+                        {
+                            "window_id": window["window_id"],
+                            "months": window["months"],
+                            "source_message_ids": window["source_message_ids"],
+                        }
+                        for window, _window_rows in windows
+                    ],
+                }
+            )
+            for (left_window, left_rows), (right_window, right_rows) in zip(
+                windows, windows[1:], strict=False
+            ):
+                comparison = cls._semantic_month_comparison(
+                    conversation_id,
+                    left_window,
+                    right_window,
+                    left_rows,
+                    right_rows,
+                    vectors,
+                    eligibility_policy,
+                )
+                left_months = set(left_window["months"])
+                right_months = set(right_window["months"])
+                left_message_ids = set(left_window["source_message_ids"])
+                right_message_ids = set(right_window["source_message_ids"])
+                comparison["boundary_overlap"] = {
+                    "months": sorted(left_months & right_months),
+                    "message_count": len(left_message_ids & right_message_ids),
+                    "interpretation": (
+                        "overlapping_sensitivity_windows_are_correlated_not_independent_replicates"
+                    ),
+                }
+                comparisons.append(comparison)
+        boundary_identity = {
+            "version": SEMANTIC_WINDOW_BOUNDARY_FAMILY_VERSION,
+            "policy": policy,
+            "rolling_width_months": rolling_width_months,
+            "conversations": boundary_conversations,
+        }
+        boundary_hash = cls._semantic_boundary_hash(boundary_identity)
+        scientific_available = any(
+            comparison["scientific_status"] == "available" for comparison in comparisons
+        )
+        return {
+            "status": "available" if comparisons else "unavailable",
+            "reason": None if comparisons else "fewer_than_two_realized_windows_per_conversation",
+            "policy": policy,
+            "role": "sensitivity",
+            "automatic_fallback": False,
+            "construction_frozen_before_effect_evaluation": True,
+            "boundary_selection_uses_effect": False,
+            "rolling_width_months": rolling_width_months,
+            "realized_boundary_manifest_hash": boundary_hash,
+            "window_inventory": inventory,
+            "comparisons": comparisons,
+            "scientific_status": "available" if scientific_available else "unavailable",
+        }
+
+    @classmethod
+    def _semantic_occurrence_balanced_sensitivity(
+        cls,
+        by_conversation: dict[str, list[tuple[Message, MessageRevision]]],
+        vectors: dict[str, np.ndarray],
+        *,
+        observation_artifacts: dict[str, ObservationArtifacts],
+        predictive_as_of: bool,
+        eligibility_policy: dict[str, Any],
+        target_occurrences: int,
+    ) -> dict[str, Any]:
+        if predictive_as_of:
+            return {
+                "status": "unavailable",
+                "reason": "retrospective_occurrence_balancing_not_admitted_for_predictive_as_of",
+                "policy": "occurrence_balanced_windows",
+                "role": "sensitivity",
+                "automatic_fallback": False,
+                "target_occurrences_per_window": target_occurrences,
+                "predictive_use": "forbidden",
+                "construction_frozen_before_effect_evaluation": True,
+                "boundary_selection_uses_effect": False,
+                "window_inventory": [],
+                "comparisons": [],
+                "scientific_status": "unavailable",
+            }
+
+        inventory: list[dict[str, Any]] = []
+        comparisons: list[dict[str, Any]] = []
+        boundary_terms: list[dict[str, Any]] = []
+        excluded_term_count = 0
+        for conversation_id, conversation_rows in sorted(by_conversation.items()):
+            term_events: dict[str, list[tuple[int, int]]] = defaultdict(list)
+            for index, (_message, revision) in enumerate(conversation_rows):
+                counts = Counter(
+                    re.findall(
+                        r"(?iu)\b[а-яёa-z][а-яёa-z]+\b",
+                        revision.text.casefold(),
+                    )
+                )
+                for term, count in counts.items():
+                    term_events[term].append((index, count))
+            for term in sorted(term_events):
+                events = term_events[term]
+                total_occurrences = sum(count for _index, count in events)
+                if total_occurrences < 2 * target_occurrences:
+                    excluded_term_count += 1
+                    continue
+                term_inventory: list[dict[str, Any]] = []
+                windows: list[
+                    tuple[dict[str, Any], list[tuple[Message, MessageRevision]]]
+                ] = []
+                start_index = events[0][0]
+                accumulated = 0
+                term_window_index = 0
+                last_occurrence_index = events[-1][0]
+                for event_index, count in events:
+                    if event_index < start_index:
+                        continue
+                    accumulated += count
+                    if accumulated < target_occurrences:
+                        continue
+                    window_rows = conversation_rows[start_index : event_index + 1]
+                    months = cls._calendar_months(
+                        cls._semantic_month(window_rows[0][0].resolved_timestamp),
+                        cls._semantic_month(window_rows[-1][0].resolved_timestamp),
+                    )
+                    window = cls._semantic_composite_window(
+                        conversation_id,
+                        f"{term}:{term_window_index}",
+                        months,
+                        window_rows,
+                        observation_artifacts.get(conversation_id),
+                        predictive_as_of=False,
+                    )
+                    window["target_term"] = term
+                    window["target_occurrences"] = target_occurrences
+                    window["realized_target_occurrences"] = accumulated
+                    window["target_met"] = True
+                    window["comparison_eligible"] = True
+                    term_inventory.append(window)
+                    windows.append((window, window_rows))
+                    term_window_index += 1
+                    start_index = event_index + 1
+                    accumulated = 0
+                if accumulated > 0 and start_index <= last_occurrence_index:
+                    window_rows = conversation_rows[start_index : last_occurrence_index + 1]
+                    months = cls._calendar_months(
+                        cls._semantic_month(window_rows[0][0].resolved_timestamp),
+                        cls._semantic_month(window_rows[-1][0].resolved_timestamp),
+                    )
+                    window = cls._semantic_composite_window(
+                        conversation_id,
+                        f"{term}:{term_window_index}",
+                        months,
+                        window_rows,
+                        observation_artifacts.get(conversation_id),
+                        predictive_as_of=False,
+                    )
+                    window["target_term"] = term
+                    window["target_occurrences"] = target_occurrences
+                    window["realized_target_occurrences"] = accumulated
+                    window["target_met"] = False
+                    window["comparison_eligible"] = False
+                    window["comparison_exclusion_reason"] = (
+                        "incomplete_occurrence_target_tail"
+                    )
+                    term_inventory.append(window)
+                if len(windows) < 2:
+                    excluded_term_count += 1
+                    continue
+                inventory.extend(term_inventory)
+                boundary_terms.append(
+                    {
+                        "conversation_id": conversation_id,
+                        "term": term,
+                        "windows": [
+                            {
+                                "window_id": window["window_id"],
+                                "source_message_ids": window["source_message_ids"],
+                                "realized_target_occurrences": window[
+                                    "realized_target_occurrences"
+                                ],
+                                "target_met": window["target_met"],
+                                "comparison_eligible": window["target_met"],
+                            }
+                            for window in term_inventory
+                        ],
+                    }
+                )
+                for (left_window, left_rows), (right_window, right_rows) in zip(
+                    windows, windows[1:], strict=False
+                ):
+                    comparison = cls._semantic_month_comparison(
+                        conversation_id,
+                        left_window,
+                        right_window,
+                        left_rows,
+                        right_rows,
+                        vectors,
+                        eligibility_policy,
+                        term_filter={term},
+                    )
+                    comparison["target_term"] = term
+                    comparison["boundary_target_occurrences"] = target_occurrences
+                    comparisons.append(comparison)
+        boundary_identity = {
+            "version": SEMANTIC_WINDOW_BOUNDARY_FAMILY_VERSION,
+            "policy": "occurrence_balanced_windows",
+            "target_occurrences_per_window": target_occurrences,
+            "terms": boundary_terms,
+        }
+        boundary_hash = cls._semantic_boundary_hash(boundary_identity)
+        scientific_available = any(
+            comparison["scientific_status"] == "available" for comparison in comparisons
+        )
+        return {
+            "status": "available" if comparisons else "unavailable",
+            "reason": None if comparisons else "no_term_realized_two_occurrence_balanced_windows",
+            "policy": "occurrence_balanced_windows",
+            "role": "sensitivity",
+            "automatic_fallback": False,
+            "target_occurrences_per_window": target_occurrences,
+            "boundary_granularity": "message",
+            "target_semantics": "minimum_occurrences_per_complete_window_at_message_boundary",
+            "incomplete_tail_policy": "retain_in_inventory_exclude_from_comparisons",
+            "term_universe_policy": (
+                "all_conversation_terms_with_at_least_two_frozen_target_occurrence_blocks"
+            ),
+            "excluded_term_count": excluded_term_count,
+            "predictive_use": "forbidden",
+            "construction_frozen_before_effect_evaluation": True,
+            "boundary_selection_uses_effect": False,
+            "realized_boundary_manifest_hash": boundary_hash,
+            "window_inventory": inventory,
+            "comparisons": comparisons,
+            "scientific_status": "available" if scientific_available else "unavailable",
+        }
+
+    @classmethod
+    def _semantic_sensitivity_specifications(
+        cls,
+        by_conversation: dict[str, list[tuple[Message, MessageRevision]]],
+        vectors: dict[str, np.ndarray],
+        *,
+        observation_artifacts: dict[str, ObservationArtifacts],
+        predictive_as_of: bool,
+        eligibility_policy: dict[str, Any],
+        window_family: dict[str, Any],
+    ) -> dict[str, Any]:
+        members = window_family["members"]
+        output = {
+            "calendar_quarters": cls._semantic_calendar_sensitivity(
+                by_conversation,
+                vectors,
+                observation_artifacts=observation_artifacts,
+                predictive_as_of=predictive_as_of,
+                eligibility_policy=eligibility_policy,
+                policy="calendar_quarters",
+            )
+        }
+        rolling = members["rolling_calendar_windows"]
+        if rolling["status"] == "enabled":
+            output["rolling_calendar_windows"] = cls._semantic_calendar_sensitivity(
+                by_conversation,
+                vectors,
+                observation_artifacts=observation_artifacts,
+                predictive_as_of=predictive_as_of,
+                eligibility_policy=eligibility_policy,
+                policy="rolling_calendar_windows",
+                rolling_width_months=int(rolling["window_width_months"]),
+            )
+        else:
+            output["rolling_calendar_windows"] = {
+                "status": "unavailable",
+                "reason": rolling["reason"],
+                "policy": "rolling_calendar_windows",
+                "role": "sensitivity",
+                "automatic_fallback": False,
+                "construction_frozen_before_effect_evaluation": False,
+                "window_inventory": [],
+                "comparisons": [],
+                "scientific_status": "unavailable",
+            }
+        occurrence = members["occurrence_balanced_windows"]
+        if occurrence["status"] == "enabled":
+            output["occurrence_balanced_windows"] = (
+                cls._semantic_occurrence_balanced_sensitivity(
+                    by_conversation,
+                    vectors,
+                    observation_artifacts=observation_artifacts,
+                    predictive_as_of=predictive_as_of,
+                    eligibility_policy=eligibility_policy,
+                    target_occurrences=int(occurrence["target_occurrences_per_window"]),
+                )
+            )
+        else:
+            output["occurrence_balanced_windows"] = {
+                "status": "unavailable",
+                "reason": occurrence["reason"],
+                "policy": "occurrence_balanced_windows",
+                "role": "sensitivity",
+                "automatic_fallback": False,
+                "construction_frozen_before_effect_evaluation": False,
+                "predictive_use": "forbidden",
+                "window_inventory": [],
+                "comparisons": [],
+                "scientific_status": "unavailable",
+            }
+        return output
+
     @classmethod
     def _semantic_month_comparison(
         cls,
@@ -1993,12 +2524,16 @@ class SemanticStateService:
         right_rows: list[tuple[Message, MessageRevision]],
         vectors: dict[str, np.ndarray],
         eligibility_policy: dict[str, Any],
+        term_filter: set[str] | None = None,
     ) -> dict[str, Any]:
         left_terms, left_tokens = cls._semantic_term_support(left_rows)
         right_terms, right_tokens = cls._semantic_term_support(right_rows)
         terms: list[dict[str, Any]] = []
         unavailable_terms: list[dict[str, Any]] = []
-        for term in sorted(set(left_terms) | set(right_terms)):
+        candidate_terms = set(left_terms) | set(right_terms)
+        if term_filter is not None:
+            candidate_terms &= term_filter
+        for term in sorted(candidate_terms):
             left = left_terms.get(term, cls._empty_semantic_term_support())
             right = right_terms.get(term, cls._empty_semantic_term_support())
             left_ids = sorted(

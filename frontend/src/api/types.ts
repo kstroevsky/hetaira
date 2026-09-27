@@ -1089,6 +1089,33 @@ export type SemanticStateArtifact = {
       required_contract: string
       reason: string
     }
+    boundary_family?: {
+      schema: string
+      version: string
+      content_hash: string
+      automatic_fallback: boolean
+      outcome_dependent_selection: string
+      members: Record<string, {
+        status: string
+        reason?: string | null
+        window_width_months?: number | null
+        target_occurrences_per_window?: number | null
+      }>
+    }
+    sensitivity_specifications?: Record<string, {
+      status: string
+      reason?: string | null
+      policy: string
+      role?: string
+      automatic_fallback?: boolean
+      scientific_status?: string
+      realized_boundary_manifest_hash?: string
+      rolling_width_months?: number | null
+      target_occurrences_per_window?: number
+      predictive_use?: string
+      window_inventory?: Array<Record<string, unknown>>
+      comparisons?: Array<Record<string, unknown>>
+    }>
     hypothesis_family?: {
       id: string
       family_key: string
@@ -1219,6 +1246,10 @@ export type SemanticStateBuildRequest = {
   feature_set_id?: string
   prediction_time?: string
   semantic_window_recovery_report_id?: string
+  window_sensitivity?: {
+    rolling_window_months?: number
+    occurrence_balanced_target_occurrences?: number
+  }
 }
 
 export type NetworkSequenceArtifact = {

@@ -112,11 +112,19 @@ class SpecificationFamilyRead(BaseModel):
     evaluation: dict[str, Any] | None
 
 
+class SemanticWindowSensitivityCreate(BaseModel):
+    rolling_window_months: int | None = Field(default=None, ge=2)
+    occurrence_balanced_target_occurrences: int | None = Field(default=None, ge=1)
+
+
 class SemanticStateRunCreate(BaseModel):
     representation: Literal["tfidf", "sentence_embedding"] = "tfidf"
     snapshot_id: str | None = None
     prediction_time: datetime | None = None
     semantic_window_recovery_report_id: str | None = None
+    window_sensitivity: SemanticWindowSensitivityCreate = Field(
+        default_factory=SemanticWindowSensitivityCreate
+    )
     feature_set_id: str | None = None
     producer: str | None = None
     model_revision: str | None = None
