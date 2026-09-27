@@ -196,6 +196,9 @@ def capability_inventory() -> CapabilityInventory:
             intended_behavior="Run unit, lint, build and two-database migration replay in CI.",
             implementation_evidence=[
                 ".github/workflows/ci.yml",
+                ".github/workflows/reliability-gates.yml",
+                "scripts/run_recovery_gate.py",
+                "scripts/run_operator_corpus_gate.py",
                 "e16d203ab7c4",
                 "f2a1c3d4e5f6",
                 "e4f5a6b7c8d9",
@@ -203,10 +206,13 @@ def capability_inventory() -> CapabilityInventory:
             tests=[
                 "SQLite upgrade-downgrade-upgrade",
                 "PostgreSQL upgrade-downgrade-upgrade including reasoning graph provenance",
+                "nightly synthetic recovery and million-message analysis gates",
+                "manual operator full-corpus/local-model gate with RUN-04 environment report",
             ],
             producer="github-actions-ci",
             configuration=(
-                "Python 3.12; Node 22; PostgreSQL 18 + pgvector; synthetic/public fixtures"
+                "Python 3.12; Node 22; PostgreSQL 18 + pgvector; synthetic/public fixtures; "
+                "operator-only private/local-model gates"
             ),
             dependencies=["UI-01-A"],
             tranche="A",

@@ -5,14 +5,42 @@ on:
     - cron: "23 2 * * *"
   workflow_dispatch:
     inputs:
+      gate:
+        description: Reliability gate to execute
+        required: true
+        default: synthetic-heavy
+        type: choice
+        options:
+          - synthetic-heavy
+          - operator-corpus
+          - operator-local-model
       analysis_count:
         description: Synthetic messages for the analysis scale gate
         required: true
         default: "1000000"
         type: string
+      corpus_id:
+        description: Existing corpus id for operator-only gates
+        required: false
+        type: string
+      analysis:
+        description: Operator-gate analysis
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - linguistic-analysis
+          - conversation-graph
+      require_new_execution:
+        description: Fail operator gate if the immutable logical run already exists
+        required: true
+        default: true
+        type: boolean
 
 jobs:
   synthetic-heavy:
+    if: github.event_name == 'schedule' || inputs.gate == 'synthetic-heavy'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
@@ -48,5 +76,56 @@ jobs:
         with:
           name: reliability-gate-reports-${{ github.run_id }}
           path: /tmp/hetaira-reliability/*-report.json
+          if-no-files-found: error
+          retention-days: 30
+
+  operator-corpus:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.gate == 'operator-corpus' || inputs.gate == 'operator-local-model')
+    runs-on: self-hosted
+    timeout-minutes: 360
+    env:
+      PROMETHEUS_SEED_DEMO: "false"
+      GATE_CORPUS_ID: ${{ inputs.corpus_id }}
+      GATE_ANALYSIS: ${{ inputs.analysis }}
+      REQUIRE_NEW_EXECUTION: ${{ inputs.require_new_execution }}
+      INCLUDE_LOCAL_MODEL: ${{ inputs.gate == 'operator-local-model' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -e 'backend[dev]'
+      - name: Validate operator-provisioned gate inputs
+        run: |
+          test -n "$GATE_CORPUS_ID" || {
+            echo "corpus_id is required for operator gates" >&2
+            exit 2
+          }
+          test -n "${PROMETHEUS_DATABASE_URL:-}" || {
+            echo "PROMETHEUS_DATABASE_URL must be configured on the self-hosted runner" >&2
+            exit 2
+          }
+      - name: Run operator corpus gate
+        run: |
+          args=(--corpus-id "$GATE_CORPUS_ID" --output /tmp/hetaira-operator-gate-report.json)
+          if [ "$GATE_ANALYSIS" != "all" ]; then
+            args+=(--analysis "$GATE_ANALYSIS")
+          fi
+          if [ "$INCLUDE_LOCAL_MODEL" = "true" ]; then
+            args+=(--include-local-model)
+          fi
+          if [ "$REQUIRE_NEW_EXECUTION" = "true" ]; then
+            args+=(--require-new-execution)
+          fi
+          python scripts/run_operator_corpus_gate.py "${args[@]}"
+      - name: Upload operator gate report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: operator-corpus-gate-${{ github.run_id }}
+          path: /tmp/hetaira-operator-gate-report.json
           if-no-files-found: error
           retention-days: 30

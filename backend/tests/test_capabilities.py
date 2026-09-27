@@ -274,4 +274,9 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert "PostgreSQL 18 + pgvector" in reliability.configuration
     assert "e16d203ab7c4" in reliability.implementation_evidence
     assert "e4f5a6b7c8d9" in reliability.implementation_evidence
+    assert ".github/workflows/reliability-gates.yml" in reliability.implementation_evidence
+    assert "scripts/run_recovery_gate.py" in reliability.implementation_evidence
+    assert "scripts/run_operator_corpus_gate.py" in reliability.implementation_evidence
     assert any("reasoning graph provenance" in test for test in reliability.tests)
+    assert any("million-message" in test for test in reliability.tests)
+    assert any("full-corpus/local-model" in test for test in reliability.tests)

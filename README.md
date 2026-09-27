@@ -135,6 +135,13 @@ allocations), elapsed time, and total persisted result bytes across SQLite used-
 content-addressed objects. The synthetic fixture is generated directly for the analysis gate so
 importer cost is not included in analysis timing.
 
+The `Reliability gates` GitHub Actions workflow runs the synthetic recovery and million-message
+analysis gates nightly and on demand. Full-corpus and local-model checks are manual-only and require
+a self-hosted runner with `PROMETHEUS_DATABASE_URL` and any loopback model endpoints/revisions already
+configured by the operator. Those jobs never import a corpus or download a model. Their JSON report
+records the frozen snapshot, resource preflight, observed RSS/elapsed limits, whether execution was
+new or reused, and the producing RUN-04 environment manifest.
+
 Create and inspect the corpus-specific Russian reference pilot (also available through the **Разметка** UI). It samples 80 anchor messages from the complete snapshot, marks 24 for blind A/B annotation, and keeps FINAL adjudication separate:
 
 ```bash
