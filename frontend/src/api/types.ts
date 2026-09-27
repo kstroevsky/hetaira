@@ -647,6 +647,105 @@ export type StanceTrajectoryArtifact = {
   guardrails: string[]
 }
 
+export type OutcomeEvent = {
+  id: string
+  sequence: number
+  episode_id: string
+  status: string
+  observation_state: string
+  occurred_at: string
+  observed_at: string
+  source_message_id: string | null
+  source_revision_id: string | null
+  actor_id: string | null
+  endpoint: Record<string, unknown>
+  producer: string
+  review: { state?: string; reviewer?: string | null; [key: string]: unknown }
+  evidence: Array<Record<string, unknown>>
+  alternatives: Array<Record<string, unknown>>
+}
+
+export type OutcomeObject = {
+  id: string
+  object_type: 'QUESTION' | 'PROPOSAL' | 'DECISION' | 'COMMITMENT' | 'DISAGREEMENT'
+  episode_id: string
+  segmentation_run_id: string
+  source: {
+    message_id: string
+    revision_id: string
+    annotation_id: string | null
+    start_codepoint: number
+    end_codepoint: number
+    exact_text: string
+    exact_text_hash: string
+  }
+  endpoint: Record<string, unknown>
+  producer: string
+  discovery_basis: string
+  record_status: string
+  review: Record<string, unknown>
+  evidence: Array<Record<string, unknown>>
+  alternatives: Array<Record<string, unknown>>
+  participants: Array<{
+    participant_id: string
+    role: string
+    evidence: Array<Record<string, unknown>>
+  }>
+  accepted_status: string | null
+  candidate_status: string | null
+  reviewed_outcome_observation: {
+    state: 'OBSERVED' | 'UNKNOWN'
+    latest_confirmed_event_id: string | null
+    missing_evidence_does_not_imply_status: true
+  }
+  disputed_event_ids: string[]
+  events: OutcomeEvent[]
+}
+
+export type EpisodeGoalEvent = {
+  id: string
+  episode_id: string
+  sequence: number
+  goal: string
+  action: 'ADD' | 'END'
+  basis: 'HUMAN_DECLARED' | 'PROVISIONALLY_INFERRED'
+  occurred_at: string
+  observed_at: string
+  producer: string
+  review: Record<string, unknown>
+  evidence: Array<Record<string, unknown>>
+  alternatives: Array<Record<string, unknown>>
+}
+
+export type OutcomeArtifact = {
+  schema: 'hetaira.outcome-events.v1'
+  analysis_version: string
+  run: ConversationGraphRun
+  validity_report: {
+    scientific_validity?: string
+    promotion_disposition?: string
+    unavailable_reasons?: string[]
+    [key: string]: unknown
+  }
+  dependencies: {
+    segmentation_run_id: string
+    segmentation_fingerprint: string
+    foundation_run_id: string
+    semantic_identity_run_id: string
+    semantic_identity_state_hash: string
+  }
+  outcome_vocabulary: Record<string, string[]>
+  participants: Array<{ id: string; display_name: string; pseudonym: string }>
+  objects: OutcomeObject[]
+  episode_goal_vocabulary: string[]
+  episode_goals: EpisodeGoalEvent[]
+  active_episode_goals: Record<
+    string,
+    { human_declared: string[]; provisionally_inferred: string[] }
+  >
+  guardrails: string[]
+}
+
 export type SemanticStateArtifact = {
   artifact_id: string
   content_hash: string

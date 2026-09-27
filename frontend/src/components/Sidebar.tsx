@@ -17,6 +17,7 @@ import {
   Tags,
   Fingerprint,
   Waypoints,
+  ListChecks,
 } from 'lucide-react'
 
 const items = [
@@ -28,6 +29,7 @@ const items = [
   { label: 'Аргументы', icon: GitMerge },
   { label: 'Идентичность', icon: Fingerprint },
   { label: 'Позиции', icon: Waypoints },
+  { label: 'Исходы', icon: ListChecks },
   { label: 'Динамика', icon: Activity },
   { label: 'Состояния', icon: Activity },
   { label: 'Сети', icon: Network },

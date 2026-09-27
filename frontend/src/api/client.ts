@@ -16,6 +16,7 @@ import type {
   SemanticStateBuildRequest,
   SemanticStateArtifact,
   NetworkSequenceArtifact,
+  OutcomeArtifact,
   StatisticalSynthesisArtifact,
   ExperimentalDynamicsArtifact,
   InteractionDynamicsArtifact,
@@ -375,6 +376,67 @@ export function createStanceTrajectoryRun(
 
 export function fetchStanceTrajectories(corpusId: string): Promise<StanceTrajectoryArtifact> {
   return request(`/api/corpora/${corpusId}/stance-trajectories`)
+}
+
+export function createOutcomeRun(
+  corpusId: string,
+  payload: {
+    snapshot_id?: string
+    segmentation_run_id?: string
+    foundation_run_id?: string
+    semantic_identity_run_id?: string
+  } = {},
+): Promise<OutcomeArtifact> {
+  return request(`/api/corpora/${corpusId}/outcome-runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchOutcomes(corpusId: string): Promise<OutcomeArtifact> {
+  return request(`/api/corpora/${corpusId}/outcomes`)
+}
+
+export function appendOutcomeEvent(
+  outcomeObjectId: string,
+  payload: {
+    status: string
+    reviewer: string
+    review_state?: 'CONFIRMED' | 'DISPUTED' | 'REJECTED' | 'ABSTAIN'
+    occurred_at?: string
+    source_revision_id?: string
+    proposition_id?: string
+    actor_id?: string
+    evidence?: Array<Record<string, unknown>>
+    alternatives?: Array<Record<string, unknown>>
+  },
+): Promise<Record<string, unknown>> {
+  return request(`/api/outcomes/${outcomeObjectId}/events`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function appendEpisodeGoal(
+  episodeId: string,
+  payload: {
+    goal: string
+    action: 'ADD' | 'END'
+    basis: 'HUMAN_DECLARED' | 'PROVISIONALLY_INFERRED'
+    reviewer?: string
+    occurred_at?: string
+    producer?: string
+    evidence?: Array<Record<string, unknown>>
+    alternatives?: Array<Record<string, unknown>>
+  },
+): Promise<Record<string, unknown>> {
+  return request(`/api/episodes/${episodeId}/goals`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
 }
 
 export function fetchSemanticState(corpusId: string): Promise<SemanticStateArtifact> {
