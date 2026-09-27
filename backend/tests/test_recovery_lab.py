@@ -91,7 +91,7 @@ def test_simulation_run_is_idempotent_immutable_and_execution_provenanced(
     assert scenario is not None
     assert scenario.snapshot_id == snapshot.id
     assert scenario.manifest_role == DEVELOPMENT
-    assert scenario.estimator_configuration["analysis_version"] == "interaction-dynamics@0.10.0"
+    assert scenario.estimator_configuration["analysis_version"] == "interaction-dynamics@0.11.0"
     assert report.evidence_status == "development_measurement_only"
     assert report.interpretation_scope["scientific_fit_gate_updated"] is False
     assert report.metrics["availability_rate"] == 1.0

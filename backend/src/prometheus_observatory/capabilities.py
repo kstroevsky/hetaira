@@ -379,22 +379,23 @@ def capability_inventory() -> CapabilityInventory:
                 "survival populations with explicit annotation dependencies."
             ),
             implementation_evidence=[
-                "interaction_dynamics.py@0.10.0",
+                "interaction_dynamics.py@0.11.0",
                 "InteractionDynamicsWorkbench.tsx",
             ],
             tests=["test_interaction_dynamics.py", "InteractionDynamicsWorkbench.test.tsx"],
-            producer="interaction-dynamics@0.10.0",
+            producer="interaction-dynamics@0.11.0",
             configuration=(
                 "source-native explicit-reply endpoint; minutes; event-before-censor ties; "
                 "explicit S=0/S=1 interval unavailability; explicit attained/unattained median "
                 "status; content-addressed all-message/question populations; pinned proposal "
                 "annotation run; typed unavailable direct-addressed or unresolved proposal "
-                "populations"
+                "populations; Greenwood/log-log primary intervals remain separate from a frozen "
+                "within-conversation episode-cluster percentile-bootstrap sensitivity"
             ),
             dependencies=["OBS-01-B1", "OBS-02-B1", "RUN-03-B1"],
             tranche="C",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.BASELINE,
             evaluation_state=EvaluationState.REFERENCE_EVALUATED,
             promotion_state=PromotionState.PROVISIONAL,
@@ -411,11 +412,11 @@ def capability_inventory() -> CapabilityInventory:
                 "from frozen episode clusters."
             ),
             implementation_evidence=[
-                "interaction_dynamics.py@0.10.0",
+                "interaction_dynamics.py@0.11.0",
                 "InteractionDynamicsWorkbench.tsx",
             ],
             tests=["test_interaction_dynamics.py", "InteractionDynamicsWorkbench.test.tsx"],
-            producer="interaction-dynamics@0.10.0",
+            producer="interaction-dynamics@0.11.0",
             configuration=(
                 "all strict-prior same-conversation responder history; minimum one prior message; "
                 "nearest responder non-reply strictly before target; pinned dialogue-act match "

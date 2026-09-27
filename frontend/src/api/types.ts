@@ -1860,6 +1860,90 @@ export type InteractionDynamicsArtifact = {
         uncertainty: Record<string, unknown>
       }>
     }
+    'response-survival@0.6.0'?: {
+      estimate: {
+        median_minutes: number | null
+        median_status: 'available' | 'unavailable'
+        median_reason: string | null
+        survival_curve: Array<{
+          minutes: number
+          survival: number
+          variance: number | null
+          lower: number | null
+          upper: number | null
+          interval_status: 'available' | 'unavailable'
+          interval_reason: string | null
+          at_risk: number
+          events: number
+          replies: number
+          censored: number
+        }>
+      }
+      estimand: string
+      sample_size: number
+      numerator: number
+      denominator: number
+      uncertainty: Record<string, unknown>
+      missingness: Record<string, number>
+      controls: string[]
+      opportunity_set_id: string
+      censoring: Record<string, unknown>
+      population_policy: Record<string, unknown>
+      sensitivity: {
+        clustered_episode_or_conversation_bootstrap: {
+          status: 'available' | 'unavailable'
+          reason: string | null
+          method: 'episode_cluster_bootstrap_percentile'
+          confidence_level: number
+          cluster_design: {
+            segmentation_run_id: string
+            segmentation_fingerprint: string
+            unit: string
+            conversation_count: number
+            episode_cluster_count: number
+            clustered_sample_size: number
+            bootstrap_repetitions: number
+            seed: number
+            resampling_policy: string
+          }
+          missingness: {
+            eligible_observations_without_episode_membership: number
+          }
+          interpretation: string
+          available_curve_point_count?: number
+          unavailable_curve_point_count?: number
+          survival_curve: Array<{
+            minutes: number
+            lower: number | null
+            upper: number | null
+            interval_status: 'available' | 'unavailable'
+            interval_reason: string | null
+          }>
+          median: {
+            status: 'available' | 'unavailable'
+            reason: string | null
+            lower_minutes: number | null
+            upper_minutes: number | null
+            attained_draws?: number
+            unattained_draws?: number
+          }
+        }
+      }
+      populations: Record<string, {
+        status: 'available' | 'unavailable'
+        reason?: string
+        selector?: string | null
+        selector_version?: string | null
+        selected_count?: number
+        population_count?: number
+        exclusion_count?: number
+        denominator: number | null
+        numerator: number | null
+        missingness: Record<string, number>
+        estimate: Record<string, unknown> | null
+        uncertainty: Record<string, unknown>
+      }>
+    }
     'relational-event-choice@0.1.0'?: {
       estimate: { coefficients?: Record<string, number>; relative_choice_odds?: Record<string, number>; converged?: boolean }
       sample_size: number

@@ -33,9 +33,11 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
   const coordination = coordinationV3
     ?? data.measurements['directional-coordination@0.2.0']
     ?? data.measurements['directional-coordination@0.1.0']
+  const survivalV6 = data.measurements['response-survival@0.6.0']
   const survivalV5 = data.measurements['response-survival@0.5.0']
   const survivalV4 = data.measurements['response-survival@0.4.0']
-  const survival = survivalV5
+  const survival = survivalV6
+    ?? survivalV5
     ?? survivalV4
     ?? data.measurements['response-survival@0.3.0']
     ?? data.measurements['response-survival@0.2.0']
@@ -48,7 +50,9 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
   if (!coordination || !survival || !relational) return (
     <main className="interaction-empty">Версия результата динамики не поддерживается интерфейсом.</main>
   )
-  const survivalWithPopulations = survivalV5 ?? survivalV4
+  const survivalWithMedianStatus = survivalV6 ?? survivalV5
+  const survivalWithPopulations = survivalV6 ?? survivalV5 ?? survivalV4
+  const clusteredSurvival = survivalV6?.sensitivity.clustered_episode_or_conversation_bootstrap
   return (
     <main className="interaction-workbench" aria-label="Динамика взаимодействия">
       <header><span>DESCRIPTIVE / ASSOCIATIONAL</span><h1>Координация, survival и relational events</h1><p>{data.guardrail}</p></header>
@@ -85,8 +89,8 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
             {survival.numerator} replies / {survival.denominator} messages · median{' '}
             {survival.estimate.median_minutes !== null
               ? `${survival.estimate.median_minutes} min`
-              : survivalV5
-                ? `unavailable: ${survivalV5.estimate.median_reason ?? 'reason_not_recorded'}`
+              : survivalWithMedianStatus
+                ? `unavailable: ${survivalWithMedianStatus.estimate.median_reason ?? 'reason_not_recorded'}`
                 : '—'}
           </small>
           {survival.estimate.survival_curve.slice(0, 12).map((point) => <div key={point.minutes}>
@@ -116,6 +120,18 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
                 : `unavailable: ${population.reason ?? 'population_dependency_unavailable'}`}</span>
             </div>
           }) : null}
+          {clusteredSurvival ? <div>
+            <strong>Episode-cluster sensitivity</strong>
+            <span>
+              {clusteredSurvival.status}
+              {clusteredSurvival.reason ? ` · ${clusteredSurvival.reason}` : ''}
+              {' · '}{clusteredSurvival.cluster_design.episode_cluster_count} frozen episode clusters
+              {' · '}{clusteredSurvival.cluster_design.bootstrap_repetitions} draws
+            </span>
+            <small>
+              Separate dependence sensitivity; Greenwood/log-log remains the primary pointwise interval.
+            </small>
+          </div> : null}
         </article>
         <article>
           <h2 className="method-heading">Relational-event receiver choice <MethodTip tip="relationalEvents" /></h2>

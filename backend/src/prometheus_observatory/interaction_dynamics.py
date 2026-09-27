@@ -58,8 +58,8 @@ from .populations import PopulationExclusion, PopulationManifestService, Populat
 from .segmentation import SnapshotSegmentationService
 from .validity import provisional_validity_report, resolved_validity_report
 
-ANALYSIS_VERSION = "interaction-dynamics@0.10.0"
-SURVIVAL_DEFINITION = "response-survival@0.5.0"
+ANALYSIS_VERSION = "interaction-dynamics@0.11.0"
+SURVIVAL_DEFINITION = "response-survival@0.6.0"
 RETROSPECTIVE_COORDINATION_DEFINITION = "retrospective-whole-snapshot-coordination@0.1.0"
 COORDINATION_CONFIGURATION: dict[str, Any] = {
     "version": "pre-event-matched-coordination-v1",
@@ -73,6 +73,12 @@ COORDINATION_CONFIGURATION: dict[str, Any] = {
     "cluster_unit": "frozen_segmentation_episode_within_conversation",
     "bootstrap_repetitions": 1000,
     "bootstrap_seed": 43117,
+}
+SURVIVAL_CONFIGURATION: dict[str, Any] = {
+    "version": "response-survival-cluster-sensitivity-v1",
+    "cluster_unit": "frozen_segmentation_episode_within_conversation",
+    "bootstrap_repetitions": 1000,
+    "bootstrap_seed": 73129,
 }
 FUNCTION_WORDS = {"и", "а", "но", "что", "как", "если", "то", "же", "ли", "бы", "не"}
 PRONOUNS = {"я", "ты", "он", "она", "мы", "вы", "они", "это", "тот", "эта"}
@@ -134,7 +140,8 @@ class InteractionDynamicsService:
                 f"{population_dependency_fingerprint}:"
                 f"{json.dumps(coordination_dependencies, sort_keys=True, separators=(',', ':'))}:"
                 f"{reply_uncertainty_fingerprint}:"
-                f"{json.dumps(COORDINATION_CONFIGURATION, sort_keys=True, separators=(',', ':'))}"
+                f"{json.dumps(COORDINATION_CONFIGURATION, sort_keys=True, separators=(',', ':'))}:"
+                f"{json.dumps(SURVIVAL_CONFIGURATION, sort_keys=True, separators=(',', ':'))}"
             ).encode()
         ).hexdigest()
         existing = next(
@@ -167,6 +174,9 @@ class InteractionDynamicsService:
                 "opportunity_policy": opportunity_set.configuration,
                 "coordination_dependencies": coordination_dependencies,
                 "coordination_configuration": COORDINATION_CONFIGURATION,
+                "survival_segmentation_run_id": segmentation_run.id,
+                "survival_segmentation_fingerprint": segmentation_run.fingerprint,
+                "survival_configuration": SURVIVAL_CONFIGURATION,
                 "survival_population_dependencies": survival_population_dependencies,
                 "reply_uncertainty_dependency": reply_uncertainty_dependency,
                 "fingerprint": fingerprint,
@@ -195,6 +205,7 @@ class InteractionDynamicsService:
                 opportunity_set,
                 risk_sets,
                 survival_population_dependencies,
+                segmentation_run,
             ),
             "relational-event-choice@0.3.0": self._relational_event(
                 messages, events, opportunity_set, risk_sets
@@ -1154,8 +1165,10 @@ class InteractionDynamicsService:
         opportunity_set: OpportunitySet,
         risk_sets: dict[str, RiskSet],
         population_dependencies: dict[str, Any],
+        segmentation_run: SegmentationRun,
     ) -> dict[str, Any]:
         observation_artifacts = self._observation_artifacts(opportunity_set)
+        episode_by_message = self._episode_membership(segmentation_run.id)
         first_reply: dict[str, datetime] = {}
         replies_outside_opportunity = 0
         self_replies_excluded = 0
@@ -1178,6 +1191,7 @@ class InteractionDynamicsService:
             elif timestamp >= event["target"]["sent_at"]:
                 replies_outside_opportunity += 1
         observations: list[tuple[float, bool]] = []
+        clustered_observations: list[dict[str, Any]] = []
         observations_by_message: dict[str, tuple[float, bool]] = {}
         exclusion_reasons: dict[str, str] = {}
         sender_text_messages = 0
@@ -1206,6 +1220,15 @@ class InteractionDynamicsService:
             )
             observations.append(observation)
             observations_by_message[message["id"]] = observation
+            clustered_observations.append(
+                {
+                    "message_id": message["id"],
+                    "conversation_id": message["conversation_id"],
+                    "episode_id": episode_by_message.get(message["id"]),
+                    "duration": observation[0],
+                    "observed": observation[1],
+                }
+            )
         summary = self._survival_summary(observations)
         populations = self._survival_populations(
             opportunity_set,
@@ -1263,12 +1286,16 @@ class InteractionDynamicsService:
                 "right_censor_at_pinned_observation_window",
                 "first_explicit_reply_only",
                 "shared_observed_history_opportunity_service",
+                "frozen_episode_cluster_survival_sensitivity",
             ],
             "sensitivity": {
-                "clustered_episode_or_conversation_bootstrap": {
-                    "status": "unavailable",
-                    "reason": "clustered_survival_sensitivity_not_implemented",
-                }
+                "clustered_episode_or_conversation_bootstrap": (
+                    self._clustered_survival_sensitivity(
+                        clustered_observations,
+                        segmentation_run_id=segmentation_run.id,
+                        segmentation_fingerprint=segmentation_run.fingerprint,
+                    )
+                )
             },
             "null_model": None,
             "causal_status": "descriptive",
@@ -1927,6 +1954,221 @@ class InteractionDynamicsService:
             "numerator": sum(observed for _duration, observed in observations),
             "uncertainty": uncertainty,
         }
+
+    @classmethod
+    def _clustered_survival_sensitivity(
+        cls,
+        observations: list[dict[str, Any]],
+        *,
+        segmentation_run_id: str,
+        segmentation_fingerprint: str,
+    ) -> dict[str, Any]:
+        method = "episode_cluster_bootstrap_percentile"
+        repetitions = int(SURVIVAL_CONFIGURATION["bootstrap_repetitions"])
+        seed = int(SURVIVAL_CONFIGURATION["bootstrap_seed"])
+        clustered: dict[str, dict[str, list[tuple[float, bool]]]] = defaultdict(
+            lambda: defaultdict(list)
+        )
+        missing_membership = 0
+        for row in observations:
+            episode_id = row.get("episode_id")
+            if episode_id is None:
+                missing_membership += 1
+                continue
+            clustered[str(row["conversation_id"])][str(episode_id)].append(
+                (float(row["duration"]), bool(row["observed"]))
+            )
+
+        cluster_count = sum(len(episodes) for episodes in clustered.values())
+        clustered_sample_size = sum(
+            len(values)
+            for episodes in clustered.values()
+            for values in episodes.values()
+        )
+        cluster_design = {
+            "segmentation_run_id": segmentation_run_id,
+            "segmentation_fingerprint": segmentation_fingerprint,
+            "unit": SURVIVAL_CONFIGURATION["cluster_unit"],
+            "conversation_count": len(clustered),
+            "episode_cluster_count": cluster_count,
+            "clustered_sample_size": clustered_sample_size,
+            "bootstrap_repetitions": repetitions,
+            "seed": seed,
+            "resampling_policy": "sample_episode_clusters_with_replacement_within_conversation",
+        }
+        base = {
+            "method": method,
+            "confidence_level": 0.95,
+            "cluster_design": cluster_design,
+            "missingness": {
+                "eligible_observations_without_episode_membership": missing_membership,
+            },
+            "interpretation": (
+                "dependence_sensitivity_separate_from_primary_greenwood_log_log_intervals"
+            ),
+        }
+        if missing_membership:
+            return {
+                **base,
+                "status": "unavailable",
+                "reason": "incomplete_episode_cluster_membership",
+                "survival_curve": [],
+                "median": {
+                    "status": "unavailable",
+                    "reason": "incomplete_episode_cluster_membership",
+                    "lower_minutes": None,
+                    "upper_minutes": None,
+                },
+            }
+        if clustered_sample_size == 0:
+            return {
+                **base,
+                "status": "unavailable",
+                "reason": "no_clustered_survival_observations",
+                "survival_curve": [],
+                "median": {
+                    "status": "unavailable",
+                    "reason": "no_clustered_survival_observations",
+                    "lower_minutes": None,
+                    "upper_minutes": None,
+                },
+            }
+        if cluster_count < 2:
+            return {
+                **base,
+                "status": "unavailable",
+                "reason": "fewer_than_2_episode_clusters",
+                "survival_curve": [],
+                "median": {
+                    "status": "unavailable",
+                    "reason": "fewer_than_2_episode_clusters",
+                    "lower_minutes": None,
+                    "upper_minutes": None,
+                },
+            }
+
+        baseline_observations = [
+            observation
+            for conversation_id in sorted(clustered)
+            for episode_id in sorted(clustered[conversation_id])
+            for observation in clustered[conversation_id][episode_id]
+        ]
+        baseline_times = [
+            float(point["minutes"])
+            for point in cls._kaplan_meier(baseline_observations)
+        ]
+        survival_draws: dict[float, list[float]] = {
+            time: [] for time in baseline_times
+        }
+        median_draws: list[float] = []
+        unattained_median_draws = 0
+        rng = np.random.default_rng(seed)
+
+        for _ in range(repetitions):
+            sampled: list[tuple[float, bool]] = []
+            for conversation_id in sorted(clustered):
+                episodes = clustered[conversation_id]
+                episode_ids = sorted(episodes)
+                sampled_indices = rng.integers(0, len(episode_ids), size=len(episode_ids))
+                for index in sampled_indices:
+                    sampled.extend(episodes[episode_ids[int(index)]])
+            draw_curve = cls._kaplan_meier(sampled)
+            for time in baseline_times:
+                survival_draws[time].append(cls._survival_at(draw_curve, time))
+            median = next(
+                (
+                    float(point["minutes"])
+                    for point in draw_curve
+                    if float(point["survival"]) <= 0.5
+                ),
+                None,
+            )
+            if median is None:
+                unattained_median_draws += 1
+            else:
+                median_draws.append(median)
+
+        curve_intervals: list[dict[str, Any]] = []
+        available_points = 0
+        for time in baseline_times:
+            lower, upper = np.quantile(
+                np.asarray(survival_draws[time], dtype=float),
+                [0.025, 0.975],
+            ).tolist()
+            if math.isclose(lower, upper, rel_tol=0.0, abs_tol=1e-15):
+                curve_intervals.append(
+                    {
+                        "minutes": time,
+                        "lower": None,
+                        "upper": None,
+                        "interval_status": "unavailable",
+                        "interval_reason": "bootstrap_distribution_degenerate",
+                    }
+                )
+            else:
+                available_points += 1
+                curve_intervals.append(
+                    {
+                        "minutes": time,
+                        "lower": float(lower),
+                        "upper": float(upper),
+                        "interval_status": "available",
+                        "interval_reason": None,
+                    }
+                )
+
+        if unattained_median_draws:
+            median_payload: dict[str, Any] = {
+                "status": "unavailable",
+                "reason": "bootstrap_draws_with_unattained_median",
+                "lower_minutes": None,
+                "upper_minutes": None,
+                "attained_draws": len(median_draws),
+                "unattained_draws": unattained_median_draws,
+            }
+        else:
+            median_lower, median_upper = np.quantile(
+                np.asarray(median_draws, dtype=float),
+                [0.025, 0.975],
+            ).tolist()
+            if math.isclose(median_lower, median_upper, rel_tol=0.0, abs_tol=1e-15):
+                median_payload = {
+                    "status": "unavailable",
+                    "reason": "bootstrap_distribution_degenerate",
+                    "lower_minutes": None,
+                    "upper_minutes": None,
+                    "attained_draws": len(median_draws),
+                    "unattained_draws": 0,
+                }
+            else:
+                median_payload = {
+                    "status": "available",
+                    "reason": None,
+                    "lower_minutes": float(median_lower),
+                    "upper_minutes": float(median_upper),
+                    "attained_draws": len(median_draws),
+                    "unattained_draws": 0,
+                }
+
+        status = "available" if available_points else "unavailable"
+        return {
+            **base,
+            "status": status,
+            "reason": None if available_points else "bootstrap_distribution_degenerate",
+            "available_curve_point_count": available_points,
+            "unavailable_curve_point_count": len(curve_intervals) - available_points,
+            "survival_curve": curve_intervals,
+            "median": median_payload,
+        }
+
+    @staticmethod
+    def _survival_at(curve: list[dict[str, Any]], time: float) -> float:
+        survival = 1.0
+        for point in curve:
+            if float(point["minutes"]) > time:
+                break
+            survival = float(point["survival"])
+        return survival
 
     def _persist(
         self,

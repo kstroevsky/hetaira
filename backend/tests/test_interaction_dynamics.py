@@ -12,7 +12,10 @@ from sqlalchemy.orm import Session
 from prometheus_observatory.analyzer import DeterministicAnalyzer
 from prometheus_observatory.conversation_graph import ConversationGraphService
 from prometheus_observatory.importers import ImportService
-from prometheus_observatory.interaction_dynamics import InteractionDynamicsService
+from prometheus_observatory.interaction_dynamics import (
+    SURVIVAL_DEFINITION,
+    InteractionDynamicsService,
+)
 from prometheus_observatory.models import AnalysisRun, Corpus, MeasurementResult
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.populations import PopulationManifestService
@@ -152,6 +155,121 @@ def test_kaplan_meier_log_log_boundaries_are_explicitly_unavailable() -> None:
     assert attained_summary["estimate"]["median_reason"] is None
 
 
+def test_clustered_survival_sensitivity_resamples_frozen_episode_clusters() -> None:
+    observations = [
+        {
+            "conversation_id": "conversation-1",
+            "episode_id": "episode-1",
+            "duration": 1.0,
+            "observed": True,
+        },
+        {
+            "conversation_id": "conversation-1",
+            "episode_id": "episode-1",
+            "duration": 5.0,
+            "observed": False,
+        },
+        {
+            "conversation_id": "conversation-1",
+            "episode_id": "episode-2",
+            "duration": 3.0,
+            "observed": True,
+        },
+        {
+            "conversation_id": "conversation-1",
+            "episode_id": "episode-2",
+            "duration": 7.0,
+            "observed": False,
+        },
+    ]
+
+    first = InteractionDynamicsService._clustered_survival_sensitivity(
+        observations,
+        segmentation_run_id="segmentation-run",
+        segmentation_fingerprint="segmentation-fingerprint",
+    )
+    repeated = InteractionDynamicsService._clustered_survival_sensitivity(
+        observations,
+        segmentation_run_id="segmentation-run",
+        segmentation_fingerprint="segmentation-fingerprint",
+    )
+
+    assert first == repeated
+    assert first["method"] == "episode_cluster_bootstrap_percentile"
+    assert first["status"] == "available"
+    assert first["cluster_design"] == {
+        "segmentation_run_id": "segmentation-run",
+        "segmentation_fingerprint": "segmentation-fingerprint",
+        "unit": "frozen_segmentation_episode_within_conversation",
+        "conversation_count": 1,
+        "episode_cluster_count": 2,
+        "clustered_sample_size": 4,
+        "bootstrap_repetitions": 1000,
+        "seed": 73129,
+        "resampling_policy": "sample_episode_clusters_with_replacement_within_conversation",
+    }
+    assert first["missingness"] == {
+        "eligible_observations_without_episode_membership": 0
+    }
+    assert first["available_curve_point_count"] >= 1
+    assert any(
+        point["interval_status"] == "available"
+        and 0 <= point["lower"] <= point["upper"] <= 1
+        for point in first["survival_curve"]
+    )
+    assert first["interpretation"] == (
+        "dependence_sensitivity_separate_from_primary_greenwood_log_log_intervals"
+    )
+
+
+def test_clustered_survival_sensitivity_refuses_single_cluster_precision() -> None:
+    result = InteractionDynamicsService._clustered_survival_sensitivity(
+        [
+            {
+                "conversation_id": "conversation-1",
+                "episode_id": "episode-1",
+                "duration": 1.0,
+                "observed": True,
+            }
+        ],
+        segmentation_run_id="segmentation-run",
+        segmentation_fingerprint="segmentation-fingerprint",
+    )
+
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "fewer_than_2_episode_clusters"
+    assert result["survival_curve"] == []
+    assert result["median"]["status"] == "unavailable"
+
+
+def test_clustered_survival_sensitivity_refuses_incomplete_episode_membership() -> None:
+    result = InteractionDynamicsService._clustered_survival_sensitivity(
+        [
+            {
+                "conversation_id": "conversation-1",
+                "episode_id": "episode-1",
+                "duration": 1.0,
+                "observed": True,
+            },
+            {
+                "conversation_id": "conversation-1",
+                "episode_id": None,
+                "duration": 2.0,
+                "observed": False,
+            },
+        ],
+        segmentation_run_id="segmentation-run",
+        segmentation_fingerprint="segmentation-fingerprint",
+    )
+
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "incomplete_episode_cluster_membership"
+    assert result["missingness"] == {
+        "eligible_observations_without_episode_membership": 1
+    }
+    assert result["survival_curve"] == []
+
+
 def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
     db_session: Session, tmp_path: Path
 ) -> None:
@@ -204,7 +322,7 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
         "method": None,
         "reason": "legacy_retrospective_artifact_no_inferential_interval",
     }
-    survival = result["measurements"]["response-survival@0.5.0"]
+    survival = result["measurements"][SURVIVAL_DEFINITION]
     assert survival["temporal_scope"] == run.configuration["temporal_scope"]
     assert survival["numerator"] == 0
     assert survival["denominator"] == 1
@@ -232,6 +350,15 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
     assert survival["population_policy"]["self_reply_policy"] == (
         "excluded_from_interpersonal_estimand"
     )
+    sensitivity = survival["sensitivity"]["clustered_episode_or_conversation_bootstrap"]
+    assert sensitivity["method"] == "episode_cluster_bootstrap_percentile"
+    assert sensitivity["cluster_design"]["segmentation_run_id"] == run.configuration[
+        "survival_segmentation_run_id"
+    ]
+    assert sensitivity["cluster_design"]["segmentation_fingerprint"] == run.configuration[
+        "survival_segmentation_fingerprint"
+    ]
+    assert sensitivity["reason"] == "fewer_than_2_episode_clusters"
     populations = survival["populations"]
     assert populations["all_messages"]["status"] == "available"
     assert populations["all_messages"]["selected_count"] == 2
@@ -262,7 +389,7 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
         "no_response_opportunity"
     ]
 
-    validity = result["validity_reports"]["response-survival@0.5.0"]
+    validity = result["validity_reports"][SURVIVAL_DEFINITION]
     assert validity["schema"] == "hetaira.validity-report.v1"
     assert validity["scientific_validity"] == "provisional"
     assert "no_interior_survival_probability_for_log_log_interval" in validity[
@@ -398,7 +525,7 @@ def test_response_survival_pins_proposal_population_before_cache_lookup(
     service = InteractionDynamicsService(db_session, population_store=population_store)
     before_foundation = service.create(corpus.id)
     before = service.result(corpus.id, run_id=before_foundation.id)["measurements"][
-        "response-survival@0.5.0"
+        SURVIVAL_DEFINITION
     ]
     assert before["populations"]["proposals"]["reason"] == (
         "pinned_proposal_annotation_run_not_found"
@@ -415,7 +542,7 @@ def test_response_survival_pins_proposal_population_before_cache_lookup(
     assert proposal_dependency["annotation_version"] == foundation.configuration["codebook"]
 
     after = service.result(corpus.id, run_id=after_foundation.id)["measurements"][
-        "response-survival@0.5.0"
+        SURVIVAL_DEFINITION
     ]
     proposals = after["populations"]["proposals"]
     assert proposals["status"] == "available"
@@ -486,7 +613,7 @@ def test_response_survival_refuses_ambiguous_proposal_annotation_runs(
     assert dependency["reason"] == "proposal_annotation_run_resolves_ambiguously"
     assert dependency["candidate_run_ids"] == sorted([foundation.id, duplicate.id])
     proposals = service.result(corpus.id, run_id=run.id)["measurements"][
-        "response-survival@0.5.0"
+        SURVIVAL_DEFINITION
     ]["populations"]["proposals"]
     assert proposals["status"] == "unavailable"
     assert proposals["reason"] == "proposal_annotation_run_resolves_ambiguously"
