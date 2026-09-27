@@ -725,6 +725,44 @@ def capability_inventory() -> CapabilityInventory:
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
         CapabilityRecord(
+            id="DOM-03-D1",
+            parent_id="NLP-17",
+            source_reference="algorithmic-nlp-continuation-plan.md#DOM-03",
+            audit_ids=["AUD-31", "AUD-32"],
+            intended_behavior=(
+                "Persist source-linked questions, proposals, decisions, commitments and "
+                "disagreements as append-only reviewed outcome histories with exact endpoints, "
+                "frozen segmentation/identity dependencies and explicit episode-goal history, "
+                "without treating replies, silence or discourse proposals as terminal outcomes."
+            ),
+            implementation_evidence=[
+                "outcomes.py@0.1.0",
+                "OutcomeObject",
+                "OutcomeEvent",
+                "EpisodeGoal",
+                "POST /api/corpora/{corpus_id}/outcome-runs",
+                "POST /api/outcomes/{outcome_object_id}/events",
+                "POST /api/episodes/{episode_id}/goals",
+            ],
+            tests=["test_outcomes.py"],
+            producer="outcome-events@0.1.0",
+            configuration=(
+                "deterministic dialogue-act rules create provisional candidates only; human "
+                "review is the first accepted-state path; missing reviewed evidence remains "
+                "UNKNOWN; reversal and reopening append immutable events; question spans and "
+                "proposition/semantic-identity versions are pinned; multiple human-declared or "
+                "provisionally inferred episode goals are replayed independently"
+            ),
+            dependencies=["RUN-02-B1", "DOM-01-D1", "LAB-03-D1"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
             id="LAB-01-D1",
             source_reference="algorithmic-nlp-continuation-plan.md#LAB-01",
             audit_ids=["AUD-17", "AUD-20", "AUD-26"],

@@ -36,6 +36,7 @@ from .observation import ObservationCompletenessService
 from .observatory import ObservatoryBuilder
 from .ontology import PrivacyPolicy
 from .opportunities import OpportunityPolicy, OpportunityService
+from .outcomes import OutcomeService
 from .populations import PopulationManifestService
 from .reasoning_graph import ReasoningGraphService
 from .recovery_lab import RecoveryLabService
@@ -49,6 +50,7 @@ from .schemas import (
     ConversationGraphRunCreate,
     CorpusCreate,
     CorpusRead,
+    EpisodeGoalCreate,
     ImportResult,
     ImportRunRead,
     LinguisticRunCreate,
@@ -60,6 +62,9 @@ from .schemas import (
     ObservationProfilesCreate,
     OpportunitySetCreate,
     OpportunitySetRead,
+    OutcomeEventCreate,
+    OutcomeObjectCreate,
+    OutcomeRunCreate,
     PopulationManifestCreate,
     PopulationManifestRead,
     PopulationPageRead,
@@ -895,6 +900,160 @@ def get_stance_trajectories(
 ) -> dict:
     try:
         return StanceTrajectoryService(session).payload(corpus_id, run_id=run_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/outcome-runs",
+    status_code=201,
+    response_model=AnalysisPayloadResponse,
+)
+def create_outcome_run(
+    corpus_id: str,
+    payload: OutcomeRunCreate | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        specification = payload or OutcomeRunCreate()
+        service = OutcomeService(session)
+        run = service.create(
+            corpus_id,
+            snapshot_id=specification.snapshot_id,
+            segmentation_run_id=specification.segmentation_run_id,
+            foundation_run_id=specification.foundation_run_id,
+            semantic_identity_run_id=specification.semantic_identity_run_id,
+        )
+        return service.payload(corpus_id, run_id=run.id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get(
+    "/corpora/{corpus_id}/outcomes",
+    response_model=AnalysisPayloadResponse,
+)
+def get_outcomes(
+    corpus_id: str,
+    run_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return OutcomeService(session).payload(corpus_id, run_id=run_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/outcomes/objects",
+    status_code=201,
+    response_model=AnalysisPayloadResponse,
+)
+def create_outcome_object(
+    corpus_id: str,
+    payload: OutcomeObjectCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        service = OutcomeService(session)
+        service.create_manual_object(
+            corpus_id,
+            run_id=payload.run_id,
+            object_type=payload.object_type,
+            source_revision_id=payload.source_revision_id,
+            start_codepoint=payload.start_codepoint,
+            end_codepoint=payload.end_codepoint,
+            initial_status=payload.initial_status,
+            reviewer=payload.reviewer,
+            proposition_id=payload.proposition_id,
+            participant_roles=[item.model_dump() for item in payload.participants],
+            occurred_at=payload.occurred_at,
+            evidence=payload.evidence,
+            alternatives=payload.alternatives,
+        )
+        return service.payload(corpus_id, run_id=payload.run_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post("/outcomes/{outcome_object_id}/events", status_code=201)
+def append_outcome_event(
+    outcome_object_id: str,
+    payload: OutcomeEventCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        event = OutcomeService(session).append_event(
+            outcome_object_id,
+            status=payload.status,
+            reviewer=payload.reviewer,
+            review_state=payload.review_state,
+            occurred_at=payload.occurred_at,
+            source_revision_id=payload.source_revision_id,
+            proposition_id=payload.proposition_id,
+            actor_id=payload.actor_id,
+            evidence=payload.evidence,
+            alternatives=payload.alternatives,
+        )
+        return {
+            "id": event.id,
+            "outcome_object_id": event.outcome_object_id,
+            "sequence": event.sequence,
+            "status": event.status,
+            "observation_state": event.observation_state,
+            "occurred_at": event.occurred_at,
+            "observed_at": event.observed_at,
+            "endpoint": event.endpoint,
+            "review": event.review,
+            "evidence": event.evidence,
+            "alternatives": event.alternatives,
+        }
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post("/episodes/{episode_id}/goals", status_code=201)
+def append_episode_goal(
+    episode_id: str,
+    payload: EpisodeGoalCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        goal = OutcomeService(session).append_episode_goal(
+            episode_id,
+            goal=payload.goal,
+            action=payload.action,
+            basis=payload.basis,
+            reviewer=payload.reviewer,
+            occurred_at=payload.occurred_at,
+            producer=payload.producer,
+            evidence=payload.evidence,
+            alternatives=payload.alternatives,
+        )
+        return {
+            "id": goal.id,
+            "episode_id": goal.episode_id,
+            "sequence": goal.sequence,
+            "goal": goal.goal,
+            "action": goal.action,
+            "basis": goal.basis,
+            "occurred_at": goal.occurred_at,
+            "observed_at": goal.observed_at,
+            "producer": goal.producer,
+            "review": goal.review,
+            "evidence": goal.evidence,
+            "alternatives": goal.alternatives,
+        }
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:

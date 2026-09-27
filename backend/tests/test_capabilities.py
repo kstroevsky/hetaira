@@ -5,7 +5,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 4, "PARTIAL": 21}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 4, "PARTIAL": 22}
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.evaluation_state == "REFERENCE_EVALUATED"
@@ -67,6 +67,15 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert stance_trajectories.promotion_state == "PROVISIONAL"
     assert stance_trajectories.audit_ids == ["AUD-29"]
     assert "OBS-03" in stance_trajectories.dependencies
+    outcomes = next(record for record in inventory.children if record.id == "DOM-03-D1")
+    assert outcomes.tranche == "D"
+    assert outcomes.parent_id == "NLP-17"
+    assert outcomes.implementation_state == "PARTIAL"
+    assert outcomes.method_role == "PRODUCTION"
+    assert outcomes.evaluation_state == "UNEVALUATED"
+    assert outcomes.promotion_state == "PROVISIONAL"
+    assert outcomes.audit_ids == ["AUD-31", "AUD-32"]
+    assert outcomes.dependencies == ["RUN-02-B1", "DOM-01-D1", "LAB-03-D1"]
     recovery_lab = next(record for record in inventory.children if record.id == "LAB-01-D1")
     assert recovery_lab.tranche == "D"
     assert recovery_lab.implementation_state == "PARTIAL"

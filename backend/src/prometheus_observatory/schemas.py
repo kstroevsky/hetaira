@@ -208,6 +208,94 @@ class StanceTrajectoryRunCreate(BaseModel):
     carry_forward_policy: Literal["NONE"] = "NONE"
 
 
+class OutcomeRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    segmentation_run_id: str | None = None
+    foundation_run_id: str | None = None
+    semantic_identity_run_id: str | None = None
+
+
+class OutcomeParticipantCreate(BaseModel):
+    participant_id: str = Field(min_length=1)
+    role: str = Field(default="PARTICIPANT", min_length=1, max_length=48)
+
+
+class OutcomeObjectCreate(BaseModel):
+    run_id: str = Field(min_length=1)
+    object_type: Literal["QUESTION", "PROPOSAL", "DECISION", "COMMITMENT", "DISAGREEMENT"]
+    source_revision_id: str = Field(min_length=1)
+    start_codepoint: int = Field(ge=0)
+    end_codepoint: int = Field(gt=0)
+    initial_status: str = Field(min_length=1, max_length=40)
+    reviewer: str = Field(min_length=1)
+    proposition_id: str | None = None
+    participants: list[OutcomeParticipantCreate] = Field(default_factory=list)
+    occurred_at: datetime | None = None
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    alternatives: list[dict[str, Any]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_source(self) -> OutcomeObjectCreate:
+        if self.end_codepoint <= self.start_codepoint:
+            raise ValueError("end_codepoint must be greater than start_codepoint")
+        if self.occurred_at is not None and self.occurred_at.tzinfo is None:
+            raise ValueError("occurred_at must include an explicit timezone")
+        return self
+
+
+class OutcomeEventCreate(BaseModel):
+    status: str = Field(min_length=1, max_length=40)
+    reviewer: str = Field(min_length=1)
+    review_state: Literal["CONFIRMED", "DISPUTED", "REJECTED", "ABSTAIN"] = "CONFIRMED"
+    occurred_at: datetime | None = None
+    source_revision_id: str | None = None
+    proposition_id: str | None = None
+    actor_id: str | None = None
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    alternatives: list[dict[str, Any]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_time_source(self) -> OutcomeEventCreate:
+        if self.occurred_at is not None and self.occurred_at.tzinfo is None:
+            raise ValueError("occurred_at must include an explicit timezone")
+        if self.occurred_at is None and self.source_revision_id is None:
+            raise ValueError("occurred_at or source_revision_id is required")
+        return self
+
+
+class EpisodeGoalCreate(BaseModel):
+    goal: Literal[
+        "brainstorming",
+        "decision",
+        "planning",
+        "technical_debugging",
+        "learning",
+        "social_bonding",
+        "support",
+        "negotiation",
+    ]
+    action: Literal["ADD", "END"]
+    basis: Literal["HUMAN_DECLARED", "PROVISIONALLY_INFERRED"]
+    reviewer: str | None = None
+    occurred_at: datetime | None = None
+    producer: str | None = None
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    alternatives: list[dict[str, Any]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_episode_goal(self) -> EpisodeGoalCreate:
+        if self.occurred_at is not None and self.occurred_at.tzinfo is None:
+            raise ValueError("occurred_at must include an explicit timezone")
+        if self.basis == "HUMAN_DECLARED" and not (self.reviewer or "").strip():
+            raise ValueError("human-declared episode goal requires a reviewer")
+        if self.basis == "PROVISIONALLY_INFERRED":
+            if not (self.producer or "").strip():
+                raise ValueError("provisionally inferred episode goal requires a producer")
+            if not self.evidence:
+                raise ValueError("provisionally inferred episode goal requires evidence")
+        return self
+
+
 class SegmentationRunCreate(BaseModel):
     snapshot_id: str | None = None
     gap_hours: int = Field(default=8, ge=1, le=72)
