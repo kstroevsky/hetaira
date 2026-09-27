@@ -10,6 +10,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .analysis_resources import AnalysisResourceService
 from .analyzer import DeterministicAnalyzer
 from .codebooks import release_identity
 from .config import get_settings
@@ -61,6 +62,9 @@ class ReasoningGraphService:
         if corpus is None:
             raise LookupError("corpus not found")
         snapshot = self._latest_snapshot(corpus_id)
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot, "reasoning-graph"
+        )
         foundation = self._latest_run(snapshot.id, "deterministic-foundation")
         if foundation is None:
             foundation = DeterministicAnalyzer(self.session).analyze(corpus_id)
@@ -83,6 +87,7 @@ class ReasoningGraphService:
                 "model_revision": self.settings.local_nli_revision,
             },
             "nli_is_truth": False,
+            "resource_preflight": resource_preflight,
         }
         fingerprint = hashlib.sha256(
             json.dumps({"snapshot_id": snapshot.id, **configuration}, sort_keys=True).encode()

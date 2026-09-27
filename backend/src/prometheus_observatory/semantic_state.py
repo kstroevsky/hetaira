@@ -15,6 +15,7 @@ from sklearn.metrics import adjusted_rand_score, pairwise_distances
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .analysis_resources import AnalysisResourceService
 from .availability import AsOfSnapshot, SnapshotAvailability, snapshot_as_of, snapshot_availability
 from .feature_dependencies import FeatureDependencyRegistry, FeatureRequirement, FeatureResolution
 from .models import (
@@ -64,6 +65,9 @@ class SemanticStateService:
             raise LookupError("corpus snapshot not found")
         if snapshot.corpus_id != corpus_id:
             raise ValueError("selected snapshot does not belong to the corpus")
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot, "semantic-state-dynamics"
+        )
         source_availability = snapshot_availability(self.session, snapshot.id)
         as_of = (
             snapshot_as_of(self.session, snapshot.id, prediction_time)
@@ -155,6 +159,7 @@ class SemanticStateService:
                 "fingerprint": fingerprint,
                 "feature_dependency": dependency_specification,
                 "temporal_scope": temporal_scope,
+                "resource_preflight": resource_preflight,
             },
         )
         task = AnalysisTask(

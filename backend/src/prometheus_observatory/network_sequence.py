@@ -16,6 +16,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 from sqlalchemy import select
 from sqlalchemy.orm import Session, aliased
 
+from .analysis_resources import AnalysisResourceService
 from .analyzer import DeterministicAnalyzer
 from .availability import retrospective_fit_scope, snapshot_availability
 from .models import (
@@ -59,6 +60,9 @@ class NetworkSequenceService:
         )
         if snapshot is None:
             raise LookupError("corpus snapshot not found")
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot, "network-sequence-dynamics"
+        )
         source_availability = snapshot_availability(self.session, snapshot.id)
         foundation = self._latest_run(snapshot.id, "deterministic-foundation")
         if foundation is None:
@@ -87,6 +91,7 @@ class NetworkSequenceService:
                 "reasoning_run_id": reasoning.id,
                 "fingerprint": fingerprint,
                 "random_seed": 42,
+                "resource_preflight": resource_preflight,
             },
         )
         task = AnalysisTask(

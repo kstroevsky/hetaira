@@ -10,6 +10,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .analysis_resources import AnalysisResourceService
 from .codebooks import release_identity
 from .config import get_settings
 from .measurements import MeasurementContext, foundational_registry
@@ -104,6 +105,9 @@ class DeterministicAnalyzer:
             existing_run = self.session.get(AnalysisRun, existing_task.run_id)
             if existing_run is not None:
                 return existing_run
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot, "deterministic-foundation"
+        )
         run = AnalysisRun(
             snapshot_id=snapshot.id,
             run_type="deterministic-foundation",
@@ -113,6 +117,7 @@ class DeterministicAnalyzer:
                 "language": corpus.language,
                 "codebook": self.codebook_version,
                 "ontology_version": self.settings.ontology_version,
+                "resource_preflight": resource_preflight,
             },
             started_at=datetime.now(UTC),
         )

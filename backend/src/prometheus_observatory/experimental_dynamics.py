@@ -15,6 +15,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .analysis_resources import AnalysisResourceService
 from .availability import retrospective_fit_scope, snapshot_availability
 from .models import (
     AnalysisRun,
@@ -71,6 +72,9 @@ class ExperimentalDynamicsService:
         )
         if existing:
             return existing
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot, "experimental-information-affect"
+        )
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot.id,
@@ -84,6 +88,7 @@ class ExperimentalDynamicsService:
                 "semantic_bins": "ISO_week",
                 "te_permutations": 100,
                 "random_seed": 42,
+                "resource_preflight": resource_preflight,
             },
         )
         task = AnalysisTask(

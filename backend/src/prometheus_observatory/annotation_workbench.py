@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .analysis_resources import AnalysisResourceService
 from .codebooks import register_codebooks, release_identity
 from .config import get_settings
 from .models import (
@@ -173,6 +174,11 @@ class AnnotationWorkbenchService:
             raise RuntimeError("invalid codebook release identity")
         if self.session.get(CodebookArtifact, artifact_hash) is None:
             register_codebooks(self.session)
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot,
+            "human-annotation",
+            selected_messages=min(target_size, snapshot.message_count),
+        )
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot_id,
@@ -183,6 +189,7 @@ class AnnotationWorkbenchService:
                 "annotation_set": name,
                 "codebook_release": release,
                 "codebook_artifact_hash": artifact_hash,
+                "resource_preflight": resource_preflight,
             },
             started_at=datetime.now(UTC),
         )

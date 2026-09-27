@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     default_session_gap_hours: int = Field(default=8, ge=1, le=72)
     import_batch_size: int = Field(default=500, ge=10, le=10_000)
     analysis_page_size: int = Field(default=500, ge=10, le=10_000)
+    analysis_small_n_max_messages: int = Field(default=10_000, ge=1, le=1_000_000)
+    analysis_streaming_max_batch_size: int = Field(default=2_000, ge=10, le=100_000)
+    analysis_matrix_max_messages: int = Field(default=100_000, ge=1, le=10_000_000)
     allow_sqlite_create_all: bool = True
     allow_remote_model_calls: bool = False
     local_embedding_base_url: str | None = None

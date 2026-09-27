@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from .analysis_resources import AnalysisResourceService
 from .availability import NOT_APPLICABLE, feature_available_at, revision_availability, utc
 from .codebooks import release_identity
 from .config import get_settings
@@ -192,13 +193,24 @@ class ConversationGraphService:
             if execute and existing.status in {"pending", "failed", "cancelled"}:
                 return self.resume(existing.id)
             return existing
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot,
+            "conversation-graph",
+            batch_size=self.settings.conversation_graph_batch_size,
+            window_size=candidate_limit,
+            include_encoder=include_encoder,
+        )
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot.id,
             run_type="conversation-graph",
             status="pending",
             progress=0,
-            configuration={**configuration, "fingerprint": fingerprint},
+            configuration={
+                **configuration,
+                "fingerprint": fingerprint,
+                "resource_preflight": resource_preflight,
+            },
         )
         self.session.add(run)
         self.session.flush()

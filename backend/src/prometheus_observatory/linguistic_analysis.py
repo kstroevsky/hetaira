@@ -11,6 +11,7 @@ import pymorphy3
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .analysis_resources import AnalysisResourceService
 from .availability import utc
 from .codebooks import release_identity
 from .config import get_settings
@@ -170,13 +171,22 @@ class LinguisticAnalysisService:
             if execute and existing.status in {"pending", "failed", "cancelled"}:
                 return self.resume(existing.id)
             return existing
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot,
+            "linguistic-analysis",
+            batch_size=self.settings.linguistic_analysis_batch_size,
+        )
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot.id,
             run_type="linguistic-analysis",
             status="pending",
             progress=0,
-            configuration={**configuration, "fingerprint": fingerprint},
+            configuration={
+                **configuration,
+                "fingerprint": fingerprint,
+                "resource_preflight": resource_preflight,
+            },
         )
         self.session.add(run)
         self.session.flush()

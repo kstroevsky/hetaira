@@ -21,6 +21,7 @@ from sklearn.preprocessing import Normalizer
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, aliased
 
+from .analysis_resources import AnalysisResourceService
 from .availability import retrospective_fit_scope, snapshot_availability
 from .config import get_settings
 from .models import (
@@ -204,6 +205,9 @@ class ObservatoryBuilder:
         )
         if existing is not None and not force:
             return existing
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot, "observatory-overview"
+        )
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot.id,
@@ -214,6 +218,7 @@ class ObservatoryBuilder:
                 "analysis_version": ANALYSIS_VERSION,
                 "snapshot_manifest_hash": snapshot.manifest_hash,
                 "language": corpus.language,
+                "resource_preflight": resource_preflight,
             },
             started_at=datetime.now(UTC),
         )

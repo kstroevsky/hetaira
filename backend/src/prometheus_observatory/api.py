@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .analysis_resources import AnalysisResourceService
 from .analyzer import DeterministicAnalyzer
 from .annotation_workbench import AnnotationWorkbenchService
 from .capabilities import CapabilityInventory, capability_inventory
@@ -26,6 +27,7 @@ from .models import (
     CodebookArtifact,
     CodebookRelease,
     Corpus,
+    CorpusSnapshot,
     ImportRun,
 )
 from .network_sequence import NetworkSequenceService
@@ -103,6 +105,38 @@ def health() -> dict:
 @router.get("/capabilities", response_model=CapabilityInventory)
 def get_capabilities() -> CapabilityInventory:
     return capability_inventory()
+
+
+@router.get("/corpora/{corpus_id}/analysis-preflight/{run_type}")
+def get_analysis_preflight(
+    corpus_id: str,
+    run_type: str,
+    include_encoder: bool = True,
+    session: Session = Depends(get_session),
+) -> dict:
+    if session.get(Corpus, corpus_id) is None:
+        raise HTTPException(404, "corpus not found")
+    snapshot = session.scalar(
+        select(CorpusSnapshot)
+        .where(CorpusSnapshot.corpus_id == corpus_id)
+        .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+    )
+    if snapshot is None:
+        raise HTTPException(404, "corpus snapshot not found")
+    settings = get_settings()
+    options: dict = {}
+    if run_type == "linguistic-analysis":
+        options["batch_size"] = settings.linguistic_analysis_batch_size
+    elif run_type == "conversation-graph":
+        options.update(
+            batch_size=settings.conversation_graph_batch_size,
+            window_size=settings.conversation_graph_candidate_limit,
+            include_encoder=include_encoder,
+        )
+    try:
+        return AnalysisResourceService(session).preflight(snapshot, run_type, **options)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("/analysis-runs/{run_id}/executions")
@@ -610,6 +644,8 @@ def build_interaction_dynamics(corpus_id: str, session: Session = Depends(get_se
         return service.result(corpus_id, run_id=run.id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get(
@@ -676,6 +712,8 @@ def build_network_sequence(corpus_id: str, session: Session = Depends(get_sessio
         return _artifact_response(artifact, session)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("/corpora/{corpus_id}/network-sequence", response_model=AnalysisPayloadResponse)
@@ -699,6 +737,8 @@ def build_statistical_synthesis(corpus_id: str, session: Session = Depends(get_s
         return _artifact_response(artifact, session)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("/corpora/{corpus_id}/statistical-synthesis", response_model=AnalysisPayloadResponse)
@@ -722,6 +762,8 @@ def build_experimental_dynamics(corpus_id: str, session: Session = Depends(get_s
         return _artifact_response(artifact, session)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("/corpora/{corpus_id}/experimental-dynamics", response_model=AnalysisPayloadResponse)

@@ -13,6 +13,7 @@ from scipy.optimize import minimize
 from sqlalchemy import select
 from sqlalchemy.orm import Session, aliased
 
+from .analysis_resources import AnalysisResourceService
 from .availability import retrospective_fit_scope, snapshot_availability
 from .execution_provenance import ExecutionProvenanceService
 from .models import (
@@ -55,6 +56,9 @@ class InteractionDynamicsService:
         )
         if snapshot is None:
             raise LookupError("corpus snapshot not found")
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot, "interaction-dynamics"
+        )
         source_availability = snapshot_availability(self.session, snapshot.id)
         opportunity_service = OpportunityService(self.session)
         opportunity_set = opportunity_service.build(snapshot.id)
@@ -93,6 +97,7 @@ class InteractionDynamicsService:
                 "opportunity_set_hash": opportunity_set.content_hash,
                 "opportunity_policy": opportunity_set.configuration,
                 "fingerprint": fingerprint,
+                "resource_preflight": resource_preflight,
             },
         )
         self.session.add(run)
