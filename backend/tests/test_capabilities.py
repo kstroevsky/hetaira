@@ -5,7 +5,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 18, "PARTIAL": 17}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 19, "PARTIAL": 17}
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.implementation_state == "PARTIAL"
@@ -126,6 +126,14 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert acquisition.promotion_state == "PROVISIONAL"
     assert acquisition.audit_ids == ["AUD-38", "AUD-39"]
     assert acquisition.dependencies == ["RUN-02-B1", "NLP-01-FEATURES-D1"]
+    domain_holdouts = next(record for record in inventory.children if record.id == "REF-01-D2")
+    assert domain_holdouts.tranche == "D"
+    assert domain_holdouts.implementation_state == "IMPLEMENTED"
+    assert domain_holdouts.method_role == "PRODUCTION"
+    assert domain_holdouts.evaluation_state == "UNEVALUATED"
+    assert domain_holdouts.promotion_state == "PROVISIONAL"
+    assert domain_holdouts.audit_ids == ["AUD-39"]
+    assert domain_holdouts.dependencies == ["RUN-02-B1", "REF-01-D1"]
     assert knowledge_flow.implementation_state == "IMPLEMENTED"
     assert knowledge_flow.method_role == "PRODUCTION"
     assert knowledge_flow.evaluation_state == "UNEVALUATED"

@@ -990,6 +990,46 @@ def capability_inventory() -> CapabilityInventory:
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
         CapabilityRecord(
+            id="REF-01-D2",
+            source_reference="algorithmic-nlp-continuation-plan.md#REF-01",
+            audit_ids=["AUD-39"],
+            intended_behavior=(
+                "Reserve whole corpora as immutable domain holdouts with explicit "
+                "technical/social, conversation-scale, platform and code-switch coverage; "
+                "prevent any active-learning reuse of a held-out corpus; and constrain public "
+                "discourse/disentanglement datasets to private-data-free sanity checks that "
+                "cannot count as Russian promotion evidence."
+            ),
+            implementation_evidence=[
+                "reference_validity.py",
+                "reference_domain_holdout PopulationManifest selector",
+                "POST /api/corpora/{corpus_id}/reference-domain-holdouts",
+                "GET /api/reference-domain-holdouts/{manifest_id}",
+                "POST /api/reference-benchmarks/sanity-check-contract",
+            ],
+            tests=["test_reference_validity.py", "test_reference_acquisition.py"],
+            producer="reference-validity@0.1.0",
+            configuration=(
+                "domain holdouts reuse the complete snapshot_messages population hash, freeze one "
+                "holdout snapshot per corpus, record technical/social/unknown domain coverage; "
+                "dyadic/large_group/high_volume/unknown scale coverage; Telegram/WhatsApp/other/"
+                "unknown platform coverage; and PRESENT/ABSENT/UNKNOWN Russian code-switch status. "
+                "Corpus-level two-way guards reject active acquisition before or after "
+                "reservation. Independent external status is only a declaration: cross-corpus "
+                "evaluation remains unrun and promotion evidence unestablished. Public "
+                "discourse/disentanglement contracts are SANITY_CHECK_ONLY and reject any private "
+                "corpus content."
+            ),
+            dependencies=["RUN-02-B1", "REF-01-D1"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.IMPLEMENTED,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
             id="REF-03-D1",
             source_reference="algorithmic-nlp-continuation-plan.md#REF-03",
             intended_behavior=(

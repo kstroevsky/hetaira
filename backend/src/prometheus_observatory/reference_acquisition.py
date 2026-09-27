@@ -10,13 +10,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .annotation_workbench import AnnotationWorkbenchService
-from .models import AnnotationSet, AnnotationUnit, Message, PopulationManifest
+from .models import AnnotationSet, AnnotationUnit, CorpusSnapshot, Message, PopulationManifest
 from .object_store import ContentAddressedStore
 from .populations import PopulationManifestService, PopulationMember
 from .specification_families import CHALLENGE, DEVELOPMENT, FROZEN_EVALUATION
 
 ACTIVE_LEARNING_SELECTOR = "reference_active_learning"
 FROZEN_TEST_SELECTOR = "reference_frozen_test"
+DOMAIN_HOLDOUT_SELECTOR = "reference_domain_holdout"
 REFERENCE_ACQUISITION_VERSION = "reference-acquisition-v1"
 REFERENCE_SIGNAL_VERSION = "reference-acquisition-signals-v1"
 SUPPORTED_SIGNALS = (
@@ -47,6 +48,18 @@ class ReferenceAcquisitionService:
         signal_provenance: dict[str, str],
     ) -> PopulationManifest:
         source = self._annotation_set(annotation_set_id)
+        domain_holdout = self.session.scalar(
+            select(PopulationManifest)
+            .join(CorpusSnapshot, CorpusSnapshot.id == PopulationManifest.snapshot_id)
+            .where(
+                CorpusSnapshot.corpus_id == source.corpus_id,
+                PopulationManifest.selector == DOMAIN_HOLDOUT_SELECTOR,
+            )
+        )
+        if domain_holdout is not None:
+            raise ValueError(
+                "active learning cannot use a corpus reserved as a whole-corpus domain holdout"
+            )
         if manifest_role not in ACTIVE_LEARNING_ROLES:
             raise ValueError(
                 "active learning is restricted to DEVELOPMENT or explicit CHALLENGE manifests"

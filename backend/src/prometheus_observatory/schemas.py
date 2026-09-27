@@ -417,6 +417,36 @@ class ReferenceAcquisitionCreate(BaseModel):
     signals: list[ReferenceAcquisitionSignal] = Field(min_length=1)
 
 
+class ReferenceDomainCoverage(BaseModel):
+    domains: list[Literal["technical", "social", "unknown"]] = Field(min_length=1)
+    conversation_scales: list[
+        Literal["dyadic", "large_group", "high_volume", "unknown"]
+    ] = Field(min_length=1)
+    platforms: list[Literal["telegram", "whatsapp", "other", "unknown"]] = Field(
+        min_length=1
+    )
+    code_switched_russian: Literal["PRESENT", "ABSENT", "UNKNOWN"]
+
+
+class ReferenceDomainHoldoutCreate(BaseModel):
+    snapshot_id: str | None = None
+    independence_status: Literal["INDEPENDENT_EXTERNAL", "SAME_SOURCE", "UNKNOWN"]
+    coverage: ReferenceDomainCoverage
+
+
+class ReferenceDomainHoldoutRead(BaseModel):
+    manifest: PopulationManifestRead
+    verification: dict[str, Any]
+
+
+class PublicBenchmarkSanityCheckCreate(BaseModel):
+    dataset_key: str = Field(min_length=1, max_length=240)
+    dataset_version: str = Field(min_length=1, max_length=120)
+    benchmark_kind: Literal["discourse", "disentanglement"]
+    source_access: Literal["PUBLIC_DOWNLOAD", "LOCAL_PUBLIC_COPY"]
+    contains_private_corpus_content: bool = False
+
+
 class ObservationProfilesCreate(BaseModel):
     snapshot_id: str | None = None
 

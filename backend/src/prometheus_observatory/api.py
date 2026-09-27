@@ -49,6 +49,7 @@ from .populations import PopulationManifestService
 from .reasoning_graph import ReasoningGraphService
 from .recovery_lab import RecoveryLabService
 from .reference_acquisition import ReferenceAcquisitionService
+from .reference_validity import ReferenceValidityService
 from .research_planner import AnalysisPlan, BoundedPlannerRuntime
 from .retrieval import HybridRetriever
 from .schemas import (
@@ -81,12 +82,15 @@ from .schemas import (
     PopulationManifestCreate,
     PopulationManifestRead,
     PopulationPageRead,
+    PublicBenchmarkSanityCheckCreate,
     ReasoningRunCreate,
     RecoveryContractCreate,
     RecoveryHeldOutManifestCreate,
     RecoveryLabRunCreate,
     RecoveryReportRead,
     ReferenceAcquisitionCreate,
+    ReferenceDomainHoldoutCreate,
+    ReferenceDomainHoldoutRead,
     ReferenceDriftCheckFinalize,
     ReferenceDriftProtocolCreate,
     ReferenceDriftProtocolRead,
@@ -581,6 +585,65 @@ def next_reference_acquisition_item(
         return service.next_blind_item(manifest_id, annotator=annotator)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/reference-domain-holdouts",
+    response_model=ReferenceDomainHoldoutRead,
+    status_code=201,
+)
+def create_reference_domain_holdout(
+    corpus_id: str,
+    payload: ReferenceDomainHoldoutCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    service = ReferenceValidityService(
+        session, ContentAddressedStore(get_settings().object_store)
+    )
+    try:
+        manifest = service.create_domain_holdout(
+            corpus_id,
+            snapshot_id=payload.snapshot_id,
+            coverage=payload.coverage.model_dump(),
+            independence_status=payload.independence_status,
+        )
+        session.commit()
+        return service.domain_holdout_payload(manifest.id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get(
+    "/reference-domain-holdouts/{manifest_id}",
+    response_model=ReferenceDomainHoldoutRead,
+)
+def get_reference_domain_holdout(
+    manifest_id: str,
+    session: Session = Depends(get_session),
+) -> dict:
+    service = ReferenceValidityService(
+        session, ContentAddressedStore(get_settings().object_store)
+    )
+    try:
+        return service.domain_holdout_payload(manifest_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+
+
+@router.post("/reference-benchmarks/sanity-check-contract")
+def create_public_benchmark_sanity_check_contract(
+    payload: PublicBenchmarkSanityCheckCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    service = ReferenceValidityService(
+        session, ContentAddressedStore(get_settings().object_store)
+    )
+    try:
+        return service.public_benchmark_contract(**payload.model_dump())
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
 
