@@ -58,10 +58,12 @@ from .statistical_synthesis import (
     StatisticalSynthesisService,
 )
 
-LABORATORY_VERSION = "recovery-lab@0.1.0"
-SCENARIO_VERSION = "recovery-scenario@0.1.0"
-REPORT_VERSION = "recovery-report@0.1.0"
-CONTRACT_VERSION = "recovery-contract@0.1.0"
+LABORATORY_VERSION = "recovery-lab@0.2.0"
+SCENARIO_VERSION = "recovery-scenario@0.2.0"
+REPORT_VERSION = "recovery-report@0.2.0"
+CONTRACT_VERSION = "recovery-contract@0.2.0"
+DEVELOPMENT_GRID_VERSION = "recovery-development-grid@0.1.0"
+HELD_OUT_MANIFEST_VERSION = "recovery-held-out-manifest@0.1.0"
 DEVELOPMENT = "DEVELOPMENT"
 HELD_OUT_EVALUATION = "HELD_OUT_EVALUATION"
 
@@ -442,6 +444,32 @@ REFERENCE_SCENARIOS: dict[str, dict[str, Any]] = {
 }
 
 
+def _template_manifest_identity(template_id: str, template: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "template_id": template_id,
+        "scenario_version": template["scenario_version"],
+        "engine": template["engine"],
+        "conditions": template["conditions"],
+        "dgp_parameters": template["dgp_parameters"],
+        "observation_process": template["observation_process"],
+        "estimator_configuration": template["estimator_configuration"],
+        "truth": template["truth"],
+        "repetitions": template["repetitions"],
+    }
+
+
+def _template_manifest_hash(template_id: str, template: dict[str, Any]) -> str:
+    return _canonical_hash(_template_manifest_identity(template_id, template))
+
+
+def _engine_reference_template_ids(engine: str) -> list[str]:
+    return sorted(
+        template_id
+        for template_id, template in REFERENCE_SCENARIOS.items()
+        if template["engine"] == engine
+    )
+
+
 class RecoveryLabService:
     def __init__(self, session: Session) -> None:
         self.session = session
@@ -459,6 +487,8 @@ class RecoveryLabService:
                 "estimator_configuration": spec["estimator_configuration"],
                 "truth": spec["truth"],
                 "repetitions": spec["repetitions"],
+                "template_manifest_hash": _template_manifest_hash(template_id, spec),
+                "engine_reference_grid": _engine_reference_template_ids(spec["engine"]),
                 "development_seed_schedule": _seed_schedule(
                     template_id, DEVELOPMENT, spec["scenario_version"], spec["repetitions"]
                 ),
@@ -502,10 +532,34 @@ class RecoveryLabService:
         *,
         manifest_role: str = DEVELOPMENT,
         snapshot_id: str | None = None,
-        recovery_contract_report_id: str | None = None,
+    ) -> RecoveryReport:
+        if manifest_role == HELD_OUT_EVALUATION:
+            raise ValueError(
+                "held-out recovery scenarios must be evaluated through the frozen engine manifest"
+            )
+        return self._run_template_member(
+            corpus_id,
+            template_id,
+            manifest_role=manifest_role,
+            snapshot_id=snapshot_id,
+            recovery_contract_report_id=None,
+            held_out_manifest_hash=None,
+        )
+
+    def _run_template_member(
+        self,
+        corpus_id: str,
+        template_id: str,
+        *,
+        manifest_role: str,
+        snapshot_id: str | None,
+        recovery_contract_report_id: str | None,
+        held_out_manifest_hash: str | None,
     ) -> RecoveryReport:
         if manifest_role not in {DEVELOPMENT, HELD_OUT_EVALUATION}:
             raise ValueError("manifest_role must be DEVELOPMENT or HELD_OUT_EVALUATION")
+        if manifest_role == HELD_OUT_EVALUATION and not held_out_manifest_hash:
+            raise ValueError("held-out member execution requires a frozen manifest identity")
         template = REFERENCE_SCENARIOS.get(template_id)
         if template is None:
             raise LookupError("recovery scenario template not found")
@@ -531,9 +585,17 @@ class RecoveryLabService:
                 if existing_analysis_run is not None
                 else None
             )
+            existing_manifest_hash = (
+                existing_analysis_run.configuration.get("held_out_manifest_hash")
+                if existing_analysis_run is not None
+                else None
+            )
             if (
                 manifest_role == HELD_OUT_EVALUATION
-                and existing_contract_hash != expected_contract_hash
+                and (
+                    existing_contract_hash != expected_contract_hash
+                    or existing_manifest_hash != held_out_manifest_hash
+                )
             ):
                 raise ValueError(
                     "held-out scenario manifest was already evaluated against a different "
@@ -581,6 +643,7 @@ class RecoveryLabService:
                 "manifest_role": manifest_role,
                 "recovery_contract_report_id": contract.id if contract else None,
                 "recovery_contract_hash": contract_hash,
+                "held_out_manifest_hash": held_out_manifest_hash,
                 "snapshot_role": "execution_framework_anchor_not_simulation_input",
                 "resource_preflight": resource_preflight,
                 "deterministic_expected": scenario.engine != "community",
@@ -636,7 +699,7 @@ class RecoveryLabService:
                     "repetitions": scenario.repetitions,
                 }
                 self.session.flush()
-            metrics = self._aggregate_metrics(repetitions, costs_ms)
+            metrics = self._aggregate_metrics(repetitions)
             eligibility_observations = self._eligibility_observations(
                 scenario, repetitions, metrics
             )
@@ -673,9 +736,7 @@ class RecoveryLabService:
                 fingerprint=fingerprint,
                 results=result_payload,
                 computational_cost=cost,
-                content_hash=_canonical_hash(
-                    {"result": result_payload, "computational_cost": cost}
-                ),
+                content_hash=_canonical_hash(result_payload),
             )
             contract_evaluation = self._contract_evaluation(
                 metrics,
@@ -770,6 +831,133 @@ class RecoveryLabService:
             self.session.commit()
             raise
 
+    def _scenario_from_report(self, report: RecoveryReport) -> SimulationScenario:
+        if len(report.simulation_run_ids) != 1:
+            raise ValueError(
+                "development simulation reports must reference exactly one simulation run"
+            )
+        simulation_run = self.session.get(SimulationRun, report.simulation_run_ids[0])
+        if simulation_run is None:
+            raise LookupError("development simulation run not found")
+        scenario = self.session.get(SimulationScenario, simulation_run.scenario_id)
+        if scenario is None:
+            raise LookupError("development simulation scenario not found")
+        if scenario.manifest_role != DEVELOPMENT:
+            raise ValueError("development recovery reports must reference DEVELOPMENT scenarios")
+        return scenario
+
+    @staticmethod
+    def _development_grid_manifest(
+        engine: str,
+        scenarios: list[SimulationScenario],
+    ) -> dict[str, Any]:
+        scenario_keys = [scenario.scenario_key for scenario in scenarios]
+        duplicates = sorted(
+            key for key, count in Counter(scenario_keys).items() if count > 1
+        )
+        if duplicates:
+            raise ValueError(
+                "development grid contains duplicate scenario templates: " + ", ".join(duplicates)
+            )
+        reference_ids = _engine_reference_template_ids(engine)
+        selected_ids = sorted(scenario_keys)
+        unexpected = sorted(set(selected_ids) - set(reference_ids))
+        if unexpected:
+            raise ValueError(
+                "development grid contains scenarios outside the frozen engine grid: "
+                + ", ".join(unexpected)
+            )
+        members = []
+        condition_coverage: set[str] = set()
+        for scenario in sorted(scenarios, key=lambda item: item.scenario_key):
+            template = REFERENCE_SCENARIOS.get(scenario.scenario_key)
+            if template is None or template["engine"] != engine:
+                raise ValueError("development scenario does not match a current frozen template")
+            if scenario.scenario_version != template["scenario_version"]:
+                raise ValueError(
+                    "development scenario version is stale relative to the frozen engine grid"
+                )
+            expected_template_hash = _template_manifest_hash(scenario.scenario_key, template)
+            observed_estimator = dict(scenario.estimator_configuration)
+            observed_estimator.pop("conditions", None)
+            observed_estimator.pop("scenario_template_id", None)
+            observed_estimator.pop("laboratory_version", None)
+            observed_template_identity = {
+                "template_id": scenario.scenario_key,
+                "scenario_version": scenario.scenario_version,
+                "engine": scenario.engine,
+                "conditions": list(scenario.estimator_configuration.get("conditions", [])),
+                "dgp_parameters": scenario.dgp_parameters,
+                "observation_process": scenario.observation_process,
+                "estimator_configuration": observed_estimator,
+                "truth": scenario.truth,
+                "repetitions": scenario.repetitions,
+            }
+            if _canonical_hash(observed_template_identity) != expected_template_hash:
+                raise ValueError(
+                    "development scenario content is stale relative to the frozen engine grid"
+                )
+            conditions = list(scenario.estimator_configuration.get("conditions", []))
+            condition_coverage.update(conditions)
+            members.append(
+                {
+                    "template_id": scenario.scenario_key,
+                    "scenario_id": scenario.id,
+                    "scenario_content_hash": scenario.content_hash,
+                    "scenario_version": scenario.scenario_version,
+                    "template_manifest_hash": expected_template_hash,
+                    "conditions": conditions,
+                }
+            )
+        identity = {
+            "schema": "hetaira.recovery-development-grid.v1",
+            "version": DEVELOPMENT_GRID_VERSION,
+            "engine": engine,
+            "scenario_template_ids": selected_ids,
+            "members": members,
+            "engine_reference_scenario_ids": reference_ids,
+            "missing_reference_scenario_ids": sorted(set(reference_ids) - set(selected_ids)),
+            "coverage_status": "complete" if selected_ids == reference_ids else "partial",
+            "covered_conditions": sorted(condition_coverage),
+        }
+        return {**identity, "content_hash": _canonical_hash(identity)}
+
+    @staticmethod
+    def _held_out_manifest(
+        engine: str,
+        development_grid: dict[str, Any],
+    ) -> dict[str, Any]:
+        members = []
+        for template_id in development_grid["scenario_template_ids"]:
+            template = REFERENCE_SCENARIOS.get(template_id)
+            if template is None or template["engine"] != engine:
+                raise ValueError("held-out manifest template no longer matches the frozen engine")
+            seed_schedule = _seed_schedule(
+                template_id,
+                HELD_OUT_EVALUATION,
+                template["scenario_version"],
+                template["repetitions"],
+            )
+            members.append(
+                {
+                    "template_id": template_id,
+                    "scenario_version": template["scenario_version"],
+                    "template_manifest_hash": _template_manifest_hash(template_id, template),
+                    "seed_schedule_hash": _canonical_hash(seed_schedule),
+                    "repetitions": template["repetitions"],
+                }
+            )
+        identity = {
+            "schema": "hetaira.recovery-held-out-manifest.v1",
+            "version": HELD_OUT_MANIFEST_VERSION,
+            "engine": engine,
+            "development_grid_hash": development_grid["content_hash"],
+            "scenario_template_ids": list(development_grid["scenario_template_ids"]),
+            "members": members,
+            "seed_values_exposed": False,
+        }
+        return {**identity, "content_hash": _canonical_hash(identity)}
+
     def freeze_contract(
         self,
         corpus_id: str,
@@ -803,10 +991,21 @@ class RecoveryLabService:
         if len(engines) != 1:
             raise ValueError("a recovery contract must target exactly one engine")
         engine = next(iter(engines))
-        snapshot = self._snapshot(corpus_id, None)
+        scenarios = [self._scenario_from_report(report) for report in resolved]
+        scenario_snapshot_ids = {scenario.snapshot_id for scenario in scenarios}
+        if len(scenario_snapshot_ids) != 1:
+            raise ValueError(
+                "all development grid scenarios must share one execution snapshot anchor"
+            )
+        snapshot_id = next(iter(scenario_snapshot_ids))
+        snapshot = self._snapshot(corpus_id, snapshot_id)
+        development_grid = self._development_grid_manifest(engine, scenarios)
+        held_out_manifest = self._held_out_manifest(engine, development_grid)
         contract_identity = {
             "report_version": CONTRACT_VERSION,
             "engine": engine,
+            "development_grid": development_grid,
+            "held_out_manifest": held_out_manifest,
             "source_reports": [
                 {"id": report.id, "content_hash": report.content_hash}
                 for report in sorted(resolved, key=lambda item: item.id)
@@ -840,6 +1039,8 @@ class RecoveryLabService:
                 "fingerprint": fingerprint,
                 "engine": engine,
                 "source_report_ids": development_report_ids,
+                "development_grid_hash": development_grid["content_hash"],
+                "held_out_manifest_hash": held_out_manifest["content_hash"],
                 "resource_preflight": resource_preflight,
                 "deterministic_expected": True,
                 "determinism_notes": "contract freezing is canonical serialization only",
@@ -893,6 +1094,9 @@ class RecoveryLabService:
             interpretation_scope={
                 "selection_data_role": DEVELOPMENT,
                 "held_out_evaluation_required": True,
+                "development_grid": development_grid,
+                "held_out_manifest": held_out_manifest,
+                "development_grid_coverage": development_grid["coverage_status"],
                 "production_fit_gate_updated": False,
                 "threshold_origin": "explicit_user_or_reviewer_selection_from_development_evidence",
             },
@@ -920,6 +1124,307 @@ class RecoveryLabService:
         run.completed_at = now_utc()
         self.session.commit()
         return contract
+
+    def evaluate_held_out_manifest(
+        self,
+        corpus_id: str,
+        recovery_contract_report_id: str,
+    ) -> RecoveryReport:
+        contract = self.session.get(RecoveryReport, recovery_contract_report_id)
+        if contract is None:
+            raise LookupError("recovery contract report not found")
+        contract = self._validated_contract(
+            corpus_id,
+            contract.engine,
+            HELD_OUT_EVALUATION,
+            recovery_contract_report_id,
+        )
+        if contract is None:  # pragma: no cover - HELD_OUT validation always returns the contract
+            raise RuntimeError("held-out manifest evaluation requires a recovery contract")
+        manifest = contract.interpretation_scope.get("held_out_manifest")
+        if not isinstance(manifest, dict) or not manifest.get("content_hash"):
+            raise ValueError("recovery contract does not contain a frozen held-out manifest")
+        manifest_hash = str(manifest["content_hash"])
+        manifest_identity = {key: value for key, value in manifest.items() if key != "content_hash"}
+        if _canonical_hash(manifest_identity) != manifest_hash:
+            raise ValueError("frozen held-out manifest content hash does not match its payload")
+        existing_reports = self.session.scalars(
+            select(RecoveryReport).where(
+                RecoveryReport.corpus_id == corpus_id,
+                RecoveryReport.report_kind == "held_out_manifest_evaluation",
+            )
+        )
+        for existing in existing_reports:
+            if (
+                contract.id in existing.source_report_ids
+                and existing.contract_evaluation.get("held_out_manifest_hash") == manifest_hash
+            ):
+                return existing
+
+        member_specs = manifest.get("members")
+        if not isinstance(member_specs, list) or not member_specs:
+            raise ValueError("frozen held-out manifest has no scenario members")
+        member_template_ids = [
+            member.get("template_id") for member in member_specs if isinstance(member, dict)
+        ]
+        declared_template_ids = manifest.get("scenario_template_ids")
+        if (
+            not isinstance(declared_template_ids, list)
+            or member_template_ids != declared_template_ids
+            or len(set(member_template_ids)) != len(member_template_ids)
+        ):
+            raise ValueError("frozen held-out manifest member set does not match its declaration")
+        member_reports: list[RecoveryReport] = []
+        for member in member_specs:
+            if not isinstance(member, dict) or not isinstance(member.get("template_id"), str):
+                raise ValueError("frozen held-out manifest contains an invalid scenario member")
+            template_id = str(member["template_id"])
+            template = REFERENCE_SCENARIOS.get(template_id)
+            if template is None or template["engine"] != contract.engine:
+                raise ValueError(
+                    "frozen held-out manifest references an unavailable engine template"
+                )
+            current_template_hash = _template_manifest_hash(template_id, template)
+            current_seed_hash = _canonical_hash(
+                _seed_schedule(
+                    template_id,
+                    HELD_OUT_EVALUATION,
+                    template["scenario_version"],
+                    template["repetitions"],
+                )
+            )
+            if current_template_hash != member.get("template_manifest_hash"):
+                raise ValueError(
+                    "held-out scenario template drifted after contract freeze; "
+                    "freeze a new contract"
+                )
+            if current_seed_hash != member.get("seed_schedule_hash"):
+                raise ValueError(
+                    "held-out seed manifest drifted after contract freeze; freeze a new contract"
+                )
+            member_reports.append(
+                self._run_template_member(
+                    corpus_id,
+                    template_id,
+                    manifest_role=HELD_OUT_EVALUATION,
+                    snapshot_id=contract.snapshot_id,
+                    recovery_contract_report_id=contract.id,
+                    held_out_manifest_hash=manifest_hash,
+                )
+            )
+
+        member_evaluations = []
+        for report in member_reports:
+            simulation_run = self.session.get(SimulationRun, report.simulation_run_ids[0])
+            scenario = (
+                self.session.get(SimulationScenario, simulation_run.scenario_id)
+                if simulation_run is not None
+                else None
+            )
+            if scenario is None:
+                raise RuntimeError("held-out member report is missing its simulation scenario")
+            member_evaluations.append(
+                {
+                    "template_id": scenario.scenario_key,
+                    "report_id": report.id,
+                    "report_hash": report.content_hash,
+                    "evidence_status": report.evidence_status,
+                    "contract_evaluation_status": report.contract_evaluation.get("status"),
+                }
+            )
+        statuses = {item["contract_evaluation_status"] for item in member_evaluations}
+        if "failed_for_held_out_manifest" in statuses:
+            overall_status = "failed_for_held_out_manifest"
+            evidence_status = "held_out_manifest_failed"
+        elif statuses <= {
+            "passed_for_held_out_manifest",
+            "ineligible_by_frozen_sample_rule",
+        } and "passed_for_held_out_manifest" in statuses:
+            overall_status = "passed_for_held_out_manifest"
+            evidence_status = "held_out_manifest_passed"
+        else:
+            overall_status = "incomplete_for_held_out_manifest"
+            evidence_status = "held_out_manifest_incomplete"
+
+        snapshot = self._snapshot(corpus_id, contract.snapshot_id)
+        fingerprint = _canonical_hash(
+            {
+                "laboratory_version": LABORATORY_VERSION,
+                "contract_hash": contract.content_hash,
+                "held_out_manifest_hash": manifest_hash,
+                "member_report_hashes": sorted(report.content_hash for report in member_reports),
+            }
+        )
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot,
+            "recovery-held-out-manifest-evaluation",
+            effective_input_count=len(member_reports),
+            effective_input_unit="held_out_scenario_reports",
+            effective_input_basis="frozen_recovery_contract_manifest_members",
+        )
+        run = AnalysisRun(
+            id=new_id(),
+            snapshot_id=snapshot.id,
+            run_type="recovery-held-out-manifest-evaluation",
+            status="running",
+            progress=0,
+            started_at=now_utc(),
+            configuration={
+                "laboratory_version": LABORATORY_VERSION,
+                "fingerprint": fingerprint,
+                "engine": contract.engine,
+                "recovery_contract_report_id": contract.id,
+                "recovery_contract_hash": contract.content_hash,
+                "held_out_manifest_hash": manifest_hash,
+                "resource_preflight": resource_preflight,
+                "deterministic_expected": True,
+                "determinism_notes": (
+                    "aggregation consumes already-persisted immutable member reports"
+                ),
+            },
+        )
+        task = AnalysisTask(
+            id=new_id(),
+            run_id=run.id,
+            task_key="evaluate_held_out_recovery_manifest",
+            status="running",
+            progress=0,
+            idempotency_key=fingerprint,
+            checkpoint={},
+        )
+        self.session.add_all([run, task])
+        self.session.flush()
+        self.session.add(
+            DependencyFingerprint(
+                id=new_id(),
+                task_id=task.id,
+                dependency_type="recovery_contract",
+                dependency_key=contract.id,
+                fingerprint=contract.content_hash,
+            )
+        )
+        for report in member_reports:
+            self.session.add(
+                DependencyFingerprint(
+                    id=new_id(),
+                    task_id=task.id,
+                    dependency_type="held_out_recovery_report",
+                    dependency_key=report.id,
+                    fingerprint=report.content_hash,
+                )
+            )
+        metrics = {
+            "manifest_member_count": len(member_reports),
+            "passed_member_count": sum(
+                item["contract_evaluation_status"] == "passed_for_held_out_manifest"
+                for item in member_evaluations
+            ),
+            "failed_member_count": sum(
+                item["contract_evaluation_status"] == "failed_for_held_out_manifest"
+                for item in member_evaluations
+            ),
+            "sample_ineligible_member_count": sum(
+                item["contract_evaluation_status"] == "ineligible_by_frozen_sample_rule"
+                for item in member_evaluations
+            ),
+            "incomplete_member_count": sum(
+                item["contract_evaluation_status"]
+                not in {
+                    "passed_for_held_out_manifest",
+                    "failed_for_held_out_manifest",
+                    "ineligible_by_frozen_sample_rule",
+                }
+                for item in member_evaluations
+            ),
+        }
+        contract_evaluation = {
+            "status": overall_status,
+            "recovery_contract_report_id": contract.id,
+            "recovery_contract_hash": contract.content_hash,
+            "held_out_manifest_hash": manifest_hash,
+            "member_evaluations": member_evaluations,
+        }
+        source_report_ids = [contract.id, *sorted(report.id for report in member_reports)]
+        simulation_run_ids = sorted(
+            {
+                simulation_run_id
+                for report in member_reports
+                for simulation_run_id in report.simulation_run_ids
+            }
+        )
+        report_identity = {
+            "report_kind": "held_out_manifest_evaluation",
+            "report_version": REPORT_VERSION,
+            "engine": contract.engine,
+            "manifest_role": HELD_OUT_EVALUATION,
+            "simulation_run_ids": simulation_run_ids,
+            "source_report_ids": source_report_ids,
+            "metrics": metrics,
+            "contract_evaluation": contract_evaluation,
+            "evidence_status": evidence_status,
+        }
+        report = RecoveryReport(
+            id=new_id(),
+            corpus_id=corpus_id,
+            snapshot_id=snapshot.id,
+            analysis_run_id=run.id,
+            report_kind="held_out_manifest_evaluation",
+            report_version=REPORT_VERSION,
+            engine=contract.engine,
+            manifest_role=HELD_OUT_EVALUATION,
+            simulation_run_ids=simulation_run_ids,
+            source_report_ids=source_report_ids,
+            metrics=metrics,
+            eligibility_observations={
+                "members": {
+                    item["template_id"]: report.eligibility_observations
+                    for item, report in zip(member_evaluations, member_reports, strict=True)
+                }
+            },
+            recovery_tolerances=contract.recovery_tolerances,
+            sample_eligibility_rules=contract.sample_eligibility_rules,
+            contract_evaluation=contract_evaluation,
+            evidence_status=evidence_status,
+            interpretation_scope={
+                "validated_domain": "frozen_held_out_scenario_manifest_only",
+                "held_out_manifest": manifest,
+                "development_grid": contract.interpretation_scope.get("development_grid"),
+                "scientific_fit_gate_updated": False,
+                "reason": (
+                    "held-out recovery evidence is preserved as an engine diagnostic until a "
+                    "reviewed contract is explicitly wired to production eligibility gates"
+                ),
+            },
+            content_hash=_canonical_hash(report_identity),
+        )
+        self.session.add(report)
+        self.session.flush()
+        self.session.add_all(
+            [
+                DerivationEdge(
+                    id=new_id(),
+                    source_type="recovery_report",
+                    source_id=source_id,
+                    target_type="recovery_report",
+                    target_id=report.id,
+                    relation=(
+                        "EVALUATES_FROZEN_POLICY"
+                        if source_id == contract.id
+                        else "MEMBER_OF_HELD_OUT_MANIFEST"
+                    ),
+                    run_id=run.id,
+                )
+                for source_id in source_report_ids
+            ]
+        )
+        task.status = "completed"
+        task.progress = 1
+        task.checkpoint = {"held_out_manifest_report_id": report.id}
+        run.status = "completed"
+        run.progress = 1
+        run.completed_at = now_utc()
+        self.session.commit()
+        return report
 
     def reports(self, corpus_id: str) -> list[dict[str, Any]]:
         if self.session.get(Corpus, corpus_id) is None:
@@ -1227,6 +1732,10 @@ class RecoveryLabService:
             truth = scenario.truth.get("coefficients", dgp.get("coefficients", {}))
             comparable = [name for name in names if name in truth]
             if comparable:
+                for name in comparable:
+                    metrics[f"coefficient_bias_{name}"] = float(estimated[name]) - float(
+                        truth[name]
+                    )
                 metrics["coefficient_rmse"] = math.sqrt(
                     sum((float(estimated[name]) - float(truth[name])) ** 2 for name in comparable)
                     / len(comparable)
@@ -1283,6 +1792,16 @@ class RecoveryLabService:
             "reason": None if observations else "empty_observed_sample_after_selection",
             "sample_size": len(observations),
             "metrics": {
+                "median_bias_minutes": (
+                    float(estimated_median) - true_median
+                    if estimated_median is not None
+                    else None
+                ),
+                "median_relative_bias": (
+                    (float(estimated_median) - true_median) / true_median
+                    if estimated_median is not None and true_median > 0
+                    else None
+                ),
                 "median_relative_error": (
                     abs(float(estimated_median) - true_median) / true_median
                     if estimated_median is not None and true_median > 0
@@ -1358,9 +1877,15 @@ class RecoveryLabService:
             location_error = float(
                 abs(int(inference["observed"]["split_index"]) - int(truth_index))
             )
+        location_bias = (
+            float(int(inference["observed"]["split_index"]) - int(truth_index))
+            if truth_index is not None
+            else None
+        )
         detected = float(float(inference["raw_p"]) <= DEFAULT_DECISION_LEVEL)
         metrics: dict[str, float | None] = {
             "changepoint_location_error": location_error,
+            "changepoint_location_bias": location_bias,
             "candidate_count": float(len(candidates)),
         }
         if truth_index is None:
@@ -1625,9 +2150,7 @@ class RecoveryLabService:
         }
 
     @staticmethod
-    def _aggregate_metrics(
-        repetitions: list[dict[str, Any]], costs_ms: list[float]
-    ) -> dict[str, Any]:
+    def _aggregate_metrics(repetitions: list[dict[str, Any]]) -> dict[str, Any]:
         available = [item for item in repetitions if item.get("status") == "available"]
         convergence = [
             item.get("converged") for item in repetitions if item.get("converged") is not None
@@ -1651,7 +2174,6 @@ class RecoveryLabService:
                 if convergence
                 else None
             ),
-            "computational_ms_mean": float(np.mean(costs_ms)) if costs_ms else 0.0,
         }
         for name in metric_names:
             values = [
@@ -1713,17 +2235,27 @@ class RecoveryLabService:
                 "tolerance_checks": {},
                 "sample_eligibility_checks": {},
             }
-        tolerance_checks = _evaluate_thresholds(metrics, contract.recovery_tolerances)
         sample_checks = _evaluate_thresholds(
             eligibility_observations, contract.sample_eligibility_rules
         )
-        all_checks = [*tolerance_checks.values(), *sample_checks.values()]
-        if not all_checks or any(item["status"] == "unavailable" for item in all_checks):
+        sample_results = list(sample_checks.values())
+        if not sample_results or any(item["status"] == "unavailable" for item in sample_results):
             status = "unavailable"
-        elif all(item["status"] == "passed" for item in all_checks):
-            status = "passed_for_held_out_manifest"
+            tolerance_checks: dict[str, dict[str, Any]] = {}
+        elif any(item["status"] == "failed" for item in sample_results):
+            status = "ineligible_by_frozen_sample_rule"
+            tolerance_checks = {}
         else:
-            status = "failed_for_held_out_manifest"
+            tolerance_checks = _evaluate_thresholds(metrics, contract.recovery_tolerances)
+            tolerance_results = list(tolerance_checks.values())
+            if not tolerance_results or any(
+                item["status"] == "unavailable" for item in tolerance_results
+            ):
+                status = "unavailable"
+            elif all(item["status"] == "passed" for item in tolerance_results):
+                status = "passed_for_held_out_manifest"
+            else:
+                status = "failed_for_held_out_manifest"
         return {
             "status": status,
             "recovery_contract_report_id": contract.id,
@@ -1747,6 +2279,8 @@ class RecoveryLabService:
             return "held_out_contract_passed"
         if status == "failed_for_held_out_manifest":
             return "held_out_contract_failed"
+        if status == "ineligible_by_frozen_sample_rule":
+            return "held_out_sample_ineligible"
         return "held_out_contract_incomplete"
 
 

@@ -85,8 +85,7 @@ export function runRecoveryLabTemplate(
   corpusId: string,
   payload: {
     template_id: string
-    manifest_role?: 'DEVELOPMENT' | 'HELD_OUT_EVALUATION'
-    recovery_contract_report_id?: string
+    manifest_role?: 'DEVELOPMENT'
   },
 ): Promise<RecoveryReport> {
   return request(`/api/corpora/${corpusId}/recovery-lab/runs`, {
@@ -108,6 +107,17 @@ export function freezeRecoveryContract(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
+  })
+}
+
+export function evaluateRecoveryHeldOutManifest(
+  corpusId: string,
+  recoveryContractReportId: string,
+): Promise<RecoveryReport> {
+  return request(`/api/corpora/${corpusId}/recovery-lab/held-out-manifests`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ recovery_contract_report_id: recoveryContractReportId }),
   })
 }
 

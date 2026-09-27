@@ -2263,6 +2263,8 @@ export type RecoveryLabTemplate = {
   development_seed_schedule: number[]
   held_out_seed_schedule_hash: string
   held_out_seed_values_exposed: false
+  template_manifest_hash?: string
+  engine_reference_grid?: string[]
 }
 
 export type RecoveryThresholdSpec = {
@@ -2275,7 +2277,7 @@ export type RecoveryReport = {
   corpus_id: string
   snapshot_id: string
   analysis_run_id: string
-  report_kind: 'simulation_result' | 'recovery_contract'
+  report_kind: 'simulation_result' | 'recovery_contract' | 'held_out_manifest_evaluation'
   report_version: string
   engine: string
   manifest_role: 'DEVELOPMENT' | 'HELD_OUT_EVALUATION'

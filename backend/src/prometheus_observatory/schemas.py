@@ -33,15 +33,18 @@ class RecoveryThresholdSpec(BaseModel):
 
 class RecoveryLabRunCreate(BaseModel):
     template_id: str = Field(min_length=1)
-    manifest_role: Literal["DEVELOPMENT", "HELD_OUT_EVALUATION"] = "DEVELOPMENT"
+    manifest_role: Literal["DEVELOPMENT"] = "DEVELOPMENT"
     snapshot_id: str | None = None
-    recovery_contract_report_id: str | None = None
 
 
 class RecoveryContractCreate(BaseModel):
     development_report_ids: list[str] = Field(min_length=1)
     recovery_tolerances: dict[str, RecoveryThresholdSpec] = Field(min_length=1)
     sample_eligibility_rules: dict[str, RecoveryThresholdSpec] = Field(min_length=1)
+
+
+class RecoveryHeldOutManifestCreate(BaseModel):
+    recovery_contract_report_id: str = Field(min_length=1)
 
 
 class RecoveryReportRead(BaseModel):

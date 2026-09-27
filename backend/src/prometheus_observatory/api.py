@@ -82,6 +82,7 @@ from .schemas import (
     PopulationPageRead,
     ReasoningRunCreate,
     RecoveryContractCreate,
+    RecoveryHeldOutManifestCreate,
     RecoveryLabRunCreate,
     RecoveryReportRead,
     ReferenceDriftCheckFinalize,
@@ -198,7 +199,6 @@ def run_recovery_lab(
             payload.template_id,
             manifest_role=payload.manifest_role,
             snapshot_id=payload.snapshot_id,
-            recovery_contract_report_id=payload.recovery_contract_report_id,
         )
         return service.report_payload(report)
     except LookupError as error:
@@ -228,6 +228,29 @@ def freeze_recovery_contract(
             sample_eligibility_rules={
                 key: value.model_dump() for key, value in payload.sample_eligibility_rules.items()
             },
+        )
+        return service.report_payload(report)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/recovery-lab/held-out-manifests",
+    response_model=RecoveryReportRead,
+    status_code=201,
+)
+def evaluate_recovery_held_out_manifest(
+    corpus_id: str,
+    payload: RecoveryHeldOutManifestCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        service = RecoveryLabService(session)
+        report = service.evaluate_held_out_manifest(
+            corpus_id,
+            payload.recovery_contract_report_id,
         )
         return service.report_payload(report)
     except LookupError as error:

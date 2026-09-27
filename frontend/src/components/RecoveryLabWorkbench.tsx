@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Play, ShieldCheck } from 'lucide-react'
 
 import {
+  evaluateRecoveryHeldOutManifest,
   fetchRecoveryLabPreflights,
   fetchRecoveryLabTemplates,
   fetchRecoveryReports,
@@ -39,6 +40,10 @@ function metricRows(report: RecoveryReport) {
     .slice(0, 10)
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null ? value as Record<string, unknown> : null
+}
+
 export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
   const client = useQueryClient()
   const templates = useQuery({
@@ -58,15 +63,16 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
     queryFn: () => fetchSpecificationFamilies(corpusId),
   })
   const run = useMutation({
-    mutationFn: (request: {
-      templateId: string
-      role: 'DEVELOPMENT' | 'HELD_OUT_EVALUATION'
-      contractId?: string
-    }) => runRecoveryLabTemplate(corpusId, {
-      template_id: request.templateId,
-      manifest_role: request.role,
-      ...(request.contractId ? { recovery_contract_report_id: request.contractId } : {}),
+    mutationFn: (templateId: string) => runRecoveryLabTemplate(corpusId, {
+      template_id: templateId,
+      manifest_role: 'DEVELOPMENT',
     }),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ['recovery-lab-reports', corpusId] })
+    },
+  })
+  const evaluateHeldOut = useMutation({
+    mutationFn: (contractId: string) => evaluateRecoveryHeldOutManifest(corpusId, contractId),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: ['recovery-lab-reports', corpusId] })
     },
@@ -89,10 +95,6 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
   const reportItems = reports.data ?? []
   const familyItems = families.data ?? []
   const contracts = reportItems.filter((report) => report.report_kind === 'recovery_contract')
-  const simulationReports = reportItems.filter(
-    (report) => report.report_kind === 'simulation_result',
-  )
-
   return (
     <main className="recovery-workbench" aria-label="Лаборатория надёжности">
       <header>
@@ -104,7 +106,9 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
           автоматически.
         </p>
       </header>
-      {run.error ? <div className="recovery-error">{String(run.error)}</div> : null}
+      {run.error || evaluateHeldOut.error
+        ? <div className="recovery-error">{String(run.error ?? evaluateHeldOut.error)}</div>
+        : null}
       <section className="recovery-grid">
         <article className="recovery-wide">
           <h2>Замороженные сценарии</h2>
@@ -113,12 +117,7 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
             held-out запуск того же scenario manifest переиспользует исходный результат.
           </small>
           {templateItems.map((template) => {
-            const contract = contracts.find((item) => item.engine === template.engine)
             const preflight = preflights.data?.[template.id]
-            const evaluated = simulationReports.find(
-              (item) => item.manifest_role === 'HELD_OUT_EVALUATION'
-                && item.scenarios.some((scenario) => scenario.scenario_key === template.id),
-            )
             return (
               <div className="recovery-scenario" key={template.id}>
                 <div>
@@ -135,21 +134,9 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
                   <button
                     type="button"
                     disabled={run.isPending || !preflight?.allowed}
-                    onClick={() => run.mutate({ templateId: template.id, role: 'DEVELOPMENT' })}
+                    onClick={() => run.mutate(template.id)}
                   >
                     <Play /> Development
-                  </button>
-                  <button
-                    type="button"
-                    disabled={run.isPending || !preflight?.allowed || !contract || Boolean(evaluated)}
-                    title={!contract ? 'Сначала нужен frozen development recovery contract' : undefined}
-                    onClick={() => contract && run.mutate({
-                      templateId: template.id,
-                      role: 'HELD_OUT_EVALUATION',
-                      contractId: contract.id,
-                    })}
-                  >
-                    <ShieldCheck /> {evaluated ? 'Held-out выполнен' : 'Held-out один раз'}
                   </button>
                 </div>
               </div>
@@ -164,16 +151,38 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
             sample-eligibility threshold автоматически.
           </small>
           {contracts.length === 0 ? <p>Замороженных development-контрактов пока нет.</p> : null}
-          {contracts.map((report) => (
-            <div key={report.id}>
-              <strong>{engineNames[report.engine] ?? report.engine}</strong>
-              <span>{report.evidence_status}</span>
-              <small>
-                tolerances {Object.keys(report.recovery_tolerances).length} · eligibility rules{' '}
-                {Object.keys(report.sample_eligibility_rules).length}
-              </small>
-            </div>
-          ))}
+          {contracts.map((report) => {
+            const evaluated = reportItems.find(
+              (item) => item.report_kind === 'held_out_manifest_evaluation'
+                && item.source_report_ids.includes(report.id),
+            )
+            const manifest = asRecord(report.interpretation_scope.held_out_manifest)
+            const manifestHash = typeof manifest?.content_hash === 'string'
+              ? manifest.content_hash
+              : null
+            return (
+              <div key={report.id}>
+                <strong>{engineNames[report.engine] ?? report.engine}</strong>
+                <span>{report.evidence_status}</span>
+                <small>
+                  development grid {String(report.interpretation_scope.development_grid_coverage ?? 'unknown')}
+                  {manifestHash ? ` · held-out ${manifestHash.slice(0, 12)}…` : ''}
+                </small>
+                <small>
+                  tolerances {Object.keys(report.recovery_tolerances).length} · eligibility rules{' '}
+                  {Object.keys(report.sample_eligibility_rules).length}
+                </small>
+                <button
+                  type="button"
+                  disabled={evaluateHeldOut.isPending || Boolean(evaluated) || !manifestHash}
+                  onClick={() => evaluateHeldOut.mutate(report.id)}
+                >
+                  <ShieldCheck /> {evaluated ? 'Held-out manifest выполнен' : 'Held-out manifest один раз'}
+                </button>
+                {evaluated ? <small>{evaluated.evidence_status}</small> : null}
+              </div>
+            )
+          })}
         </article>
 
         <article>
@@ -240,8 +249,10 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
 
         <article className="recovery-wide">
           <h2>Recovery reports</h2>
-          {simulationReports.length === 0 ? <p>Запусков пока нет.</p> : null}
-          {simulationReports.map((report) => (
+          {reportItems.filter((report) => report.report_kind !== 'recovery_contract').length === 0
+            ? <p>Запусков пока нет.</p>
+            : null}
+          {reportItems.filter((report) => report.report_kind !== 'recovery_contract').map((report) => (
             <div className="recovery-report" key={report.id}>
               <div>
                 <strong>{engineNames[report.engine] ?? report.engine}</strong>

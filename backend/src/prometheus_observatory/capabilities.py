@@ -1051,26 +1051,30 @@ def capability_inventory() -> CapabilityInventory:
                 "evaluate each held-out scenario manifest once without auto-promoting fits."
             ),
             implementation_evidence=[
-                "recovery_lab.py",
+                "recovery_lab.py@0.2.0",
                 "SimulationScenario",
                 "SimulationRun",
                 "RecoveryReport",
                 "POST /api/corpora/{corpus_id}/recovery-lab/runs",
+                "POST /api/corpora/{corpus_id}/recovery-lab/held-out-manifests",
             ],
             tests=["test_recovery_lab.py"],
-            producer="recovery-lab@0.1.0",
+            producer="recovery-lab@0.2.0",
             configuration=(
                 "production-kernel receiver choice, Kaplan-Meier/Greenwood, search-aware change "
                 "points, one/two/three-state HMM diagnostics, opportunity-constrained receiver "
-                "nulls and Leiden; explicit stationary/weak/short/churn/gap/missingness/"
-                "misspecification scenarios; hidden held-out seed schedule; explicit reviewer-"
-                "supplied recovery tolerances; fitted Hawkes timing unavailable while only the "
-                "excitation moment baseline exists"
+                "nulls and Leiden; frozen per-engine development grids with explicit complete/"
+                "partial coverage and signed bias/error/coverage/power/convergence diagnostics; "
+                "held-out seed values hidden behind a development-grid-bound manifest that is "
+                "evaluated as one unit; explicit reviewer-supplied recovery tolerances and sample "
+                "eligibility rules; runtime computational cost reported outside semantic content "
+                "identity; fitted Hawkes timing unavailable while only the excitation moment "
+                "baseline exists"
             ),
             dependencies=["STAT-03-C1", "STAT-01-C1", "FIX-03-C1"],
             tranche="D",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,

@@ -32,7 +32,7 @@ it('shows recovery boundaries and keeps held-out execution contract-gated', asyn
   const template = {
     id: 'hmm-two-state-weak',
     engine: 'hmm',
-    scenario_version: 'recovery-scenario@0.1.0',
+    scenario_version: 'recovery-scenario@0.2.0',
     conditions: ['weak_effects'],
     dgp_parameters: { time_points: 36 },
     observation_process: { missing_time_points: [] },
@@ -45,7 +45,7 @@ it('shows recovery boundaries and keeps held-out execution contract-gated', asyn
   }
   const report = {
     id: 'report-development', corpus_id: 'c1', snapshot_id: 's1', analysis_run_id: 'r1',
-    report_kind: 'simulation_result', report_version: 'recovery-report@0.1.0', engine: 'hmm',
+    report_kind: 'simulation_result', report_version: 'recovery-report@0.2.0', engine: 'hmm',
     manifest_role: 'DEVELOPMENT', simulation_run_ids: ['sr1'], source_report_ids: [],
     metrics: { availability_rate: 1, state_recovery_accuracy_mean: 0.81 },
     eligibility_observations: { time_points: 36 }, recovery_tolerances: {},
@@ -53,6 +53,27 @@ it('shows recovery boundaries and keeps held-out execution contract-gated', asyn
     evidence_status: 'development_measurement_only',
     interpretation_scope: { scientific_fit_gate_updated: false }, content_hash: 'f'.repeat(64),
     scenarios: [], created_at: '2026-09-27T05:00:00Z',
+  }
+  const contract = {
+    ...report,
+    id: 'contract-hmm', analysis_run_id: 'contract-run', report_kind: 'recovery_contract',
+    report_version: 'recovery-contract@0.2.0', simulation_run_ids: ['sr1'],
+    source_report_ids: ['report-development'], metrics: {},
+    recovery_tolerances: { availability_rate: { operator: '>=', value: 0 } },
+    sample_eligibility_rules: { time_points: { operator: '>=', value: 6 } },
+    evidence_status: 'frozen_development_contract',
+    interpretation_scope: {
+      scientific_fit_gate_updated: false,
+      development_grid_coverage: 'partial',
+      held_out_manifest: { content_hash: 'abcdef1234567890abcdef1234567890' },
+    },
+    content_hash: 'e'.repeat(64),
+  }
+  const heldOutEvaluation = {
+    ...report,
+    id: 'held-out-evaluation', analysis_run_id: 'held-out-run',
+    report_kind: 'held_out_manifest_evaluation', manifest_role: 'HELD_OUT_EVALUATION',
+    source_report_ids: [contract.id], evidence_status: 'held_out_manifest_passed',
   }
   const family = {
     id: 'family-1', corpus_id: 'c1', snapshot_id: 's1', population_manifest_id: 'p1',
@@ -77,13 +98,16 @@ it('shows recovery boundaries and keeps held-out execution contract-gated', asyn
       return new Response(JSON.stringify({ [template.id]: makePreflight() }), { status: 200 })
     }
     if (url.endsWith('/recovery-lab/reports')) {
-      return new Response(JSON.stringify([report]), { status: 200 })
+      return new Response(JSON.stringify([report, contract]), { status: 200 })
     }
     if (url.endsWith('/specification-families')) {
       return new Response(JSON.stringify([family]), { status: 200 })
     }
     if (url.endsWith('/recovery-lab/runs') && init?.method === 'POST') {
       return new Response(JSON.stringify(report), { status: 201 })
+    }
+    if (url.endsWith('/recovery-lab/held-out-manifests') && init?.method === 'POST') {
+      return new Response(JSON.stringify(heldOutEvaluation), { status: 201 })
     }
     return new Response('not found', { status: 404 })
   })
@@ -98,11 +122,12 @@ it('shows recovery boundaries and keeps held-out execution contract-gated', asyn
 
   expect(await screen.findByText('hmm-two-state-weak')).toBeVisible()
   expect(screen.getByText(/Production fit gate не меняется автоматически/)).toBeVisible()
-  expect(screen.getByText(/held-out abcdef123456/)).toBeVisible()
+  expect(screen.getAllByText(/held-out abcdef123456/)).toHaveLength(2)
   expect(screen.getByLabelText('Оценка ресурсов анализа')).toHaveTextContent(
     '288 synthetic work units',
   )
-  expect(screen.getByRole('button', { name: /Held-out один раз/ })).toBeDisabled()
+  expect(screen.getByRole('button', { name: /Held-out manifest один раз/ })).toBeEnabled()
+  expect(screen.getByText(/development grid partial · held-out abcdef123456/)).toBeVisible()
   expect(screen.getByText(/state_recovery_accuracy_mean/)).toBeVisible()
   expect(screen.getByText(/production gate updated: no/)).toBeVisible()
   expect(screen.getByText('semantic-change-window-family@0.1.0')).toBeVisible()
@@ -125,11 +150,25 @@ it('shows recovery boundaries and keeps held-out execution contract-gated', asyn
     template_id: 'hmm-two-state-weak',
     manifest_role: 'DEVELOPMENT',
   })
+
+  fireEvent.click(screen.getByRole('button', { name: /Held-out manifest один раз/ }))
+  await waitFor(() => {
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/corpora/c1/recovery-lab/held-out-manifests',
+      expect.objectContaining({ method: 'POST' }),
+    )
+  })
+  const heldOutPost = fetchMock.mock.calls.find(([input, init]) => (
+    String(input).endsWith('/recovery-lab/held-out-manifests') && init?.method === 'POST'
+  ))
+  expect(JSON.parse(String(heldOutPost?.[1]?.body))).toEqual({
+    recovery_contract_report_id: 'contract-hmm',
+  })
 })
 
 it('disables recovery execution when the server preflight blocks the template', async () => {
   const template = {
-    id: 'hmm-two-state-weak', engine: 'hmm', scenario_version: 'recovery-scenario@0.1.0',
+    id: 'hmm-two-state-weak', engine: 'hmm', scenario_version: 'recovery-scenario@0.2.0',
     conditions: ['weak_effects'], dgp_parameters: { time_points: 36 }, observation_process: {},
     estimator_configuration: {}, truth: {}, repetitions: 8, development_seed_schedule: [10, 20],
     held_out_seed_schedule_hash: 'abcdef1234567890', held_out_seed_values_exposed: false,
@@ -158,5 +197,5 @@ it('disables recovery execution when the server preflight blocks the template', 
 
   expect(await screen.findByText('workload exceeds configured cap')).toBeVisible()
   expect(screen.getByRole('button', { name: /Development/ })).toBeDisabled()
-  expect(screen.getByRole('button', { name: /Held-out один раз/ })).toBeDisabled()
+  expect(screen.queryByRole('button', { name: /Held-out manifest/ })).not.toBeInTheDocument()
 })

@@ -95,6 +95,14 @@ def test_simulation_run_is_idempotent_immutable_and_execution_provenanced(
     assert report.interpretation_scope["scientific_fit_gate_updated"] is False
     assert report.metrics["availability_rate"] == 1.0
     assert report.metrics["coefficient_rmse_n"] == scenario.repetitions
+    assert report.metrics["coefficient_bias_repetition_n"] == scenario.repetitions
+    assert report.metrics["coefficient_bias_reciprocity_n"] == scenario.repetitions
+    assert "computational_ms_mean" not in report.metrics
+    payload = service.report_payload(report)
+    computational_cost = payload["scenarios"][0]["computational_cost"]
+    assert computational_cost["wall_clock_ms"] >= 0
+    assert computational_cost["mean_repetition_ms"] >= 0
+    assert len(computational_cost["repetition_ms"]) == scenario.repetitions
 
     run = db_session.get(AnalysisRun, report.analysis_run_id)
     assert run is not None
@@ -155,9 +163,12 @@ def test_recovery_reports_measure_error_coverage_location_and_aligned_states(
     hmm = service.run_template(corpus.id, "hmm-two-state-weak")
 
     assert survival.metrics["median_relative_error_n"] > 0
+    assert survival.metrics["median_bias_minutes_n"] > 0
+    assert survival.metrics["median_relative_bias_n"] > 0
     assert 0 <= survival.metrics["interval_coverage_95"] <= 1
     assert survival.metrics["interval_point_count_mean"] > 0
     assert change.metrics["changepoint_location_error_n"] > 0
+    assert change.metrics["changepoint_location_bias_n"] > 0
     assert change.metrics["changepoint_location_error_mean"] >= 0
     assert 0 <= change.metrics["detection_power"] <= 1
 
@@ -217,33 +228,30 @@ def test_contract_freeze_separates_development_from_one_time_held_out_evaluation
     )
     assert contract.evidence_status == "frozen_development_contract"
     assert contract.interpretation_scope["held_out_evaluation_required"] is True
+    assert contract.interpretation_scope["development_grid"]["scenario_template_ids"] == [
+        "survival-independent-censoring"
+    ]
+    assert contract.interpretation_scope["development_grid"]["coverage_status"] == "partial"
+    assert contract.interpretation_scope["held_out_manifest"]["seed_values_exposed"] is False
+    assert contract.interpretation_scope["held_out_manifest"]["content_hash"]
     contract_run = db_session.get(AnalysisRun, contract.analysis_run_id)
     assert contract_run is not None
     contract_preflight = contract_run.configuration["resource_preflight"]
     assert contract_preflight["estimated_input"]["units"] == 1
     assert contract_preflight["estimated_input"]["unit"] == "development_recovery_reports"
 
-    with pytest.raises(ValueError, match="requires a frozen development recovery contract"):
+    with pytest.raises(ValueError, match="frozen engine manifest"):
         service.run_template(
             corpus.id,
             "survival-independent-censoring",
             manifest_role=HELD_OUT_EVALUATION,
         )
 
-    held_out = service.run_template(
-        corpus.id,
-        "survival-independent-censoring",
-        manifest_role=HELD_OUT_EVALUATION,
-        recovery_contract_report_id=contract.id,
-    )
-    repeated = service.run_template(
-        corpus.id,
-        "survival-independent-censoring",
-        manifest_role=HELD_OUT_EVALUATION,
-        recovery_contract_report_id=contract.id,
-    )
+    held_out = service.evaluate_held_out_manifest(corpus.id, contract.id)
+    repeated = service.evaluate_held_out_manifest(corpus.id, contract.id)
     assert repeated.id == held_out.id
-    assert held_out.evidence_status == "held_out_contract_passed"
+    assert held_out.report_kind == "held_out_manifest_evaluation"
+    assert held_out.evidence_status == "held_out_manifest_passed"
     assert held_out.contract_evaluation["status"] == "passed_for_held_out_manifest"
     assert held_out.interpretation_scope["scientific_fit_gate_updated"] is False
 
@@ -270,12 +278,75 @@ def test_contract_freeze_separates_development_from_one_time_held_out_evaluation
     )
     assert second_contract.id != contract.id
     with pytest.raises(ValueError, match="already evaluated against a different"):
-        service.run_template(
-            corpus.id,
-            "survival-independent-censoring",
-            manifest_role=HELD_OUT_EVALUATION,
-            recovery_contract_report_id=second_contract.id,
-        )
+        service.evaluate_held_out_manifest(corpus.id, second_contract.id)
+
+
+def test_contract_binds_complete_development_grid_to_one_held_out_manifest(
+    db_session: Session,
+) -> None:
+    corpus, _snapshot = make_corpus(db_session)
+    service = RecoveryLabService(db_session)
+    development = [
+        service.run_template(corpus.id, "receiver-null-exchangeable"),
+        service.run_template(corpus.id, "receiver-null-sender-association"),
+    ]
+
+    contract = service.freeze_contract(
+        corpus.id,
+        development_report_ids=[report.id for report in development],
+        recovery_tolerances={"availability_rate": {"operator": ">=", "value": 0.0}},
+        sample_eligibility_rules={"event_count": {"operator": ">=", "value": 1.0}},
+    )
+    grid = contract.interpretation_scope["development_grid"]
+    manifest = contract.interpretation_scope["held_out_manifest"]
+    assert grid["coverage_status"] == "complete"
+    assert grid["missing_reference_scenario_ids"] == []
+    assert grid["scenario_template_ids"] == [
+        "receiver-null-exchangeable",
+        "receiver-null-sender-association",
+    ]
+    assert manifest["development_grid_hash"] == grid["content_hash"]
+    assert manifest["scenario_template_ids"] == grid["scenario_template_ids"]
+    assert all("seed_schedule" not in member for member in manifest["members"])
+    assert all(member["seed_schedule_hash"] for member in manifest["members"])
+
+    evaluation = service.evaluate_held_out_manifest(corpus.id, contract.id)
+    assert evaluation.evidence_status == "held_out_manifest_passed"
+    assert evaluation.metrics["manifest_member_count"] == 2
+    assert evaluation.metrics["passed_member_count"] == 2
+    assert evaluation.metrics["sample_ineligible_member_count"] == 0
+    assert len(evaluation.simulation_run_ids) == 2
+    payload = service.report_payload(evaluation)
+    assert {scenario["scenario_key"] for scenario in payload["scenarios"]} == set(
+        grid["scenario_template_ids"]
+    )
+    assert all(scenario["seed_schedule"] == [] for scenario in payload["scenarios"])
+    assert all(
+        "seed" not in outcome
+        for scenario in payload["scenarios"]
+        for outcome in scenario["result_summary"]["repetition_outcomes"]
+    )
+
+
+def test_sample_eligibility_failure_is_not_misreported_as_recovery_failure(
+    db_session: Session,
+) -> None:
+    corpus, _snapshot = make_corpus(db_session)
+    service = RecoveryLabService(db_session)
+    development = service.run_template(corpus.id, "survival-short-history")
+    contract = service.freeze_contract(
+        corpus.id,
+        development_report_ids=[development.id],
+        recovery_tolerances={"availability_rate": {"operator": ">=", "value": 1.0}},
+        sample_eligibility_rules={"sample_size": {"operator": ">=", "value": 10.0}},
+    )
+
+    evaluation = service.evaluate_held_out_manifest(corpus.id, contract.id)
+    member = evaluation.contract_evaluation["member_evaluations"][0]
+    assert member["contract_evaluation_status"] == "ineligible_by_frozen_sample_rule"
+    assert evaluation.evidence_status == "held_out_manifest_incomplete"
+    assert evaluation.metrics["sample_ineligible_member_count"] == 1
+    assert evaluation.metrics["failed_member_count"] == 0
 
 
 def test_contract_freeze_never_invents_recovery_thresholds(db_session: Session) -> None:

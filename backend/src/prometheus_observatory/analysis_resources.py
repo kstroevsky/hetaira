@@ -99,6 +99,16 @@ PROFILES: dict[str, ResourceProfile] = {
         bounded_state={},
         requires_explicit_effective_input=True,
     ),
+    "recovery-held-out-manifest-evaluation": ResourceProfile(
+        execution_class=ExecutionClass.SMALL_N_RESEARCH,
+        peak_memory_strategy=(
+            "Held-out manifest aggregation consumes the finite scenario-report set frozen into "
+            "the recovery contract; each simulation member is resource-checked separately."
+        ),
+        output_rows_per_input_estimate=2,
+        bounded_state={},
+        requires_explicit_effective_input=True,
+    ),
     "linguistic-analysis": ResourceProfile(
         execution_class=ExecutionClass.STREAMING,
         peak_memory_strategy=(
