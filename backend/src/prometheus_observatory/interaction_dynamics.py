@@ -19,6 +19,12 @@ from .analysis_resources import AnalysisResourceService
 from .availability import retrospective_fit_scope, snapshot_availability
 from .config import get_settings
 from .execution_provenance import ExecutionProvenanceService
+from .fit_eligibility import (
+    computational_guard,
+    eligibility_check,
+    optimization_diagnostics,
+    recovery_gated_fit_eligibility,
+)
 from .models import (
     AnalysisRun,
     Annotation,
@@ -46,7 +52,7 @@ from .populations import PopulationExclusion, PopulationManifestService, Populat
 from .segmentation import SnapshotSegmentationService
 from .validity import provisional_validity_report, resolved_validity_report
 
-ANALYSIS_VERSION = "interaction-dynamics@0.6.0"
+ANALYSIS_VERSION = "interaction-dynamics@0.7.0"
 COORDINATION_CONFIGURATION: dict[str, Any] = {
     "version": "pre-event-matched-coordination-v1",
     "history_lookback": "all_strict_prior_same_conversation_history",
@@ -170,7 +176,7 @@ class InteractionDynamicsService:
                 risk_sets,
                 survival_population_dependencies,
             ),
-            "relational-event-choice@0.2.0": self._relational_event(
+            "relational-event-choice@0.3.0": self._relational_event(
                 messages, events, opportunity_set, risk_sets
             ),
         }
@@ -186,7 +192,7 @@ class InteractionDynamicsService:
         )
         outputs["directional-coordination@0.3.0"]["temporal_scope"] = aggregate_scope
         outputs["response-survival@0.4.0"]["temporal_scope"] = aggregate_scope
-        outputs["relational-event-choice@0.2.0"]["temporal_scope"] = fitted_scope
+        outputs["relational-event-choice@0.3.0"]["temporal_scope"] = fitted_scope
         run.configuration = {
             **run.configuration,
             "temporal_scope": aggregate_scope,
@@ -1160,7 +1166,9 @@ class InteractionDynamicsService:
                             math.exp(-hours / 24) if hours is not None and hours >= 0 else 0,
                         ]
                     )
-                risk_sets.append((np.asarray(matrix), choices.index(receiver)))
+                risk_sets.append(
+                    (np.asarray(matrix), choices.index(receiver), conversation_id)
+                )
 
             # Apply event history only after all events at this conversation/time
             # have been scored. Stable ordering is for reproducibility, not causality.
@@ -1192,8 +1200,97 @@ class InteractionDynamicsService:
             "conversation_local_event_history",
             "strictly_prior_timestamp_history",
         ]
+        parameter_count = len(names)
+        centered_designs = [
+            matrix - matrix.mean(axis=0, keepdims=True)
+            for matrix, _chosen, _conversation_id in risk_sets
+        ]
+        centered_design = (
+            np.vstack(centered_designs)
+            if centered_designs
+            else np.empty((0, parameter_count), dtype=float)
+        )
+        design_rank = int(np.linalg.matrix_rank(centered_design)) if centered_design.size else 0
+        feature_variation = {
+            name: bool(centered_design.size and np.any(np.abs(centered_design[:, index]) > 1e-12))
+            for index, name in enumerate(names)
+        }
+        guard_passed = len(risk_sets) >= 10
+        guard = computational_guard(
+            "receiver_choice_minimum_informative_risk_sets",
+            passed=guard_passed,
+            requirements={"informative_risk_sets_minimum": 10},
+            observed={"informative_risk_sets": len(risk_sets)},
+            reason=None if guard_passed else "fewer_than_10_informative_risk_sets",
+        )
+        effective_information = {
+            "informative_risk_sets": len(risk_sets),
+            "conversation_clusters": len(
+                {conversation_id for _matrix, _chosen, conversation_id in risk_sets}
+            ),
+            "choice_comparisons": sum(
+                max(matrix.shape[0] - 1, 0)
+                for matrix, _chosen, _conversation_id in risk_sets
+            ),
+            "observed_reply_events": len(events),
+        }
+        variation_checks = [
+            eligibility_check(
+                f"within_risk_set_variation:{name}",
+                varies,
+                observed=varies,
+                requirement="at_least_one_nonzero_within_risk_set_contrast",
+                reason=None if varies else "feature_has_no_within_risk_set_variation",
+            )
+            for name, varies in feature_variation.items()
+        ]
+        identifiability_checks = [
+            eligibility_check(
+                "within_risk_set_design_rank",
+                design_rank == parameter_count,
+                observed=design_rank,
+                requirement=parameter_count,
+                reason=(
+                    None
+                    if design_rank == parameter_count
+                    else "within_risk_set_design_rank_below_parameter_count"
+                ),
+            ),
+            eligibility_check(
+                "observed_receivers_within_shared_risk_sets",
+                not mismatch_risk_set_ids,
+                observed=len(mismatch_risk_set_ids),
+                requirement=0,
+                reason=(
+                    None
+                    if not mismatch_risk_set_ids
+                    else "observed_receiver_outside_proxy_risk_set"
+                ),
+            ),
+        ]
+
+        def fit_eligibility(
+            *,
+            optimization: dict[str, Any],
+            fit_available: bool,
+            unavailable_reason: str | None = None,
+        ) -> dict[str, Any]:
+            return recovery_gated_fit_eligibility(
+                computational_guard_payload=guard,
+                parameter_count=parameter_count,
+                parameter_count_basis="four_predeclared_receiver_choice_covariates",
+                effective_information=effective_information,
+                variation_checks=variation_checks,
+                identifiability_checks=identifiability_checks,
+                optimization=optimization,
+                fit_available=fit_available,
+                unavailable_reason=unavailable_reason,
+            )
+
         if mismatch_risk_set_ids:
             return {
+                "status": "unavailable",
+                "method": "sender_conditioned_relational_event_receiver_choice_regularized_fit",
                 "estimate": {},
                 "sample_size": len(risk_sets),
                 "denominator": len(events),
@@ -1207,9 +1304,22 @@ class InteractionDynamicsService:
                 "opportunity": opportunity,
                 "null_model": None,
                 "causal_status": "associational",
+                "fit_eligibility": fit_eligibility(
+                    optimization=optimization_diagnostics(
+                        "BFGS",
+                        attempted=False,
+                        converged=None,
+                        status="not_attempted",
+                        message="observed_receiver_outside_proxy_risk_set",
+                    ),
+                    fit_available=False,
+                    unavailable_reason="observed_receiver_outside_proxy_risk_set",
+                ),
             }
         if len(risk_sets) < 10:
             return {
+                "status": "unavailable",
+                "method": "sender_conditioned_relational_event_receiver_choice_regularized_fit",
                 "estimate": {},
                 "sample_size": len(risk_sets),
                 "denominator": len(events),
@@ -1223,19 +1333,63 @@ class InteractionDynamicsService:
                 "opportunity": opportunity,
                 "null_model": None,
                 "causal_status": "associational",
+                "fit_eligibility": fit_eligibility(
+                    optimization=optimization_diagnostics(
+                        "BFGS",
+                        attempted=False,
+                        converged=None,
+                        status="not_attempted",
+                        message="fewer_than_10_informative_risk_sets",
+                    ),
+                    fit_available=False,
+                    unavailable_reason="fewer_than_10_informative_risk_sets",
+                ),
             }
 
         def objective(beta: np.ndarray) -> float:
             value = 0.0
-            for matrix, chosen in risk_sets:
+            for matrix, chosen, _conversation_id in risk_sets:
                 scores = matrix @ beta
                 maximum = float(np.max(scores))
                 value -= float(scores[chosen] - maximum - np.log(np.exp(scores - maximum).sum()))
             return value + 0.5 * float(beta @ beta) * 0.01
 
         fit = minimize(objective, np.zeros(4), method="BFGS")
+        optimization = optimization_diagnostics(
+            "BFGS",
+            attempted=True,
+            converged=bool(fit.success),
+            status="converged" if fit.success else "nonconverged",
+            message=str(fit.message),
+            iterations=int(fit.nit) if getattr(fit, "nit", None) is not None else None,
+        )
+        if not fit.success:
+            return {
+                "status": "unavailable",
+                "method": "sender_conditioned_relational_event_receiver_choice_regularized_fit",
+                "estimate": {},
+                "sample_size": len(risk_sets),
+                "denominator": len(events),
+                "numerator": None,
+                "uncertainty": {
+                    "method": "not_estimated",
+                    "reason": "optimizer_nonconvergence",
+                },
+                "missingness": dict(excluded),
+                "controls": controls,
+                "opportunity": opportunity,
+                "null_model": None,
+                "causal_status": "associational",
+                "fit_eligibility": fit_eligibility(
+                    optimization=optimization,
+                    fit_available=False,
+                    unavailable_reason="optimizer_nonconvergence",
+                ),
+            }
         coefficients = {name: float(value) for name, value in zip(names, fit.x, strict=True)}
         return {
+            "status": "available",
+            "method": "sender_conditioned_relational_event_receiver_choice_regularized_fit",
             "estimate": {
                 "coefficients": coefficients,
                 "relative_choice_odds": {
@@ -1255,6 +1409,10 @@ class InteractionDynamicsService:
             "opportunity": opportunity,
             "null_model": None,
             "causal_status": "associational",
+            "fit_eligibility": fit_eligibility(
+                optimization=optimization,
+                fit_available=True,
+            ),
         }
 
     @staticmethod

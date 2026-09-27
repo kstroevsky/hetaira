@@ -1,6 +1,8 @@
 import json
 import math
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from scipy.stats import CensoredData, ecdf
@@ -15,6 +17,74 @@ from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.populations import PopulationManifestService
 
 FIXTURE = Path(__file__).parent / "fixtures" / "telegram.json"
+
+
+def test_receiver_choice_converged_fit_remains_diagnostic_until_recovery_validation() -> None:
+    participants = ["a", "b", "c", "d"]
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    events = []
+    risk_sets = {}
+    for index in range(36):
+        sender = participants[index % len(participants)]
+        receiver = participants[(index * 3 + index // 4 + 1) % len(participants)]
+        if receiver == sender:
+            receiver = participants[(participants.index(sender) + 1) % len(participants)]
+        message_id = f"message-{index}"
+        event_at = start + timedelta(hours=index)
+        events.append(
+            {
+                "source": {
+                    "id": message_id,
+                    "conversation_id": "conversation-1",
+                    "sent_at": event_at,
+                    "sender_id": sender,
+                },
+                "target": {
+                    "id": f"target-{index}",
+                    "conversation_id": "conversation-1",
+                    "sent_at": event_at - timedelta(minutes=10),
+                    "sender_id": receiver,
+                },
+            }
+        )
+        eligible_receivers = [item for item in participants if item != sender]
+        risk_sets[message_id] = SimpleNamespace(
+            id=f"risk-set-{index}",
+            eligible_receiver_ids=eligible_receivers,
+            observed_receiver_mismatch=False,
+            exclusion_reason=None,
+        )
+    opportunity_set = SimpleNamespace(
+        id="opportunity-set",
+        content_hash="content-hash",
+        policy="test-policy",
+        policy_version="test-policy-v1",
+        configuration={},
+        risk_set_count=len(events),
+        choice_informative_count=len(events),
+        observed_receiver_mismatch_count=0,
+    )
+
+    result = InteractionDynamicsService._relational_event(
+        None,
+        {},
+        events,
+        opportunity_set,
+        risk_sets,
+    )
+
+    assert result["status"] == "available"
+    assert result["estimate"]["converged"] is True
+    assert result["fit_eligibility"]["optimization"]["status"] == "converged"
+    assert result["fit_eligibility"]["parameter_count"]["count"] == 4
+    assert result["fit_eligibility"]["identifiability"][0]["status"] == "passed"
+    assert all(
+        item["status"] == "passed" for item in result["fit_eligibility"]["variation"]
+    )
+    assert result["fit_eligibility"]["scientific_eligibility"] == {
+        "status": "diagnostic_only",
+        "reason": "LAB-01_recovery_contract_not_evaluated",
+    }
 
 
 def test_kaplan_meier_greenwood_matches_scipy_log_log_reference() -> None:
@@ -166,10 +236,18 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
     assert "no_interior_survival_probability_for_log_log_interval" in validity[
         "unavailable_reasons"
     ]
-    relational = result["measurements"]["relational-event-choice@0.2.0"]
+    relational = result["measurements"]["relational-event-choice@0.3.0"]
     assert relational["temporal_scope"] == run.configuration["snapshot_fit_temporal_scope"]
+    assert relational["status"] == "unavailable"
     assert relational["causal_status"] == "associational"
     assert relational["uncertainty"]["reason"] == "fewer_than_10_informative_risk_sets"
+    eligibility = relational["fit_eligibility"]
+    assert eligibility["schema"] == "hetaira.fit-eligibility.v1"
+    assert eligibility["computational_guard"]["status"] == "failed"
+    assert eligibility["computational_guard"]["scientific_adequacy"] == "not_established"
+    assert eligibility["optimization"]["status"] == "not_attempted"
+    assert eligibility["recovery_eligibility"]["status"] == "unavailable"
+    assert eligibility["scientific_eligibility"]["status"] == "unavailable"
     assert relational["missingness"]["uninformative_choice_set"] == 1
     assert relational["opportunity"]["opportunity_set_id"] == run.configuration[
         "opportunity_set_id"
@@ -404,7 +482,7 @@ def test_relational_fit_is_withheld_for_observed_receiver_outside_proxy_risk_set
     )
     run = service.create(corpus.id)
     relational = service.result(corpus.id, run_id=run.id)["measurements"][
-        "relational-event-choice@0.2.0"
+        "relational-event-choice@0.3.0"
     ]
 
     assert relational["estimate"] == {}
@@ -413,6 +491,12 @@ def test_relational_fit_is_withheld_for_observed_receiver_outside_proxy_risk_set
     )
     assert relational["missingness"]["observed_receiver_outside_proxy_risk_set"] == 1
     assert relational["opportunity"]["observed_receiver_mismatch_count"] == 1
+    receiver_check = next(
+        item
+        for item in relational["fit_eligibility"]["identifiability"]
+        if item["name"] == "observed_receivers_within_shared_risk_sets"
+    )
+    assert receiver_check["status"] == "failed"
 
 
 def test_coordination_is_prefix_invariant_when_future_messages_are_appended(

@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+from typing import Any
+
+FIT_ELIGIBILITY_SCHEMA = "hetaira.fit-eligibility.v1"
+LAB_01_RECOVERY_REASON = "LAB-01_recovery_contract_not_evaluated"
+
+
+def eligibility_check(
+    name: str,
+    passed: bool | None,
+    *,
+    observed: Any = None,
+    requirement: Any = None,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    status = "unavailable" if passed is None else "passed" if passed else "failed"
+    return {
+        "name": name,
+        "status": status,
+        "observed": observed,
+        "requirement": requirement,
+        "reason": reason,
+    }
+
+
+def computational_guard(
+    policy: str,
+    *,
+    passed: bool,
+    requirements: dict[str, Any],
+    observed: dict[str, Any],
+    reason: str | None = None,
+    policy_version: str = "legacy-computational-guard-v1",
+) -> dict[str, Any]:
+    return {
+        "policy": policy,
+        "policy_version": policy_version,
+        "status": "passed" if passed else "failed",
+        "requirements": requirements,
+        "observed": observed,
+        "reason": reason,
+        "scientific_adequacy": "not_established",
+    }
+
+
+def optimization_diagnostics(
+    method: str,
+    *,
+    attempted: bool,
+    converged: bool | None,
+    status: str,
+    message: str | None = None,
+    iterations: int | None = None,
+) -> dict[str, Any]:
+    return {
+        "method": method,
+        "attempted": attempted,
+        "converged": converged,
+        "status": status,
+        "message": message,
+        "iterations": iterations,
+    }
+
+
+def recovery_gated_fit_eligibility(
+    *,
+    computational_guard_payload: dict[str, Any],
+    parameter_count: int,
+    parameter_count_basis: str,
+    effective_information: dict[str, Any],
+    variation_checks: list[dict[str, Any]],
+    identifiability_checks: list[dict[str, Any]],
+    optimization: dict[str, Any],
+    fit_available: bool,
+    unavailable_reason: str | None = None,
+) -> dict[str, Any]:
+    scientific_status = "diagnostic_only" if fit_available else "unavailable"
+    scientific_reason = LAB_01_RECOVERY_REASON if fit_available else unavailable_reason
+    return {
+        "schema": FIT_ELIGIBILITY_SCHEMA,
+        "computational_guard": computational_guard_payload,
+        "parameter_count": {
+            "count": parameter_count,
+            "basis": parameter_count_basis,
+        },
+        "effective_information": effective_information,
+        "variation": variation_checks,
+        "identifiability": identifiability_checks,
+        "optimization": optimization,
+        "recovery_eligibility": {
+            "status": "unavailable",
+            "required_contract": "LAB-01",
+            "reason": LAB_01_RECOVERY_REASON,
+        },
+        "scientific_eligibility": {
+            "status": scientific_status,
+            "reason": scientific_reason,
+        },
+    }

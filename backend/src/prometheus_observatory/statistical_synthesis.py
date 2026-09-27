@@ -14,6 +14,12 @@ from sqlalchemy.orm import Session, aliased
 
 from .analysis_resources import AnalysisResourceService
 from .availability import retrospective_fit_scope, snapshot_availability
+from .fit_eligibility import (
+    computational_guard,
+    eligibility_check,
+    optimization_diagnostics,
+    recovery_gated_fit_eligibility,
+)
 from .hypothesis_families import (
     HypothesisFamily,
     HypothesisMember,
@@ -40,7 +46,7 @@ from .models import (
 from .null_models import RECEIVER_NULL_VERSION, NullModelEngine
 from .opportunities import OpportunityService
 
-ANALYSIS_VERSION = "statistical-synthesis@0.5.0"
+ANALYSIS_VERSION = "statistical-synthesis@0.6.0"
 
 
 class StatisticalSynthesisService:
@@ -133,7 +139,7 @@ class StatisticalSynthesisService:
         null_models = self._dyad_nulls(events, risk_sets, opportunity_set, dyad_family)
         task.progress = 0.5
         task.checkpoint = {"stage": "null_models", "reply_events": len(events)}
-        hierarchical = self._hierarchical_reply_model(
+        group_effects = self._regularized_group_effects_reply_model(
             messages, events, risk_sets, opportunity_set
         )
         computed_at = datetime.now(UTC)
@@ -147,7 +153,7 @@ class StatisticalSynthesisService:
             computed_at=computed_at,
         )
         null_models["temporal_scope"] = aggregate_scope
-        hierarchical["temporal_scope"] = fitted_scope
+        group_effects["temporal_scope"] = fitted_scope
         run.configuration = {
             **run.configuration,
             "temporal_scope": aggregate_scope,
@@ -163,11 +169,11 @@ class StatisticalSynthesisService:
             "temporal_scope": aggregate_scope,
             "snapshot_fit_temporal_scope": fitted_scope,
             "null_models": null_models,
-            "hierarchical_reply_model": hierarchical,
+            "regularized_group_effects_reply_model": group_effects,
             "epistemic_status": "associational_provisional",
             "guardrail": (
-                "Permutation departures and hierarchical coefficients are conditional "
-                "associations. "
+                "Permutation departures and regularized group-effects coefficients are "
+                "conditional associations. "
                 "They are not influence, persuasion, power, or causal effects."
             ),
             "generated_at": datetime.now(UTC).isoformat(),
@@ -505,7 +511,7 @@ class StatisticalSynthesisService:
         }
 
     @staticmethod
-    def _hierarchical_reply_model(
+    def _regularized_group_effects_reply_model(
         messages: dict[str, dict[str, Any]],
         events: list[dict[str, Any]],
         risk_sets: dict[str, RiskSet],
@@ -544,15 +550,86 @@ class StatisticalSynthesisService:
             "estimand": "reply_by_participant_observed_before_focal_message",
             "observed_replies_outside_estimand": replies_outside_estimand,
         }
-        if len(rows) < 50 or positives < 5 or len(rows) - positives < 5 or len(participants) < 3:
+        non_events = len(rows) - positives
+        guard_passed = (
+            len(rows) >= 50
+            and positives >= 5
+            and non_events >= 5
+            and len(participants) >= 3
+        )
+        guard_reason = (
+            None
+            if guard_passed
+            else "requires_50_messages_5_events_5_nonevents_3_participants"
+        )
+        guard = computational_guard(
+            "grouped_logistic_legacy_support_guard",
+            passed=guard_passed,
+            requirements={
+                "messages_minimum": 50,
+                "events_minimum": 5,
+                "non_events_minimum": 5,
+                "participants_minimum": 3,
+            },
+            observed={
+                "messages": len(rows),
+                "events": positives,
+                "non_events": non_events,
+                "participants": len(participants),
+            },
+            reason=guard_reason,
+        )
+        parameter_count = 5 + len(participants) + len(conversations)
+        effective_information = {
+            "message_rows": len(rows),
+            "events": positives,
+            "non_events": non_events,
+            "participant_clusters": len(participants),
+            "conversation_clusters": len(conversations),
+        }
+        if not guard_passed:
+            unavailable_checks = [
+                eligibility_check(
+                    "design_variation",
+                    None,
+                    reason="computational_guard_failed_before_design_evaluation",
+                )
+            ]
             return {
                 "status": "unavailable",
-                "reason": "requires_50_messages_5_events_5_nonevents_3_participants",
+                "method": "regularized_group_effects_logistic_map",
+                "reason": guard_reason,
                 "sample_size": len(rows),
                 "events": positives,
+                "non_events": non_events,
                 "participants": len(participants),
                 "conversations": len(conversations),
                 "opportunity": opportunity,
+                "fit_eligibility": recovery_gated_fit_eligibility(
+                    computational_guard_payload=guard,
+                    parameter_count=parameter_count,
+                    parameter_count_basis=(
+                        "five_fixed_effects_plus_participant_and_conversation_group_offsets"
+                    ),
+                    effective_information=effective_information,
+                    variation_checks=unavailable_checks,
+                    identifiability_checks=[
+                        eligibility_check(
+                            "design_identifiability",
+                            None,
+                            reason="computational_guard_failed_before_design_evaluation",
+                        )
+                    ],
+                    optimization=optimization_diagnostics(
+                        "L-BFGS-B",
+                        attempted=False,
+                        converged=None,
+                        status="not_attempted",
+                        message=guard_reason,
+                    ),
+                    fit_available=False,
+                    unavailable_reason=guard_reason,
+                ),
             }
         participant_index = {value: index for index, value in enumerate(participants)}
         conversation_index = {value: index for index, value in enumerate(conversations)}
@@ -589,21 +666,100 @@ class StatisticalSynthesisService:
             return float(likelihood + prior)
 
         parameter_count = fixed_count + len(participants) + len(conversations)
+        feature_names = ["log_length_z", "question", "hour_sin", "hour_cos"]
+        feature_variation = {
+            name: bool(np.ptp(fixed[:, index]) > 1e-12)
+            for index, name in enumerate(feature_names, start=1)
+        }
+        fixed_rank = int(np.linalg.matrix_rank(fixed))
+        variation_checks = [
+            eligibility_check(
+                f"fixed_effect_variation:{name}",
+                varies,
+                observed=varies,
+                requirement="nonconstant_over_eligible_message_rows",
+                reason=None if varies else "fixed_effect_is_constant",
+            )
+            for name, varies in feature_variation.items()
+        ]
+        identifiability_checks = [
+            eligibility_check(
+                "fixed_effect_design_rank",
+                fixed_rank == fixed_count,
+                observed=fixed_rank,
+                requirement=fixed_count,
+                reason=(
+                    None
+                    if fixed_rank == fixed_count
+                    else "fixed_effect_design_rank_below_fixed_parameter_count"
+                ),
+            ),
+            eligibility_check(
+                "regularized_group_offset_parameterization",
+                True,
+                observed={
+                    "participant_penalty_variance": 1.0,
+                    "conversation_penalty_variance": 1.0,
+                    "fixed_effect_penalty_scale": 5.0,
+                },
+                requirement="finite_declared_gaussian_penalties",
+            ),
+        ]
         fit = minimize(objective, np.zeros(parameter_count), method="L-BFGS-B")
+        optimization = optimization_diagnostics(
+            "L-BFGS-B",
+            attempted=True,
+            converged=bool(fit.success),
+            status="converged" if fit.success else "nonconverged",
+            message=str(fit.message),
+            iterations=int(fit.nit) if getattr(fit, "nit", None) is not None else None,
+        )
+        fit_eligibility = recovery_gated_fit_eligibility(
+            computational_guard_payload=guard,
+            parameter_count=parameter_count,
+            parameter_count_basis=(
+                "five_fixed_effects_plus_participant_and_conversation_group_offsets"
+            ),
+            effective_information=effective_information,
+            variation_checks=variation_checks,
+            identifiability_checks=identifiability_checks,
+            optimization=optimization,
+            fit_available=bool(fit.success),
+            unavailable_reason="optimizer_nonconvergence" if not fit.success else None,
+        )
+        if not fit.success:
+            return {
+                "status": "unavailable",
+                "method": "regularized_group_effects_logistic_map",
+                "reason": "optimizer_nonconvergence",
+                "outcome": "message_receives_reply_from_previously_observed_participant",
+                "unit": "message",
+                "sample_size": len(rows),
+                "events": positives,
+                "non_events": non_events,
+                "participants": len(participants),
+                "conversations": len(conversations),
+                "opportunity": opportunity,
+                "causal_status": "associational",
+                "fit_eligibility": fit_eligibility,
+            }
         coefficients = fit.x[:fixed_count]
         names = ["intercept", "log_length_z", "question", "hour_sin", "hour_cos"]
         return {
-            "status": "available" if fit.success else "nonconverged",
-            "method": "hierarchical_logistic_map_gaussian_group_priors",
+            "status": "available",
+            "method": "regularized_group_effects_logistic_map",
             "outcome": "message_receives_reply_from_previously_observed_participant",
             "unit": "message",
             "sample_size": len(rows),
             "events": positives,
+            "non_events": non_events,
+            "participants": len(participants),
+            "conversations": len(conversations),
             "fixed_effects": {
                 name: {"log_odds": float(value), "odds_ratio": math.exp(float(value))}
                 for name, value in zip(names, coefficients, strict=True)
             },
-            "participant_random_intercepts": {
+            "participant_group_offsets": {
                 participant: float(value)
                 for participant, value in zip(
                     participants,
@@ -611,7 +767,7 @@ class StatisticalSynthesisService:
                     strict=True,
                 )
             },
-            "conversation_random_intercepts": {
+            "conversation_group_offsets": {
                 conversation: float(value)
                 for conversation, value in zip(
                     conversations, fit.x[conversation_start:], strict=True
@@ -623,5 +779,12 @@ class StatisticalSynthesisService:
                 "method": "MAP_point_estimates",
                 "intervals": "unavailable_without_full_hessian_or_posterior_sampling",
             },
+            "group_effect_penalties": {
+                "participant_gaussian_variance": 1.0,
+                "conversation_gaussian_variance": 1.0,
+                "fixed_effect_gaussian_scale": 5.0,
+                "variance_components_estimated": False,
+            },
             "causal_status": "associational",
+            "fit_eligibility": fit_eligibility,
         }

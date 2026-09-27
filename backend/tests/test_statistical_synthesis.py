@@ -103,9 +103,10 @@ def test_statistical_synthesis_runs_nulls_and_hierarchical_reply_model(
     run = db_session.get(AnalysisRun, artifact.run_id)
     assert run is not None
     assert run.configuration["hypothesis_family"]["id"] == family["id"]
-    model = result["hierarchical_reply_model"]
+    model = result["regularized_group_effects_reply_model"]
     assert model["temporal_scope"] == result["snapshot_fit_temporal_scope"]
     assert model["status"] == "available"
+    assert model["method"] == "regularized_group_effects_logistic_map"
     assert model["unit"] == "message"
     assert model["causal_status"] == "associational"
     assert model["outcome"] == (
@@ -119,6 +120,16 @@ def test_statistical_synthesis_runs_nulls_and_hierarchical_reply_model(
         "hour_sin",
         "hour_cos",
     }
+    assert model["participant_group_offsets"]
+    assert model["conversation_group_offsets"]
+    assert model["group_effect_penalties"]["variance_components_estimated"] is False
+    assert model["fit_eligibility"]["computational_guard"]["status"] == "passed"
+    assert model["fit_eligibility"]["computational_guard"]["scientific_adequacy"] == (
+        "not_established"
+    )
+    assert model["fit_eligibility"]["optimization"]["converged"] is True
+    assert model["fit_eligibility"]["scientific_eligibility"]["status"] == "diagnostic_only"
+    assert model["fit_eligibility"]["recovery_eligibility"]["status"] == "unavailable"
     assert model["uncertainty"]["intervals"].startswith("unavailable")
     opportunity_dependencies = list(
         db_session.scalars(
