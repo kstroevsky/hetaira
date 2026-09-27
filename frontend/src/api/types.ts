@@ -1433,3 +1433,51 @@ export type RecoveryReport = {
   }>
   created_at: string
 }
+
+export type SpecificationFamily = {
+  id: string
+  corpus_id: string
+  snapshot_id: string
+  population_manifest_id: string
+  source_family_id: string | null
+  family_key: string
+  family_version: string
+  manifest_role: 'DEVELOPMENT' | 'CHALLENGE' | 'FROZEN_EVALUATION'
+  estimand: string
+  budget: number
+  dimensions: Record<string, unknown>
+  members: Array<{
+    member_id: string
+    status: 'bound' | 'unavailable'
+    specification: Record<string, unknown>
+    effect_scale?: string | null
+    effect_group?: string
+    reason?: string | null
+    analysis_run_id?: string
+    run_identity_hash?: string
+    requested_run_identity_hash?: string
+    negative_control?: Record<string, unknown> | null
+  }>
+  selection_policy: Record<string, unknown>
+  dependence_policy: Record<string, unknown>
+  negative_control_policy: Record<string, unknown>
+  population_hash: string
+  content_hash: string
+  evaluation: null | {
+    id: string
+    analysis_run_id: string
+    evaluation_version: string
+    member_results: Array<Record<string, unknown>>
+    summary: {
+      family_member_denominator: number
+      status_counts: Record<string, number>
+      effect_range_and_sign: Record<string, unknown>
+      failed_member_ids: string[]
+      unavailable_member_ids: string[]
+      independent_replications_claimed: false
+      winner_selected: false
+      placebo_diagnostics: Array<Record<string, unknown>>
+    }
+    content_hash: string
+  }
+}

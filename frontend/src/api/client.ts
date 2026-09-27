@@ -23,6 +23,7 @@ import type {
   RecoveryLabTemplate,
   RecoveryReport,
   RecoveryThresholdSpec,
+  SpecificationFamily,
   Workspace,
 } from './types'
 
@@ -61,6 +62,10 @@ export function fetchRecoveryLabTemplates(): Promise<RecoveryLabTemplate[]> {
 
 export function fetchRecoveryReports(corpusId: string): Promise<RecoveryReport[]> {
   return request(`/api/corpora/${corpusId}/recovery-lab/reports`)
+}
+
+export function fetchSpecificationFamilies(corpusId: string): Promise<SpecificationFamily[]> {
+  return request(`/api/corpora/${corpusId}/specification-families`)
 }
 
 export function runRecoveryLabTemplate(

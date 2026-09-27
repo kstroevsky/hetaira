@@ -4,6 +4,7 @@ import { Play, ShieldCheck } from 'lucide-react'
 import {
   fetchRecoveryLabTemplates,
   fetchRecoveryReports,
+  fetchSpecificationFamilies,
   runRecoveryLabTemplate,
 } from '../api/client'
 import type { RecoveryReport } from '../api/types'
@@ -45,6 +46,10 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
     queryKey: ['recovery-lab-reports', corpusId],
     queryFn: () => fetchRecoveryReports(corpusId),
   })
+  const families = useQuery({
+    queryKey: ['specification-families', corpusId],
+    queryFn: () => fetchSpecificationFamilies(corpusId),
+  })
   const run = useMutation({
     mutationFn: (request: {
       templateId: string
@@ -60,21 +65,22 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
     },
   })
 
-  if (templates.isLoading || reports.isLoading) {
+  if (templates.isLoading || reports.isLoading || families.isLoading) {
     return <main className="recovery-empty">Загружаем LAB-01…</main>
   }
-  if (templates.error || reports.error) {
+  if (templates.error || reports.error || families.error) {
     return (
       <main className="recovery-empty" aria-label="Лаборатория надёжности">
         <ShieldCheck />
         <h1>Не удалось открыть LAB-01</h1>
-        <p>{String(templates.error ?? reports.error)}</p>
+        <p>{String(templates.error ?? reports.error ?? families.error)}</p>
       </main>
     )
   }
 
   const templateItems = templates.data ?? []
   const reportItems = reports.data ?? []
+  const familyItems = families.data ?? []
   const contracts = reportItems.filter((report) => report.report_kind === 'recovery_contract')
   const simulationReports = reportItems.filter(
     (report) => report.report_kind === 'simulation_result',
@@ -167,6 +173,60 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
           <p>Русские linguistic labels и причинные интерпретации этим не валидируются.</p>
           <p>Текущий excitation moment baseline не считается fitted Hawkes timing model.</p>
           <p>Недостаток evidence оставляет метод diagnostic-only или unavailable.</p>
+        </article>
+
+        <article className="recovery-wide">
+          <h2 className="method-heading">
+            Specification families <MethodTip tip="specificationFamilies" />
+          </h2>
+          <small>
+            LAB-02 · finite predeclared sensitivity families. Correlated specifications are not
+            independent replications, and the service never selects a “best” result.
+          </small>
+          {familyItems.length === 0 ? <p>Specification families ещё не зарегистрированы.</p> : null}
+          {familyItems.map((family) => {
+            const available = family.members.filter((member) => member.status === 'bound').length
+            const unavailable = family.members.length - available
+            return (
+              <div className="recovery-report" key={family.id}>
+                <div>
+                  <strong>{family.family_key}@{family.family_version}</strong>
+                  <span>{family.manifest_role} · {family.members.length}/{family.budget} members</span>
+                  <small>{family.estimand}</small>
+                  <small>
+                    bound {available} · unavailable {unavailable} · population{' '}
+                    {family.population_hash.slice(0, 12)}…
+                  </small>
+                </div>
+                <dl>
+                  <div>
+                    <dt>winner selection</dt>
+                    <dd>{String(family.selection_policy.best_result_selection)}</dd>
+                  </div>
+                  <div>
+                    <dt>independent replications</dt>
+                    <dd>
+                      {String(
+                        family.dependence_policy
+                          .correlated_specifications_are_independent_replications,
+                      )}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>evaluation</dt>
+                    <dd>{family.evaluation ? 'recorded' : 'not evaluated'}</dd>
+                  </div>
+                </dl>
+                {family.evaluation ? (
+                  <small>
+                    denominator {family.evaluation.summary.family_member_denominator} · failed{' '}
+                    {family.evaluation.summary.failed_member_ids.length} · unavailable{' '}
+                    {family.evaluation.summary.unavailable_member_ids.length} · winner selected no
+                  </small>
+                ) : null}
+              </div>
+            )
+          })}
         </article>
 
         <article className="recovery-wide">

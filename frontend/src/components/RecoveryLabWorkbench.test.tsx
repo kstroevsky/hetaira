@@ -33,6 +33,20 @@ it('shows recovery boundaries and keeps held-out execution contract-gated', asyn
     interpretation_scope: { scientific_fit_gate_updated: false }, content_hash: 'f'.repeat(64),
     scenarios: [], created_at: '2026-09-27T05:00:00Z',
   }
+  const family = {
+    id: 'family-1', corpus_id: 'c1', snapshot_id: 's1', population_manifest_id: 'p1',
+    source_family_id: null, family_key: 'semantic-change-window-family', family_version: '0.1.0',
+    manifest_role: 'CHALLENGE', estimand: 'contextual message-proxy APD change', budget: 4,
+    dimensions: { window_policy: ['adjacent', 'quarterly', 'rolling', 'balanced'] },
+    members: [
+      { member_id: 'adjacent', status: 'bound', specification: { role: 'baseline' } },
+      { member_id: 'quarterly', status: 'unavailable', specification: { role: 'sensitivity' } },
+    ],
+    selection_policy: { best_result_selection: 'forbidden' },
+    dependence_policy: { correlated_specifications_are_independent_replications: false },
+    negative_control_policy: { same_source_constraints_required: true },
+    population_hash: '1'.repeat(64), content_hash: '2'.repeat(64), evaluation: null,
+  }
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     if (url.endsWith('/api/recovery-lab/templates')) {
@@ -40,6 +54,9 @@ it('shows recovery boundaries and keeps held-out execution contract-gated', asyn
     }
     if (url.endsWith('/recovery-lab/reports')) {
       return new Response(JSON.stringify([report]), { status: 200 })
+    }
+    if (url.endsWith('/specification-families')) {
+      return new Response(JSON.stringify([family]), { status: 200 })
     }
     if (url.endsWith('/recovery-lab/runs') && init?.method === 'POST') {
       return new Response(JSON.stringify(report), { status: 201 })
@@ -61,6 +78,9 @@ it('shows recovery boundaries and keeps held-out execution contract-gated', asyn
   expect(screen.getByRole('button', { name: /Held-out один раз/ })).toBeDisabled()
   expect(screen.getByText(/state_recovery_accuracy_mean/)).toBeVisible()
   expect(screen.getByText(/production gate updated: no/)).toBeVisible()
+  expect(screen.getByText('semantic-change-window-family@0.1.0')).toBeVisible()
+  expect(screen.getByText(/bound 1 · unavailable 1/)).toBeVisible()
+  expect(screen.getByText('forbidden')).toBeVisible()
 
   fireEvent.click(screen.getByRole('button', { name: /Development/ }))
   await waitFor(() => {
