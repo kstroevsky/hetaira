@@ -53,7 +53,17 @@ it('shows the registered family, exposure, raw p, and Holm-adjusted p', async ()
       },
       tests: [{ source_id: 'source-a', target_id: 'target-b', family_member_id: 'h1', opportunity_exposure: 8, event_count: 0, observed: 0, null_mean: 0.2, null_sd: 0.4, z_score: -0.5, one_sided_p: 0.2, raw_p: 0.2, adjusted_p: 0.4, correction: 'holm', valid_null_draws: 200 }],
     },
-    hierarchical_reply_model: { status: 'unavailable', reason: 'insufficient_data' },
+    regularized_group_effects_reply_model: {
+      status: 'available', method: 'regularized_group_effects_logistic_map', sample_size: 60,
+      fixed_effects: { question: { log_odds: 0.2, odds_ratio: 1.221 } },
+      participant_group_offsets: { participantA: 0.1 },
+      conversation_group_offsets: { conversationA: -0.1 },
+      controls: ['message_length', 'question', 'hour', 'participant', 'conversation'],
+      fit_eligibility: {
+        scientific_eligibility: { status: 'diagnostic_only', reason: 'LAB-01_recovery_contract_not_evaluated' },
+        recovery_eligibility: { status: 'unavailable', required_contract: 'LAB-01', reason: 'LAB-01_recovery_contract_not_evaluated' },
+      },
+    },
     guardrail: 'Associational only.',
   }
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(payload), {
@@ -64,4 +74,8 @@ it('shows the registered family, exposure, raw p, and Holm-adjusted p', async ()
 
   expect(await screen.findByText(/family 2 · holm · planned B 200 · p-min 0.00498/)).toBeVisible()
   expect(screen.getByText(/n 0 \/ exposure 8 .* raw p 0.200 · holm p 0.400/)).toBeVisible()
+  expect(screen.getByText('Regularized group-effects reply MAP')).toBeVisible()
+  expect(screen.getByText(/scientific diagnostic_only · recovery unavailable/)).toBeVisible()
+  expect(screen.getByText('Participant group offsets')).toBeVisible()
+  expect(screen.getByText('Conversation group offsets')).toBeVisible()
 })

@@ -14,7 +14,13 @@ it('shows motif null degeneracy instead of hiding it behind the sampler name', a
       dynamic_interaction: [],
       knowledge_flow: { reason: 'unavailable' },
     },
-    hawkes: { status: 'unavailable', reason: 'insufficient_data' },
+    excitation_moment_baseline: {
+      status: 'unavailable', method: 'exponential_excitation_moment_baseline', reason: 'fewer_than_20_message_events',
+      fit_eligibility: {
+        scientific_eligibility: { status: 'unavailable', reason: 'fewer_than_20_message_events' },
+        recovery_eligibility: { status: 'unavailable', required_contract: 'LAB-01', reason: 'LAB-01_recovery_contract_not_evaluated' },
+      },
+    },
     network_motifs: {
       status: 'unavailable',
       reason: 'no_meaningful_counterfactual_variability',
@@ -59,4 +65,6 @@ it('shows motif null degeneracy instead of hiding it behind the sampler name', a
   expect(screen.getAllByText('no_meaningful_counterfactual_variability')).toHaveLength(3)
   expect(screen.getByText(/descriptive discovery only · family 0 · none · inference unavailable/)).toBeVisible()
   expect(screen.getByText('outcome_dependent_pattern_discovery_requires_registered_evaluation_family')).toBeVisible()
+  expect(screen.getByText('Exponential excitation moment baseline')).toBeVisible()
+  expect(screen.getByText(/scientific unavailable · recovery unavailable/)).toBeVisible()
 })

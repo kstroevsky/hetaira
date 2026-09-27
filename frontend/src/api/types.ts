@@ -100,6 +100,48 @@ export type ValidityReport = {
   unavailable_reasons: string[]
 }
 
+export type FitEligibilityCheck = {
+  name: string
+  status: 'passed' | 'failed' | 'unavailable'
+  observed: unknown
+  requirement: unknown
+  reason: string | null
+}
+
+export type FitEligibility = {
+  schema: 'hetaira.fit-eligibility.v1'
+  computational_guard: {
+    policy: string
+    policy_version: string
+    status: 'passed' | 'failed'
+    requirements: Record<string, unknown>
+    observed: Record<string, unknown>
+    reason: string | null
+    scientific_adequacy: 'not_established'
+  }
+  parameter_count: { count: number; basis: string }
+  effective_information: Record<string, unknown>
+  variation: FitEligibilityCheck[]
+  identifiability: FitEligibilityCheck[]
+  optimization: {
+    method: string
+    attempted: boolean
+    converged: boolean | null
+    status: string
+    message: string | null
+    iterations: number | null
+  }
+  recovery_eligibility: {
+    status: 'unavailable'
+    required_contract: 'LAB-01'
+    reason: string
+  }
+  scientific_eligibility: {
+    status: 'diagnostic_only' | 'unavailable'
+    reason: string | null
+  }
+}
+
 export type ConversationGraphTask = {
   id: string
   task_key: string
@@ -339,6 +381,7 @@ export type SemanticStateArtifact = {
   }
   conversation_states: {
     status: string
+    method?: string
     inference_mode?: string
     predictive_eligible?: boolean
     states_are_unlabeled?: boolean
@@ -347,6 +390,8 @@ export type SemanticStateArtifact = {
     state_means_standardized?: number[][]
     features?: string[]
     reason?: string
+    fit_eligibility?: FitEligibility
+    scientific_state_estimates?: { status: string; reason: string }
     as_of_state?: {
       month: string
       state: string
@@ -365,7 +410,16 @@ export type SemanticStateBuildRequest = {
 export type NetworkSequenceArtifact = {
   artifact_id: string
   content_hash: string
-  hawkes: { status: string; method?: string; spectral_radius?: number; reason?: string }
+  excitation_moment_baseline?: {
+    status: string
+    method?: string
+    spectral_radius?: number
+    spectral_radius_ge_one?: boolean
+    spectral_radius_interpretation?: string
+    reason?: string
+    fit_eligibility?: FitEligibility
+  }
+  hawkes?: { status: string; method?: string; spectral_radius?: number; reason?: string }
   multilayer_communities: {
     layers: Record<string, { status: string; communities: Array<{ community_id: number; participants: Array<{ id: string; name: string }> }> }>
     dynamic_interaction: Array<{
@@ -509,7 +563,23 @@ export type StatisticalSynthesisArtifact = {
     }>
     reason?: string
   }
-  hierarchical_reply_model: {
+  regularized_group_effects_reply_model?: {
+    status: string
+    method?: string
+    reason?: string
+    sample_size?: number
+    events?: number
+    non_events?: number
+    participants?: number
+    conversations?: number
+    fixed_effects?: Record<string, { log_odds: number; odds_ratio: number }>
+    participant_group_offsets?: Record<string, number>
+    conversation_group_offsets?: Record<string, number>
+    controls?: string[]
+    uncertainty?: Record<string, string>
+    fit_eligibility?: FitEligibility
+  }
+  hierarchical_reply_model?: {
     status: string
     reason?: string
     sample_size?: number
@@ -745,6 +815,19 @@ export type InteractionDynamicsArtifact = {
       controls: string[]
       causal_status: string
       opportunity: Record<string, unknown>
+    }
+    'relational-event-choice@0.3.0'?: {
+      status: string
+      method: string
+      estimate: { coefficients?: Record<string, number>; relative_choice_odds?: Record<string, number>; converged?: boolean }
+      sample_size: number
+      denominator: number
+      uncertainty: Record<string, unknown>
+      missingness: Record<string, number>
+      controls: string[]
+      causal_status: string
+      opportunity: Record<string, unknown>
+      fit_eligibility: FitEligibility
     }
   }
   validity_reports: Record<string, ValidityReport>

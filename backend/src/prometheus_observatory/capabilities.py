@@ -494,6 +494,53 @@ def capability_inventory() -> CapabilityInventory:
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
+        CapabilityRecord(
+            id="STAT-03-C1",
+            source_reference="algorithmic-nlp-continuation-plan.md#STAT-03",
+            audit_ids=["AUD-10", "AUD-17", "AUD-18", "AUD-20", "AUD-22"],
+            intended_behavior=(
+                "Use precise estimator identities and expose computational guards, parameter "
+                "counts, effective information, variation, identifiability and convergence while "
+                "keeping scientific eligibility recovery-gated by LAB-01."
+            ),
+            implementation_evidence=[
+                "fit_eligibility.py",
+                "interaction_dynamics.py@0.7.0",
+                "statistical_synthesis.py@0.6.0",
+                "network_sequence.py@0.6.0",
+                "semantic_state.py@0.6.0",
+                "InteractionDynamicsWorkbench.tsx",
+                "StatisticalSynthesisWorkbench.tsx",
+                "NetworkSequenceWorkbench.tsx",
+                "SemanticStateWorkbench.tsx",
+            ],
+            tests=[
+                "test_interaction_dynamics.py",
+                "test_statistical_synthesis.py",
+                "test_network_sequence.py",
+                "test_semantic_state.py",
+                "InteractionDynamicsWorkbench.test.tsx",
+                "StatisticalSynthesisWorkbench.test.tsx",
+                "NetworkSequenceWorkbench.test.tsx",
+                "SemanticStateWorkbench.test.tsx",
+            ],
+            producer="hetaira.fit-eligibility.v1",
+            configuration=(
+                "legacy computational guards remain non-scientific; receiver-choice coefficients "
+                "are relative choice odds; grouped logistic uses fixed-penalty group offsets; "
+                "excitation is an exponential moment baseline; hard-EM state labels are "
+                "diagnostic; "
+                "successful fits remain diagnostic-only until LAB-01 recovery eligibility exists"
+            ),
+            dependencies=["OBS-02-B1"],
+            tranche="C",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.BASELINE,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
     ]
     dimensions = (
         "implementation_state",

@@ -37,8 +37,10 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
     ?? data.measurements['response-survival@0.3.0']
     ?? data.measurements['response-survival@0.2.0']
     ?? data.measurements['response-survival@0.1.0']
-  const relational = data.measurements['relational-event-choice@0.2.0']
+  const relational = data.measurements['relational-event-choice@0.3.0']
+    ?? data.measurements['relational-event-choice@0.2.0']
     ?? data.measurements['relational-event-choice@0.1.0']
+  const relationalFitEligibility = data.measurements['relational-event-choice@0.3.0']?.fit_eligibility
   if (!coordination || !survival || !relational) return (
     <main className="interaction-empty">Версия результата динамики не поддерживается интерфейсом.</main>
   )
@@ -102,6 +104,10 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
         <article>
           <h2 className="method-heading">Relational-event receiver choice <MethodTip tip="relationalEvents" /></h2>
           <small>{relational.causal_status} · risk sets {relational.sample_size} / events {relational.denominator}</small>
+          {relationalFitEligibility ? <small>
+            scientific {relationalFitEligibility.scientific_eligibility.status}
+            {' · '}recovery {relationalFitEligibility.recovery_eligibility.status}
+          </small> : null}
           {Object.entries(relational.estimate.relative_choice_odds ?? {}).map(([name, value]) => <div key={name}><strong>{name}</strong><span>relative odds {value.toFixed(3)}</span></div>)}
           {'reason' in relational.uncertainty ? <p>{String(relational.uncertainty.reason)}</p> : null}
         </article>

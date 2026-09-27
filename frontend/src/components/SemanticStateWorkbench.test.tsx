@@ -89,7 +89,16 @@ it('labels outcome-selected semantic and change-point rankings as discovery only
       inference_reason: 'search_aware_no_change_null_not_implemented_until_LAB-04',
       hypothesis_family: emptyFamily('change-point-inference@1'),
     },
-    conversation_states: { status: 'unavailable' },
+    conversation_states: {
+      status: 'available', method: 'two_state_diagonal_gaussian_hmm_hard_em_diagnostic',
+      inference_mode: 'FULL_SERIES_VITERBI_SMOOTHING', predictive_eligible: false,
+      sequence: [{ month: '2025-01', state: 'state_0' }],
+      fit_eligibility: {
+        scientific_eligibility: { status: 'diagnostic_only', reason: 'LAB-01_recovery_contract_not_evaluated' },
+        recovery_eligibility: { status: 'unavailable', required_contract: 'LAB-01', reason: 'LAB-01_recovery_contract_not_evaluated' },
+      },
+      scientific_state_estimates: { status: 'unavailable', reason: 'LAB-01_recovery_contract_not_evaluated' },
+    },
     guardrail: 'Discovery representations only.',
   }
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(payload), {
@@ -106,4 +115,7 @@ it('labels outcome-selected semantic and change-point rankings as discovery only
   expect(await screen.findAllByText(/descriptive discovery only · family 0 · none · inference unavailable/)).toHaveLength(2)
   expect(screen.getByText('outcome_dependent_term_ranking_requires_registered_evaluation_family_or_selection_aware_null')).toBeVisible()
   expect(screen.getByText('search_aware_no_change_null_not_implemented_until_LAB-04')).toBeVisible()
+  expect(screen.getByText('Hard-EM latent-state diagnostic')).toBeVisible()
+  expect(screen.getByText(/scientific diagnostic_only · recovery unavailable/)).toBeVisible()
+  expect(screen.getByText(/scientific state estimates unavailable: LAB-01_recovery_contract_not_evaluated/)).toBeVisible()
 })

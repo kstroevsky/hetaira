@@ -9,7 +9,7 @@ afterEach(() => cleanup())
 
 it('renders coordination, censoring, relational-event gates, and full diagnostics', async () => {
   const payload = {
-    run: { id: 'run', snapshot_id: 'snapshot', status: 'completed', progress: 1, configuration: { analysis_version: 'interaction-dynamics@0.6.0' } },
+    run: { id: 'run', snapshot_id: 'snapshot', status: 'completed', progress: 1, configuration: { analysis_version: 'interaction-dynamics@0.7.0' } },
     measurements: {
       'directional-coordination@0.3.0': {
         estimate: [{ initiator_id: 'participant-a', responder_id: 'participant-b', events: 1, raw_reply_similarity: 0.7, pre_event_baseline_similarity: 0.5, accommodation_delta: 0.2, matched_adjusted_delta: 0.1, matched_events: 1, matching_coverage: 1, episode_cluster_count: 1, conversation_cluster_count: 1, lower: null, upper: null, interval_status: 'unavailable', interval_reason: 'fewer_than_2_episode_clusters', interval_method: 'episode_cluster_bootstrap_percentile' }],
@@ -30,10 +30,15 @@ it('renders coordination, censoring, relational-event gates, and full diagnostic
           proposals: { status: 'unavailable', reason: 'pinned_proposal_annotation_run_not_found', denominator: null, numerator: null, missingness: {}, estimate: null, uncertainty: {} },
         },
       },
-      'relational-event-choice@0.2.0': {
+      'relational-event-choice@0.3.0': {
+        status: 'unavailable', method: 'sender_conditioned_relational_event_receiver_choice_regularized_fit',
         estimate: {}, sample_size: 2, denominator: 4,
         uncertainty: { method: 'not_estimated', reason: 'fewer_than_10_informative_risk_sets' },
         missingness: { uninformative: 2 }, controls: ['risk_set'], causal_status: 'associational', opportunity: {},
+        fit_eligibility: {
+          scientific_eligibility: { status: 'unavailable', reason: 'fewer_than_10_informative_risk_sets' },
+          recovery_eligibility: { status: 'unavailable', required_contract: 'LAB-01', reason: 'LAB-01_recovery_contract_not_evaluated' },
+        },
       },
     },
     validity_reports: {
@@ -58,7 +63,8 @@ it('renders coordination, censoring, relational-event gates, and full diagnostic
   expect(screen.getByText(/2 replies \/ 4 eligible · selected 5 · excluded 1/)).toBeVisible()
   expect(screen.getByText(/direct_addressee_annotation_dependency_not_available/)).toBeVisible()
   expect(screen.getByText('fewer_than_10_informative_risk_sets')).toBeVisible()
+  expect(screen.getByText(/scientific unavailable · recovery unavailable/)).toBeVisible()
   expect(screen.getByText('Валидность: предварительная')).toBeVisible()
   fireEvent.click(screen.getByText('Полный технический результат'))
-  expect(screen.getByText(/interaction-dynamics@0.6.0/)).toBeVisible()
+  expect(screen.getByText(/interaction-dynamics@0.7.0/)).toBeVisible()
 })

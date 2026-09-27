@@ -58,7 +58,14 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
         {data.change_points.hypothesis_family ? <small>{data.change_points.descriptive_only ? 'descriptive discovery only' : 'inferential'} · family {data.change_points.hypothesis_family.test_universe.length} · {data.change_points.hypothesis_family.correction.method} · inference {data.change_points.inference_status ?? 'unknown'}</small> : null}
         {data.change_points.inference_reason ? <small>{data.change_points.inference_reason}</small> : null}
         {data.change_points.message_activity.map((item) => <div key={item.method}><strong>{item.month}</strong><span>{item.method} · {item.score.toFixed(3)}</span></div>)}</article>
-      <article><h2 className="method-heading">Латентные состояния <MethodTip tip="latentStates" /></h2><small>{data.conversation_states.status} · {data.conversation_states.inference_mode ?? 'legacy inference'} · {data.conversation_states.predictive_eligible ? 'as-of eligible' : 'retrospective only'}</small>
+      <article><h2 className="method-heading">Hard-EM latent-state diagnostic <MethodTip tip="latentStates" /></h2><small>{data.conversation_states.status} · {data.conversation_states.inference_mode ?? 'legacy inference'} · {data.conversation_states.predictive_eligible ? 'as-of eligible' : 'retrospective only'}</small>
+        {data.conversation_states.fit_eligibility ? <small>
+          scientific {data.conversation_states.fit_eligibility.scientific_eligibility.status}
+          {' · '}recovery {data.conversation_states.fit_eligibility.recovery_eligibility.status}
+        </small> : null}
+        {data.conversation_states.scientific_state_estimates ? <small>
+          scientific state estimates {data.conversation_states.scientific_state_estimates.status}: {data.conversation_states.scientific_state_estimates.reason}
+        </small> : null}
         {data.conversation_states.sequence?.map((item) => <div key={item.month}><strong>{item.month}</strong><span>{item.state}</span></div>)}</article>
       <article className="state-wide"><h2 className="method-heading">Темы и траектории <MethodTip tip="topicTrajectories" /></h2>
         {Object.entries(data.topic_challengers.models).flatMap(([method, model]) =>
@@ -69,7 +76,7 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
         )}
       </article>
       <article className="state-wide"><h2 className="method-heading">HMM diagnostics <MethodTip tip="hmmDiagnostics" /></h2>
-        <pre>{JSON.stringify({ features: data.conversation_states.features, transition_matrix: data.conversation_states.transition_matrix, state_means_standardized: data.conversation_states.state_means_standardized }, null, 2)}</pre>
+        <pre>{JSON.stringify({ features: data.conversation_states.features, transition_matrix: data.conversation_states.transition_matrix, state_means_standardized: data.conversation_states.state_means_standardized, fit_eligibility: data.conversation_states.fit_eligibility }, null, 2)}</pre>
       </article>
     </section>
     <ArtifactDetails value={data} />

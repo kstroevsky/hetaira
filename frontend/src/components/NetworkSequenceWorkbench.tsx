@@ -13,11 +13,19 @@ export function NetworkSequenceWorkbench({ corpusId }: { corpusId: string }) {
   if (query.error && !query.data) return <main className="network-empty" aria-label="Сети и последовательности"><Network /><h1>Сетевые модели ещё не рассчитаны</h1><AnalysisPreflight corpusId={corpusId} runType="network-sequence-dynamics" /><button type="button" onClick={() => build.mutate()}><Play />Построить модели</button></main>
   if (!query.data) return <main className="network-empty">Загружаем сетевые модели…</main>
   const data = query.data
+  const currentExcitation = data.excitation_moment_baseline
+  const excitation = currentExcitation ?? data.hawkes
+  if (!excitation) return <main className="network-empty">Версия сетевого результата не поддерживается интерфейсом.</main>
   return <main className="network-workbench" aria-label="Сети и последовательности">
     <header><span>PROVISIONAL · ASSOCIATIONAL</span><h1>Сети и последовательности</h1><p>{data.guardrail}</p></header>
     <section className="network-grid">
       <article><h2 className="method-heading">Слои сообществ <MethodTip tip="networkLayers" /></h2>{Object.entries(data.multilayer_communities.layers).map(([name, layer]) => <div key={name}><strong>{name}</strong><span>{layer.status} · {layer.communities.length}</span></div>)}</article>
-      <article><h2 className="method-heading">Hawkes <MethodTip tip="hawkes" /></h2><div><strong>{data.hawkes.status}</strong><span>{data.hawkes.method ?? data.hawkes.reason}</span></div><p>spectral radius: {data.hawkes.spectral_radius?.toFixed(3) ?? '—'}</p></article>
+      <article><h2 className="method-heading">Exponential excitation moment baseline <MethodTip tip="hawkes" /></h2><div><strong>{excitation.status}</strong><span>{excitation.method ?? excitation.reason}</span></div>
+        {currentExcitation?.fit_eligibility ? <small>
+          scientific {currentExcitation.fit_eligibility.scientific_eligibility.status}
+          {' · '}recovery {currentExcitation.fit_eligibility.recovery_eligibility.status}
+        </small> : null}
+        <p>moment-matrix spectral radius: {excitation.spectral_radius?.toFixed(3) ?? '—'}</p></article>
       <article><h2 className="method-heading">Мотивы против null <MethodTip tip="motifs" /></h2><small>{data.network_motifs.status} · {data.network_motifs.method ?? 'null model unavailable'}</small>
         {data.network_motifs.reason ? <small>{data.network_motifs.reason}</small> : null}
         {data.network_motifs.hypothesis_family ? <small>family {data.network_motifs.family_size ?? data.network_motifs.hypothesis_family.test_universe.length} · {data.network_motifs.hypothesis_family.correction.method} · planned B {data.network_motifs.hypothesis_family.monte_carlo.execution_draws ?? 'unavailable'} · p-min {data.network_motifs.minimum_attainable_p?.toFixed(5) ?? '—'}</small> : null}
