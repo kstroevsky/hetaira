@@ -766,7 +766,7 @@ class ChronologicalEvaluationManifest(Base, Timestamped):
         ForeignKey("analysis_runs.id", ondelete="RESTRICT"), index=True
     )
     evaluation_version: Mapped[str] = mapped_column(
-        String(40), default="chronological-evaluation@0.1.0"
+        String(40), default="chronological-evaluation@0.2.0"
     )
     split_policy_ids: Mapped[list[str]] = mapped_column(JSON)
     producer_identity: Mapped[dict[str, Any]] = mapped_column(JSON)

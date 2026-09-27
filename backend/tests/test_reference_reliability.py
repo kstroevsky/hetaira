@@ -17,6 +17,7 @@ from prometheus_observatory.evaluation import (
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.models import (
     AnalysisRun,
+    Annotation,
     AnnotationSet,
     AnnotationUnit,
     Corpus,
@@ -26,6 +27,7 @@ from prometheus_observatory.models import (
     ReferenceDriftCheck,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.reference_validity import ReferenceValidityService
 from prometheus_observatory.schemas import (
     ChronologicalEvaluationManifestCreate,
     ReferenceDriftProtocolCreate,
@@ -33,6 +35,12 @@ from prometheus_observatory.schemas import (
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "telegram.json"
+CHRONOLOGICAL_UNCERTAINTY = {
+    "method": "connected_group_bootstrap_percentile",
+    "repetitions": 40,
+    "confidence_level": 0.95,
+    "seed": 1701,
+}
 
 
 def _reference_set(
@@ -42,6 +50,7 @@ def _reference_set(
     name: str,
     target_size: int = 2,
     split_policy_required: bool = False,
+    required_tasks: list[str] | None = None,
 ):
     register_codebooks(session)
     corpus = Corpus(name=name, language="ru", privacy_policy="LOCAL_ONLY")
@@ -64,6 +73,7 @@ def _reference_set(
         codebook_key="foundational-conversation-ru",
         codebook_version="0.1.0",
         seed=name,
+        required_tasks=required_tasks,
         judgment_protocol="blind_ab_final_v1",
         split_policy_required=split_policy_required,
         _legacy_frozen_split_contract=not split_policy_required,
@@ -759,6 +769,7 @@ def test_chronological_evaluation_freezes_design_and_keeps_unsupported_slices(
         slices=slices,
         minimum_support={"sample_units": 1},
         evaluation_splits=["test"],
+        uncertainty_procedure=CHRONOLOGICAL_UNCERTAINTY,
         operating_policy={"abstention_threshold": None, "threshold_retuning": "forbidden"},
     )
     second_manifest = create_chronological_evaluation_manifest(
@@ -769,6 +780,7 @@ def test_chronological_evaluation_freezes_design_and_keeps_unsupported_slices(
         slices=slices,
         minimum_support={"sample_units": 1},
         evaluation_splits=["test"],
+        uncertainty_procedure=CHRONOLOGICAL_UNCERTAINTY,
         operating_policy={
             "abstention_threshold": None,
             "threshold_retuning": "forbidden",
@@ -791,6 +803,193 @@ def test_chronological_evaluation_freezes_design_and_keeps_unsupported_slices(
     db_session.commit()
     with pytest.raises(ValueError, match="producer identity changed"):
         evaluate_chronological_manifest(db_session, second_manifest.id)
+
+
+def test_chronological_evaluation_binds_whole_corpus_holdout_and_group_uncertainty(
+    db_session: Session, tmp_path: Path
+) -> None:
+    created = _reference_set(
+        db_session,
+        tmp_path,
+        name="chronological-whole-corpus",
+        split_policy_required=True,
+        required_tasks=["dialogue_act"],
+    )
+    service = AnnotationWorkbenchService(db_session)
+    units = service.list_units(created.id)
+    policies = service.freeze_split_unit_policies(
+        created.id,
+        [
+            {
+                "task": "dialogue_act",
+                "generalization_target": "whole_corpus_holdout",
+                "independence_unit": "message_revision",
+                "grouping_keys": ["message_id"],
+                "unit_groups": {
+                    unit["id"]: {"message_id": [unit["object_id"]]} for unit in units
+                },
+                "source_versions": {"fixture": "chronological-whole-corpus-v1"},
+                "identity_versions": {},
+                "claim_scope": "whole_corpus_holdout_diagnostic",
+            }
+        ],
+    )
+    _complete_and_freeze(service, created.id)
+    holdout = ReferenceValidityService(
+        db_session,
+        ContentAddressedStore(tmp_path / "whole-corpus-holdout-objects"),
+    ).create_domain_holdout(
+        created.corpus_id,
+        snapshot_id=created.snapshot_id,
+        coverage={
+            "domains": ["unknown"],
+            "conversation_scales": ["unknown"],
+            "platforms": ["telegram"],
+            "code_switched_russian": "UNKNOWN",
+        },
+        independence_status="UNKNOWN",
+    )
+    run = AnalysisRun(
+        snapshot_id=created.snapshot_id,
+        run_type="whole-corpus-fixture",
+        status="completed",
+        progress=1,
+        configuration={"producer": "fixed-fixture-v1"},
+        started_at=datetime.now(UTC),
+        completed_at=datetime.now(UTC),
+    )
+    db_session.add(run)
+    db_session.commit()
+    frozen_units = service.list_units(created.id)
+    evaluation_splits = sorted({unit["split"] for unit in frozen_units})
+    manifest = create_chronological_evaluation_manifest(
+        db_session,
+        created.id,
+        run.id,
+        split_policy_ids=[policy.id for policy in policies],
+        slices=[
+            {
+                "key": "whole-corpus-window",
+                "start_at": datetime(2025, 1, 1, tzinfo=UTC),
+                "end_at": datetime(2025, 1, 2, tzinfo=UTC),
+            }
+        ],
+        minimum_support={"sample_units": 1},
+        evaluation_splits=evaluation_splits,
+        uncertainty_procedure=CHRONOLOGICAL_UNCERTAINTY,
+        whole_corpus_holdout_manifest_id=holdout.id,
+        operating_policy={"threshold_retuning": "forbidden"},
+    )
+
+    report = evaluate_chronological_manifest(db_session, manifest.id)
+
+    assert manifest.evaluation_version == "chronological-evaluation@0.2.0"
+    assert report["whole_corpus_holdout"]["status"] == "bound"
+    assert report["whole_corpus_holdout"]["manifest_id"] == holdout.id
+    assert report["interpretation"]["whole_corpus_holdout_evidence"] is True
+    assert report["interpretation"]["independent_external_holdout_evidence"] is False
+    uncertainty = report["aggregate_holdout"]["uncertainty"]
+    assert uncertainty["status"] == "available"
+    assert uncertainty["independent_group_count"] == 2
+    accuracy_interval = uncertainty["metrics"]["by_task"]["dialogue_act"]["accuracy"]
+    assert accuracy_interval["status"] == "available"
+    assert accuracy_interval["lower"] == 1
+    assert accuracy_interval["upper"] == 1
+    assert accuracy_interval["degenerate"] is True
+    assert report["interpretation"]["prospective_performance_proof"] is False
+
+
+def test_chronological_manifest_pins_prediction_content_and_forbids_retuning(
+    db_session: Session, tmp_path: Path
+) -> None:
+    created = _reference_set(db_session, tmp_path, name="chronological-output-identity")
+    service = AnnotationWorkbenchService(db_session)
+    _complete_and_freeze(service, created.id)
+    policies = service.snapshot_inherited_split_unit_policies(created.id)
+    run = AnalysisRun(
+        snapshot_id=created.snapshot_id,
+        run_type="fixed-output-fixture",
+        status="completed",
+        progress=1,
+        configuration={"producer": "fixed-output-v1"},
+        started_at=datetime.now(UTC),
+        completed_at=datetime.now(UTC),
+    )
+    db_session.add(run)
+    db_session.commit()
+    slice_spec = [
+        {
+            "key": "declared",
+            "start_at": datetime(2025, 1, 1, tzinfo=UTC),
+            "end_at": datetime(2025, 1, 2, tzinfo=UTC),
+        }
+    ]
+    with pytest.raises(ValueError, match="cannot allow later-slice threshold retuning"):
+        create_chronological_evaluation_manifest(
+            db_session,
+            created.id,
+            run.id,
+            split_policy_ids=[policy.id for policy in policies],
+            slices=slice_spec,
+            minimum_support={"sample_units": 1},
+            evaluation_splits=["test"],
+            uncertainty_procedure=CHRONOLOGICAL_UNCERTAINTY,
+            operating_policy={"threshold_retuning": "allowed"},
+        )
+    with pytest.raises(ValueError, match="uncertainty method"):
+        create_chronological_evaluation_manifest(
+            db_session,
+            created.id,
+            run.id,
+            split_policy_ids=[policy.id for policy in policies],
+            slices=slice_spec,
+            minimum_support={"sample_units": 1},
+            evaluation_splits=["test"],
+            uncertainty_procedure={
+                "method": "unit_bootstrap",
+                "repetitions": 10,
+                "confidence_level": 0.95,
+                "seed": 17,
+            },
+            operating_policy={},
+        )
+    manifest = create_chronological_evaluation_manifest(
+        db_session,
+        created.id,
+        run.id,
+        split_policy_ids=[policy.id for policy in policies],
+        slices=slice_spec,
+        minimum_support={"sample_units": 1},
+        evaluation_splits=["test"],
+        uncertainty_procedure=CHRONOLOGICAL_UNCERTAINTY,
+        operating_policy={},
+    )
+    unit = db_session.scalar(
+        select(AnnotationUnit)
+        .where(AnnotationUnit.annotation_set_id == created.id)
+        .order_by(AnnotationUnit.ordinal)
+    )
+    assert unit is not None
+    db_session.add(
+        Annotation(
+            snapshot_id=created.snapshot_id,
+            run_id=run.id,
+            object_type="message_revision",
+            object_id=unit.revision_id,
+            kind="dialogue_act",
+            value={"label": "statement"},
+            evidence=[{"revision_id": unit.revision_id}],
+            status="provisional",
+            raw_confidence=None,
+            calibrated_confidence=None,
+            alternatives=[],
+            provenance={"fixture": "added-after-freeze"},
+        )
+    )
+    db_session.commit()
+
+    with pytest.raises(ValueError, match="producer identity changed"):
+        evaluate_chronological_manifest(db_session, manifest.id)
 
 
 def test_chronological_manifest_rejects_missing_policy_and_invented_defaults(
@@ -826,9 +1025,38 @@ def test_chronological_manifest_rejects_missing_policy_and_invented_defaults(
             ],
             minimum_support={"sample_units": 1},
             evaluation_splits=["test"],
+            uncertainty_procedure=CHRONOLOGICAL_UNCERTAINTY,
             operating_policy={},
         )
     policies = service.snapshot_inherited_split_unit_policies(created.id)
+    incomplete_run = AnalysisRun(
+        snapshot_id=created.snapshot_id,
+        run_type="incomplete-chronological-fixture",
+        status="running",
+        progress=0.5,
+        configuration={},
+        started_at=datetime.now(UTC),
+    )
+    db_session.add(incomplete_run)
+    db_session.commit()
+    with pytest.raises(ValueError, match="completed analysis run"):
+        create_chronological_evaluation_manifest(
+            db_session,
+            created.id,
+            incomplete_run.id,
+            split_policy_ids=[policy.id for policy in policies],
+            slices=[
+                {
+                    "key": "declared",
+                    "start_at": datetime(2020, 1, 1, tzinfo=UTC),
+                    "end_at": datetime(2021, 1, 1, tzinfo=UTC),
+                }
+            ],
+            minimum_support={"sample_units": 1},
+            evaluation_splits=["test"],
+            uncertainty_procedure=CHRONOLOGICAL_UNCERTAINTY,
+            operating_policy={},
+        )
     with pytest.raises(ValueError, match="minimum-support rules"):
         create_chronological_evaluation_manifest(
             db_session,
@@ -844,6 +1072,7 @@ def test_chronological_manifest_rejects_missing_policy_and_invented_defaults(
             ],
             minimum_support={},
             evaluation_splits=["test"],
+            uncertainty_procedure=CHRONOLOGICAL_UNCERTAINTY,
             operating_policy={},
         )
 
@@ -870,6 +1099,7 @@ def test_chronological_manifest_rejects_missing_policy_and_invented_defaults(
             ],
             minimum_support={"sample_units": 1},
             evaluation_splits=["test"],
+            uncertainty_procedure=CHRONOLOGICAL_UNCERTAINTY,
             operating_policy={},
         )
 
@@ -892,6 +1122,7 @@ def test_reference_reliability_api_contract_exposes_typed_frozen_inputs() -> Non
         "slices",
         "minimum_support",
         "evaluation_splits",
+        "uncertainty_procedure",
     } <= set(chronological_schema["required"])
 
     paths = {route.path for route in router.routes}

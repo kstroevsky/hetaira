@@ -685,6 +685,8 @@ class ChronologicalEvaluationManifestCreate(BaseModel):
     slices: list[ChronologicalSliceCreate] = Field(min_length=1)
     minimum_support: dict[str, Any] = Field(min_length=1)
     evaluation_splits: list[Literal["train", "development", "test"]] = Field(min_length=1)
+    uncertainty_procedure: dict[str, Any] = Field(min_length=1)
+    whole_corpus_holdout_manifest_id: str | None = None
     operating_policy: dict[str, Any] = Field(default_factory=dict)
 
 

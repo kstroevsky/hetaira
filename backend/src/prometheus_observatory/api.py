@@ -2146,6 +2146,8 @@ def create_chronological_manifest(
             slices=[slice_spec.model_dump() for slice_spec in payload.slices],
             minimum_support=payload.minimum_support,
             evaluation_splits=list(payload.evaluation_splits),
+            uncertainty_procedure=payload.uncertainty_procedure,
+            whole_corpus_holdout_manifest_id=payload.whole_corpus_holdout_manifest_id,
             operating_policy=payload.operating_policy,
         )
     except LookupError as error:

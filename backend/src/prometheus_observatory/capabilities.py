@@ -1176,21 +1176,28 @@ def capability_inventory() -> CapabilityInventory:
                 "ChronologicalEvaluationResult",
                 "evaluation.py create_chronological_evaluation_manifest",
                 "evaluation.py evaluate_chronological_manifest",
+                "evaluation.py connected-group bootstrap uncertainty",
+                "reference_validity.py reference_domain_holdout",
                 "POST /api/chronological-evaluation-manifests/{manifest_id}/evaluate",
             ],
             tests=["test_reference_reliability.py", "test_evaluation_v2.py"],
-            producer="chronological-evaluation@0.1.0",
+            producer="chronological-evaluation@0.2.0",
             configuration=(
                 "slice boundaries and minimum sample/endpoint/class support are caller-frozen with "
-                "no calendar or support defaults; fixed producer hash and operating policy forbid "
-                "later-slice retuning; unsupported slices remain visible; calibrated-confidence "
-                "metrics are reported only when present; reference/codebook drift remains a "
-                "separate diagnostic and OBS-03 prospective validity is not inferred"
+                "no calendar or support defaults; completed run configuration and prediction "
+                "content are hashed before evaluation; fixed operating policy forbids later-slice "
+                "model/threshold retuning; a predeclared frozen-connected-group bootstrap reports "
+                "classification uncertainty without assuming message independence; exact "
+                "whole-corpus holdout binding is optional and preserves its declared independence "
+                "status; unsupported slices remain visible; calibrated-confidence metrics are "
+                "reported only when present; unavailable prediction coverage stays explicit; "
+                "reference/codebook drift and participant/terminology composition remain separate "
+                "diagnostics and OBS-03 prospective validity is never inferred"
             ),
             dependencies=["REF-02", "REF-03-D1", "REF-04-D1", "OBS-03", "LAB-03-D1"],
             tranche="D",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,

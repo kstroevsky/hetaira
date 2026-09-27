@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 import re
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
@@ -24,16 +25,20 @@ from .models import (
     GoldTaskJudgment,
     Message,
     MessageRevision,
+    PopulationManifest,
     ReferenceDriftCheck,
     ReferenceDriftProtocol,
     ReferencePromotionManifest,
     ReferencePromotionResult,
+    SnapshotMessageRevision,
     SplitUnitPolicy,
     new_id,
 )
 from .split_policies import validate_split_policy_integrity
 
 PROMOTION_EVALUATION_VERSION = "reference-promotion@0.1.0"
+CHRONOLOGICAL_EVALUATION_VERSION = "chronological-evaluation@0.2.0"
+DOMAIN_HOLDOUT_SELECTOR = "reference_domain_holdout"
 PROMOTION_TASK_FLOORS = {
     "SIMPLE_CLASSIFICATION": 0.80,
     "DIFFICULT_SPAN_RELATION": 0.70,
@@ -397,24 +402,17 @@ def greedy_matches(
     return output
 
 
-def evaluate_task_judgments(
+def _task_evaluation_inputs(
     session: Session,
     annotation_set: AnnotationSet,
     run: AnalysisRun,
-    *,
-    units: list[AnnotationUnit] | None = None,
-) -> dict[str, Any]:
-    units = (
-        list(
-            session.scalars(
-                select(AnnotationUnit).where(
-                    AnnotationUnit.annotation_set_id == annotation_set.id
-                )
-            )
-        )
-        if units is None
-        else list(units)
-    )
+    units: list[AnnotationUnit],
+) -> tuple[
+    list[str],
+    dict[tuple[str, str], list[Annotation]],
+    dict[tuple[str, str], str],
+    dict[tuple[str, str], list[Annotation]],
+]:
     unit_ids = [unit.id for unit in units]
     revision_by_unit = {unit.id: unit.revision_id for unit in units}
     unit_by_revision = {unit.revision_id: unit.id for unit in units}
@@ -477,6 +475,38 @@ def evaluate_task_judgments(
         if revision_id and annotation.kind in TASK_EVALUATORS:
             predicted_by_task_revision[(annotation.kind, revision_id)].append(annotation)
     required_tasks = list(annotation_set.sampling_spec.get("required_tasks", TASK_EVALUATORS))
+    return (
+        required_tasks,
+        gold_by_task_revision,
+        judgment_status_by_task_revision,
+        predicted_by_task_revision,
+    )
+
+
+def evaluate_task_judgments(
+    session: Session,
+    annotation_set: AnnotationSet,
+    run: AnalysisRun,
+    *,
+    units: list[AnnotationUnit] | None = None,
+) -> dict[str, Any]:
+    units = (
+        list(
+            session.scalars(
+                select(AnnotationUnit).where(
+                    AnnotationUnit.annotation_set_id == annotation_set.id
+                )
+            )
+        )
+        if units is None
+        else list(units)
+    )
+    (
+        required_tasks,
+        gold_by_task_revision,
+        judgment_status_by_task_revision,
+        predicted_by_task_revision,
+    ) = _task_evaluation_inputs(session, annotation_set, run, units)
     task_results: dict[str, dict[str, Any]] = {}
     total_tp = total_fp = total_fn = 0
     probabilities: list[tuple[float, int]] = []
@@ -1501,6 +1531,8 @@ def create_chronological_evaluation_manifest(
     slices: list[dict[str, Any]],
     minimum_support: dict[str, Any],
     evaluation_splits: list[str],
+    uncertainty_procedure: dict[str, Any],
+    whole_corpus_holdout_manifest_id: str | None = None,
     operating_policy: dict[str, Any],
 ) -> ChronologicalEvaluationManifest:
     annotation_set = session.get(AnnotationSet, annotation_set_id)
@@ -1509,6 +1541,8 @@ def create_chronological_evaluation_manifest(
         raise LookupError("annotation set or analysis run not found")
     if annotation_set.status != "frozen":
         raise ValueError("chronological evaluation requires a frozen reference set")
+    if run.status != "completed" or run.completed_at is None:
+        raise ValueError("chronological evaluation requires a completed analysis run")
     if run.snapshot_id != annotation_set.snapshot_id:
         raise ValueError("analysis run and reference set must use the same snapshot")
     if annotation_set.sampling_spec.get("judgment_protocol") != "blind_ab_final_v1":
@@ -1531,31 +1565,42 @@ def create_chronological_evaluation_manifest(
 
     normalized_slices = _normalize_chronological_slices(slices)
     normalized_support = _validate_minimum_support(minimum_support, required_tasks)
+    normalized_uncertainty = _chronological_uncertainty_procedure(uncertainty_procedure)
     normalized_splits = sorted(set(evaluation_splits))
     if not normalized_splits:
         raise ValueError("evaluation_splits must be chosen explicitly")
     if set(normalized_splits) - {"train", "development", "test"}:
         raise ValueError("evaluation_splits must use train, development, or test")
-    if not isinstance(operating_policy, dict):
-        raise ValueError("operating_policy must be an explicit object")
+    whole_corpus_holdout = _whole_corpus_holdout_identity(
+        session,
+        annotation_set,
+        whole_corpus_holdout_manifest_id,
+    )
+    if whole_corpus_holdout["status"] == "bound" and set(normalized_splits) != set(
+        whole_corpus_holdout["annotation_set_splits"]
+    ):
+        raise ValueError(
+            "whole-corpus holdout evaluation must include every frozen split in the reference"
+        )
 
-    producer_identity = _producer_identity(run)
+    producer_identity = _chronological_producer_identity(session, run)
     producer_hash = _canonical_hash(producer_identity)
     codebook_identity = {
         "key": annotation_set.codebook_key,
         "version": annotation_set.codebook_version,
         "artifact_hash": annotation_set.codebook_artifact_hash,
     }
-    frozen_operating_policy = {
-        **operating_policy,
-        "evaluation_splits": normalized_splits,
-        "test_time_retuning_allowed": False,
-    }
+    frozen_operating_policy = _chronological_operating_policy(
+        operating_policy,
+        evaluation_splits=normalized_splits,
+        uncertainty_procedure=normalized_uncertainty,
+        whole_corpus_holdout=whole_corpus_holdout,
+    )
     payload = {
         "annotation_set_id": annotation_set.id,
         "annotation_set_manifest_hash": annotation_set.manifest_hash,
         "analysis_run_id": run.id,
-        "evaluation_version": "chronological-evaluation@0.1.0",
+        "evaluation_version": CHRONOLOGICAL_EVALUATION_VERSION,
         "split_policy_ids": sorted(split_policy_ids),
         "split_policy_hashes": sorted(policy.manifest_hash for policy in policies),
         "producer_identity": producer_identity,
@@ -1577,7 +1622,7 @@ def create_chronological_evaluation_manifest(
         id=new_id(),
         annotation_set_id=annotation_set.id,
         analysis_run_id=run.id,
-        evaluation_version="chronological-evaluation@0.1.0",
+        evaluation_version=CHRONOLOGICAL_EVALUATION_VERSION,
         split_policy_ids=sorted(split_policy_ids),
         producer_identity=producer_identity,
         producer_hash=producer_hash,
@@ -1613,7 +1658,13 @@ def evaluate_chronological_manifest(
         raise RuntimeError("chronological evaluation dependencies are missing")
     if annotation_set.status != "frozen":
         raise ValueError("reference set is no longer frozen")
-    if _canonical_hash(_producer_identity(run)) != manifest.producer_hash:
+    if manifest.evaluation_version == CHRONOLOGICAL_EVALUATION_VERSION:
+        if run.status != "completed" or run.completed_at is None:
+            raise ValueError("analysis run is no longer completed")
+        current_producer_identity = _chronological_producer_identity(session, run)
+    else:
+        current_producer_identity = _producer_identity(run)
+    if _canonical_hash(current_producer_identity) != manifest.producer_hash:
         raise ValueError("analysis producer identity changed after evaluation manifest freeze")
     current_codebook = {
         "key": annotation_set.codebook_key,
@@ -1635,6 +1686,17 @@ def evaluate_chronological_manifest(
     if any(policy.annotation_set_id != annotation_set.id for policy in policies):
         raise ValueError("frozen SplitUnitPolicy points at another reference population")
     validate_split_policy_integrity(session, annotation_set, policies=policies)
+    frozen_holdout = manifest.operating_policy.get("whole_corpus_holdout")
+    if isinstance(frozen_holdout, dict) and frozen_holdout.get("status") == "bound":
+        current_holdout = _whole_corpus_holdout_identity(
+            session,
+            annotation_set,
+            str(frozen_holdout.get("manifest_id", "")),
+        )
+        if current_holdout != frozen_holdout:
+            raise ValueError(
+                "whole-corpus holdout identity changed after evaluation manifest freeze"
+            )
 
     evaluation_splits = set(manifest.operating_policy.get("evaluation_splits", []))
     if not evaluation_splits:
@@ -1658,6 +1720,16 @@ def evaluate_chronological_manifest(
     aggregate_support = _support_assessment(aggregate_metrics, manifest.minimum_support)
     unit_rows = _evaluation_unit_rows(session, units)
     aggregate_composition, aggregate_sets = _composition_profile(unit_rows)
+    uncertainty_procedure = manifest.operating_policy.get("uncertainty_procedure")
+    aggregate_uncertainty = _chronological_uncertainty_report(
+        session,
+        annotation_set,
+        run,
+        units,
+        policies,
+        uncertainty_procedure,
+        scope_key="aggregate",
+    )
 
     slice_results: list[dict[str, Any]] = []
     previous_sets: dict[str, set[str]] | None = None
@@ -1689,6 +1761,15 @@ def evaluate_chronological_manifest(
             for task, task_result in metrics["by_task"].items()
             if task_result["calibration"]["status"] == "available"
         )
+        slice_uncertainty = _chronological_uncertainty_report(
+            session,
+            annotation_set,
+            run,
+            slice_units,
+            policies,
+            uncertainty_procedure,
+            scope_key=f"slice:{slice_spec['key']}",
+        )
         slice_results.append(
             {
                 "slice": slice_spec,
@@ -1700,10 +1781,7 @@ def evaluate_chronological_manifest(
                 "uncertainty": {
                     "probabilistic_tasks": probabilistic_tasks,
                     "calibration_reported_in_task_metrics": bool(probabilistic_tasks),
-                    "sampling_intervals": {
-                        "status": "unavailable",
-                        "reason": "no_predeclared_interval_procedure_in_evaluation_manifest",
-                    },
+                    "sampling_intervals": slice_uncertainty,
                 },
                 "composition": composition,
                 "composition_change_from_previous_slice": composition_change,
@@ -1715,6 +1793,7 @@ def evaluate_chronological_manifest(
     reference_drift = _reference_drift_context(session, annotation_set.id)
     report = {
         "schema": "hetaira.chronological-evaluation-report.v1",
+        "evaluation_version": manifest.evaluation_version,
         "manifest_id": manifest.id,
         "manifest_hash": manifest.manifest_hash,
         "annotation_set_id": annotation_set.id,
@@ -1735,8 +1814,16 @@ def evaluate_chronological_manifest(
             for policy in sorted(policies, key=lambda item: item.task)
         ],
         "operating_policy": manifest.operating_policy,
+        "whole_corpus_holdout": manifest.operating_policy.get(
+            "whole_corpus_holdout",
+            {"status": "not_bound"},
+        ),
         "minimum_support": manifest.minimum_support,
         "aggregate_holdout": {
+            "scope": manifest.operating_policy.get("whole_corpus_holdout", {}).get(
+                "claim_scope",
+                "selected_frozen_splits_only",
+            ),
             "evaluation_splits": sorted(evaluation_splits),
             "evidence_status": (
                 "SUPPORTED"
@@ -1745,6 +1832,7 @@ def evaluate_chronological_manifest(
             ),
             "support": aggregate_support,
             "metrics": aggregate_metrics,
+            "uncertainty": aggregate_uncertainty,
             "composition": aggregate_composition,
         },
         "chronological_slices": slice_results,
@@ -1755,6 +1843,15 @@ def evaluate_chronological_manifest(
             "retrospective_fixed_producer_report": True,
             "prospective_performance_proof": False,
             "later_slices_may_retune_earlier_model_or_threshold": False,
+            "whole_corpus_holdout_evidence": bool(
+                manifest.operating_policy.get("whole_corpus_holdout", {}).get("status")
+                == "bound"
+            ),
+            "independent_external_holdout_evidence": bool(
+                manifest.operating_policy.get("whole_corpus_holdout", {}).get(
+                    "independent_external_evidence"
+                )
+            ),
             "obs_03_fit_and_feature_availability_boundary": {
                 "status": "NOT_ESTABLISHED_BY_REF_05",
                 "reason": (
@@ -1785,6 +1882,215 @@ def _producer_identity(run: AnalysisRun) -> dict[str, Any]:
         "run_type": run.run_type,
         "snapshot_id": run.snapshot_id,
         "configuration": run.configuration,
+    }
+
+
+def _chronological_producer_identity(
+    session: Session,
+    run: AnalysisRun,
+) -> dict[str, Any]:
+    identity = _producer_identity(run)
+    annotations = list(
+        session.scalars(
+            select(Annotation)
+            .where(Annotation.run_id == run.id)
+            .order_by(Annotation.id)
+        )
+    )
+    prediction_records = [
+        {
+            "id": annotation.id,
+            "snapshot_id": annotation.snapshot_id,
+            "object_type": annotation.object_type,
+            "object_id": annotation.object_id,
+            "kind": annotation.kind,
+            "value": annotation.value,
+            "evidence": annotation.evidence,
+            "status": annotation.status,
+            "raw_confidence": annotation.raw_confidence,
+            "calibrated_confidence": annotation.calibrated_confidence,
+            "alternatives": annotation.alternatives,
+            "provenance": annotation.provenance,
+            "superseded_by": annotation.superseded_by,
+            "payload_chunk_id": annotation.payload_chunk_id,
+            "payload_row_index": annotation.payload_row_index,
+        }
+        for annotation in annotations
+    ]
+    return {
+        **identity,
+        "status": run.status,
+        "completed_at": run.completed_at.isoformat() if run.completed_at else None,
+        "prediction_output": {
+            "annotation_count": len(prediction_records),
+            "content_hash": _canonical_hash(prediction_records),
+        },
+    }
+
+
+def _chronological_operating_policy(
+    policy: dict[str, Any],
+    *,
+    evaluation_splits: list[str],
+    uncertainty_procedure: dict[str, Any],
+    whole_corpus_holdout: dict[str, Any],
+) -> dict[str, Any]:
+    if not isinstance(policy, dict):
+        raise ValueError("operating_policy must be an explicit object")
+    if policy.get("test_time_retuning_allowed") not in {None, False}:
+        raise ValueError("chronological evaluation cannot allow test-time retuning")
+    threshold_retuning = policy.get("threshold_retuning")
+    if threshold_retuning is not None and str(threshold_retuning).casefold() != "forbidden":
+        raise ValueError("chronological evaluation cannot allow later-slice threshold retuning")
+    if policy.get("later_slice_threshold_retuning_allowed") not in {None, False}:
+        raise ValueError("chronological evaluation cannot allow later-slice threshold retuning")
+    if policy.get("later_slice_model_refit_allowed") not in {None, False}:
+        raise ValueError("chronological evaluation cannot allow later-slice model refitting")
+    return {
+        **policy,
+        "evaluation_splits": evaluation_splits,
+        "uncertainty_procedure": uncertainty_procedure,
+        "whole_corpus_holdout": whole_corpus_holdout,
+        "threshold_retuning": "forbidden",
+        "test_time_retuning_allowed": False,
+        "later_slice_threshold_retuning_allowed": False,
+        "later_slice_model_refit_allowed": False,
+    }
+
+
+def _chronological_uncertainty_procedure(procedure: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(procedure, dict) or not procedure:
+        raise ValueError("chronological evaluation requires an explicit uncertainty procedure")
+    method = str(procedure.get("method", "")).strip()
+    if method != "connected_group_bootstrap_percentile":
+        raise ValueError(
+            "chronological uncertainty method must be connected_group_bootstrap_percentile"
+        )
+    repetitions = procedure.get("repetitions")
+    if not isinstance(repetitions, int) or isinstance(repetitions, bool) or repetitions < 2:
+        raise ValueError("chronological bootstrap repetitions must be an integer of at least two")
+    confidence_level = procedure.get("confidence_level")
+    if (
+        not isinstance(confidence_level, (int, float))
+        or isinstance(confidence_level, bool)
+        or not 0 < float(confidence_level) < 1
+    ):
+        raise ValueError("chronological bootstrap confidence_level must be between zero and one")
+    seed = procedure.get("seed")
+    if not isinstance(seed, int) or isinstance(seed, bool):
+        raise ValueError("chronological bootstrap seed must be an explicit integer")
+    return {
+        **procedure,
+        "method": method,
+        "repetitions": repetitions,
+        "confidence_level": float(confidence_level),
+        "seed": seed,
+        "resampling_unit": "frozen_split_connected_group",
+        "frozen_before_evaluation": True,
+    }
+
+
+def _whole_corpus_holdout_identity(
+    session: Session,
+    annotation_set: AnnotationSet,
+    manifest_id: str | None,
+) -> dict[str, Any]:
+    if manifest_id is None:
+        return {
+            "status": "not_bound",
+            "manifest_id": None,
+            "claim_scope": "selected_frozen_splits_only",
+            "independent_external_evidence": False,
+        }
+    manifest_id = manifest_id.strip()
+    if not manifest_id:
+        raise ValueError("whole-corpus holdout manifest identity cannot be blank")
+    manifest = session.get(PopulationManifest, manifest_id)
+    if manifest is None or manifest.selector != DOMAIN_HOLDOUT_SELECTOR:
+        raise ValueError("whole-corpus holdout manifest is missing or has the wrong selector")
+    if manifest.status != "completed":
+        raise ValueError("whole-corpus holdout manifest must be completed")
+    if manifest.snapshot_id != annotation_set.snapshot_id:
+        raise ValueError("whole-corpus holdout and reference set must use the same snapshot")
+    metadata = manifest.source_lineage.get("selector_metadata", {})
+    if (
+        metadata.get("held_out_whole_corpus") is not True
+        or metadata.get("selection_mode") != "WHOLE_CORPUS_HOLDOUT"
+        or metadata.get("active_learning_permitted") is not False
+    ):
+        raise ValueError("population manifest is not a frozen whole-corpus holdout contract")
+
+    snapshot_rows = list(
+        session.execute(
+            select(SnapshotMessageRevision, Message)
+            .join(Message, Message.id == SnapshotMessageRevision.message_id)
+            .where(SnapshotMessageRevision.snapshot_id == annotation_set.snapshot_id)
+            .order_by(Message.conversation_id, Message.resolved_timestamp, Message.id)
+        )
+    )
+    snapshot_records = [
+        {
+            "ordinal": ordinal,
+            "object_type": "message_revision",
+            "object_id": membership.message_id,
+            "revision_id": membership.revision_id,
+            "conversation_id": message.conversation_id,
+        }
+        for ordinal, (membership, message) in enumerate(snapshot_rows)
+    ]
+    snapshot_population_bytes = (
+        (
+            "\n".join(
+                json.dumps(
+                    record,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+                for record in snapshot_records
+            )
+            + "\n"
+        ).encode()
+        if snapshot_records
+        else b""
+    )
+    expected_population_hash = hashlib.sha256(snapshot_population_bytes).hexdigest()
+    if (
+        manifest.population_count != len(snapshot_records)
+        or manifest.population_hash != expected_population_hash
+    ):
+        raise ValueError("whole-corpus holdout no longer matches the frozen snapshot population")
+
+    units = list(
+        session.scalars(
+            select(AnnotationUnit)
+            .where(AnnotationUnit.annotation_set_id == annotation_set.id)
+            .order_by(AnnotationUnit.ordinal, AnnotationUnit.id)
+        )
+    )
+    unit_pairs = [(unit.object_id, unit.revision_id) for unit in units]
+    snapshot_pairs = [
+        (membership.message_id, membership.revision_id) for membership, _message in snapshot_rows
+    ]
+    if len(set(unit_pairs)) != len(unit_pairs) or set(unit_pairs) != set(snapshot_pairs):
+        raise ValueError(
+            "whole-corpus holdout evaluation requires reference judgments for every snapshot unit"
+        )
+    return {
+        "status": "bound",
+        "manifest_id": manifest.id,
+        "selector_version": manifest.selector_version,
+        "content_hash": manifest.content_hash,
+        "population_hash": manifest.population_hash,
+        "population_count": manifest.population_count,
+        "independence_status": metadata.get("independence_status"),
+        "independent_external_evidence": (
+            metadata.get("independence_status") == "INDEPENDENT_EXTERNAL"
+        ),
+        "coverage": metadata.get("coverage"),
+        "cross_corpus_readiness": metadata.get("cross_corpus_readiness"),
+        "annotation_set_splits": sorted({unit.split for unit in units}),
+        "claim_scope": "whole_corpus_holdout",
     }
 
 
@@ -1920,6 +2226,248 @@ def _support_assessment(report: dict[str, Any], rules: dict[str, Any]) -> dict[s
         "rules": rules,
         "unsupported_results_remain_visible": True,
     }
+
+
+def _chronological_uncertainty_report(
+    session: Session,
+    annotation_set: AnnotationSet,
+    run: AnalysisRun,
+    units: list[AnnotationUnit],
+    policies: list[SplitUnitPolicy],
+    procedure: dict[str, Any] | None,
+    *,
+    scope_key: str,
+) -> dict[str, Any]:
+    if not isinstance(procedure, dict) or not procedure:
+        return {
+            "status": "unavailable",
+            "method": None,
+            "reason": "legacy_manifest_has_no_predeclared_interval_procedure",
+        }
+    normalized = _chronological_uncertainty_procedure(procedure)
+    if not units:
+        return {
+            **normalized,
+            "status": "unavailable",
+            "independent_group_count": 0,
+            "reason": "empty_evaluation_population",
+            "metrics": {},
+        }
+
+    group_by_unit = _connected_group_by_unit(policies)
+    selected_group_ids = sorted({group_by_unit[unit.id] for unit in units})
+    if len(selected_group_ids) < 2:
+        return {
+            **normalized,
+            "status": "unavailable",
+            "independent_group_count": len(selected_group_ids),
+            "reason": "fewer_than_2_frozen_independent_groups",
+            "metrics": {},
+        }
+
+    contributions = _bootstrap_unit_contributions(session, annotation_set, run, units)
+    group_stats: dict[str, dict[str, Counter[str]]] = {
+        group_id: {
+            task: Counter()
+            for task in annotation_set.sampling_spec.get("required_tasks", TASK_EVALUATORS)
+        }
+        for group_id in selected_group_ids
+    }
+    for task, unit_contributions in contributions.items():
+        for unit_id, contribution in unit_contributions.items():
+            group_stats[group_by_unit[unit_id]][task].update(contribution)
+
+    scope_offset = int.from_bytes(hashlib.sha256(scope_key.encode()).digest()[:8], "big")
+    scope_seed = (normalized["seed"] + scope_offset) % (2**63 - 1)
+    rng = random.Random(scope_seed)
+    by_task_draws: dict[str, dict[str, list[float]]] = {
+        task: {"accuracy": [], "error_rate": [], "f1": []}
+        for task in annotation_set.sampling_spec.get("required_tasks", TASK_EVALUATORS)
+    }
+    macro_f1_draws: list[float] = []
+    micro_f1_draws: list[float] = []
+    repetitions = int(normalized["repetitions"])
+    for _ in range(repetitions):
+        sampled_groups = rng.choices(selected_group_ids, k=len(selected_group_ids))
+        task_f1_values: list[float] = []
+        total_tp = total_fp = total_fn = 0
+        for task in by_task_draws:
+            totals: Counter[str] = Counter()
+            for group_id in sampled_groups:
+                totals.update(group_stats[group_id][task])
+            task_f1 = _f1_from_counts(totals["tp"], totals["fp"], totals["fn"])
+            if task_f1 is not None:
+                by_task_draws[task]["f1"].append(task_f1)
+                task_f1_values.append(task_f1)
+            if totals["evaluated_units"]:
+                accuracy = totals["exact_units"] / totals["evaluated_units"]
+                by_task_draws[task]["accuracy"].append(accuracy)
+                by_task_draws[task]["error_rate"].append(1 - accuracy)
+            total_tp += totals["tp"]
+            total_fp += totals["fp"]
+            total_fn += totals["fn"]
+        if task_f1_values:
+            macro_f1_draws.append(mean(task_f1_values))
+        micro_f1 = _f1_from_counts(total_tp, total_fp, total_fn)
+        if micro_f1 is not None:
+            micro_f1_draws.append(micro_f1)
+
+    confidence_level = float(normalized["confidence_level"])
+    metric_intervals = {
+        "task_macro_f1": _bootstrap_percentile_interval(
+            macro_f1_draws,
+            confidence_level,
+            repetitions,
+        ),
+        "micro_f1": _bootstrap_percentile_interval(
+            micro_f1_draws,
+            confidence_level,
+            repetitions,
+        ),
+        "by_task": {
+            task: {
+                metric: _bootstrap_percentile_interval(
+                    draws,
+                    confidence_level,
+                    repetitions,
+                )
+                for metric, draws in task_draws.items()
+            }
+            for task, task_draws in by_task_draws.items()
+        },
+    }
+    available_intervals = sum(
+        interval["status"] == "available"
+        for task_intervals in metric_intervals["by_task"].values()
+        for interval in task_intervals.values()
+    ) + sum(
+        metric_intervals[metric]["status"] == "available"
+        for metric in ("task_macro_f1", "micro_f1")
+    )
+    return {
+        **normalized,
+        "status": "available" if available_intervals else "unavailable",
+        "reason": None if available_intervals else "no_defined_metric_bootstrap_distribution",
+        "independent_group_count": len(selected_group_ids),
+        "scope_seed": scope_seed,
+        "metrics": metric_intervals,
+        "calibration_interval_policy": (
+            "point_calibration_metrics_are_reported_separately; this procedure resamples "
+            "classification performance only"
+        ),
+    }
+
+
+def _connected_group_by_unit(policies: list[SplitUnitPolicy]) -> dict[str, str]:
+    canonical: dict[str, str] | None = None
+    for policy in policies:
+        current: dict[str, str] = {}
+        for component in policy.connected_groups:
+            component_id = str(component["component_id"])
+            for unit_id in component["unit_ids"]:
+                unit_id = str(unit_id)
+                if unit_id in current:
+                    raise ValueError("SplitUnitPolicy repeats a unit across connected groups")
+                current[unit_id] = component_id
+        if canonical is None:
+            canonical = current
+        elif current != canonical:
+            raise ValueError(
+                "chronological uncertainty requires one shared connected-group partition "
+                "across task policies"
+            )
+    if not canonical:
+        raise ValueError("chronological uncertainty requires frozen connected groups")
+    return canonical
+
+
+def _bootstrap_unit_contributions(
+    session: Session,
+    annotation_set: AnnotationSet,
+    run: AnalysisRun,
+    units: list[AnnotationUnit],
+) -> dict[str, dict[str, Counter[str]]]:
+    (
+        required_tasks,
+        gold_by_task_revision,
+        status_by_task_revision,
+        predicted_by_task_revision,
+    ) = _task_evaluation_inputs(session, annotation_set, run, units)
+    result: dict[str, dict[str, Counter[str]]] = {}
+    for task in required_tasks:
+        evaluator = TASK_EVALUATORS[task]
+        by_unit: dict[str, Counter[str]] = {}
+        for unit in units:
+            status = status_by_task_revision.get((task, unit.revision_id))
+            if status is None:
+                raise ValueError("frozen judgment set is missing a FINAL task judgment")
+            contribution: Counter[str] = Counter()
+            if status == "ABSTAIN":
+                by_unit[unit.id] = contribution
+                continue
+            gold = gold_by_task_revision[(task, unit.revision_id)]
+            predicted = predicted_by_task_revision[(task, unit.revision_id)]
+            matches = greedy_matches(evaluator, gold, predicted)
+            contribution["evaluated_units"] = 1
+            contribution["tp"] = len(matches)
+            contribution["fn"] = len(gold) - len(matches)
+            contribution["fp"] = len(predicted) - len(matches)
+            contribution["exact_units"] = int(
+                (status == "ABSENT" and not predicted)
+                or (
+                    status == "PRESENT"
+                    and len(matches) == len(gold)
+                    and len(matches) == len(predicted)
+                )
+            )
+            by_unit[unit.id] = contribution
+        result[task] = by_unit
+    return result
+
+
+def _f1_from_counts(tp: int, fp: int, fn: int) -> float | None:
+    if not tp + fp + fn:
+        return None
+    precision = tp / (tp + fp) if tp + fp else 0.0
+    recall = tp / (tp + fn) if tp + fn else 0.0
+    return 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+
+
+def _bootstrap_percentile_interval(
+    draws: list[float],
+    confidence_level: float,
+    requested_draws: int,
+) -> dict[str, Any]:
+    if len(draws) < 2:
+        return {
+            "status": "unavailable",
+            "lower": None,
+            "upper": None,
+            "successful_draws": len(draws),
+            "requested_draws": requested_draws,
+            "reason": "fewer_than_2_defined_bootstrap_draws",
+        }
+    alpha = 1 - confidence_level
+    lower = _percentile(draws, alpha / 2)
+    upper = _percentile(draws, 1 - alpha / 2)
+    return {
+        "status": "available",
+        "lower": lower,
+        "upper": upper,
+        "successful_draws": len(draws),
+        "requested_draws": requested_draws,
+        "degenerate": lower == upper,
+        "reason": "bootstrap_distribution_degenerate" if lower == upper else None,
+    }
+
+
+def _percentile(values: list[float], quantile: float) -> float:
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * quantile
+    lower_index = int(position)
+    upper_index = min(lower_index + 1, len(ordered) - 1)
+    fraction = position - lower_index
+    return ordered[lower_index] + (ordered[upper_index] - ordered[lower_index]) * fraction
 
 
 def _evaluation_unit_rows(
