@@ -88,6 +88,97 @@ class Alternative(BaseModel):
     probability: float | None = Field(default=None, ge=0, le=1)
 
 
+class MeasurementSourceIdentity(BaseModel):
+    object_type: str
+    object_id: str
+    revision_id: str | None = None
+    analysis_run_id: str | None = None
+    artifact_hash: str | None = None
+
+
+class MeasurementReviewIdentity(BaseModel):
+    review_type: str
+    review_id: str
+    decision: str
+    reviewer: str | None = None
+    reviewed_at: datetime | None = None
+
+
+class MeasurementAlternative(BaseModel):
+    alternative_id: str
+    value: Any
+    raw_score: float | None = None
+    calibrated_probability: float | None = Field(default=None, ge=0, le=1)
+    mutual_exclusion_group: str | None = None
+    no_link_state: bool = False
+
+
+class MeasurementSamplingContract(BaseModel):
+    model_id: str
+    model_version: str
+    model_kind: Literal["joint", "conditional"]
+    legal_state_space_explicit: bool
+    mutual_exclusions_explicit: bool
+    retains_correlated_choices: bool
+    possible_no_link_state_explicit: bool
+
+
+class MeasurementUncertaintyInput(BaseModel):
+    schema_version: Literal["measurement-uncertainty-input@0.1.0"] = (
+        "measurement-uncertainty-input@0.1.0"
+    )
+    source: MeasurementSourceIdentity
+    review: MeasurementReviewIdentity | None = None
+    validity_state: Literal[
+        "SOURCE_NATIVE",
+        "REVIEWED",
+        "PROVISIONAL",
+        "DISPUTED",
+        "ABSTAIN",
+        "UNAVAILABLE",
+    ]
+    score_semantics: str
+    raw_score: float | None = None
+    calibrated_probability: float | None = Field(default=None, ge=0, le=1)
+    calibration_identity: str | None = None
+    alternatives: list[MeasurementAlternative] = Field(default_factory=list)
+    endpoint_state: Literal[
+        "RESOLVED",
+        "ALTERNATIVE_SET",
+        "DISPUTED",
+        "ABSTAIN",
+        "NO_LINK_ALLOWED",
+        "UNAVAILABLE",
+    ]
+    dependencies: list[MeasurementSourceIdentity] = Field(default_factory=list)
+    sampling_contract: MeasurementSamplingContract | None = None
+
+    @model_validator(mode="after")
+    def validate_probability_contract(self) -> MeasurementUncertaintyInput:
+        has_probabilities = self.calibrated_probability is not None or any(
+            alternative.calibrated_probability is not None for alternative in self.alternatives
+        )
+        if has_probabilities and not self.calibration_identity:
+            raise ValueError("calibrated probabilities require an explicit calibration identity")
+        if self.sampling_contract is not None:
+            if not self.calibration_identity:
+                raise ValueError("sampling requires an explicit calibration identity")
+            if not has_probabilities:
+                raise ValueError("sampling requires calibrated probabilities")
+            contract = self.sampling_contract
+            if not (
+                contract.legal_state_space_explicit
+                and contract.mutual_exclusions_explicit
+                and contract.retains_correlated_choices
+                and contract.possible_no_link_state_explicit
+            ):
+                raise ValueError(
+                    "sampling contract must preserve legal states, mutual exclusions, correlated "
+                    "choices, and an explicit possible no-link state"
+                )
+        return self
+
+
 class AnnotationEnvelope(BaseModel, Generic[T]):
     value: T
     evidence: list[EvidenceRef]
