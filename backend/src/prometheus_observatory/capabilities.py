@@ -650,6 +650,46 @@ def capability_inventory() -> CapabilityInventory:
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
         CapabilityRecord(
+            id="DOM-01-D1",
+            parent_id="NLP-22",
+            source_reference="algorithmic-nlp-continuation-plan.md#DOM-01",
+            audit_ids=["AUD-29"],
+            intended_behavior=(
+                "Persist reversible exact, reviewed and provisional concept/proposition identity "
+                "without rewriting source mentions; preserve semantic qualifiers in exact keys, "
+                "keep similarity non-transitive, and require reviewed semantic equivalence before "
+                "human grouping can union identity."
+            ),
+            implementation_evidence=[
+                "semantic_identity.py@0.1.0",
+                "ConceptMention",
+                "ConceptCluster",
+                "PropositionCluster",
+                "SemanticIdentityCandidate",
+                "SemanticIdentityReview",
+                "SemanticIdentityRelation",
+                "POST /api/corpora/{corpus_id}/semantic-identity-runs",
+                "POST /api/semantic-identity/candidates/{candidate_id}/reviews",
+            ],
+            tests=["test_semantic_identity.py"],
+            producer="semantic-identity@0.1.0",
+            configuration=(
+                "versioned exact proposition key preserves predicate arguments, resolved "
+                "referents/context, attribution, negation, modality, time and numeric qualifiers; "
+                "bounded lexical/lemma/entity/SRL/pinned-encoder candidate evidence remains "
+                "uncalibrated; only exact identity or reviewed semantic equivalence forms accepted "
+                "groups; independent endpoint/pair and cluster validation remains required"
+            ),
+            dependencies=["NLP-22-BASE", "NLP-03-LANGUAGE-D1", "RUN-01-B1", "LAB-03-D1"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
             id="LAB-01-D1",
             source_reference="algorithmic-nlp-continuation-plan.md#LAB-01",
             audit_ids=["AUD-17", "AUD-20", "AUD-26"],

@@ -184,22 +184,46 @@ class SemanticIdentityService:
         self,
         corpus_id: str,
         *,
+        snapshot_id: str | None = None,
+        foundation_run_id: str | None = None,
+        linguistic_run_id: str | None = None,
         feature_requirement: FeatureRequirement | None = None,
     ) -> AnalysisRun:
         corpus = self.session.get(Corpus, corpus_id)
         if corpus is None:
             raise LookupError("corpus not found")
-        snapshot = self._latest_snapshot(corpus_id)
+        latest_snapshot = self._latest_snapshot(corpus_id)
+        snapshot = (
+            self._snapshot_for_corpus(corpus_id, snapshot_id)
+            if snapshot_id is not None
+            else latest_snapshot
+        )
         resource_preflight = AnalysisResourceService(self.session).require_allowed(
             snapshot,
             "semantic-identity",
             window_size=MAX_PRIOR_PROPOSITIONS,
         )
-        foundation = self._latest_run(snapshot.id, "deterministic-foundation")
+        foundation = self._dependency_run(
+            snapshot.id,
+            "deterministic-foundation",
+            foundation_run_id,
+        )
         if foundation is None:
+            if snapshot.id != latest_snapshot.id:
+                raise ValueError(
+                    "selected historical snapshot requires an explicit completed foundation run"
+                )
             foundation = DeterministicAnalyzer(self.session).analyze(corpus_id)
-        linguistic = self._latest_run(snapshot.id, "linguistic-analysis")
+        linguistic = self._dependency_run(
+            snapshot.id,
+            "linguistic-analysis",
+            linguistic_run_id,
+        )
         if linguistic is None:
+            if snapshot.id != latest_snapshot.id:
+                raise ValueError(
+                    "selected historical snapshot requires an explicit completed linguistic run"
+                )
             linguistic = LinguisticAnalysisService(self.session).create(
                 corpus_id,
                 include_local_parser=False,
@@ -218,6 +242,7 @@ class SemanticIdentityService:
         encoder_dependency = self._encoder_dependency(feature_requirement, encoder_resolution)
         configuration = {
             "analysis_version": ANALYSIS_VERSION,
+            "snapshot_manifest_hash": snapshot.manifest_hash,
             "foundation_run_id": foundation.id,
             "linguistic_run_id": linguistic.id,
             "proposition_exact_key_version": PROPOSITION_EXACT_KEY_VERSION,
@@ -320,6 +345,8 @@ class SemanticIdentityService:
                 raise ValueError("unsupported semantic identity relation type")
         if decision == "CONFIRMED" and relation_type is None:
             raise ValueError("confirmed semantic review requires a typed relation")
+        if decision != "CONFIRMED" and relation_type is not None:
+            raise ValueError("only confirmed semantic reviews can assign a typed relation")
         sequence = (
             self.session.scalar(
                 select(func.max(SemanticIdentityReview.review_sequence)).where(
@@ -632,6 +659,7 @@ class SemanticIdentityService:
                     "calibrated_probability": candidate.calibrated_probability,
                     "score_semantics": candidate.score_semantics,
                     "candidate_state": candidate.candidate_state,
+                    "alternatives": candidate.alternatives,
                     "reviews": [
                         {
                             "id": review.id,
@@ -1846,6 +1874,29 @@ class SemanticIdentityService:
                 AnalysisRun.id,
             )
         )
+
+    def _dependency_run(
+        self,
+        snapshot_id: str,
+        run_type: str,
+        requested_run_id: str | None,
+    ) -> AnalysisRun | None:
+        if requested_run_id is None:
+            return self._latest_run(snapshot_id, run_type)
+        run = self._run(requested_run_id, expected_type=run_type)
+        if run.snapshot_id != snapshot_id:
+            raise ValueError(f"{run_type} run does not belong to the selected snapshot")
+        if run.status != "completed":
+            raise ValueError(f"{run_type} run must be completed")
+        return run
+
+    def _snapshot_for_corpus(self, corpus_id: str, snapshot_id: str) -> CorpusSnapshot:
+        snapshot = self.session.get(CorpusSnapshot, snapshot_id)
+        if snapshot is None:
+            raise LookupError("corpus snapshot not found")
+        if snapshot.corpus_id != corpus_id:
+            raise ValueError("snapshot does not belong to the selected corpus")
+        return snapshot
 
     def _latest_snapshot(self, corpus_id: str) -> CorpusSnapshot:
         snapshot = self.session.scalar(

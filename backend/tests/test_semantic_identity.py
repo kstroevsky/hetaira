@@ -23,6 +23,7 @@ from prometheus_observatory.models import (
 )
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.ontology import SemanticIdentityReference
+from prometheus_observatory.schemas import SemanticIdentityReviewCreate, SemanticIdentityRunCreate
 from prometheus_observatory.semantic_identity import (
     PROVISIONAL,
     REVIEWED,
@@ -186,6 +187,23 @@ def test_provisional_identity_reference_cannot_impersonate_an_accepted_cluster()
         )
 
 
+def test_semantic_identity_request_contract_requires_explicit_embedding_selection() -> None:
+    assert SemanticIdentityRunCreate().feature_requirement() is None
+    requirement = SemanticIdentityRunCreate(feature_set_id="feature-set-1").feature_requirement()
+    assert requirement is not None
+    assert requirement.feature_type == "sentence_embedding"
+    assert requirement.feature_set_id == "feature-set-1"
+
+    with pytest.raises(ValueError, match="requires a relation_type"):
+        SemanticIdentityReviewCreate(reviewer="reviewer", decision="CONFIRMED")
+    with pytest.raises(ValueError, match="only confirmed"):
+        SemanticIdentityReviewCreate(
+            reviewer="reviewer",
+            decision="DISPUTED",
+            relation_type="RELATED",
+        )
+
+
 def test_semantic_identity_run_preserves_source_spans_and_keeps_similarity_provisional(
     db_session: Session,
     tmp_path: Path,
@@ -194,7 +212,12 @@ def test_semantic_identity_run_preserves_source_spans_and_keeps_similarity_provi
     service = SemanticIdentityService(db_session)
 
     run = service.create(corpus.id)
-    repeated = service.create(corpus.id)
+    repeated = service.create(
+        corpus.id,
+        snapshot_id=run.snapshot_id,
+        foundation_run_id=run.configuration["foundation_run_id"],
+        linguistic_run_id=run.configuration["linguistic_run_id"],
+    )
     payload = service.payload(corpus.id, run_id=run.id)
 
     assert run.status == "completed"

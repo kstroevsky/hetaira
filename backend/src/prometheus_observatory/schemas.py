@@ -148,6 +148,58 @@ class SemanticStateRunCreate(BaseModel):
         )
 
 
+class SemanticIdentityRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    foundation_run_id: str | None = None
+    linguistic_run_id: str | None = None
+    feature_set_id: str | None = None
+    producer: str | None = None
+    model_revision: str | None = None
+    producer_hash: str | None = None
+    configuration_hash: str | None = None
+
+    def feature_requirement(self) -> FeatureRequirement | None:
+        selectors = (
+            self.feature_set_id,
+            self.producer,
+            self.model_revision,
+            self.producer_hash,
+            self.configuration_hash,
+        )
+        if not any(selectors):
+            return None
+        return FeatureRequirement(
+            feature_type="sentence_embedding",
+            feature_set_id=self.feature_set_id,
+            producer=self.producer,
+            model_revision=self.model_revision,
+            producer_hash=self.producer_hash,
+            configuration_hash=self.configuration_hash,
+        )
+
+
+class SemanticIdentityReviewCreate(BaseModel):
+    reviewer: str = Field(min_length=1)
+    decision: Literal["CONFIRMED", "REJECTED", "DISPUTED", "ABSTAIN"]
+    relation_type: Literal[
+        "SEMANTICALLY_EQUIVALENT",
+        "REFINES",
+        "SPECIALIZES",
+        "REVISES",
+        "CONTRADICTS",
+        "RELATED",
+    ] | None = None
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_relation_decision(self) -> SemanticIdentityReviewCreate:
+        if self.decision == "CONFIRMED" and self.relation_type is None:
+            raise ValueError("confirmed semantic identity review requires a relation_type")
+        if self.decision != "CONFIRMED" and self.relation_type is not None:
+            raise ValueError("only confirmed semantic identity reviews can assign a relation_type")
+        return self
+
+
 class SegmentationRunCreate(BaseModel):
     snapshot_id: str | None = None
     gap_hours: int = Field(default=8, ge=1, le=72)

@@ -71,6 +71,8 @@ from .schemas import (
     RunRead,
     SegmentationRunCreate,
     SegmentationRunRead,
+    SemanticIdentityReviewCreate,
+    SemanticIdentityRunCreate,
     SemanticStateRunCreate,
     SpecificationEvaluationCreate,
     SpecificationFamilyFreezeCreate,
@@ -79,6 +81,7 @@ from .schemas import (
     WorkspaceResponse,
 )
 from .segmentation import SnapshotSegmentationService
+from .semantic_identity import SemanticIdentityService
 from .semantic_state import SemanticStateService
 from .specification_families import SpecificationFamilyService
 from .statistical_synthesis import StatisticalSynthesisService
@@ -775,6 +778,80 @@ def get_reasoning_graph(
         return ReasoningGraphService(session).graph(corpus_id, run_id=run_id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/semantic-identity-runs",
+    status_code=201,
+    response_model=AnalysisPayloadResponse,
+)
+def create_semantic_identity_run(
+    corpus_id: str,
+    payload: SemanticIdentityRunCreate | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        specification = payload or SemanticIdentityRunCreate()
+        service = SemanticIdentityService(session)
+        run = service.create(
+            corpus_id,
+            snapshot_id=specification.snapshot_id,
+            foundation_run_id=specification.foundation_run_id,
+            linguistic_run_id=specification.linguistic_run_id,
+            feature_requirement=specification.feature_requirement(),
+        )
+        return service.payload(corpus_id, run_id=run.id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get(
+    "/corpora/{corpus_id}/semantic-identity",
+    response_model=AnalysisPayloadResponse,
+)
+def get_semantic_identity(
+    corpus_id: str,
+    run_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return SemanticIdentityService(session).payload(corpus_id, run_id=run_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post("/semantic-identity/candidates/{candidate_id}/reviews", status_code=201)
+def review_semantic_identity_candidate(
+    candidate_id: str,
+    payload: SemanticIdentityReviewCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        review = SemanticIdentityService(session).review_candidate(
+            candidate_id,
+            reviewer=payload.reviewer,
+            decision=payload.decision,
+            relation_type=payload.relation_type,
+            evidence=payload.evidence,
+        )
+        return {
+            "id": review.id,
+            "candidate_id": review.candidate_id,
+            "review_sequence": review.review_sequence,
+            "reviewer": review.reviewer,
+            "decision": review.decision,
+            "relation_type": review.relation_type,
+            "evidence": review.evidence,
+            "reviewed_at": review.reviewed_at,
+        }
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.post(
