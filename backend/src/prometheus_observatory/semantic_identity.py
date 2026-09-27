@@ -511,12 +511,14 @@ class SemanticIdentityService:
         return cluster
 
     def payload(self, corpus_id: str, *, run_id: str | None = None) -> dict[str, Any]:
-        snapshot = self._latest_snapshot(corpus_id)
-        run = self._run(run_id) if run_id else self._latest_run(snapshot.id, "semantic-identity")
+        if run_id is not None:
+            run = self._run(run_id, expected_type="semantic-identity")
+            snapshot = self._snapshot_for_corpus(corpus_id, run.snapshot_id)
+        else:
+            snapshot = self._latest_snapshot(corpus_id)
+            run = self._latest_run(snapshot.id, "semantic-identity")
         if run is None:
             raise LookupError("semantic identity run not found")
-        if run.snapshot_id != snapshot.id:
-            raise ValueError("semantic identity run does not belong to the active snapshot")
         proposition_rows = self._propositions(run.configuration["foundation_run_id"])
         key_annotations = list(
             self.session.scalars(

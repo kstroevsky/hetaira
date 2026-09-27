@@ -1,0 +1,390 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from prometheus_observatory.analyzer import DeterministicAnalyzer
+from prometheus_observatory.config import get_settings
+from prometheus_observatory.importers import ImportService
+from prometheus_observatory.models import (
+    Corpus,
+    EpistemicObservation,
+    Participant,
+)
+from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.semantic_identity import SemanticIdentityService
+from prometheus_observatory.stance_trajectories import StanceTrajectoryService
+
+
+def _import_payload(
+    db_session: Session,
+    tmp_path: Path,
+    messages: list[dict[str, object]],
+    *,
+    name: str,
+) -> Corpus:
+    get_settings().object_store = tmp_path / "analysis-objects"
+    payload = {"id": name, "name": name, "messages": messages}
+    path = tmp_path / f"{name}.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    corpus = Corpus(name=name, language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus,
+        stored,
+        path.name,
+        "application/json",
+        "telegram",
+    )
+    return corpus
+
+
+def _stance_fixture(db_session: Session, tmp_path: Path) -> tuple[Corpus, str, str]:
+    corpus = _import_payload(
+        db_session,
+        tmp_path,
+        [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T09:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "План полностью готов.",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-01-01T09:02:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "reply_to_message_id": 1,
+                "text": "Согласен, это разумно.",
+            },
+            {
+                "id": 3,
+                "type": "message",
+                "date": "2026-01-01T09:03:00+00:00",
+                "from": "Карла",
+                "from_id": "carla",
+                "reply_to_message_id": 1,
+                "text": "Не согласна, это рискованно.",
+            },
+            {
+                "id": 4,
+                "type": "message",
+                "date": "2026-01-01T09:06:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "reply_to_message_id": 1,
+                "text": "Не согласен, теперь вижу риск.",
+            },
+        ],
+        name="stance-fixture",
+    )
+    foundation = DeterministicAnalyzer(db_session).analyze(corpus.id)
+    identity = SemanticIdentityService(db_session).create(corpus.id)
+    return corpus, foundation.id, identity.id
+
+
+def test_stance_trajectories_use_observed_endpoints_and_explicit_time_support(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, foundation_run_id, identity_run_id = _stance_fixture(db_session, tmp_path)
+    service = StanceTrajectoryService(db_session)
+
+    artifact = service.create(
+        corpus.id,
+        foundation_run_id=foundation_run_id,
+        semantic_identity_run_id=identity_run_id,
+        time_support_seconds=600,
+    )
+    repeated = service.create(
+        corpus.id,
+        foundation_run_id=foundation_run_id,
+        semantic_identity_run_id=identity_run_id,
+        time_support_seconds=600,
+    )
+    payload = service.payload(corpus.id, run_id=artifact.run_id)
+
+    assert repeated.id == artifact.id
+    assert payload["state_specification"] == {
+        "carry_forward_policy": "NONE",
+        "carry_forward_is_observed": False,
+    }
+    assert payload["agreement_graph"]["status"] == "AVAILABLE"
+    assert payload["agreement_graph"]["layer"] == "STANCE_POSITION_ONLY"
+    assert payload["agreement_graph"]["edges"]
+    assert any(
+        edge["alignment"] == "CONTRADICTORY"
+        for edge in payload["agreement_graph"]["edges"]
+    )
+    assert all(
+        edge["layer"] == "STANCE_POSITION_ONLY"
+        for edge in payload["agreement_graph"]["edges"]
+    )
+
+    participant_by_name = {
+        item["display_name"]: item["id"] for item in payload["participants"]
+    }
+    boris = participant_by_name["Борис"]
+    boris_trajectories = [
+        item
+        for item in payload["trajectories"]
+        if item["channel"] == "STANCE" and item["holder_id"] == boris
+    ]
+    assert len(boris_trajectories) == 1
+    assert boris_trajectories[0]["observations"] == 2
+    transition = boris_trajectories[0]["transitions"][0]
+    assert transition["observed_endpoint_difference"] is True
+    assert transition["gap"]["status"] == "UNOBSERVED_INTERVAL"
+    assert transition["gap"]["carry_forward_applied"] is False
+
+    assert all(
+        event["measurement_uncertainty"]["calibrated_probability"] is None
+        for event in payload["stance_events"]
+    )
+    assert all(
+        event["probability_status"]["status"] == "unavailable"
+        for event in payload["stance_events"]
+    )
+    assert all(
+        event["sampling_eligibility"]["status"] == "unavailable"
+        for event in payload["stance_events"]
+    )
+
+
+def test_agreement_graph_is_unavailable_without_declared_time_support(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, foundation_run_id, identity_run_id = _stance_fixture(db_session, tmp_path)
+    artifact = StanceTrajectoryService(db_session).create(
+        corpus.id,
+        foundation_run_id=foundation_run_id,
+        semantic_identity_run_id=identity_run_id,
+    )
+
+    payload = artifact.payload
+    assert payload["agreement_graph"]["status"] == "UNAVAILABLE"
+    assert payload["agreement_graph"]["reason"] == "time_support_policy_not_declared"
+    assert payload["agreement_graph"]["edges"] == []
+    assert "agreement_time_support_policy_not_declared" in artifact.validity_report[
+        "unavailable_reasons"
+    ]
+
+
+def test_unresolved_stance_preserves_abstain_dispute_and_weighted_alternatives(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus = _import_payload(
+        db_session,
+        tmp_path,
+        [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T09:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "План полностью готов. Риск пока очень высокий.",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-01-01T09:01:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "reply_to_message_id": 1,
+                "text": "Согласен, это важно.",
+            },
+        ],
+        name="abstain-fixture",
+    )
+    foundation = DeterministicAnalyzer(db_session).analyze(corpus.id)
+    identity = SemanticIdentityService(db_session).create(corpus.id)
+    artifact = StanceTrajectoryService(db_session).create(
+        corpus.id,
+        foundation_run_id=foundation.id,
+        semantic_identity_run_id=identity.id,
+        time_support_seconds=600,
+    )
+
+    assert len(artifact.payload["stance_events"]) == 1
+    event = artifact.payload["stance_events"][0]
+    assert event["resolution_status"] == "ABSTAIN"
+    assert event["review_state"] == "DISPUTED"
+    assert event["target"] is None
+    assert len(event["alternatives"]) == 2
+    assert {item["weight"] for item in event["alternatives"]} == {0.5}
+    assert event["measurement_uncertainty"]["validity_state"] == "DISPUTED"
+    assert event["measurement_uncertainty"]["endpoint_state"] == "ABSTAIN"
+    assert event["speaker_position_eligible"] is False
+    assert artifact.payload["agreement_graph"]["edges"] == []
+
+
+def test_attributed_epistemic_view_is_not_promoted_to_speaker_position(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus = _import_payload(
+        db_session,
+        tmp_path,
+        [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T09:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "План полностью готов.",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-01-01T09:01:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Результат выглядит вполне надёжным.",
+            },
+        ],
+        name="attribution-fixture",
+    )
+    foundation = DeterministicAnalyzer(db_session).analyze(corpus.id)
+    participants = list(
+        db_session.scalars(select(Participant).where(Participant.corpus_id == corpus.id))
+    )
+    anna = next(item for item in participants if item.display_name == "Анна")
+    observation = db_session.scalar(
+        select(EpistemicObservation).where(EpistemicObservation.holder_id != anna.id)
+    )
+    assert observation is not None
+    observation.attributed_source_id = anna.id
+    db_session.commit()
+    identity = SemanticIdentityService(db_session).create(corpus.id)
+    artifact = StanceTrajectoryService(db_session).create(
+        corpus.id,
+        foundation_run_id=foundation.id,
+        semantic_identity_run_id=identity.id,
+    )
+
+    event = next(
+        item
+        for item in artifact.payload["epistemic_events"]
+        if item["annotation_id"] == observation.annotation_id
+    )
+    assert event["attributed_source_id"] == anna.id
+    assert event["speaker_position_eligible"] is False
+    assert event["speaker_position_ineligibility_reason"] == (
+        "attributed_view_not_speaker_position"
+    )
+
+
+def test_quoted_stance_cue_is_not_promoted_to_speaker_position(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus = _import_payload(
+        db_session,
+        tmp_path,
+        [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T09:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "План полностью готов.",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-01-01T09:01:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "reply_to_message_id": 1,
+                "text": "Он сказал: «согласен, это разумно».",
+            },
+        ],
+        name="quoted-stance-fixture",
+    )
+    foundation = DeterministicAnalyzer(db_session).analyze(corpus.id)
+    identity = SemanticIdentityService(db_session).create(corpus.id)
+    artifact = StanceTrajectoryService(db_session).create(
+        corpus.id,
+        foundation_run_id=foundation.id,
+        semantic_identity_run_id=identity.id,
+        time_support_seconds=600,
+    )
+
+    assert len(artifact.payload["stance_events"]) == 1
+    event = artifact.payload["stance_events"][0]
+    assert event["attribution"]["quoted_view"] is True
+    assert event["speaker_position_eligible"] is False
+    assert event["speaker_position_ineligibility_reason"] == (
+        "quoted_view_not_speaker_position"
+    )
+    assert artifact.payload["agreement_graph"]["edges"] == []
+
+
+def test_cluster_revision_creates_new_artifact_and_old_target_version_remains_replayable(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, foundation_run_id, identity_run_id = _stance_fixture(db_session, tmp_path)
+    stance_service = StanceTrajectoryService(db_session)
+    first = stance_service.create(
+        corpus.id,
+        foundation_run_id=foundation_run_id,
+        semantic_identity_run_id=identity_run_id,
+        time_support_seconds=600,
+    )
+    first_payload = stance_service.payload(corpus.id, run_id=first.run_id)
+    target = first_payload["stance_events"][0]["target"]
+    identity_reference = target["identity_reference"]
+    assert identity_reference is not None
+    assert identity_reference["cluster_id"] is not None
+
+    identity_service = SemanticIdentityService(db_session)
+    identity_service.append_proposition_cluster_version(
+        run_id=identity_run_id,
+        predecessor_ids=[identity_reference["cluster_id"]],
+        proposition_ids=[target["proposition_id"]],
+        decision_type="REVISE",
+        identity_level=identity_reference["identity_level"],
+        membership_basis={
+            target["proposition_id"]: (
+                identity_reference["identity_level"],
+                identity_reference["exact_identity_key"],
+                None,
+            )
+        },
+    )
+    db_session.commit()
+
+    second = stance_service.create(
+        corpus.id,
+        foundation_run_id=foundation_run_id,
+        semantic_identity_run_id=identity_run_id,
+        time_support_seconds=600,
+    )
+    second_payload = stance_service.payload(corpus.id, run_id=second.run_id)
+    replayed_first = stance_service.payload(corpus.id, run_id=first.run_id)
+
+    assert second.id != first.id
+    second_identity = second_payload["stance_events"][0]["target"]["identity_reference"]
+    assert second_identity["cluster_id"] != identity_reference["cluster_id"]
+    assert second_identity["cluster_version"] == identity_reference["cluster_version"] + 1
+    replayed_identity = replayed_first["stance_events"][0]["target"]["identity_reference"]
+    assert replayed_identity == identity_reference
+    assert replayed_first["dependencies"]["semantic_identity_state_hash"] != second_payload[
+        "dependencies"
+    ]["semantic_identity_state_hash"]
