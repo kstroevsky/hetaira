@@ -3,11 +3,11 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import json
+import math
 import os
 import platform
 import subprocess
 import sys
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +38,20 @@ THREAD_ENVIRONMENT_KEYS = (
     "NUMEXPR_NUM_THREADS",
     "VECLIB_MAXIMUM_THREADS",
 )
+DEFAULT_COMPATIBILITY_FIELDS = (
+    "git_commit",
+    "uncommitted_changes_hash",
+    "dependency_lock_hash",
+    "dependency_inventory_hash",
+    "python_version",
+    "os",
+    "architecture",
+    "numeric_backend",
+    "thread_configuration",
+    "hardware",
+    "model_runtime_versions",
+)
+COMPATIBILITY_POLICY_VERSION = "execution-environment-compatibility@1"
 
 
 def synchronize_execution_provenance(session: Session) -> None:
@@ -129,7 +143,8 @@ class ExecutionProvenanceService:
         )
 
     def attempts(self, run_id: str) -> list[dict[str, Any]]:
-        if self.session.get(AnalysisRun, run_id) is None:
+        run = self.session.get(AnalysisRun, run_id)
+        if run is None:
             raise LookupError("analysis run not found")
         attempts = list(
             self.session.scalars(
@@ -138,9 +153,14 @@ class ExecutionProvenanceService:
                 .order_by(AnalysisExecutionAttempt.attempt_number)
             )
         )
+        if not attempts and run.status != "pending":
+            return [self._unknown_legacy_execution(run)]
         return [self._attempt_payload(attempt) for attempt in attempts]
 
     def producing_execution(self, run_id: str) -> dict[str, Any] | None:
+        run = self.session.get(AnalysisRun, run_id)
+        if run is None:
+            raise LookupError("analysis run not found")
         attempt = self.session.scalar(
             select(AnalysisExecutionAttempt)
             .where(
@@ -155,7 +175,74 @@ class ExecutionProvenanceService:
                 .where(AnalysisExecutionAttempt.run_id == run_id)
                 .order_by(AnalysisExecutionAttempt.attempt_number.desc())
             )
-        return self._attempt_payload(attempt) if attempt is not None else None
+        if attempt is not None:
+            return self._attempt_payload(attempt)
+        if run.status == "pending":
+            return None
+        return self._unknown_legacy_execution(run)
+
+    def compare_attempts(
+        self,
+        run_id: str,
+        *,
+        baseline_attempt_id: str,
+        candidate_attempt_id: str,
+        baseline_output_hash: str | None = None,
+        candidate_output_hash: str | None = None,
+        numerical_comparisons: dict[str, dict[str, float]] | None = None,
+    ) -> dict[str, Any]:
+        run = self.session.get(AnalysisRun, run_id)
+        if run is None:
+            raise LookupError("analysis run not found")
+        baseline = self._attempt_for_run(run_id, baseline_attempt_id)
+        candidate = self._attempt_for_run(run_id, candidate_attempt_id)
+        baseline_manifest = self._manifest_for_attempt(baseline)
+        candidate_manifest = self._manifest_for_attempt(candidate)
+        baseline_policy = baseline.environment_policy.get("compatibility_contract")
+        candidate_policy = candidate.environment_policy.get("compatibility_contract")
+        if not isinstance(baseline_policy, dict) or not isinstance(candidate_policy, dict):
+            return {
+                "status": "unavailable",
+                "reason": "execution_attempt_lacks_frozen_compatibility_contract",
+                "logical_identity_unchanged": True,
+                "requires_separate_execution": True,
+            }
+        if baseline_policy != candidate_policy:
+            return {
+                "status": "incompatible",
+                "reason": "execution_attempts_use_different_compatibility_contracts",
+                "logical_identity_unchanged": True,
+                "requires_separate_execution": True,
+                "baseline_policy": baseline_policy,
+                "candidate_policy": candidate_policy,
+            }
+
+        environment_comparison = _compare_environment_manifests(
+            baseline_manifest,
+            candidate_manifest,
+            baseline_policy,
+        )
+        bitwise = _bitwise_comparison(
+            baseline_manifest,
+            baseline_output_hash,
+            candidate_output_hash,
+        )
+        numerical = _numerical_comparison(
+            baseline_policy,
+            numerical_comparisons or {},
+        )
+        return {
+            "status": (
+                "compatible"
+                if environment_comparison["compatible"]
+                else "incompatible"
+            ),
+            "logical_identity_unchanged": True,
+            "requires_separate_execution": not environment_comparison["compatible"],
+            "environment": environment_comparison,
+            "bitwise": bitwise,
+            "numerical": numerical,
+        }
 
     def _attempt_payload(self, attempt: AnalysisExecutionAttempt) -> dict[str, Any]:
         manifest = self.session.get(
@@ -188,6 +275,47 @@ class ExecutionProvenanceService:
                 "deterministic_expected": manifest.deterministic_expected,
                 "determinism_notes": manifest.determinism_notes,
                 "missing_provenance": manifest.missing_provenance,
+            },
+        }
+
+    def _attempt_for_run(
+        self, run_id: str, attempt_id: str
+    ) -> AnalysisExecutionAttempt:
+        attempt = self.session.get(AnalysisExecutionAttempt, attempt_id)
+        if attempt is None or attempt.run_id != run_id:
+            raise LookupError("analysis execution attempt not found for run")
+        return attempt
+
+    def _manifest_for_attempt(
+        self, attempt: AnalysisExecutionAttempt
+    ) -> ExecutionEnvironmentManifest:
+        manifest = self.session.get(
+            ExecutionEnvironmentManifest, attempt.environment_manifest_id
+        )
+        if manifest is None:
+            raise LookupError("execution environment manifest not found")
+        return manifest
+
+    @staticmethod
+    def _unknown_legacy_execution(run: AnalysisRun) -> dict[str, Any]:
+        reason = "legacy_execution_environment_unrecoverable"
+        return {
+            "attempt_id": None,
+            "attempt_number": None,
+            "status": "unknown",
+            "started_at": run.started_at,
+            "completed_at": run.completed_at,
+            "reason": reason,
+            "environment_policy": {
+                "status": "unknown",
+                "reason": reason,
+                "logical_identity_includes_environment": False,
+            },
+            "environment": {
+                "id": None,
+                "content_hash": None,
+                "status": "unknown",
+                "missing_provenance": {"legacy_execution": reason},
             },
         }
 
@@ -225,6 +353,7 @@ def _start_attempt(
         if isinstance(attempt, AnalysisExecutionAttempt) and attempt.run_id == run.id
     ]
     attempt_number = max([persisted_max or 0, *pending_numbers], default=0) + 1
+    compatibility_contract = _compatibility_contract(run)
     policy = {
         "logical_identity_includes_environment": False,
         "bitwise_comparison": (
@@ -234,8 +363,9 @@ def _start_attempt(
         ),
         "numerical_equivalence": "requires_method_specific_predeclared_tolerance",
         "environment_compatibility": (
-            "comparison_withheld_until_method_declares_compatibility_and_tolerance"
+            "evaluated_against_frozen_compatibility_contract"
         ),
+        "compatibility_contract": compatibility_contract,
     }
     attempt = AnalysisExecutionAttempt(
         id=new_id(),
@@ -281,7 +411,6 @@ def _finish_attempt(session: Session, run: AnalysisRun, *, status: str) -> None:
     attempt.completed_at = run.completed_at or now_utc()
 
 
-@lru_cache(maxsize=1)
 def _base_environment() -> dict[str, Any]:
     missing: dict[str, str] = {}
     repo_root = Path(__file__).resolve().parents[3]
@@ -321,8 +450,14 @@ def _base_environment() -> dict[str, Any]:
         },
         "python_compiler": platform.python_compiler(),
         "python_implementation": platform.python_implementation(),
+        "python_build": list(platform.python_build()),
+        "libc": list(platform.libc_ver()),
         "numpy_configuration": _numpy_configuration(),
     }
+    if numeric_backend["numpy_configuration"] is None:
+        missing["numeric_backend.numpy_configuration"] = (
+            "NumPy build/backend configuration unavailable"
+        )
     thread_configuration = {
         "environment": {
             key: os.environ.get(key) for key in THREAD_ENVIRONMENT_KEYS
@@ -332,12 +467,14 @@ def _base_environment() -> dict[str, Any]:
     cpu_identity = _cpu_identity()
     if cpu_identity is None:
         missing["hardware.cpu"] = "CPU identity unavailable"
+    gpu_identity = _gpu_identity()
     hardware = {
         "cpu": cpu_identity,
         "machine": platform.machine(),
-        "gpu": None,
+        "gpu": gpu_identity,
     }
-    missing["hardware.gpu"] = "GPU identity not exposed by the current runtime"
+    if gpu_identity is None:
+        missing["hardware.gpu"] = "GPU identity not exposed by the current runtime"
     model_runtime_versions = {
         package: version
         for package in MODEL_RUNTIME_PACKAGES
@@ -436,6 +573,221 @@ def _cpu_identity() -> str | None:
     if platform.system() == "Darwin":
         return _command(["sysctl", "-n", "machdep.cpu.brand_string"])
     return platform.machine() or None
+
+
+def _gpu_identity() -> list[dict[str, str]] | None:
+    output = _command(
+        [
+            "nvidia-smi",
+            "--query-gpu=name,uuid,driver_version",
+            "--format=csv,noheader,nounits",
+        ]
+    )
+    if output is None:
+        return None
+    devices: list[dict[str, str]] = []
+    for row in output.splitlines():
+        parts = [part.strip() for part in row.split(",", 2)]
+        if len(parts) == 3:
+            devices.append(
+                {"name": parts[0], "uuid": parts[1], "driver_version": parts[2]}
+            )
+    return devices or None
+
+
+def _compatibility_contract(run: AnalysisRun) -> dict[str, Any]:
+    raw = run.configuration.get("environment_compatibility_policy")
+    if raw is None:
+        return {
+            "version": COMPATIBILITY_POLICY_VERSION,
+            "method": run.run_type,
+            "required_equal_fields": list(DEFAULT_COMPATIBILITY_FIELDS),
+            "allowed_difference_fields": [],
+            "numerical_tolerances": {},
+            "numerical_tolerance_status": "unavailable_not_declared_by_method",
+        }
+    if not isinstance(raw, dict):
+        raise ValueError("environment_compatibility_policy must be an object")
+    required = raw.get("required_equal_fields")
+    allowed = raw.get("allowed_difference_fields", [])
+    tolerances = raw.get("numerical_tolerances", {})
+    if not isinstance(required, list) or not required or not all(
+        isinstance(item, str) and item in _environment_field_names() for item in required
+    ):
+        raise ValueError(
+            "environment compatibility required_equal_fields must name environment fields"
+        )
+    if not isinstance(allowed, list) or not all(
+        isinstance(item, str) and item in _environment_field_names() for item in allowed
+    ):
+        raise ValueError(
+            "environment compatibility allowed_difference_fields must name environment fields"
+        )
+    if set(required) & set(allowed):
+        raise ValueError("environment compatibility fields cannot be both required and allowed")
+    if not isinstance(tolerances, dict):
+        raise ValueError("numerical_tolerances must be an object")
+    normalized_tolerances: dict[str, dict[str, float]] = {}
+    for metric, tolerance in tolerances.items():
+        if not isinstance(metric, str) or not isinstance(tolerance, dict):
+            raise ValueError("numerical tolerance entries must be metric objects")
+        absolute = tolerance.get("absolute")
+        relative = tolerance.get("relative")
+        if absolute is None and relative is None:
+            raise ValueError("numerical tolerance requires absolute or relative bound")
+        normalized: dict[str, float] = {}
+        for key, value in (("absolute", absolute), ("relative", relative)):
+            if value is None:
+                continue
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+                or value < 0
+            ):
+                raise ValueError("numerical tolerance bounds must be non-negative numbers")
+            normalized[key] = float(value)
+        normalized_tolerances[metric] = normalized
+    return {
+        "version": str(raw.get("version") or COMPATIBILITY_POLICY_VERSION),
+        "method": run.run_type,
+        "required_equal_fields": sorted(set(required)),
+        "allowed_difference_fields": sorted(set(allowed)),
+        "numerical_tolerances": normalized_tolerances,
+        "numerical_tolerance_status": (
+            "declared" if normalized_tolerances else "unavailable_not_declared_by_method"
+        ),
+    }
+
+
+def _environment_field_names() -> set[str]:
+    return {
+        "git_commit",
+        "uncommitted_changes_hash",
+        "dependency_lock_hash",
+        "dependency_inventory_hash",
+        "python_version",
+        "os",
+        "architecture",
+        "numeric_backend",
+        "thread_configuration",
+        "hardware",
+        "model_runtime_versions",
+    }
+
+
+def _manifest_field(manifest: ExecutionEnvironmentManifest, field: str) -> Any:
+    return getattr(manifest, field)
+
+
+def _compare_environment_manifests(
+    baseline: ExecutionEnvironmentManifest,
+    candidate: ExecutionEnvironmentManifest,
+    policy: dict[str, Any],
+) -> dict[str, Any]:
+    required = list(policy["required_equal_fields"])
+    allowed = set(policy["allowed_difference_fields"])
+    differences = {
+        field: {
+            "baseline": _manifest_field(baseline, field),
+            "candidate": _manifest_field(candidate, field),
+        }
+        for field in _environment_field_names()
+        if _manifest_field(baseline, field) != _manifest_field(candidate, field)
+    }
+    blocking = sorted(field for field in differences if field in required)
+    undeclared = sorted(
+        field
+        for field in differences
+        if field not in required and field not in allowed
+    )
+    return {
+        "compatible": not blocking and not undeclared,
+        "policy": policy,
+        "blocking_differences": blocking,
+        "allowed_differences": sorted(field for field in differences if field in allowed),
+        "undeclared_differences": undeclared,
+        "differences": differences,
+    }
+
+
+def _bitwise_comparison(
+    baseline_manifest: ExecutionEnvironmentManifest,
+    baseline_output_hash: str | None,
+    candidate_output_hash: str | None,
+) -> dict[str, Any]:
+    if baseline_output_hash is None or candidate_output_hash is None:
+        return {
+            "status": "unavailable",
+            "reason": "output_content_hashes_not_supplied",
+        }
+    equal = baseline_output_hash == candidate_output_hash
+    if equal:
+        return {"status": "equal", "equal": True}
+    if baseline_manifest.deterministic_expected:
+        return {
+            "status": "deterministic_replay_discrepancy",
+            "equal": False,
+            "reason": "expected_deterministic_replay_differs_bitwise",
+        }
+    return {
+        "status": "different_bitwise_determinism_not_claimed",
+        "equal": False,
+    }
+
+
+def _numerical_comparison(
+    policy: dict[str, Any],
+    comparisons: dict[str, dict[str, float]],
+) -> dict[str, Any]:
+    if not comparisons:
+        return {"status": "unavailable", "reason": "numerical_comparisons_not_supplied"}
+    tolerances = policy.get("numerical_tolerances", {})
+    results: dict[str, Any] = {}
+    unavailable: list[str] = []
+    for metric, values in sorted(comparisons.items()):
+        tolerance = tolerances.get(metric)
+        if tolerance is None:
+            unavailable.append(metric)
+            results[metric] = {
+                "status": "unavailable",
+                "reason": "predeclared_tolerance_not_available",
+            }
+            continue
+        baseline = float(values["baseline"])
+        candidate = float(values["candidate"])
+        if not math.isfinite(baseline) or not math.isfinite(candidate):
+            raise ValueError("numerical replay comparisons require finite values")
+        difference = abs(candidate - baseline)
+        bounds: list[float] = []
+        if "absolute" in tolerance:
+            bounds.append(float(tolerance["absolute"]))
+        if "relative" in tolerance:
+            bounds.append(abs(baseline) * float(tolerance["relative"]))
+        allowed_difference = max(bounds)
+        results[metric] = {
+            "status": "equivalent" if difference <= allowed_difference else "different",
+            "baseline": baseline,
+            "candidate": candidate,
+            "absolute_difference": difference,
+            "allowed_difference": allowed_difference,
+            "tolerance": tolerance,
+        }
+    if unavailable:
+        return {
+            "status": "unavailable",
+            "reason": "one_or_more_metrics_lack_predeclared_tolerance",
+            "unavailable_metrics": unavailable,
+            "results": results,
+        }
+    return {
+        "status": (
+            "equivalent"
+            if all(result["status"] == "equivalent" for result in results.values())
+            else "different"
+        ),
+        "results": results,
+    }
 
 
 def _command(command: list[str], *, cwd: Path | None = None) -> str | None:

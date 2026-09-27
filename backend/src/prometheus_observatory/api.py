@@ -67,6 +67,7 @@ from .schemas import (
     CorpusCreate,
     CorpusRead,
     EpisodeGoalCreate,
+    ExecutionReplayComparisonCreate,
     ImportResult,
     ImportRunRead,
     KnowledgeEventCreate,
@@ -437,6 +438,28 @@ def get_analysis_run_executions(
 ) -> list[dict]:
     try:
         return ExecutionProvenanceService(session).attempts(run_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+
+
+@router.post("/analysis-runs/{run_id}/executions/compare")
+def compare_analysis_run_executions(
+    run_id: str,
+    request: ExecutionReplayComparisonCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return ExecutionProvenanceService(session).compare_attempts(
+            run_id,
+            baseline_attempt_id=request.baseline_attempt_id,
+            candidate_attempt_id=request.candidate_attempt_id,
+            baseline_output_hash=request.baseline_output_hash,
+            candidate_output_hash=request.candidate_output_hash,
+            numerical_comparisons={
+                metric: comparison.model_dump()
+                for metric, comparison in request.numerical_comparisons.items()
+            },
+        )
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
 

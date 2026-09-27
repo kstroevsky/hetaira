@@ -26,6 +26,21 @@ class MeasurementAnalysisPayloadResponse(BaseModel):
     validity_reports: dict[str, ValidityReport]
 
 
+class ExecutionNumericalComparison(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    baseline: float
+    candidate: float
+
+
+class ExecutionReplayComparisonCreate(BaseModel):
+    baseline_attempt_id: str = Field(min_length=1)
+    candidate_attempt_id: str = Field(min_length=1)
+    baseline_output_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    candidate_output_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    numerical_comparisons: dict[str, ExecutionNumericalComparison] = Field(default_factory=dict)
+
+
 class RecoveryThresholdSpec(BaseModel):
     operator: Literal["<=", ">="]
     value: float

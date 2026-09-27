@@ -340,16 +340,25 @@ def capability_inventory() -> CapabilityInventory:
             ),
             implementation_evidence=[
                 "execution_provenance.py",
-                "d5e6f7a8b9c0",
+                "models.py",
+                "alembic/versions/d5e6f7a8b9c0_add_execution_environment_provenance.py",
                 "GET /api/analysis-runs/{run_id}/executions",
+                "POST /api/analysis-runs/{run_id}/executions/compare",
             ],
             tests=["test_execution_provenance.py"],
             producer="hetaira.execution-environment-manifest.v1",
-            configuration="automatic run-attempt capture; explicit missing provenance",
+            configuration=(
+                "fresh immutable environment capture per attempt/resumption; dirty-tree content "
+                "identity; dependency/numeric/thread/hardware/runtime provenance with explicit "
+                "missing reasons; frozen per-method compatibility contracts; bitwise replay "
+                "reported separately from tolerance-based numerical equivalence; incompatible "
+                "environments require a separate execution while logical identity stays fixed; "
+                "legacy provenance remains explicitly unknown"
+            ),
             dependencies=["RUN-01-B1"],
             tranche="B",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,

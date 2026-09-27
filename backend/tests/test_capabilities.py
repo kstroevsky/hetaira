@@ -5,7 +5,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 34, "PARTIAL": 3}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 35, "PARTIAL": 2}
     feature_dependencies = next(record for record in inventory.children if record.id == "RUN-01-B1")
     assert feature_dependencies.implementation_state == "IMPLEMENTED"
     assert feature_dependencies.evaluation_state == "UNEVALUATED"
@@ -26,6 +26,14 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert population_provenance.promotion_state == "PROVISIONAL"
     assert "test_experimental_dynamics.py" in population_provenance.tests
     assert "historical legacy edges remain intact" in population_provenance.configuration
+    execution_provenance = next(
+        record for record in inventory.children if record.id == "RUN-04-B1"
+    )
+    assert execution_provenance.implementation_state == "IMPLEMENTED"
+    assert execution_provenance.evaluation_state == "UNEVALUATED"
+    assert execution_provenance.promotion_state == "PROVISIONAL"
+    assert "executions/compare" in " ".join(execution_provenance.implementation_evidence)
+    assert "bitwise replay" in execution_provenance.configuration
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.implementation_state == "IMPLEMENTED"

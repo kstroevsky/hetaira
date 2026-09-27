@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     event,
+    inspect,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.orm import Session as SASession
@@ -1904,6 +1905,23 @@ IMMUTABLE_MODELS = (
 @event.listens_for(SASession, "before_flush")
 def prevent_source_mutation(session: SASession, _flush_context: object, _instances: object) -> None:
     for item in session.dirty:
+        if isinstance(item, AnalysisExecutionAttempt):
+            state = inspect(item)
+            immutable_attempt_fields = (
+                "run_id",
+                "attempt_number",
+                "environment_manifest_id",
+                "started_at",
+                "environment_policy",
+            )
+            if any(
+                state.attrs[field].history.has_changes()
+                for field in immutable_attempt_fields
+            ):
+                raise ValueError(
+                    "AnalysisExecutionAttempt execution identity is immutable; "
+                    "create a new attempt instead"
+                )
         if isinstance(item, IMMUTABLE_MODELS) and session.is_modified(
             item, include_collections=False
         ):
@@ -1911,6 +1929,8 @@ def prevent_source_mutation(session: SASession, _flush_context: object, _instanc
                 f"{type(item).__name__} is immutable; create a derived revision instead"
             )
     for item in session.deleted:
+        if isinstance(item, AnalysisExecutionAttempt):
+            raise ValueError("AnalysisExecutionAttempt history cannot be deleted")
         if isinstance(item, IMMUTABLE_MODELS):
             raise ValueError(f"{type(item).__name__} is immutable and cannot be deleted")
     from .execution_provenance import synchronize_execution_provenance
