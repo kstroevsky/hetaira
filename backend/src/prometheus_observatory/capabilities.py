@@ -1263,12 +1263,16 @@ def capability_inventory() -> CapabilityInventory:
                 "SpecificationFamily",
                 "SpecificationEvaluation",
                 "GET /api/corpora/{corpus_id}/specification-families",
+                "negative_controls.py negative-control@0.1.0",
+                "POST /api/corpora/{corpus_id}/negative-controls",
+                "GET /api/corpora/{corpus_id}/negative-controls",
                 "semantic_state.py semantic-change-window-family@0.3.0",
                 "semantic_state.py semantic-window-boundary-family@0.1.0",
                 "RecoveryLabWorkbench.tsx",
             ],
             tests=[
                 "test_specification_families.py",
+                "test_negative_controls.py",
                 "test_semantic_state.py",
                 "RecoveryLabWorkbench.test.tsx",
             ],
@@ -1282,14 +1286,22 @@ def capability_inventory() -> CapabilityInventory:
                 "population source hash and legal shuffle blocks where required. SEM-01 registers "
                 "adjacent-month, calendar-quarter and explicitly predeclared rolling/occurrence-"
                 "balanced members under one frozen boundary-family identity; unavailable optional "
-                "members remain explicit and never become automatic fallbacks. Generic negative-"
-                "control binding is enforced, while production placebo-transform execution remains "
-                "an unfinished LAB-02 requirement."
+                "members remain explicit and never become automatic fallbacks. "
+                "negative-control@0.1.0 materializes immutable control runs on a verified complete "
+                "snapshot population: future-to-past exposure is executable for both knowledge "
+                "uptake and target-aware stance, unrelated-concept uptake requires explicitly "
+                "predeclared identity pairs, dyad shuffle binds the production legal "
+                "receiver-label null, and pseudo-reply targets bind the production event-time "
+                "eligible-receiver null. Topic shuffle remains explicitly unavailable until "
+                "versioned per-message "
+                "topic assignments and legal shuffle blocks exist; time-reversed point-process "
+                "controls remain explicitly unavailable until a fitted timing model exists. No "
+                "universal placebo pass/fail threshold is invented; outcomes remain diagnostic."
             ),
             dependencies=["LAB-01-D1", "SEM-01-D1"],
             tranche="D",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,

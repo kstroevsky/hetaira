@@ -41,6 +41,7 @@ from .models import (
     ReferencePromotionManifest,
     SplitUnitPolicy,
 )
+from .negative_controls import NegativeControlService
 from .network_sequence import NetworkSequenceService
 from .object_store import ContentAddressedStore
 from .observation import ObservationCompletenessService
@@ -75,6 +76,7 @@ from .schemas import (
     MeasurementAnalysisPayloadResponse,
     MessageListItem,
     MicroscopeResponse,
+    NegativeControlRunCreate,
     NetworkSequenceRunCreate,
     ObservationArtifactsRead,
     ObservationProfilesCreate,
@@ -347,6 +349,47 @@ def evaluate_specification_family(
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/negative-controls",
+    response_model=AnalysisPayloadResponse,
+    status_code=201,
+)
+def execute_negative_control(
+    corpus_id: str,
+    payload: NegativeControlRunCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        artifact = NegativeControlService(session).execute(
+            corpus_id,
+            baseline_run_id=payload.baseline_run_id,
+            population_manifest_id=payload.population_manifest_id,
+            control_type=payload.control_type,
+            parameters=payload.parameters,
+        )
+        return _artifact_response(artifact, session)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get(
+    "/corpora/{corpus_id}/negative-controls",
+    response_model=AnalysisPayloadResponse,
+)
+def get_negative_control(
+    corpus_id: str,
+    run_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        artifact = NegativeControlService(session).artifact(corpus_id, run_id=run_id)
+        return _artifact_response(artifact, session)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
 
 
 @router.get("/corpora/{corpus_id}/analysis-preflight/{run_type}")

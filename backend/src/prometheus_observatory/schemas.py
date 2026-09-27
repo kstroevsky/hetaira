@@ -240,6 +240,20 @@ class KnowledgeFlowRunCreate(BaseModel):
     outcome_run_id: str | None = None
 
 
+class NegativeControlRunCreate(BaseModel):
+    baseline_run_id: str = Field(min_length=1)
+    population_manifest_id: str = Field(min_length=1)
+    control_type: Literal[
+        "temporal_reversal",
+        "dyad_shuffle",
+        "topic_shuffle",
+        "unrelated_concept_uptake",
+        "pseudo_reply_target",
+        "time_reversed_point_process",
+    ]
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+
 class KnowledgeEventCreate(BaseModel):
     run_id: str = Field(min_length=1)
     event_type: Literal[

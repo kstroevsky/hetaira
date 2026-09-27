@@ -59,6 +59,16 @@ PROFILES: dict[str, ResourceProfile] = {
     "stance-trajectories": SMALL_N_PROFILE,
     "outcome-events": SMALL_N_PROFILE,
     "knowledge-flow": SMALL_N_PROFILE,
+    "negative-control": ResourceProfile(
+        execution_class=ExecutionClass.SMALL_N_RESEARCH,
+        peak_memory_strategy=(
+            "Negative controls consume a frozen population manifest and either a bounded set of "
+            "knowledge events or an already-materialized production control artifact."
+        ),
+        output_rows_per_input_estimate=2,
+        bounded_state={},
+        requires_explicit_effective_input=True,
+    ),
     "specification-family-evaluation": ResourceProfile(
         execution_class=ExecutionClass.SMALL_N_RESEARCH,
         peak_memory_strategy=(
