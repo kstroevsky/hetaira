@@ -115,6 +115,7 @@ def test_every_analysis_run_type_has_a_resource_profile() -> None:
         "conversation-graph",
         "linguistic-analysis",
         "reasoning-graph",
+        "semantic-identity",
         "interaction-dynamics",
         "semantic-state-dynamics",
         "network-sequence-dynamics",

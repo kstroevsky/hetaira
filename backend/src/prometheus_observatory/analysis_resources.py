@@ -48,6 +48,7 @@ PROFILES: dict[str, ResourceProfile] = {
     ),
     "deterministic-foundation": SMALL_N_PROFILE,
     "reasoning-graph": SMALL_N_PROFILE,
+    "semantic-identity": SMALL_N_PROFILE,
     "interaction-dynamics": SMALL_N_PROFILE,
     "semantic-state-dynamics": SMALL_N_PROFILE,
     "network-sequence-dynamics": SMALL_N_PROFILE,

@@ -32,6 +32,50 @@ class AnnotationStatus(StrEnum):
     SUPERSEDED = "superseded"
 
 
+class SemanticIdentityLevel(StrEnum):
+    EXACT_IDENTITY = "EXACT_IDENTITY"
+    REVIEWED_SEMANTIC_IDENTITY = "REVIEWED_SEMANTIC_IDENTITY"
+    PROVISIONAL_SEMANTIC_NEIGHBORHOOD = "PROVISIONAL_SEMANTIC_NEIGHBORHOOD"
+
+
+class SemanticRelationType(StrEnum):
+    SEMANTICALLY_EQUIVALENT = "SEMANTICALLY_EQUIVALENT"
+    REFINES = "REFINES"
+    SPECIALIZES = "SPECIALIZES"
+    REVISES = "REVISES"
+    CONTRADICTS = "CONTRADICTS"
+    RELATED = "RELATED"
+
+
+class SemanticIdentityReference(BaseModel):
+    identity_level: SemanticIdentityLevel
+    cluster_id: str | None = None
+    cluster_key: str | None = None
+    cluster_version: int | None = Field(default=None, ge=1)
+    identity_key_version: str
+    exact_identity_key: str | None = None
+    validation_status: str
+
+    @model_validator(mode="after")
+    def validate_cluster_reference(self) -> SemanticIdentityReference:
+        cluster_fields = (self.cluster_id, self.cluster_key, self.cluster_version)
+        if any(value is not None for value in cluster_fields) and not all(
+            value is not None for value in cluster_fields
+        ):
+            raise ValueError("cluster identity must include id, key, and version together")
+        if (
+            self.identity_level == SemanticIdentityLevel.EXACT_IDENTITY
+            and self.exact_identity_key is None
+        ):
+            raise ValueError("exact identity references require an exact identity key")
+        if (
+            self.identity_level == SemanticIdentityLevel.PROVISIONAL_SEMANTIC_NEIGHBORHOOD
+            and self.cluster_id is not None
+        ):
+            raise ValueError("provisional semantic neighborhoods cannot be accepted clusters")
+        return self
+
+
 class PrivacyPolicy(StrEnum):
     LOCAL_ONLY = "LOCAL_ONLY"
     API_PSEUDONYMIZED_MINIMAL = "API_PSEUDONYMIZED_MINIMAL"

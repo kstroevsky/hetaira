@@ -1497,6 +1497,7 @@ IMMUTABLE_MODELS = (
     RecoveryReport,
     SpecificationFamily,
     SpecificationEvaluation,
+    PropositionMention,
     ConceptMention,
     SemanticIdentityCandidate,
     SemanticIdentityReview,
