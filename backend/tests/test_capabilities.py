@@ -5,13 +5,13 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 6, "PARTIAL": 28}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 7, "PARTIAL": 27}
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.implementation_state == "PARTIAL"
     assert survival.evaluation_state == "REFERENCE_EVALUATED"
     assert survival.promotion_state == "PROVISIONAL"
-    assert survival.producer == "interaction-dynamics@0.8.0"
+    assert survival.producer == "interaction-dynamics@0.9.0"
     reply_evidence = next(record for record in inventory.children if record.id == "FIX-01-A")
     assert reply_evidence.implementation_state == "IMPLEMENTED"
     assert reply_evidence.evaluation_state == "REFERENCE_EVALUATED"
@@ -23,8 +23,9 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert argument_abstention.producer == "argument-relation-rules@0.4.0"
     coordination = next(record for record in inventory.children if record.id == "FIX-04-C1")
     assert coordination.tranche == "C"
-    assert coordination.implementation_state == "PARTIAL"
+    assert coordination.implementation_state == "IMPLEMENTED"
     assert coordination.evaluation_state == "UNEVALUATED"
+    assert coordination.producer == "interaction-dynamics@0.9.0"
     null_worlds = next(record for record in inventory.children if record.id == "STAT-01-C1")
     assert null_worlds.tranche == "C"
     assert null_worlds.implementation_state == "PARTIAL"

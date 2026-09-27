@@ -9,12 +9,17 @@ afterEach(() => cleanup())
 
 it('renders coordination, censoring, relational-event gates, and full diagnostics', async () => {
   const payload = {
-    run: { id: 'run', snapshot_id: 'snapshot', status: 'completed', progress: 1, configuration: { analysis_version: 'interaction-dynamics@0.8.0' } },
+    run: { id: 'run', snapshot_id: 'snapshot', status: 'completed', progress: 1, configuration: { analysis_version: 'interaction-dynamics@0.9.0' } },
     measurements: {
+      'retrospective-whole-snapshot-coordination@0.1.0': {
+        estimate: [{ initiator_id: 'participant-a', responder_id: 'participant-b', events: 1, raw_reply_similarity: 0.7, whole_snapshot_baseline_similarity: 0.6, accommodation_delta: 0.1, lower: null, upper: null, interval_status: 'unavailable', interval_reason: 'legacy_retrospective_artifact_no_inferential_interval' }],
+        sample_size: 1, denominator: 1, uncertainty: { status: 'unavailable', method: null, reason: 'legacy_retrospective_artifact_no_inferential_interval' }, missingness: {}, controls: ['snapshot baseline'],
+        retrospective: true, uses_future_data_relative_to_event: true, baseline_scope: 'all_snapshot_messages_by_responder_across_conversations', baseline_includes_evaluated_reply: true, baseline_may_include_post_event_messages: true,
+      },
       'directional-coordination@0.3.0': {
-        estimate: [{ initiator_id: 'participant-a', responder_id: 'participant-b', events: 1, raw_reply_similarity: 0.7, pre_event_baseline_similarity: 0.5, accommodation_delta: 0.2, matched_adjusted_delta: 0.1, matched_events: 1, matching_coverage: 1, episode_cluster_count: 1, conversation_cluster_count: 1, lower: null, upper: null, interval_status: 'unavailable', interval_reason: 'fewer_than_2_episode_clusters', interval_method: 'episode_cluster_bootstrap_percentile' }],
+        estimate: [{ initiator_id: 'participant-a', responder_id: 'participant-b', events: 1, raw_reply_similarity: 0.7, pre_event_baseline_similarity: 0.5, accommodation_delta: 0.2, matched_adjusted_delta: 0.1, matched_events: 1, matching_coverage: 1, matched_control_status: 'available', matched_control_unavailable_reasons: {}, episode_cluster_count: 1, conversation_cluster_count: 1, lower: null, upper: null, interval_status: 'unavailable', interval_reason: 'fewer_than_2_episode_clusters', interval_method: 'episode_cluster_bootstrap_percentile' }],
         sample_size: 1, denominator: 1, uncertainty: { status: 'unavailable', method: 'episode_cluster_bootstrap_percentile' }, missingness: {}, controls: ['baseline'],
-        matching: { matched_events: 1, eligible_events: 1, coverage: 1, time_policy: 'nearest', reply_policy: 'exclude replies', dialogue_act_dependency: {}, topic_dependency: {} },
+        matching: { matched_events: 1, eligible_events: 1, coverage: 1, time_policy: 'nearest', reply_policy: 'exclude replies', dialogue_act_dependency: {}, topic_dependency: {}, unavailable_control_reasons: {} },
         cluster_design: {}, sensitivity: {}, configuration: {},
       },
       'response-survival@0.5.0': {
@@ -69,6 +74,7 @@ it('renders coordination, censoring, relational-event gates, and full diagnostic
   expect(await screen.findByText('Направленная языковая координация')).toBeVisible()
   expect(screen.getByText(/pre-event Δ 0.200 · interval unavailable: fewer_than_2_episode_clusters · matched Δ 0.100/)).toBeVisible()
   expect(screen.getByText(/matched controls 1\/1 · coverage 100%/)).toBeVisible()
+  expect(screen.getByText(/legacy whole-snapshot artifact · retrospective only/)).toBeVisible()
   expect(screen.getByText(/median unavailable: survival_did_not_reach_half/)).toBeVisible()
   expect(screen.getByText(/S\(t\) 0.500 \[0.200, 0.800\]/)).toBeVisible()
   expect(screen.getByText('Все сообщения')).toBeVisible()
@@ -80,5 +86,5 @@ it('renders coordination, censoring, relational-event gates, and full diagnostic
   expect(screen.getByText(/reviewed_edges: unavailable · endpoint_specific_review_contract_not_available/)).toBeVisible()
   expect(screen.getByText('Валидность: предварительная')).toBeVisible()
   fireEvent.click(screen.getByText('Полный технический результат'))
-  expect(screen.getByText(/interaction-dynamics@0.8.0/)).toBeVisible()
+  expect(screen.getByText(/interaction-dynamics@0.9.0/)).toBeVisible()
 })

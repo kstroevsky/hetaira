@@ -377,11 +377,11 @@ def capability_inventory() -> CapabilityInventory:
                 "survival populations with explicit annotation dependencies."
             ),
             implementation_evidence=[
-                "interaction_dynamics.py@0.8.0",
+                "interaction_dynamics.py@0.9.0",
                 "InteractionDynamicsWorkbench.tsx",
             ],
             tests=["test_interaction_dynamics.py", "InteractionDynamicsWorkbench.test.tsx"],
-            producer="interaction-dynamics@0.8.0",
+            producer="interaction-dynamics@0.9.0",
             configuration=(
                 "source-native explicit-reply endpoint; minutes; event-before-censor ties; "
                 "explicit S=0/S=1 interval unavailability; explicit attained/unattained median "
@@ -409,20 +409,22 @@ def capability_inventory() -> CapabilityInventory:
                 "from frozen episode clusters."
             ),
             implementation_evidence=[
-                "interaction_dynamics.py@0.6.0",
+                "interaction_dynamics.py@0.9.0",
                 "InteractionDynamicsWorkbench.tsx",
             ],
             tests=["test_interaction_dynamics.py", "InteractionDynamicsWorkbench.test.tsx"],
-            producer="interaction-dynamics@0.6.0",
+            producer="interaction-dynamics@0.9.0",
             configuration=(
                 "all strict-prior same-conversation responder history; minimum one prior message; "
                 "nearest responder non-reply strictly before target; pinned dialogue-act match "
-                "when available; typed unavailable topic control; frozen episode cluster bootstrap"
+                "when available; typed unavailable topic control; frozen episode cluster "
+                "bootstrap; legacy whole-snapshot accommodation retained as an explicitly "
+                "retrospective artifact"
             ),
             dependencies=["RUN-02-B1"],
             tranche="C",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.BASELINE,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,

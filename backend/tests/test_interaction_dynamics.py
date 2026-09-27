@@ -192,6 +192,17 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
     assert coordination["matching"]["topic_dependency"]["reason"] == (
         "pinned_as_of_topic_annotation_dependency_not_available"
     )
+    retrospective = result["measurements"]["retrospective-whole-snapshot-coordination@0.1.0"]
+    assert retrospective["temporal_scope"] == run.configuration["temporal_scope"]
+    assert retrospective["retrospective"] is True
+    assert retrospective["uses_future_data_relative_to_event"] is True
+    assert retrospective["baseline_includes_evaluated_reply"] is True
+    assert retrospective["baseline_may_include_post_event_messages"] is True
+    assert retrospective["uncertainty"] == {
+        "status": "unavailable",
+        "method": None,
+        "reason": "legacy_retrospective_artifact_no_inferential_interval",
+    }
     survival = result["measurements"]["response-survival@0.5.0"]
     assert survival["temporal_scope"] == run.configuration["temporal_scope"]
     assert survival["numerator"] == 0
@@ -280,7 +291,7 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
                 )
             )
         )
-        == 3
+        == 4
     )
 
 
@@ -630,6 +641,9 @@ def test_coordination_is_prefix_invariant_when_future_messages_are_appended(
     first = service.result(corpus.id, run_id=first_run.id)[
         "measurements"
     ]["directional-coordination@0.3.0"]
+    first_retrospective = service.result(corpus.id, run_id=first_run.id)["measurements"][
+        "retrospective-whole-snapshot-coordination@0.1.0"
+    ]
 
     appended = [
         *prefix_messages,
@@ -647,6 +661,9 @@ def test_coordination_is_prefix_invariant_when_future_messages_are_appended(
     second = service.result(corpus.id, run_id=second_run.id)[
         "measurements"
     ]["directional-coordination@0.3.0"]
+    second_retrospective = service.result(corpus.id, run_id=second_run.id)["measurements"][
+        "retrospective-whole-snapshot-coordination@0.1.0"
+    ]
 
     assert first_import.snapshot_id != second_import.snapshot_id
     assert first["sample_size"] == 1
@@ -658,6 +675,47 @@ def test_coordination_is_prefix_invariant_when_future_messages_are_appended(
     assert first["estimate"][0]["interval_status"] == "unavailable"
     assert first["estimate"][0]["interval_reason"] == "fewer_than_2_episode_clusters"
     assert first["uncertainty"]["reason"] == "no_dyad_has_sufficient_episode_clusters"
+    assert first_retrospective["uses_future_data_relative_to_event"] is True
+    assert first_retrospective["estimate"] != second_retrospective["estimate"]
+    assert first_retrospective["estimate"][0]["interval_status"] == "unavailable"
+    assert first_retrospective["estimate"][0]["lower"] is None
+    assert first_retrospective["estimate"][0]["upper"] is None
+
+
+def test_coordination_reports_why_a_pre_event_control_cannot_be_matched() -> None:
+    target_at = datetime(2026, 1, 1, 10, 0, tzinfo=UTC)
+    target = {
+        "id": "target",
+        "conversation_id": "conversation",
+        "sender_id": "a",
+        "sent_at": target_at,
+        "text": "Какой вариант выберем?",
+    }
+    messages = {
+        "candidate": {
+            "id": "candidate",
+            "conversation_id": "conversation",
+            "sender_id": "b",
+            "sent_at": target_at - timedelta(minutes=1),
+            "text": "Это утверждение.",
+        },
+        "target": target,
+    }
+
+    matched, reason = InteractionDynamicsService._matched_nonresponse(
+        messages,
+        target=target,
+        responder_id="b",
+        explicit_reply_source_ids=set(),
+        dialogue_acts={
+            "target": frozenset({"QUESTION"}),
+            "candidate": frozenset({"STATEMENT"}),
+        },
+        dialogue_act_dependency={"status": "resolved"},
+    )
+
+    assert matched is None
+    assert reason == "no_pre_event_dialogue_act_match"
 
 
 def test_coordination_matches_pre_target_controls_and_bootstraps_complete_episodes(
@@ -758,6 +816,8 @@ def test_coordination_matches_pre_target_controls_and_bootstraps_complete_episod
     assert estimate["events"] == 2
     assert estimate["matched_events"] == 2
     assert estimate["matching_coverage"] == 1
+    assert estimate["matched_control_status"] == "available"
+    assert estimate["matched_control_unavailable_reasons"] == {}
     assert estimate["episode_cluster_count"] == 2
     assert estimate["conversation_cluster_count"] == 1
     assert estimate["raw_reply_similarity"] is not None
@@ -769,6 +829,7 @@ def test_coordination_matches_pre_target_controls_and_bootstraps_complete_episod
     assert estimate["upper"] is not None
     assert estimate["lower"] < estimate["upper"]
     assert coordination["uncertainty"]["status"] == "available"
+    assert coordination["matching"]["unavailable_control_reasons"] == {}
     assert coordination["cluster_design"]["segmentation_run_id"] == dependencies[
         "segmentation"
     ]["run_id"]

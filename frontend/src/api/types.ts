@@ -1460,6 +1460,30 @@ export type ExperimentalDynamicsArtifact = {
 export type InteractionDynamicsArtifact = {
   run: { id: string; snapshot_id: string; status: string; progress: number; configuration: Record<string, unknown> }
   measurements: {
+    'retrospective-whole-snapshot-coordination@0.1.0'?: {
+      estimate: Array<{
+        initiator_id: string
+        responder_id: string
+        events: number
+        raw_reply_similarity: number
+        whole_snapshot_baseline_similarity: number
+        accommodation_delta: number
+        lower: null
+        upper: null
+        interval_status: 'unavailable'
+        interval_reason: string
+      }>
+      sample_size: number
+      denominator: number
+      uncertainty: Record<string, unknown>
+      missingness: Record<string, number>
+      controls: string[]
+      retrospective: true
+      uses_future_data_relative_to_event: true
+      baseline_scope: string
+      baseline_includes_evaluated_reply: true
+      baseline_may_include_post_event_messages: true
+    }
     'directional-coordination@0.1.0'?: {
       estimate: Array<{ initiator_id: string; responder_id: string; events: number; accommodation_delta: number; lower: number; upper: number }>
       sample_size: number
@@ -1487,6 +1511,8 @@ export type InteractionDynamicsArtifact = {
         matched_adjusted_delta: number | null
         matched_events: number
         matching_coverage: number
+        matched_control_status: 'available' | 'partial' | 'unavailable'
+        matched_control_unavailable_reasons: Record<string, number>
         episode_cluster_count: number
         conversation_cluster_count: number
         lower: number | null
@@ -1507,6 +1533,7 @@ export type InteractionDynamicsArtifact = {
         reply_policy: string
         dialogue_act_dependency: Record<string, unknown>
         topic_dependency: Record<string, unknown>
+        unavailable_control_reasons: Record<string, number>
       }
       cluster_design: Record<string, unknown>
       sensitivity: Record<string, unknown>

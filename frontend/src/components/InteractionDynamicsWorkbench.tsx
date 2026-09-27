@@ -28,6 +28,7 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
   )
   if (!query.data) return <main className="interaction-empty">Загружаем динамику…</main>
   const data = query.data
+  const retrospectiveCoordination = data.measurements['retrospective-whole-snapshot-coordination@0.1.0']
   const coordinationV3 = data.measurements['directional-coordination@0.3.0']
   const coordination = coordinationV3
     ?? data.measurements['directional-coordination@0.2.0']
@@ -72,6 +73,10 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
           {coordinationV3 ? <small>
             matched controls {coordinationV3.matching.matched_events}/{coordinationV3.matching.eligible_events}
             {' · '}coverage {(coordinationV3.matching.coverage * 100).toFixed(0)}%
+          </small> : null}
+          {retrospectiveCoordination ? <small>
+            legacy whole-snapshot artifact · retrospective only · baseline may use the evaluated reply
+            {' and '}messages observed later in the snapshot
           </small> : null}
         </article>
         <article>

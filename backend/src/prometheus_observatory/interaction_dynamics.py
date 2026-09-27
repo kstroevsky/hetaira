@@ -57,8 +57,9 @@ from .populations import PopulationExclusion, PopulationManifestService, Populat
 from .segmentation import SnapshotSegmentationService
 from .validity import provisional_validity_report, resolved_validity_report
 
-ANALYSIS_VERSION = "interaction-dynamics@0.8.0"
+ANALYSIS_VERSION = "interaction-dynamics@0.9.0"
 SURVIVAL_DEFINITION = "response-survival@0.5.0"
+RETROSPECTIVE_COORDINATION_DEFINITION = "retrospective-whole-snapshot-coordination@0.1.0"
 COORDINATION_CONFIGURATION: dict[str, Any] = {
     "version": "pre-event-matched-coordination-v1",
     "history_lookback": "all_strict_prior_same_conversation_history",
@@ -177,6 +178,10 @@ class InteractionDynamicsService:
         events = self._events(snapshot.id, messages)
         risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
         outputs = {
+            RETROSPECTIVE_COORDINATION_DEFINITION: self._retrospective_coordination(
+                messages,
+                events,
+            ),
             "directional-coordination@0.3.0": self._coordination(
                 messages,
                 events,
@@ -215,6 +220,7 @@ class InteractionDynamicsService:
             source_availability,
             computed_at=computed_at,
         )
+        outputs[RETROSPECTIVE_COORDINATION_DEFINITION]["temporal_scope"] = aggregate_scope
         outputs["directional-coordination@0.3.0"]["temporal_scope"] = aggregate_scope
         outputs[SURVIVAL_DEFINITION]["temporal_scope"] = aggregate_scope
         outputs["relational-event-choice@0.3.0"]["temporal_scope"] = fitted_scope
@@ -638,7 +644,7 @@ class InteractionDynamicsService:
             target_style, reply_style = self._style(target["text"]), self._style(reply["text"])
             reply_similarity = self._similarity(target_style, reply_style)
             baseline_similarity = self._similarity(target_style, baseline_vector)
-            matched = self._matched_nonresponse(
+            matched, matched_reason = self._matched_nonresponse(
                 messages,
                 target=target,
                 responder_id=reply["sender_id"],
@@ -652,7 +658,7 @@ class InteractionDynamicsService:
                 else None
             )
             if matched is None:
-                matching_missingness["no_pre_event_matched_nonresponse"] += 1
+                matching_missingness[matched_reason or "no_pre_event_matched_nonresponse"] += 1
             episode = episode_by_message.get(reply["id"])
             if episode is None:
                 excluded["missing_frozen_episode_membership"] += 1
@@ -669,6 +675,8 @@ class InteractionDynamicsService:
                         else None
                     ),
                     "matched_message_id": matched["id"] if matched is not None else None,
+                    "matched_control_status": "available" if matched is not None else "unavailable",
+                    "matched_control_reason": matched_reason,
                     "conversation_id": reply["conversation_id"],
                     "episode_id": episode,
                 }
@@ -706,6 +714,20 @@ class InteractionDynamicsService:
                     ),
                     "matched_events": len(matched_values),
                     "matching_coverage": len(matched_values) / len(rows),
+                    "matched_control_status": (
+                        "available"
+                        if len(matched_values) == len(rows)
+                        else "partial"
+                        if matched_values
+                        else "unavailable"
+                    ),
+                    "matched_control_unavailable_reasons": dict(
+                        Counter(
+                            str(row["matched_control_reason"])
+                            for row in rows
+                            if row["matched_control_reason"] is not None
+                        )
+                    ),
                     "episode_cluster_count": len({row["episode_id"] for row in rows}),
                     "conversation_cluster_count": len(
                         {row["conversation_id"] for row in rows}
@@ -755,6 +777,7 @@ class InteractionDynamicsService:
                 "reply_policy": COORDINATION_CONFIGURATION["matched_control_reply_policy"],
                 "dialogue_act_dependency": dependencies["dialogue_act"],
                 "topic_dependency": dependencies["topic"],
+                "unavailable_control_reasons": dict(matching_missingness),
             },
             "cluster_design": {
                 "segmentation_run_id": segmentation_run.id,
@@ -789,6 +812,100 @@ class InteractionDynamicsService:
                 "length",
             ],
             "configuration": COORDINATION_CONFIGURATION,
+        }
+
+    def _retrospective_coordination(
+        self,
+        messages: dict[str, dict[str, Any]],
+        events: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        vectors_by_sender: dict[str, list[dict[str, float]]] = defaultdict(list)
+        for message in messages.values():
+            if message["sender_id"] and message["text"]:
+                vectors_by_sender[message["sender_id"]].append(self._style(message["text"]))
+        baselines = {
+            sender: self._mean_vectors(vectors)
+            for sender, vectors in vectors_by_sender.items()
+            if vectors
+        }
+        by_pair: dict[tuple[str, str], list[dict[str, float]]] = defaultdict(list)
+        excluded = Counter()
+        for event in events:
+            reply, target = event["source"], event["target"]
+            if not reply["sender_id"] or not target["sender_id"]:
+                excluded["missing_sender"] += 1
+                continue
+            if reply["sender_id"] == target["sender_id"]:
+                excluded["self_reply"] += 1
+                continue
+            baseline_vector = baselines.get(reply["sender_id"])
+            if baseline_vector is None:
+                excluded["missing_responder_snapshot_baseline"] += 1
+                continue
+            target_style = self._style(target["text"])
+            reply_similarity = self._similarity(target_style, self._style(reply["text"]))
+            baseline_similarity = self._similarity(target_style, baseline_vector)
+            by_pair[(target["sender_id"], reply["sender_id"])].append(
+                {
+                    "reply_similarity": reply_similarity,
+                    "baseline_similarity": baseline_similarity,
+                    "accommodation_delta": reply_similarity - baseline_similarity,
+                }
+            )
+        estimates = []
+        for (initiator, responder), rows in sorted(by_pair.items()):
+            estimates.append(
+                {
+                    "initiator_id": initiator,
+                    "responder_id": responder,
+                    "events": len(rows),
+                    "raw_reply_similarity": sum(row["reply_similarity"] for row in rows)
+                    / len(rows),
+                    "whole_snapshot_baseline_similarity": sum(
+                        row["baseline_similarity"] for row in rows
+                    )
+                    / len(rows),
+                    "accommodation_delta": sum(
+                        row["accommodation_delta"] for row in rows
+                    )
+                    / len(rows),
+                    "lower": None,
+                    "upper": None,
+                    "interval_status": "unavailable",
+                    "interval_reason": "legacy_retrospective_artifact_no_inferential_interval",
+                }
+            )
+        return {
+            "estimate": estimates,
+            "sample_size": sum(len(rows) for rows in by_pair.values()),
+            "denominator": len(events),
+            "numerator": None,
+            "uncertainty": {
+                "status": "unavailable",
+                "method": None,
+                "reason": "legacy_retrospective_artifact_no_inferential_interval",
+            },
+            "missingness": dict(excluded),
+            "controls": [
+                "responder_whole_snapshot_baseline",
+                "ordered_pair",
+                "immediately_replied_message",
+            ],
+            "null_model": None,
+            "causal_status": "retrospective_descriptive",
+            "retrospective": True,
+            "uses_future_data_relative_to_event": True,
+            "baseline_scope": "all_snapshot_messages_by_responder_across_conversations",
+            "baseline_includes_evaluated_reply": True,
+            "baseline_may_include_post_event_messages": True,
+            "feature_inventory": [
+                "function_words",
+                "pronouns",
+                "particles",
+                "punctuation",
+                "emoji",
+                "length",
+            ],
         }
 
     def _episode_membership(self, segmentation_run_id: str) -> dict[str, str]:
@@ -834,10 +951,13 @@ class InteractionDynamicsService:
         explicit_reply_source_ids: set[str],
         dialogue_acts: dict[str, frozenset[str]],
         dialogue_act_dependency: dict[str, Any],
-    ) -> dict[str, Any] | None:
+    ) -> tuple[dict[str, Any] | None, str | None]:
         target_acts = dialogue_acts.get(target["id"])
         require_dialogue_act = dialogue_act_dependency.get("status") == "resolved"
+        if require_dialogue_act and target_acts is None:
+            return None, "target_dialogue_act_unavailable"
         candidates = []
+        pre_event_nonresponses = 0
         for message in messages.values():
             if (
                 message["conversation_id"] != target["conversation_id"]
@@ -847,14 +967,17 @@ class InteractionDynamicsService:
                 or message["id"] in explicit_reply_source_ids
             ):
                 continue
+            pre_event_nonresponses += 1
             if require_dialogue_act:
                 candidate_acts = dialogue_acts.get(message["id"])
                 if target_acts is None or candidate_acts != target_acts:
                     continue
             candidates.append(message)
         if not candidates:
-            return None
-        return max(candidates, key=lambda item: (item["sent_at"], item["id"]))
+            if require_dialogue_act and pre_event_nonresponses:
+                return None, "no_pre_event_dialogue_act_match"
+            return None, "no_pre_event_responder_nonresponse"
+        return max(candidates, key=lambda item: (item["sent_at"], item["id"])), None
 
     @staticmethod
     def _episode_cluster_interval(
@@ -1679,6 +1802,10 @@ class InteractionDynamicsService:
             "emoji": len(EMOJI.findall(text)) / max(len(text), 1),
             "length": min(len(words), 100) / 100,
         }
+
+    @staticmethod
+    def _mean_vectors(vectors: list[dict[str, float]]) -> dict[str, float]:
+        return {key: sum(item[key] for item in vectors) / len(vectors) for key in vectors[0]}
 
     @staticmethod
     def _similarity(left: dict[str, float], right: dict[str, float]) -> float:
