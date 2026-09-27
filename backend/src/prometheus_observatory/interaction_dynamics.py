@@ -58,7 +58,8 @@ from .populations import PopulationExclusion, PopulationManifestService, Populat
 from .segmentation import SnapshotSegmentationService
 from .validity import provisional_validity_report, resolved_validity_report
 
-ANALYSIS_VERSION = "interaction-dynamics@0.11.0"
+ANALYSIS_VERSION = "interaction-dynamics@0.12.0"
+EXPLICIT_REPLY_POPULATION_SELECTOR_VERSION = "interaction-explicit-reply-population@1"
 SURVIVAL_DEFINITION = "response-survival@0.6.0"
 RETROSPECTIVE_COORDINATION_DEFINITION = "retrospective-whole-snapshot-coordination@0.1.0"
 COORDINATION_CONFIGURATION: dict[str, Any] = {
@@ -123,6 +124,30 @@ class InteractionDynamicsService:
         coordination_dependencies = self._coordination_dependencies(snapshot.id, segmentation_run)
         survival_population_dependencies = self._survival_population_dependencies(snapshot.id)
         reply_uncertainty_dependency = self._reply_uncertainty_dependency(snapshot.id)
+        messages = self._messages(snapshot.id)
+        events = self._events(snapshot.id, messages)
+        population_service = self._population_service()
+        event_population = population_service.commit(
+            snapshot_id=snapshot.id,
+            selector="interaction_dynamics_explicit_reply_relations",
+            selector_version=EXPLICIT_REPLY_POPULATION_SELECTOR_VERSION,
+            members=[
+                PopulationMember(
+                    object_type="response_relation",
+                    object_id=event["relation_id"],
+                    conversation_id=event["source"]["conversation_id"],
+                )
+                for event in events
+            ],
+            exclusions=[],
+            resolved_dependency_runs={},
+            selector_metadata={
+                "relation_type": "REPLIES_TO",
+                "explicit": True,
+                "event_source": "source_native",
+            },
+        )
+        event_population_dependency = population_service.payload(event_population.id)
         population_dependency_fingerprint = json.dumps(
             survival_population_dependencies,
             sort_keys=True,
@@ -137,6 +162,7 @@ class InteractionDynamicsService:
             (
                 f"{snapshot.id}:{snapshot.manifest_hash}:{ANALYSIS_VERSION}:explicit-replies:"
                 f"{opportunity_set.content_hash}:"
+                f"{event_population.content_hash}:"
                 f"{population_dependency_fingerprint}:"
                 f"{json.dumps(coordination_dependencies, sort_keys=True, separators=(',', ':'))}:"
                 f"{reply_uncertainty_fingerprint}:"
@@ -169,6 +195,7 @@ class InteractionDynamicsService:
             configuration={
                 "analysis_version": ANALYSIS_VERSION,
                 "event_source": "source_native_REPLIES_TO_only",
+                "event_population_manifest": event_population_dependency,
                 "opportunity_set_id": opportunity_set.id,
                 "opportunity_set_hash": opportunity_set.content_hash,
                 "opportunity_policy": opportunity_set.configuration,
@@ -185,8 +212,6 @@ class InteractionDynamicsService:
         )
         self.session.add(run)
         self.session.flush()
-        messages = self._messages(snapshot.id)
-        events = self._events(snapshot.id, messages)
         risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
         outputs = {
             RETROSPECTIVE_COORDINATION_DEFINITION: self._retrospective_coordination(
@@ -242,7 +267,13 @@ class InteractionDynamicsService:
             "snapshot_fit_temporal_scope": fitted_scope,
         }
         for definition_id, payload in outputs.items():
-            self._persist(run, corpus_id, definition_id, payload, events)
+            self._persist(
+                run,
+                corpus_id,
+                definition_id,
+                payload,
+                event_population.id,
+            )
         run.status = "completed"
         run.progress = 1
         run.completed_at = datetime.now(UTC)
@@ -543,7 +574,7 @@ class InteractionDynamicsService:
     ) -> list[dict[str, Any]]:
         source_membership = aliased(SnapshotMessageRevision)
         target_membership = aliased(SnapshotMessageRevision)
-        return [
+        events = [
             {
                 "relation_id": relation.id,
                 "source": messages[relation.source_message_id],
@@ -568,6 +599,15 @@ class InteractionDynamicsService:
             )
             if relation.source_message_id in messages and relation.target_message_id in messages
         ]
+        return sorted(
+            events,
+            key=lambda event: (
+                event["source"]["sent_at"],
+                event["source"]["id"],
+                event["target"]["id"],
+                event["relation_id"],
+            ),
+        )
 
     def _coordination_dependencies(
         self,
@@ -2176,7 +2216,7 @@ class InteractionDynamicsService:
         corpus_id: str,
         definition_id: str,
         payload: dict[str, Any],
-        events: list[dict[str, Any]],
+        event_population_manifest_id: str,
     ) -> None:
         if self.session.get(MeasurementDefinition, definition_id) is None:
             self.session.add(
@@ -2200,6 +2240,7 @@ class InteractionDynamicsService:
                 "snapshot_id": run.snapshot_id,
                 "run_id": run.id,
                 "analysis_version": ANALYSIS_VERSION,
+                "population_manifest_id": event_population_manifest_id,
             },
             validity_report=provisional_validity_report(
                 run_id=run.id,
@@ -2217,17 +2258,16 @@ class InteractionDynamicsService:
         )
         self.session.add(result)
         self.session.flush()
-        self.session.add_all(
+        self.session.add(
             DerivationEdge(
                 id=new_id(),
-                source_type="response_relation",
-                source_id=event["relation_id"],
+                source_type="population_manifest",
+                source_id=event_population_manifest_id,
                 target_type="measurement",
                 target_id=result.id,
-                relation="USES_EXPLICIT_REPLY_EVENT",
+                relation="USES_POPULATION_MANIFEST",
                 run_id=run.id,
             )
-            for event in events
         )
         opportunity_set_id = payload.get("opportunity_set_id") or payload.get(
             "opportunity", {}

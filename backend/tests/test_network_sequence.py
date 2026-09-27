@@ -8,10 +8,17 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.importers import ImportService
-from prometheus_observatory.models import AnalysisRun, AnalysisTask, Corpus, DependencyFingerprint
+from prometheus_observatory.models import (
+    AnalysisRun,
+    AnalysisTask,
+    Corpus,
+    DependencyFingerprint,
+    DerivationEdge,
+)
 from prometheus_observatory.network_sequence import NetworkSequenceService
 from prometheus_observatory.null_models import RECEIVER_GOF_VERSION, NullModelEngine
 from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.populations import PopulationManifestService, PopulationMember
 from prometheus_observatory.recovery_lab import RecoveryLabService
 from prometheus_observatory.segmentation import SnapshotSegmentationService
 
@@ -583,8 +590,44 @@ def test_network_motifs_use_the_shared_opportunity_constrained_null(
         corpus, stored, path.name, "application/json", "telegram"
     )
 
-    artifact = NetworkSequenceService(db_session).build(corpus.id)
+    population_store = ContentAddressedStore(tmp_path / "population-objects-motif-null")
+    service = NetworkSequenceService(db_session, population_store=population_store)
+    artifact = service.build(corpus.id)
     motifs = artifact.payload["network_motifs"]
+
+    legacy_messages = service._messages(artifact.snapshot_id)
+    expected_members = [
+        PopulationMember(
+            object_type="message_revision",
+            object_id=message["id"],
+            revision_id=message["revision_id"],
+            conversation_id=message["conversation_id"],
+        )
+        for message in legacy_messages.values()
+    ]
+    population_id = artifact.payload["population_manifest"]["id"]
+    comparison = PopulationManifestService(
+        db_session, population_store
+    ).compare_membership(population_id, expected_members, page_size=2)
+    assert comparison["matches"] is True
+    population_edges = list(
+        db_session.scalars(
+            select(DerivationEdge).where(
+                DerivationEdge.target_type == "analytical_artifact",
+                DerivationEdge.target_id == artifact.id,
+                DerivationEdge.relation == "USES_POPULATION_MANIFEST",
+            )
+        )
+    )
+    assert [(edge.source_type, edge.source_id) for edge in population_edges] == [
+        ("population_manifest", population_id)
+    ]
+    assert db_session.scalar(
+        select(DerivationEdge).where(
+            DerivationEdge.target_id == artifact.id,
+            DerivationEdge.relation == "USES_NETWORK_EVENT",
+        )
+    ) is None
 
     assert motifs["status"] == "available"
     planned_draws = motifs["hypothesis_family"]["monte_carlo"]["execution_draws"]

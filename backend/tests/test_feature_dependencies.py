@@ -675,7 +675,7 @@ def test_semantic_state_consumes_only_the_exact_resolved_feature_set(
         manifest.content_hash
     )
     dependency_identity = artifact.payload["dependency_identity"]
-    assert artifact.analysis_version == "semantic-state-dynamics@0.18.0"
+    assert artifact.analysis_version == "semantic-state-dynamics@0.19.0"
     assert dependency_identity["segmentation"]["run_id"]
     assert dependency_identity["segmentation"]["fingerprint"]
     assert dependency_identity["snapshot"] == {

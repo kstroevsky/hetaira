@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, aliased
 
 from .analysis_resources import AnalysisResourceService
 from .availability import retrospective_fit_scope, snapshot_availability
+from .config import get_settings
 from .fit_eligibility import (
     computational_guard,
     eligibility_check,
@@ -44,15 +45,29 @@ from .models import (
     new_id,
 )
 from .null_models import RECEIVER_NULL_VERSION, NullModelEngine
+from .object_store import ContentAddressedStore
 from .opportunities import OpportunityService
+from .populations import PopulationManifestService, PopulationMember
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "statistical-synthesis@0.7.0"
+ANALYSIS_VERSION = "statistical-synthesis@0.8.0"
+STATISTICAL_POPULATION_SELECTOR_VERSION = "statistical-synthesis-message-population@1"
 
 
 class StatisticalSynthesisService:
-    def __init__(self, session: Session) -> None:
+    def __init__(
+        self,
+        session: Session,
+        *,
+        population_store: ContentAddressedStore | None = None,
+    ) -> None:
         self.session = session
+        self.population_store = population_store
+
+    def _population_service(self) -> PopulationManifestService:
+        if self.population_store is None:
+            self.population_store = ContentAddressedStore(get_settings().object_store)
+        return PopulationManifestService(self.session, self.population_store)
 
     def build(self, corpus_id: str) -> AnalyticalArtifact:
         corpus = self.session.get(Corpus, corpus_id)
@@ -72,12 +87,31 @@ class StatisticalSynthesisService:
         opportunity_service = OpportunityService(self.session)
         opportunity_set = opportunity_service.build(snapshot.id)
         messages = self._messages(snapshot.id)
+        population_service = self._population_service()
+        population_manifest = population_service.commit(
+            snapshot_id=snapshot.id,
+            selector="statistical_synthesis_snapshot_message_revisions",
+            selector_version=STATISTICAL_POPULATION_SELECTOR_VERSION,
+            members=[
+                PopulationMember(
+                    object_type="message_revision",
+                    object_id=message["id"],
+                    revision_id=message["revision_id"],
+                    conversation_id=message["conversation_id"],
+                )
+                for message in messages.values()
+            ],
+            exclusions=[],
+            resolved_dependency_runs={},
+        )
+        population_dependency = population_service.payload(population_manifest.id)
         events = self._events(snapshot.id, messages)
         risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
         dyad_family = self._dyad_family(events, risk_sets, opportunity_set)
         fingerprint = hashlib.sha256(
             (
                 f"{snapshot.id}:{snapshot.manifest_hash}:{ANALYSIS_VERSION}:"
+                f"{population_manifest.content_hash}:"
                 f"{opportunity_set.content_hash}:{dyad_family.id}"
             ).encode()
         ).hexdigest()
@@ -103,6 +137,7 @@ class StatisticalSynthesisService:
                 "null_proposal_cap": dyad_family.monte_carlo.proposal_cap,
                 "opportunity_set_id": opportunity_set.id,
                 "opportunity_set_hash": opportunity_set.content_hash,
+                "population_manifest": population_dependency,
                 "opportunity_policy": opportunity_set.configuration,
                 "hypothesis_family": dyad_family.model_dump(mode="json"),
                 "resource_preflight": resource_preflight,
@@ -167,6 +202,7 @@ class StatisticalSynthesisService:
             "snapshot_id": snapshot.id,
             "opportunity_set_id": opportunity_set.id,
             "opportunity_set_hash": opportunity_set.content_hash,
+            "population_manifest": population_dependency,
             "temporal_scope": aggregate_scope,
             "snapshot_fit_temporal_scope": fitted_scope,
             "null_models": null_models,
@@ -202,17 +238,16 @@ class StatisticalSynthesisService:
         )
         self.session.add(artifact)
         self.session.flush()
-        self.session.add_all(
+        self.session.add(
             DerivationEdge(
                 id=new_id(),
-                source_type="message_revision",
-                source_id=message["revision_id"],
+                source_type="population_manifest",
+                source_id=population_manifest.id,
                 target_type="analytical_artifact",
                 target_id=artifact.id,
-                relation="USES_STATISTICAL_UNIT",
+                relation="USES_POPULATION_MANIFEST",
                 run_id=run.id,
             )
-            for message in messages.values()
         )
         self.session.add(
             DerivationEdge(

@@ -7,8 +7,17 @@ from sqlalchemy.orm import Session
 
 from prometheus_observatory.experimental_dynamics import ExperimentalDynamicsService
 from prometheus_observatory.importers import ImportService
-from prometheus_observatory.models import AnalysisRun, Annotation, Corpus
+from prometheus_observatory.models import (
+    AnalysisRun,
+    Annotation,
+    Corpus,
+    DerivationEdge,
+    Message,
+    MessageRevision,
+    SnapshotMessageRevision,
+)
 from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.populations import PopulationManifestService, PopulationMember
 
 
 def test_experimental_information_and_affect_keep_epistemic_boundaries(
@@ -43,10 +52,53 @@ def test_experimental_information_and_affect_keep_epistemic_boundaries(
         corpus, stored, path.name, "application/json", "telegram"
     )
 
-    service = ExperimentalDynamicsService(db_session)
+    population_store = ContentAddressedStore(tmp_path / "population-objects")
+    service = ExperimentalDynamicsService(db_session, population_store=population_store)
     artifact = service.build(corpus.id)
     repeated = service.build(corpus.id)
     result = artifact.payload
+
+    legacy_rows = list(
+        db_session.execute(
+            select(Message, MessageRevision)
+            .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
+            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+            .where(SnapshotMessageRevision.snapshot_id == artifact.snapshot_id)
+            .order_by(Message.resolved_timestamp, Message.id)
+        )
+    )
+    expected_members = [
+        PopulationMember(
+            object_type="message_revision",
+            object_id=message.id,
+            revision_id=revision.id,
+            conversation_id=message.conversation_id,
+        )
+        for message, revision in legacy_rows
+    ]
+    population_id = result["population_manifest"]["id"]
+    comparison = PopulationManifestService(
+        db_session, population_store
+    ).compare_membership(population_id, expected_members, page_size=11)
+    assert comparison["matches"] is True
+    population_edges = list(
+        db_session.scalars(
+            select(DerivationEdge).where(
+                DerivationEdge.target_type == "analytical_artifact",
+                DerivationEdge.target_id == artifact.id,
+                DerivationEdge.relation == "USES_POPULATION_MANIFEST",
+            )
+        )
+    )
+    assert [(edge.source_type, edge.source_id) for edge in population_edges] == [
+        ("population_manifest", population_id)
+    ]
+    assert db_session.scalar(
+        select(DerivationEdge).where(
+            DerivationEdge.target_id == artifact.id,
+            DerivationEdge.relation == "USES_EXPERIMENTAL_STATE",
+        )
+    ) is None
 
     assert repeated.id == artifact.id
     assert artifact.validity_report is not None

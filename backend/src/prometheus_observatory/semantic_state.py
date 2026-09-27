@@ -62,7 +62,7 @@ from .segmentation import SnapshotSegmentationService
 from .specification_families import CHALLENGE, SpecificationFamilyService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "semantic-state-dynamics@0.18.0"
+ANALYSIS_VERSION = "semantic-state-dynamics@0.19.0"
 SEMANTIC_WINDOW_POLICY_VERSION = "adjacent-calendar-months@0.1.0"
 SEMANTIC_WINDOW_ELIGIBILITY_VERSION = "semantic-window-eligibility@0.3.0"
 SEMANTIC_WINDOW_RECOVERY_ENGINE = "semantic_change_apd"
@@ -578,7 +578,17 @@ class SemanticStateService:
         }
         documents = [revision.text for _message, revision in rows]
         months = [message.resolved_timestamp.strftime("%Y-%m") for message, _revision in rows]
-        population_manifest = self._population_service().commit(
+        population_service = self._population_service()
+        population_members = [
+            PopulationMember(
+                object_type="message_revision",
+                object_id=message.id,
+                revision_id=revision.id,
+                conversation_id=message.conversation_id,
+            )
+            for message, revision in rows
+        ]
+        population_manifest = population_service.commit(
             snapshot_id=snapshot.id,
             selector=(
                 "semantic_state_as_of_nonempty_message_revisions"
@@ -586,15 +596,7 @@ class SemanticStateService:
                 else "semantic_state_snapshot_nonempty_message_revisions"
             ),
             selector_version=SEMANTIC_POPULATION_SELECTOR_VERSION,
-            members=[
-                PopulationMember(
-                    object_type="message_revision",
-                    object_id=message.id,
-                    revision_id=revision.id,
-                    conversation_id=message.conversation_id,
-                )
-                for message, revision in rows
-            ],
+            members=population_members,
             exclusions=[],
             resolved_dependency_runs={},
         )
@@ -932,17 +934,16 @@ class SemanticStateService:
         )
         self.session.add(artifact)
         self.session.flush()
-        self.session.add_all(
+        self.session.add(
             DerivationEdge(
                 id=new_id(),
-                source_type="message_revision",
-                source_id=revision.id,
+                source_type="population_manifest",
+                source_id=population_manifest.id,
                 target_type="analytical_artifact",
                 target_id=artifact.id,
-                relation="USES_CONTEXT_DOCUMENT",
+                relation="USES_POPULATION_MANIFEST",
                 run_id=run.id,
             )
-            for _message, revision in rows
         )
         task.status = "completed"
         task.progress = 1

@@ -13,9 +13,14 @@ from prometheus_observatory.models import (
     AnalysisTask,
     Corpus,
     DependencyFingerprint,
+    DerivationEdge,
+    Message,
+    MessageRevision,
+    SnapshotMessageRevision,
     SpecificationFamily,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.populations import PopulationManifestService, PopulationMember
 from prometheus_observatory.recovery_lab import RecoveryLabService
 from prometheus_observatory.segmentation import SnapshotSegmentationService
 from prometheus_observatory.semantic_state import SemanticStateService
@@ -62,10 +67,62 @@ def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
         corpus, stored, path.name, "application/json", "telegram"
     )
 
-    service = SemanticStateService(db_session)
+    population_store = ContentAddressedStore(tmp_path / "population-objects")
+    service = SemanticStateService(db_session, population_store=population_store)
     artifact = service.build(corpus.id)
     repeated = service.build(corpus.id)
     result = artifact.payload
+
+    legacy_rows = list(
+        db_session.execute(
+            select(Message, MessageRevision)
+            .join(
+                SnapshotMessageRevision,
+                SnapshotMessageRevision.message_id == Message.id,
+            )
+            .join(
+                MessageRevision,
+                MessageRevision.id == SnapshotMessageRevision.revision_id,
+            )
+            .where(
+                SnapshotMessageRevision.snapshot_id == artifact.snapshot_id,
+                MessageRevision.text != "",
+            )
+            .order_by(Message.resolved_timestamp, Message.id)
+        )
+    )
+    expected_members = [
+        PopulationMember(
+            object_type="message_revision",
+            object_id=message.id,
+            revision_id=revision.id,
+            conversation_id=message.conversation_id,
+        )
+        for message, revision in legacy_rows
+    ]
+    population_id = result["dependency_identity"]["population"]["id"]
+    comparison = PopulationManifestService(
+        db_session, population_store
+    ).compare_membership(population_id, expected_members, page_size=5)
+    assert comparison["matches"] is True
+    population_edges = list(
+        db_session.scalars(
+            select(DerivationEdge).where(
+                DerivationEdge.target_type == "analytical_artifact",
+                DerivationEdge.target_id == artifact.id,
+                DerivationEdge.relation == "USES_POPULATION_MANIFEST",
+            )
+        )
+    )
+    assert [(edge.source_type, edge.source_id) for edge in population_edges] == [
+        ("population_manifest", population_id)
+    ]
+    assert db_session.scalar(
+        select(DerivationEdge).where(
+            DerivationEdge.target_id == artifact.id,
+            DerivationEdge.relation == "USES_CONTEXT_DOCUMENT",
+        )
+    ) is None
 
     assert repeated.id == artifact.id
     assert artifact.validity_report is not None

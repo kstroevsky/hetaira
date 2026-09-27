@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from .analysis_resources import AnalysisResourceService
 from .availability import retrospective_fit_scope, snapshot_availability
+from .config import get_settings
 from .hypothesis_families import (
     HypothesisFamily,
     HypothesisMember,
@@ -38,9 +39,12 @@ from .models import (
     SnapshotMessageRevision,
     new_id,
 )
+from .object_store import ContentAddressedStore
+from .populations import PopulationManifestService, PopulationMember
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "experimental-information-affect@0.3.0"
+ANALYSIS_VERSION = "experimental-information-affect@0.4.0"
+EXPERIMENTAL_POPULATION_SELECTOR_VERSION = "experimental-information-affect-population@1"
 TE_NULL_VERSION = "circular-source-shift-v1"
 TE_MIN_COMPLETE_TRANSITIONS = 20
 TOKEN = re.compile(r"(?iu)\b[а-яёa-z][а-яёa-z-]*\b")
@@ -59,8 +63,19 @@ LEXICONS = {
 
 
 class ExperimentalDynamicsService:
-    def __init__(self, session: Session) -> None:
+    def __init__(
+        self,
+        session: Session,
+        *,
+        population_store: ContentAddressedStore | None = None,
+    ) -> None:
         self.session = session
+        self.population_store = population_store
+
+    def _population_service(self) -> PopulationManifestService:
+        if self.population_store is None:
+            self.population_store = ContentAddressedStore(get_settings().object_store)
+        return PopulationManifestService(self.session, self.population_store)
 
     def build(self, corpus_id: str) -> AnalyticalArtifact:
         corpus = self.session.get(Corpus, corpus_id)
@@ -86,6 +101,24 @@ class ExperimentalDynamicsService:
                 .order_by(Message.resolved_timestamp, Message.id)
             )
         )
+        population_service = self._population_service()
+        population_manifest = population_service.commit(
+            snapshot_id=snapshot.id,
+            selector="experimental_information_affect_snapshot_message_revisions",
+            selector_version=EXPERIMENTAL_POPULATION_SELECTOR_VERSION,
+            members=[
+                PopulationMember(
+                    object_type="message_revision",
+                    object_id=message.id,
+                    revision_id=revision.id,
+                    conversation_id=message.conversation_id,
+                )
+                for message, revision in rows
+            ],
+            exclusions=[],
+            resolved_dependency_runs={},
+        )
+        population_dependency = population_service.payload(population_manifest.id)
         information_preparation = self._prepare_information(rows)
         information_family = information_preparation.get("hypothesis_family")
         family_identity = (
@@ -96,7 +129,7 @@ class ExperimentalDynamicsService:
         fingerprint = hashlib.sha256(
             (
                 f"{snapshot.id}:{snapshot.manifest_hash}:{ANALYSIS_VERSION}:"
-                f"{family_identity}"
+                f"{population_manifest.content_hash}:{family_identity}"
             ).encode()
         ).hexdigest()
         existing = self.session.scalar(
@@ -119,6 +152,7 @@ class ExperimentalDynamicsService:
             configuration={
                 "analysis_version": ANALYSIS_VERSION,
                 "fingerprint": fingerprint,
+                "population_manifest": population_dependency,
                 "semantic_bins": "ISO_week",
                 "te_permutations": (
                     information_family.monte_carlo.execution_draws or 0
@@ -184,6 +218,7 @@ class ExperimentalDynamicsService:
             "analysis_version": ANALYSIS_VERSION,
             "corpus_id": corpus_id,
             "snapshot_id": snapshot.id,
+            "population_manifest": population_dependency,
             "temporal_scope": aggregate_scope,
             "snapshot_fit_temporal_scope": fitted_scope,
             "semantic_information_dynamics": information,
@@ -218,17 +253,16 @@ class ExperimentalDynamicsService:
         )
         self.session.add(artifact)
         self.session.flush()
-        self.session.add_all(
+        self.session.add(
             DerivationEdge(
                 id=new_id(),
-                source_type="message_revision",
-                source_id=revision.id,
+                source_type="population_manifest",
+                source_id=population_manifest.id,
                 target_type="analytical_artifact",
                 target_id=artifact.id,
-                relation="USES_EXPERIMENTAL_STATE",
+                relation="USES_POPULATION_MANIFEST",
                 run_id=run.id,
             )
-            for _message, revision in rows
         )
         task.status = "completed"
         task.progress = 1

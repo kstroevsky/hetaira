@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session, aliased
 from .analysis_resources import AnalysisResourceService
 from .analyzer import DeterministicAnalyzer
 from .availability import retrospective_fit_scope, snapshot_availability
+from .config import get_settings
 from .fit_eligibility import (
     computational_guard,
     eligibility_check,
@@ -55,13 +56,16 @@ from .models import (
     new_id,
 )
 from .null_models import RECEIVER_GOF_VERSION, RECEIVER_NULL_VERSION, NullModelEngine
+from .object_store import ContentAddressedStore
 from .opportunities import OpportunityService
+from .populations import PopulationManifestService, PopulationMember
 from .reasoning_graph import ReasoningGraphService
 from .recovery_bindings import validated_engine_recovery_binding
 from .segmentation import SnapshotSegmentationService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "network-sequence-dynamics@0.12.0"
+ANALYSIS_VERSION = "network-sequence-dynamics@0.13.0"
+NETWORK_POPULATION_SELECTOR_VERSION = "network-sequence-message-population@1"
 COMMUNITY_RECOVERY_ENGINE = "community"
 COMMUNITY_LINEAGE_POLICY_VERSION = "community-lineage-policy@0.1.0"
 
@@ -137,8 +141,19 @@ def _maximum_overlap_assignment(matrix: list[list[int]]) -> list[tuple[int, int]
 
 
 class NetworkSequenceService:
-    def __init__(self, session: Session) -> None:
+    def __init__(
+        self,
+        session: Session,
+        *,
+        population_store: ContentAddressedStore | None = None,
+    ) -> None:
         self.session = session
+        self.population_store = population_store
+
+    def _population_service(self) -> PopulationManifestService:
+        if self.population_store is None:
+            self.population_store = ContentAddressedStore(get_settings().object_store)
+        return PopulationManifestService(self.session, self.population_store)
 
     @staticmethod
     def validate_community_lineage_production_parameters(
@@ -312,6 +327,24 @@ class NetworkSequenceService:
         opportunity_service = OpportunityService(self.session)
         opportunity_set = opportunity_service.build(snapshot.id)
         messages = self._messages(snapshot.id)
+        population_service = self._population_service()
+        population_manifest = population_service.commit(
+            snapshot_id=snapshot.id,
+            selector="network_sequence_snapshot_message_revisions",
+            selector_version=NETWORK_POPULATION_SELECTOR_VERSION,
+            members=[
+                PopulationMember(
+                    object_type="message_revision",
+                    object_id=message["id"],
+                    revision_id=message["revision_id"],
+                    conversation_id=message["conversation_id"],
+                )
+                for message in messages.values()
+            ],
+            exclusions=[],
+            resolved_dependency_runs={},
+        )
+        population_dependency = population_service.payload(population_manifest.id)
         reply_events = self._reply_events(snapshot.id, messages)
         risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
         motif_family = self._motif_family(reply_events, opportunity_set)
@@ -327,6 +360,7 @@ class NetworkSequenceService:
             (
                 f"{snapshot.id}:{snapshot.manifest_hash}:{foundation.id}:{reasoning.id}:"
                 f"{segmentation.id}:{segmentation.fingerprint}:"
+                f"{population_manifest.content_hash}:"
                 f"{opportunity_set.content_hash}:{motif_family.id}:{receiver_gof_family.id}:"
                 f"{sequence_family.id}:{community_lineage_policy_hash}:"
                 f"{ANALYSIS_VERSION}"
@@ -349,6 +383,7 @@ class NetworkSequenceService:
                 "foundation_run_id": foundation.id,
                 "reasoning_run_id": reasoning.id,
                 "segmentation_dependency": segmentation_dependency,
+                "population_manifest": population_dependency,
                 "opportunity_set_id": opportunity_set.id,
                 "opportunity_set_hash": opportunity_set.content_hash,
                 "motif_null_sampler": RECEIVER_NULL_VERSION,
@@ -462,6 +497,7 @@ class NetworkSequenceService:
             "corpus_id": corpus_id,
             "snapshot_id": snapshot.id,
             "segmentation_dependency": segmentation_dependency,
+            "population_manifest": population_dependency,
             "temporal_scope": aggregate_scope,
             "snapshot_fit_temporal_scope": fitted_scope,
             "excitation_moment_baseline": excitation_moment_baseline,
@@ -501,17 +537,16 @@ class NetworkSequenceService:
         )
         self.session.add(artifact)
         self.session.flush()
-        self.session.add_all(
+        self.session.add(
             DerivationEdge(
                 id=new_id(),
-                source_type="message_revision",
-                source_id=item["revision_id"],
+                source_type="population_manifest",
+                source_id=population_manifest.id,
                 target_type="analytical_artifact",
                 target_id=artifact.id,
-                relation="USES_NETWORK_EVENT",
+                relation="USES_POPULATION_MANIFEST",
                 run_id=run.id,
             )
-            for item in messages.values()
         )
         task.status = "completed"
         task.progress = 1

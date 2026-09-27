@@ -10,10 +10,12 @@ from prometheus_observatory.models import (
     AnalysisRun,
     Corpus,
     DependencyFingerprint,
+    DerivationEdge,
     OpportunitySet,
     RiskSet,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.populations import PopulationManifestService, PopulationMember
 from prometheus_observatory.statistical_synthesis import StatisticalSynthesisService
 
 
@@ -49,10 +51,45 @@ def test_statistical_synthesis_runs_nulls_and_hierarchical_reply_model(
         corpus, stored, path.name, "application/json", "telegram"
     )
 
-    service = StatisticalSynthesisService(db_session)
+    population_store = ContentAddressedStore(tmp_path / "population-objects")
+    service = StatisticalSynthesisService(db_session, population_store=population_store)
     artifact = service.build(corpus.id)
     repeated = service.build(corpus.id)
     result = artifact.payload
+
+    legacy_messages = service._messages(artifact.snapshot_id)
+    expected_members = [
+        PopulationMember(
+            object_type="message_revision",
+            object_id=message["id"],
+            revision_id=message["revision_id"],
+            conversation_id=message["conversation_id"],
+        )
+        for message in legacy_messages.values()
+    ]
+    population_id = result["population_manifest"]["id"]
+    comparison = PopulationManifestService(
+        db_session, population_store
+    ).compare_membership(population_id, expected_members, page_size=7)
+    assert comparison["matches"] is True
+    population_edges = list(
+        db_session.scalars(
+            select(DerivationEdge).where(
+                DerivationEdge.target_type == "analytical_artifact",
+                DerivationEdge.target_id == artifact.id,
+                DerivationEdge.relation == "USES_POPULATION_MANIFEST",
+            )
+        )
+    )
+    assert [(edge.source_type, edge.source_id) for edge in population_edges] == [
+        ("population_manifest", population_id)
+    ]
+    assert db_session.scalar(
+        select(DerivationEdge).where(
+            DerivationEdge.target_id == artifact.id,
+            DerivationEdge.relation == "USES_STATISTICAL_UNIT",
+        )
+    ) is None
 
     assert repeated.id == artifact.id
     assert artifact.validity_report is not None

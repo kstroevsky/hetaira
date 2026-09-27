@@ -88,6 +88,30 @@ def test_snapshot_population_reconstructs_exact_membership_page_by_page(
         "segmentation": "segmentation-run-1"
     }
     assert manifest.source_lineage["snapshot_manifest_hash"]
+    members = [
+        PopulationMember(
+            object_type=item["object_type"],
+            object_id=item["object_id"],
+            revision_id=item["revision_id"],
+            conversation_id=item["conversation_id"],
+        )
+        for item in first["items"] + second["items"] + third["items"]
+    ]
+    integrity = service.verify_integrity(manifest.id, page_size=2)
+    comparison = service.compare_membership(manifest.id, members, page_size=2)
+    reordered = service.compare_membership(
+        manifest.id,
+        list(reversed(members)),
+        page_size=2,
+    )
+
+    assert integrity["matches"] is True
+    assert integrity["population_count"] == 5
+    assert integrity["exclusion_count"] == 0
+    assert comparison["matches"] is True
+    assert comparison["page_by_page_matches"] is True
+    assert reordered["matches"] is False
+    assert reordered["page_by_page_matches"] is False
 
 
 def test_same_population_inputs_reuse_one_immutable_manifest(
@@ -130,10 +154,12 @@ def test_exclusions_are_content_addressed_and_keep_explicit_reasons(
     )
 
     page = service.page_exclusions(manifest.id)
+    integrity = service.verify_integrity(manifest.id)
     assert manifest.population_count == 0
     assert manifest.exclusion_count == 1
     assert manifest.exclusion_object_hash is not None
     assert page["items"][0]["reason"] == "unresolved_sender_identity"
+    assert integrity["matches"] is True
 
 
 def test_population_rejects_revision_outside_selected_snapshot(

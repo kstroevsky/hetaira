@@ -15,6 +15,7 @@ from .models import (
     CorpusSnapshot,
     Message,
     PopulationManifest,
+    ResponseRelation,
     SnapshotMessageRevision,
     new_id,
 )
@@ -109,16 +110,13 @@ class PopulationManifestService:
         snapshot = self.session.get(CorpusSnapshot, snapshot_id)
         if snapshot is None:
             raise LookupError("corpus snapshot not found")
-        member_records = [
-            {
-                "ordinal": ordinal,
-                "object_type": member.object_type,
-                "object_id": member.object_id,
-                "revision_id": member.revision_id,
-                "conversation_id": member.conversation_id,
-            }
-            for ordinal, member in enumerate(members)
+        member_records = self._member_records(members)
+        member_identities = [
+            (record["object_type"], record["object_id"], record["revision_id"])
+            for record in member_records
         ]
+        if len(set(member_identities)) != len(member_identities):
+            raise ValueError("population contains duplicate members")
         exclusion_records = [
             {
                 "ordinal": ordinal,
@@ -207,6 +205,87 @@ class PopulationManifestService:
             manifest.exclusion_object_hash, after_ordinal=after_ordinal, limit=limit
         )
 
+    def verify_integrity(
+        self, manifest_id: str, *, page_size: int = 200
+    ) -> dict[str, Any]:
+        manifest = self._manifest(manifest_id)
+        self.store.verify(manifest.membership_object_hash)
+        members = self._read_all_pages(
+            manifest.membership_object_hash,
+            page_size=page_size,
+        )
+        membership_hash = hashlib.sha256(self._jsonl(members)).hexdigest()
+        membership_ordinals_contiguous = [record["ordinal"] for record in members] == list(
+            range(len(members))
+        )
+
+        exclusions: list[dict[str, Any]] = []
+        exclusion_object_hash_matches = manifest.exclusion_object_hash is None
+        if manifest.exclusion_object_hash is not None:
+            self.store.verify(manifest.exclusion_object_hash)
+            exclusions = self._read_all_pages(
+                manifest.exclusion_object_hash,
+                page_size=page_size,
+            )
+            exclusion_object_hash_matches = (
+                hashlib.sha256(self._jsonl(exclusions)).hexdigest()
+                == manifest.exclusion_object_hash
+            )
+        exclusion_ordinals_contiguous = [
+            record["ordinal"] for record in exclusions
+        ] == list(range(len(exclusions)))
+
+        checks = {
+            "membership_object_hash_matches": (
+                membership_hash == manifest.membership_object_hash
+            ),
+            "population_hash_matches": membership_hash == manifest.population_hash,
+            "population_count_matches": len(members) == manifest.population_count,
+            "membership_ordinals_contiguous": membership_ordinals_contiguous,
+            "exclusion_object_hash_matches": exclusion_object_hash_matches,
+            "exclusion_count_matches": len(exclusions) == manifest.exclusion_count,
+            "exclusion_ordinals_contiguous": exclusion_ordinals_contiguous,
+        }
+        return {
+            "matches": all(checks.values()),
+            "population_count": len(members),
+            "exclusion_count": len(exclusions),
+            **checks,
+        }
+
+    def compare_membership(
+        self,
+        manifest_id: str,
+        expected_members: Iterable[PopulationMember],
+        *,
+        page_size: int = 200,
+    ) -> dict[str, Any]:
+        manifest = self._manifest(manifest_id)
+        self.store.verify(manifest.membership_object_hash)
+        expected_records = self._member_records(expected_members)
+        actual_records = self._read_all_pages(
+            manifest.membership_object_hash,
+            page_size=page_size,
+        )
+        expected_hash = hashlib.sha256(self._jsonl(expected_records)).hexdigest()
+        page_by_page_matches = expected_records == actual_records
+        count_matches = len(expected_records) == manifest.population_count == len(actual_records)
+        hash_matches = (
+            expected_hash
+            == manifest.population_hash
+            == manifest.membership_object_hash
+        )
+        return {
+            "matches": page_by_page_matches and count_matches and hash_matches,
+            "page_by_page_matches": page_by_page_matches,
+            "count_matches": count_matches,
+            "hash_matches": hash_matches,
+            "expected_count": len(expected_records),
+            "actual_count": len(actual_records),
+            "expected_hash": expected_hash,
+            "population_hash": manifest.population_hash,
+        }
+
     def verify_snapshot_membership(self, manifest_id: str) -> dict[str, Any]:
         manifest = self._manifest(manifest_id)
         if manifest.selector != SNAPSHOT_MESSAGE_SELECTOR:
@@ -265,21 +344,53 @@ class PopulationManifestService:
         message_revision_records = [
             record for record in records if record["object_type"] == "message_revision"
         ]
-        if not message_revision_records:
+        if message_revision_records:
+            snapshot_pairs = set(
+                self.session.execute(
+                    select(
+                        SnapshotMessageRevision.message_id,
+                        SnapshotMessageRevision.revision_id,
+                    ).where(SnapshotMessageRevision.snapshot_id == snapshot_id)
+                )
+            )
+            provided_pairs = {
+                (record["object_id"], record["revision_id"])
+                for record in message_revision_records
+            }
+            if not provided_pairs.issubset(snapshot_pairs):
+                raise ValueError(
+                    "population contains a message revision outside the selected snapshot"
+                )
+
+        response_relation_records = [
+            record for record in records if record["object_type"] == "response_relation"
+        ]
+        if not response_relation_records:
             return
-        snapshot_pairs = set(
-            self.session.execute(
-                select(
-                    SnapshotMessageRevision.message_id,
-                    SnapshotMessageRevision.revision_id,
-                ).where(SnapshotMessageRevision.snapshot_id == snapshot_id)
+        relation_ids = {record["object_id"] for record in response_relation_records}
+        relations = {
+            relation.id: relation
+            for relation in self.session.scalars(
+                select(ResponseRelation).where(ResponseRelation.id.in_(relation_ids))
+            )
+        }
+        if set(relations) != relation_ids:
+            raise ValueError("population contains an unknown response relation")
+        snapshot_message_ids = set(
+            self.session.scalars(
+                select(SnapshotMessageRevision.message_id).where(
+                    SnapshotMessageRevision.snapshot_id == snapshot_id
+                )
             )
         )
-        provided_pairs = {
-            (record["object_id"], record["revision_id"]) for record in message_revision_records
-        }
-        if not provided_pairs.issubset(snapshot_pairs):
-            raise ValueError("population contains a message revision outside the selected snapshot")
+        if any(
+            relation.source_message_id not in snapshot_message_ids
+            or relation.target_message_id not in snapshot_message_ids
+            for relation in relations.values()
+        ):
+            raise ValueError(
+                "population contains a response relation outside the selected snapshot"
+            )
 
     def _manifest(self, manifest_id: str) -> PopulationManifest:
         manifest = self.session.get(PopulationManifest, manifest_id)
@@ -306,6 +417,29 @@ class PopulationManifestService:
         items = selected[:limit]
         next_cursor = items[-1]["ordinal"] if has_more and items else None
         return {"items": items, "next_cursor": next_cursor}
+
+    def _read_all_pages(self, sha256: str, *, page_size: int) -> list[dict[str, Any]]:
+        records: list[dict[str, Any]] = []
+        cursor: int | None = None
+        while True:
+            page = self._page_object(sha256, after_ordinal=cursor, limit=page_size)
+            records.extend(page["items"])
+            cursor = page["next_cursor"]
+            if cursor is None:
+                return records
+
+    @staticmethod
+    def _member_records(members: Iterable[PopulationMember]) -> list[dict[str, Any]]:
+        return [
+            {
+                "ordinal": ordinal,
+                "object_type": member.object_type,
+                "object_id": member.object_id,
+                "revision_id": member.revision_id,
+                "conversation_id": member.conversation_id,
+            }
+            for ordinal, member in enumerate(members)
+        ]
 
     @staticmethod
     def _jsonl(records: list[dict[str, Any]]) -> bytes:

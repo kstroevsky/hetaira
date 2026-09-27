@@ -16,9 +16,17 @@ from prometheus_observatory.interaction_dynamics import (
     SURVIVAL_DEFINITION,
     InteractionDynamicsService,
 )
-from prometheus_observatory.models import AnalysisRun, Corpus, MeasurementResult
+from prometheus_observatory.models import (
+    AnalysisRun,
+    Corpus,
+    DerivationEdge,
+    MeasurementResult,
+)
 from prometheus_observatory.object_store import ContentAddressedStore
-from prometheus_observatory.populations import PopulationManifestService
+from prometheus_observatory.populations import (
+    PopulationManifestService,
+    PopulationMember,
+)
 
 FIXTURE = Path(__file__).parent / "fixtures" / "telegram.json"
 
@@ -287,6 +295,45 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
     run = service.create(corpus.id)
     repeated = service.create(corpus.id)
     result = service.result(corpus.id, run_id=run.id)
+
+    event_population_id = run.configuration["event_population_manifest"]["id"]
+    legacy_messages = service._messages(run.snapshot_id)
+    legacy_events = service._events(run.snapshot_id, legacy_messages)
+    event_members = [
+        PopulationMember(
+            object_type="response_relation",
+            object_id=event["relation_id"],
+            conversation_id=event["source"]["conversation_id"],
+        )
+        for event in legacy_events
+    ]
+    population_service = PopulationManifestService(db_session, population_store)
+    event_comparison = population_service.compare_membership(
+        event_population_id,
+        event_members,
+        page_size=1,
+    )
+    assert event_comparison["matches"] is True
+    assert population_service.verify_integrity(event_population_id)["matches"] is True
+    measurement_population_edges = list(
+        db_session.scalars(
+            select(DerivationEdge).where(
+                DerivationEdge.run_id == run.id,
+                DerivationEdge.target_type == "measurement",
+                DerivationEdge.relation == "USES_POPULATION_MANIFEST",
+            )
+        )
+    )
+    assert len(measurement_population_edges) == 4
+    assert {
+        (edge.source_type, edge.source_id) for edge in measurement_population_edges
+    } == {("population_manifest", event_population_id)}
+    assert db_session.scalar(
+        select(DerivationEdge).where(
+            DerivationEdge.run_id == run.id,
+            DerivationEdge.relation == "USES_EXPLICIT_REPLY_EVENT",
+        )
+    ) is None
 
     assert run.status == "completed"
     assert repeated.id == run.id

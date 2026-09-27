@@ -301,14 +301,31 @@ def capability_inventory() -> CapabilityInventory:
                 "populations.py",
                 "POST /api/corpora/{corpus_id}/populations",
                 "GET /api/population-manifests/{manifest_id}/members",
+                "semantic_state.py",
+                "network_sequence.py",
+                "statistical_synthesis.py",
+                "experimental_dynamics.py",
+                "interaction_dynamics.py",
             ],
-            tests=["test_populations.py"],
+            tests=[
+                "test_populations.py",
+                "test_semantic_state.py",
+                "test_network_sequence.py",
+                "test_statistical_synthesis.py",
+                "test_experimental_dynamics.py",
+                "test_interaction_dynamics.py",
+            ],
             producer="hetaira.population-manifest.v1",
-            configuration="canonical JSONL membership; snapshot message selector v1",
+            configuration=(
+                "canonical JSONL membership with keyset paging and integrity verification; "
+                "artifact-level bulk message provenance cites one immutable population manifest; "
+                "migration tests compare legacy per-row order/count/hash page by page; "
+                "endpoint-identity derivations and historical legacy edges remain intact"
+            ),
             dependencies=["RUN-01-B1"],
             tranche="B",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,
@@ -417,7 +434,7 @@ def capability_inventory() -> CapabilityInventory:
                 "InteractionDynamicsWorkbench.tsx",
             ],
             tests=["test_interaction_dynamics.py", "InteractionDynamicsWorkbench.test.tsx"],
-            producer="interaction-dynamics@0.11.0",
+            producer="interaction-dynamics@0.12.0",
             configuration=(
                 "source-native explicit-reply endpoint; minutes; event-before-censor ties; "
                 "explicit S=0/S=1 interval unavailability; explicit attained/unattained median "
@@ -450,7 +467,7 @@ def capability_inventory() -> CapabilityInventory:
                 "InteractionDynamicsWorkbench.tsx",
             ],
             tests=["test_interaction_dynamics.py", "InteractionDynamicsWorkbench.test.tsx"],
-            producer="interaction-dynamics@0.11.0",
+            producer="interaction-dynamics@0.12.0",
             configuration=(
                 "all strict-prior same-conversation responder history; minimum one prior message; "
                 "nearest responder non-reply strictly before target; pinned dialogue-act match "
@@ -1422,7 +1439,7 @@ def capability_inventory() -> CapabilityInventory:
                 "test_recovery_lab.py",
                 "SemanticStateWorkbench.test.tsx",
             ],
-            producer="semantic-state-dynamics@0.18.0",
+            producer="semantic-state-dynamics@0.19.0",
             configuration=(
                 "conversation-block topic bootstrap plus aligned seed/k/preprocessing sensitivity, "
                 "explicit NMF/LDA disagreement and baseline-failure coverage; "
