@@ -115,7 +115,7 @@ def test_receiver_null_never_pools_receiver_labels_across_conversations() -> Non
         events,
         risks,
         _opportunity(),
-        requested_draws=200,
+        requested_draws=4000,
         seed=9,
     )
 
@@ -128,6 +128,9 @@ def test_receiver_null_never_pools_receiver_labels_across_conversations() -> Non
     for world in sample.worlds:
         assert set(world[:2]) == {"A", "B"}
         assert set(world[2:]) == {"X", "Y"}
+    frequencies = Counter(sample.worlds)
+    assert set(frequencies) == set(sample.exact_worlds or [])
+    assert all(0.22 < count / len(sample.worlds) < 0.28 for count in frequencies.values())
 
 
 def test_receiver_null_refuses_immobile_risk_sets_instead_of_reporting_evidence() -> None:

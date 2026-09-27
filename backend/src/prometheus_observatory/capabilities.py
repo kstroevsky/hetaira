@@ -442,8 +442,8 @@ def capability_inventory() -> CapabilityInventory:
             ),
             implementation_evidence=[
                 "null_models.py",
-                "statistical_synthesis.py@0.4.0",
-                "network_sequence.py@0.3.0",
+                "statistical_synthesis.py@0.6.0",
+                "network_sequence.py@0.9.0",
             ],
             tests=[
                 "test_null_models.py",
@@ -459,7 +459,7 @@ def capability_inventory() -> CapabilityInventory:
             dependencies=["OBS-02-B1"],
             tranche="C",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.BASELINE,
             evaluation_state=EvaluationState.REFERENCE_EVALUATED,
             promotion_state=PromotionState.PROVISIONAL,
