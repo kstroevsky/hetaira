@@ -171,6 +171,7 @@ def capability_inventory() -> CapabilityInventory:
             ],
             tests=[
                 "test_validity.py",
+                "ArtifactDetails.test.tsx",
                 "InteractionDynamicsWorkbench.test.tsx",
                 "SemanticIdentityWorkbench.test.tsx",
                 "StanceTrajectoryWorkbench.test.tsx",
@@ -183,7 +184,7 @@ def capability_inventory() -> CapabilityInventory:
             dependencies=["GOV-01"],
             tranche="A",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,

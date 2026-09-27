@@ -82,7 +82,7 @@ export type ValidityReport = {
   schema: 'hetaira.validity-report.v1'
   execution_status: string
   source_review_status: string
-  scientific_validity: string
+  scientific_validity: 'unassessed' | 'provisional' | 'validated'
   input_provenance_checks: ValidityCheck[]
   statistical_eligibility: ValidityCheck
   temporal_eligibility: ValidityCheck

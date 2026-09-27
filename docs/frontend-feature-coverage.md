@@ -5,11 +5,14 @@ collapsible **Полный технический результат** view so c
 missingness, uncertainty, unavailable reasons, and fields not promoted into summary cards remain
 inspectable.
 
-`ValidityReport` is a separate scientific contract from run completion. Surfaces that receive a
-typed report show its scientific state and unavailable reasons while retaining the full payload.
-Surfaces whose current API has no validity report show **Валидность: не оценена** rather than
-inferring validity from successful execution. Legacy payloads therefore remain inspectable without
-silent promotion.
+`ValidityReport` is a separate scientific contract from run completion. The shared artifact detail
+surface renders execution status, source review, scientific validity, promotion disposition,
+effective sample/cluster counts, generalization domains, missing controls, input/provenance checks,
+statistical and temporal eligibility, uncertainty, multiplicity, stability and sensitivity. Failed,
+unavailable and unassessed checks keep their exact reason plus an actionable next step; run references
+link to execution records and recognized message evidence links to its microscope endpoint. Surfaces
+whose current API has no validity report show **Валидность: не оценена** rather than inferring
+validity from successful execution. The complete raw payload remains separately inspectable.
 
 Every methodology-bearing section and metric has an adjacent help control. The explanations define
 the method in plain language, tell the reader how to interpret the displayed value, and state the
@@ -41,7 +44,7 @@ and clamp width, height, and coordinates to a 12 px viewport margin. This contra
 | LAB-01–03 | Надёжность | Frozen recovery scenarios/contracts, held-out gating, specification-family membership/dependence/evaluation, uncertainty outputs present in reports, explicit unassessed validity where no `ValidityReport` exists, and full laboratory payload |
 | LAB-04 | Состояния / Надёжность | Topic stability coverage/failures, dependence-respecting conversation bootstrap, search-aware change-point decisions with effect/location diagnostics and explicit gaps, 1/2/3-state multistart/held-out/AIC-BIC/posterior/support/bootstrap diagnostics; scientific promotion remains explicitly unavailable pending LAB-01 evidence |
 | LAB-05 | Сети / Надёжность | Provisional interaction-community lineage with overlap/VI and ambiguity/gap visibility; development-selected/held-out act-sequence support, confidence, lift, expected counts and adjusted tests with Markov challenger; conditional receiver-choice GOF for degree/reciprocity/triads/concentration while temporal GOF remains explicitly unavailable |
-| UI-01 | Shared analysis detail | Execution and scientific validity kept separate; unavailable/provisional reasons, complete typed report when present, explicit unassessed fallback when absent, Russian method help and collapsible raw technical payload |
+| UI-01 | Shared analysis detail | Execution, source review and scientific validity kept separate; full typed validity dimensions, sample/cluster scope, controls, actionable unavailable/provisional reasons, run/message evidence navigation, explicit unassessed fallback when absent, Russian method help and collapsible raw technical payload |
 
 The workbenches expose the statistical fields their producers actually emit. This includes score
 semantics for similarity evidence, uncertainty/interval fields for measured effects, hypothesis

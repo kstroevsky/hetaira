@@ -5,7 +5,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 29, "PARTIAL": 8}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 30, "PARTIAL": 7}
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.implementation_state == "IMPLEMENTED"
@@ -220,12 +220,13 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert network_lab.producer == "network-sequence-dynamics@0.11.0"
     assert network_lab.dependencies == ["RUN-02-B1", "OBS-02-B1", "STAT-02-C1", "LAB-01-D1"]
     validity = next(record for record in inventory.children if record.id == "UI-01-A")
-    assert validity.implementation_state == "PARTIAL"
+    assert validity.implementation_state == "IMPLEMENTED"
     assert validity.method_role == "PRODUCTION"
     assert validity.evaluation_state == "UNEVALUATED"
     assert validity.promotion_state == "PROVISIONAL"
     assert validity.implementation_commit is None
     assert "RecoveryLabWorkbench.tsx" in validity.implementation_evidence
+    assert "ArtifactDetails.test.tsx" in validity.tests
     reliability = next(record for record in inventory.children if record.id == "REL-01-A")
     assert reliability.implementation_state == "PARTIAL"
     assert "PostgreSQL 18 + pgvector" in reliability.configuration

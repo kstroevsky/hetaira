@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class ValidityState(StrEnum):
@@ -30,7 +30,7 @@ class ValidityReport(BaseModel):
     schema_id: str = Field(default="hetaira.validity-report.v1", alias="schema")
     execution_status: str
     source_review_status: str = "unassessed"
-    scientific_validity: str = "unassessed"
+    scientific_validity: Literal["unassessed", "provisional", "validated"] = "unassessed"
     input_provenance_checks: list[ValidityCheck] = Field(default_factory=list)
     statistical_eligibility: ValidityCheck
     temporal_eligibility: ValidityCheck
@@ -46,6 +46,23 @@ class ValidityReport(BaseModel):
     evidence_refs: list[dict[str, Any]] = Field(default_factory=list)
     run_refs: list[str] = Field(default_factory=list)
     unavailable_reasons: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validated_report_cannot_contain_failed_checks(self) -> ValidityReport:
+        checks = [
+            *self.input_provenance_checks,
+            self.statistical_eligibility,
+            self.temporal_eligibility,
+            self.uncertainty,
+            self.multiplicity,
+            self.stability,
+            self.sensitivity,
+        ]
+        if self.scientific_validity == "validated" and any(
+            check.state == ValidityState.FAILED for check in checks
+        ):
+            raise ValueError("validated scientific state cannot contain failed validity checks")
+        return self
 
 
 def unassessed_validity_report(
