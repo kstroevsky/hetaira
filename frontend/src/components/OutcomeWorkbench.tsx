@@ -36,6 +36,7 @@ export function OutcomeWorkbench({ corpusId }: { corpusId: string }) {
   const [reviewer, setReviewer] = useState('')
   const [eventStatus, setEventStatus] = useState('')
   const [eventTime, setEventTime] = useState('')
+  const [eventEvidence, setEventEvidence] = useState('')
   const [goal, setGoal] = useState('planning')
   const [goalAction, setGoalAction] = useState<'ADD' | 'END'>('ADD')
   const [goalBasis, setGoalBasis] = useState<'HUMAN_DECLARED' | 'PROVISIONALLY_INFERRED'>(
@@ -78,9 +79,15 @@ export function OutcomeWorkbench({ corpusId }: { corpusId: string }) {
       if (!confirmingCandidate && !occurredAt) {
         throw new Error('A transition needs an explicitly entered event time')
       }
+      if (!confirmingCandidate && eventEvidence.trim() === '') {
+        throw new Error('A transition needs explicit review evidence')
+      }
       return appendOutcomeEvent(selectedObject.id, {
         status: effectiveStatus,
         reviewer: reviewer.trim(),
+        ...(eventEvidence.trim()
+          ? { evidence: [{ kind: 'human_review_note', text: eventEvidence.trim() }] }
+          : {}),
         ...(occurredAt
           ? { occurred_at: occurredAt }
           : { source_revision_id: selectedObject.source.revision_id }),
@@ -88,6 +95,7 @@ export function OutcomeWorkbench({ corpusId }: { corpusId: string }) {
     },
     onSuccess: async () => {
       setEventTime('')
+      setEventEvidence('')
       await queryClient.invalidateQueries({ queryKey: ['outcomes', corpusId] })
     },
   })
@@ -212,8 +220,19 @@ export function OutcomeWorkbench({ corpusId }: { corpusId: string }) {
                 {selectedObject.events.map((event) => (
                   <article key={event.id}>
                     <strong>#{event.sequence} · {event.status}</strong>
-                    <span>{event.review.state ?? 'UNKNOWN'} · {formatTime(event.occurred_at)}</span>
+                    <span>
+                      {event.review.state ?? 'UNKNOWN'} · occurred {formatTime(event.occurred_at)} ·{' '}
+                      observed {formatTime(event.observed_at)}
+                    </span>
                     <small>{event.producer}</small>
+                    <small>
+                      {event.source_revision_id
+                        ? `source revision ${event.source_revision_id.slice(0, 8)}…`
+                        : `explicit evidence items ${event.evidence.length}`}
+                    </small>
+                    {event.evidence.length ? (
+                      <small>evidence: {JSON.stringify(event.evidence)}</small>
+                    ) : null}
                     {event.alternatives.length ? (
                       <small>alternatives: {JSON.stringify(event.alternatives)}</small>
                     ) : null}
@@ -248,6 +267,14 @@ export function OutcomeWorkbench({ corpusId }: { corpusId: string }) {
                 type="datetime-local"
                 value={eventTime}
                 onChange={(event) => setEventTime(event.target.value)}
+              />
+            </label>
+            <label>
+              Evidence note (required when status changes)
+              <textarea
+                aria-label="Outcome event evidence"
+                value={eventEvidence}
+                onChange={(event) => setEventEvidence(event.target.value)}
               />
             </label>
             <button

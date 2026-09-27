@@ -35,7 +35,7 @@ from .segmentation import SnapshotSegmentationService
 from .semantic_identity import SemanticIdentityService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "outcome-events@0.1.0"
+ANALYSIS_VERSION = "outcome-events@0.2.0"
 RUN_TYPE = "outcome-events"
 
 OUTCOME_VOCABULARY: dict[str, tuple[str, ...]] = {
@@ -343,6 +343,11 @@ class OutcomeService:
         reviewer = reviewer.strip()
         if not reviewer:
             raise ValueError("reviewer is required")
+        evidence = evidence or []
+        if source_revision_id is None and not evidence:
+            raise ValueError(
+                "outcome event requires a source revision or explicit evidence"
+            )
         run = self._outcome_run(item.corpus_id, item.discovery_run_id)
         observed_at = datetime.now(UTC)
 
@@ -397,7 +402,7 @@ class OutcomeService:
             endpoint=endpoint,
             producer="human-outcome-review@0.1.0",
             review=review,
-            evidence=evidence or [],
+            evidence=evidence,
             alternatives=alternatives or [],
         )
         self.session.commit()
@@ -891,6 +896,10 @@ class OutcomeService:
         proposition = self.session.get(PropositionMention, proposition_id)
         if proposition is None:
             raise LookupError("proposition endpoint not found")
+        if proposition.id not in identity_map:
+            raise ValueError(
+                "proposition endpoint is outside the pinned semantic identity run"
+            )
         identity = identity_map.get(proposition.id)
         comparison_key = (
             f"cluster:{identity['cluster_id']}:v{identity['cluster_version']}"

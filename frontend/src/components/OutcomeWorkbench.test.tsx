@@ -13,7 +13,7 @@ afterEach(() => {
 
 const artifact = {
   schema: 'hetaira.outcome-events.v1',
-  analysis_version: 'outcome-events@0.1.0',
+  analysis_version: 'outcome-events@0.2.0',
   run: { id: 'outcome-run', snapshot_id: 'snapshot-1', run_type: 'outcome-events', status: 'completed', progress: 1, configuration: {} },
   validity_report: makeValidityReport({
     unavailable_reasons: ['outcome_endpoints_and_state_judgments_are_not_independently_validated'],
@@ -45,7 +45,7 @@ const artifact = {
         exact_text_hash: 'abcdef1234567890',
       },
       endpoint: { status: 'AVAILABLE', kind: 'PROPOSITION', proposition_id: 'p1', text: 'Нужно три проверки сегодня.' },
-      producer: 'outcome-events@0.1.0:deterministic-dialogue-act-candidate',
+      producer: 'outcome-events@0.2.0:deterministic-dialogue-act-candidate',
       discovery_basis: 'DETERMINISTIC_PROPOSAL', record_status: 'PROVISIONAL_CANDIDATE',
       review: { state: 'PROVISIONAL' }, evidence: [], alternatives: [],
       participants: [{ participant_id: 'anna', role: 'AUTHOR', evidence: [] }],
@@ -63,7 +63,8 @@ const artifact = {
           id: 'event-2', sequence: 2, episode_id: 'episode-1', status: 'accepted', observation_state: 'OBSERVED',
           occurred_at: '2026-01-01T09:02:00+00:00', observed_at: '2026-01-01T10:02:00+00:00',
           source_message_id: null, source_revision_id: null, actor_id: null, endpoint: {}, producer: 'human-review',
-          review: { state: 'DISPUTED', reviewer: 'r1' }, evidence: [],
+          review: { state: 'DISPUTED', reviewer: 'r1' },
+          evidence: [{ kind: 'human_review_note', text: 'competing interpretations' }],
           alternatives: [{ status: 'discussed', basis: 'r2' }, { status: 'rejected', basis: 'r3' }],
         },
       ],
@@ -108,6 +109,8 @@ test('keeps candidate, accepted truth, disputes, unknown observation and goals v
   expect(await screen.findByText(/candidate accepted · accepted none · observation UNKNOWN/i)).toBeVisible()
   expect(screen.getByText(/DISPUTED/i)).toBeVisible()
   expect(screen.getByText(/alternatives:.*discussed.*rejected/i)).toBeVisible()
+  expect(screen.getByText(/explicit evidence items 1/i)).toBeVisible()
+  expect(screen.getByText(/evidence:.*competing interpretations/i)).toBeVisible()
   expect(screen.getByText(/human: decision/i)).toBeVisible()
   expect(screen.getByText(/provisional: planning/i)).toBeVisible()
   expect(screen.getAllByText(/PROVISIONALLY_INFERRED/i)).toHaveLength(2)
@@ -116,7 +119,7 @@ test('keeps candidate, accepted truth, disputes, unknown observation and goals v
   expect(screen.getByRole('button', { name: 'Полный технический результат' })).toBeVisible()
 })
 
-test('appends a reviewed transition only with an explicitly entered event time', async () => {
+test('appends a reviewed transition only with explicit time and evidence', async () => {
   const requests: Array<{ url: string; init?: RequestInit }> = []
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
@@ -139,6 +142,13 @@ test('appends a reviewed transition only with an explicitly entered event time',
     target: { value: '2026-01-01T12:30' },
   })
   fireEvent.click(screen.getByRole('button', { name: /append reviewed event/i }))
+  expect(await screen.findByText(/explicit review evidence/i)).toBeVisible()
+  expect(requests.some(({ url }) => url.endsWith('/events'))).toBe(false)
+
+  fireEvent.change(screen.getByLabelText(/outcome event evidence/i), {
+    target: { value: 'Reviewer observed explicit rejection.' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: /append reviewed event/i }))
 
   await waitFor(() => expect(requests.some(({ url }) => url.endsWith('/events'))).toBe(true))
   const post = requests.find(({ url }) => url.endsWith('/events'))
@@ -147,4 +157,7 @@ test('appends a reviewed transition only with an explicitly entered event time',
   expect(body.reviewer).toBe('reviewer-a')
   expect(body.occurred_at).toMatch(/^2026-01-01T/)
   expect(body.source_revision_id).toBeUndefined()
+  expect(body.evidence).toEqual([
+    { kind: 'human_review_note', text: 'Reviewer observed explicit rejection.' },
+  ])
 })

@@ -477,6 +477,7 @@ def test_decision_incorporation_requires_reached_unreversed_pinned_decision_and_
         status="reversed",
         reviewer="reviewer-b",
         occurred_at=datetime(2026, 1, 1, 9, 4, 30, tzinfo=UTC),
+        evidence=[{"kind": "human_review_note", "text": "decision was reversed"}],
     )
     with pytest.raises(ValueError, match="not reversed"):
         service.create_manual_event(

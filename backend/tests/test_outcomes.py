@@ -12,6 +12,7 @@ from prometheus_observatory.config import get_settings
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.models import (
     AnalysisRun,
+    Annotation,
     Corpus,
     EpisodeGoal,
     Message,
@@ -217,6 +218,7 @@ def test_human_decision_reversal_is_append_only_and_preserves_first_event(
         status="reversed",
         reviewer="reviewer-b",
         occurred_at=revision.created_at,
+        evidence=[{"kind": "human_review_note", "text": "decision was reversed"}],
     )
     events = list(
         db_session.scalars(
@@ -250,6 +252,7 @@ def test_disputed_competing_endpoint_is_retained_without_becoming_accepted_truth
         reviewer="reviewer-a",
         review_state="DISPUTED",
         occurred_at=_revision_for_external_id(db_session, "4").created_at,
+        evidence=[{"kind": "human_review_note", "text": "reviewers disagree"}],
         alternatives=[
             {"status": "discussed", "basis": "reviewer-b"},
             {"status": "rejected", "basis": "reviewer-c"},
@@ -285,6 +288,7 @@ def test_explicit_unknown_is_distinct_from_missing_outcome_observation(
         status="unknown",
         reviewer="reviewer-a",
         occurred_at=_revision_for_external_id(db_session, "5").created_at,
+        evidence=[{"kind": "human_review_note", "text": "completion not observed"}],
     )
     refreshed = next(
         item
@@ -293,6 +297,71 @@ def test_explicit_unknown_is_distinct_from_missing_outcome_observation(
     )
     assert refreshed["accepted_status"] == "unknown"
     assert refreshed["reviewed_outcome_observation"]["state"] == "OBSERVED"
+
+
+def test_outcome_transition_requires_source_or_explicit_evidence(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, service, run_id = _outcome_fixture(db_session, tmp_path)
+    proposal = _object(service.payload(corpus.id, run_id=run_id), "PROPOSAL")
+
+    with pytest.raises(
+        ValueError,
+        match="outcome event requires a source revision or explicit evidence",
+    ):
+        service.append_event(
+            proposal["id"],
+            status="accepted",
+            reviewer="reviewer-a",
+            occurred_at=_revision_for_external_id(db_session, "4").created_at,
+        )
+
+
+def test_outcome_endpoint_must_belong_to_pinned_identity_run(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, service, run_id = _outcome_fixture(db_session, tmp_path)
+    local_revision = _revision_for_external_id(db_session, "3")
+    foreign_corpus = _import_payload(
+        db_session,
+        tmp_path,
+        [
+            {
+                "id": 101,
+                "type": "message",
+                "date": "2026-01-02T09:00:00+00:00",
+                "from": "Вера",
+                "from_id": "vera",
+                "text": "Другой проект полностью готов.",
+            }
+        ],
+        name="foreign-outcome-endpoint",
+    )
+    foreign_foundation = DeterministicAnalyzer(db_session).analyze(foreign_corpus.id)
+    foreign_proposition = db_session.scalar(
+        select(PropositionMention)
+        .join(Annotation, Annotation.id == PropositionMention.annotation_id)
+        .where(Annotation.run_id == foreign_foundation.id)
+    )
+    assert foreign_proposition is not None
+
+    with pytest.raises(
+        ValueError,
+        match="proposition endpoint is outside the pinned semantic identity run",
+    ):
+        service.create_manual_object(
+            corpus.id,
+            run_id=run_id,
+            object_type="DECISION",
+            source_revision_id=local_revision.id,
+            start_codepoint=0,
+            end_codepoint=len(local_revision.text),
+            initial_status="reached",
+            reviewer="reviewer-a",
+            proposition_id=foreign_proposition.id,
+        )
 
 
 def test_episode_goal_history_allows_multiple_goals_and_goal_changes(

@@ -315,6 +315,10 @@ class OutcomeEventCreate(BaseModel):
             raise ValueError("occurred_at must include an explicit timezone")
         if self.occurred_at is None and self.source_revision_id is None:
             raise ValueError("occurred_at or source_revision_id is required")
+        if self.source_revision_id is None and not self.evidence:
+            raise ValueError(
+                "outcome event requires a source revision or explicit evidence"
+            )
         return self
 
 

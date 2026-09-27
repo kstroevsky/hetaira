@@ -875,7 +875,8 @@ def capability_inventory() -> CapabilityInventory:
                 "without treating replies, silence or discourse proposals as terminal outcomes."
             ),
             implementation_evidence=[
-                "outcomes.py@0.1.0",
+                "outcomes.py@0.2.0",
+                "OutcomeWorkbench.tsx",
                 "OutcomeObject",
                 "OutcomeEvent",
                 "EpisodeGoal",
@@ -884,18 +885,20 @@ def capability_inventory() -> CapabilityInventory:
                 "POST /api/episodes/{episode_id}/goals",
             ],
             tests=["test_outcomes.py"],
-            producer="outcome-events@0.1.0",
+            producer="outcome-events@0.2.0",
             configuration=(
                 "deterministic dialogue-act rules create provisional candidates only; human "
                 "review is the first accepted-state path; missing reviewed evidence remains "
                 "UNKNOWN; reversal and reopening append immutable events; question spans and "
-                "proposition/semantic-identity versions are pinned; multiple human-declared or "
+                "proposition/semantic-identity versions are pinned and cross-run proposition "
+                "endpoints are rejected; reviewed transitions require pinned source-revision or "
+                "explicit evidence; multiple human-declared or "
                 "provisionally inferred episode goals are replayed independently"
             ),
             dependencies=["RUN-02-B1", "DOM-01-D1", "LAB-03-D1"],
             tranche="D",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,
