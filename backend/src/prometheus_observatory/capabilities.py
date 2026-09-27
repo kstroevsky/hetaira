@@ -98,7 +98,7 @@ def capability_inventory() -> CapabilityInventory:
             intended_behavior="Typed native-reply semantics and exact discourse-cue evidence.",
             implementation_evidence=["conversation_graph.py"],
             tests=["test_conversation_graph.py"],
-            producer="conversation-graph-rules-ru@0.3.0",
+            producer="conversation-graph-rules-ru@0.4.0",
             configuration="native precedence; 40 messages; 8 hours; 5 alternatives; rank-1 0.15",
             dependencies=["GOV-02"],
             tranche="A",

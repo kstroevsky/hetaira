@@ -170,6 +170,12 @@ class Message(Base, Timestamped):
     raw_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     __table_args__ = (
         Index("uq_message_conversation_external", "conversation_id", "external_id", unique=True),
+        Index(
+            "ix_messages_conversation_resolved_id",
+            "conversation_id",
+            "resolved_timestamp",
+            "id",
+        ),
     )
 
 

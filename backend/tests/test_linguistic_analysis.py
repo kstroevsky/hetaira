@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -146,7 +147,31 @@ def test_coreference_history_excludes_equal_timestamp_messages_across_batches(
     service = LinguisticAnalysisService(db_session)
     monkeypatch.setattr(service.settings, "linguistic_analysis_batch_size", 2)
 
-    run = service.create(corpus.id, include_local_parser=False)
+    run = service.create(corpus.id, include_local_parser=False, execute=False)
+    original_is_cancelled = service._is_cancelled
+
+    def stop_after_first_batch(run_id: str) -> bool:
+        task = service._tasks(run_id)["morphosyntax"]
+        return int(task.checkpoint["scan"]["processed"]) >= 2
+
+    monkeypatch.setattr(service, "_is_cancelled", stop_after_first_batch)
+    partial = service.execute(run.id)
+    checkpoint = service._tasks(run.id)["morphosyntax"].checkpoint
+
+    assert partial.status == "running"
+    assert checkpoint["scan"]["processed"] == 2
+    assert checkpoint["scan"]["snapshot_id"] == run.snapshot_id
+    assert checkpoint["scan"]["manifest_hash"]
+    cursor = checkpoint["scan"]["cursor"]
+    pending = checkpoint["pending_mention_history"][-1]
+    assert cursor["conversation_id"] == pending["conversation_id"]
+    assert cursor["message_id"] == pending["message_id"]
+    assert datetime.fromisoformat(cursor["resolved_timestamp"]).replace(tzinfo=None) == (
+        datetime.fromisoformat(pending["sent_at"]).replace(tzinfo=None)
+    )
+
+    monkeypatch.setattr(service, "_is_cancelled", original_is_cancelled)
+    run = service.resume(run.id)
     messages = {message.external_id: message for message in db_session.scalars(select(Message))}
     mentions = list(
         db_session.scalars(
@@ -174,6 +199,18 @@ def test_coreference_history_excludes_equal_timestamp_messages_across_batches(
 
     assert messages["1"].id in target_message_ids
     assert messages["2"].id not in target_message_ids
+    linguistic = list(
+        db_session.scalars(
+            select(Annotation).where(
+                Annotation.run_id == run.id,
+                Annotation.kind == "linguistic_features",
+            )
+        )
+    )
+    assert len(linguistic) == 3
+    assert {annotation.object_id for annotation in linguistic} == {
+        message.id for message in messages.values()
+    }
 
 
 def test_linguistic_run_can_cancel_and_resume_from_its_checkpoint(

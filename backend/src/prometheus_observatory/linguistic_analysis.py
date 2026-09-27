@@ -37,10 +37,16 @@ from .models import (
     new_id,
 )
 from .ontology import PrivacyPolicy
+from .snapshot_scan import (
+    SnapshotCursor,
+    after_snapshot_cursor,
+    restore_snapshot_scan,
+    snapshot_scan_checkpoint,
+)
 from .text import normalize_text
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "linguistic-features-ru@0.2.0"
+ANALYSIS_VERSION = "linguistic-features-ru@0.3.0"
 TOKEN_PATTERN = re.compile(r"[\w-]+|[^\w\s]", re.UNICODE)
 WORD_PATTERN = re.compile(r"^[\w-]+$", re.UNICODE)
 PRONOUNS = {
@@ -175,6 +181,7 @@ class LinguisticAnalysisService:
         self.session.add(run)
         self.session.flush()
         for task_key in ("morphosyntax", "entity_tracking", "local_parser"):
+            scan_checkpoint = snapshot_scan_checkpoint(snapshot, cursor=None, processed=0)
             task = AnalysisTask(
                 id=new_id(),
                 run_id=run.id,
@@ -182,13 +189,15 @@ class LinguisticAnalysisService:
                 status="pending",
                 progress=0,
                 idempotency_key=f"{run.id}:{task_key}",
-                checkpoint={
-                    "offset": 0,
-                    "mention_history": [],
-                    "pending_mention_history": [],
-                }
-                if task_key == "morphosyntax"
-                else {},
+                checkpoint=(
+                    {
+                        **scan_checkpoint,
+                        "mention_history": [],
+                        "pending_mention_history": [],
+                    }
+                    if task_key == "morphosyntax"
+                    else scan_checkpoint
+                ),
             )
             self.session.add(task)
             self.session.flush()
@@ -373,12 +382,11 @@ class LinguisticAnalysisService:
         if morph_task.status == entity_task.status == "completed":
             return
         morph_task.status = entity_task.status = "running"
-        checkpoint = morph_task.checkpoint or {
-            "offset": 0,
-            "mention_history": [],
-            "pending_mention_history": [],
-        }
-        offset = int(checkpoint.get("offset", 0))
+        checkpoint = morph_task.checkpoint or {}
+        snapshot = self._snapshot(run.snapshot_id)
+        scan = restore_snapshot_scan(snapshot, checkpoint)
+        cursor = scan.cursor
+        processed = scan.processed
         history: deque[dict[str, Any]] = deque(checkpoint.get("mention_history", []), maxlen=200)
         pending_history: list[dict[str, Any]] = list(
             checkpoint.get("pending_mention_history", [])
@@ -399,10 +407,10 @@ class LinguisticAnalysisService:
             )
         )
         batch_size = int(run.configuration["batch_size"])
-        while offset < total:
+        while processed < total:
             if self._is_cancelled(run.id):
                 return
-            rows = self._rows(run.snapshot_id, offset, batch_size)
+            rows = self._rows(run.snapshot_id, cursor, batch_size)
             if not rows:
                 break
             for message, revision in rows:
@@ -495,10 +503,11 @@ class LinguisticAnalysisService:
                         }
                     )
                 pending_history.extend(current_history)
-            offset += len(rows)
-            progress = offset / total if total else 1
+            cursor = SnapshotCursor.from_message(rows[-1][0])
+            processed += len(rows)
+            progress = processed / total if total else 1
             morph_task.checkpoint = {
-                "offset": offset,
+                **snapshot_scan_checkpoint(snapshot, cursor=cursor, processed=processed),
                 "mention_history": list(history),
                 "pending_mention_history": pending_history,
             }
@@ -540,7 +549,10 @@ class LinguisticAnalysisService:
         registry.register("russian_linguistic_analysis", minimum_context=1024)
         router = ModelRouter(self.session, registry)
         task.status = "running"
-        offset = int((task.checkpoint or {}).get("offset", 0))
+        snapshot = self._snapshot(run.snapshot_id)
+        scan = restore_snapshot_scan(snapshot, task.checkpoint)
+        cursor = scan.cursor
+        processed = scan.processed
         total = (
             self.session.scalar(
                 select(func.count(SnapshotMessageRevision.id)).where(
@@ -551,10 +563,12 @@ class LinguisticAnalysisService:
         )
         batch_size = min(32, int(run.configuration["batch_size"]))
         corpus_id = self._snapshot(run.snapshot_id).corpus_id
-        while offset < total:
+        while processed < total:
             if self._is_cancelled(run.id):
                 return
-            rows = self._rows(run.snapshot_id, offset, batch_size)
+            rows = self._rows(run.snapshot_id, cursor, batch_size)
+            if not rows:
+                break
             result = router.analyze_linguistics(
                 corpus_id=corpus_id,
                 run_id=run.id,
@@ -602,9 +616,13 @@ class LinguisticAnalysisService:
                 self.session.add(annotation)
                 self.session.flush()
                 self._derive(revision.id, annotation.id, run.id, "DERIVES_PARSER_ANALYSIS")
-            offset += len(rows)
-            task.checkpoint = {"offset": offset, "total": total}
-            task.progress = offset / total if total else 1
+            cursor = SnapshotCursor.from_message(rows[-1][0])
+            processed += len(rows)
+            task.checkpoint = {
+                **snapshot_scan_checkpoint(snapshot, cursor=cursor, processed=processed),
+                "total": total,
+            }
+            task.progress = processed / total if total else 1
             run.progress = 0.8 + task.progress * 0.2
             self.session.commit()
         task.status = "completed"
@@ -934,16 +952,20 @@ class LinguisticAnalysisService:
         )
 
     def _rows(
-        self, snapshot_id: str, offset: int, limit: int
+        self, snapshot_id: str, cursor: SnapshotCursor | None, limit: int
     ) -> list[tuple[Message, MessageRevision]]:
+        statement = (
+            select(Message, MessageRevision)
+            .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
+            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+            .where(SnapshotMessageRevision.snapshot_id == snapshot_id)
+        )
+        if cursor is not None:
+            statement = statement.where(after_snapshot_cursor(cursor))
         return list(
             self.session.execute(
-                select(Message, MessageRevision)
-                .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-                .where(SnapshotMessageRevision.snapshot_id == snapshot_id)
+                statement
                 .order_by(Message.conversation_id, Message.resolved_timestamp, Message.id)
-                .offset(offset)
                 .limit(limit)
             )
         )

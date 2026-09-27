@@ -46,11 +46,17 @@ from .models import (
     new_id,
 )
 from .ontology import PrivacyPolicy
+from .snapshot_scan import (
+    SnapshotCursor,
+    after_snapshot_cursor,
+    restore_snapshot_scan,
+    snapshot_scan_checkpoint,
+)
 from .text import normalize_text
 from .validity import provisional_validity_report
 from .workspace import sender_display_name
 
-ANALYSIS_VERSION = "conversation-graph-rules-ru@0.3.0"
+ANALYSIS_VERSION = "conversation-graph-rules-ru@0.4.0"
 LEXICAL_METHOD = "lexical-cosine-ru@0.1.0"
 ENCODER_METHOD = "multilingual-e5-cosine@0.1.0"
 TOKEN_PATTERN = re.compile(r"[\w-]+", re.UNICODE)
@@ -206,9 +212,15 @@ class ConversationGraphService:
                 status="pending",
                 progress=0,
                 idempotency_key=f"{run.id}:{task_key}",
-                checkpoint={}
-                if index
-                else {"offset": 0, "history": [], "pending_history": []},
+                checkpoint=(
+                    snapshot_scan_checkpoint(snapshot, cursor=None, processed=0)
+                    if index
+                    else {
+                        **snapshot_scan_checkpoint(snapshot, cursor=None, processed=0),
+                        "history": [],
+                        "pending_history": [],
+                    }
+                ),
             )
             self.session.add(task)
             self.session.flush()
@@ -728,12 +740,11 @@ class ConversationGraphService:
             task.status = "running"
             task.error = None
         self.session.commit()
-        checkpoint = candidate_task.checkpoint or {
-            "offset": 0,
-            "history": [],
-            "pending_history": [],
-        }
-        offset = int(checkpoint.get("offset", 0))
+        checkpoint = candidate_task.checkpoint or {}
+        snapshot = self._snapshot(run.snapshot_id)
+        scan = restore_snapshot_scan(snapshot, checkpoint)
+        cursor = scan.cursor
+        processed = scan.processed
         diagnostics = Counter(checkpoint.get("diagnostics", {}))
         history = deque(
             (MessageRow.from_checkpoint(value) for value in checkpoint.get("history", [])),
@@ -751,10 +762,10 @@ class ConversationGraphService:
             or 0
         )
         batch_size = int(run.configuration["batch_size"])
-        while offset < total:
+        while processed < total:
             if self._is_cancelled(run.id):
                 return
-            rows = self._rows(run.snapshot_id, offset, batch_size)
+            rows = self._rows(run.snapshot_id, cursor, batch_size)
             if not rows:
                 break
             for row in rows:
@@ -790,10 +801,15 @@ class ConversationGraphService:
                     self._persist_discourse(run, row, ranked)
                 if row.text.strip():
                     pending_history.append(row)
-            offset += len(rows)
-            progress = offset / total if total else 1
+            cursor = SnapshotCursor.from_values(
+                conversation_id=rows[-1].conversation_id,
+                resolved_timestamp=rows[-1].sent_at,
+                message_id=rows[-1].message_id,
+            )
+            processed += len(rows)
+            progress = processed / total if total else 1
             candidate_task.checkpoint = {
-                "offset": offset,
+                **snapshot_scan_checkpoint(snapshot, cursor=cursor, processed=processed),
                 "history": [item.checkpoint() for item in history],
                 "pending_history": [item.checkpoint() for item in pending_history],
                 "candidate_limit": run.configuration["candidate_limit"],
@@ -1434,7 +1450,17 @@ class ConversationGraphService:
             "role": role,
         }
 
-    def _rows(self, snapshot_id: str, offset: int, limit: int) -> list[MessageRow]:
+    def _rows(
+        self, snapshot_id: str, cursor: SnapshotCursor | None, limit: int
+    ) -> list[MessageRow]:
+        statement = (
+            select(Message, MessageRevision)
+            .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
+            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+            .where(SnapshotMessageRevision.snapshot_id == snapshot_id)
+        )
+        if cursor is not None:
+            statement = statement.where(after_snapshot_cursor(cursor))
         return [
             MessageRow(
                 message_id=message.id,
@@ -1448,12 +1474,8 @@ class ConversationGraphService:
                 text_hash=revision.text_hash,
             )
             for message, revision in self.session.execute(
-                select(Message, MessageRevision)
-                .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-                .where(SnapshotMessageRevision.snapshot_id == snapshot_id)
+                statement
                 .order_by(Message.conversation_id, Message.resolved_timestamp, Message.id)
-                .offset(offset)
                 .limit(limit)
             )
         ]

@@ -445,7 +445,7 @@ def test_response_history_excludes_equal_timestamp_messages_across_batches(
             {
                 "id": 1,
                 "type": "message",
-                "date": "2026-01-01T09:59:00+00:00",
+                "date": "2026-01-01T00:00:00+00:00",
                 "from": "Анна",
                 "from_id": "anna",
                 "text": "Совсем другая ранняя тема.",
@@ -465,6 +465,7 @@ def test_response_history_excludes_equal_timestamp_messages_across_batches(
                 "from": "Анна",
                 "from_id": "anna",
                 "text": "Новый отчёт проверим сегодня.",
+                "reply_to_message_id": 1,
             },
         ],
     }
@@ -481,7 +482,27 @@ def test_response_history_excludes_equal_timestamp_messages_across_batches(
     service = ConversationGraphService(db_session)
     monkeypatch.setattr(service.settings, "conversation_graph_batch_size", 2)
 
-    run = service.create(corpus.id, include_encoder=False)
+    run = service.create(corpus.id, include_encoder=False, execute=False)
+    original_is_cancelled = service._is_cancelled
+
+    def stop_after_first_batch(run_id: str) -> bool:
+        task = service._tasks(run_id)["candidate_generation"]
+        return int(task.checkpoint["scan"]["processed"]) >= 2
+
+    monkeypatch.setattr(service, "_is_cancelled", stop_after_first_batch)
+    partial = service.execute(run.id)
+    checkpoint = service._tasks(run.id)["candidate_generation"].checkpoint
+
+    assert partial.status == "running"
+    assert checkpoint["scan"]["processed"] == 2
+    assert checkpoint["scan"]["snapshot_id"] == run.snapshot_id
+    assert checkpoint["scan"]["manifest_hash"]
+    assert checkpoint["scan"]["cursor"]["message_id"] == checkpoint["pending_history"][-1][
+        "message_id"
+    ]
+
+    monkeypatch.setattr(service, "_is_cancelled", original_is_cancelled)
+    run = service.resume(run.id)
     messages = {message.external_id: message for message in db_session.scalars(select(Message))}
     tied_targets = list(
         db_session.scalars(
@@ -494,6 +515,21 @@ def test_response_history_excludes_equal_timestamp_messages_across_batches(
     )
 
     assert tied_targets == []
+    explicit_target = db_session.scalar(
+        select(ResponseRelation).where(
+            ResponseRelation.run_id == run.id,
+            ResponseRelation.source_message_id == messages["3"].id,
+            ResponseRelation.target_message_id == messages["1"].id,
+        )
+    )
+    assert explicit_target is not None
+    relations = list(
+        db_session.scalars(select(ResponseRelation).where(ResponseRelation.run_id == run.id))
+    )
+    assert len(relations) == 1
+    completed_checkpoint = service._tasks(run.id)["candidate_generation"].checkpoint
+    assert completed_checkpoint["scan"]["processed"] == 3
+    assert completed_checkpoint["diagnostics"]["explicit_targets_outside_horizon"] == 1
 
 
 def test_encoder_failure_preserves_completed_baseline(
