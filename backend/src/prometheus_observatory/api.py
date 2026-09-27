@@ -72,11 +72,15 @@ from .schemas import (
     SegmentationRunCreate,
     SegmentationRunRead,
     SemanticStateRunCreate,
+    SpecificationEvaluationCreate,
+    SpecificationFamilyFreezeCreate,
+    SpecificationFamilyRead,
     TaskJudgmentSubmit,
     WorkspaceResponse,
 )
 from .segmentation import SnapshotSegmentationService
 from .semantic_state import SemanticStateService
+from .specification_families import SpecificationFamilyService
 from .statistical_synthesis import StatisticalSynthesisService
 from .validity import resolved_validity_report
 from .workspace import WorkspaceService
@@ -183,6 +187,69 @@ def get_recovery_reports(
         return RecoveryLabService(session).reports(corpus_id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+
+
+@router.get(
+    "/corpora/{corpus_id}/specification-families",
+    response_model=list[SpecificationFamilyRead],
+)
+def get_specification_families(
+    corpus_id: str,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    if session.get(Corpus, corpus_id) is None:
+        raise HTTPException(404, "corpus not found")
+    return SpecificationFamilyService(session).list_families(corpus_id)
+
+
+@router.post(
+    "/specification-families/{family_id}/freeze",
+    response_model=SpecificationFamilyRead,
+    status_code=201,
+)
+def freeze_specification_family(
+    family_id: str,
+    payload: SpecificationFamilyFreezeCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        service = SpecificationFamilyService(session)
+        family = service.freeze_family(
+            family_id,
+            population_manifest_id=payload.population_manifest_id,
+            members=payload.members,
+        )
+        session.commit()
+        return service.family_payload(family)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/specification-families/{family_id}/evaluations",
+    response_model=SpecificationFamilyRead,
+    status_code=201,
+)
+def evaluate_specification_family(
+    family_id: str,
+    payload: SpecificationEvaluationCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        service = SpecificationFamilyService(session)
+        family = service.get_family(family_id)
+        service.evaluate_family(
+            family_id,
+            member_results=[item.model_dump() for item in payload.member_results],
+        )
+        session.commit()
+        return service.family_payload(family)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("/corpora/{corpus_id}/analysis-preflight/{run_type}")

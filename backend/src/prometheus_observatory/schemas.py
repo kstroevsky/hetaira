@@ -69,6 +69,46 @@ class RecoveryReportRead(BaseModel):
     created_at: datetime
 
 
+class SpecificationFamilyFreezeCreate(BaseModel):
+    population_manifest_id: str = Field(min_length=1)
+    members: list[dict[str, Any]] = Field(min_length=1)
+
+
+class SpecificationMemberResultCreate(BaseModel):
+    member_id: str = Field(min_length=1)
+    status: Literal["available", "failed", "unavailable"]
+    effect_value: float | None = None
+    reason: str | None = None
+    control_outcome: Literal["passed", "failed", "unavailable"] | None = None
+
+
+class SpecificationEvaluationCreate(BaseModel):
+    member_results: list[SpecificationMemberResultCreate] = Field(min_length=1)
+
+
+class SpecificationFamilyRead(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    corpus_id: str
+    snapshot_id: str
+    population_manifest_id: str
+    source_family_id: str | None
+    family_key: str
+    family_version: str
+    manifest_role: str
+    estimand: str
+    budget: int
+    dimensions: dict[str, Any]
+    members: list[dict[str, Any]]
+    selection_policy: dict[str, Any]
+    dependence_policy: dict[str, Any]
+    negative_control_policy: dict[str, Any]
+    population_hash: str
+    content_hash: str
+    evaluation: dict[str, Any] | None
+
+
 class SemanticStateRunCreate(BaseModel):
     representation: Literal["tfidf", "sentence_embedding"] = "tfidf"
     snapshot_id: str | None = None

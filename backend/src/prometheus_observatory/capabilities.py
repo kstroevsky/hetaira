@@ -683,6 +683,48 @@ def capability_inventory() -> CapabilityInventory:
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
+        CapabilityRecord(
+            id="LAB-02-D1",
+            source_reference="algorithmic-nlp-continuation-plan.md#LAB-02",
+            audit_ids=["AUD-24", "AUD-25"],
+            intended_behavior=(
+                "Persist finite predeclared specification families as immutable content-addressed "
+                "artifacts, pin complete run identities, preserve failed/unavailable denominators, "
+                "freeze evaluation families without iterative redefinition, and treat negative-"
+                "control failures as diagnostics against an interpretation rather than proof of "
+                "its negation."
+            ),
+            implementation_evidence=[
+                "specification_families.py",
+                "SpecificationFamily",
+                "SpecificationEvaluation",
+                "GET /api/corpora/{corpus_id}/specification-families",
+                "semantic_state.py semantic-change-window-family@0.1.0",
+                "RecoveryLabWorkbench.tsx",
+            ],
+            tests=[
+                "test_specification_families.py",
+                "test_semantic_state.py",
+                "RecoveryLabWorkbench.test.tsx",
+            ],
+            producer="specification-family@0.1.0",
+            configuration=(
+                "DEVELOPMENT/CHALLENGE/FROZEN_EVALUATION roles; finite member budget; exact "
+                "AnalysisRun configuration hashes; all-member evaluation denominators; effect "
+                "range/sign consistency only on compatible primary scales; correlated specs are "
+                "never independent replications; no best-result field; negative controls pin the "
+                "same population constraints. SEM-01 adjacent-month baseline is registered while "
+                "quarterly/rolling/occurrence-balanced members remain explicitly unavailable."
+            ),
+            dependencies=["LAB-01-D1", "SEM-01-D1"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
     ]
     dimensions = (
         "implementation_state",

@@ -419,6 +419,9 @@ class SpecificationFamilyService:
         )
         return [self.family_payload(family) for family in families]
 
+    def get_family(self, family_id: str) -> SpecificationFamily:
+        return self._family(family_id)
+
     def _normalize_member(
         self, member: dict[str, Any], population: PopulationManifest
     ) -> dict[str, Any]:
