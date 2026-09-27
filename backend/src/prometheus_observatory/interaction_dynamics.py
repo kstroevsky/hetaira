@@ -99,7 +99,7 @@ class InteractionDynamicsService:
         events = self._events(snapshot.id, messages)
         risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
         outputs = {
-            "directional-coordination@0.1.0": self._coordination(messages, events),
+            "directional-coordination@0.2.0": self._coordination(messages, events),
             "response-survival@0.2.0": self._survival(
                 messages, events, opportunity_set, risk_sets
             ),
@@ -210,13 +210,7 @@ class InteractionDynamicsService:
     def _coordination(
         self, messages: dict[str, dict[str, Any]], events: list[dict[str, Any]]
     ) -> dict[str, Any]:
-        vectors_by_sender: dict[str, list[dict[str, float]]] = defaultdict(list)
-        for message in messages.values():
-            if message["sender_id"] and message["text"]:
-                vectors_by_sender[message["sender_id"]].append(self._style(message["text"]))
-        baselines = {
-            sender: self._mean_vectors(vectors) for sender, vectors in vectors_by_sender.items()
-        }
+        baselines = self._prior_style_baselines(messages)
         by_pair: dict[tuple[str, str], list[float]] = defaultdict(list)
         excluded = Counter()
         for event in events:
@@ -227,9 +221,13 @@ class InteractionDynamicsService:
             if reply["sender_id"] == target["sender_id"]:
                 excluded["self_reply"] += 1
                 continue
+            baseline_vector = baselines.get(reply["id"])
+            if baseline_vector is None:
+                excluded["no_prior_responder_baseline"] += 1
+                continue
             target_style, reply_style = self._style(target["text"]), self._style(reply["text"])
             observed = self._similarity(target_style, reply_style)
-            baseline = self._similarity(target_style, baselines[reply["sender_id"]])
+            baseline = self._similarity(target_style, baseline_vector)
             by_pair[(target["sender_id"], reply["sender_id"])].append(observed - baseline)
         estimates = []
         for (initiator, responder), values in sorted(by_pair.items()):
@@ -253,7 +251,8 @@ class InteractionDynamicsService:
             "uncertainty": {"method": "normal_interval_over_reply_events", "level": 0.95},
             "missingness": dict(excluded),
             "controls": [
-                "responder_snapshot_baseline",
+                "responder_strict_prior_conversation_baseline",
+                "equal_timestamp_messages_excluded_from_prior_history",
                 "ordered_pair",
                 "immediately_replied_message",
             ],
@@ -268,6 +267,45 @@ class InteractionDynamicsService:
                 "length",
             ],
         }
+
+    def _prior_style_baselines(
+        self, messages: dict[str, dict[str, Any]]
+    ) -> dict[str, dict[str, float]]:
+        by_conversation: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for message in messages.values():
+            by_conversation[message["conversation_id"]].append(message)
+
+        baselines: dict[str, dict[str, float]] = {}
+        for conversation_messages in by_conversation.values():
+            ordered = sorted(
+                conversation_messages,
+                key=lambda item: (item["sent_at"], item["id"]),
+            )
+            totals: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+            counts: Counter[str] = Counter()
+            index = 0
+            while index < len(ordered):
+                timestamp = ordered[index]["sent_at"]
+                end = index
+                while end < len(ordered) and ordered[end]["sent_at"] == timestamp:
+                    end += 1
+                for message in ordered[index:end]:
+                    sender_id = message["sender_id"]
+                    if not sender_id or not message["text"] or counts[sender_id] == 0:
+                        continue
+                    baselines[message["id"]] = {
+                        key: value / counts[sender_id]
+                        for key, value in totals[sender_id].items()
+                    }
+                for message in ordered[index:end]:
+                    sender_id = message["sender_id"]
+                    if not sender_id or not message["text"]:
+                        continue
+                    for key, value in self._style(message["text"]).items():
+                        totals[sender_id][key] += value
+                    counts[sender_id] += 1
+                index = end
+        return baselines
 
     def _survival(
         self,
@@ -526,10 +564,6 @@ class InteractionDynamicsService:
             "emoji": len(EMOJI.findall(text)) / max(len(text), 1),
             "length": min(len(words), 100) / 100,
         }
-
-    @staticmethod
-    def _mean_vectors(vectors: list[dict[str, float]]) -> dict[str, float]:
-        return {key: sum(item[key] for item in vectors) / len(vectors) for key in vectors[0]}
 
     @staticmethod
     def _similarity(left: dict[str, float], right: dict[str, float]) -> float:

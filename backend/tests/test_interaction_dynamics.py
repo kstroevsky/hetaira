@@ -31,11 +31,13 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
 
     assert run.status == "completed"
     assert repeated.id == run.id
-    coordination = result["measurements"]["directional-coordination@0.1.0"]
+    coordination = result["measurements"]["directional-coordination@0.2.0"]
     assert coordination["denominator"] == 1
-    assert coordination["sample_size"] == 1
+    assert coordination["sample_size"] == 0
+    assert coordination["missingness"]["no_prior_responder_baseline"] == 1
     assert coordination["controls"] == [
-        "responder_snapshot_baseline",
+        "responder_strict_prior_conversation_baseline",
+        "equal_timestamp_messages_excluded_from_prior_history",
         "ordered_pair",
         "immediately_replied_message",
     ]
@@ -123,3 +125,143 @@ def test_relational_fit_is_withheld_for_observed_receiver_outside_proxy_risk_set
     )
     assert relational["missingness"]["observed_receiver_outside_proxy_risk_set"] == 1
     assert relational["opportunity"]["observed_receiver_mismatch_count"] == 1
+
+
+def test_coordination_is_prefix_invariant_when_future_messages_are_appended(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus = Corpus(name="Prefix dynamics", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+
+    prefix_messages = [
+        {
+            "id": 1,
+            "type": "message",
+            "date": "2026-01-01T09:59:00+00:00",
+            "from": "B",
+            "from_id": "b",
+            "text": "коротко и спокойно",
+        },
+        {
+            "id": 2,
+            "type": "message",
+            "date": "2026-01-01T10:00:00+00:00",
+            "from": "A",
+            "from_id": "a",
+            "text": "ты согласен с этим решением?",
+        },
+        {
+            "id": 3,
+            "type": "message",
+            "date": "2026-01-01T10:01:00+00:00",
+            "from": "B",
+            "from_id": "b",
+            "reply_to_message_id": 2,
+            "text": "да, согласен с этим решением!",
+        },
+    ]
+
+    def import_version(messages: list[dict], name: str):
+        path = tmp_path / name
+        path.write_text(
+            json.dumps(
+                {"id": "prefix-dynamics", "name": "Prefix dynamics", "messages": messages}
+            ),
+            encoding="utf-8",
+        )
+        with path.open("rb") as source:
+            stored = ContentAddressedStore(tmp_path / "objects-prefix").put_stream(source)
+        return ImportService(db_session).import_object(
+            corpus, stored, path.name, "application/json", "telegram"
+        )
+
+    first_import = import_version(prefix_messages, "prefix.json")
+    first_run = InteractionDynamicsService(db_session).create(corpus.id)
+    first = InteractionDynamicsService(db_session).result(corpus.id, run_id=first_run.id)[
+        "measurements"
+    ]["directional-coordination@0.2.0"]
+
+    appended = [
+        *prefix_messages,
+        {
+            "id": 4,
+            "type": "message",
+            "date": "2026-01-01T11:00:00+00:00",
+            "from": "B",
+            "from_id": "b",
+            "text": "Я!!! ПИШУ!!! СОВСЕМ ИНАЧЕ??? 😃😃😃 и и и и и и",
+        },
+    ]
+    second_import = import_version(appended, "appended.json")
+    second_run = InteractionDynamicsService(db_session).create(corpus.id)
+    second = InteractionDynamicsService(db_session).result(corpus.id, run_id=second_run.id)[
+        "measurements"
+    ]["directional-coordination@0.2.0"]
+
+    assert first_import.snapshot_id != second_import.snapshot_id
+    assert first["sample_size"] == 1
+    assert second["sample_size"] == 1
+    assert first["estimate"] == second["estimate"]
+    assert first["missingness"] == second["missingness"]
+
+
+def test_coordination_baseline_excludes_equal_timestamp_messages(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus = Corpus(name="Tie baseline", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    payload = {
+        "id": "tie-baseline",
+        "name": "Tie baseline",
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T09:59:00+00:00",
+                "from": "B",
+                "from_id": "b",
+                "text": "prior baseline",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-01-01T10:00:00+00:00",
+                "from": "B",
+                "from_id": "b",
+                "text": "same timestamp should not enter baseline!!!",
+            },
+            {
+                "id": 3,
+                "type": "message",
+                "date": "2026-01-01T10:00:00+00:00",
+                "from": "A",
+                "from_id": "a",
+                "text": "question?",
+            },
+            {
+                "id": 4,
+                "type": "message",
+                "date": "2026-01-01T10:00:00+00:00",
+                "from": "B",
+                "from_id": "b",
+                "reply_to_message_id": 3,
+                "text": "reply",
+            },
+        ],
+    }
+    path = tmp_path / "tie-baseline.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects-tie-baseline").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, path.name, "application/json", "telegram"
+    )
+    service = InteractionDynamicsService(db_session)
+    messages = service._messages(service.create(corpus.id).snapshot_id)
+    baselines = service._prior_style_baselines(messages)
+    reply = next(item for item in messages.values() if item["text"] == "reply")
+    prior = next(item for item in messages.values() if item["text"] == "prior baseline")
+
+    assert baselines[reply["id"]] == service._style(prior["text"])

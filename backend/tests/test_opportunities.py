@@ -327,3 +327,70 @@ def test_opportunity_set_is_idempotent_pageable_and_immutable(
     risk.event_status = "rewritten"
     with pytest.raises(ValueError, match="RiskSet is immutable"):
         db_session.commit()
+
+
+def test_earlier_risk_sets_are_prefix_invariant_after_future_append(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus = make_corpus(db_session)
+    prefix_messages = [
+        message(1, "2026-01-01T10:00:00+00:00", "a"),
+        message(2, "2026-01-01T10:01:00+00:00", "b"),
+        message(3, "2026-01-01T10:02:00+00:00", "c", reply_to=1),
+    ]
+    first_import = import_payload(
+        db_session,
+        tmp_path,
+        corpus,
+        {"id": "prefix-risk", "name": "Prefix risk", "messages": prefix_messages},
+        name="prefix-risk.json",
+    )
+    service = OpportunityService(db_session)
+    first_set = service.build(first_import.snapshot_id)
+    first_rows = service.risk_sets(first_set.id)
+
+    second_import = import_payload(
+        db_session,
+        tmp_path,
+        corpus,
+        {
+            "id": "prefix-risk",
+            "name": "Prefix risk",
+            "messages": [
+                *prefix_messages,
+                message(4, "2026-01-01T11:00:00+00:00", "d"),
+                message(5, "2026-01-01T11:01:00+00:00", "a", reply_to=4),
+            ],
+        },
+        name="prefix-risk-appended.json",
+    )
+    second_set = service.build(second_import.snapshot_id)
+    second_rows = service.risk_sets(second_set.id)
+
+    def semantic(row: RiskSet) -> dict:
+        return {
+            "event_message_id": row.event_message_id,
+            "conversation_id": row.conversation_id,
+            "event_at": row.event_at,
+            "sender_id": row.sender_id,
+            "observed_relation_id": row.observed_relation_id,
+            "observed_target_message_id": row.observed_target_message_id,
+            "observed_receiver_id": row.observed_receiver_id,
+            "eligible_receiver_ids": row.eligible_receiver_ids,
+            "eligible_receiver_count": row.eligible_receiver_count,
+            "eligibility_basis": row.eligibility_basis,
+            "event_status": row.event_status,
+            "exclusion_reason": row.exclusion_reason,
+            "observed_receiver_mismatch": row.observed_receiver_mismatch,
+            "response_opportunity": row.response_opportunity,
+            "choice_informative": row.choice_informative,
+            "tie_policy": row.uncertainty["timestamp_tie_history_policy"],
+            "membership_event_coverage_status": row.uncertainty[
+                "membership_event_coverage_status"
+            ],
+        }
+
+    assert first_import.snapshot_id != second_import.snapshot_id
+    assert [semantic(row) for row in first_rows] == [
+        semantic(row) for row in second_rows[: len(first_rows)]
+    ]

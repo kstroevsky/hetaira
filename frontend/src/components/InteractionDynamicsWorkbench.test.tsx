@@ -11,7 +11,7 @@ it('renders coordination, censoring, relational-event gates, and full diagnostic
   const payload = {
     run: { id: 'run', snapshot_id: 'snapshot', status: 'completed', progress: 1, configuration: { analysis_version: 'interaction-dynamics@0.2.0' } },
     measurements: {
-      'directional-coordination@0.1.0': {
+      'directional-coordination@0.2.0': {
         estimate: [{ initiator_id: 'participant-a', responder_id: 'participant-b', events: 3, accommodation_delta: 0.2, lower: 0.1, upper: 0.3 }],
         sample_size: 3, denominator: 4, uncertainty: { method: 'normal' }, missingness: { missing_sender: 1 }, controls: ['baseline'],
       },

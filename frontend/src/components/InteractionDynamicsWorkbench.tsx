@@ -26,12 +26,13 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
   )
   if (!query.data) return <main className="interaction-empty">Загружаем динамику…</main>
   const data = query.data
-  const coordination = data.measurements['directional-coordination@0.1.0']
+  const coordination = data.measurements['directional-coordination@0.2.0']
+    ?? data.measurements['directional-coordination@0.1.0']
   const survival = data.measurements['response-survival@0.2.0']
     ?? data.measurements['response-survival@0.1.0']
   const relational = data.measurements['relational-event-choice@0.2.0']
     ?? data.measurements['relational-event-choice@0.1.0']
-  if (!survival || !relational) return (
+  if (!coordination || !survival || !relational) return (
     <main className="interaction-empty">Версия результата динамики не поддерживается интерфейсом.</main>
   )
   return (

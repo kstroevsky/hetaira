@@ -424,7 +424,15 @@ export type ExperimentalDynamicsArtifact = {
 export type InteractionDynamicsArtifact = {
   run: { id: string; snapshot_id: string; status: string; progress: number; configuration: Record<string, unknown> }
   measurements: {
-    'directional-coordination@0.1.0': {
+    'directional-coordination@0.1.0'?: {
+      estimate: Array<{ initiator_id: string; responder_id: string; events: number; accommodation_delta: number; lower: number; upper: number }>
+      sample_size: number
+      denominator: number
+      uncertainty: Record<string, unknown>
+      missingness: Record<string, number>
+      controls: string[]
+    }
+    'directional-coordination@0.2.0'?: {
       estimate: Array<{ initiator_id: string; responder_id: string; events: number; accommodation_delta: number; lower: number; upper: number }>
       sample_size: number
       denominator: number
