@@ -1,0 +1,408 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from prometheus_observatory.analyzer import DeterministicAnalyzer
+from prometheus_observatory.config import get_settings
+from prometheus_observatory.importers import ImportService
+from prometheus_observatory.models import (
+    Corpus,
+    EpisodeGoal,
+    Message,
+    MessageRevision,
+    OutcomeEvent,
+    OutcomeObject,
+    PropositionMention,
+    SegmentationMembership,
+    Span,
+)
+from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.outcomes import OutcomeService
+from prometheus_observatory.semantic_identity import SemanticIdentityService
+
+
+def _import_payload(
+    db_session: Session,
+    tmp_path: Path,
+    messages: list[dict[str, object]],
+    *,
+    name: str,
+) -> Corpus:
+    get_settings().object_store = tmp_path / "analysis-objects"
+    payload = {"id": name, "name": name, "messages": messages}
+    path = tmp_path / f"{name}.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    corpus = Corpus(name=name, language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus,
+        stored,
+        path.name,
+        "application/json",
+        "telegram",
+    )
+    return corpus
+
+
+def _outcome_fixture(db_session: Session, tmp_path: Path) -> tuple[Corpus, OutcomeService, str]:
+    corpus = _import_payload(
+        db_session,
+        tmp_path,
+        [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T09:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Когда мы выпускаем релиз?",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-01-01T09:01:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "reply_to_message_id": 1,
+                "text": "Я посмотрю календарь.",
+            },
+            {
+                "id": 3,
+                "type": "message",
+                "date": "2026-01-01T09:02:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Нужно три проверки сегодня.",
+            },
+            {
+                "id": 4,
+                "type": "message",
+                "date": "2026-01-01T09:03:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "reply_to_message_id": 3,
+                "text": "Согласен, хороший план.",
+            },
+            {
+                "id": 5,
+                "type": "message",
+                "date": "2026-01-01T09:04:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Я проверю сборку.",
+            },
+            {
+                "id": 6,
+                "type": "message",
+                "date": "2026-01-01T09:05:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "reply_to_message_id": 5,
+                "text": "Отлично, договорились.",
+            },
+            {
+                "id": 7,
+                "type": "message",
+                "date": "2026-01-01T09:06:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Не согласна, пятница слишком поздно.",
+            },
+        ],
+        name="outcome-fixture",
+    )
+    foundation = DeterministicAnalyzer(db_session).analyze(corpus.id)
+    identity = SemanticIdentityService(db_session).create(corpus.id)
+    service = OutcomeService(db_session)
+    run = service.create(
+        corpus.id,
+        foundation_run_id=foundation.id,
+        semantic_identity_run_id=identity.id,
+    )
+    return corpus, service, run.id
+
+
+def _object(payload: dict, object_type: str) -> dict:
+    return next(item for item in payload["objects"] if item["object_type"] == object_type)
+
+
+def _revision_for_external_id(db_session: Session, external_id: str) -> MessageRevision:
+    revision = db_session.scalar(
+        select(MessageRevision)
+        .join(Message, Message.id == MessageRevision.message_id)
+        .where(Message.external_id == external_id)
+        .order_by(MessageRevision.revision_number.desc())
+    )
+    assert revision is not None
+    return revision
+
+
+def _proposition_for_revision(db_session: Session, revision_id: str) -> PropositionMention:
+    proposition = db_session.scalar(
+        select(PropositionMention)
+        .join(Span, Span.id == PropositionMention.span_id)
+        .where(Span.revision_id == revision_id)
+        .order_by(PropositionMention.created_at)
+    )
+    assert proposition is not None
+    return proposition
+
+
+def test_deterministic_candidates_do_not_turn_reply_silence_or_acceptance_into_outcomes(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    _corpus, service, run_id = _outcome_fixture(db_session, tmp_path)
+    payload = service.payload(_corpus.id, run_id=run_id)
+
+    question = _object(payload, "QUESTION")
+    assert question["candidate_status"] == "open"
+    assert question["accepted_status"] is None
+    assert question["reviewed_outcome_observation"]["state"] == "UNKNOWN"
+    assert all(event["status"] != "answered" for event in question["events"])
+
+    proposal = _object(payload, "PROPOSAL")
+    assert proposal["candidate_status"] == "proposed"
+    assert proposal["accepted_status"] is None
+    assert all(event["status"] not in {"accepted", "rejected"} for event in proposal["events"])
+
+    commitment = _object(payload, "COMMITMENT")
+    assert commitment["candidate_status"] == "made"
+    assert commitment["accepted_status"] is None
+    assert all(event["status"] != "completed" for event in commitment["events"])
+
+    assert "a reply edge does not answer or resolve a question by itself" in payload["guardrails"]
+    assert "silence does not reject a proposal" in payload["guardrails"]
+    assert "proposal acceptance does not establish commitment completion" in payload["guardrails"]
+
+
+def test_human_decision_reversal_is_append_only_and_preserves_first_event(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, service, run_id = _outcome_fixture(db_session, tmp_path)
+    revision = _revision_for_external_id(db_session, "3")
+    proposition = _proposition_for_revision(db_session, revision.id)
+    decision = service.create_manual_object(
+        corpus.id,
+        run_id=run_id,
+        object_type="DECISION",
+        source_revision_id=revision.id,
+        start_codepoint=0,
+        end_codepoint=len(revision.text),
+        initial_status="reached",
+        reviewer="reviewer-a",
+        proposition_id=proposition.id,
+    )
+    first = db_session.scalar(
+        select(OutcomeEvent).where(OutcomeEvent.outcome_object_id == decision.id)
+    )
+    assert first is not None
+    first_hash = first.content_hash
+
+    reversed_event = service.append_event(
+        decision.id,
+        status="reversed",
+        reviewer="reviewer-b",
+        occurred_at=revision.created_at,
+    )
+    events = list(
+        db_session.scalars(
+            select(OutcomeEvent)
+            .where(OutcomeEvent.outcome_object_id == decision.id)
+            .order_by(OutcomeEvent.sequence)
+        )
+    )
+    assert [(event.sequence, event.status) for event in events] == [
+        (1, "reached"),
+        (2, "reversed"),
+    ]
+    assert events[0].content_hash == first_hash
+    assert reversed_event.id == events[1].id
+
+    events[0].status = "reversed"
+    with pytest.raises(ValueError, match="OutcomeEvent is immutable"):
+        db_session.commit()
+    db_session.rollback()
+
+
+def test_disputed_competing_endpoint_is_retained_without_becoming_accepted_truth(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, service, run_id = _outcome_fixture(db_session, tmp_path)
+    proposal = _object(service.payload(corpus.id, run_id=run_id), "PROPOSAL")
+    event = service.append_event(
+        proposal["id"],
+        status="accepted",
+        reviewer="reviewer-a",
+        review_state="DISPUTED",
+        occurred_at=_revision_for_external_id(db_session, "4").created_at,
+        alternatives=[
+            {"status": "discussed", "basis": "reviewer-b"},
+            {"status": "rejected", "basis": "reviewer-c"},
+        ],
+    )
+    assert event.review["state"] == "DISPUTED"
+
+    refreshed = next(
+        item
+        for item in service.payload(corpus.id, run_id=run_id)["objects"]
+        if item["id"] == proposal["id"]
+    )
+    assert refreshed["accepted_status"] is None
+    assert event.id in refreshed["disputed_event_ids"]
+    stored = next(item for item in refreshed["events"] if item["id"] == event.id)
+    assert stored["alternatives"] == [
+        {"status": "discussed", "basis": "reviewer-b"},
+        {"status": "rejected", "basis": "reviewer-c"},
+    ]
+
+
+def test_explicit_unknown_is_distinct_from_missing_outcome_observation(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, service, run_id = _outcome_fixture(db_session, tmp_path)
+    commitment = _object(service.payload(corpus.id, run_id=run_id), "COMMITMENT")
+    assert commitment["accepted_status"] is None
+    assert commitment["reviewed_outcome_observation"]["state"] == "UNKNOWN"
+
+    service.append_event(
+        commitment["id"],
+        status="unknown",
+        reviewer="reviewer-a",
+        occurred_at=_revision_for_external_id(db_session, "5").created_at,
+    )
+    refreshed = next(
+        item
+        for item in service.payload(corpus.id, run_id=run_id)["objects"]
+        if item["id"] == commitment["id"]
+    )
+    assert refreshed["accepted_status"] == "unknown"
+    assert refreshed["reviewed_outcome_observation"]["state"] == "OBSERVED"
+
+
+def test_episode_goal_history_allows_multiple_goals_and_goal_changes(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, service, run_id = _outcome_fixture(db_session, tmp_path)
+    payload = service.payload(corpus.id, run_id=run_id)
+    episode_id = payload["objects"][0]["episode_id"]
+
+    service.append_episode_goal(
+        episode_id,
+        goal="brainstorming",
+        action="ADD",
+        basis="HUMAN_DECLARED",
+        reviewer="reviewer-a",
+    )
+    service.append_episode_goal(
+        episode_id,
+        goal="decision",
+        action="ADD",
+        basis="HUMAN_DECLARED",
+        reviewer="reviewer-a",
+    )
+    service.append_episode_goal(
+        episode_id,
+        goal="planning",
+        action="ADD",
+        basis="PROVISIONALLY_INFERRED",
+        producer="goal-rules@0.1.0",
+        evidence=[{"kind": "planning-language", "source": "fixture"}],
+    )
+    service.append_episode_goal(
+        episode_id,
+        goal="brainstorming",
+        action="END",
+        basis="HUMAN_DECLARED",
+        reviewer="reviewer-b",
+    )
+    refreshed = service.payload(corpus.id, run_id=run_id)
+
+    assert [item["action"] for item in refreshed["episode_goals"]] == [
+        "ADD",
+        "ADD",
+        "ADD",
+        "END",
+    ]
+    assert refreshed["active_episode_goals"][episode_id] == {
+        "human_declared": ["decision"],
+        "provisionally_inferred": ["planning"],
+    }
+    assert all(
+        item.goal != "informal_social"
+        for item in db_session.scalars(
+            select(EpisodeGoal).where(EpisodeGoal.episode_id == episode_id)
+        )
+    )
+
+
+def test_old_outcome_run_replays_pinned_identity_after_cluster_revision(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, service, run_id = _outcome_fixture(db_session, tmp_path)
+    first_payload = service.payload(corpus.id, run_id=run_id)
+    proposal = _object(first_payload, "PROPOSAL")
+    identity_reference = proposal["endpoint"]["identity_reference"]
+    assert identity_reference is not None
+
+    identity_service = SemanticIdentityService(db_session)
+    identity_service.append_proposition_cluster_version(
+        run_id=str(first_payload["dependencies"]["semantic_identity_run_id"]),
+        predecessor_ids=[identity_reference["cluster_id"]],
+        proposition_ids=[proposal["endpoint"]["proposition_id"]],
+        decision_type="REVISE",
+        identity_level=identity_reference["identity_level"],
+        membership_basis={
+            proposal["endpoint"]["proposition_id"]: (
+                identity_reference["identity_level"],
+                identity_reference["exact_identity_key"],
+                None,
+            )
+        },
+    )
+    db_session.commit()
+
+    new_run = service.create(
+        corpus.id,
+        semantic_identity_run_id=str(first_payload["dependencies"]["semantic_identity_run_id"]),
+        foundation_run_id=str(first_payload["dependencies"]["foundation_run_id"]),
+        segmentation_run_id=str(first_payload["dependencies"]["segmentation_run_id"]),
+    )
+    second_payload = service.payload(corpus.id, run_id=new_run.id)
+    second_proposal = _object(second_payload, "PROPOSAL")
+    replayed = _object(service.payload(corpus.id, run_id=run_id), "PROPOSAL")
+
+    assert new_run.id != run_id
+    assert second_proposal["endpoint"]["identity_reference"]["cluster_version"] == (
+        identity_reference["cluster_version"] + 1
+    )
+    assert replayed["endpoint"]["identity_reference"] == identity_reference
+    assert first_payload["dependencies"]["semantic_identity_state_hash"] != second_payload[
+        "dependencies"
+    ]["semantic_identity_state_hash"]
+
+
+def test_outcome_rows_are_immutable(db_session: Session, tmp_path: Path) -> None:
+    _corpus, service, run_id = _outcome_fixture(db_session, tmp_path)
+    item = db_session.scalar(select(OutcomeObject).where(OutcomeObject.discovery_run_id == run_id))
+    assert item is not None
+    item.record_status = "REVIEWED"
+    with pytest.raises(ValueError, match="OutcomeObject is immutable"):
+        db_session.commit()
+    db_session.rollback()
+
+    membership = db_session.scalar(select(SegmentationMembership))
+    assert membership is not None
