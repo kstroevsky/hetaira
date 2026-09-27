@@ -5,7 +5,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 5, "PARTIAL": 28}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 6, "PARTIAL": 28}
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.evaluation_state == "REFERENCE_EVALUATED"
@@ -38,6 +38,16 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
         "ops-01-analysis-scale-1m-5dc6b99.json" in item
         for item in bounded_execution.implementation_evidence
     )
+    immutable_payloads = next(record for record in inventory.children if record.id == "OPS-02-D1")
+    assert immutable_payloads.tranche == "D"
+    assert immutable_payloads.implementation_state == "IMPLEMENTED"
+    assert immutable_payloads.method_role == "PRODUCTION"
+    assert immutable_payloads.evaluation_state == "REFERENCE_EVALUATED"
+    assert immutable_payloads.promotion_state == "PROVISIONAL"
+    assert immutable_payloads.audit_ids == ["AUD-36"]
+    assert immutable_payloads.dependencies == ["RUN-01-B1", "RUN-03-B1", "OPS-01-D1"]
+    assert immutable_payloads.implementation_commit == "8adec0a"
+    assert "pgvector remains a deferred derived index" in immutable_payloads.configuration
     reply_features = next(
         record for record in inventory.children if record.id == "NLP-01-FEATURES-D1"
     )

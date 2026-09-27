@@ -616,6 +616,49 @@ def capability_inventory() -> CapabilityInventory:
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
         CapabilityRecord(
+            id="OPS-02-D1",
+            source_reference="algorithmic-nlp-continuation-plan.md#OPS-02",
+            audit_ids=["AUD-36"],
+            intended_behavior=(
+                "Store newly produced dense features and large linguistic payloads in immutable "
+                "content-addressed chunks with ordered revision row maps, explicit dtype/schema "
+                "metadata, checksum verification, legacy JSON compatibility and retained snapshot "
+                "membership lineage."
+            ),
+            implementation_evidence=[
+                "payload_storage.py",
+                "conversation_graph.py",
+                "linguistic_analysis.py",
+                "c0d1e2f3a4b5_add_immutable_payload_chunks.py",
+                "c1d2e3f4a5b6_fix_payload_chunk_identity.py",
+                "docs/plans/algorithmic-nlp-continuation/ops-02-immutable-feature-storage-gate.md",
+            ],
+            implementation_commit="8adec0a",
+            tests=[
+                "test_payload_storage.py",
+                "test_conversation_graph.py",
+                "test_linguistic_analysis.py",
+                "test_feature_dependencies.py",
+                "test_semantic_state.py",
+            ],
+            producer="hetaira.immutable-payload-chunk.v1",
+            configuration=(
+                "Parquet float32 dense chunks when the analytics extra is available; deterministic "
+                "little-endian float32 fallback otherwise; canonical JSON+zlib structured chunks; "
+                "SHA-256 object and revision-row-map verification; snapshot_revision_membership "
+                "retention lineage; storage-versioned encoder producer identity; legacy JSON rows "
+                "remain readable and unchanged; pgvector remains a deferred derived index"
+            ),
+            dependencies=["RUN-01-B1", "RUN-03-B1", "OPS-01-D1"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.IMPLEMENTED,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.REFERENCE_EVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
             id="NLP-01-FEATURES-D1",
             parent_id="NLP-01",
             source_reference="algorithmic-nlp-continuation-plan.md#NLP-01-FEATURES",
