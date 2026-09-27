@@ -1104,14 +1104,16 @@ def capability_inventory() -> CapabilityInventory:
                 "test_semantic_state.py",
                 "RecoveryLabWorkbench.test.tsx",
             ],
-            producer="specification-family@0.1.0",
+            producer="specification-family@0.2.0",
             configuration=(
                 "DEVELOPMENT/CHALLENGE/FROZEN_EVALUATION roles; finite member budget; exact "
                 "AnalysisRun configuration hashes; all-member evaluation denominators; effect "
-                "range/sign consistency only on compatible primary scales; correlated specs are "
-                "never independent replications; no best-result field; negative controls pin the "
-                "same population constraints. SEM-01 adjacent-month baseline is registered while "
-                "quarterly/rolling/occurrence-balanced members remain explicitly unavailable."
+                "range/sign consistency only within declared effect groups and compatible scales; "
+                "correlated specs are never independent replications; no best-result field; bound "
+                "negative-control runs must declare the matching control, explicit null, same "
+                "population source hash and legal shuffle blocks where required. SEM-01 adjacent-"
+                "month baseline is registered while quarterly/rolling/occurrence-balanced members "
+                "remain explicitly unavailable."
             ),
             dependencies=["LAB-01-D1", "SEM-01-D1"],
             tranche="D",

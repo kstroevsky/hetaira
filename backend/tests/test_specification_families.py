@@ -63,6 +63,7 @@ def make_run(
     *,
     window: str,
     status: str = "completed",
+    negative_control: dict[str, object] | None = None,
 ) -> AnalysisRun:
     run = AnalysisRun(
         id=new_id(),
@@ -77,6 +78,7 @@ def make_run(
             "window_policy": window,
             "deterministic_expected": True,
             "determinism_notes": "fixture",
+            **({"negative_control": negative_control} if negative_control is not None else {}),
         },
     )
     session.add(run)
@@ -385,7 +387,17 @@ def test_run_identity_changes_are_rejected_and_placebo_failure_is_diagnostic(
 ) -> None:
     corpus, snapshot, population = make_context(db_session)
     primary_run = make_run(db_session, snapshot, window="adjacent_months")
-    control_run = make_run(db_session, snapshot, window="temporal_reversal")
+    control_run = make_run(
+        db_session,
+        snapshot,
+        window="temporal_reversal",
+        negative_control={
+            "control_type": "temporal_reversal",
+            "null_hypothesis": "future exposure should not explain prior semantic uptake",
+            "source_population_hash": population.population_hash,
+            "direction": "future_to_past",
+        },
+    )
     control_member = member(control_run, "future-to-past", "temporal_reversal")
     control_member["negative_control"] = {
         "control_type": "temporal_reversal",
@@ -406,6 +418,8 @@ def test_run_identity_changes_are_rejected_and_placebo_failure_is_diagnostic(
     assert stored_control["negative_control"]["source_constraints"]["population_hash"] == (
         population.population_hash
     )
+    assert stored_control["negative_control"]["application"]["direction"] == "future_to_past"
+    assert "source_population_hash" not in stored_control["negative_control"]["application"]
     evaluation = service.evaluate_family(
         family.id,
         member_results=[
@@ -441,3 +455,80 @@ def test_run_identity_changes_are_rejected_and_placebo_failure_is_diagnostic(
                 {"member_id": "adjacent-months", "status": "available", "effect_value": 0.2}
             ],
         )
+
+
+def test_negative_control_run_binding_requires_null_and_legal_shuffle_blocks(
+    db_session: Session,
+) -> None:
+    corpus, snapshot, population = make_context(db_session)
+    run = make_run(
+        db_session,
+        snapshot,
+        window="dyad_shuffle",
+        negative_control={
+            "control_type": "dyad_shuffle",
+            "null_hypothesis": "receiver association vanishes under legal dyad relabeling",
+            "source_population_hash": "0" * 64,
+        },
+    )
+    control = member(run, "dyad-shuffle", "dyad_shuffle")
+    control["negative_control"] = {
+        "control_type": "dyad_shuffle",
+        "claim_under_test": "receiver association depends on observed dyad identity",
+    }
+
+    with pytest.raises(ValueError, match="must use the family population source constraints"):
+        register_basic_family(db_session, corpus, population, [control])
+
+    run.configuration = {
+        **run.configuration,
+        "negative_control": {
+            **run.configuration["negative_control"],
+            "source_population_hash": population.population_hash,
+        },
+    }
+    db_session.commit()
+    with pytest.raises(ValueError, match="requires non-empty legal_block_keys"):
+        register_basic_family(db_session, corpus, population, [control])
+
+    run.configuration = {
+        **run.configuration,
+        "negative_control": {
+            **run.configuration["negative_control"],
+            "legal_block_keys": ["conversation_id", "sender_id"],
+        },
+    }
+    db_session.commit()
+    family = register_basic_family(db_session, corpus, population, [control])
+    application = family.members[0]["negative_control"]["application"]
+    assert application["legal_block_keys"] == ["conversation_id", "sender_id"]
+
+
+def test_effect_ranges_are_never_pooled_across_effect_groups(db_session: Session) -> None:
+    corpus, snapshot, population = make_context(db_session)
+    semantic_run = make_run(db_session, snapshot, window="adjacent_months")
+    behavioral_run = make_run(db_session, snapshot, window="calendar_quarters")
+    semantic = member(semantic_run, "semantic", "adjacent_months")
+    behavioral = member(behavioral_run, "behavioral", "calendar_quarters")
+    semantic["effect_group"] = "semantic_shift"
+    behavioral["effect_group"] = "reply_behavior"
+    family = register_basic_family(
+        db_session,
+        corpus,
+        population,
+        [semantic, behavioral],
+    )
+
+    evaluation = SpecificationFamilyService(db_session).evaluate_family(
+        family.id,
+        member_results=[
+            {"member_id": "semantic", "status": "available", "effect_value": 0.2},
+            {"member_id": "behavioral", "status": "available", "effect_value": -0.1},
+        ],
+    )
+    effects = evaluation.summary["effect_range_and_sign"]
+    assert effects["status"] == "grouped"
+    assert effects["group_count"] == 2
+    assert effects["groups"]["semantic_shift"]["sign_consistency"] == "positive"
+    assert effects["groups"]["reply_behavior"]["sign_consistency"] == "negative"
+    assert "minimum" not in effects

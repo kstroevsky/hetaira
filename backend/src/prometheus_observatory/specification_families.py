@@ -22,8 +22,8 @@ from .models import (
     now_utc,
 )
 
-SPECIFICATION_FAMILY_VERSION = "specification-family@0.1.0"
-SPECIFICATION_EVALUATION_VERSION = "specification-evaluation@0.1.0"
+SPECIFICATION_FAMILY_VERSION = "specification-family@0.2.0"
+SPECIFICATION_EVALUATION_VERSION = "specification-evaluation@0.2.0"
 
 DEVELOPMENT = "DEVELOPMENT"
 CHALLENGE = "CHALLENGE"
@@ -38,6 +38,7 @@ NEGATIVE_CONTROL_TYPES = {
     "pseudo_reply_target",
     "time_reversed_point_process",
 }
+BLOCK_PRESERVING_CONTROL_TYPES = {"dyad_shuffle", "topic_shuffle"}
 
 
 def _canonical_hash(payload: Any) -> str:
@@ -444,12 +445,16 @@ class SpecificationFamilyService:
         if not isinstance(specification, dict) or not specification:
             raise ValueError("every specification member requires a non-empty specification")
 
+        effect_group = str(member.get("effect_group", "primary")).strip()
+        if not effect_group:
+            raise ValueError("effect_group must be non-empty")
         normalized: dict[str, Any] = {
             "member_id": member_id,
             "specification": specification,
             "effect_scale": member.get("effect_scale"),
-            "effect_group": member.get("effect_group", "primary"),
+            "effect_group": effect_group,
         }
+        run_configuration: dict[str, Any]
         run_id = member.get("analysis_run_id")
         if run_id:
             run = self.session.get(AnalysisRun, str(run_id))
@@ -468,6 +473,7 @@ class SpecificationFamilyService:
                     "run_identity_hash": run_identity["content_hash"],
                 }
             )
+            run_configuration = run.configuration
         else:
             requested = member.get("requested_run_identity")
             if member.get("status") != "unavailable":
@@ -500,6 +506,7 @@ class SpecificationFamilyService:
                     "requested_run_identity_hash": _canonical_hash(requested_identity),
                 }
             )
+            run_configuration = requested_identity["configuration"]
 
         control = member.get("negative_control")
         if control is not None:
@@ -511,9 +518,16 @@ class SpecificationFamilyService:
             claim = str(control.get("claim_under_test", "")).strip()
             if not claim:
                 raise ValueError("negative controls require claim_under_test")
+            application = self._negative_control_application(
+                member_id,
+                control_type=str(control_type),
+                run_configuration=run_configuration,
+                population=population,
+            )
             normalized["negative_control"] = {
                 **control,
                 "claim_under_test": claim,
+                "application": application,
                 "source_constraints": {
                     "population_manifest_id": population.id,
                     "population_content_hash": population.content_hash,
@@ -526,6 +540,48 @@ class SpecificationFamilyService:
         else:
             normalized["negative_control"] = None
         return normalized
+
+    @staticmethod
+    def _negative_control_application(
+        member_id: str,
+        *,
+        control_type: str,
+        run_configuration: dict[str, Any],
+        population: PopulationManifest,
+    ) -> dict[str, Any]:
+        application = run_configuration.get("negative_control")
+        if not isinstance(application, dict):
+            raise ValueError(
+                f"negative-control member {member_id} requires run configuration.negative_control"
+            )
+        if application.get("control_type") != control_type:
+            raise ValueError(
+                f"negative-control member {member_id} run configuration control_type does not "
+                "match its declaration"
+            )
+        null_hypothesis = str(application.get("null_hypothesis", "")).strip()
+        if not null_hypothesis:
+            raise ValueError(
+                f"negative-control member {member_id} requires an explicit null_hypothesis"
+            )
+        if application.get("source_population_hash") != population.population_hash:
+            raise ValueError(
+                f"negative-control member {member_id} must use the family population source "
+                "constraints"
+            )
+        if control_type in BLOCK_PRESERVING_CONTROL_TYPES:
+            block_keys = application.get("legal_block_keys")
+            if not isinstance(block_keys, list) or not block_keys or not all(
+                isinstance(key, str) and key.strip() for key in block_keys
+            ):
+                raise ValueError(
+                    f"negative-control member {member_id} requires non-empty legal_block_keys"
+                )
+        return {
+            key: value
+            for key, value in application.items()
+            if key != "source_population_hash"
+        }
 
     def _normalize_results(
         self, family: SpecificationFamily, member_results: list[dict[str, Any]]
@@ -623,50 +679,33 @@ class SpecificationFamilyService:
             for result in results
             if members_by_id[result["member_id"]].get("negative_control") is None
         ]
-        effect_rows = [
-            result
-            for result in primary
-            if result["status"] == "available" and result["effect_value"] is not None
-        ]
-        effect_scales = {
-            members_by_id[result["member_id"]].get("effect_scale") for result in effect_rows
-        }
-        effect_summary: dict[str, Any]
-        if effect_rows and len(effect_scales) == 1:
-            values = [float(result["effect_value"]) for result in effect_rows]
-            positive = sum(value > 0 for value in values)
-            negative = sum(value < 0 for value in values)
-            zero = sum(value == 0 for value in values)
-            if positive == len(values):
-                sign = "positive"
-            elif negative == len(values):
-                sign = "negative"
-            elif zero == len(values):
-                sign = "zero"
-            else:
-                sign = "mixed"
-            effect_summary = {
-                "status": "available",
-                "effect_scale": next(iter(effect_scales)),
-                "minimum": min(values),
-                "maximum": max(values),
-                "positive": positive,
-                "negative": negative,
-                "zero": zero,
-                "sign_consistency": sign,
-                "effect_denominator": len(values),
-                "primary_member_denominator": len(primary),
+        primary_groups = sorted(
+            {
+                members_by_id[result["member_id"]].get("effect_group", "primary")
+                for result in primary
             }
+        )
+        grouped_effects = {
+            group: self._effect_group_summary(
+                group,
+                [
+                    result
+                    for result in primary
+                    if members_by_id[result["member_id"]].get("effect_group", "primary") == group
+                ],
+                members_by_id,
+            )
+            for group in primary_groups
+        }
+        if len(grouped_effects) == 1:
+            effect_summary = next(iter(grouped_effects.values()))
         else:
             effect_summary = {
-                "status": "unavailable",
-                "reason": (
-                    "no_available_comparable_effects"
-                    if not effect_rows
-                    else "mixed_effect_scales"
-                ),
-                "effect_denominator": len(effect_rows),
+                "status": "grouped",
+                "groups": grouped_effects,
+                "group_count": len(grouped_effects),
                 "primary_member_denominator": len(primary),
+                "reason": "effect_groups_are_reported_separately",
             }
 
         placebo_diagnostics = []
@@ -701,6 +740,58 @@ class SpecificationFamilyService:
             "independent_replications_claimed": False,
             "winner_selected": False,
             "placebo_diagnostics": placebo_diagnostics,
+        }
+
+    @staticmethod
+    def _effect_group_summary(
+        group: str,
+        results: list[dict[str, Any]],
+        members_by_id: dict[str, dict[str, Any]],
+    ) -> dict[str, Any]:
+        effect_rows = [
+            result
+            for result in results
+            if result["status"] == "available" and result["effect_value"] is not None
+        ]
+        effect_scales = {
+            members_by_id[result["member_id"]].get("effect_scale") for result in effect_rows
+        }
+        if not effect_rows or len(effect_scales) != 1:
+            return {
+                "status": "unavailable",
+                "effect_group": group,
+                "reason": (
+                    "no_available_comparable_effects"
+                    if not effect_rows
+                    else "mixed_effect_scales"
+                ),
+                "effect_denominator": len(effect_rows),
+                "primary_member_denominator": len(results),
+            }
+        values = [float(result["effect_value"]) for result in effect_rows]
+        positive = sum(value > 0 for value in values)
+        negative = sum(value < 0 for value in values)
+        zero = sum(value == 0 for value in values)
+        if positive == len(values):
+            sign = "positive"
+        elif negative == len(values):
+            sign = "negative"
+        elif zero == len(values):
+            sign = "zero"
+        else:
+            sign = "mixed"
+        return {
+            "status": "available",
+            "effect_group": group,
+            "effect_scale": next(iter(effect_scales)),
+            "minimum": min(values),
+            "maximum": max(values),
+            "positive": positive,
+            "negative": negative,
+            "zero": zero,
+            "sign_consistency": sign,
+            "effect_denominator": len(values),
+            "primary_member_denominator": len(results),
         }
 
     def _validate_frozen_derivation(
