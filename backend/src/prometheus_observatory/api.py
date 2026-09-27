@@ -19,6 +19,7 @@ from .experimental_dynamics import ExperimentalDynamicsService
 from .identity import ParticipantIdentityService
 from .importers import ImportService
 from .interaction_dynamics import InteractionDynamicsService
+from .knowledge_flow import KnowledgeFlowService
 from .linguistic_analysis import LinguisticAnalysisService
 from .models import (
     AnalysisRun,
@@ -53,6 +54,8 @@ from .schemas import (
     EpisodeGoalCreate,
     ImportResult,
     ImportRunRead,
+    KnowledgeEventCreate,
+    KnowledgeFlowRunCreate,
     LinguisticRunCreate,
     ManualAnnotationCreate,
     MeasurementAnalysisPayloadResponse,
@@ -944,6 +947,91 @@ def get_outcomes(
 ) -> dict:
     try:
         return OutcomeService(session).payload(corpus_id, run_id=run_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/knowledge-flow-runs",
+    status_code=201,
+    response_model=AnalysisPayloadResponse,
+)
+def create_knowledge_flow_run(
+    corpus_id: str,
+    payload: KnowledgeFlowRunCreate | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        specification = payload or KnowledgeFlowRunCreate()
+        service = KnowledgeFlowService(session)
+        run = service.create(
+            corpus_id,
+            snapshot_id=specification.snapshot_id,
+            segmentation_run_id=specification.segmentation_run_id,
+            semantic_identity_run_id=specification.semantic_identity_run_id,
+            outcome_run_id=specification.outcome_run_id,
+        )
+        return service.payload(corpus_id, run_id=run.id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get(
+    "/corpora/{corpus_id}/knowledge-flow",
+    response_model=AnalysisPayloadResponse,
+)
+def get_knowledge_flow(
+    corpus_id: str,
+    run_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return KnowledgeFlowService(session).payload(corpus_id, run_id=run_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/knowledge-events",
+    status_code=201,
+    response_model=AnalysisPayloadResponse,
+)
+def create_knowledge_event(
+    corpus_id: str,
+    payload: KnowledgeEventCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        service = KnowledgeFlowService(session)
+        service.create_manual_event(
+            corpus_id,
+            run_id=payload.run_id,
+            event_type=payload.event_type,
+            subject_scope=payload.subject_scope,
+            subject_id=payload.subject_id,
+            reviewer=payload.reviewer,
+            review_state=payload.review_state,
+            actor_id=payload.actor_id,
+            source_participant_id=payload.source_participant_id,
+            recipient_id=payload.recipient_id,
+            source_revision_id=payload.source_revision_id,
+            source_start_codepoint=payload.source_start_codepoint,
+            source_end_codepoint=payload.source_end_codepoint,
+            decision_outcome_object_id=payload.decision_outcome_object_id,
+            event_at=payload.event_at,
+            exposure_level=payload.exposure_level,
+            exposure_basis=payload.exposure_basis,
+            evidence=payload.evidence,
+            uncertainty=payload.uncertainty,
+            alternatives=payload.alternatives,
+        )
+        return service.payload(corpus_id, run_id=payload.run_id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:

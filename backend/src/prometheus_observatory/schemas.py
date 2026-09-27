@@ -215,6 +215,58 @@ class OutcomeRunCreate(BaseModel):
     semantic_identity_run_id: str | None = None
 
 
+class KnowledgeFlowRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    segmentation_run_id: str | None = None
+    semantic_identity_run_id: str | None = None
+    outcome_run_id: str | None = None
+
+
+class KnowledgeEventCreate(BaseModel):
+    run_id: str = Field(min_length=1)
+    event_type: Literal[
+        "INTRODUCED",
+        "EXPOSED",
+        "ACKNOWLEDGED",
+        "REUSED",
+        "ENDORSED",
+        "TRANSMITTED",
+        "INCORPORATED_INTO_DECISION",
+    ]
+    subject_scope: Literal["CONCEPT_MENTION", "PROPOSITION_MENTION"]
+    subject_id: str = Field(min_length=1)
+    reviewer: str = Field(min_length=1)
+    review_state: Literal["CONFIRMED", "DISPUTED", "REJECTED", "ABSTAIN"] = "CONFIRMED"
+    actor_id: str | None = None
+    source_participant_id: str | None = None
+    recipient_id: str | None = None
+    source_revision_id: str | None = None
+    source_start_codepoint: int | None = Field(default=None, ge=0)
+    source_end_codepoint: int | None = Field(default=None, gt=0)
+    decision_outcome_object_id: str | None = None
+    event_at: datetime | None = None
+    exposure_level: Literal["OBSERVED", "LIKELY", "POTENTIAL", "UNKNOWN"] = "UNKNOWN"
+    exposure_basis: dict[str, Any] = Field(default_factory=dict)
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    uncertainty: dict[str, Any] = Field(default_factory=dict)
+    alternatives: list[dict[str, Any]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_event_source(self) -> KnowledgeEventCreate:
+        if self.event_at is not None and self.event_at.tzinfo is None:
+            raise ValueError("event_at must include an explicit timezone")
+        offsets = (self.source_start_codepoint, self.source_end_codepoint)
+        if (offsets[0] is None) != (offsets[1] is None):
+            raise ValueError(
+                "source_start_codepoint and source_end_codepoint must be supplied together"
+            )
+        if offsets[0] is not None and offsets[1] is not None and offsets[1] <= offsets[0]:
+            raise ValueError("source_end_codepoint must be greater than source_start_codepoint")
+        if any(value is not None for value in offsets) and self.source_revision_id is None:
+            raise ValueError("source span offsets require source_revision_id")
+        return self
+
+
 class OutcomeParticipantCreate(BaseModel):
     participant_id: str = Field(min_length=1)
     role: str = Field(default="PARTICIPANT", min_length=1, max_length=48)

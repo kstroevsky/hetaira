@@ -23,6 +23,7 @@ from prometheus_observatory.models import (
 )
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.outcomes import OutcomeService
+from prometheus_observatory.schemas import KnowledgeEventCreate, KnowledgeFlowRunCreate
 from prometheus_observatory.semantic_identity import SemanticIdentityService
 
 
@@ -174,6 +175,40 @@ def _knowledge_event(payload: dict, event_type: str) -> dict:
         for item in payload["events"]
         if item["event_type"] == event_type
     )
+
+
+def test_knowledge_flow_request_contract_requires_complete_source_spans_and_zoned_time() -> None:
+    assert KnowledgeFlowRunCreate().outcome_run_id is None
+
+    with pytest.raises(ValueError, match="explicit timezone"):
+        KnowledgeEventCreate(
+            run_id="run-1",
+            event_type="REUSED",
+            subject_scope="PROPOSITION_MENTION",
+            subject_id="subject-1",
+            reviewer="reviewer-a",
+            event_at=datetime(2026, 1, 1, 9, 0),
+        )
+    with pytest.raises(ValueError, match="supplied together"):
+        KnowledgeEventCreate(
+            run_id="run-1",
+            event_type="REUSED",
+            subject_scope="PROPOSITION_MENTION",
+            subject_id="subject-1",
+            reviewer="reviewer-a",
+            source_revision_id="revision-1",
+            source_start_codepoint=0,
+        )
+    with pytest.raises(ValueError, match="require source_revision_id"):
+        KnowledgeEventCreate(
+            run_id="run-1",
+            event_type="REUSED",
+            subject_scope="PROPOSITION_MENTION",
+            subject_id="subject-1",
+            reviewer="reviewer-a",
+            source_start_codepoint=0,
+            source_end_codepoint=5,
+        )
 
 
 def test_reply_interaction_is_not_concept_exposure_and_reuse_can_remain_unknown(
