@@ -232,6 +232,34 @@ def make_hypothesis_family(
     )
 
 
+def discovery_only_family(
+    *,
+    family_key: str,
+    population: dict[str, Any],
+    selection_rule: str,
+    blocked_by: str,
+    statistic: str = "not_evaluated_until_selection_aware_family_is_registered",
+    direction: str = "not_applicable",
+    estimand: str = "not_registered",
+    justification: str = (
+        "Current output is outcome-selected descriptive discovery only; no raw or adjusted "
+        "significance claim, discovery flag, or promotion flag is permitted."
+    ),
+) -> HypothesisFamily:
+    """Declare an empty inferential family for an outcome-selected discovery surface."""
+    return make_hypothesis_family(
+        family_key=family_key,
+        population={**population, "inferential_blocker": blocked_by},
+        test_universe=[],
+        selection_rule=selection_rule,
+        statistic=statistic,
+        direction=direction,
+        estimand=estimand,
+        null_sampler_version=blocked_by,
+        correction=correction_spec("none", justification=justification),
+    )
+
+
 def adjust_family_p_values(
     raw_p_by_member: dict[str, float | None],
     family: HypothesisFamily,

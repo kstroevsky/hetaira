@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session, aliased
 from .analysis_resources import AnalysisResourceService
 from .availability import retrospective_fit_scope, snapshot_availability
 from .config import get_settings
+from .hypothesis_families import discovery_only_family
 from .models import (
     AnalysisRun,
     AnalysisTask,
@@ -49,7 +50,7 @@ from .models import (
 )
 from .ontology import CausalStatus, EpistemicLevel, RunStatus
 
-ANALYSIS_VERSION = "observatory-overview@1.5.0"
+ANALYSIS_VERSION = "observatory-overview@1.6.0"
 WORD_PATTERN = re.compile(r"[а-яё]{4,}", re.IGNORECASE)
 RUSSIAN_STOPWORDS = {
     "более",
@@ -197,8 +198,68 @@ class ObservatoryBuilder:
         if snapshot is None:
             raise ValueError("corpus has no snapshot")
         source_availability = snapshot_availability(self.session, snapshot.id)
+        family_population = {
+            "snapshot_id": snapshot.id,
+            "snapshot_manifest_hash": snapshot.manifest_hash,
+        }
+        activity_change_family = discovery_only_family(
+            family_key="observatory-activity-change-inference@1",
+            population={
+                **family_population,
+                "unit": "calendar_month",
+                "series": "monthly_message_count",
+                "descriptive_selector": "robust_log_month_delta_mad_score_gte_2_top_6",
+            },
+            selection_rule=(
+                "no inferential activity-change hypotheses are predeclared; displayed months are "
+                "selected after thresholding and ranking observed robust change scores"
+            ),
+            blocked_by="search_aware_no_change_null_not_implemented_until_LAB-04",
+        )
+        semantic_term_family = discovery_only_family(
+            family_key="observatory-semantic-theme-term-inference@1",
+            population={
+                **family_population,
+                "unit": "semantic_theme_cluster",
+                "representation": "pymorphy3_tfidf_svd_kmeans_episode_window_v2",
+                "descriptive_selector": "top_10_positive_cluster_distinctiveness_terms",
+            },
+            selection_rule=(
+                "no inferential semantic-term hypotheses are predeclared; theme labels and terms "
+                "are selected after fitting clusters and ranking observed distinctiveness"
+            ),
+            blocked_by=(
+                "outcome_dependent_theme_term_ranking_requires_registered_evaluation_family_or_"
+                "selection_aware_null"
+            ),
+        )
+        semantic_change_family = discovery_only_family(
+            family_key="observatory-semantic-theme-change-inference@1",
+            population={
+                **family_population,
+                "unit": "semantic_theme_month",
+                "representation": "pymorphy3_tfidf_svd_kmeans_episode_window_v2",
+                "series": "monthly_theme_message_share",
+                "descriptive_selector": "robust_log_share_delta_ranked_change_events",
+            },
+            selection_rule=(
+                "no inferential theme-change hypotheses are predeclared; themes, candidate months, "
+                "and displayed events are selected from the observed corpus"
+            ),
+            blocked_by="search_aware_theme_change_null_not_implemented_until_LAB-04",
+        )
         fingerprint = hashlib.sha256(
-            f"{snapshot.manifest_hash}:{ANALYSIS_VERSION}".encode()
+            json.dumps(
+                {
+                    "snapshot_manifest_hash": snapshot.manifest_hash,
+                    "analysis_version": ANALYSIS_VERSION,
+                    "activity_change_hypothesis_family_id": activity_change_family.id,
+                    "semantic_term_hypothesis_family_id": semantic_term_family.id,
+                    "semantic_change_hypothesis_family_id": semantic_change_family.id,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
         ).hexdigest()
         existing = self.session.scalar(
             select(AnalyticalArtifact).where(AnalyticalArtifact.fingerprint == fingerprint)
@@ -218,6 +279,9 @@ class ObservatoryBuilder:
                 "analysis_version": ANALYSIS_VERSION,
                 "snapshot_manifest_hash": snapshot.manifest_hash,
                 "language": corpus.language,
+                "activity_change_hypothesis_family": activity_change_family.model_dump(mode="json"),
+                "semantic_term_hypothesis_family": semantic_term_family.model_dump(mode="json"),
+                "semantic_change_hypothesis_family": semantic_change_family.model_dump(mode="json"),
                 "resource_preflight": resource_preflight,
             },
             started_at=datetime.now(UTC),
@@ -244,6 +308,33 @@ class ObservatoryBuilder:
         )
         try:
             payloads, evidence = self._compute(corpus, snapshot, task)
+            payloads["temporal"].update(
+                {
+                    "hypothesis_family": activity_change_family.model_dump(mode="json"),
+                    "inference_status": "unavailable",
+                    "inference_reason": (
+                        "search_aware_no_change_null_not_implemented_until_LAB-04"
+                    ),
+                    "descriptive_only": True,
+                }
+            )
+            semantic_payload = payloads["semantic_themes"]
+            semantic_payload.update(
+                {
+                    "term_hypothesis_family": semantic_term_family.model_dump(mode="json"),
+                    "term_inference_status": "unavailable",
+                    "term_inference_reason": (
+                        "outcome_dependent_theme_term_ranking_requires_registered_evaluation_"
+                        "family_or_selection_aware_null"
+                    ),
+                    "change_hypothesis_family": semantic_change_family.model_dump(mode="json"),
+                    "change_inference_status": "unavailable",
+                    "change_inference_reason": (
+                        "search_aware_theme_change_null_not_implemented_until_LAB-04"
+                    ),
+                    "descriptive_only": True,
+                }
+            )
             computed_at = datetime.now(UTC)
             fitted_scope = retrospective_fit_scope(
                 source_availability,

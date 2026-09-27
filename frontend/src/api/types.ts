@@ -931,6 +931,18 @@ export type SemanticTheme = {
   representative_message_ids: string[]
 }
 
+export type DiscoveryOnlyHypothesisFamily = {
+  id: string
+  family_key: string
+  test_universe: Array<{ id: string; label: string; metadata: Record<string, unknown> }>
+  correction: {
+    method: string
+    rationale: string
+    discovery_flag_policy?: string
+    promotion_flag_policy?: string
+  }
+}
+
 export type ParticipantIdentityProfile = {
   participant_id: string
   corpus_id: string
@@ -1067,6 +1079,10 @@ export type ObservatoryOverview = {
     temporal: {
       monthly_activity: Array<{ month: string; messages: number }>
       busiest_month: { month: string; messages: number } | null
+      hypothesis_family?: DiscoveryOnlyHypothesisFamily
+      inference_status?: string
+      inference_reason?: string
+      descriptive_only?: boolean
       change_points: Array<{
         month: string
         previous_messages: number
@@ -1145,6 +1161,13 @@ export type ObservatoryOverview = {
       separation_quality: 'high' | 'moderate' | 'low' | 'unavailable'
       quality_note: string
       explained_variance: number | null
+      term_hypothesis_family?: DiscoveryOnlyHypothesisFamily
+      term_inference_status?: string
+      term_inference_reason?: string
+      change_hypothesis_family?: DiscoveryOnlyHypothesisFamily
+      change_inference_status?: string
+      change_inference_reason?: string
+      descriptive_only?: boolean
       themes: SemanticTheme[]
       change_events: Array<SemanticThemeChange & {
         theme_id: number

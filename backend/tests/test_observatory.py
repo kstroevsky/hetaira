@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.models import (
+    AnalysisRun,
     AnalyticalArtifact,
     Corpus,
     DerivationEdge,
@@ -67,6 +68,26 @@ def test_observatory_persists_multidimensional_snapshot_and_reuses_fingerprint(
         "provisional_semantic_navigation",
         "insufficient_data",
     }
+    temporal_family = first.payload["dimensions"]["temporal"]["hypothesis_family"]
+    assert temporal_family["family_key"] == "observatory-activity-change-inference@1"
+    assert temporal_family["test_universe"] == []
+    assert temporal_family["correction"]["method"] == "none"
+    assert first.payload["dimensions"]["temporal"]["descriptive_only"] is True
+    assert first.payload["dimensions"]["temporal"]["inference_status"] == "unavailable"
+    semantic = first.payload["dimensions"]["semantic_themes"]
+    assert semantic["term_hypothesis_family"]["test_universe"] == []
+    assert semantic["change_hypothesis_family"]["test_universe"] == []
+    assert semantic["term_inference_status"] == "unavailable"
+    assert semantic["change_inference_status"] == "unavailable"
+    run = db_session.get(AnalysisRun, first.run_id)
+    assert run is not None
+    assert run.configuration["activity_change_hypothesis_family"]["id"] == temporal_family["id"]
+    assert run.configuration["semantic_term_hypothesis_family"]["id"] == (
+        semantic["term_hypothesis_family"]["id"]
+    )
+    assert run.configuration["semantic_change_hypothesis_family"]["id"] == (
+        semantic["change_hypothesis_family"]["id"]
+    )
     assert db_session.scalar(select(func.count()).select_from(AnalyticalArtifact)) == 1
     assert db_session.scalar(select(func.count()).select_from(MeasurementResult)) == 10
     assert db_session.scalar(select(func.count()).select_from(Finding)) >= 2

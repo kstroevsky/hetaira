@@ -5,6 +5,7 @@ from prometheus_observatory.hypothesis_families import (
     HypothesisMember,
     adjust_family_p_values,
     correction_spec,
+    discovery_only_family,
     make_hypothesis_family,
     monte_carlo_plan,
 )
@@ -102,6 +103,23 @@ def test_none_correction_disables_discovery_and_promotion_flags() -> None:
 def test_bh_fdr_requires_recorded_dependence_assessment() -> None:
     with pytest.raises(ValueError, match="dependence assumption and assessment"):
         correction_spec("bh_fdr")
+
+
+def test_discovery_only_family_is_empty_and_cannot_promote_discoveries() -> None:
+    family = discovery_only_family(
+        family_key="selected-ranking@1",
+        population={"snapshot_id": "snapshot-1"},
+        selection_rule="rank observed effects and display the largest",
+        blocked_by="selection_aware_null_not_implemented",
+    )
+
+    assert family.test_universe == []
+    assert family.population["inferential_blocker"] == "selection_aware_null_not_implemented"
+    assert family.correction.method == "none"
+    assert family.correction.discovery_flag_policy == "disabled"
+    assert family.correction.promotion_flag_policy == "disabled"
+    assert family.monte_carlo.precision_status == "unavailable"
+    assert family.monte_carlo.precision_reason == "empty_hypothesis_family"
 
 
 def test_monte_carlo_draws_scale_with_family_threshold_and_refuse_silent_cap_weakening() -> None:

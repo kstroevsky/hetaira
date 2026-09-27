@@ -18,11 +18,7 @@ from sqlalchemy.orm import Session
 from .analysis_resources import AnalysisResourceService
 from .availability import AsOfSnapshot, SnapshotAvailability, snapshot_as_of, snapshot_availability
 from .feature_dependencies import FeatureDependencyRegistry, FeatureRequirement, FeatureResolution
-from .hypothesis_families import (
-    HypothesisFamily,
-    correction_spec,
-    make_hypothesis_family,
-)
+from .hypothesis_families import discovery_only_family
 from .models import (
     AnalysisRun,
     AnalysisTask,
@@ -136,7 +132,7 @@ class SemanticStateService:
             "temporal_scope": temporal_scope,
             "feature_dependency": dependency_specification,
         }
-        semantic_term_family = self._discovery_only_family(
+        semantic_term_family = discovery_only_family(
             family_key="semantic-change-term-inference@1",
             population={
                 **family_population,
@@ -152,7 +148,7 @@ class SemanticStateService:
                 "selection_aware_null"
             ),
         )
-        change_point_family = self._discovery_only_family(
+        change_point_family = discovery_only_family(
             family_key="change-point-inference@1",
             population={
                 **family_population,
@@ -359,32 +355,6 @@ class SemanticStateService:
         run.completed_at = datetime.now(UTC)
         self.session.commit()
         return artifact
-
-    @staticmethod
-    def _discovery_only_family(
-        *,
-        family_key: str,
-        population: dict[str, Any],
-        selection_rule: str,
-        blocked_by: str,
-    ) -> HypothesisFamily:
-        return make_hypothesis_family(
-            family_key=family_key,
-            population={**population, "inferential_blocker": blocked_by},
-            test_universe=[],
-            selection_rule=selection_rule,
-            statistic="not_evaluated_until_selection_aware_family_is_registered",
-            direction="not_applicable",
-            estimand="not_registered",
-            null_sampler_version=blocked_by,
-            correction=correction_spec(
-                "none",
-                justification=(
-                    "Current output is outcome-selected descriptive discovery only; no raw or "
-                    "adjusted significance claim, discovery flag, or promotion flag is permitted."
-                ),
-            ),
-        )
 
     def latest(
         self,

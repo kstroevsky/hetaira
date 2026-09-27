@@ -453,10 +453,13 @@ def capability_inventory() -> CapabilityInventory:
                 "network_sequence.py@0.5.0",
                 "experimental_dynamics.py@0.3.0",
                 "semantic_state.py@0.5.0",
+                "observatory.py@1.6.0",
                 "StatisticalSynthesisWorkbench.tsx",
                 "NetworkSequenceWorkbench.tsx",
                 "ExperimentalDynamicsWorkbench.tsx",
                 "SemanticStateWorkbench.tsx",
+                "ObservatoryOverview.tsx",
+                "SemanticThemeExplorer.tsx",
             ],
             tests=[
                 "test_hypothesis_families.py",
@@ -464,20 +467,23 @@ def capability_inventory() -> CapabilityInventory:
                 "test_network_sequence.py",
                 "test_experimental_dynamics.py",
                 "test_semantic_state.py",
+                "test_observatory.py",
                 "StatisticalSynthesisWorkbench.test.tsx",
                 "NetworkSequenceWorkbench.test.tsx",
                 "ExperimentalDynamicsWorkbench.test.tsx",
                 "SemanticStateWorkbench.test.tsx",
+                "App.test.tsx",
             ],
             producer="hetaira.hypothesis-family.v1",
             configuration=(
                 "opportunity-exposure dyads, fixed reciprocal/transitive motifs, all ordered "
-                "participant TE pairs; sequence, semantic-term, and change-point rankings carry "
-                "explicit empty discovery-only inference families; guarded TE pairs remain planned "
-                "unavailable members; Holm default; BH requires explicit dependence assessment; "
-                "none requires justification and disables discovery/promotion flags; 0.005 target "
-                "p-resolution is tightened by the family first-step threshold; 50000-draw cap "
-                "returns unavailable"
+                "participant TE pairs; sequence, semantic-term, semantic-theme, and change-point "
+                "rankings carry explicit empty discovery-only inference families, including the "
+                "overview activity/theme surfaces; guarded TE pairs remain planned unavailable "
+                "members; Holm default; BH requires explicit dependence assessment; none requires "
+                "justification and disables discovery/promotion flags; 0.005 target p-resolution "
+                "is tightened by the family first-step threshold; 50000-draw cap returns "
+                "unavailable"
             ),
             dependencies=["STAT-01-C1", "OBS-02-B1"],
             tranche="C",
