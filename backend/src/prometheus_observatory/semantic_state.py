@@ -58,7 +58,7 @@ from .populations import PopulationManifestService, PopulationMember
 from .specification_families import CHALLENGE, SpecificationFamilyService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "semantic-state-dynamics@0.12.0"
+ANALYSIS_VERSION = "semantic-state-dynamics@0.13.0"
 SEMANTIC_WINDOW_POLICY_VERSION = "adjacent-calendar-months@0.1.0"
 SEMANTIC_WINDOW_ELIGIBILITY_VERSION = "semantic-window-eligibility-lab01-pending@0.2.0"
 SEMANTIC_SPECIFICATION_FAMILY_VERSION = "semantic-change-window-family@0.1.0"
@@ -83,7 +83,7 @@ STATE_FEATURES = (
 
 class TopicReliabilityReport(BaseModel):
     schema_version: str = Field(
-        default="hetaira.topic-reliability-report.v1",
+        default="hetaira.topic-reliability-report.v2",
         serialization_alias="schema",
     )
     status: Literal["available", "partial", "unavailable"]
@@ -94,6 +94,7 @@ class TopicReliabilityReport(BaseModel):
     bootstrap_stability: dict[str, Any] = Field(default_factory=dict)
     topic_count_sensitivity: dict[str, Any] = Field(default_factory=dict)
     preprocessing_sensitivity: dict[str, Any] = Field(default_factory=dict)
+    method_disagreement: dict[str, Any] = Field(default_factory=dict)
     coverage: dict[str, int] = Field(default_factory=dict)
     failures: list[dict[str, Any]] = Field(default_factory=list)
 
@@ -1032,9 +1033,50 @@ class SemanticStateService:
         baseline_models: dict[str, dict[str, Any]],
         topic_count: int,
     ) -> TopicReliabilityReport:
-        failures: list[dict[str, Any]] = []
-        requested_fits = 0
-        successful_fits = 0
+        requested_fits = len(baseline_models)
+        successful_fits = sum(
+            model.get("status") == "available" for model in baseline_models.values()
+        )
+        failures: list[dict[str, Any]] = [
+            {
+                "section": "baseline",
+                "method": method,
+                "reason": model.get("reason", "fit_failed"),
+            }
+            for method, model in baseline_models.items()
+            if model.get("status") != "available"
+        ]
+        if successful_fits != len(baseline_models):
+            unavailable_section = {
+                "status": "unavailable",
+                "reason": "one_or_more_baseline_topic_fits_unavailable",
+            }
+            return TopicReliabilityReport(
+                status="partial" if successful_fits else "unavailable",
+                training_history_policy=(
+                    "baseline topic fits use only rows admitted by the enclosing temporal scope; "
+                    "reliability challengers are withheld when the baseline method set is "
+                    "incomplete"
+                ),
+                seed_stability={
+                    method: dict(unavailable_section) for method in ("nmf", "lda")
+                },
+                bootstrap_stability={
+                    **unavailable_section,
+                    "resampling_unit": "conversation",
+                    "unique_resampling_units": len(set(block_ids or [])),
+                    "methods": {},
+                },
+                topic_count_sensitivity=dict(unavailable_section),
+                preprocessing_sensitivity=dict(unavailable_section),
+                method_disagreement=dict(unavailable_section),
+                coverage={
+                    "requested_fits": requested_fits,
+                    "successful_fits": successful_fits,
+                    "failed_or_unavailable_fits": requested_fits - successful_fits,
+                },
+                failures=failures,
+            )
 
         seed_schedule = [11, 29, 47]
         seed_stability: dict[str, Any] = {}
@@ -1304,11 +1346,31 @@ class SemanticStateService:
         if preprocessing_sensitivity["status"] == "unavailable":
             preprocessing_sensitivity["reason"] = "no_valid_preprocessing_challenger"
 
+        method_disagreement = cls._topic_alignment_metrics(
+            baseline_models["nmf"],
+            baseline_models["lda"],
+        )
+        if method_disagreement.get("status") == "available":
+            method_disagreement = {
+                **method_disagreement,
+                "methods": ["nmf", "lda"],
+                "interpretation": "cross_method_disagreement_is_uncertainty",
+            }
+        else:
+            failures.append(
+                {
+                    "section": "method_disagreement",
+                    "methods": ["nmf", "lda"],
+                    "reason": method_disagreement.get("reason", "alignment_failed"),
+                }
+            )
+
         required_sections_available = [
             all(item.get("status") == "available" for item in seed_stability.values()),
             bootstrap_stability.get("status") == "available",
             topic_count_sensitivity.get("status") == "available",
             preprocessing_sensitivity.get("status") == "available",
+            method_disagreement.get("status") == "available",
         ]
         report_status: Literal["available", "partial", "unavailable"] = (
             "available"
@@ -1328,6 +1390,7 @@ class SemanticStateService:
             bootstrap_stability=bootstrap_stability,
             topic_count_sensitivity=topic_count_sensitivity,
             preprocessing_sensitivity=preprocessing_sensitivity,
+            method_disagreement=method_disagreement,
             coverage={
                 "requested_fits": requested_fits,
                 "successful_fits": successful_fits,
@@ -1362,6 +1425,10 @@ class SemanticStateService:
                     },
                     topic_count_sensitivity={"status": "unavailable"},
                     preprocessing_sensitivity={"status": "unavailable"},
+                    method_disagreement={
+                        "status": "unavailable",
+                        "reason": "fewer_than_6_documents",
+                    },
                     coverage={
                         "requested_fits": 0,
                         "successful_fits": 0,
@@ -1386,6 +1453,10 @@ class SemanticStateService:
                         "failed_or_unavailable_fits": 0,
                     },
                     failures=[{"section": "baseline", "reason": "insufficient_vocabulary"}],
+                    method_disagreement={
+                        "status": "unavailable",
+                        "reason": "insufficient_vocabulary",
+                    },
                 ).model_dump(mode="json", by_alias=True),
             }
         if count_matrix.shape[1] < 2:
@@ -1404,6 +1475,10 @@ class SemanticStateService:
                     failures=[
                         {"section": "baseline", "reason": "insufficient_feature_variance"}
                     ],
+                    method_disagreement={
+                        "status": "unavailable",
+                        "reason": "insufficient_feature_variance",
+                    },
                 ).model_dump(mode="json", by_alias=True),
             }
         topic_count = min(
@@ -1422,17 +1497,21 @@ class SemanticStateService:
             )
             for method in ("nmf", "lda")
         }
-        if any(model.get("status") != "available" for model in models.values()):
-            return {"models": models, "agreement": None}
-        agreement = float(
-            adjusted_rand_score(models["nmf"]["assignments"], models["lda"]["assignments"])
-        )
         reliability = cls._topic_reliability_report(
             documents,
             months,
             block_ids,
             models,
             topic_count,
+        )
+        if any(model.get("status") != "available" for model in models.values()):
+            return {
+                "models": models,
+                "agreement": None,
+                "reliability": reliability.model_dump(mode="json", by_alias=True),
+            }
+        agreement = float(
+            adjusted_rand_score(models["nmf"]["assignments"], models["lda"]["assignments"])
         )
         return {
             "models": models,

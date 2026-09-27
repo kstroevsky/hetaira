@@ -894,6 +894,15 @@ export type TopicReliabilityReport = {
   }
   topic_count_sensitivity: { status: string; baseline_topic_count?: number }
   preprocessing_sensitivity: { status: string }
+  method_disagreement: {
+    status: string
+    reason?: string
+    methods?: string[]
+    interpretation?: string
+    mean_top_term_jaccard?: number
+    document_assignment_agreement?: number
+    adjusted_rand_index?: number
+  }
   coverage: {
     requested_fits: number
     successful_fits: number

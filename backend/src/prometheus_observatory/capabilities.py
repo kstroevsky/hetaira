@@ -1191,9 +1191,10 @@ def capability_inventory() -> CapabilityInventory:
                 "test_recovery_lab.py",
                 "SemanticStateWorkbench.test.tsx",
             ],
-            producer="semantic-state-dynamics@0.11.0",
+            producer="semantic-state-dynamics@0.13.0",
             configuration=(
-                "conversation-block topic bootstrap plus aligned seed/k/preprocessing sensitivity; "
+                "conversation-block topic bootstrap plus aligned seed/k/preprocessing sensitivity, "
+                "explicit NMF/LDA disagreement and baseline-failure coverage; "
                 "fixed two-month block search-aware maximum-SSE null with Holm family correction, "
                 "explicit calendar gaps and diagnostic location bootstrap; one-state baseline and "
                 "two/three-state hard-EM challengers with deterministic multistarts, chronological "

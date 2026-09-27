@@ -118,12 +118,13 @@ it('shows semantic discovery separately from LAB-04 reliability diagnostics', as
     topic_challengers: {
       models: {}, agreement: null,
       reliability: {
-        schema: 'hetaira.topic-reliability-report.v1', status: 'available',
+        schema: 'hetaira.topic-reliability-report.v2', status: 'available',
         scientific_status: 'diagnostic_only', scientific_reason: 'LAB-01_recovery_contract_not_evaluated',
         seed_stability: {},
         bootstrap_stability: { status: 'available', resampling_unit: 'conversation', unique_resampling_units: 4, methods: {} },
         topic_count_sensitivity: { status: 'available', baseline_topic_count: 2 },
         preprocessing_sensitivity: { status: 'available' },
+        method_disagreement: { status: 'available', methods: ['nmf', 'lda'], adjusted_rand_index: 0.6 },
         coverage: { requested_fits: 16, successful_fits: 15, failed_or_unavailable_fits: 1 },
         failures: [],
       },

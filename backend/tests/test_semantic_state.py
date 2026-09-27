@@ -678,13 +678,18 @@ def test_topic_reliability_resamples_conversation_blocks_and_aligns_topics() -> 
     )
     report = result["reliability"]
 
-    assert report["schema"] == "hetaira.topic-reliability-report.v1"
+    assert report["schema"] == "hetaira.topic-reliability-report.v2"
     assert report["scientific_status"] == "diagnostic_only"
     assert report["bootstrap_stability"]["resampling_unit"] == "conversation"
     assert report["bootstrap_stability"]["status"] == "available"
     assert report["bootstrap_stability"]["unique_resampling_units"] == 4
     assert report["topic_count_sensitivity"]["status"] == "available"
     assert report["preprocessing_sensitivity"]["status"] == "available"
+    assert report["method_disagreement"]["status"] == "available"
+    assert report["method_disagreement"]["methods"] == ["nmf", "lda"]
+    assert report["method_disagreement"]["interpretation"] == (
+        "cross_method_disagreement_is_uncertainty"
+    )
     assert report["coverage"]["successful_fits"] > 0
     assert report["coverage"]["successful_fits"] <= report["coverage"]["requested_fits"]
     for method in ("nmf", "lda"):
@@ -695,6 +700,56 @@ def test_topic_reliability_resamples_conversation_blocks_and_aligns_topics() -> 
         bootstrap = report["bootstrap_stability"]["methods"][method]
         assert bootstrap["successful_draws"] > 0
         assert -1 <= bootstrap["mean_adjusted_rand_index"] <= 1
+
+
+def test_topic_reliability_preserves_baseline_fit_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    documents = [
+        "сервер релиз ошибка команда",
+        "сервер релиз деплой команда",
+        "сервер ошибка инфраструктура команда",
+        "модель данные обучение команда",
+        "модель данные признаки команда",
+        "модель обучение качество команда",
+    ]
+    months = [f"2025-{index + 1:02d}" for index in range(len(documents))]
+    original = SemanticStateService._fit_topic_method
+
+    def fail_lda_baseline(*args, **kwargs):
+        if kwargs.get("method") == "lda" and kwargs.get("random_state") == 42:
+            return {"status": "unavailable", "reason": "forced_baseline_failure"}
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        SemanticStateService,
+        "_fit_topic_method",
+        staticmethod(fail_lda_baseline),
+    )
+
+    result = SemanticStateService._topic_challengers(
+        documents,
+        months,
+        ["conversation-a"] * 3 + ["conversation-b"] * 3,
+    )
+    report = result["reliability"]
+
+    assert result["agreement"] is None
+    assert report["status"] == "partial"
+    assert report["coverage"] == {
+        "requested_fits": 2,
+        "successful_fits": 1,
+        "failed_or_unavailable_fits": 1,
+    }
+    assert report["failures"] == [
+        {
+            "section": "baseline",
+            "method": "lda",
+            "reason": "forced_baseline_failure",
+        }
+    ]
+    assert report["method_disagreement"] == {
+        "status": "unavailable",
+        "reason": "one_or_more_baseline_topic_fits_unavailable",
+    }
 
 
 def test_search_aware_change_point_test_allows_no_change_and_withholds_gaps() -> None:

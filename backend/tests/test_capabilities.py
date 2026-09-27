@@ -182,7 +182,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert topic_state_lab.evaluation_state == "UNEVALUATED"
     assert topic_state_lab.promotion_state == "PROVISIONAL"
     assert topic_state_lab.audit_ids == ["AUD-13", "AUD-14", "AUD-17", "AUD-18"]
-    assert topic_state_lab.producer == "semantic-state-dynamics@0.11.0"
+    assert topic_state_lab.producer == "semantic-state-dynamics@0.13.0"
     assert "LAB-01-D1" in topic_state_lab.dependencies
     network_lab = next(record for record in inventory.children if record.id == "LAB-05-D1")
     assert network_lab.tranche == "D"
