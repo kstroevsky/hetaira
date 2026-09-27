@@ -116,6 +116,9 @@ class AnalysisResourceService:
         elif profile.execution_class == ExecutionClass.STREAMING:
             configured_caps = {
                 "max_batch_messages": self.settings.analysis_streaming_max_batch_size,
+                "max_rss_mib": self.settings.analysis_streaming_max_rss_mib,
+                "max_elapsed_seconds": self.settings.analysis_streaming_max_elapsed_seconds,
+                "max_result_bytes": self.settings.analysis_streaming_max_result_bytes,
                 **profile.bounded_state,
             }
             if (

@@ -93,6 +93,7 @@ def test_preflight_advertises_sizes_caps_and_conservative_classes(db_session: Se
     semantic = service.preflight(snapshot, "semantic-state-dynamics")
 
     assert linguistic["execution_class"] == "STREAMING"
+    assert linguistic["configured_resource_caps"]["max_rss_mib"] == 2_048
     assert baseline_graph["execution_class"] == "STREAMING"
     assert encoder_graph["execution_class"] == "SMALL-N RESEARCH"
     assert semantic["execution_class"] == "SMALL-N RESEARCH"

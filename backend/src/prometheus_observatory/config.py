@@ -25,6 +25,12 @@ class Settings(BaseSettings):
     analysis_page_size: int = Field(default=500, ge=10, le=10_000)
     analysis_small_n_max_messages: int = Field(default=10_000, ge=1, le=1_000_000)
     analysis_streaming_max_batch_size: int = Field(default=2_000, ge=10, le=100_000)
+    analysis_streaming_max_rss_mib: int = Field(default=2_048, ge=128, le=131_072)
+    analysis_streaming_max_elapsed_seconds: int = Field(default=7_200, ge=1, le=604_800)
+    analysis_streaming_max_result_bytes: int = Field(
+        default=16 * 1024 * 1024 * 1024,
+        ge=1,
+    )
     analysis_matrix_max_messages: int = Field(default=100_000, ge=1, le=10_000_000)
     allow_sqlite_create_all: bool = True
     allow_remote_model_calls: bool = False
