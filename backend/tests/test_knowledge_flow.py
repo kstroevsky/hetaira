@@ -477,7 +477,22 @@ def test_uptake_denominators_separate_exposure_strata_and_repeat_use(
     assert strata["OBSERVED"]["denominator"] == 0
     assert summary["observation_horizon"]["basis"] == "PINNED_OPPORTUNITY_OBSERVATION_PROFILE"
     assert summary["observation_horizon"]["observation_window_id"] is not None
+    observation_profiles = payload["dependencies"]["observation_coverage"]["profiles"]
+    pinned_profile = next(iter(observation_profiles.values()))
+    assert summary["observation_horizon"]["observation_profile_id"] == pinned_profile[
+        "profile_id"
+    ]
+    assert summary["observation_horizon"]["observation_profile_hash"] == pinned_profile[
+        "profile_hash"
+    ]
+    assert summary["observation_horizon"]["observation_window_hash"] == pinned_profile[
+        "observation_window_hash"
+    ]
     assert summary["censoring"]["policy"] == "pinned ObservationWindow.censor_at"
+    assert summary["censoring"]["censor_basis"] == pinned_profile["censor_basis"]
+    assert summary["censoring"]["prior_history_status"] == pinned_profile[
+        "prior_history_status"
+    ]
     assert summary["introducing_actor_excluded"] is True
     assert "actor×concept" in summary["population_definition"]
 

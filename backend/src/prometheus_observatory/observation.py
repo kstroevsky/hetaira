@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .importers.base import ObservationBoundaryMetadata
 from .importers.service import PARSERS
 from .models import (
     Conversation,
@@ -25,7 +26,7 @@ from .models import (
     new_id,
 )
 
-OBSERVATION_PROFILE_VERSION = "source-completeness-v1"
+OBSERVATION_PROFILE_VERSION = "source-completeness-v2"
 KNOWN = "KNOWN"
 UNKNOWN = "UNKNOWN"
 UNAVAILABLE = "UNAVAILABLE"
@@ -107,23 +108,28 @@ class ObservationCompletenessService:
             raise ValueError("conversation is not present in the selected snapshot")
 
         source = self._source_context(snapshot, conversation.id)
-        source_evidence, source_warnings = self._source_evidence(source)
+        source_evidence, source_warnings, boundary_metadata = self._source_evidence(source)
         lineage = self._source_lineage(snapshot, conversation, source)
         observed_start = messages[0].resolved_timestamp
         observed_end = messages[-1].resolved_timestamp
-
-        # None of the currently supported import formats provides a trustworthy
-        # export-generation cutoff. Keep the true cutoff unknown and use the last
-        # observed event only as a conservative censoring boundary.
-        export_cutoff_at = None
-        export_cutoff_status = UNKNOWN
-        starts_mid_conversation = None
-        starts_mid_conversation_status = UNKNOWN
-        end_at_cutoff = None
-        end_at_cutoff_status = UNKNOWN
-        censor_at = observed_end
-        censor_basis = "LAST_OBSERVED_EVENT_CONSERVATIVE"
-        prior_history_status = "UNKNOWN_LEFT_TRUNCATION"
+        boundary, boundary_warnings = self._window_boundary(
+            observed_end=observed_end,
+            metadata=boundary_metadata,
+        )
+        source_warnings = [*source_warnings, *boundary_warnings]
+        lineage = {
+            **lineage,
+            "observation_boundary": boundary["source_evidence"],
+        }
+        export_cutoff_at = boundary["export_cutoff_at"]
+        export_cutoff_status = boundary["export_cutoff_status"]
+        starts_mid_conversation = boundary["starts_mid_conversation"]
+        starts_mid_conversation_status = boundary["starts_mid_conversation_status"]
+        end_at_cutoff = boundary["end_at_cutoff"]
+        end_at_cutoff_status = boundary["end_at_cutoff_status"]
+        censor_at = boundary["censor_at"]
+        censor_basis = boundary["censor_basis"]
+        prior_history_status = boundary["prior_history_status"]
 
         window_payload = {
             "snapshot_id": snapshot.id,
@@ -134,7 +140,7 @@ class ObservationCompletenessService:
             "source_artifact_id": source.artifact.id if source and source.artifact else None,
             "observed_start_at": self._iso(observed_start),
             "observed_end_at": self._iso(observed_end),
-            "export_cutoff_at": None,
+            "export_cutoff_at": self._iso(export_cutoff_at),
             "export_cutoff_status": export_cutoff_status,
             "starts_mid_conversation": starts_mid_conversation,
             "starts_mid_conversation_status": starts_mid_conversation_status,
@@ -277,16 +283,18 @@ class ObservationCompletenessService:
 
     def _source_evidence(
         self, source: SourceContext | None
-    ) -> tuple[dict[str, Any], list[str]]:
+    ) -> tuple[dict[str, Any], list[str], ObservationBoundaryMetadata | None]:
         if source is None:
-            return {}, ["source_lineage_unknown_for_selected_conversation"]
+            return {}, ["source_lineage_unknown_for_selected_conversation"], None
         warnings = list(source.import_run.warnings or [])
         path = Path(source.import_run.object_path)
         parser = PARSERS.get(source.import_run.platform)
         if parser is None:
-            return {}, [*warnings, "source_parser_unavailable_for_completeness_profile"]
+            return {}, [*warnings, "source_parser_unavailable_for_completeness_profile"], None
         if not path.exists():
-            return {}, [*warnings, "source_artifact_missing_for_completeness_profile"]
+            return {}, [*warnings, "source_artifact_missing_for_completeness_profile"], None
+
+        metadata = parser.metadata(path)
 
         reply_targets: list[str] = []
         tombstone_count = 0
@@ -324,6 +332,101 @@ class ObservationCompletenessService:
                 "reaction_message_count": reaction_message_count,
                 "reaction_total": reaction_total,
                 "service_event_count": service_event_count,
+            },
+            list(dict.fromkeys([*warnings, *metadata.warnings])),
+            metadata.observation_boundary,
+        )
+
+    @classmethod
+    def _window_boundary(
+        cls,
+        *,
+        observed_end: datetime,
+        metadata: ObservationBoundaryMetadata | None,
+    ) -> tuple[dict[str, Any], list[str]]:
+        warnings: list[str] = []
+        observed_end_utc = cls._aware(observed_end)
+        export_cutoff_at: datetime | None = None
+        export_cutoff_status = UNKNOWN
+        censor_at = observed_end
+        censor_basis = "LAST_OBSERVED_EVENT_CONSERVATIVE"
+
+        source_evidence: dict[str, Any] = {
+            "export_cutoff": {"status": UNKNOWN},
+            "starts_mid_conversation": {"status": UNKNOWN},
+            "end_at_cutoff": {"status": UNKNOWN},
+        }
+        if metadata is not None and metadata.export_cutoff_trustworthy:
+            cutoff = metadata.export_cutoff_at
+            basis = metadata.export_cutoff_basis
+            if cutoff is None or not basis:
+                warnings.append("trustworthy_export_cutoff_missing_value_or_basis")
+            else:
+                cutoff_utc = cls._aware(cutoff)
+                if cutoff_utc < observed_end_utc:
+                    warnings.append("documented_export_cutoff_precedes_observed_end")
+                else:
+                    stored_cutoff = cls._match_datetime_representation(cutoff_utc, observed_end)
+                    export_cutoff_at = stored_cutoff
+                    export_cutoff_status = KNOWN
+                    censor_at = stored_cutoff
+                    censor_basis = "TRUSTWORTHY_DOCUMENTED_EXPORT_CUTOFF"
+                    source_evidence["export_cutoff"] = {
+                        "status": KNOWN,
+                        "at": cls._iso(cutoff_utc),
+                        "basis": basis,
+                    }
+
+        starts_mid_conversation = None
+        starts_mid_conversation_status = UNKNOWN
+        if metadata is not None and metadata.starts_mid_conversation_trustworthy:
+            if (
+                metadata.starts_mid_conversation is None
+                or not metadata.starts_mid_conversation_basis
+            ):
+                warnings.append("trustworthy_start_boundary_missing_value_or_basis")
+            else:
+                starts_mid_conversation = metadata.starts_mid_conversation
+                starts_mid_conversation_status = KNOWN
+                source_evidence["starts_mid_conversation"] = {
+                    "status": KNOWN,
+                    "value": starts_mid_conversation,
+                    "basis": metadata.starts_mid_conversation_basis,
+                }
+
+        end_at_cutoff = None
+        end_at_cutoff_status = UNKNOWN
+        if metadata is not None and metadata.end_at_cutoff_trustworthy:
+            if metadata.end_at_cutoff is None or not metadata.end_at_cutoff_basis:
+                warnings.append("trustworthy_end_boundary_missing_value_or_basis")
+            elif export_cutoff_status != KNOWN:
+                warnings.append("end_at_cutoff_requires_trustworthy_export_cutoff")
+            else:
+                end_at_cutoff = metadata.end_at_cutoff
+                end_at_cutoff_status = KNOWN
+                source_evidence["end_at_cutoff"] = {
+                    "status": KNOWN,
+                    "value": end_at_cutoff,
+                    "basis": metadata.end_at_cutoff_basis,
+                }
+
+        prior_history_status = (
+            "COMPLETE"
+            if starts_mid_conversation_status == KNOWN and starts_mid_conversation is False
+            else "UNKNOWN_LEFT_TRUNCATION"
+        )
+        return (
+            {
+                "export_cutoff_at": export_cutoff_at,
+                "export_cutoff_status": export_cutoff_status,
+                "starts_mid_conversation": starts_mid_conversation,
+                "starts_mid_conversation_status": starts_mid_conversation_status,
+                "end_at_cutoff": end_at_cutoff,
+                "end_at_cutoff_status": end_at_cutoff_status,
+                "censor_at": censor_at,
+                "censor_basis": censor_basis,
+                "prior_history_status": prior_history_status,
+                "source_evidence": source_evidence,
             },
             warnings,
         )
@@ -541,6 +644,16 @@ class ObservationCompletenessService:
         if value.tzinfo is None:
             value = value.replace(tzinfo=UTC)
         return value.astimezone(UTC).isoformat()
+
+    @staticmethod
+    def _aware(value: datetime) -> datetime:
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+    @staticmethod
+    def _match_datetime_representation(value: datetime, reference: datetime) -> datetime:
+        if reference.tzinfo is None:
+            return value.astimezone(UTC).replace(tzinfo=None)
+        return value.astimezone(reference.tzinfo)
 
     @staticmethod
     def _hash(payload: dict[str, Any]) -> str:

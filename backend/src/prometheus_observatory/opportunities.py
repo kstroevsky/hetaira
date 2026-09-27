@@ -14,10 +14,12 @@ from .models import (
     Corpus,
     CorpusSnapshot,
     Message,
+    ObservationWindow,
     OpportunitySet,
     ResponseRelation,
     RiskSet,
     SnapshotMessageRevision,
+    SourceCompletenessProfile,
     new_id,
 )
 from .observation import ObservationCompletenessService
@@ -207,6 +209,7 @@ class OpportunityService:
             "configuration": opportunity_set.configuration,
             "observation_profile_ids": opportunity_set.observation_profile_ids,
             "observation_profile_hashes": opportunity_set.observation_profile_hashes,
+            "observation_coverage": self.observation_coverage(opportunity_set.id),
             "risk_set_count": opportunity_set.risk_set_count,
             "resolved_sender_event_count": opportunity_set.resolved_sender_event_count,
             "response_opportunity_count": opportunity_set.response_opportunity_count,
@@ -217,6 +220,104 @@ class OpportunityService:
             "excluded_observed_event_count": opportunity_set.excluded_observed_event_count,
             "status": opportunity_set.status,
             "content_hash": opportunity_set.content_hash,
+        }
+
+    def observation_coverage(self, opportunity_set_id: str) -> dict[str, Any]:
+        opportunity_set = self._opportunity_set(opportunity_set_id)
+        profiles: dict[str, dict[str, Any]] = {}
+        membership_unknown = 0
+        reply_coverage_unknown = 0
+        known_missing_reply_targets = 0
+        unresolved_user_senders = 0
+        censor_bases: set[str] = set()
+        documented_cutoff_count = 0
+
+        for conversation_id, profile_id in sorted(opportunity_set.observation_profile_ids.items()):
+            profile = self.session.get(SourceCompletenessProfile, profile_id)
+            if profile is None:
+                raise LookupError("pinned observation profile not found")
+            expected_hash = opportunity_set.observation_profile_hashes.get(conversation_id)
+            if expected_hash is None or profile.content_hash != expected_hash:
+                raise ValueError("pinned observation profile hash mismatch")
+            if (
+                profile.snapshot_id != opportunity_set.snapshot_id
+                or profile.conversation_id != conversation_id
+            ):
+                raise ValueError("pinned observation profile scope mismatch")
+            window = self.session.get(ObservationWindow, profile.observation_window_id)
+            if window is None:
+                raise LookupError("pinned observation window not found")
+            if (
+                window.snapshot_id != opportunity_set.snapshot_id
+                or window.conversation_id != conversation_id
+            ):
+                raise ValueError("pinned observation window scope mismatch")
+
+            membership_status = profile.join_leave_event_coverage.get("status", "UNKNOWN")
+            reply_status = profile.missing_reply_targets.get("status", "UNKNOWN")
+            unknown_sender_count = int(
+                profile.unknown_senders.get("unresolved_user_sender_count", 0) or 0
+            )
+            missing_target_count = (
+                int(profile.missing_reply_targets.get("missing_target_count", 0) or 0)
+                if reply_status == "KNOWN"
+                else None
+            )
+            membership_unknown += membership_status != "KNOWN"
+            reply_coverage_unknown += reply_status != "KNOWN"
+            known_missing_reply_targets += missing_target_count or 0
+            unresolved_user_senders += unknown_sender_count
+            censor_bases.add(window.censor_basis)
+            documented_cutoff_count += window.export_cutoff_status == "KNOWN"
+
+            profiles[conversation_id] = {
+                "profile_id": profile.id,
+                "profile_hash": profile.content_hash,
+                "profile_version": profile.profile_version,
+                "observation_window_id": window.id,
+                "observation_window_hash": window.content_hash,
+                "membership_event_coverage_status": membership_status,
+                "missing_reply_targets_status": reply_status,
+                "known_missing_reply_target_count": missing_target_count,
+                "unresolved_user_sender_count": unknown_sender_count,
+                "timestamp_confidence_status": profile.timestamp_confidence.get(
+                    "status", "UNKNOWN"
+                ),
+                "minimum_timestamp_confidence": profile.timestamp_confidence.get("minimum"),
+                "export_cutoff_status": window.export_cutoff_status,
+                "censor_at": window.censor_at,
+                "censor_basis": window.censor_basis,
+                "prior_history_status": window.prior_history_status,
+            }
+
+        return {
+            "profiles": profiles,
+            "denominator_effects": {
+                "person_level_opportunity": {
+                    "eligibility_policy": opportunity_set.policy,
+                    "conversations_without_known_membership_coverage": membership_unknown,
+                    "effect": (
+                        "eligibility_uses_declared_opportunity_policy_and_retains_membership_"
+                        "coverage_uncertainty"
+                    ),
+                },
+                "explicit_reply_endpoints": {
+                    "known_missing_reply_target_count": known_missing_reply_targets,
+                    "conversations_without_known_reply_target_coverage": reply_coverage_unknown,
+                    "effect": (
+                        "missing_or_unknown_targets_cannot_be_treated_as_observed_reply_endpoints"
+                    ),
+                },
+                "resolved_actor_population": {
+                    "unresolved_user_sender_count": unresolved_user_senders,
+                    "effect": "unresolved_senders_are_excluded_from_person_level_denominators",
+                },
+                "right_censoring": {
+                    "censor_bases": sorted(censor_bases),
+                    "conversations_with_trustworthy_export_cutoff": documented_cutoff_count,
+                    "effect": "response_horizons_end_at_each_pinned_observation_boundary",
+                },
+            },
         }
 
     def risk_sets(self, opportunity_set_id: str) -> list[RiskSet]:

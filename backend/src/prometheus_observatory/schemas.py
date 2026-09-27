@@ -563,6 +563,7 @@ class OpportunitySetRead(BaseModel):
     configuration: dict[str, Any]
     observation_profile_ids: dict[str, str]
     observation_profile_hashes: dict[str, str]
+    observation_coverage: dict[str, Any]
     risk_set_count: int
     resolved_sender_event_count: int
     response_opportunity_count: int

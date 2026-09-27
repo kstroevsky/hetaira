@@ -43,12 +43,28 @@ class NormalizedConversation:
 
 
 @dataclass(slots=True)
+class ObservationBoundaryMetadata:
+    export_cutoff_at: datetime | None = None
+    export_cutoff_basis: str | None = None
+    export_cutoff_trustworthy: bool = False
+    starts_mid_conversation: bool | None = None
+    starts_mid_conversation_basis: str | None = None
+    starts_mid_conversation_trustworthy: bool = False
+    end_at_cutoff: bool | None = None
+    end_at_cutoff_basis: str | None = None
+    end_at_cutoff_trustworthy: bool = False
+
+
+@dataclass(slots=True)
 class ConversationMetadata:
     external_id: str
     title: str
     platform: str
     source_namespace: str
     warnings: list[str] = field(default_factory=list)
+    observation_boundary: ObservationBoundaryMetadata = field(
+        default_factory=ObservationBoundaryMetadata
+    )
 
 
 class ConversationParser(Protocol):

@@ -374,20 +374,22 @@ def capability_inventory() -> CapabilityInventory:
             ),
             implementation_evidence=[
                 "observation.py",
+                "importers/base.py",
                 "e6f7a8b9c0d1",
                 "POST /api/corpora/{corpus_id}/observation-profiles",
                 "GET /api/source-completeness-profiles/{profile_id}",
             ],
-            tests=["test_observation.py"],
-            producer="hetaira.source-completeness.v1",
+            tests=["test_observation.py", "test_opportunities.py", "test_knowledge_flow.py"],
+            producer="hetaira.source-completeness.v2",
             configuration=(
-                "snapshot conversation membership; ancestral source lineage; conservative "
-                "last-observed censor boundary"
+                "snapshot conversation membership; ancestral source lineage; trust-gated "
+                "documented export boundaries with conservative last-observed fallback; pinned "
+                "coverage effects propagated to opportunity and knowledge-flow denominators"
             ),
             dependencies=["RUN-03-B1"],
             tranche="B",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,

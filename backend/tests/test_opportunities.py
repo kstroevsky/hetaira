@@ -310,6 +310,19 @@ def test_opportunity_set_is_idempotent_pageable_and_immutable(
     second = service.build(imported.snapshot_id)
     assert first.id == second.id
 
+    payload = service.payload(first.id)
+    coverage = payload["observation_coverage"]
+    profile = next(iter(coverage["profiles"].values()))
+    assert profile["profile_hash"] in first.observation_profile_hashes.values()
+    assert profile["membership_event_coverage_status"] == "UNKNOWN"
+    assert profile["export_cutoff_status"] == "UNKNOWN"
+    assert coverage["denominator_effects"]["person_level_opportunity"][
+        "conversations_without_known_membership_coverage"
+    ] == 1
+    assert coverage["denominator_effects"]["right_censoring"]["censor_bases"] == [
+        "LAST_OBSERVED_EVENT_CONSERVATIVE"
+    ]
+
     page = service.page_risk_sets(first.id, limit=2)
     assert [item["ordinal"] for item in page["items"]] == [0, 1]
     assert page["next_cursor"] == 1

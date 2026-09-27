@@ -398,6 +398,9 @@ class KnowledgeFlowService:
         exposure_evidence = self._exposure_evidence(run, events)
         traces = self._traces(events, exposure_evidence)
         uptake_summaries = self._uptake_summaries(run, events, exposure_evidence)
+        observation_coverage = OpportunityService(self.session).observation_coverage(
+            str(run.configuration["opportunity_set_id"])
+        )
         return {
             "schema": "hetaira.knowledge-flow.v1",
             "analysis_version": ANALYSIS_VERSION,
@@ -421,6 +424,7 @@ class KnowledgeFlowService:
                 ],
                 "opportunity_set_id": run.configuration["opportunity_set_id"],
                 "opportunity_set_hash": run.configuration["opportunity_set_hash"],
+                "observation_coverage": observation_coverage,
                 "outcome_run_id": run.configuration.get("outcome_run_id"),
             },
             "event_types": sorted(EVENT_TYPES),
@@ -812,7 +816,11 @@ class KnowledgeFlowService:
         events: list[KnowledgeEvent],
         exposure_evidence: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        windows = {row.conversation_id: row for row in self._observation_windows(run)}
+        observation_artifacts = self._pinned_observation_artifacts(run)
+        windows = {
+            conversation_id: window
+            for conversation_id, (_profile, window) in observation_artifacts.items()
+        }
         introductions = [row for row in events if row.event_type == "INTRODUCED"]
         reuses = [
             row
@@ -839,6 +847,11 @@ class KnowledgeFlowService:
                 if source_message is not None
                 else None
             )
+            profile = (
+                observation_artifacts.get(source_message.conversation_id, (None, None))[0]
+                if source_message is not None
+                else None
+            )
             censor_at = (
                 self._aware(window.censor_at)
                 if window is not None and window.censor_at is not None
@@ -849,7 +862,10 @@ class KnowledgeFlowService:
                 "window_start_at": window.observed_start_at if window is not None else None,
                 "window_end_at": window.observed_end_at if window is not None else None,
                 "censor_at": censor_at,
+                "observation_profile_id": profile.id if profile is not None else None,
+                "observation_profile_hash": profile.content_hash if profile is not None else None,
                 "observation_window_id": window.id if window is not None else None,
+                "observation_window_hash": window.content_hash if window is not None else None,
                 "basis": "PINNED_OPPORTUNITY_OBSERVATION_PROFILE",
             }
             proxy_rows = [
@@ -962,6 +978,13 @@ class KnowledgeFlowService:
                         "policy": "pinned ObservationWindow.censor_at",
                         "unknown_prior_history_retained": True,
                         "post_censor_reuse_excluded": len(post_censor_reuses),
+                        "export_cutoff_status": (
+                            window.export_cutoff_status if window is not None else "UNKNOWN"
+                        ),
+                        "censor_basis": window.censor_basis if window is not None else None,
+                        "prior_history_status": (
+                            window.prior_history_status if window is not None else "UNKNOWN"
+                        ),
                     },
                     "uptake_event": "REUSED",
                     "strata": strata,
@@ -1234,54 +1257,55 @@ class KnowledgeFlowService:
         alternatives: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
         result = list(alternatives)
-        profile = self.session.scalar(
-            select(SourceCompletenessProfile)
-            .join(ObservationWindow)
-            .where(
-                SourceCompletenessProfile.snapshot_id == run.snapshot_id,
-                SourceCompletenessProfile.conversation_id == message.conversation_id,
-            )
-            .order_by(SourceCompletenessProfile.created_at.desc())
-        )
-        if profile is None:
+        artifacts = self._pinned_observation_artifacts(run).get(message.conversation_id)
+        if artifacts is None:
             result.append({"kind": "PRIOR_HISTORY", "status": "UNKNOWN"})
             return result
-        window = self.session.get(ObservationWindow, profile.observation_window_id)
-        if window is None or window.prior_history_status != "COMPLETE":
+        _profile, window = artifacts
+        if window.prior_history_status != "COMPLETE":
             result.append(
                 {
                     "kind": "PRIOR_HISTORY",
-                    "status": window.prior_history_status if window is not None else "UNKNOWN",
+                    "status": window.prior_history_status,
                 }
             )
         return result
 
     def _observation_windows(self, run: AnalysisRun) -> list[ObservationWindow]:
+        return [window for _profile, window in self._pinned_observation_artifacts(run).values()]
+
+    def _pinned_observation_artifacts(
+        self, run: AnalysisRun
+    ) -> dict[str, tuple[SourceCompletenessProfile, ObservationWindow]]:
         opportunity_set = self.session.get(
             OpportunitySet,
             str(run.configuration["opportunity_set_id"]),
         )
         if opportunity_set is None:
             raise LookupError("pinned opportunity set not found")
-        profile_ids = sorted(set(opportunity_set.observation_profile_ids.values()))
-        if not profile_ids:
-            return []
-        profiles = list(
-            self.session.scalars(
-                select(SourceCompletenessProfile).where(SourceCompletenessProfile.id.in_(profile_ids))
-            )
-        )
-        if len(profiles) != len(profile_ids):
-            raise LookupError("pinned observation profile not found")
-        window_ids = [profile.observation_window_id for profile in profiles]
-        windows = list(
-            self.session.scalars(
-                select(ObservationWindow).where(ObservationWindow.id.in_(window_ids))
-            )
-        )
-        if len(windows) != len(set(window_ids)):
-            raise LookupError("pinned observation window not found")
-        return windows
+        if opportunity_set.content_hash != run.configuration.get("opportunity_set_hash"):
+            raise ValueError("pinned opportunity set hash mismatch")
+        if set(opportunity_set.observation_profile_ids) != set(
+            opportunity_set.observation_profile_hashes
+        ):
+            raise ValueError("pinned observation profile maps are inconsistent")
+
+        artifacts: dict[str, tuple[SourceCompletenessProfile, ObservationWindow]] = {}
+        for conversation_id, profile_id in sorted(opportunity_set.observation_profile_ids.items()):
+            profile = self.session.get(SourceCompletenessProfile, profile_id)
+            if profile is None:
+                raise LookupError("pinned observation profile not found")
+            if profile.content_hash != opportunity_set.observation_profile_hashes[conversation_id]:
+                raise ValueError("pinned observation profile hash mismatch")
+            if profile.snapshot_id != run.snapshot_id or profile.conversation_id != conversation_id:
+                raise ValueError("pinned observation profile scope mismatch")
+            window = self.session.get(ObservationWindow, profile.observation_window_id)
+            if window is None:
+                raise LookupError("pinned observation window not found")
+            if window.snapshot_id != run.snapshot_id or window.conversation_id != conversation_id:
+                raise ValueError("pinned observation window scope mismatch")
+            artifacts[conversation_id] = (profile, window)
+        return artifacts
 
     def _source_context(self, revision_id: str, segmentation_run_id: str) -> dict[str, Any]:
         revision = self.session.get(MessageRevision, revision_id)

@@ -9,6 +9,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.importers import ImportService
+from prometheus_observatory.importers.base import ObservationBoundaryMetadata
+from prometheus_observatory.importers.service import PARSERS
 from prometheus_observatory.models import (
     Conversation,
     Corpus,
@@ -150,6 +152,93 @@ def test_telegram_profile_keeps_unknown_cutoff_and_explicit_evidence(
     assert profile.reaction_coverage["evidenced_count"] == 1
     assert profile.reaction_coverage["reaction_total"] == 2
     assert profile.unknown_senders["unknown_sender_count"] == 1
+
+
+def test_trustworthy_source_boundary_controls_censoring_and_prior_history(
+    db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original_parser = PARSERS["telegram"]
+    cutoff = datetime(2026, 1, 1, 10, 30, tzinfo=UTC)
+
+    class DocumentedBoundaryParser:
+        platform = "telegram"
+
+        def metadata(self, path: Path):
+            metadata = original_parser.metadata(path)
+            metadata.observation_boundary = ObservationBoundaryMetadata(
+                export_cutoff_at=cutoff,
+                export_cutoff_basis="source_native_export_header",
+                export_cutoff_trustworthy=True,
+                starts_mid_conversation=False,
+                starts_mid_conversation_basis="source_native_full_history_marker",
+                starts_mid_conversation_trustworthy=True,
+                end_at_cutoff=False,
+                end_at_cutoff_basis="source_native_export_completion_marker",
+                end_at_cutoff_trustworthy=True,
+            )
+            return metadata
+
+        def iter_messages(self, path: Path):
+            yield from original_parser.iter_messages(path)
+
+    monkeypatch.setitem(PARSERS, "telegram", DocumentedBoundaryParser())
+    corpus = make_corpus(db_session, source_type="telegram")
+    source = tmp_path / "documented-boundary.json"
+    write_telegram(source)
+    imported = import_file(
+        db_session,
+        tmp_path,
+        corpus,
+        source,
+        platform="telegram",
+        media_type="application/json",
+    )
+    conversation = db_session.scalar(select(Conversation))
+    assert conversation is not None
+
+    artifacts = ObservationCompletenessService(db_session).build(
+        imported.snapshot_id, conversation.id
+    )
+    window = artifacts.window
+
+    assert artifacts.profile.profile_version == "source-completeness-v2"
+    assert window.export_cutoff_status == "KNOWN"
+    assert ObservationCompletenessService._aware(window.export_cutoff_at) == cutoff
+    assert ObservationCompletenessService._aware(window.censor_at) == cutoff
+    assert window.censor_basis == "TRUSTWORTHY_DOCUMENTED_EXPORT_CUTOFF"
+    assert window.starts_mid_conversation is False
+    assert window.starts_mid_conversation_status == "KNOWN"
+    assert window.end_at_cutoff is False
+    assert window.end_at_cutoff_status == "KNOWN"
+    assert window.prior_history_status == "COMPLETE"
+    assert window.source_lineage["observation_boundary"]["export_cutoff"] == {
+        "status": "KNOWN",
+        "at": cutoff.isoformat(),
+        "basis": "source_native_export_header",
+    }
+
+
+def test_conflicting_documented_cutoff_falls_back_without_overriding_observed_data() -> None:
+    observed_end = datetime(2026, 1, 1, 10, 3, tzinfo=UTC)
+    boundary, warnings = ObservationCompletenessService._window_boundary(
+        observed_end=observed_end,
+        metadata=ObservationBoundaryMetadata(
+            export_cutoff_at=datetime(2026, 1, 1, 10, 2, tzinfo=UTC),
+            export_cutoff_basis="contradictory_source_header",
+            export_cutoff_trustworthy=True,
+            end_at_cutoff=True,
+            end_at_cutoff_basis="contradictory_source_header",
+            end_at_cutoff_trustworthy=True,
+        ),
+    )
+
+    assert boundary["export_cutoff_status"] == "UNKNOWN"
+    assert boundary["export_cutoff_at"] is None
+    assert boundary["censor_at"] == observed_end
+    assert boundary["censor_basis"] == "LAST_OBSERVED_EVENT_CONSERVATIVE"
+    assert boundary["end_at_cutoff_status"] == "UNKNOWN"
+    assert "documented_export_cutoff_precedes_observed_end" in warnings
+    assert "end_at_cutoff_requires_trustworthy_export_cutoff" in warnings
 
 
 def test_known_zero_is_distinct_from_unavailable_whatsapp_structure(
