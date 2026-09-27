@@ -30,7 +30,9 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
   const data = query.data
   const coordination = data.measurements['directional-coordination@0.2.0']
     ?? data.measurements['directional-coordination@0.1.0']
-  const survival = data.measurements['response-survival@0.3.0']
+  const survivalV4 = data.measurements['response-survival@0.4.0']
+  const survival = survivalV4
+    ?? data.measurements['response-survival@0.3.0']
     ?? data.measurements['response-survival@0.2.0']
     ?? data.measurements['response-survival@0.1.0']
   const relational = data.measurements['relational-event-choice@0.2.0']
@@ -65,6 +67,21 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
               {' · '}risk {point.at_risk} · censored {point.censored}
             </span>
           </div>)}
+          {survivalV4 ? Object.entries({
+            all_messages: 'Все сообщения',
+            questions: 'Вопросы',
+            directly_addressed: 'Прямо адресованные',
+            proposals: 'Предложения',
+          }).map(([key, label]) => {
+            const population = survivalV4.populations[key]
+            if (!population) return null
+            return <div key={key}>
+              <strong>{label}</strong>
+              <span>{population.status === 'available'
+                ? `${population.numerator ?? 0} replies / ${population.denominator ?? 0} eligible · selected ${population.selected_count ?? 0} · excluded ${population.exclusion_count ?? 0}`
+                : `unavailable: ${population.reason ?? 'population_dependency_unavailable'}`}</span>
+            </div>
+          }) : null}
         </article>
         <article>
           <h2 className="method-heading">Relational-event receiver choice <MethodTip tip="relationalEvents" /></h2>

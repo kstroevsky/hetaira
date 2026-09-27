@@ -7,10 +7,12 @@ from scipy.stats import CensoredData, ecdf
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from prometheus_observatory.analyzer import DeterministicAnalyzer
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.interaction_dynamics import InteractionDynamicsService
-from prometheus_observatory.models import Corpus, MeasurementResult
+from prometheus_observatory.models import AnalysisRun, Corpus, MeasurementResult
 from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.populations import PopulationManifestService
 
 FIXTURE = Path(__file__).parent / "fixtures" / "telegram.json"
 
@@ -74,7 +76,8 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
         corpus, stored, FIXTURE.name, "application/json", "telegram"
     )
 
-    service = InteractionDynamicsService(db_session)
+    population_store = ContentAddressedStore(tmp_path / "population-objects")
+    service = InteractionDynamicsService(db_session, population_store=population_store)
     run = service.create(corpus.id)
     repeated = service.create(corpus.id)
     result = service.result(corpus.id, run_id=run.id)
@@ -95,7 +98,7 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
         "ordered_pair",
         "immediately_replied_message",
     ]
-    survival = result["measurements"]["response-survival@0.3.0"]
+    survival = result["measurements"]["response-survival@0.4.0"]
     assert survival["temporal_scope"] == run.configuration["temporal_scope"]
     assert survival["numerator"] == 0
     assert survival["denominator"] == 1
@@ -120,7 +123,37 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
     assert survival["population_policy"]["self_reply_policy"] == (
         "excluded_from_interpersonal_estimand"
     )
-    validity = result["validity_reports"]["response-survival@0.3.0"]
+    populations = survival["populations"]
+    assert populations["all_messages"]["status"] == "available"
+    assert populations["all_messages"]["selected_count"] == 2
+    assert populations["all_messages"]["population_count"] == 1
+    assert populations["all_messages"]["exclusion_count"] == 1
+    assert populations["all_messages"]["population_hash"]
+    assert populations["all_messages"]["missingness"] == {"no_response_opportunity": 1}
+    assert populations["questions"]["status"] == "available"
+    assert populations["questions"]["selected_count"] == 0
+    assert populations["questions"]["denominator"] == 0
+    assert populations["questions"]["uncertainty"]["reason"] == "empty_eligible_population"
+    assert populations["directly_addressed"]["status"] == "unavailable"
+    assert populations["directly_addressed"]["reason"] == (
+        "direct_addressee_annotation_dependency_not_available"
+    )
+    assert populations["proposals"]["status"] == "unavailable"
+    assert populations["proposals"]["reason"] == "pinned_proposal_annotation_run_not_found"
+
+    population_service = PopulationManifestService(db_session, population_store)
+    all_members = population_service.page_members(populations["all_messages"]["manifest_id"])
+    all_exclusions = population_service.page_exclusions(
+        populations["all_messages"]["manifest_id"]
+    )
+    assert len(all_members["items"]) == 1
+    assert all_members["items"][0]["object_type"] == "message_revision"
+    assert all_members["items"][0]["revision_id"]
+    assert [item["reason"] for item in all_exclusions["items"]] == [
+        "no_response_opportunity"
+    ]
+
+    validity = result["validity_reports"]["response-survival@0.4.0"]
     assert validity["schema"] == "hetaira.validity-report.v1"
     assert validity["scientific_validity"] == "provisional"
     assert "no_interior_survival_probability_for_log_log_interval" in validity[
@@ -144,6 +177,181 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
         )
         == 3
     )
+
+
+def test_response_survival_pins_proposal_population_before_cache_lookup(
+    db_session: Session, tmp_path: Path
+) -> None:
+    payload = {
+        "id": "proposal-survival",
+        "name": "Proposal survival",
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T09:59:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Я на связи.",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-01-01T10:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Давайте выберем второй вариант.",
+            },
+            {
+                "id": 3,
+                "type": "message",
+                "date": "2026-01-01T10:01:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "reply_to_message_id": 2,
+                "text": "Согласен.",
+            },
+        ],
+    }
+    path = tmp_path / "proposal-survival.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    corpus = Corpus(name="Proposal survival", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects-proposal").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, path.name, "application/json", "telegram"
+    )
+
+    population_store = ContentAddressedStore(tmp_path / "population-objects-proposal")
+    service = InteractionDynamicsService(db_session, population_store=population_store)
+    before_foundation = service.create(corpus.id)
+    before = service.result(corpus.id, run_id=before_foundation.id)["measurements"][
+        "response-survival@0.4.0"
+    ]
+    assert before["populations"]["proposals"]["reason"] == (
+        "pinned_proposal_annotation_run_not_found"
+    )
+
+    foundation = DeterministicAnalyzer(db_session).analyze(corpus.id)
+    after_foundation = service.create(corpus.id)
+    assert after_foundation.id != before_foundation.id
+    proposal_dependency = after_foundation.configuration["survival_population_dependencies"][
+        "proposals"
+    ]
+    assert proposal_dependency["status"] == "resolved"
+    assert proposal_dependency["run_id"] == foundation.id
+    assert proposal_dependency["annotation_version"] == foundation.configuration["codebook"]
+
+    after = service.result(corpus.id, run_id=after_foundation.id)["measurements"][
+        "response-survival@0.4.0"
+    ]
+    proposals = after["populations"]["proposals"]
+    assert proposals["status"] == "available"
+    assert proposals["selector"] == "dialogue_act_label"
+    assert proposals["selector_version"] == "foundation-dialogue-act-propose-v1"
+    assert proposals["selected_count"] == 1
+    assert proposals["population_count"] == 1
+    assert proposals["exclusion_count"] == 0
+    assert proposals["denominator"] == 1
+    assert proposals["numerator"] == 1
+    assert proposals["annotation_dependency"]["run_id"] == foundation.id
+    assert proposals["annotation_dependency"]["annotation_label"] == "PROPOSE"
+
+    population_service = PopulationManifestService(db_session, population_store)
+    manifest = population_service.payload(proposals["manifest_id"])
+    assert manifest["resolved_dependency_runs"] == {"proposal_annotations": foundation.id}
+    assert manifest["selector"] == "dialogue_act_label"
+    assert manifest["selector_version"] == "foundation-dialogue-act-propose-v1"
+    proposal_message_id = next(
+        message_id
+        for message_id, message in service._messages(after_foundation.snapshot_id).items()
+        if message["text"] == "Давайте выберем второй вариант."
+    )
+    assert population_service.page_members(proposals["manifest_id"])["items"] == [
+        {
+            "ordinal": 0,
+            "object_type": "message_revision",
+            "object_id": proposal_message_id,
+            "revision_id": service._messages(after_foundation.snapshot_id)[proposal_message_id][
+                "revision_id"
+            ],
+            "conversation_id": service._messages(after_foundation.snapshot_id)[proposal_message_id][
+                "conversation_id"
+            ],
+        }
+    ]
+
+
+def test_response_survival_refuses_ambiguous_proposal_annotation_runs(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus = Corpus(name="Ambiguous proposals", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with FIXTURE.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects-ambiguous").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, FIXTURE.name, "application/json", "telegram"
+    )
+    foundation = DeterministicAnalyzer(db_session).analyze(corpus.id)
+    duplicate = AnalysisRun(
+        snapshot_id=foundation.snapshot_id,
+        run_type="deterministic-foundation",
+        status="completed",
+        progress=1,
+        configuration={"codebook": foundation.configuration["codebook"]},
+    )
+    db_session.add(duplicate)
+    db_session.commit()
+
+    service = InteractionDynamicsService(
+        db_session,
+        population_store=ContentAddressedStore(tmp_path / "population-objects-ambiguous"),
+    )
+    run = service.create(corpus.id)
+    dependency = run.configuration["survival_population_dependencies"]["proposals"]
+    assert dependency["status"] == "unavailable"
+    assert dependency["reason"] == "proposal_annotation_run_resolves_ambiguously"
+    assert dependency["candidate_run_ids"] == sorted([foundation.id, duplicate.id])
+    proposals = service.result(corpus.id, run_id=run.id)["measurements"][
+        "response-survival@0.4.0"
+    ]["populations"]["proposals"]
+    assert proposals["status"] == "unavailable"
+    assert proposals["reason"] == "proposal_annotation_run_resolves_ambiguously"
+
+
+def test_response_survival_requires_proposal_annotation_version(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus = Corpus(name="Unversioned proposals", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with FIXTURE.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects-unversioned").put_stream(source)
+    imported = ImportService(db_session).import_object(
+        corpus, stored, FIXTURE.name, "application/json", "telegram"
+    )
+    foundation = AnalysisRun(
+        snapshot_id=imported.snapshot_id,
+        run_type="deterministic-foundation",
+        status="completed",
+        progress=1,
+        configuration={},
+    )
+    db_session.add(foundation)
+    db_session.commit()
+
+    service = InteractionDynamicsService(
+        db_session,
+        population_store=ContentAddressedStore(tmp_path / "population-objects-unversioned"),
+    )
+    run = service.create(corpus.id)
+    dependency = run.configuration["survival_population_dependencies"]["proposals"]
+    assert dependency["status"] == "unavailable"
+    assert dependency["reason"] == "proposal_annotation_version_not_recorded"
+    assert dependency["run_id"] == foundation.id
 
 
 def test_relational_fit_is_withheld_for_observed_receiver_outside_proxy_risk_set(
@@ -183,7 +391,10 @@ def test_relational_fit_is_withheld_for_observed_receiver_outside_proxy_risk_set
         corpus, stored, path.name, "application/json", "telegram"
     )
 
-    service = InteractionDynamicsService(db_session)
+    service = InteractionDynamicsService(
+        db_session,
+        population_store=ContentAddressedStore(tmp_path / "population-objects-tie"),
+    )
     run = service.create(corpus.id)
     relational = service.result(corpus.id, run_id=run.id)["measurements"][
         "relational-event-choice@0.2.0"
@@ -247,8 +458,12 @@ def test_coordination_is_prefix_invariant_when_future_messages_are_appended(
         )
 
     first_import = import_version(prefix_messages, "prefix.json")
-    first_run = InteractionDynamicsService(db_session).create(corpus.id)
-    first = InteractionDynamicsService(db_session).result(corpus.id, run_id=first_run.id)[
+    service = InteractionDynamicsService(
+        db_session,
+        population_store=ContentAddressedStore(tmp_path / "population-objects-prefix"),
+    )
+    first_run = service.create(corpus.id)
+    first = service.result(corpus.id, run_id=first_run.id)[
         "measurements"
     ]["directional-coordination@0.2.0"]
 
@@ -264,8 +479,8 @@ def test_coordination_is_prefix_invariant_when_future_messages_are_appended(
         },
     ]
     second_import = import_version(appended, "appended.json")
-    second_run = InteractionDynamicsService(db_session).create(corpus.id)
-    second = InteractionDynamicsService(db_session).result(corpus.id, run_id=second_run.id)[
+    second_run = service.create(corpus.id)
+    second = service.result(corpus.id, run_id=second_run.id)[
         "measurements"
     ]["directional-coordination@0.2.0"]
 
@@ -328,7 +543,10 @@ def test_coordination_baseline_excludes_equal_timestamp_messages(
     ImportService(db_session).import_object(
         corpus, stored, path.name, "application/json", "telegram"
     )
-    service = InteractionDynamicsService(db_session)
+    service = InteractionDynamicsService(
+        db_session,
+        population_store=ContentAddressedStore(tmp_path / "population-objects-baseline"),
+    )
     messages = service._messages(service.create(corpus.id).snapshot_id)
     baselines = service._prior_style_baselines(messages)
     reply = next(item for item in messages.values() if item["text"] == "reply")

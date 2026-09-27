@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+import json
 import math
 import re
 from collections import Counter, defaultdict
@@ -16,9 +17,11 @@ from sqlalchemy.orm import Session, aliased
 
 from .analysis_resources import AnalysisResourceService
 from .availability import retrospective_fit_scope, snapshot_availability
+from .config import get_settings
 from .execution_provenance import ExecutionProvenanceService
 from .models import (
     AnalysisRun,
+    Annotation,
     Corpus,
     CorpusSnapshot,
     DerivationEdge,
@@ -32,12 +35,15 @@ from .models import (
     RiskSet,
     SnapshotMessageRevision,
     SourceCompletenessProfile,
+    Span,
     new_id,
 )
+from .object_store import ContentAddressedStore
 from .opportunities import OpportunityService
+from .populations import PopulationExclusion, PopulationManifestService, PopulationMember
 from .validity import provisional_validity_report, resolved_validity_report
 
-ANALYSIS_VERSION = "interaction-dynamics@0.4.0"
+ANALYSIS_VERSION = "interaction-dynamics@0.5.0"
 FUNCTION_WORDS = {"и", "а", "но", "что", "как", "если", "то", "же", "ли", "бы", "не"}
 PRONOUNS = {"я", "ты", "он", "она", "мы", "вы", "они", "это", "тот", "эта"}
 PARTICLES = {"же", "ли", "бы", "ведь", "вот", "даже", "только", "именно"}
@@ -46,8 +52,19 @@ EMOJI = re.compile("[\U0001f300-\U0001faff]")
 
 
 class InteractionDynamicsService:
-    def __init__(self, session: Session) -> None:
+    def __init__(
+        self,
+        session: Session,
+        *,
+        population_store: ContentAddressedStore | None = None,
+    ) -> None:
         self.session = session
+        self.population_store = population_store
+
+    def _population_service(self) -> PopulationManifestService:
+        if self.population_store is None:
+            self.population_store = ContentAddressedStore(get_settings().object_store)
+        return PopulationManifestService(self.session, self.population_store)
 
     def create(self, corpus_id: str) -> AnalysisRun:
         corpus = self.session.get(Corpus, corpus_id)
@@ -66,10 +83,17 @@ class InteractionDynamicsService:
         source_availability = snapshot_availability(self.session, snapshot.id)
         opportunity_service = OpportunityService(self.session)
         opportunity_set = opportunity_service.build(snapshot.id)
+        survival_population_dependencies = self._survival_population_dependencies(snapshot.id)
+        population_dependency_fingerprint = json.dumps(
+            survival_population_dependencies,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
         fingerprint = hashlib.sha256(
             (
                 f"{snapshot.id}:{snapshot.manifest_hash}:{ANALYSIS_VERSION}:explicit-replies:"
-                f"{opportunity_set.content_hash}"
+                f"{opportunity_set.content_hash}:"
+                f"{population_dependency_fingerprint}"
             ).encode()
         ).hexdigest()
         existing = next(
@@ -100,6 +124,7 @@ class InteractionDynamicsService:
                 "opportunity_set_id": opportunity_set.id,
                 "opportunity_set_hash": opportunity_set.content_hash,
                 "opportunity_policy": opportunity_set.configuration,
+                "survival_population_dependencies": survival_population_dependencies,
                 "fingerprint": fingerprint,
                 "resource_preflight": resource_preflight,
             },
@@ -111,8 +136,12 @@ class InteractionDynamicsService:
         risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
         outputs = {
             "directional-coordination@0.2.0": self._coordination(messages, events),
-            "response-survival@0.3.0": self._survival(
-                messages, events, opportunity_set, risk_sets
+            "response-survival@0.4.0": self._survival(
+                messages,
+                events,
+                opportunity_set,
+                risk_sets,
+                survival_population_dependencies,
             ),
             "relational-event-choice@0.2.0": self._relational_event(
                 messages, events, opportunity_set, risk_sets
@@ -129,7 +158,7 @@ class InteractionDynamicsService:
             computed_at=computed_at,
         )
         outputs["directional-coordination@0.2.0"]["temporal_scope"] = aggregate_scope
-        outputs["response-survival@0.3.0"]["temporal_scope"] = aggregate_scope
+        outputs["response-survival@0.4.0"]["temporal_scope"] = aggregate_scope
         outputs["relational-event-choice@0.2.0"]["temporal_scope"] = fitted_scope
         run.configuration = {
             **run.configuration,
@@ -336,12 +365,87 @@ class InteractionDynamicsService:
                 index = end
         return baselines
 
+    def _survival_population_dependencies(self, snapshot_id: str) -> dict[str, Any]:
+        foundation_runs = list(
+            self.session.scalars(
+                select(AnalysisRun)
+                .where(
+                    AnalysisRun.snapshot_id == snapshot_id,
+                    AnalysisRun.run_type == "deterministic-foundation",
+                    AnalysisRun.status == "completed",
+                )
+                .order_by(AnalysisRun.id)
+            )
+        )
+        if len(foundation_runs) == 1 and foundation_runs[0].configuration.get("codebook"):
+            foundation = foundation_runs[0]
+            proposal: dict[str, Any] = {
+                "status": "resolved",
+                "run_id": foundation.id,
+                "selector": "dialogue_act_label",
+                "selector_version": "foundation-dialogue-act-propose-v1",
+                "annotation_kind": "dialogue_act",
+                "annotation_label": "PROPOSE",
+                "annotation_version": foundation.configuration.get("codebook"),
+            }
+        elif len(foundation_runs) == 1:
+            foundation = foundation_runs[0]
+            proposal = {
+                "status": "unavailable",
+                "reason": "proposal_annotation_version_not_recorded",
+                "run_id": foundation.id,
+                "selector": "dialogue_act_label",
+                "selector_version": "foundation-dialogue-act-propose-v1",
+                "annotation_kind": "dialogue_act",
+                "annotation_label": "PROPOSE",
+            }
+        elif not foundation_runs:
+            proposal = {
+                "status": "unavailable",
+                "reason": "pinned_proposal_annotation_run_not_found",
+                "selector": "dialogue_act_label",
+                "selector_version": "foundation-dialogue-act-propose-v1",
+                "annotation_kind": "dialogue_act",
+                "annotation_label": "PROPOSE",
+            }
+        else:
+            proposal = {
+                "status": "unavailable",
+                "reason": "proposal_annotation_run_resolves_ambiguously",
+                "selector": "dialogue_act_label",
+                "selector_version": "foundation-dialogue-act-propose-v1",
+                "candidate_run_ids": [run.id for run in foundation_runs],
+                "annotation_kind": "dialogue_act",
+                "annotation_label": "PROPOSE",
+            }
+        return {
+            "all_messages": {
+                "status": "resolved",
+                "selector": "all_snapshot_messages",
+                "selector_version": "response-survival-all-messages-v1",
+            },
+            "questions": {
+                "status": "resolved",
+                "selector": "source_text_contains_question_mark",
+                "selector_version": "response-survival-question-mark-v1",
+            },
+            "directly_addressed": {
+                "status": "unavailable",
+                "reason": "direct_addressee_annotation_dependency_not_available",
+                "selector": "direct_addressee_annotation",
+                "selector_version": "direct-addressee-annotation-v1",
+                "required_annotation": "direct_addressee",
+            },
+            "proposals": proposal,
+        }
+
     def _survival(
         self,
         messages: dict[str, dict[str, Any]],
         events: list[dict[str, Any]],
         opportunity_set: OpportunitySet,
         risk_sets: dict[str, RiskSet],
+        population_dependencies: dict[str, Any],
     ) -> dict[str, Any]:
         observation_artifacts = self._observation_artifacts(opportunity_set)
         first_reply: dict[str, datetime] = {}
@@ -365,63 +469,50 @@ class InteractionDynamicsService:
                 first_reply[target_id] = min(timestamp, first_reply.get(target_id, timestamp))
             elif timestamp >= event["target"]["sent_at"]:
                 replies_outside_opportunity += 1
-        observations = []
+        observations: list[tuple[float, bool]] = []
+        observations_by_message: dict[str, tuple[float, bool]] = {}
+        exclusion_reasons: dict[str, str] = {}
         sender_text_messages = 0
         excluded_no_opportunity = 0
         excluded_invalid_censor_boundary = 0
         for message in messages.values():
             if not message["sender_id"] or not message["text"]:
+                exclusion_reasons[message["id"]] = "missing_sender_or_text"
                 continue
             sender_text_messages += 1
             risk_set = risk_sets.get(message["id"])
             if risk_set is None or not risk_set.response_opportunity:
                 excluded_no_opportunity += 1
+                exclusion_reasons[message["id"]] = "no_response_opportunity"
                 continue
             _profile, window = observation_artifacts[message["conversation_id"]]
             censor_at = window.censor_at
             if censor_at is None or censor_at < message["sent_at"]:
                 excluded_invalid_censor_boundary += 1
+                exclusion_reasons[message["id"]] = "invalid_observation_censor_boundary"
                 continue
             end = first_reply.get(message["id"], censor_at)
-            observations.append(
-                (
-                    max(0, (end - message["sent_at"]).total_seconds() / 60),
-                    message["id"] in first_reply,
-                )
+            observation = (
+                max(0, (end - message["sent_at"]).total_seconds() / 60),
+                message["id"] in first_reply,
             )
-        curve = self._kaplan_meier(observations)
-        median = next((point["minutes"] for point in curve if point["survival"] <= 0.5), None)
-        interval_points = sum(point["interval_status"] == "available" for point in curve)
-        if not observations:
-            uncertainty = {
-                "status": "unavailable",
-                "method": "greenwood_log_log_pointwise",
-                "confidence_level": 0.95,
-                "reason": "empty_eligible_population",
-            }
-        elif interval_points == 0:
-            uncertainty = {
-                "status": "unavailable",
-                "method": "greenwood_log_log_pointwise",
-                "confidence_level": 0.95,
-                "reason": "no_interior_survival_probability_for_log_log_interval",
-            }
-        else:
-            uncertainty = {
-                "status": "available",
-                "method": "greenwood_log_log_pointwise",
-                "confidence_level": 0.95,
-                "available_point_count": interval_points,
-                "unavailable_boundary_point_count": len(curve) - interval_points,
-                "independence_assumption": "observations_treated_as_independent",
-            }
+            observations.append(observation)
+            observations_by_message[message["id"]] = observation
+        summary = self._survival_summary(observations)
+        populations = self._survival_populations(
+            opportunity_set,
+            messages,
+            observations_by_message,
+            exclusion_reasons,
+            population_dependencies,
+        )
         return {
-            "estimate": {"median_minutes": median, "survival_curve": curve},
+            "estimate": summary["estimate"],
             "estimand": "time_to_first_source_native_interpersonal_reply",
-            "sample_size": len(observations),
-            "denominator": len(observations),
-            "numerator": sum(observed for _duration, observed in observations),
-            "uncertainty": uncertainty,
+            "sample_size": summary["sample_size"],
+            "denominator": summary["denominator"],
+            "numerator": summary["numerator"],
+            "uncertainty": summary["uncertainty"],
             "missingness": {
                 "messages_without_sender_or_text": len(messages) - sender_text_messages,
                 "messages_without_response_opportunity": excluded_no_opportunity,
@@ -433,6 +524,7 @@ class InteractionDynamicsService:
             "opportunity_set_hash": opportunity_set.content_hash,
             "opportunity_policy": opportunity_set.configuration,
             "response_opportunity_denominator": opportunity_set.response_opportunity_count,
+            "populations": populations,
             "censoring": {
                 "source": "ObservationWindow.censor_at",
                 "observation_profile_ids": opportunity_set.observation_profile_ids,
@@ -499,6 +591,179 @@ class InteractionDynamicsService:
                 raise RuntimeError("observation window identity mismatch")
             artifacts[conversation_id] = (profile, window)
         return artifacts
+
+    def _survival_populations(
+        self,
+        opportunity_set: OpportunitySet,
+        messages: dict[str, dict[str, Any]],
+        observations_by_message: dict[str, tuple[float, bool]],
+        exclusion_reasons: dict[str, str],
+        dependencies: dict[str, Any],
+    ) -> dict[str, Any]:
+        all_message_ids = list(messages)
+        question_ids = [
+            message_id
+            for message_id, message in messages.items()
+            if "?" in message["text"]
+        ]
+        populations: dict[str, Any] = {
+            "all_messages": self._persist_survival_population(
+                opportunity_set,
+                messages,
+                observations_by_message,
+                exclusion_reasons,
+                selected_message_ids=all_message_ids,
+                dependency=dependencies["all_messages"],
+            ),
+            "questions": self._persist_survival_population(
+                opportunity_set,
+                messages,
+                observations_by_message,
+                exclusion_reasons,
+                selected_message_ids=question_ids,
+                dependency=dependencies["questions"],
+            ),
+            "directly_addressed": self._unavailable_survival_population(
+                dependencies["directly_addressed"]
+            ),
+        }
+        proposal_dependency = dependencies["proposals"]
+        if proposal_dependency["status"] == "resolved":
+            proposal_ids = self._proposal_message_ids(str(proposal_dependency["run_id"]))
+            populations["proposals"] = self._persist_survival_population(
+                opportunity_set,
+                messages,
+                observations_by_message,
+                exclusion_reasons,
+                selected_message_ids=[
+                    message_id for message_id in messages if message_id in proposal_ids
+                ],
+                dependency=proposal_dependency,
+            )
+        else:
+            populations["proposals"] = self._unavailable_survival_population(
+                proposal_dependency
+            )
+        return populations
+
+    def _proposal_message_ids(self, run_id: str) -> set[str]:
+        rows = self.session.execute(
+            select(MessageRevision.message_id, Annotation.value)
+            .join(Span, Span.revision_id == MessageRevision.id)
+            .join(
+                Annotation,
+                (Annotation.object_type == "span") & (Annotation.object_id == Span.id),
+            )
+            .where(
+                Annotation.run_id == run_id,
+                Annotation.kind == "dialogue_act",
+            )
+        )
+        return {
+            message_id
+            for message_id, value in rows
+            if value.get("label") == "PROPOSE"
+        }
+
+    def _persist_survival_population(
+        self,
+        opportunity_set: OpportunitySet,
+        messages: dict[str, dict[str, Any]],
+        observations_by_message: dict[str, tuple[float, bool]],
+        exclusion_reasons: dict[str, str],
+        *,
+        selected_message_ids: list[str],
+        dependency: dict[str, Any],
+    ) -> dict[str, Any]:
+        selected = set(selected_message_ids)
+        members: list[PopulationMember] = []
+        exclusions: list[PopulationExclusion] = []
+        missingness: Counter[str] = Counter()
+        observations: list[tuple[float, bool]] = []
+        for message_id, message in messages.items():
+            if message_id not in selected:
+                continue
+            if message_id in observations_by_message:
+                members.append(
+                    PopulationMember(
+                        object_type="message_revision",
+                        object_id=message_id,
+                        revision_id=message["revision_id"],
+                        conversation_id=message["conversation_id"],
+                    )
+                )
+                observations.append(observations_by_message[message_id])
+                continue
+            reason = exclusion_reasons.get(message_id, "not_eligible_for_survival_estimand")
+            missingness[reason] += 1
+            exclusions.append(
+                PopulationExclusion(
+                    object_type="message_revision",
+                    object_id=message_id,
+                    revision_id=message["revision_id"],
+                    reason=reason,
+                )
+            )
+
+        dependency_runs = (
+            {"proposal_annotations": str(dependency["run_id"])}
+            if dependency.get("run_id")
+            else {}
+        )
+        manifest = self._population_service().commit(
+            snapshot_id=opportunity_set.snapshot_id,
+            selector=str(dependency["selector"]),
+            selector_version=str(dependency["selector_version"]),
+            members=members,
+            exclusions=exclusions,
+            resolved_dependency_runs=dependency_runs,
+        )
+        summary = self._survival_summary(observations)
+        return {
+            "status": "available",
+            "selector": dependency["selector"],
+            "selector_version": dependency["selector_version"],
+            "annotation_dependency": {
+                key: value
+                for key, value in dependency.items()
+                if key not in {"status", "selector", "selector_version"}
+            },
+            "manifest_id": manifest.id,
+            "manifest_content_hash": manifest.content_hash,
+            "population_hash": manifest.population_hash,
+            "selected_count": len(selected_message_ids),
+            "population_count": manifest.population_count,
+            "exclusion_count": manifest.exclusion_count,
+            "denominator": summary["denominator"],
+            "numerator": summary["numerator"],
+            "missingness": dict(missingness),
+            "estimate": summary["estimate"],
+            "uncertainty": summary["uncertainty"],
+            "opportunity_set_id": opportunity_set.id,
+            "opportunity_set_hash": opportunity_set.content_hash,
+        }
+
+    @staticmethod
+    def _unavailable_survival_population(dependency: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "status": "unavailable",
+            "reason": dependency.get("reason", "population_dependency_unavailable"),
+            "selector": dependency.get("selector"),
+            "selector_version": dependency.get("selector_version"),
+            "annotation_dependency": {
+                key: value
+                for key, value in dependency.items()
+                if key not in {"status", "reason", "selector", "selector_version"}
+            },
+            "denominator": None,
+            "numerator": None,
+            "missingness": {},
+            "estimate": None,
+            "uncertainty": {
+                "status": "unavailable",
+                "reason": dependency.get("reason", "population_dependency_unavailable"),
+            },
+        }
 
     def _relational_event(
         self,
@@ -748,6 +1013,42 @@ class InteractionDynamicsService:
             )
             at_risk -= deaths + censored
         return output
+
+    @classmethod
+    def _survival_summary(cls, observations: list[tuple[float, bool]]) -> dict[str, Any]:
+        curve = cls._kaplan_meier(observations)
+        median = next((point["minutes"] for point in curve if point["survival"] <= 0.5), None)
+        interval_points = sum(point["interval_status"] == "available" for point in curve)
+        if not observations:
+            uncertainty = {
+                "status": "unavailable",
+                "method": "greenwood_log_log_pointwise",
+                "confidence_level": 0.95,
+                "reason": "empty_eligible_population",
+            }
+        elif interval_points == 0:
+            uncertainty = {
+                "status": "unavailable",
+                "method": "greenwood_log_log_pointwise",
+                "confidence_level": 0.95,
+                "reason": "no_interior_survival_probability_for_log_log_interval",
+            }
+        else:
+            uncertainty = {
+                "status": "available",
+                "method": "greenwood_log_log_pointwise",
+                "confidence_level": 0.95,
+                "available_point_count": interval_points,
+                "unavailable_boundary_point_count": len(curve) - interval_points,
+                "independence_assumption": "observations_treated_as_independent",
+            }
+        return {
+            "estimate": {"median_minutes": median, "survival_curve": curve},
+            "sample_size": len(observations),
+            "denominator": len(observations),
+            "numerator": sum(observed for _duration, observed in observations),
+            "uncertainty": uncertainty,
+        }
 
     def _persist(
         self,

@@ -348,17 +348,20 @@ def capability_inventory() -> CapabilityInventory:
             audit_ids=["AUD-08", "AUD-09"],
             intended_behavior=(
                 "Estimate response survival with Kaplan-Meier, Greenwood variance, pointwise "
-                "95% log-log intervals, and pinned ObservationWindow censoring."
+                "95% log-log intervals, pinned ObservationWindow censoring, and frozen declared "
+                "survival populations with explicit annotation dependencies."
             ),
             implementation_evidence=[
-                "interaction_dynamics.py@0.4.0",
+                "interaction_dynamics.py@0.5.0",
                 "InteractionDynamicsWorkbench.tsx",
             ],
             tests=["test_interaction_dynamics.py", "InteractionDynamicsWorkbench.test.tsx"],
-            producer="interaction-dynamics@0.4.0",
+            producer="interaction-dynamics@0.5.0",
             configuration=(
                 "source-native explicit-reply endpoint; minutes; event-before-censor ties; "
-                "explicit S=0/S=1 interval unavailability"
+                "explicit S=0/S=1 interval unavailability; content-addressed all-message/question "
+                "populations; pinned proposal annotation run; typed unavailable direct-addressed "
+                "or unresolved proposal populations"
             ),
             dependencies=["OBS-01-B1", "OBS-02-B1", "RUN-03-B1"],
             tranche="C",
