@@ -15,6 +15,7 @@ from prometheus_observatory.models import (
     Participant,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.schemas import StanceTrajectoryRunCreate
 from prometheus_observatory.semantic_identity import SemanticIdentityService
 from prometheus_observatory.stance_trajectories import StanceTrajectoryService
 
@@ -91,6 +92,15 @@ def _stance_fixture(db_session: Session, tmp_path: Path) -> tuple[Corpus, str, s
     foundation = DeterministicAnalyzer(db_session).analyze(corpus.id)
     identity = SemanticIdentityService(db_session).create(corpus.id)
     return corpus, foundation.id, identity.id
+
+
+def test_stance_trajectory_request_contract_does_not_invent_time_support() -> None:
+    default = StanceTrajectoryRunCreate()
+    assert default.time_support_seconds is None
+    assert default.carry_forward_policy == "NONE"
+
+    explicit = StanceTrajectoryRunCreate(time_support_seconds=900)
+    assert explicit.time_support_seconds == 900
 
 
 def test_stance_trajectories_use_observed_endpoints_and_explicit_time_support(

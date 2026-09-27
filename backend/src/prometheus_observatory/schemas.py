@@ -200,6 +200,14 @@ class SemanticIdentityReviewCreate(BaseModel):
         return self
 
 
+class StanceTrajectoryRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    foundation_run_id: str | None = None
+    semantic_identity_run_id: str | None = None
+    time_support_seconds: int | None = Field(default=None, ge=0)
+    carry_forward_policy: Literal["NONE"] = "NONE"
+
+
 class SegmentationRunCreate(BaseModel):
     snapshot_id: str | None = None
     gap_hours: int = Field(default=8, ge=1, le=72)

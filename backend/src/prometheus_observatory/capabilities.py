@@ -690,6 +690,41 @@ def capability_inventory() -> CapabilityInventory:
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
         CapabilityRecord(
+            id="DOM-02-D1",
+            parent_id="NLP-15",
+            source_reference="algorithmic-nlp-continuation-plan.md#DOM-02",
+            audit_ids=["AUD-29"],
+            intended_behavior=(
+                "Aggregate stance and epistemic observations by holder and exact proposition or "
+                "accepted cluster version, preserve unresolved/disputed alternatives and observed "
+                "gaps, and expose agreement primitives only for comparable target identity under "
+                "an explicitly declared time-support specification."
+            ),
+            implementation_evidence=[
+                "stance_trajectories.py@0.1.0",
+                "AnalyticalArtifact:stance-trajectories",
+                "POST /api/corpora/{corpus_id}/stance-trajectory-runs",
+                "GET /api/corpora/{corpus_id}/stance-trajectories",
+            ],
+            tests=["test_stance_trajectories.py"],
+            producer="stance-trajectories@0.1.0",
+            configuration=(
+                "persisted semantic-identity and observation-state hashes; no implicit carry-"
+                "forward; ABSTAIN/DISPUTED and weighted alternatives retained through the LAB-03 "
+                "uncertainty contract; attributed/quoted views excluded from speaker position; "
+                "agreement is unavailable until an explicit maximum observation gap is supplied; "
+                "coalition and persuasion interpretation remain gated"
+            ),
+            dependencies=["DOM-01-D1", "OBS-03", "LAB-03-D1"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
             id="LAB-01-D1",
             source_reference="algorithmic-nlp-continuation-plan.md#LAB-01",
             audit_ids=["AUD-17", "AUD-20", "AUD-26"],

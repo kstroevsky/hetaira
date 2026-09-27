@@ -77,6 +77,7 @@ from .schemas import (
     SpecificationEvaluationCreate,
     SpecificationFamilyFreezeCreate,
     SpecificationFamilyRead,
+    StanceTrajectoryRunCreate,
     TaskJudgmentSubmit,
     WorkspaceResponse,
 )
@@ -84,6 +85,7 @@ from .segmentation import SnapshotSegmentationService
 from .semantic_identity import SemanticIdentityService
 from .semantic_state import SemanticStateService
 from .specification_families import SpecificationFamilyService
+from .stance_trajectories import StanceTrajectoryService
 from .statistical_synthesis import StatisticalSynthesisService
 from .validity import resolved_validity_report
 from .workspace import WorkspaceService
@@ -848,6 +850,51 @@ def review_semantic_identity_candidate(
             "evidence": review.evidence,
             "reviewed_at": review.reviewed_at,
         }
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/stance-trajectory-runs",
+    status_code=201,
+    response_model=AnalysisPayloadResponse,
+)
+def create_stance_trajectory_run(
+    corpus_id: str,
+    payload: StanceTrajectoryRunCreate | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        specification = payload or StanceTrajectoryRunCreate()
+        service = StanceTrajectoryService(session)
+        artifact = service.create(
+            corpus_id,
+            snapshot_id=specification.snapshot_id,
+            foundation_run_id=specification.foundation_run_id,
+            semantic_identity_run_id=specification.semantic_identity_run_id,
+            time_support_seconds=specification.time_support_seconds,
+            carry_forward_policy=specification.carry_forward_policy,
+        )
+        return service.payload(corpus_id, run_id=artifact.run_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get(
+    "/corpora/{corpus_id}/stance-trajectories",
+    response_model=AnalysisPayloadResponse,
+)
+def get_stance_trajectories(
+    corpus_id: str,
+    run_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return StanceTrajectoryService(session).payload(corpus_id, run_id=run_id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
