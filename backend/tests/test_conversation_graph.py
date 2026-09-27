@@ -127,9 +127,15 @@ def test_discourse_rule_evidence_keeps_repeated_unicode_cues_minimal() -> None:
         source.text[item["start_codepoint"] : item["end_codepoint"]]
         for item in acknowledgment["evidence"]
     ] == ["Ок", "ОК"]
+    assert all(item["object_type"] == "message" for item in acknowledgment["evidence"])
+    assert all(item["object_id"] == source.message_id for item in acknowledgment["evidence"])
+    assert all(item["revision_id"] == source.revision_id for item in acknowledgment["evidence"])
     answer = next(item for item in proposals if item["relation_type"] == "ANSWERS")
     evidence = answer["evidence"][0]
     assert target.text[evidence["start_codepoint"] : evidence["end_codepoint"]] == "?"
+    assert evidence["object_type"] == "message"
+    assert evidence["object_id"] == target.message_id
+    assert evidence["revision_id"] == target.revision_id
 
 
 def test_negative_agreement_is_not_also_an_acceptance_relation() -> None:

@@ -58,7 +58,7 @@ from .text import normalize_text
 from .validity import provisional_validity_report
 from .workspace import sender_display_name
 
-ANALYSIS_VERSION = "conversation-graph-rules-ru@0.5.0"
+ANALYSIS_VERSION = "conversation-graph-rules-ru@0.6.0"
 LEXICAL_METHOD = "lexical-cosine-ru@0.1.0"
 ENCODER_METHOD = "multilingual-e5-cosine@0.1.0"
 TOKEN_PATTERN = re.compile(r"[\w-]+", re.UNICODE)
@@ -1463,7 +1463,7 @@ class ConversationGraphService:
     ) -> dict[str, Any]:
         exact = row.text[start:end]
         return {
-            "object_type": "message_revision",
+            "object_type": "message",
             "object_id": row.message_id,
             "revision_id": row.revision_id,
             "start_codepoint": start,
