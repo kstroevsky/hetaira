@@ -153,11 +153,27 @@ def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
     assert result["semantic_change"]["inference_status"] == "unavailable"
     assert result["semantic_change"]["descriptive_only"] is True
     change_family = result["change_points"]["hypothesis_family"]
-    assert change_family["family_key"] == "change-point-inference@1"
-    assert change_family["test_universe"] == []
-    assert change_family["correction"]["method"] == "none"
-    assert result["change_points"]["inference_status"] == "unavailable"
-    assert result["change_points"]["descriptive_only"] is True
+    assert change_family["family_key"] == "change-point-inference@2"
+    assert change_family["test_universe"][0]["id"] == "message_activity"
+    assert change_family["correction"]["method"] == "holm"
+    assert result["change_points"]["inference_status"] == "available"
+    assert result["change_points"]["descriptive_only"] is False
+    change_inference = result["change_points"]["search_aware_inference"]
+    assert change_inference["family_size"] == len(change_family["test_universe"])
+    assert change_inference["available_tests"] == change_inference["family_size"]
+    assert change_inference["correction_status"] == "complete"
+    assert all(
+        item["decision"] in {"no_change", "change_candidate"}
+        for item in change_inference["tests"]
+    )
+    assert all(
+        item["scientific_change_claim"]["status"] == "unavailable"
+        for item in change_inference["tests"]
+    )
+    assert all(
+        item["status"] == "observed_nonzero"
+        for item in result["change_points"]["calendar_timeline"]
+    )
     run = db_session.get(AnalysisRun, artifact.run_id)
     assert run is not None
     assert run.configuration["semantic_term_hypothesis_family"]["id"] == term_family["id"]
@@ -205,7 +221,67 @@ def test_semantic_state_reports_unavailable_models_for_small_corpus(
     ] == "unavailable"
     assert payload["change_points"]["message_activity"] == []
     assert payload["semantic_change"]["hypothesis_family"]["test_universe"] == []
-    assert payload["change_points"]["hypothesis_family"]["test_universe"] == []
+    change_family = payload["change_points"]["hypothesis_family"]
+    assert [member["id"] for member in change_family["test_universe"]] == [
+        "message_activity"
+    ]
+    assert change_family["correction"]["method"] == "holm"
+    assert payload["change_points"]["inference_status"] == "unavailable"
+    assert payload["change_points"]["descriptive_only"] is True
+    activity_test = payload["change_points"]["search_aware_inference"]["tests"][0]
+    assert activity_test["decision"] == "unavailable"
+    assert activity_test["reason"] == "fewer_than_minimum_change_point_time_points"
+
+
+def test_semantic_state_retains_calendar_gap_in_change_point_population(
+    db_session: Session, tmp_path: Path
+) -> None:
+    payload = {
+        "id": "calendar-gap",
+        "name": "Calendar gap",
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2025-01-05T10:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Январское наблюдение.",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2025-03-05T10:00:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Мартовское наблюдение.",
+            },
+        ],
+    }
+    path = tmp_path / "calendar-gap.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    corpus = Corpus(name="Calendar gap", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects-calendar-gap").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, path.name, "application/json", "telegram"
+    )
+
+    result = SemanticStateService(db_session).build(corpus.id).payload["change_points"]
+
+    assert result["calendar_timeline"] == [
+        {"month": "2025-01", "status": "observed_nonzero", "message_activity": 1},
+        {"month": "2025-02", "status": "calendar_gap", "message_activity": None},
+        {"month": "2025-03", "status": "observed_nonzero", "message_activity": 1},
+    ]
+    assert result["message_activity"] == []
+    activity_test = result["search_aware_inference"]["tests"][0]
+    assert activity_test["member_id"] == "message_activity"
+    assert activity_test["decision"] == "unavailable"
+    assert activity_test["reason"] == "calendar_gap_or_unobserved_month_in_series"
+    assert result["inference_status"] == "unavailable"
 
 
 def test_semantic_change_keeps_empty_calendar_month_with_unknown_coverage(
@@ -495,3 +571,44 @@ def test_topic_reliability_resamples_conversation_blocks_and_aligns_topics() -> 
         bootstrap = report["bootstrap_stability"]["methods"][method]
         assert bootstrap["successful_draws"] > 0
         assert -1 <= bootstrap["mean_adjusted_rand_index"] <= 1
+
+
+def test_search_aware_change_point_test_allows_no_change_and_withholds_gaps() -> None:
+    labels = [f"t{index:02d}" for index in range(16)]
+
+    stationary = SemanticStateService._search_aware_change_point_test(
+        [10.0] * 16,
+        labels,
+        requested_draws=199,
+        seed=42,
+    )
+    assert stationary["status"] == "available"
+    assert stationary["raw_p"] == 1.0
+    assert stationary["observed"]["absolute_mean_shift"] == 0.0
+    assert stationary["null"]["search_aware"] is True
+    assert stationary["minimum_segment_length"] == 2
+
+    shifted = SemanticStateService._search_aware_change_point_test(
+        [0.0] * 8 + [10.0] * 8,
+        labels,
+        requested_draws=399,
+        seed=42,
+    )
+    assert shifted["status"] == "available"
+    assert shifted["observed"]["month"] == "t08"
+    assert shifted["observed"]["absolute_mean_shift"] == 10.0
+    assert shifted["raw_p"] < 0.05
+    assert shifted["location_uncertainty"]["status"] == "available"
+
+    gapped_values: list[float | None] = [0.0] * 7 + [None] + [10.0] * 8
+    gapped = SemanticStateService._search_aware_change_point_test(
+        gapped_values,
+        labels,
+        requested_draws=199,
+        seed=42,
+    )
+    assert gapped == {
+        "status": "unavailable",
+        "reason": "calendar_gap_or_unobserved_month_in_series",
+        "minimum_segment_length": 2,
+    }

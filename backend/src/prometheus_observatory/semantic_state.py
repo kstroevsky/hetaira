@@ -28,7 +28,14 @@ from .fit_eligibility import (
     optimization_diagnostics,
     recovery_gated_fit_eligibility,
 )
-from .hypothesis_families import discovery_only_family
+from .hypothesis_families import (
+    HypothesisFamily,
+    HypothesisMember,
+    adjust_family_p_values,
+    correction_spec,
+    discovery_only_family,
+    make_hypothesis_family,
+)
 from .models import (
     AnalysisRun,
     AnalysisTask,
@@ -51,13 +58,17 @@ from .populations import PopulationManifestService, PopulationMember
 from .specification_families import CHALLENGE, SpecificationFamilyService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "semantic-state-dynamics@0.8.0"
+ANALYSIS_VERSION = "semantic-state-dynamics@0.9.0"
 SEMANTIC_WINDOW_POLICY_VERSION = "adjacent-calendar-months@0.1.0"
 SEMANTIC_WINDOW_ELIGIBILITY_VERSION = "semantic-window-eligibility-lab01-pending@0.1.0"
 SEMANTIC_SPECIFICATION_FAMILY_VERSION = "semantic-change-window-family@0.1.0"
 SEMANTIC_SPECIFICATION_ARTIFACT_VERSION = "0.1.0"
 SEMANTIC_POPULATION_SELECTOR_VERSION = "semantic-state-population@0.1.0"
 MAX_EXACT_SEMANTIC_PAIRS = 100_000
+CHANGE_POINT_MIN_SEGMENT_LENGTH = 2
+CHANGE_POINT_NULL_VERSION = "calendar-block-permutation@0.1.0"
+CHANGE_POINT_NULL_BLOCK_SIZE = 2
+CHANGE_POINT_LOCATION_BOOTSTRAP_DRAWS = 199
 STATE_FEATURES = (
     "message_count",
     "question_rate",
@@ -215,6 +226,8 @@ class SemanticStateService:
             "feature_dependency": dependency_specification,
             "observation_coverage": observation_dependency,
         }
+        documents = [revision.text for _message, revision in rows]
+        months = [message.resolved_timestamp.strftime("%Y-%m") for message, _revision in rows]
         population_manifest = self._population_service().commit(
             snapshot_id=snapshot.id,
             selector=(
@@ -251,19 +264,9 @@ class SemanticStateService:
                 "selection_aware_null"
             ),
         )
-        change_point_family = discovery_only_family(
-            family_key="change-point-inference@1",
-            population={
-                **family_population,
-                "series": ["message_activity", "topic_prevalence"],
-                "candidate_methods": ["binary_segmentation_sse", "cusum_max_deviation"],
-                "candidate_rule": "maximize_score_over_admissible_split_positions",
-            },
-            selection_rule=(
-                "no inferential change-point hypotheses are predeclared; candidate locations are "
-                "selected by maximizing each statistic over the observed series"
-            ),
-            blocked_by="search_aware_no_change_null_not_implemented_until_LAB-04",
+        change_point_family = self._change_point_hypothesis_family(
+            family_population,
+            documents,
         )
         fingerprint = hashlib.sha256(
             json.dumps(
@@ -374,8 +377,6 @@ class SemanticStateService:
                 fingerprint=dependency_fingerprint,
             )
         )
-        documents = [revision.text for _message, revision in rows]
-        months = [message.resolved_timestamp.strftime("%Y-%m") for message, _revision in rows]
         topic = self._topic_challengers(
             documents,
             months,
@@ -406,33 +407,15 @@ class SemanticStateService:
         semantic_change["descriptive_only"] = True
         task.progress = 0.6
         temporal = self._temporal_observations(rows)
-        change_points = {
-            "temporal_scope": {
-                **self._fit_scope(temporal_scope),
-                "predictive_use": "RETROSPECTIVE_DETECTION_WITHIN_DECLARED_SUPPORT",
-            },
-            "message_activity": self._change_points(
-                [item["message_count"] for item in temporal],
-                [item["month"] for item in temporal],
-            ),
-            "topic_prevalence": {
-                method: [
-                    {
-                        "topic_id": item["topic_id"],
-                        "candidates": self._change_points(
-                            [point["share"] for point in item["trajectory"]],
-                            [point["month"] for point in item["trajectory"]],
-                        ),
-                    }
-                    for item in model.get("topics", [])
-                ]
-                for method, model in topic["models"].items()
-                if model.get("status") == "available"
-            },
-            "hypothesis_family": change_point_family.model_dump(mode="json"),
-            "inference_status": "unavailable",
-            "inference_reason": "search_aware_no_change_null_not_implemented_until_LAB-04",
-            "descriptive_only": True,
+        calendar_temporal = self._temporal_observations(rows, include_calendar_gaps=True)
+        change_points = self._change_point_report(
+            calendar_temporal,
+            topic,
+            change_point_family,
+        )
+        change_points["temporal_scope"] = {
+            **self._fit_scope(temporal_scope),
+            "predictive_use": "RETROSPECTIVE_DETECTION_WITHIN_DECLARED_SUPPORT",
         }
         task.progress = 0.8
         state_model = (
@@ -774,6 +757,77 @@ class SemanticStateService:
                 else "NOT_VALID_FOR_FORWARD_TIME_INPUTS"
             ),
         }
+
+    @staticmethod
+    def _planned_topic_count(documents: list[str]) -> int | None:
+        if len(documents) < 6:
+            return None
+        vectorizer = CountVectorizer(
+            token_pattern=r"(?u)\b[а-яёa-z][а-яёa-z]+\b",
+            min_df=2,
+        )
+        try:
+            matrix = vectorizer.fit_transform(documents)
+        except ValueError:
+            return None
+        if matrix.shape[1] < 2:
+            return None
+        return min(5, max(2, round(math.sqrt(len(documents) / 2))), matrix.shape[1])
+
+    @classmethod
+    def _change_point_hypothesis_family(
+        cls,
+        population: dict[str, Any],
+        documents: list[str],
+    ) -> HypothesisFamily:
+        topic_count = cls._planned_topic_count(documents)
+        members = [
+            HypothesisMember(
+                id="message_activity",
+                label="Monthly message activity",
+                metadata={"series": "message_activity"},
+            )
+        ]
+        if topic_count is not None:
+            for method in ("nmf", "lda"):
+                for topic_id in range(topic_count):
+                    members.append(
+                        HypothesisMember(
+                            id=f"topic_prevalence:{method}:{topic_id}",
+                            label=f"Monthly {method.upper()} topic {topic_id} prevalence",
+                            metadata={
+                                "series": "topic_prevalence",
+                                "method": method,
+                                "topic_id": topic_id,
+                            },
+                        )
+                    )
+        return make_hypothesis_family(
+            family_key="change-point-inference@2",
+            population={
+                **population,
+                "series": ["message_activity", "topic_prevalence"],
+                "planned_topic_count": topic_count,
+                "candidate_methods": ["binary_segmentation_sse", "cusum_max_deviation"],
+                "inferential_statistic": "maximum_binary_segmentation_sse_gain",
+                "minimum_segment_length": CHANGE_POINT_MIN_SEGMENT_LENGTH,
+                "calendar_gap_policy": "explicit_unavailable_not_compressed",
+            },
+            test_universe=members,
+            selection_rule=(
+                "series identities are fixed from the admitted document population and "
+                "deterministic "
+                "topic-count plan before any change-point statistic or null draw is evaluated"
+            ),
+            statistic="maximum_binary_segmentation_sse_gain_over_admissible_splits",
+            direction="greater_than_stationary_block_permutation_null",
+            estimand=(
+                "evidence for at least one mean-level change in each predeclared monthly series "
+                "within the declared support"
+            ),
+            null_sampler_version=CHANGE_POINT_NULL_VERSION,
+            correction=correction_spec("holm"),
+        )
 
     @staticmethod
     def _fit_topic_method(
@@ -1839,12 +1893,52 @@ class SemanticStateService:
         return total / count
 
     @staticmethod
-    def _temporal_observations(rows: list[Any]) -> list[dict[str, Any]]:
+    def _calendar_months(start: str, end: str) -> list[str]:
+        start_year, start_month = (int(value) for value in start.split("-"))
+        end_year, end_month = (int(value) for value in end.split("-"))
+        output: list[str] = []
+        year, month = start_year, start_month
+        while (year, month) <= (end_year, end_month):
+            output.append(f"{year:04d}-{month:02d}")
+            month += 1
+            if month == 13:
+                year += 1
+                month = 1
+        return output
+
+    @classmethod
+    def _temporal_observations(
+        cls,
+        rows: list[Any],
+        *,
+        include_calendar_gaps: bool = False,
+    ) -> list[dict[str, Any]]:
         grouped: dict[str, list[Any]] = defaultdict(list)
         for message, revision in rows:
             grouped[message.resolved_timestamp.strftime("%Y-%m")].append((message, revision))
+        if not grouped:
+            return []
         output = []
-        for month, items in sorted(grouped.items()):
+        months = (
+            cls._calendar_months(min(grouped), max(grouped))
+            if include_calendar_gaps
+            else sorted(grouped)
+        )
+        for month in months:
+            items = grouped.get(month, [])
+            if not items:
+                output.append(
+                    {
+                        "month": month,
+                        "status": "calendar_gap",
+                        "message_count": None,
+                        "question_rate": None,
+                        "reply_rate": None,
+                        "participant_entropy": None,
+                        "mean_length": None,
+                    }
+                )
+                continue
             senders = Counter(
                 message.sender_id for message, _revision in items if message.sender_id
             )
@@ -1853,6 +1947,7 @@ class SemanticStateService:
             output.append(
                 {
                     "month": month,
+                    "status": "observed_nonzero",
                     "message_count": len(items),
                     "question_rate": sum("?" in revision.text for _message, revision in items)
                     / len(items),
@@ -1870,27 +1965,416 @@ class SemanticStateService:
         return output
 
     @staticmethod
-    def _change_points(values: list[float], labels: list[str]) -> list[dict[str, Any]]:
-        if len(values) < 6:
-            return []
-        array = np.asarray(values, dtype=float)
+    def _max_sse_change(
+        array: np.ndarray,
+        *,
+        minimum_segment_length: int = CHANGE_POINT_MIN_SEGMENT_LENGTH,
+    ) -> dict[str, Any] | None:
+        if len(array) < minimum_segment_length * 2:
+            return None
         total_sse = float(((array - array.mean()) ** 2).sum())
-        scores = []
-        for split in range(2, len(array) - 1):
+        candidates: list[tuple[float, int]] = []
+        for split in range(
+            minimum_segment_length,
+            len(array) - minimum_segment_length + 1,
+        ):
             within = float(
                 ((array[:split] - array[:split].mean()) ** 2).sum()
                 + ((array[split:] - array[split:].mean()) ** 2).sum()
             )
-            scores.append((total_sse - within, split))
-        binary_score, binary_split = max(scores)
+            candidates.append((total_sse - within, split))
+        if not candidates:
+            return None
+        score, split = max(candidates, key=lambda item: (item[0], -item[1]))
+        left_mean = float(array[:split].mean())
+        right_mean = float(array[split:].mean())
+        absolute_mean_shift = abs(right_mean - left_mean)
+        overall_sd = float(array.std())
+        return {
+            "score": float(score),
+            "split_index": int(split),
+            "left_mean": left_mean,
+            "right_mean": right_mean,
+            "absolute_mean_shift": float(absolute_mean_shift),
+            "standardized_mean_shift": (
+                float(absolute_mean_shift / overall_sd) if overall_sd > 1e-12 else 0.0
+            ),
+        }
+
+    @staticmethod
+    def _calendar_block_permutation(
+        array: np.ndarray,
+        rng: np.random.Generator,
+        *,
+        block_size: int,
+    ) -> np.ndarray:
+        if len(array) <= block_size:
+            return array.copy()
+        offset = int(rng.integers(0, len(array)))
+        rotated = np.concatenate((array[offset:], array[:offset]))
+        blocks = [
+            rotated[start : start + block_size]
+            for start in range(0, len(rotated), block_size)
+        ]
+        order = rng.permutation(len(blocks))
+        return np.concatenate([blocks[int(index)] for index in order])[: len(array)]
+
+    @staticmethod
+    def _moving_block_resample(
+        residuals: np.ndarray,
+        rng: np.random.Generator,
+        *,
+        block_size: int,
+    ) -> np.ndarray:
+        if residuals.size == 0:
+            return residuals.copy()
+        block_size = max(1, min(block_size, len(residuals)))
+        values: list[float] = []
+        while len(values) < len(residuals):
+            start = int(rng.integers(0, len(residuals)))
+            values.extend(
+                float(residuals[(start + offset) % len(residuals)])
+                for offset in range(block_size)
+            )
+        return np.asarray(values[: len(residuals)], dtype=float)
+
+    @classmethod
+    def _change_point_location_uncertainty(
+        cls,
+        array: np.ndarray,
+        labels: list[str],
+        observed: dict[str, Any],
+        *,
+        seed: int,
+        draws: int = CHANGE_POINT_LOCATION_BOOTSTRAP_DRAWS,
+    ) -> dict[str, Any]:
+        split = int(observed["split_index"])
+        if (
+            split < CHANGE_POINT_MIN_SEGMENT_LENGTH
+            or len(array) - split < CHANGE_POINT_MIN_SEGMENT_LENGTH
+        ):
+            return {"status": "unavailable", "reason": "selected_split_below_minimum_segment"}
+        rng = np.random.default_rng(seed)
+        left = array[:split]
+        right = array[split:]
+        left_mean = float(left.mean())
+        right_mean = float(right.mean())
+        block_size = CHANGE_POINT_NULL_BLOCK_SIZE
+        split_indices: list[int] = []
+        for _draw in range(draws):
+            sampled_left = left_mean + cls._moving_block_resample(
+                left - left_mean,
+                rng,
+                block_size=block_size,
+            )
+            sampled_right = right_mean + cls._moving_block_resample(
+                right - right_mean,
+                rng,
+                block_size=block_size,
+            )
+            candidate = cls._max_sse_change(np.concatenate((sampled_left, sampled_right)))
+            if candidate is not None:
+                split_indices.append(int(candidate["split_index"]))
+        if not split_indices:
+            return {"status": "unavailable", "reason": "no_bootstrap_candidate_locations"}
+        lower = int(np.quantile(split_indices, 0.05, method="nearest"))
+        upper = int(np.quantile(split_indices, 0.95, method="nearest"))
+        frequencies = Counter(split_indices)
+        return {
+            "status": "available",
+            "method": "segment_residual_moving_block_bootstrap_research_diagnostic",
+            "draws": len(split_indices),
+            "interval_level": 0.90,
+            "lower_split_index": lower,
+            "upper_split_index": upper,
+            "lower_month": labels[lower],
+            "upper_month": labels[upper],
+            "selected_month_frequencies": [
+                {
+                    "month": labels[index],
+                    "split_index": index,
+                    "count": count,
+                }
+                for index, count in sorted(frequencies.items())
+            ],
+            "interpretation": (
+                "search-repeated bootstrap location diagnostic; not a calibrated confidence "
+                "interval until LAB-01 recovery coverage is evaluated"
+            ),
+        }
+
+    @classmethod
+    def _search_aware_change_point_test(
+        cls,
+        values: list[float | int | None],
+        labels: list[str],
+        *,
+        requested_draws: int,
+        seed: int,
+    ) -> dict[str, Any]:
+        if len(values) != len(labels):
+            raise ValueError("change-point values and labels must have equal length")
+        if any(value is None for value in values):
+            return {
+                "status": "unavailable",
+                "reason": "calendar_gap_or_unobserved_month_in_series",
+                "minimum_segment_length": CHANGE_POINT_MIN_SEGMENT_LENGTH,
+            }
+        if len(values) < CHANGE_POINT_MIN_SEGMENT_LENGTH * 2:
+            return {
+                "status": "unavailable",
+                "reason": "fewer_than_minimum_change_point_time_points",
+                "minimum_segment_length": CHANGE_POINT_MIN_SEGMENT_LENGTH,
+            }
+        if requested_draws < 1:
+            return {
+                "status": "unavailable",
+                "reason": "monte_carlo_draw_schedule_unavailable",
+                "minimum_segment_length": CHANGE_POINT_MIN_SEGMENT_LENGTH,
+            }
+
+        array = np.asarray(values, dtype=float)
+        observed = cls._max_sse_change(array)
+        if observed is None:
+            return {
+                "status": "unavailable",
+                "reason": "no_admissible_change_point_split",
+                "minimum_segment_length": CHANGE_POINT_MIN_SEGMENT_LENGTH,
+            }
+        observed = {**observed, "month": labels[int(observed["split_index"])]}
+        block_size = CHANGE_POINT_NULL_BLOCK_SIZE
+        rng = np.random.default_rng(seed)
+        null_scores: list[float] = []
+        distinct_worlds: set[tuple[float, ...]] = set()
+        for _draw in range(requested_draws):
+            permuted = cls._calendar_block_permutation(array, rng, block_size=block_size)
+            distinct_worlds.add(tuple(float(value) for value in permuted))
+            candidate = cls._max_sse_change(permuted)
+            if candidate is not None:
+                null_scores.append(float(candidate["score"]))
+        if not null_scores:
+            return {
+                "status": "unavailable",
+                "reason": "stationary_block_null_produced_no_valid_draws",
+                "minimum_segment_length": CHANGE_POINT_MIN_SEGMENT_LENGTH,
+            }
+        exceedances = sum(score >= float(observed["score"]) for score in null_scores)
+        raw_p = (exceedances + 1) / (len(null_scores) + 1)
+        return {
+            "status": "available",
+            "minimum_segment_length": CHANGE_POINT_MIN_SEGMENT_LENGTH,
+            "observed": observed,
+            "raw_p": float(raw_p),
+            "effect_threshold": {
+                "status": "unavailable",
+                "reason": "LAB-01_development_effect_threshold_not_frozen",
+            },
+            "null": {
+                "version": CHANGE_POINT_NULL_VERSION,
+                "method": "random_offset_contiguous_block_permutation",
+                "search_aware": True,
+                "stationary_null": True,
+                "block_size": block_size,
+                "requested_draws": requested_draws,
+                "accepted_draws": len(null_scores),
+                "distinct_worlds": len(distinct_worlds),
+                "minimum_attainable_p": 1 / (len(null_scores) + 1),
+                "seed": seed,
+            },
+            "location_uncertainty": cls._change_point_location_uncertainty(
+                array,
+                labels,
+                observed,
+                seed=seed + 10_000,
+            ),
+        }
+
+    @classmethod
+    def _change_point_report(
+        cls,
+        temporal: list[dict[str, Any]],
+        topic: dict[str, Any],
+        family: HypothesisFamily,
+    ) -> dict[str, Any]:
+        labels = [str(item["month"]) for item in temporal]
+        message_values: list[float | int | None] = [
+            item.get("message_count") for item in temporal
+        ]
+        topic_series: dict[tuple[str, int], list[float | None]] = {}
+        topic_prevalence: dict[str, list[dict[str, Any]]] = {}
+        for method, model in topic.get("models", {}).items():
+            if model.get("status") != "available":
+                continue
+            topic_prevalence[method] = []
+            for item in model.get("topics", []):
+                topic_id = int(item["topic_id"])
+                by_month = {
+                    str(point["month"]): float(point["share"])
+                    for point in item.get("trajectory", [])
+                }
+                values = [by_month.get(month) for month in labels]
+                topic_series[(method, topic_id)] = values
+                topic_prevalence[method].append(
+                    {
+                        "topic_id": topic_id,
+                        "series": [
+                            {
+                                "month": month,
+                                "share": value,
+                                "status": (
+                                    "observed" if value is not None else "calendar_gap"
+                                ),
+                            }
+                            for month, value in zip(labels, values, strict=True)
+                        ],
+                        "candidates": cls._change_points(values, labels),
+                    }
+                )
+
+        requested_draws = family.monte_carlo.execution_draws or 0
+        seed = family.monte_carlo.seed_schedule[0]
+        tests: dict[str, dict[str, Any]] = {}
+        raw_p_by_member: dict[str, float | None] = {}
+        for member in family.test_universe:
+            metadata = member.metadata
+            if metadata.get("series") == "message_activity":
+                values = message_values
+            elif metadata.get("series") == "topic_prevalence":
+                key = (str(metadata.get("method")), int(metadata.get("topic_id", -1)))
+                values = topic_series.get(key)
+                if values is None:
+                    result = {
+                        "status": "unavailable",
+                        "reason": "planned_topic_series_unavailable",
+                        "minimum_segment_length": CHANGE_POINT_MIN_SEGMENT_LENGTH,
+                    }
+                    tests[member.id] = result
+                    raw_p_by_member[member.id] = None
+                    continue
+            else:
+                result = {
+                    "status": "unavailable",
+                    "reason": "unknown_change_point_series",
+                    "minimum_segment_length": CHANGE_POINT_MIN_SEGMENT_LENGTH,
+                }
+                tests[member.id] = result
+                raw_p_by_member[member.id] = None
+                continue
+            result = cls._search_aware_change_point_test(
+                values,
+                labels,
+                requested_draws=requested_draws,
+                seed=seed,
+            )
+            tests[member.id] = result
+            raw_p_by_member[member.id] = (
+                float(result["raw_p"]) if result.get("status") == "available" else None
+            )
+
+        adjusted, correction_status = adjust_family_p_values(raw_p_by_member, family)
+        alpha = float(family.monte_carlo.decision_level)
+        available_count = 0
+        unavailable_count = 0
+        ordered_tests: list[dict[str, Any]] = []
+        for member in family.test_universe:
+            result = tests[member.id]
+            if result.get("status") == "available":
+                available_count += 1
+                adjusted_p = adjusted[member.id]["adjusted_p"]
+                decision = (
+                    "change_candidate"
+                    if adjusted_p is not None and float(adjusted_p) <= alpha
+                    else "no_change"
+                )
+                result = {
+                    **result,
+                    **adjusted[member.id],
+                    "decision": decision,
+                    "decision_level": alpha,
+                    "scientific_change_claim": {
+                        "status": "unavailable",
+                        "reason": "LAB-01_recovery_and_effect_threshold_contract_not_evaluated",
+                    },
+                }
+            else:
+                unavailable_count += 1
+                result = {
+                    **result,
+                    **adjusted[member.id],
+                    "decision": "unavailable",
+                }
+            ordered_tests.append(
+                {
+                    "member_id": member.id,
+                    "label": member.label,
+                    "metadata": member.metadata,
+                    **result,
+                }
+            )
+
+        if available_count == 0:
+            inference_status = "unavailable"
+            inference_reason = "no_change_point_family_member_has_valid_calendar_complete_input"
+        elif unavailable_count:
+            inference_status = "partial"
+            inference_reason = "some_predeclared_family_members_are_unavailable"
+        else:
+            inference_status = "available"
+            inference_reason = None
+        return {
+            "calendar_timeline": [
+                {
+                    "month": item["month"],
+                    "status": item.get("status", "observed_nonzero"),
+                    "message_activity": item.get("message_count"),
+                }
+                for item in temporal
+            ],
+            "message_activity": cls._change_points(message_values, labels),
+            "topic_prevalence": topic_prevalence,
+            "hypothesis_family": family.model_dump(mode="json"),
+            "search_aware_inference": {
+                "status": inference_status,
+                "reason": inference_reason,
+                "family_size": len(family.test_universe),
+                "available_tests": available_count,
+                "unavailable_tests": unavailable_count,
+                "correction_status": correction_status,
+                "tests": ordered_tests,
+            },
+            "inference_status": inference_status,
+            "inference_reason": inference_reason,
+            "descriptive_only": available_count == 0,
+        }
+
+    @staticmethod
+    def _change_points(
+        values: list[float | int | None],
+        labels: list[str],
+    ) -> list[dict[str, Any]]:
+        if len(values) != len(labels) or len(values) < CHANGE_POINT_MIN_SEGMENT_LENGTH * 2:
+            return []
+        if any(value is None for value in values):
+            return []
+        array = np.asarray(values, dtype=float)
+        binary = SemanticStateService._max_sse_change(array)
+        if binary is None:
+            return []
         centered = array - array.mean()
         cusum = np.cumsum(centered)
-        cusum_split = int(np.argmax(np.abs(cusum[:-1]))) + 1
+        admissible = range(
+            CHANGE_POINT_MIN_SEGMENT_LENGTH,
+            len(array) - CHANGE_POINT_MIN_SEGMENT_LENGTH + 1,
+        )
+        cusum_split = max(
+            admissible,
+            key=lambda split: (abs(float(cusum[split - 1])), -split),
+        )
         return [
             {
                 "method": "binary_segmentation_sse",
-                "month": labels[binary_split],
-                "score": binary_score,
+                "month": labels[int(binary["split_index"])],
+                "score": float(binary["score"]),
             },
             {
                 "method": "cusum_max_deviation",

@@ -150,7 +150,7 @@ def test_recovery_reports_measure_error_coverage_location_and_aligned_states(
     assert survival.metrics["interval_point_count_mean"] > 0
     assert change.metrics["changepoint_location_error_n"] > 0
     assert change.metrics["changepoint_location_error_mean"] >= 0
-    assert "detection_power" not in change.metrics
+    assert 0 <= change.metrics["detection_power"] <= 1
 
     assert hmm.metrics["state_recovery_accuracy_n"] > 0
     assert 0 <= hmm.metrics["state_recovery_accuracy_mean"] <= 1
@@ -268,7 +268,7 @@ def test_contract_freeze_never_invents_recovery_thresholds(db_session: Session) 
         )
 
 
-def test_stationary_change_point_scenario_does_not_invent_a_detection_decision(
+def test_stationary_change_point_scenario_exercises_search_aware_no_change_null(
     db_session: Session,
 ) -> None:
     corpus, _snapshot = make_corpus(db_session)
@@ -279,9 +279,27 @@ def test_stationary_change_point_scenario_does_not_invent_a_detection_decision(
     outcomes = payload["scenarios"][0]["result_summary"]["repetition_outcomes"]
 
     assert report.evidence_status == "development_measurement_only"
+    assert all(item["inference_status"] == "available" for item in outcomes)
+    assert all(item["inference"]["null"]["search_aware"] is True for item in outcomes)
+    assert all(item["inference"]["null"]["block_size"] == 2 for item in outcomes)
+    assert all(item["decision"] in {"no_change", "change_candidate"} for item in outcomes)
+    assert 0 <= report.metrics["false_discovery_rate"] <= 1
+    assert any(item["decision"] == "no_change" for item in outcomes)
+    assert math.isfinite(report.metrics["candidate_count_mean"])
+
+
+def test_change_point_calendar_gap_is_explicitly_withheld(db_session: Session) -> None:
+    corpus, _snapshot = make_corpus(db_session)
+    service = RecoveryLabService(db_session)
+
+    report = service.run_template(corpus.id, "change-point-calendar-gap")
+    payload = service.report_payload(report)
+    outcomes = payload["scenarios"][0]["result_summary"]["repetition_outcomes"]
+
+    assert report.evidence_status == "engine_unavailable"
+    assert report.metrics["availability_rate"] == 0
+    assert all(item["status"] == "unavailable" for item in outcomes)
     assert all(
-        item["inference_status"] == "unavailable_without_search_aware_stationary_null"
+        item["reason"] == "calendar_gap_or_unobserved_month_in_series"
         for item in outcomes
     )
-    assert all(item["metrics"]["inferential_detection_indicator"] is None for item in outcomes)
-    assert math.isfinite(report.metrics["candidate_count_mean"])

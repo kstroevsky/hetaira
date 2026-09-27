@@ -238,13 +238,15 @@ REFERENCE_SCENARIOS: dict[str, dict[str, Any]] = {
         estimator={
             "methods": ["binary_segmentation_sse", "cusum_max_deviation"],
             "analysis_version": SEMANTIC_ANALYSIS_VERSION,
-            "inferential_threshold": None,
+            "null_sampler": "calendar-block-permutation@0.1.0",
+            "decision_level": DEFAULT_DECISION_LEVEL,
+            "minimum_segment_length": 2,
         },
         truth={"change_index": None},
     ),
     "change-point-weak-shift": _template(
         "change_point",
-        conditions=["weak_effects", "irregular_gaps"],
+        conditions=["weak_effects"],
         dgp={
             "time_points": 24,
             "baseline": 20.0,
@@ -252,13 +254,36 @@ REFERENCE_SCENARIOS: dict[str, dict[str, Any]] = {
             "noise_sd": 2.5,
             "change_index": 12,
         },
+        observation={"unknown_missing_indices": [], "calendar_gap_after_index": None},
+        estimator={
+            "methods": ["binary_segmentation_sse", "cusum_max_deviation"],
+            "analysis_version": SEMANTIC_ANALYSIS_VERSION,
+            "null_sampler": "calendar-block-permutation@0.1.0",
+            "decision_level": DEFAULT_DECISION_LEVEL,
+            "minimum_segment_length": 2,
+        },
+        truth={"change_index": 12},
+    ),
+    "change-point-calendar-gap": _template(
+        "change_point",
+        conditions=["irregular_gaps"],
+        dgp={
+            "time_points": 18,
+            "baseline": 20.0,
+            "shift": 3.0,
+            "noise_sd": 2.0,
+            "change_index": 9,
+        },
         observation={"unknown_missing_indices": [], "calendar_gap_after_index": 8},
         estimator={
             "methods": ["binary_segmentation_sse", "cusum_max_deviation"],
             "analysis_version": SEMANTIC_ANALYSIS_VERSION,
-            "inferential_threshold": None,
+            "null_sampler": "calendar-block-permutation@0.1.0",
+            "decision_level": DEFAULT_DECISION_LEVEL,
+            "minimum_segment_length": 2,
         },
-        truth={"change_index": 12},
+        truth={"expected_status": "unavailable_with_explicit_calendar_gap"},
+        repetitions=4,
     ),
     "change-point-unknown-missingness": _template(
         "change_point",
@@ -1234,31 +1259,56 @@ class RecoveryLabService:
         values = rng.normal(float(dgp["baseline"]), float(dgp["noise_sd"]), size=count)
         if change_index is not None:
             values[int(change_index) :] += float(dgp.get("shift", 0.0))
-        labels = []
-        calendar_index = 0
+        labels = [f"t{index:03d}" for index in range(count)]
+        observed_values: list[float | None] = values.tolist()
         gap_after = scenario.observation_process.get("calendar_gap_after_index")
-        for index in range(count):
-            labels.append(f"t{calendar_index:03d}")
-            calendar_index += 2 if gap_after is not None and index == int(gap_after) else 1
-        candidates = SemanticStateService._change_points(values.tolist(), labels)
+        if gap_after is not None:
+            gap_index = int(gap_after) + 1
+            labels.insert(gap_index, f"t{gap_index:03d}:calendar-gap")
+            observed_values.insert(gap_index, None)
+
+        inference = SemanticStateService._search_aware_change_point_test(
+            observed_values,
+            labels,
+            requested_draws=199,
+            seed=seed,
+        )
+        candidates = SemanticStateService._change_points(observed_values, labels)
+        if inference["status"] != "available":
+            return {
+                "seed": seed,
+                "status": "unavailable",
+                "reason": inference["reason"],
+                "metrics": {},
+                "candidates": candidates,
+                "inference_status": "unavailable",
+                "inference": inference,
+            }
+
         truth_index = scenario.truth.get("change_index")
         location_error = None
-        if truth_index is not None and candidates:
-            candidate_indices = [labels.index(item["month"]) for item in candidates]
+        if truth_index is not None:
             location_error = float(
-                min(abs(index - int(truth_index)) for index in candidate_indices)
+                abs(int(inference["observed"]["split_index"]) - int(truth_index))
             )
+        detected = float(float(inference["raw_p"]) <= DEFAULT_DECISION_LEVEL)
+        metrics: dict[str, float | None] = {
+            "changepoint_location_error": location_error,
+            "candidate_count": float(len(candidates)),
+        }
+        if truth_index is None:
+            metrics["false_discovery_indicator"] = detected
+        else:
+            metrics["detection_indicator"] = detected
         return {
             "seed": seed,
             "status": "available",
             "reason": None,
-            "metrics": {
-                "changepoint_location_error": location_error,
-                "candidate_count": float(len(candidates)),
-                "inferential_detection_indicator": None,
-            },
+            "metrics": metrics,
             "candidates": candidates,
-            "inference_status": "unavailable_without_search_aware_stationary_null",
+            "inference_status": "available",
+            "inference": inference,
+            "decision": "change_candidate" if detected else "no_change",
         }
 
     @staticmethod
