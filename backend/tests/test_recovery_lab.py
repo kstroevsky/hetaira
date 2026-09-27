@@ -1,0 +1,287 @@
+from __future__ import annotations
+
+import math
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from prometheus_observatory.execution_provenance import ExecutionProvenanceService
+from prometheus_observatory.models import (
+    AnalysisRun,
+    Corpus,
+    CorpusSnapshot,
+    SimulationRun,
+    SimulationScenario,
+    new_id,
+)
+from prometheus_observatory.recovery_lab import (
+    DEVELOPMENT,
+    HELD_OUT_EVALUATION,
+    RecoveryLabService,
+)
+
+
+def make_corpus(session: Session) -> tuple[Corpus, CorpusSnapshot]:
+    corpus = Corpus(name="Recovery laboratory", language="ru", privacy_policy="LOCAL_ONLY")
+    session.add(corpus)
+    session.flush()
+    snapshot = CorpusSnapshot(
+        id=new_id(),
+        corpus_id=corpus.id,
+        source_hash="a" * 64,
+        parent_snapshot_id=None,
+        manifest_hash="b" * 64,
+        message_count=0,
+        label="execution-anchor",
+    )
+    session.add(snapshot)
+    session.commit()
+    return corpus, snapshot
+
+
+def test_reference_scenarios_cover_required_recovery_conditions() -> None:
+    templates = RecoveryLabService.templates()
+    templates_again = RecoveryLabService.templates()
+
+    assert templates == templates_again
+    assert {
+        "receiver_choice",
+        "survival",
+        "change_point",
+        "hmm",
+        "receiver_null",
+        "community",
+        "hawkes_timing",
+    } <= {item["engine"] for item in templates}
+    conditions = {condition for item in templates for condition in item["conditions"]}
+    assert {
+        "no_effect",
+        "stationary",
+        "weak_effects",
+        "short_histories",
+        "actor_churn",
+        "irregular_gaps",
+        "informative_truncation_missingness",
+        "misspecification",
+        "spurious_missed_relational_events",
+    } <= conditions
+    assert all(item["development_seed_schedule"] for item in templates)
+    assert all(item["held_out_seed_schedule_hash"] for item in templates)
+    assert all(item["held_out_seed_values_exposed"] is False for item in templates)
+
+
+def test_simulation_run_is_idempotent_immutable_and_execution_provenanced(
+    db_session: Session,
+) -> None:
+    corpus, snapshot = make_corpus(db_session)
+    service = RecoveryLabService(db_session)
+
+    report = service.run_template(corpus.id, "receiver-choice-stationary")
+    repeated = service.run_template(corpus.id, "receiver-choice-stationary")
+
+    assert repeated.id == report.id
+    simulation_run = db_session.scalar(
+        select(SimulationRun).where(SimulationRun.analysis_run_id == report.analysis_run_id)
+    )
+    assert simulation_run is not None
+    scenario = db_session.get(SimulationScenario, simulation_run.scenario_id)
+    assert scenario is not None
+    assert scenario.snapshot_id == snapshot.id
+    assert scenario.manifest_role == DEVELOPMENT
+    assert scenario.estimator_configuration["analysis_version"] == "interaction-dynamics@0.7.0"
+    assert report.evidence_status == "development_measurement_only"
+    assert report.interpretation_scope["scientific_fit_gate_updated"] is False
+    assert report.metrics["availability_rate"] == 1.0
+    assert report.metrics["coefficient_rmse_n"] == scenario.repetitions
+
+    run = db_session.get(AnalysisRun, report.analysis_run_id)
+    assert run is not None
+    assert run.status == "completed"
+    assert run.configuration["snapshot_role"] == "execution_framework_anchor_not_simulation_input"
+    execution = ExecutionProvenanceService(db_session).producing_execution(run.id)
+    assert execution is not None
+    assert execution["status"] == "completed"
+
+    scenario.truth = {"mutated": True}
+    with pytest.raises(ValueError, match="SimulationScenario is immutable"):
+        db_session.flush()
+    db_session.rollback()
+
+
+def test_short_unknown_and_deferred_engines_withhold_interpretation(db_session: Session) -> None:
+    corpus, _snapshot = make_corpus(db_session)
+    service = RecoveryLabService(db_session)
+
+    reports = {
+        template: service.run_template(corpus.id, template)
+        for template in (
+            "receiver-choice-short-history",
+            "hmm-short-history",
+            "change-point-unknown-missingness",
+            "hawkes-fitted-model-required",
+        )
+    }
+
+    assert all(report.evidence_status == "engine_unavailable" for report in reports.values())
+    assert reports["receiver-choice-short-history"].metrics["availability_rate"] == 0
+    assert reports["hmm-short-history"].metrics["availability_rate"] == 0
+    assert reports["change-point-unknown-missingness"].metrics["availability_rate"] == 0
+    assert reports["hawkes-fitted-model-required"].metrics["availability_rate"] == 0
+
+    hawkes_payload = service.report_payload(reports["hawkes-fitted-model-required"])
+    outcome = hawkes_payload["scenarios"][0]["result_summary"]["repetition_outcomes"][0]
+    assert outcome["reason"] == "fitted_hawkes_timing_model_not_available"
+    assert "not_a_fitted_hawkes_model" in " ".join(outcome["limitations"])
+
+
+def test_recovery_reports_measure_error_coverage_location_and_aligned_states(
+    db_session: Session,
+) -> None:
+    corpus, _snapshot = make_corpus(db_session)
+    service = RecoveryLabService(db_session)
+
+    survival = service.run_template(corpus.id, "survival-independent-censoring")
+    change = service.run_template(corpus.id, "change-point-weak-shift")
+    hmm = service.run_template(corpus.id, "hmm-two-state-weak")
+
+    assert survival.metrics["median_relative_error_n"] > 0
+    assert 0 <= survival.metrics["interval_coverage_95"] <= 1
+    assert survival.metrics["interval_point_count_mean"] > 0
+    assert change.metrics["changepoint_location_error_n"] > 0
+    assert change.metrics["changepoint_location_error_mean"] >= 0
+    assert "detection_power" not in change.metrics
+
+    assert hmm.metrics["state_recovery_accuracy_n"] > 0
+    assert 0 <= hmm.metrics["state_recovery_accuracy_mean"] <= 1
+    hmm_payload = service.report_payload(hmm)
+    outcomes = hmm_payload["scenarios"][0]["result_summary"]["repetition_outcomes"]
+    assert any(item.get("label_alignment", {}).get("status") == "available" for item in outcomes)
+
+
+def test_null_and_community_recovery_keep_family_and_label_metrics(db_session: Session) -> None:
+    corpus, _snapshot = make_corpus(db_session)
+    service = RecoveryLabService(db_session)
+
+    null = service.run_template(corpus.id, "receiver-null-exchangeable")
+    power = service.run_template(corpus.id, "receiver-null-sender-association")
+    community = service.run_template(corpus.id, "community-planted-churn")
+
+    assert 0 <= null.metrics["false_discovery_rate"] <= 1
+    assert 0 <= power.metrics["detection_power"] <= 1
+    assert 0 <= power.metrics["false_discovery_rate"] <= 1
+    assert 0 <= community.metrics["community_recovery_accuracy_mean"] <= 1
+    assert -1 <= community.metrics["adjusted_rand_index_mean"] <= 1
+    assert community.metrics["observed_actor_fraction_mean"] <= 1
+
+
+def test_contract_freeze_separates_development_from_one_time_held_out_evaluation(
+    db_session: Session,
+) -> None:
+    corpus, _snapshot = make_corpus(db_session)
+    service = RecoveryLabService(db_session)
+    development = service.run_template(corpus.id, "survival-independent-censoring")
+
+    # Deliberately permissive mechanical thresholds: this test verifies contract semantics,
+    # not scientific adequacy. Production code provides no default recovery threshold.
+    contract = service.freeze_contract(
+        corpus.id,
+        development_report_ids=[development.id],
+        recovery_tolerances={"availability_rate": {"operator": ">=", "value": 0.0}},
+        sample_eligibility_rules={"sample_size": {"operator": ">=", "value": 1.0}},
+    )
+    assert contract.evidence_status == "frozen_development_contract"
+    assert contract.interpretation_scope["held_out_evaluation_required"] is True
+
+    with pytest.raises(ValueError, match="requires a frozen development recovery contract"):
+        service.run_template(
+            corpus.id,
+            "survival-independent-censoring",
+            manifest_role=HELD_OUT_EVALUATION,
+        )
+
+    held_out = service.run_template(
+        corpus.id,
+        "survival-independent-censoring",
+        manifest_role=HELD_OUT_EVALUATION,
+        recovery_contract_report_id=contract.id,
+    )
+    repeated = service.run_template(
+        corpus.id,
+        "survival-independent-censoring",
+        manifest_role=HELD_OUT_EVALUATION,
+        recovery_contract_report_id=contract.id,
+    )
+    assert repeated.id == held_out.id
+    assert held_out.evidence_status == "held_out_contract_passed"
+    assert held_out.contract_evaluation["status"] == "passed_for_held_out_manifest"
+    assert held_out.interpretation_scope["scientific_fit_gate_updated"] is False
+
+    development_run = db_session.get(SimulationRun, development.simulation_run_ids[0])
+    held_out_run = db_session.get(SimulationRun, held_out.simulation_run_ids[0])
+    assert development_run is not None and held_out_run is not None
+    development_scenario = db_session.get(SimulationScenario, development_run.scenario_id)
+    held_out_scenario = db_session.get(SimulationScenario, held_out_run.scenario_id)
+    assert development_scenario is not None and held_out_scenario is not None
+    assert set(development_scenario.seed_schedule).isdisjoint(held_out_scenario.seed_schedule)
+    held_out_payload = service.report_payload(held_out)
+    assert held_out_payload["scenarios"][0]["seed_schedule"] == []
+    assert held_out_payload["scenarios"][0]["seed_schedule_hash"]
+    assert all(
+        "seed" not in outcome
+        for outcome in held_out_payload["scenarios"][0]["result_summary"]["repetition_outcomes"]
+    )
+
+    second_contract = service.freeze_contract(
+        corpus.id,
+        development_report_ids=[development.id],
+        recovery_tolerances={"availability_rate": {"operator": ">=", "value": 0.5}},
+        sample_eligibility_rules={"sample_size": {"operator": ">=", "value": 1.0}},
+    )
+    assert second_contract.id != contract.id
+    with pytest.raises(ValueError, match="already evaluated against a different"):
+        service.run_template(
+            corpus.id,
+            "survival-independent-censoring",
+            manifest_role=HELD_OUT_EVALUATION,
+            recovery_contract_report_id=second_contract.id,
+        )
+
+
+def test_contract_freeze_never_invents_recovery_thresholds(db_session: Session) -> None:
+    corpus, _snapshot = make_corpus(db_session)
+    service = RecoveryLabService(db_session)
+
+    with pytest.raises(ValueError, match="recovery tolerances must be explicitly supplied"):
+        service.freeze_contract(
+            corpus.id,
+            development_report_ids=["placeholder"],
+            recovery_tolerances={},
+            sample_eligibility_rules={"sample_size": {"operator": ">=", "value": 1.0}},
+        )
+    with pytest.raises(ValueError, match="sample eligibility rules must be explicitly supplied"):
+        service.freeze_contract(
+            corpus.id,
+            development_report_ids=["placeholder"],
+            recovery_tolerances={"availability_rate": {"operator": ">=", "value": 0.0}},
+            sample_eligibility_rules={},
+        )
+
+
+def test_stationary_change_point_scenario_does_not_invent_a_detection_decision(
+    db_session: Session,
+) -> None:
+    corpus, _snapshot = make_corpus(db_session)
+    service = RecoveryLabService(db_session)
+
+    report = service.run_template(corpus.id, "change-point-stationary")
+    payload = service.report_payload(report)
+    outcomes = payload["scenarios"][0]["result_summary"]["repetition_outcomes"]
+
+    assert report.evidence_status == "development_measurement_only"
+    assert all(
+        item["inference_status"] == "unavailable_without_search_aware_stationary_null"
+        for item in outcomes
+    )
+    assert all(item["metrics"]["inferential_detection_indicator"] is None for item in outcomes)
+    assert math.isfinite(report.metrics["candidate_count_mean"])
