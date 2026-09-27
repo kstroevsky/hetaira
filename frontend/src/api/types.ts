@@ -499,11 +499,32 @@ export type ExperimentalDynamicsArtifact = {
     reason?: string | null
     representation?: string
     bias_warning?: string
+    family_size?: number
+    correction_status?: string
+    minimum_attainable_p?: number | null
+    hypothesis_family?: {
+      id: string
+      family_key: string
+      test_universe: Array<{ id: string; label: string; metadata: Record<string, unknown> }>
+      monte_carlo: { execution_draws: number | null; minimum_attainable_p: number | null }
+      correction: { method: string; rationale: string }
+    }
     transfer_entropy?: Array<{
       source_id: string
       target_id: string
-      transfer_entropy_bits: number
-      one_sided_p: number
+      family_member_id?: string
+      complete_transitions?: number
+      status?: string
+      reason?: string | null
+      transfer_entropy_bits?: number
+      null_mean?: number
+      one_sided_p?: number | null
+      raw_p?: number | null
+      adjusted_p?: number | null
+      correction?: string
+      attempted_null_draws?: number
+      valid_null_draws?: number
+      random_seed?: number
     }>
     partial_information?: Array<{
       left_source_id: string
