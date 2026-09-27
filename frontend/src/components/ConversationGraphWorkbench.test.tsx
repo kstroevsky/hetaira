@@ -33,6 +33,14 @@ it('keeps deterministic reply features inspectable and unavailable dependencies 
         source_revision_id: 'r2', target_revision_id: 'r1', method: 'lexical-cosine-ru@0.1.0',
         rank: 1, raw_score: 0.42, score_semantics: 'uncalibrated_similarity',
         proposal_eligible: true, eligibility_reasons: ['rank_1'], status: 'provisional', review: null,
+        measurement_uncertainty: {
+          schema_version: 'measurement-uncertainty-input@0.1.0', source: {}, review: null,
+          validity_state: 'PROVISIONAL', score_semantics: 'uncalibrated_similarity', raw_score: 0.42,
+          calibrated_probability: null, calibration_identity: null, alternatives: [{}],
+          endpoint_state: 'NO_LINK_ALLOWED', dependencies: [], sampling_contract: null,
+        },
+        probability_status: { status: 'unavailable' },
+        sampling_eligibility: { status: 'unavailable' },
         candidate_features: {
           schema: 'hetaira.reply-candidate-features.v1',
           policy_version: 'reply-candidate-features@0.1.0',
@@ -83,4 +91,5 @@ it('keeps deterministic reply features inspectable and unavailable dependencies 
   expect(screen.getByText('time_gap')).toBeVisible()
   expect(screen.getByText('topic_context_similarity')).toBeVisible()
   expect(screen.getByText('pinned_per_message_topic_feature_contract_not_defined')).toBeVisible()
+  expect(screen.getByText(/uncertainty PROVISIONAL · endpoint NO_LINK_ALLOWED/)).toBeVisible()
 })

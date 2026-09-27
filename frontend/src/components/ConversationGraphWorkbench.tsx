@@ -231,6 +231,9 @@ export function ConversationGraphWorkbench({
               message={messages.get(edge.target_message_id)} role="цель"
               onOpen={() => onOpenEvidence(edge.target_message_id)}
             />
+            {edge.measurement_uncertainty ? <small>
+              uncertainty {edge.measurement_uncertainty.validity_state} · probability unavailable · sampling unavailable
+            </small> : null}
           </article>
         )) : <p className="graph-empty-row">В этой выборке нет исходных reply-связей.</p>}
       </section>
@@ -254,6 +257,12 @@ export function ConversationGraphWorkbench({
                 {edge.proposal_eligible ? 'relation candidate' : 'ranking only'}
               </i>
               <small>{edge.eligibility_reasons.join(' · ')}</small>
+              {edge.measurement_uncertainty ? <small>
+                uncertainty {edge.measurement_uncertainty.validity_state}
+                {' · '}endpoint {edge.measurement_uncertainty.endpoint_state}
+                {' · '}probability {String(edge.probability_status?.status ?? 'unavailable')}
+                {' · '}sampling {String(edge.sampling_eligibility?.status ?? 'unavailable')}
+              </small> : null}
             </div>
             <MessageExcerpt
               message={messages.get(edge.target_message_id)} role="кандидат"

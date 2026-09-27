@@ -39,6 +39,17 @@ it('renders coordination, censoring, relational-event gates, and full diagnostic
           scientific_eligibility: { status: 'unavailable', reason: 'fewer_than_10_informative_risk_sets' },
           recovery_eligibility: { status: 'unavailable', required_contract: 'LAB-01', reason: 'LAB-01_recovery_contract_not_evaluated' },
         },
+        measurement_sensitivity: {
+          status: 'unavailable', reason: 'explicit_native_receiver_choice_baseline_unavailable',
+          results: [
+            { specification_id: 'explicit_native_only', status: 'unavailable', metrics: {}, reason: 'fewer_than_10_informative_risk_sets' },
+            { specification_id: 'reviewed_edges', status: 'unavailable', metrics: {}, reason: 'endpoint_specific_review_contract_not_available' },
+            { specification_id: 'alternative_ranking_threshold', status: 'unavailable', metrics: {}, reason: 'fewer_than_10_informative_risk_sets' },
+            { specification_id: 'disputed_endpoint_sensitivity', status: 'unavailable', metrics: {}, reason: 'endpoint_specific_disputed_alternatives_not_available' },
+          ],
+          materiality_thresholds: null,
+          interpretation: 'sensitivity_across_alternatives_not_posterior', pooling_policy: 'none',
+        },
       },
     },
     validity_reports: {
@@ -64,6 +75,8 @@ it('renders coordination, censoring, relational-event gates, and full diagnostic
   expect(screen.getByText(/direct_addressee_annotation_dependency_not_available/)).toBeVisible()
   expect(screen.getByText('fewer_than_10_informative_risk_sets')).toBeVisible()
   expect(screen.getByText(/scientific unavailable · recovery unavailable/)).toBeVisible()
+  expect(screen.getByText(/materiality thresholds not declared/)).toBeVisible()
+  expect(screen.getByText(/reviewed_edges: unavailable · endpoint_specific_review_contract_not_available/)).toBeVisible()
   expect(screen.getByText('Валидность: предварительная')).toBeVisible()
   fireEvent.click(screen.getByText('Полный технический результат'))
   expect(screen.getByText(/interaction-dynamics@0.7.0/)).toBeVisible()

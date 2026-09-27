@@ -41,6 +41,7 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
     ?? data.measurements['relational-event-choice@0.2.0']
     ?? data.measurements['relational-event-choice@0.1.0']
   const relationalFitEligibility = data.measurements['relational-event-choice@0.3.0']?.fit_eligibility
+  const measurementSensitivity = data.measurements['relational-event-choice@0.3.0']?.measurement_sensitivity
   if (!coordination || !survival || !relational) return (
     <main className="interaction-empty">Версия результата динамики не поддерживается интерфейсом.</main>
   )
@@ -110,6 +111,17 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
           </small> : null}
           {Object.entries(relational.estimate.relative_choice_odds ?? {}).map(([name, value]) => <div key={name}><strong>{name}</strong><span>relative odds {value.toFixed(3)}</span></div>)}
           {'reason' in relational.uncertainty ? <p>{String(relational.uncertainty.reason)}</p> : null}
+          {measurementSensitivity ? <div>
+            <strong className="method-heading">Measurement sensitivity <MethodTip tip="measurementUncertainty" /></strong>
+            <span>
+              {measurementSensitivity.status}
+              {measurementSensitivity.reason ? ` · ${measurementSensitivity.reason}` : ''}
+              {' · '}materiality thresholds {measurementSensitivity.materiality_thresholds ? 'declared' : 'not declared'}
+            </span>
+            {measurementSensitivity.results.map((item) => <small key={item.specification_id}>
+              {item.specification_id}: {item.status}{item.reason ? ` · ${item.reason}` : ''}
+            </small>)}
+          </div> : null}
         </article>
         <article>
           <h2 className="method-heading">Controls and missingness <MethodTip tip="controlsMissingness" /></h2>

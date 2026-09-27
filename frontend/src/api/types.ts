@@ -210,6 +210,24 @@ export type ResponseCandidate = {
   eligibility_reasons: string[]
   status: string
   review: AnnotationReview | null
+  measurement_uncertainty?: MeasurementUncertaintyInput
+  probability_status?: Record<string, unknown>
+  sampling_eligibility?: Record<string, unknown>
+}
+
+export type MeasurementUncertaintyInput = {
+  schema_version: 'measurement-uncertainty-input@0.1.0'
+  source: Record<string, unknown>
+  review: Record<string, unknown> | null
+  validity_state: 'SOURCE_NATIVE' | 'REVIEWED' | 'PROVISIONAL' | 'DISPUTED' | 'REJECTED' | 'ABSTAIN' | 'UNAVAILABLE'
+  score_semantics: string
+  raw_score: number | null
+  calibrated_probability: number | null
+  calibration_identity: string | null
+  alternatives: Array<Record<string, unknown>>
+  endpoint_state: 'RESOLVED' | 'ALTERNATIVE_SET' | 'DISPUTED' | 'ABSTAIN' | 'NO_LINK_ALLOWED' | 'UNAVAILABLE'
+  dependencies: Array<Record<string, unknown>>
+  sampling_contract: Record<string, unknown> | null
 }
 
 export type DiscourseRelation = {
@@ -240,6 +258,9 @@ export type ConversationGraph = {
     score_semantics: 'source_markup_certainty'
     legacy_confidence: 1
     confidence: 1
+    measurement_uncertainty?: MeasurementUncertaintyInput
+    probability_status?: Record<string, unknown>
+    sampling_eligibility?: Record<string, unknown>
   }>
   response_candidates: ResponseCandidate[]
   discourse_relations: DiscourseRelation[]
@@ -902,6 +923,29 @@ export type InteractionDynamicsArtifact = {
       causal_status: string
       opportunity: Record<string, unknown>
       fit_eligibility: FitEligibility
+      measurement_sensitivity?: {
+        status: 'available' | 'unavailable'
+        reason?: string
+        results: Array<{
+          specification_id: string
+          status: 'available' | 'unavailable' | 'failed'
+          metrics: Record<string, number>
+          reason: string | null
+        }>
+        metric_comparisons?: Array<{
+          metric: string
+          baseline_value: number
+          minimum: number
+          maximum: number
+          max_absolute_delta_from_baseline: number
+          materiality_threshold: number | null
+          material_change: boolean | null
+          materiality_status: string
+        }>
+        materiality_thresholds: null | Record<string, number>
+        interpretation: 'sensitivity_across_alternatives_not_posterior'
+        pooling_policy: 'none'
+      }
     }
   }
   validity_reports: Record<string, ValidityReport>
