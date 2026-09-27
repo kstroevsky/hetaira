@@ -484,6 +484,36 @@ class AnalysisExecutionAttempt(Base, Timestamped):
     )
 
 
+class ImmutablePayloadChunk(Base, Timestamped):
+    __tablename__ = "immutable_payload_chunks"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="CASCADE"), index=True
+    )
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("analysis_runs.id", ondelete="CASCADE"), index=True
+    )
+    payload_kind: Mapped[str] = mapped_column(String(120), index=True)
+    storage_format: Mapped[str] = mapped_column(String(80), index=True)
+    object_hash: Mapped[str] = mapped_column(String(64), index=True)
+    object_size_bytes: Mapped[int] = mapped_column(Integer)
+    row_count: Mapped[int] = mapped_column(Integer)
+    revision_ids: Mapped[list[str]] = mapped_column(JSON)
+    row_map_hash: Mapped[str] = mapped_column(String(64), index=True)
+    dimensions: Mapped[int | None] = mapped_column(Integer)
+    dtype: Mapped[str | None] = mapped_column(String(40))
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    __table_args__ = (
+        UniqueConstraint(
+            "snapshot_id",
+            "run_id",
+            "payload_kind",
+            "object_hash",
+            name="uq_payload_chunk_run_object",
+        ),
+    )
+
+
 class Annotation(Base, Timestamped):
     __tablename__ = "annotations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -500,6 +530,10 @@ class Annotation(Base, Timestamped):
     alternatives: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     provenance: Mapped[dict[str, Any]] = mapped_column(JSON)
     superseded_by: Mapped[str | None] = mapped_column(ForeignKey("annotations.id"), index=True)
+    payload_chunk_id: Mapped[str | None] = mapped_column(
+        ForeignKey("immutable_payload_chunks.id", ondelete="RESTRICT"), index=True
+    )
+    payload_row_index: Mapped[int | None] = mapped_column(Integer)
 
 
 class AnnotationSet(Base, Timestamped):
@@ -752,6 +786,10 @@ class MessageFeature(Base, Timestamped):
     producer_hash: Mapped[str] = mapped_column(String(64), index=True)
     dimensions: Mapped[int] = mapped_column(Integer)
     values: Mapped[list[float]] = mapped_column(JSON)
+    payload_chunk_id: Mapped[str | None] = mapped_column(
+        ForeignKey("immutable_payload_chunks.id", ondelete="RESTRICT"), index=True
+    )
+    payload_row_index: Mapped[int | None] = mapped_column(Integer)
     truncated: Mapped[bool] = mapped_column(Boolean, default=False)
     event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     input_available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
@@ -1112,6 +1150,7 @@ IMMUTABLE_MODELS = (
     Message,
     MessageRevision,
     MessageFeature,
+    ImmutablePayloadChunk,
     FeatureSetManifest,
     PopulationManifest,
     ObservationWindow,

@@ -33,6 +33,7 @@ from .models import (
     SnapshotMessageRevision,
     new_id,
 )
+from .payload_storage import ImmutablePayloadStorage
 
 ANALYSIS_VERSION = "semantic-state-dynamics@0.4.0"
 
@@ -547,7 +548,13 @@ class SemanticStateService:
                     "feature_set_id": manifest.id,
                     "terms": [],
                 }
-            vectors = {item.message_id: item.values for item in features}
+            vectors_by_revision = ImmutablePayloadStorage(self.session).read_feature_vectors(
+                features
+            )
+            vectors = {
+                item.message_id: vectors_by_revision[item.revision_id]
+                for item in features
+            }
             representation = "pinned_contextual_embeddings"
         midpoint = len(rows) // 2
         early_ids = {row[0].id for row in rows[:midpoint]}

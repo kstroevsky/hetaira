@@ -613,6 +613,7 @@ def test_local_encoder_challenger_caches_features_and_keeps_scores_uncalibrated(
     service = ConversationGraphService(db_session)
     monkeypatch.setattr(service.settings, "local_embedding_base_url", "http://127.0.0.1:8080/v1")
     monkeypatch.setattr(service.settings, "local_embedding_revision", "pinned-test-revision")
+    monkeypatch.setattr(service.settings, "object_store", tmp_path / "feature-objects")
 
     def embed(
         adapter: LocalOpenAICompatibleEmbeddingAdapter,
@@ -637,7 +638,11 @@ def test_local_encoder_challenger_caches_features_and_keeps_scores_uncalibrated(
     graph = service.graph(corpus.id, run_id=run.id)
 
     assert encoder["status"] == "completed"
-    assert db_session.scalar(select(MessageFeature).where(MessageFeature.run_id == run.id))
+    feature = db_session.scalar(select(MessageFeature).where(MessageFeature.run_id == run.id))
+    assert feature is not None
+    assert feature.values == []
+    assert feature.payload_chunk_id is not None
+    assert feature.payload_row_index is not None
     encoder_candidates = [
         candidate
         for candidate in graph["response_candidates"]

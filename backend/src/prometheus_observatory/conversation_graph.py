@@ -47,6 +47,7 @@ from .models import (
     new_id,
 )
 from .ontology import PrivacyPolicy
+from .payload_storage import ImmutablePayloadStorage
 from .snapshot_scan import (
     SnapshotCursor,
     restore_snapshot_scan,
@@ -57,7 +58,7 @@ from .text import normalize_text
 from .validity import provisional_validity_report
 from .workspace import sender_display_name
 
-ANALYSIS_VERSION = "conversation-graph-rules-ru@0.4.0"
+ANALYSIS_VERSION = "conversation-graph-rules-ru@0.5.0"
 LEXICAL_METHOD = "lexical-cosine-ru@0.1.0"
 ENCODER_METHOD = "multilingual-e5-cosine@0.1.0"
 TOKEN_PATTERN = re.compile(r"[\w-]+", re.UNICODE)
@@ -948,7 +949,7 @@ class ConversationGraphService:
             producer_hash=producer_hash,
             configuration=encoder_configuration,
             normalization="provider_declared_l2_unverified",
-            dtype="json_number",
+            dtype="float32",
             language_routing={"policy": "all_candidate_messages", "language": "multilingual"},
             fit_population={"kind": "pretrained_encoder", "fitted_on_snapshot": False},
         )
@@ -1085,6 +1086,7 @@ class ConversationGraphService:
         revisions: list[MessageRevision],
         producer_hash: str,
     ) -> dict[str, list[float]]:
+        storage = ImmutablePayloadStorage(self.session, self.settings.object_store)
         existing = {
             feature.revision_id: feature
             for feature in self.session.scalars(
@@ -1128,6 +1130,13 @@ class ConversationGraphService:
                 )
             }
             computed_at = datetime.now(UTC)
+            chunk = storage.write_dense_chunk(
+                snapshot_id=run.snapshot_id,
+                run_id=run.id,
+                payload_kind="sentence_embedding",
+                revision_ids=[revision.id for revision in missing],
+                vectors=result.vectors,
+            )
             for index, (revision, vector) in enumerate(zip(missing, result.vectors, strict=True)):
                 source_availability = revision_availability(self.session, revision.id)
                 availability_status, available_at = feature_available_at(
@@ -1145,7 +1154,9 @@ class ConversationGraphService:
                     feature_type="sentence_embedding",
                     producer_hash=producer_hash,
                     dimensions=len(vector),
-                    values=vector,
+                    values=[],
+                    payload_chunk_id=chunk.id,
+                    payload_row_index=index,
                     truncated=result.truncated[index] if result.truncated else False,
                     event_at=source_availability.event_at,
                     input_available_at=source_availability.evidence_available_at,
@@ -1168,7 +1179,7 @@ class ConversationGraphService:
                 self.session.add(feature)
                 existing[revision.id] = feature
             self.session.flush()
-        return {revision_id: feature.values for revision_id, feature in existing.items()}
+        return storage.read_feature_vectors(existing.values())
 
     def _persist_response_candidates(
         self,

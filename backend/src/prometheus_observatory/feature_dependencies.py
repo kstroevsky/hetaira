@@ -19,6 +19,7 @@ from .models import (
     SnapshotMessageRevision,
     new_id,
 )
+from .payload_storage import ImmutablePayloadStorage
 
 
 class FeatureRequirement(BaseModel):
@@ -92,11 +93,11 @@ class FeatureDependencyRegistry:
         if not features:
             raise ValueError("cannot commit an empty feature set")
         dimensions = {feature.dimensions for feature in features}
-        invalid_vector = any(
-            len(feature.values) != feature.dimensions for feature in features
-        )
-        if len(dimensions) != 1 or invalid_vector:
+        if len(dimensions) != 1:
             raise ValueError("feature set contains incompatible dimensions")
+        storage = ImmutablePayloadStorage(self.session)
+        for feature in features:
+            storage.validate_feature(feature)
         availability = self._availability_summary(features)
         eligible_revisions = list(
             self.session.scalars(
@@ -143,7 +144,7 @@ class FeatureDependencyRegistry:
                     feature.revision_id for feature in features if feature.truncated
                 ),
                 "value_hashes": [
-                    self._hash(feature_by_revision[revision_id].values)
+                    storage.feature_storage_fingerprint(feature_by_revision[revision_id])
                     for revision_id in revision_ids
                 ],
                 "language_routing": language_routing or {},

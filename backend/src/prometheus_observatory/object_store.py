@@ -6,6 +6,7 @@ import re
 import tarfile
 import tempfile
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 from typing import BinaryIO
 
@@ -43,6 +44,9 @@ class ContentAddressedStore:
         else:
             os.replace(temporary, destination)
         return StoredObject(sha256=sha256, size_bytes=size, path=destination)
+
+    def put_bytes(self, payload: bytes) -> StoredObject:
+        return self.put_stream(BytesIO(payload))
 
     def put_directory(self, directory: Path) -> StoredObject:
         if not directory.is_dir():
@@ -88,3 +92,19 @@ class ContentAddressedStore:
         if not path.is_file():
             raise FileNotFoundError(f"content-addressed object not found: {sha256}")
         return path.open("rb")
+
+    def verify(self, sha256: str, *, size_bytes: int | None = None) -> StoredObject:
+        digest = hashlib.sha256()
+        size = 0
+        path = self.path_for_hash(sha256)
+        with self.open(sha256) as source:
+            while chunk := source.read(1024 * 1024):
+                digest.update(chunk)
+                size += len(chunk)
+        if digest.hexdigest() != sha256:
+            raise ValueError(f"content-addressed object checksum mismatch: {sha256}")
+        if size_bytes is not None and size != size_bytes:
+            raise ValueError(
+                f"content-addressed object size mismatch: {size} != {size_bytes}"
+            )
+        return StoredObject(sha256=sha256, size_bytes=size, path=path)
