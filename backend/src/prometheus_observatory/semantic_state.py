@@ -18,6 +18,11 @@ from sqlalchemy.orm import Session
 from .analysis_resources import AnalysisResourceService
 from .availability import AsOfSnapshot, SnapshotAvailability, snapshot_as_of, snapshot_availability
 from .feature_dependencies import FeatureDependencyRegistry, FeatureRequirement, FeatureResolution
+from .hypothesis_families import (
+    HypothesisFamily,
+    correction_spec,
+    make_hypothesis_family,
+)
 from .models import (
     AnalysisRun,
     AnalysisTask,
@@ -35,7 +40,7 @@ from .models import (
 )
 from .payload_storage import ImmutablePayloadStorage
 
-ANALYSIS_VERSION = "semantic-state-dynamics@0.4.0"
+ANALYSIS_VERSION = "semantic-state-dynamics@0.5.0"
 
 
 class SemanticStateService:
@@ -126,6 +131,41 @@ class SemanticStateService:
             if effective_requirement
             else {"representation": "tfidf_context", "version": "sklearn-tfidf-v1"}
         )
+        family_population = {
+            "revision_ids": [revision.id for _message, revision in rows],
+            "temporal_scope": temporal_scope,
+            "feature_dependency": dependency_specification,
+        }
+        semantic_term_family = self._discovery_only_family(
+            family_key="semantic-change-term-inference@1",
+            population={
+                **family_population,
+                "descriptive_selector": "top_50_average_pairwise_cosine_distance",
+                "split": "first_half_vs_second_half",
+            },
+            selection_rule=(
+                "no inferential semantic-term hypotheses are predeclared; displayed terms are "
+                "selected after ranking observed context-distance effects"
+            ),
+            blocked_by=(
+                "outcome_dependent_term_ranking_requires_registered_evaluation_family_or_"
+                "selection_aware_null"
+            ),
+        )
+        change_point_family = self._discovery_only_family(
+            family_key="change-point-inference@1",
+            population={
+                **family_population,
+                "series": ["message_activity", "topic_prevalence"],
+                "candidate_methods": ["binary_segmentation_sse", "cusum_max_deviation"],
+                "candidate_rule": "maximize_score_over_admissible_split_positions",
+            },
+            selection_rule=(
+                "no inferential change-point hypotheses are predeclared; candidate locations are "
+                "selected by maximizing each statistic over the observed series"
+            ),
+            blocked_by="search_aware_no_change_null_not_implemented_until_LAB-04",
+        )
         fingerprint = hashlib.sha256(
             json.dumps(
                 {
@@ -134,6 +174,8 @@ class SemanticStateService:
                     "analysis_version": ANALYSIS_VERSION,
                     "feature_dependency": dependency_specification,
                     "temporal_scope": temporal_scope,
+                    "semantic_term_hypothesis_family_id": semantic_term_family.id,
+                    "change_point_hypothesis_family_id": change_point_family.id,
                 },
                 sort_keys=True,
                 separators=(",", ":"),
@@ -160,6 +202,8 @@ class SemanticStateService:
                 "fingerprint": fingerprint,
                 "feature_dependency": dependency_specification,
                 "temporal_scope": temporal_scope,
+                "semantic_term_hypothesis_family": semantic_term_family.model_dump(mode="json"),
+                "change_point_hypothesis_family": change_point_family.model_dump(mode="json"),
                 "resource_preflight": resource_preflight,
             },
         )
@@ -218,6 +262,13 @@ class SemanticStateService:
         self.session.flush()
         semantic_change = self._semantic_change(snapshot.id, rows, documents, resolution)
         semantic_change["temporal_scope"] = self._fit_scope(temporal_scope)
+        semantic_change["hypothesis_family"] = semantic_term_family.model_dump(mode="json")
+        semantic_change["inference_status"] = "unavailable"
+        semantic_change["inference_reason"] = (
+            "outcome_dependent_term_ranking_requires_registered_evaluation_family_or_"
+            "selection_aware_null"
+        )
+        semantic_change["descriptive_only"] = True
         task.progress = 0.6
         temporal = self._temporal_observations(rows)
         change_points = {
@@ -243,6 +294,10 @@ class SemanticStateService:
                 for method, model in topic["models"].items()
                 if model.get("status") == "available"
             },
+            "hypothesis_family": change_point_family.model_dump(mode="json"),
+            "inference_status": "unavailable",
+            "inference_reason": "search_aware_no_change_null_not_implemented_until_LAB-04",
+            "descriptive_only": True,
         }
         task.progress = 0.8
         state_model = (
@@ -304,6 +359,32 @@ class SemanticStateService:
         run.completed_at = datetime.now(UTC)
         self.session.commit()
         return artifact
+
+    @staticmethod
+    def _discovery_only_family(
+        *,
+        family_key: str,
+        population: dict[str, Any],
+        selection_rule: str,
+        blocked_by: str,
+    ) -> HypothesisFamily:
+        return make_hypothesis_family(
+            family_key=family_key,
+            population={**population, "inferential_blocker": blocked_by},
+            test_universe=[],
+            selection_rule=selection_rule,
+            statistic="not_evaluated_until_selection_aware_family_is_registered",
+            direction="not_applicable",
+            estimand="not_registered",
+            null_sampler_version=blocked_by,
+            correction=correction_spec(
+                "none",
+                justification=(
+                    "Current output is outcome-selected descriptive discovery only; no raw or "
+                    "adjusted significance claim, discovery flag, or promotion flag is permitted."
+                ),
+            ),
+        )
 
     def latest(
         self,

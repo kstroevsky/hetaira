@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.importers import ImportService
-from prometheus_observatory.models import Corpus
+from prometheus_observatory.models import AnalysisRun, Corpus
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.semantic_state import SemanticStateService
 
@@ -80,6 +80,23 @@ def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
     assert result["topic_challengers"]["temporal_scope"]["mode"] == "FIT_ON_FULL_SNAPSHOT"
     assert result["semantic_change"]["status"] == "available"
     assert result["semantic_change"]["representation"] == "tfidf_context_fallback"
+    term_family = result["semantic_change"]["hypothesis_family"]
+    assert term_family["family_key"] == "semantic-change-term-inference@1"
+    assert term_family["test_universe"] == []
+    assert term_family["correction"]["method"] == "none"
+    assert term_family["correction"]["discovery_flag_policy"] == "disabled"
+    assert result["semantic_change"]["inference_status"] == "unavailable"
+    assert result["semantic_change"]["descriptive_only"] is True
+    change_family = result["change_points"]["hypothesis_family"]
+    assert change_family["family_key"] == "change-point-inference@1"
+    assert change_family["test_universe"] == []
+    assert change_family["correction"]["method"] == "none"
+    assert result["change_points"]["inference_status"] == "unavailable"
+    assert result["change_points"]["descriptive_only"] is True
+    run = db_session.get(AnalysisRun, artifact.run_id)
+    assert run is not None
+    assert run.configuration["semantic_term_hypothesis_family"]["id"] == term_family["id"]
+    assert run.configuration["change_point_hypothesis_family"]["id"] == change_family["id"]
 
 
 def test_semantic_state_reports_unavailable_models_for_small_corpus(
@@ -115,6 +132,8 @@ def test_semantic_state_reports_unavailable_models_for_small_corpus(
     assert payload["topic_challengers"]["models"]["nmf"]["status"] == "unavailable"
     assert payload["conversation_states"]["status"] == "unavailable"
     assert payload["change_points"]["message_activity"] == []
+    assert payload["semantic_change"]["hypothesis_family"]["test_universe"] == []
+    assert payload["change_points"]["hypothesis_family"]["test_universe"] == []
 
 
 def test_predictive_semantic_state_is_prefix_invariant_after_future_append(

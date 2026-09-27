@@ -297,6 +297,15 @@ export type SemanticStateArtifact = {
   semantic_change: {
     status: string
     representation?: string
+    inference_status?: string
+    inference_reason?: string
+    descriptive_only?: boolean
+    hypothesis_family?: {
+      id: string
+      family_key: string
+      test_universe: Array<{ id: string; label: string; metadata: Record<string, unknown> }>
+      correction: { method: string; rationale: string; discovery_flag_policy?: string; promotion_flag_policy?: string }
+    }
     terms: Array<{ term: string; average_pairwise_cosine_distance: number }>
   }
   topic_challengers: {
@@ -313,6 +322,15 @@ export type SemanticStateArtifact = {
     agreement: { adjusted_rand_index: number; interpretation: string } | null
   }
   change_points: {
+    inference_status?: string
+    inference_reason?: string
+    descriptive_only?: boolean
+    hypothesis_family?: {
+      id: string
+      family_key: string
+      test_universe: Array<{ id: string; label: string; metadata: Record<string, unknown> }>
+      correction: { method: string; rationale: string; discovery_flag_policy?: string; promotion_flag_policy?: string }
+    }
     message_activity: Array<{ method: string; month: string; score: number }>
     topic_prevalence?: Record<string, Array<{
       topic_id: number
@@ -400,6 +418,20 @@ export type NetworkSequenceArtifact = {
   }
   dialogue_sequences: {
     status: string
+    inference_status?: string
+    inference_reason?: string
+    descriptive_only?: boolean
+    hypothesis_family?: {
+      id: string
+      family_key: string
+      test_universe: Array<{ id: string; label: string; metadata: Record<string, unknown> }>
+      correction: {
+        method: string
+        rationale: string
+        discovery_flag_policy?: string
+        promotion_flag_policy?: string
+      }
+    }
     transitions: Array<{ from: string; to: string; count: number }>
     frequent_patterns: Array<{ sequence: string[]; count: number }>
   }

@@ -67,3 +67,43 @@ it('labels a legacy artifact without dependency identity instead of crashing', a
 
   expect(await screen.findByText('Зависимость: legacy_unresolved')).toBeVisible()
 })
+
+it('labels outcome-selected semantic and change-point rankings as discovery only', async () => {
+  const emptyFamily = (familyKey: string) => ({
+    id: `${familyKey}-id`, family_key: familyKey, test_universe: [],
+    correction: { method: 'none', rationale: 'discovery only', discovery_flag_policy: 'disabled', promotion_flag_policy: 'disabled' },
+  })
+  const payload = {
+    artifact_id: 'semantic-artifact', content_hash: 'semantic-hash',
+    corpus_id: 'corpus-1', snapshot_id: 'snapshot-1',
+    resolved_dependencies: { representation: 'tfidf_context', version: 'sklearn-tfidf-v1' },
+    semantic_change: {
+      status: 'available', representation: 'tfidf_context_fallback', terms: [],
+      descriptive_only: true, inference_status: 'unavailable',
+      inference_reason: 'outcome_dependent_term_ranking_requires_registered_evaluation_family_or_selection_aware_null',
+      hypothesis_family: emptyFamily('semantic-change-term-inference@1'),
+    },
+    topic_challengers: { models: {}, agreement: null },
+    change_points: {
+      message_activity: [], descriptive_only: true, inference_status: 'unavailable',
+      inference_reason: 'search_aware_no_change_null_not_implemented_until_LAB-04',
+      hypothesis_family: emptyFamily('change-point-inference@1'),
+    },
+    conversation_states: { status: 'unavailable' },
+    guardrail: 'Discovery representations only.',
+  }
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(payload), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  })))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <SemanticStateWorkbench corpusId="corpus-1" />
+    </QueryClientProvider>,
+  )
+
+  expect(await screen.findAllByText(/descriptive discovery only · family 0 · none · inference unavailable/)).toHaveLength(2)
+  expect(screen.getByText('outcome_dependent_term_ranking_requires_registered_evaluation_family_or_selection_aware_null')).toBeVisible()
+  expect(screen.getByText('search_aware_no_change_null_not_implemented_until_LAB-04')).toBeVisible()
+})

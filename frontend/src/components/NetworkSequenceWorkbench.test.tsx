@@ -36,7 +36,15 @@ it('shows motif null degeneracy instead of hiding it behind the sampler name', a
         transitive_triads: { status: 'unavailable', reason: 'no_meaningful_counterfactual_variability', raw_p: null, adjusted_p: null, correction: 'holm' },
       },
     },
-    dialogue_sequences: { frequent_patterns: [], transitions: [] },
+    dialogue_sequences: {
+      frequent_patterns: [], transitions: [], descriptive_only: true,
+      inference_status: 'unavailable',
+      inference_reason: 'outcome_dependent_pattern_discovery_requires_registered_evaluation_family',
+      hypothesis_family: {
+        id: 'sequence-family', family_key: 'dialogue-sequence-inference@1', test_universe: [],
+        correction: { method: 'none', rationale: 'discovery only', discovery_flag_policy: 'disabled', promotion_flag_policy: 'disabled' },
+      },
+    },
     guardrail: 'Associational only.',
   }
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(payload), {
@@ -49,4 +57,6 @@ it('shows motif null degeneracy instead of hiding it behind the sampler name', a
   expect(screen.getByText(/valid 0 · distinct 1 · duplicates 0/)).toBeVisible()
   expect(screen.getByText(/family 2 · holm · planned B 200 · p-min —/)).toBeVisible()
   expect(screen.getAllByText('no_meaningful_counterfactual_variability')).toHaveLength(3)
+  expect(screen.getByText(/descriptive discovery only · family 0 · none · inference unavailable/)).toBeVisible()
+  expect(screen.getByText('outcome_dependent_pattern_discovery_requires_registered_evaluation_family')).toBeVisible()
 })

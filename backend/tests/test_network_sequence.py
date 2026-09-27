@@ -55,6 +55,14 @@ def test_network_sequence_artifact_keeps_layers_nulls_and_associational_guards(
     assert motifs["conversation_pooling_policy"] == "motifs_counted_within_conversation_then_summed"
     assert result["dialogue_sequences"]["unit"] == "structural_episode"
     assert result["dialogue_sequences"]["temporal_scope"] == result["temporal_scope"]
+    sequence_family = result["dialogue_sequences"]["hypothesis_family"]
+    assert sequence_family["family_key"] == "dialogue-sequence-inference@1"
+    assert sequence_family["test_universe"] == []
+    assert sequence_family["correction"]["method"] == "none"
+    assert sequence_family["correction"]["discovery_flag_policy"] == "disabled"
+    assert sequence_family["correction"]["promotion_flag_policy"] == "disabled"
+    assert result["dialogue_sequences"]["inference_status"] == "unavailable"
+    assert result["dialogue_sequences"]["descriptive_only"] is True
     assert result["dialogue_sequences"]["outcome_association"]["status"] == "unavailable"
     assert result["hawkes"]["temporal_scope"] == result["snapshot_fit_temporal_scope"]
     assert result["hawkes"]["status"] == "unavailable"

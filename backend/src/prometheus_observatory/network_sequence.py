@@ -51,7 +51,7 @@ from .null_models import RECEIVER_NULL_VERSION, NullModelEngine
 from .opportunities import OpportunityService
 from .reasoning_graph import ReasoningGraphService
 
-ANALYSIS_VERSION = "network-sequence-dynamics@0.4.0"
+ANALYSIS_VERSION = "network-sequence-dynamics@0.5.0"
 
 
 class NetworkSequenceService:
@@ -85,10 +85,13 @@ class NetworkSequenceService:
         reply_events = self._reply_events(snapshot.id, messages)
         risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
         motif_family = self._motif_family(reply_events, opportunity_set)
+        sequence_rows = self._sequence_rows(foundation.id)
+        sequence_family = self._sequence_family(foundation.id, sequence_rows)
         fingerprint = hashlib.sha256(
             (
                 f"{snapshot.id}:{snapshot.manifest_hash}:{foundation.id}:{reasoning.id}:"
-                f"{opportunity_set.content_hash}:{motif_family.id}:{ANALYSIS_VERSION}"
+                f"{opportunity_set.content_hash}:{motif_family.id}:{sequence_family.id}:"
+                f"{ANALYSIS_VERSION}"
             ).encode()
         ).hexdigest()
         existing = self.session.scalar(
@@ -112,6 +115,7 @@ class NetworkSequenceService:
                 "motif_null_sampler": RECEIVER_NULL_VERSION,
                 "motif_null_draws": motif_family.monte_carlo.execution_draws or 0,
                 "motif_hypothesis_family": motif_family.model_dump(mode="json"),
+                "sequence_hypothesis_family": sequence_family.model_dump(mode="json"),
                 "fingerprint": fingerprint,
                 "random_seed": motif_family.monte_carlo.seed_schedule[0],
                 "resource_preflight": resource_preflight,
@@ -153,7 +157,7 @@ class NetworkSequenceService:
         task.progress = 0.45
         motifs = self._motifs(reply_events, risk_sets, opportunity_set, motif_family)
         task.progress = 0.65
-        sequences = self._sequences(foundation.id)
+        sequences = self._sequences(sequence_rows, sequence_family)
         task.progress = 0.8
         hawkes = self._hawkes(messages)
         computed_at = datetime.now(UTC)
@@ -592,8 +596,8 @@ class NetworkSequenceService:
             summary[member_id].update(corrections[member_id])
         return {**base, "correction_status": correction_status, "motifs": summary}
 
-    def _sequences(self, foundation_run: str) -> dict[str, Any]:
-        rows = list(
+    def _sequence_rows(self, foundation_run: str) -> list[Any]:
+        return list(
             self.session.execute(
                 select(Annotation, Message, EpisodeMessage)
                 .join(Span, Span.id == Annotation.object_id)
@@ -609,6 +613,53 @@ class NetworkSequenceService:
                 )
             )
         )
+
+    @staticmethod
+    def _sequence_family(foundation_run: str, rows: list[Any]) -> HypothesisFamily:
+        episode_ids = sorted(
+            {
+                episode.episode_id if episode else message.conversation_id
+                for _annotation, message, episode in rows
+            }
+        )
+        label_vocabulary = sorted(
+            {
+                annotation.value["label"]
+                for annotation, _message, _episode in rows
+                if annotation.value.get("label")
+            }
+        )
+        return make_hypothesis_family(
+            family_key="dialogue-sequence-inference@1",
+            population={
+                "foundation_run_id": foundation_run,
+                "unit": "structural_episode",
+                "annotation_ids": sorted(annotation.id for annotation, _message, _episode in rows),
+                "episode_ids": episode_ids,
+                "dialogue_act_vocabulary": label_vocabulary,
+                "descriptive_pattern_lengths": [2, 3, 4, 5],
+            },
+            test_universe=[],
+            selection_rule=(
+                "no inferential sequence hypotheses are predeclared in this version; frequent "
+                "patterns are outcome-selected descriptive discovery output"
+            ),
+            statistic="not_evaluated_until_selection_aware_sequence_family_is_registered",
+            direction="not_applicable",
+            estimand="not_registered",
+            null_sampler_version="unavailable-selection-aware-sequence-null",
+            correction=correction_spec(
+                "none",
+                justification=(
+                    "Observed top-pattern mining is discovery-only; no significance, discovery, "
+                    "or promotion claim is permitted until a development/evaluation split or "
+                    "selection-aware null is implemented."
+                ),
+            ),
+        )
+
+    @staticmethod
+    def _sequences(rows: list[Any], family: HypothesisFamily) -> dict[str, Any]:
         episodes: dict[str, list[str]] = defaultdict(list)
         for annotation, message, episode in rows:
             episodes[episode.episode_id if episode else message.conversation_id].append(
@@ -626,6 +677,12 @@ class NetworkSequenceService:
         return {
             "status": "available" if rows else "unavailable",
             "unit": "structural_episode",
+            "hypothesis_family": family.model_dump(mode="json"),
+            "inference_status": "unavailable",
+            "inference_reason": (
+                "outcome_dependent_pattern_discovery_requires_registered_evaluation_family"
+            ),
+            "descriptive_only": True,
             "transitions": [
                 {"from": left, "to": right, "count": count}
                 for (left, right), count in transitions.most_common(30)
