@@ -37,6 +37,7 @@ jobs:
       - run: pytest backend/tests
       - run: pnpm --dir frontend lint
       - run: pnpm --dir frontend test -- --run
+      - run: pnpm --dir frontend typecheck
       - run: pnpm --dir frontend build
       - name: SQLite migration replay
         env:

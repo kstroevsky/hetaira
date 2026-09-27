@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "typecheck": "tsc -b --pretty false",
     "lint": "eslint .",
     "test": "vitest",
     "generate:api": "openapi-typescript http://localhost:8000/openapi.json -o src/api/schema.d.ts"

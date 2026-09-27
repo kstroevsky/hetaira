@@ -1,0 +1,52 @@
+name: Reliability gates
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+    inputs:
+      analysis_count:
+        description: Synthetic messages for the analysis scale gate
+        required: true
+        default: "1000000"
+        type: string
+
+jobs:
+  synthetic-heavy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      PROMETHEUS_SEED_DEMO: "false"
+      PROMETHEUS_ANALYSIS_STREAMING_MAX_BATCH_SIZE: "2000"
+      PROMETHEUS_ANALYSIS_STREAMING_MAX_RSS_MIB: "2048"
+      PROMETHEUS_ANALYSIS_STREAMING_MAX_ELAPSED_SECONDS: "7200"
+      PROMETHEUS_ANALYSIS_STREAMING_MAX_RESULT_BYTES: "17179869184"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -e 'backend[dev]'
+      - name: Recovery laboratory synthetic gate
+        run: >-
+          python scripts/run_recovery_gate.py
+          --database /tmp/hetaira-reliability/recovery.db
+          --output /tmp/hetaira-reliability/recovery-report.json
+      - name: Million-message analysis scale gate
+        env:
+          ANALYSIS_COUNT: ${{ github.event_name == 'workflow_dispatch' && inputs.analysis_count || '1000000' }}
+        run: >-
+          python scripts/run_analysis_scale_gate.py
+          --count "$ANALYSIS_COUNT"
+          --batch-size 2000
+          --workdir /tmp/hetaira-reliability/analysis-scale
+          --output /tmp/hetaira-reliability/analysis-scale-report.json
+      - name: Upload reliability reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reliability-gate-reports-${{ github.run_id }}
+          path: /tmp/hetaira-reliability/*-report.json
+          if-no-files-found: error
+          retention-days: 30
