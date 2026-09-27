@@ -112,6 +112,82 @@ def test_morphology_entities_and_coreference_are_evidence_linked_and_provisional
     assert task["status"] == "disabled"
 
 
+def test_language_routing_preserves_mixed_spans_and_morphology_ambiguity(
+    db_session: Session, tmp_path: Path
+) -> None:
+    get_settings().object_store = tmp_path / "analysis-objects"
+    text = "Привет hello privet OpenAI fooБар `x = y + 1` замок."
+    payload = {
+        "id": "mixed-language-chat",
+        "name": "Смешанный язык",
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T10:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": text,
+            }
+        ],
+    }
+    source_path = tmp_path / "mixed-language.json"
+    source_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    corpus = Corpus(name="Смешанный язык", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with source_path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, source_path.name, "application/json", "telegram"
+    )
+
+    service = LinguisticAnalysisService(db_session)
+    run = service.create(corpus.id, include_local_parser=False)
+    message = db_session.scalar(select(Message).where(Message.external_id == "1"))
+    assert message is not None
+    hydrated = service.message_analysis(corpus.id, message.id, run_id=run.id)
+    routing = next(
+        item["value"] for item in hydrated["annotations"] if item["kind"] == "language_routing"
+    )
+    features = next(
+        item["value"]
+        for item in hydrated["annotations"]
+        if item["kind"] == "linguistic_features"
+    )
+
+    assert routing["policy_version"] == "language-routing-heuristic@0.1.0"
+    assert routing["message_route"] == "MIXED"
+    assert routing["language_id_status"] == "heuristic_only_not_validated"
+    assert routing["score_semantics"] == "rule_evidence_not_probability"
+    assert routing["route_counts"]["CODE"] == 1
+    for span in routing["spans"]:
+        start, end = span["start_codepoint"], span["end_codepoint"]
+        assert text[start:end] == span["text"]
+
+    tokens = {token["text"]: token for token in features["tokens"]}
+    assert tokens["Привет"]["language_route"]["route"] == "RUSSIAN"
+    assert tokens["Привет"]["morphology"]["status"] == "available"
+    assert tokens["hello"]["language_route"]["route"] == "ENGLISH"
+    assert tokens["hello"]["morphology"]["status"] == "unavailable"
+    assert tokens["privet"]["language_route"]["route"] == "TRANSLITERATED_RUSSIAN"
+    assert tokens["OpenAI"]["language_route"]["route"] == "NAME_OR_PRODUCT"
+    assert tokens["fooБар"]["language_route"]["route"] == "MIXED"
+    assert tokens["x"]["language_route"]["route"] == "CODE"
+    assert tokens["y"]["language_route"]["route"] == "CODE"
+
+    ambiguous = tokens["замок"]
+    morphology = ambiguous["morphology"]
+    assert morphology["policy_version"] == "pymorphy3-alternatives@0.1.0"
+    assert morphology["selection_rule"] == "highest_pymorphy_score_first_returned_analysis"
+    assert morphology["score_semantics"] == "pymorphy_rank_score_not_calibrated_probability"
+    assert morphology["selected_index"] == 0
+    assert len(morphology["alternatives"]) >= 2
+    assert morphology["alternatives"][0]["lemma"] == ambiguous["lemma"]
+    assert all(isinstance(item["score"], float) for item in morphology["alternatives"])
+    assert ambiguous["pos_mapping"] == "OpenCorpora→UD-style POS conversion baseline"
+
+
 def test_coreference_history_excludes_equal_timestamp_messages_across_batches(
     db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
