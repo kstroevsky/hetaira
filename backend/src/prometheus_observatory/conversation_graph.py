@@ -12,7 +12,7 @@ from typing import Any
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from .availability import NOT_APPLICABLE, feature_available_at, revision_availability
+from .availability import NOT_APPLICABLE, feature_available_at, revision_availability, utc
 from .codebooks import release_identity
 from .config import get_settings
 from .execution_provenance import ExecutionProvenanceService
@@ -591,6 +591,23 @@ class ConversationGraphService:
         }
         units = {judgment.unit_id for judgment in judgments}
         statuses = Counter((judgment.task, judgment.status) for judgment in judgments)
+        unknown_judgment_ids: list[str] = []
+        reference_times: list[datetime] = []
+        for judgment in judgments:
+            submitted_at = utc(judgment.submitted_at)
+            if submitted_at is None:
+                unknown_judgment_ids.append(judgment.id)
+                continue
+            created_at = utc(judgment.created_at)
+            reference_times.append(max(submitted_at, created_at or submitted_at))
+        reference_times.extend(
+            value
+            for value in (
+                *(utc(link.created_at) for link in links),
+                *(utc(annotation.created_at) for annotation in annotation_by_id.values()),
+            )
+            if value is not None
+        )
         return {
             "schema": "hetaira.conversation-graph-evaluation.v1",
             "annotation_set_id": annotation_set.id,
@@ -613,6 +630,18 @@ class ConversationGraphService:
                 "ece": None,
                 "brier": None,
                 "reason": "no calibrated probabilistic task model",
+            },
+            "reference_availability": {
+                "availability_status": "KNOWN" if not unknown_judgment_ids else "UNKNOWN",
+                "max_input_available_at": (
+                    max(reference_times).isoformat()
+                    if reference_times and not unknown_judgment_ids
+                    else None
+                ),
+                "unknown_judgment_ids": unknown_judgment_ids,
+                "computed_at": datetime.now(UTC).isoformat(),
+                "predictive_eligible": False,
+                "reason": "human_reference_is_evaluation_evidence_not_historical_model_input",
             },
             "status": "single_human_provisional",
         }
@@ -1507,19 +1536,26 @@ class ConversationGraphService:
     def _review_map(self, annotation_ids: list[str]) -> dict[str, dict[str, Any]]:
         if not annotation_ids:
             return {}
-        return {
-            review.annotation_id: {
+        reviews: dict[str, dict[str, Any]] = {}
+        for review in self.session.scalars(
+            select(AnnotationReview)
+            .where(AnnotationReview.annotation_id.in_(annotation_ids))
+            .order_by(AnnotationReview.created_at)
+        ):
+            reviewed_at = utc(review.reviewed_at)
+            created_at = utc(review.created_at)
+            if reviewed_at is None:
+                raise ValueError(f"annotation review {review.id} is missing reviewed_at")
+            available_at = max(reviewed_at, created_at or reviewed_at)
+            reviews[review.annotation_id] = {
                 "id": review.id,
                 "decision": review.decision,
                 "reviewer": review.reviewer,
-                "rationale": review.rationale,
+                "reviewed_at": reviewed_at.isoformat(),
+                "available_at": available_at.isoformat(),
+                "availability_basis": "human_review_event_and_system_observation",
             }
-            for review in self.session.scalars(
-                select(AnnotationReview)
-                .where(AnnotationReview.annotation_id.in_(annotation_ids))
-                .order_by(AnnotationReview.created_at)
-            )
-        }
+        return reviews
 
     def _graph_run(self, corpus_id: str, run_id: str | None) -> AnalysisRun:
         statement = (

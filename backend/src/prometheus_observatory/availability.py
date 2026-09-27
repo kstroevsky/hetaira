@@ -52,6 +52,18 @@ class AsOfSnapshot:
     revision_ids: list[str]
 
 
+@dataclass(frozen=True)
+class SnapshotAvailability:
+    snapshot_id: str
+    input_availability_status: str
+    max_input_available_at: datetime | None
+    support_start_at: datetime | None
+    support_end_at: datetime | None
+    retrospective_observed_by: datetime | None
+    revision_ids: list[str]
+    unknown_revision_ids: list[str]
+
+
 def revision_availability(session: Session, revision_id: str) -> RevisionAvailability:
     row = session.execute(
         select(MessageRevision, Message, Conversation)
@@ -234,6 +246,112 @@ def snapshot_as_of(
         max_input_available_at=max(inputs),
         revision_ids=[revision.id for _message, revision in resolved_rows],
     )
+
+
+def snapshot_availability(session: Session, snapshot_id: str) -> SnapshotAvailability:
+    snapshot = session.get(CorpusSnapshot, snapshot_id)
+    if snapshot is None:
+        raise LookupError("corpus snapshot not found")
+    rows = list(
+        session.execute(
+            select(Message, MessageRevision, Conversation)
+            .join(
+                SnapshotMessageRevision,
+                SnapshotMessageRevision.message_id == Message.id,
+            )
+            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
+            .order_by(Message.resolved_timestamp, Message.id)
+        )
+    )
+    if not rows:
+        return SnapshotAvailability(
+            snapshot_id=snapshot.id,
+            input_availability_status=KNOWN,
+            max_input_available_at=None,
+            support_start_at=None,
+            support_end_at=None,
+            retrospective_observed_by=utc(snapshot.created_at),
+            revision_ids=[],
+            unknown_revision_ids=[],
+        )
+    availabilities = [
+        _revision_availability(revision, message, conversation)
+        for message, revision, conversation in rows
+    ]
+    unknown = [item.revision_id for item in availabilities if item.status != KNOWN]
+    exact_inputs = [
+        item.evidence_available_at
+        for item in availabilities
+        if item.evidence_available_at is not None
+    ]
+    observed_bounds = [item.upper_bound_at for item in availabilities if item.upper_bound_at]
+    support = [item.event_at for item in availabilities]
+    return SnapshotAvailability(
+        snapshot_id=snapshot.id,
+        input_availability_status=KNOWN if not unknown else UNKNOWN,
+        max_input_available_at=max(exact_inputs) if not unknown and exact_inputs else None,
+        support_start_at=min(support),
+        support_end_at=max(support),
+        retrospective_observed_by=(
+            max(observed_bounds) if observed_bounds else utc(snapshot.created_at)
+        ),
+        revision_ids=[item.revision_id for item in availabilities],
+        unknown_revision_ids=unknown,
+    )
+
+
+def retrospective_fit_scope(
+    availability: SnapshotAvailability,
+    *,
+    computed_at: datetime,
+    fit_applicable: bool = True,
+) -> dict[str, Any]:
+    fit_known = fit_applicable and availability.input_availability_status == KNOWN
+    return {
+        "mode": "RETROSPECTIVE_SNAPSHOT",
+        "prediction_time": None,
+        "input_availability_status": availability.input_availability_status,
+        "max_input_available_at": (
+            availability.max_input_available_at.isoformat()
+            if availability.max_input_available_at
+            else None
+        ),
+        "fit_availability_status": (
+            KNOWN
+            if fit_known
+            else NOT_APPLICABLE
+            if not fit_applicable
+            else UNKNOWN
+        ),
+        "max_fit_available_at": (
+            availability.max_input_available_at.isoformat()
+            if fit_known and availability.max_input_available_at
+            else None
+        ),
+        "support_start_at": (
+            availability.support_start_at.isoformat()
+            if availability.support_start_at
+            else None
+        ),
+        "support_end_at": (
+            availability.support_end_at.isoformat() if availability.support_end_at else None
+        ),
+        "computed_at": utc(computed_at).isoformat(),
+        "retrospective_observed_by": (
+            availability.retrospective_observed_by.isoformat()
+            if availability.retrospective_observed_by
+            else None
+        ),
+        "unknown_revision_ids": availability.unknown_revision_ids,
+        "predictive_eligible": False,
+        "predictive_reason": (
+            "full_snapshot_fit_uses_future_relative_to_earlier_events"
+            if fit_applicable
+            else "full_snapshot_dependency_uses_future_relative_to_earlier_events"
+        ),
+    }
 
 
 def feature_available_at(

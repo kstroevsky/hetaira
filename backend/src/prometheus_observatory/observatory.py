@@ -21,6 +21,7 @@ from sklearn.preprocessing import Normalizer
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, aliased
 
+from .availability import retrospective_fit_scope, snapshot_availability
 from .config import get_settings
 from .models import (
     AnalysisRun,
@@ -47,7 +48,7 @@ from .models import (
 )
 from .ontology import CausalStatus, EpistemicLevel, RunStatus
 
-ANALYSIS_VERSION = "observatory-overview@1.4.2"
+ANALYSIS_VERSION = "observatory-overview@1.5.0"
 WORD_PATTERN = re.compile(r"[а-яё]{4,}", re.IGNORECASE)
 RUSSIAN_STOPWORDS = {
     "более",
@@ -194,6 +195,7 @@ class ObservatoryBuilder:
         )
         if snapshot is None:
             raise ValueError("corpus has no snapshot")
+        source_availability = snapshot_availability(self.session, snapshot.id)
         fingerprint = hashlib.sha256(
             f"{snapshot.manifest_hash}:{ANALYSIS_VERSION}".encode()
         ).hexdigest()
@@ -237,6 +239,27 @@ class ObservatoryBuilder:
         )
         try:
             payloads, evidence = self._compute(corpus, snapshot, task)
+            computed_at = datetime.now(UTC)
+            fitted_scope = retrospective_fit_scope(
+                source_availability,
+                computed_at=computed_at,
+            )
+            aggregate_scope = retrospective_fit_scope(
+                source_availability,
+                computed_at=computed_at,
+                fit_applicable=False,
+            )
+            fitted_dimensions = {"network", "roles", "lexical_evolution", "semantic_themes"}
+            for dimension, payload in payloads.items():
+                if isinstance(payload, dict):
+                    payload["temporal_scope"] = (
+                        fitted_scope if dimension in fitted_dimensions else aggregate_scope
+                    )
+            run.configuration = {
+                **run.configuration,
+                "temporal_scope": aggregate_scope,
+                "snapshot_fit_temporal_scope": fitted_scope,
+            }
             results = self._persist_measurements(corpus, snapshot, run, payloads)
             findings = self._persist_findings(corpus, snapshot, run, results, payloads, evidence)
             artifact_payload = {
@@ -254,6 +277,8 @@ class ObservatoryBuilder:
                     "message_count": snapshot.message_count,
                     "created_at": snapshot.created_at.isoformat(),
                 },
+                "temporal_scope": aggregate_scope,
+                "snapshot_fit_temporal_scope": fitted_scope,
                 "dimensions": payloads,
                 "findings": findings,
                 "measurement_result_ids": {

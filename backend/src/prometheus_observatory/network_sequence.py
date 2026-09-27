@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, aliased
 
 from .analyzer import DeterministicAnalyzer
+from .availability import retrospective_fit_scope, snapshot_availability
 from .models import (
     AnalysisRun,
     AnalysisTask,
@@ -40,7 +41,7 @@ from .models import (
 )
 from .reasoning_graph import ReasoningGraphService
 
-ANALYSIS_VERSION = "network-sequence-dynamics@0.1.0"
+ANALYSIS_VERSION = "network-sequence-dynamics@0.2.0"
 
 
 class NetworkSequenceService:
@@ -58,6 +59,7 @@ class NetworkSequenceService:
         )
         if snapshot is None:
             raise LookupError("corpus snapshot not found")
+        source_availability = snapshot_availability(self.session, snapshot.id)
         foundation = self._latest_run(snapshot.id, "deterministic-foundation")
         if foundation is None:
             foundation = DeterministicAnalyzer(self.session).analyze(corpus_id)
@@ -119,11 +121,27 @@ class NetworkSequenceService:
         sequences = self._sequences(foundation.id)
         task.progress = 0.8
         hawkes = self._hawkes(messages)
+        computed_at = datetime.now(UTC)
+        fitted_scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+        )
+        aggregate_scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+            fit_applicable=False,
+        )
+        for component in (layers, hawkes):
+            component["temporal_scope"] = fitted_scope
+        for component in (motifs, sequences):
+            component["temporal_scope"] = aggregate_scope
         payload = {
             "schema": "hetaira.network-sequence-dynamics.v1",
             "analysis_version": ANALYSIS_VERSION,
             "corpus_id": corpus_id,
             "snapshot_id": snapshot.id,
+            "temporal_scope": aggregate_scope,
+            "snapshot_fit_temporal_scope": fitted_scope,
             "hawkes": hawkes,
             "multilayer_communities": layers,
             "network_motifs": motifs,
@@ -318,6 +336,14 @@ class NetworkSequenceService:
             "stance": {
                 "status": "unavailable",
                 "reason": "participant_target_stance_layer_not_yet_materialized",
+                "availability_status": "UNAVAILABLE",
+                "available_at": None,
+            },
+            "relationship_states": {
+                "status": "unavailable",
+                "reason": "relationship_state_history_not_yet_materialized",
+                "availability_status": "UNAVAILABLE",
+                "available_at": None,
             },
             "interpretation": "layer_disagreement_is_retained",
         }

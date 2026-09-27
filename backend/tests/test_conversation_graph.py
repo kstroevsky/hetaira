@@ -214,6 +214,19 @@ def test_machine_graph_proposal_accepts_human_review_without_becoming_gold(
 
     assert isinstance(review, AnnotationReview)
     assert annotation.status == "provisional"
+    graph = ConversationGraphService(db_session).graph(corpus.id, run_id=run.id)
+    reviewed_candidate = next(
+        candidate
+        for candidate in graph["response_candidates"]
+        if candidate["annotation_id"] == annotation.id
+    )
+    review_payload = reviewed_candidate["review"]
+    assert review_payload is not None
+    assert review_payload["reviewed_at"] is not None
+    assert review_payload["available_at"] >= review_payload["reviewed_at"]
+    assert review_payload["availability_basis"] == (
+        "human_review_event_and_system_observation"
+    )
 
 
 def test_conversation_graph_reference_uses_single_final_and_full_conversation_groups(
@@ -323,6 +336,9 @@ def test_frozen_single_human_reference_reports_endpoint_metrics(
     assert lexical["mean_reciprocal_rank"] == 1
     assert report["discourse"]["by_label"]["ACCEPTS"]["recall"] == 1
     assert report["calibration"]["ece"] is None
+    assert report["reference_availability"]["availability_status"] == "KNOWN"
+    assert report["reference_availability"]["max_input_available_at"] is not None
+    assert report["reference_availability"]["predictive_eligible"] is False
 
 
 def test_graph_records_empty_and_missing_context_without_crossing_time_horizon(

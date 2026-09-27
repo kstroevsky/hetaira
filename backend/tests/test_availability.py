@@ -10,11 +10,13 @@ from sqlalchemy.orm import Session
 from prometheus_observatory.availability import (
     KNOWN,
     UNKNOWN,
+    retrospective_fit_scope,
     revision_availability,
     snapshot_as_of,
+    snapshot_availability,
 )
 from prometheus_observatory.importers import ImportService
-from prometheus_observatory.models import Corpus, MessageRevision
+from prometheus_observatory.models import Corpus, CorpusSnapshot, MessageRevision
 from prometheus_observatory.object_store import ContentAddressedStore
 
 
@@ -99,6 +101,25 @@ def test_source_without_edit_evidence_does_not_backdate_exported_text(
     assert availability.lower_bound_at == availability.event_at
     assert availability.upper_bound_at is not None
     assert availability.basis == "source_revision_time_not_observable"
+
+    snapshot = db_session.scalar(
+        select(CorpusSnapshot).where(CorpusSnapshot.corpus_id == corpus.id)
+    )
+    assert snapshot is not None
+    snapshot_source = snapshot_availability(db_session, snapshot.id)
+    scope = retrospective_fit_scope(
+        snapshot_source,
+        computed_at=datetime(2026, 2, 1, tzinfo=UTC),
+    )
+
+    assert snapshot_source.input_availability_status == UNKNOWN
+    assert snapshot_source.max_input_available_at is None
+    assert snapshot_source.retrospective_observed_by is not None
+    assert snapshot_source.unknown_revision_ids == [revision.id]
+    assert scope["input_availability_status"] == UNKNOWN
+    assert scope["fit_availability_status"] == UNKNOWN
+    assert scope["retrospective_observed_by"] is not None
+    assert scope["predictive_eligible"] is False
 
 
 def test_as_of_snapshot_uses_captured_prior_revision_instead_of_later_edit(

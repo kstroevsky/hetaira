@@ -49,6 +49,13 @@ def test_observatory_persists_multidimensional_snapshot_and_reuses_fingerprint(
         "data_quality",
     }
     assert first.payload["epistemic_status"] == "descriptive_provisional"
+    assert first.payload["temporal_scope"]["mode"] == "RETROSPECTIVE_SNAPSHOT"
+    assert first.payload["temporal_scope"]["fit_availability_status"] == "NOT_APPLICABLE"
+    assert first.payload["snapshot_fit_temporal_scope"]["fit_availability_status"] == "KNOWN"
+    assert first.payload["snapshot_fit_temporal_scope"]["predictive_eligible"] is False
+    assert first.payload["dimensions"]["network"]["temporal_scope"] == (
+        first.payload["snapshot_fit_temporal_scope"]
+    )
     assert first.payload["dimensions"]["health_primitives"]["aggregate_score"] is None
     displayed_names = {
         item["participant"]
