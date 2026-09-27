@@ -1470,31 +1470,44 @@ class RecoveryLabService:
         actors = [f"actor_{index}" for index in range(count)]
         truth = {actor: int(index >= count // 2) for index, actor in enumerate(actors)}
         dropout = float(scenario.observation_process.get("actor_dropout_probability", 0.0))
-        observed = [actor for actor in actors if rng.random() >= dropout]
-        if len(observed) < 2:
+        names = {actor: actor for actor in actors}
+
+        def simulate_month() -> tuple[list[str], dict[str, Any]]:
+            observed = [actor for actor in actors if rng.random() >= dropout]
+            if len(observed) < 2:
+                return observed, {
+                    "status": "unavailable",
+                    "reason": "fewer_than_two_observed_actors_after_churn",
+                    "communities": [],
+                }
+            edges: list[tuple[str, str, float]] = []
+            for left_index, left in enumerate(observed):
+                for right in observed[left_index + 1 :]:
+                    mean = (
+                        float(dgp["within_weight_mean"])
+                        if truth[left] == truth[right]
+                        else float(dgp["between_weight_mean"])
+                    )
+                    weight = float(rng.poisson(mean))
+                    if weight > 0:
+                        edges.append((left, right, weight))
+            return observed, NetworkSequenceService._communities(edges, names)
+
+        observed, result = simulate_month()
+        next_observed, next_result = simulate_month()
+        unavailable = next(
+            (
+                item
+                for item in (result, next_result)
+                if item["status"] != "available"
+            ),
+            None,
+        )
+        if unavailable is not None:
             return {
                 "seed": seed,
                 "status": "unavailable",
-                "reason": "fewer_than_two_observed_actors_after_churn",
-                "metrics": {},
-            }
-        edges: list[tuple[str, str, float]] = []
-        for left_index, left in enumerate(observed):
-            for right in observed[left_index + 1 :]:
-                mean = (
-                    float(dgp["within_weight_mean"])
-                    if truth[left] == truth[right]
-                    else float(dgp["between_weight_mean"])
-                )
-                weight = float(rng.poisson(mean))
-                if weight > 0:
-                    edges.append((left, right, weight))
-        result = NetworkSequenceService._communities(edges, {actor: actor for actor in actors})
-        if result["status"] != "available":
-            return {
-                "seed": seed,
-                "status": "unavailable",
-                "reason": result.get("reason"),
+                "reason": unavailable.get("reason"),
                 "metrics": {},
             }
         inferred: dict[str, int] = {}
@@ -1505,6 +1518,33 @@ class RecoveryLabService:
         true_labels = [truth[actor] for actor in shared]
         predicted_labels = [inferred[actor] for actor in shared]
         alignment = _align_labels(true_labels, predicted_labels)
+        lineage = NetworkSequenceService._community_lineage(
+            [
+                {"month": "2026-01", **result},
+                {"month": "2026-02", **next_result},
+            ]
+        )
+        transition = lineage["transitions"][0]
+        previous_lineage = {
+            actor: community["lineage_id"]
+            for community in transition["previous_communities"]
+            for actor in community["members"]
+        }
+        current_lineage = {
+            actor: community["lineage_id"]
+            for community in transition["current_communities"]
+            for actor in community["members"]
+        }
+        persistent_actors = sorted(set(previous_lineage) & set(current_lineage))
+        lineage_accuracy = (
+            sum(previous_lineage[actor] == current_lineage[actor] for actor in persistent_actors)
+            / len(persistent_actors)
+            if persistent_actors
+            else None
+        )
+        ambiguous_events = [
+            event for event in lineage["events"] if event["type"] == "ambiguous_lineage"
+        ]
         return {
             "seed": seed,
             "status": "available",
@@ -1513,8 +1553,20 @@ class RecoveryLabService:
                 "community_recovery_accuracy": alignment["accuracy"],
                 "adjusted_rand_index": float(adjusted_rand_score(true_labels, predicted_labels)),
                 "observed_actor_fraction": len(shared) / len(actors),
+                "lineage_actor_continuity_accuracy": lineage_accuracy,
+                "lineage_ambiguity_event_count": float(len(ambiguous_events)),
+                "lineage_persistent_actor_count": float(len(persistent_actors)),
+                "next_observed_actor_fraction": len(next_observed) / len(actors),
             },
             "label_alignment": alignment,
+            "lineage_recovery": {
+                "status": "available",
+                "truth": "stable_two_community_identity_across_adjacent_months_under_actor_churn",
+                "persistent_actor_count": len(persistent_actors),
+                "actor_continuity_accuracy": lineage_accuracy,
+                "ambiguity_event_count": len(ambiguous_events),
+                "lineage": lineage,
+            },
         }
 
     @staticmethod

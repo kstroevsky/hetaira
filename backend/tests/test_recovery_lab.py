@@ -180,6 +180,15 @@ def test_null_and_community_recovery_keep_family_and_label_metrics(db_session: S
     assert 0 <= community.metrics["community_recovery_accuracy_mean"] <= 1
     assert -1 <= community.metrics["adjusted_rand_index_mean"] <= 1
     assert community.metrics["observed_actor_fraction_mean"] <= 1
+    assert community.metrics["lineage_actor_continuity_accuracy_n"] > 0
+    assert 0 <= community.metrics["lineage_actor_continuity_accuracy_mean"] <= 1
+    assert community.metrics["lineage_persistent_actor_count_mean"] > 0
+    community_payload = service.report_payload(community)
+    outcomes = community_payload["scenarios"][0]["result_summary"]["repetition_outcomes"]
+    assert any(
+        item.get("lineage_recovery", {}).get("status") == "available"
+        for item in outcomes
+    )
 
 
 def test_contract_freeze_separates_development_from_one_time_held_out_evaluation(
