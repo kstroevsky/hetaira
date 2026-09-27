@@ -660,6 +660,190 @@ class PropositionMention(Base, Timestamped):
     language: Mapped[str] = mapped_column(String(16), default="ru")
 
 
+class ConceptMention(Base, Timestamped):
+    __tablename__ = "concept_mentions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="RESTRICT"), index=True
+    )
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("analysis_runs.id", ondelete="RESTRICT"), index=True
+    )
+    source_annotation_id: Mapped[str | None] = mapped_column(
+        ForeignKey("annotations.id", ondelete="RESTRICT"), index=True
+    )
+    message_id: Mapped[str] = mapped_column(
+        ForeignKey("messages.id", ondelete="RESTRICT"), index=True
+    )
+    revision_id: Mapped[str] = mapped_column(
+        ForeignKey("message_revisions.id", ondelete="RESTRICT"), index=True
+    )
+    start_codepoint: Mapped[int] = mapped_column(Integer)
+    end_codepoint: Mapped[int] = mapped_column(Integer)
+    exact_text: Mapped[str] = mapped_column(Text)
+    exact_text_hash: Mapped[str] = mapped_column(String(64), index=True)
+    normalized_text: Mapped[str] = mapped_column(Text)
+    mention_kind: Mapped[str] = mapped_column(String(40), index=True)
+    language: Mapped[str] = mapped_column(String(16), default="ru")
+    producer: Mapped[str] = mapped_column(String(160))
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+
+
+class SemanticIdentityCandidate(Base, Timestamped):
+    __tablename__ = "semantic_identity_candidates"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("analysis_runs.id", ondelete="RESTRICT"), index=True
+    )
+    source_scope: Mapped[str] = mapped_column(String(32), index=True)
+    source_id: Mapped[str] = mapped_column(String(36), index=True)
+    target_scope: Mapped[str] = mapped_column(String(32), index=True)
+    target_id: Mapped[str] = mapped_column(String(36), index=True)
+    lexical_signal: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    lemma_signal: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    entity_signal: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    srl_signal: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    encoder_signal: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    raw_similarity: Mapped[float | None] = mapped_column(Float)
+    calibrated_probability: Mapped[float | None] = mapped_column(Float)
+    score_semantics: Mapped[str] = mapped_column(String(120))
+    candidate_state: Mapped[str] = mapped_column(String(32), default="PROVISIONAL")
+    alternatives: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    __table_args__ = (
+        UniqueConstraint(
+            "run_id",
+            "source_scope",
+            "source_id",
+            "target_scope",
+            "target_id",
+            name="uq_semantic_identity_candidate_pair",
+        ),
+    )
+
+
+class SemanticIdentityReview(Base, Timestamped):
+    __tablename__ = "semantic_identity_reviews"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    candidate_id: Mapped[str] = mapped_column(
+        ForeignKey("semantic_identity_candidates.id", ondelete="RESTRICT"), index=True
+    )
+    review_sequence: Mapped[int] = mapped_column(Integer)
+    reviewer: Mapped[str] = mapped_column(String(240))
+    decision: Mapped[str] = mapped_column(String(24), index=True)
+    relation_type: Mapped[str | None] = mapped_column(String(40), index=True)
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    reviewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    __table_args__ = (
+        UniqueConstraint(
+            "candidate_id", "review_sequence", name="uq_semantic_identity_review_sequence"
+        ),
+    )
+
+
+class ConceptCluster(Base, Timestamped):
+    __tablename__ = "concept_clusters"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("analysis_runs.id", ondelete="RESTRICT"), index=True
+    )
+    cluster_key: Mapped[str] = mapped_column(String(64), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    predecessor_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    decision_type: Mapped[str] = mapped_column(String(24), default="CREATE")
+    identity_level: Mapped[str] = mapped_column(String(48), index=True)
+    identity_key_version: Mapped[str] = mapped_column(String(64))
+    validation_status: Mapped[str] = mapped_column(String(32), default="UNEVALUATED")
+    validation_evidence: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(24), default="ACTIVE", index=True)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    __table_args__ = (
+        UniqueConstraint("cluster_key", "version", name="uq_concept_cluster_version"),
+    )
+
+
+class ConceptClusterMembership(Base, Timestamped):
+    __tablename__ = "concept_cluster_memberships"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    cluster_id: Mapped[str] = mapped_column(
+        ForeignKey("concept_clusters.id", ondelete="RESTRICT"), index=True
+    )
+    mention_id: Mapped[str] = mapped_column(
+        ForeignKey("concept_mentions.id", ondelete="RESTRICT"), index=True
+    )
+    membership_basis: Mapped[str] = mapped_column(String(48))
+    exact_identity_key: Mapped[str | None] = mapped_column(String(64), index=True)
+    review_id: Mapped[str | None] = mapped_column(
+        ForeignKey("semantic_identity_reviews.id", ondelete="RESTRICT"), index=True
+    )
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    __table_args__ = (
+        UniqueConstraint("cluster_id", "mention_id", name="uq_concept_cluster_membership"),
+    )
+
+
+class PropositionCluster(Base, Timestamped):
+    __tablename__ = "proposition_clusters"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("analysis_runs.id", ondelete="RESTRICT"), index=True
+    )
+    cluster_key: Mapped[str] = mapped_column(String(64), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    predecessor_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    decision_type: Mapped[str] = mapped_column(String(24), default="CREATE")
+    identity_level: Mapped[str] = mapped_column(String(48), index=True)
+    identity_key_version: Mapped[str] = mapped_column(String(64))
+    validation_status: Mapped[str] = mapped_column(String(32), default="UNEVALUATED")
+    validation_evidence: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(24), default="ACTIVE", index=True)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    __table_args__ = (
+        UniqueConstraint("cluster_key", "version", name="uq_proposition_cluster_version"),
+    )
+
+
+class PropositionClusterMembership(Base, Timestamped):
+    __tablename__ = "proposition_cluster_memberships"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    cluster_id: Mapped[str] = mapped_column(
+        ForeignKey("proposition_clusters.id", ondelete="RESTRICT"), index=True
+    )
+    proposition_id: Mapped[str] = mapped_column(
+        ForeignKey("proposition_mentions.id", ondelete="RESTRICT"), index=True
+    )
+    membership_basis: Mapped[str] = mapped_column(String(48))
+    exact_identity_key: Mapped[str | None] = mapped_column(String(64), index=True)
+    review_id: Mapped[str | None] = mapped_column(
+        ForeignKey("semantic_identity_reviews.id", ondelete="RESTRICT"), index=True
+    )
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    __table_args__ = (
+        UniqueConstraint("cluster_id", "proposition_id", name="uq_proposition_cluster_membership"),
+    )
+
+
+class SemanticIdentityRelation(Base, Timestamped):
+    __tablename__ = "semantic_identity_relations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("analysis_runs.id", ondelete="RESTRICT"), index=True
+    )
+    source_scope: Mapped[str] = mapped_column(String(32), index=True)
+    source_id: Mapped[str] = mapped_column(String(36), index=True)
+    target_scope: Mapped[str] = mapped_column(String(32), index=True)
+    target_id: Mapped[str] = mapped_column(String(36), index=True)
+    relation_type: Mapped[str] = mapped_column(String(40), index=True)
+    identity_level: Mapped[str] = mapped_column(String(48))
+    review_id: Mapped[str | None] = mapped_column(
+        ForeignKey("semantic_identity_reviews.id", ondelete="RESTRICT"), index=True
+    )
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+
+
 class PropositionRelation(Base, Timestamped):
     __tablename__ = "proposition_relations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -1313,6 +1497,14 @@ IMMUTABLE_MODELS = (
     RecoveryReport,
     SpecificationFamily,
     SpecificationEvaluation,
+    ConceptMention,
+    SemanticIdentityCandidate,
+    SemanticIdentityReview,
+    ConceptCluster,
+    ConceptClusterMembership,
+    PropositionCluster,
+    PropositionClusterMembership,
+    SemanticIdentityRelation,
 )
 
 
