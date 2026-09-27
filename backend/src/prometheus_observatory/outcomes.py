@@ -1,0 +1,1206 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from collections import defaultdict
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import and_, func, select
+from sqlalchemy.orm import Session
+
+from .models import (
+    AnalysisRun,
+    AnalysisTask,
+    Annotation,
+    Corpus,
+    CorpusSnapshot,
+    EpisodeGoal,
+    Message,
+    MessageRevision,
+    OutcomeEvent,
+    OutcomeObject,
+    OutcomeParticipant,
+    Participant,
+    PropositionMention,
+    SegmentationEpisode,
+    SegmentationMembership,
+    SegmentationRun,
+    SnapshotMessageRevision,
+    Span,
+    new_id,
+)
+from .segmentation import SnapshotSegmentationService
+from .semantic_identity import SemanticIdentityService
+from .validity import provisional_validity_report
+
+ANALYSIS_VERSION = "outcome-events@0.1.0"
+RUN_TYPE = "outcome-events"
+
+OUTCOME_VOCABULARY: dict[str, tuple[str, ...]] = {
+    "QUESTION": ("open", "answered", "partially_answered", "abandoned"),
+    "PROPOSAL": ("proposed", "discussed", "accepted", "rejected", "superseded"),
+    "DECISION": ("reached", "reversed"),
+    "COMMITMENT": ("made", "completed", "failed", "unknown"),
+    "DISAGREEMENT": ("unresolved", "repaired", "converged"),
+}
+
+DISCOVERY_LABELS = {
+    "QUESTION": ("QUESTION", "open"),
+    "PROPOSE": ("PROPOSAL", "proposed"),
+    "COMMIT": ("COMMITMENT", "made"),
+    "DISAGREE": ("DISAGREEMENT", "unresolved"),
+}
+
+EPISODE_GOALS = {
+    "brainstorming",
+    "decision",
+    "planning",
+    "technical_debugging",
+    "learning",
+    "social_bonding",
+    "support",
+    "negotiation",
+}
+
+REVIEW_STATES = {"PROVISIONAL", "CONFIRMED", "DISPUTED", "REJECTED", "ABSTAIN"}
+GOAL_BASES = {"HUMAN_DECLARED", "PROVISIONALLY_INFERRED"}
+GOAL_ACTIONS = {"ADD", "END"}
+
+
+def _canonical_hash(value: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+class OutcomeService:
+    """Persist source-linked outcomes without turning missing evidence into state changes."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def create(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        segmentation_run_id: str | None = None,
+        foundation_run_id: str | None = None,
+        semantic_identity_run_id: str | None = None,
+    ) -> AnalysisRun:
+        corpus = self.session.get(Corpus, corpus_id)
+        if corpus is None:
+            raise LookupError("corpus not found")
+        snapshot = self._snapshot(corpus_id, snapshot_id)
+        segmentation = self._segmentation(corpus_id, snapshot, segmentation_run_id)
+        identity_run = self._dependency_run(
+            snapshot.id, "semantic-identity", semantic_identity_run_id
+        )
+        if identity_run is None:
+            raise ValueError("semantic identity run is required before outcome discovery")
+        pinned_foundation_id = identity_run.configuration.get("foundation_run_id")
+        if not isinstance(pinned_foundation_id, str):
+            raise ValueError("semantic identity run has no pinned foundation run")
+        if foundation_run_id is not None and foundation_run_id != pinned_foundation_id:
+            raise ValueError("foundation run must match the semantic identity dependency")
+        foundation_run = self._dependency_run(
+            snapshot.id,
+            "deterministic-foundation",
+            foundation_run_id or pinned_foundation_id,
+        )
+        if foundation_run is None:
+            raise ValueError("completed deterministic foundation run is required")
+
+        identity_map, identity_state_hash = self._identity_map(
+            corpus_id, identity_run.id
+        )
+        configuration = {
+            "analysis_version": ANALYSIS_VERSION,
+            "snapshot_manifest_hash": snapshot.manifest_hash,
+            "segmentation_run_id": segmentation.id,
+            "segmentation_fingerprint": segmentation.fingerprint,
+            "foundation_run_id": foundation_run.id,
+            "semantic_identity_run_id": identity_run.id,
+            "semantic_identity_state_hash": identity_state_hash,
+            "discovery_policy": {
+                "source": "deterministic_dialogue_act_candidates",
+                "labels": sorted(DISCOVERY_LABELS),
+                "definitive_outcome_labels": False,
+                "reply_or_silence_transitions": False,
+                "generic_conversation_goal_inheritance": False,
+            },
+        }
+        fingerprint = _canonical_hash({"snapshot_id": snapshot.id, **configuration})
+        existing = next(
+            (
+                run
+                for run in self.session.scalars(
+                    select(AnalysisRun)
+                    .where(
+                        AnalysisRun.snapshot_id == snapshot.id,
+                        AnalysisRun.run_type == RUN_TYPE,
+                        AnalysisRun.status == "completed",
+                    )
+                    .order_by(AnalysisRun.created_at.desc(), AnalysisRun.id.desc())
+                )
+                if run.configuration.get("fingerprint") == fingerprint
+            ),
+            None,
+        )
+        if existing is not None:
+            return existing
+
+        run = AnalysisRun(
+            id=new_id(),
+            snapshot_id=snapshot.id,
+            run_type=RUN_TYPE,
+            status="running",
+            progress=0,
+            configuration={**configuration, "fingerprint": fingerprint},
+            started_at=datetime.now(UTC),
+        )
+        task = AnalysisTask(
+            id=new_id(),
+            run_id=run.id,
+            task_key="outcome_candidate_discovery",
+            status="running",
+            progress=0,
+            idempotency_key=f"{RUN_TYPE}:{run.id}",
+            checkpoint={},
+        )
+        self.session.add_all([run, task])
+        self.session.flush()
+        try:
+            created = self._discover_candidates(
+                corpus,
+                run,
+                segmentation,
+                foundation_run,
+                identity_run,
+                identity_map,
+            )
+            task.status = "completed"
+            task.progress = 1
+            task.checkpoint = {"outcome_objects": created}
+            run.status = "completed"
+            run.progress = 1
+            run.completed_at = datetime.now(UTC)
+            self.session.commit()
+            return run
+        except Exception as error:
+            self.session.rollback()
+            failed = self.session.get(AnalysisRun, run.id)
+            if failed is not None:
+                failed.status = "failed"
+                failed.error = str(error)
+                self.session.commit()
+            raise
+
+    def create_manual_object(
+        self,
+        corpus_id: str,
+        *,
+        run_id: str,
+        object_type: str,
+        source_revision_id: str,
+        start_codepoint: int,
+        end_codepoint: int,
+        initial_status: str,
+        reviewer: str,
+        proposition_id: str | None = None,
+        participant_roles: list[dict[str, str]] | None = None,
+        occurred_at: datetime | None = None,
+        evidence: list[dict[str, Any]] | None = None,
+        alternatives: list[dict[str, Any]] | None = None,
+    ) -> OutcomeObject:
+        run = self._outcome_run(corpus_id, run_id)
+        object_type = object_type.upper()
+        self._validate_status(object_type, initial_status)
+        reviewer = reviewer.strip()
+        if not reviewer:
+            raise ValueError("reviewer is required for a human-declared outcome")
+        source = self._source_context(run, source_revision_id, start_codepoint, end_codepoint)
+        identity_run_id = str(run.configuration["semantic_identity_run_id"])
+        identity_map = self._frozen_identity_map(corpus_id, run, identity_run_id)
+        endpoint = self._endpoint(
+            object_type,
+            source["revision"],
+            start_codepoint,
+            end_codepoint,
+            proposition_id,
+            identity_map,
+        )
+        if object_type != "QUESTION" and endpoint["status"] != "AVAILABLE":
+            raise ValueError("non-question outcome requires an exact proposition endpoint")
+        observed_at = datetime.now(UTC)
+        review = {
+            "state": "CONFIRMED",
+            "reviewer": reviewer,
+            "reviewed_at": observed_at.isoformat(),
+            "human_reviewed": True,
+        }
+        object_payload = {
+            "corpus_id": corpus_id,
+            "snapshot_id": run.snapshot_id,
+            "discovery_run_id": run.id,
+            "semantic_identity_run_id": identity_run_id,
+            "segmentation_run_id": run.configuration["segmentation_run_id"],
+            "episode_id": source["membership"].episode_id,
+            "object_type": object_type,
+            "source_revision_id": source_revision_id,
+            "source_span": [start_codepoint, end_codepoint],
+            "endpoint": endpoint,
+            "review": review,
+        }
+        item = OutcomeObject(
+            id=new_id(),
+            corpus_id=corpus_id,
+            snapshot_id=run.snapshot_id,
+            discovery_run_id=run.id,
+            semantic_identity_run_id=identity_run_id,
+            segmentation_run_id=str(run.configuration["segmentation_run_id"]),
+            episode_id=source["membership"].episode_id,
+            object_type=object_type,
+            source_message_id=source["message"].id,
+            source_revision_id=source_revision_id,
+            source_annotation_id=None,
+            source_start_codepoint=start_codepoint,
+            source_end_codepoint=end_codepoint,
+            exact_text=source["exact_text"],
+            exact_text_hash=source["exact_text_hash"],
+            endpoint=endpoint,
+            producer="human-outcome-object@0.1.0",
+            discovery_basis="HUMAN_DECLARED",
+            record_status="REVIEWED",
+            review=review,
+            evidence=evidence or [],
+            alternatives=alternatives or [],
+            content_hash=_canonical_hash(object_payload),
+        )
+        self.session.add(item)
+        self.session.flush()
+        self._participants(
+            item,
+            source["message"],
+            participant_roles or [],
+            evidence=evidence or [],
+        )
+        self._append_event_row(
+            item,
+            status=initial_status,
+            episode_id=source["membership"].episode_id,
+            occurred_at=occurred_at or source["message"].resolved_timestamp,
+            observed_at=observed_at,
+            source_message_id=source["message"].id,
+            source_revision_id=source_revision_id,
+            actor_id=source["message"].sender_id,
+            endpoint=endpoint,
+            producer="human-outcome-review@0.1.0",
+            review=review,
+            evidence=evidence or [],
+            alternatives=alternatives or [],
+        )
+        self.session.commit()
+        return item
+
+    def append_event(
+        self,
+        outcome_object_id: str,
+        *,
+        status: str,
+        reviewer: str,
+        review_state: str = "CONFIRMED",
+        occurred_at: datetime | None = None,
+        source_revision_id: str | None = None,
+        proposition_id: str | None = None,
+        actor_id: str | None = None,
+        evidence: list[dict[str, Any]] | None = None,
+        alternatives: list[dict[str, Any]] | None = None,
+    ) -> OutcomeEvent:
+        item = self.session.get(OutcomeObject, outcome_object_id)
+        if item is None:
+            raise LookupError("outcome object not found")
+        self._validate_status(item.object_type, status)
+        review_state = review_state.upper()
+        if review_state not in REVIEW_STATES - {"PROVISIONAL"}:
+            raise ValueError("human outcome event requires a review decision")
+        reviewer = reviewer.strip()
+        if not reviewer:
+            raise ValueError("reviewer is required")
+        run = self._outcome_run(item.corpus_id, item.discovery_run_id)
+        observed_at = datetime.now(UTC)
+
+        source_message_id: str | None = None
+        episode_id = item.episode_id
+        event_actor_id = actor_id
+        if source_revision_id is not None:
+            revision = self.session.get(MessageRevision, source_revision_id)
+            if revision is None:
+                raise LookupError("event source revision not found")
+            membership = self.session.scalar(
+                select(SegmentationMembership).where(
+                    SegmentationMembership.segmentation_run_id == item.segmentation_run_id,
+                    SegmentationMembership.revision_id == revision.id,
+                )
+            )
+            if membership is None:
+                raise ValueError("event source revision is outside the pinned segmentation run")
+            message = self.session.get(Message, revision.message_id)
+            if message is None:
+                raise LookupError("event source message not found")
+            source_message_id = message.id
+            episode_id = membership.episode_id
+            occurred_at = occurred_at or message.resolved_timestamp
+            event_actor_id = event_actor_id or message.sender_id
+        elif occurred_at is None:
+            raise ValueError("occurred_at or source_revision_id is required for an outcome event")
+
+        if event_actor_id is not None:
+            self._require_participant(item.corpus_id, event_actor_id)
+        endpoint = item.endpoint
+        if proposition_id is not None:
+            identity_map = self._frozen_identity_map(
+                item.corpus_id, run, item.semantic_identity_run_id
+            )
+            endpoint = self._proposition_endpoint(proposition_id, identity_map)
+        review = {
+            "state": review_state,
+            "reviewer": reviewer,
+            "reviewed_at": observed_at.isoformat(),
+            "human_reviewed": True,
+        }
+        event = self._append_event_row(
+            item,
+            status=status,
+            episode_id=episode_id,
+            occurred_at=occurred_at,
+            observed_at=observed_at,
+            source_message_id=source_message_id,
+            source_revision_id=source_revision_id,
+            actor_id=event_actor_id,
+            endpoint=endpoint,
+            producer="human-outcome-review@0.1.0",
+            review=review,
+            evidence=evidence or [],
+            alternatives=alternatives or [],
+        )
+        self.session.commit()
+        return event
+
+    def append_episode_goal(
+        self,
+        episode_id: str,
+        *,
+        goal: str,
+        action: str,
+        basis: str,
+        reviewer: str | None = None,
+        occurred_at: datetime | None = None,
+        producer: str | None = None,
+        evidence: list[dict[str, Any]] | None = None,
+        alternatives: list[dict[str, Any]] | None = None,
+    ) -> EpisodeGoal:
+        episode = self.session.get(SegmentationEpisode, episode_id)
+        if episode is None:
+            raise LookupError("segmentation episode not found")
+        segmentation = self.session.get(SegmentationRun, episode.segmentation_run_id)
+        if segmentation is None:
+            raise LookupError("segmentation run not found")
+        snapshot = self.session.get(CorpusSnapshot, segmentation.snapshot_id)
+        if snapshot is None:
+            raise LookupError("corpus snapshot not found")
+
+        goal = goal.strip().lower()
+        if goal not in EPISODE_GOALS:
+            raise ValueError("unsupported episode goal")
+        action = action.upper()
+        if action not in GOAL_ACTIONS:
+            raise ValueError("episode goal action must be ADD or END")
+        basis = basis.upper()
+        if basis not in GOAL_BASES:
+            raise ValueError("unsupported episode goal basis")
+        evidence = evidence or []
+        reviewer = reviewer.strip() if reviewer else None
+        if basis == "HUMAN_DECLARED":
+            if not reviewer:
+                raise ValueError("human-declared episode goal requires a reviewer")
+            review_state = "CONFIRMED"
+            producer = producer or "human-episode-goal@0.1.0"
+        else:
+            if not producer or not producer.strip():
+                raise ValueError("provisionally inferred episode goal requires a producer")
+            if not evidence:
+                raise ValueError("provisionally inferred episode goal requires explicit evidence")
+            review_state = "PROVISIONAL"
+
+        existing = list(
+            self.session.scalars(
+                select(EpisodeGoal)
+                .where(EpisodeGoal.episode_id == episode.id)
+                .order_by(EpisodeGoal.sequence)
+            )
+        )
+        active_before = self._active_goal_set(existing)
+        if action == "END" and goal not in active_before[review_state]:
+            raise ValueError(
+                "cannot end an episode goal that is not active at the same review level"
+            )
+        sequence = (existing[-1].sequence if existing else 0) + 1
+        observed_at = datetime.now(UTC)
+        review = {
+            "state": review_state,
+            "reviewer": reviewer,
+            "reviewed_at": observed_at.isoformat() if reviewer else None,
+            "human_reviewed": basis == "HUMAN_DECLARED",
+        }
+        occurred_at = occurred_at or self._episode_start(episode.id)
+        payload = {
+            "episode_id": episode.id,
+            "sequence": sequence,
+            "goal": goal,
+            "action": action,
+            "basis": basis,
+            "occurred_at": occurred_at.isoformat(),
+            "observed_at": observed_at.isoformat(),
+            "producer": producer,
+            "review": review,
+            "evidence": evidence,
+            "alternatives": alternatives or [],
+        }
+        row = EpisodeGoal(
+            id=new_id(),
+            corpus_id=snapshot.corpus_id,
+            snapshot_id=snapshot.id,
+            segmentation_run_id=segmentation.id,
+            episode_id=episode.id,
+            sequence=sequence,
+            goal=goal,
+            action=action,
+            basis=basis,
+            occurred_at=occurred_at,
+            observed_at=observed_at,
+            producer=producer,
+            review=review,
+            evidence=evidence,
+            alternatives=alternatives or [],
+            content_hash=_canonical_hash(payload),
+        )
+        self.session.add(row)
+        self.session.commit()
+        return row
+
+    def payload(self, corpus_id: str, *, run_id: str | None = None) -> dict[str, Any]:
+        corpus = self.session.get(Corpus, corpus_id)
+        if corpus is None:
+            raise LookupError("corpus not found")
+        run = self._latest_outcome_run(corpus_id, run_id)
+        objects = list(
+            self.session.scalars(
+                select(OutcomeObject)
+                .where(OutcomeObject.discovery_run_id == run.id)
+                .order_by(OutcomeObject.created_at, OutcomeObject.id)
+            )
+        )
+        object_ids = [item.id for item in objects]
+        participants = list(
+            self.session.scalars(
+                select(OutcomeParticipant)
+                .where(OutcomeParticipant.outcome_object_id.in_(object_ids or [""]))
+                .order_by(OutcomeParticipant.created_at, OutcomeParticipant.id)
+            )
+        )
+        events = list(
+            self.session.scalars(
+                select(OutcomeEvent)
+                .where(OutcomeEvent.outcome_object_id.in_(object_ids or [""]))
+                .order_by(OutcomeEvent.outcome_object_id, OutcomeEvent.sequence)
+            )
+        )
+        participants_by_object: dict[str, list[OutcomeParticipant]] = defaultdict(list)
+        events_by_object: dict[str, list[OutcomeEvent]] = defaultdict(list)
+        for participant in participants:
+            participants_by_object[participant.outcome_object_id].append(participant)
+        for event in events:
+            events_by_object[event.outcome_object_id].append(event)
+
+        segmentation_run_id = str(run.configuration["segmentation_run_id"])
+        goals = list(
+            self.session.scalars(
+                select(EpisodeGoal)
+                .where(EpisodeGoal.segmentation_run_id == segmentation_run_id)
+                .order_by(EpisodeGoal.episode_id, EpisodeGoal.sequence)
+            )
+        )
+        goals_by_episode: dict[str, list[EpisodeGoal]] = defaultdict(list)
+        for goal in goals:
+            goals_by_episode[goal.episode_id].append(goal)
+        active_goals = {
+            episode_id: self._active_goal_payload(rows)
+            for episode_id, rows in goals_by_episode.items()
+        }
+        participant_rows = list(
+            self.session.scalars(
+                select(Participant)
+                .where(Participant.corpus_id == corpus_id)
+                .order_by(Participant.display_name, Participant.id)
+            )
+        )
+        return {
+            "schema": "hetaira.outcome-events.v1",
+            "analysis_version": ANALYSIS_VERSION,
+            "run": self._run_payload(run),
+            "validity_report": provisional_validity_report(
+                run_id=run.id,
+                execution_status=run.status,
+                sample_size=len(objects),
+                unavailable_reasons=[
+                    "outcome_endpoints_and_state_judgments_are_not_independently_validated",
+                    "deterministic_candidates_are_not_definitive_outcome_labels",
+                    "health_and_forecasting_consumers_remain_deferred",
+                ],
+            ),
+            "dependencies": {
+                "segmentation_run_id": segmentation_run_id,
+                "segmentation_fingerprint": run.configuration["segmentation_fingerprint"],
+                "foundation_run_id": run.configuration["foundation_run_id"],
+                "semantic_identity_run_id": run.configuration["semantic_identity_run_id"],
+                "semantic_identity_state_hash": run.configuration[
+                    "semantic_identity_state_hash"
+                ],
+            },
+            "outcome_vocabulary": {
+                key: list(values) for key, values in OUTCOME_VOCABULARY.items()
+            },
+            "participants": [
+                {"id": row.id, "display_name": row.display_name, "pseudonym": row.pseudonym}
+                for row in participant_rows
+            ],
+            "objects": [
+                self._object_payload(
+                    item,
+                    participants_by_object[item.id],
+                    events_by_object[item.id],
+                )
+                for item in objects
+            ],
+            "episode_goal_vocabulary": sorted(EPISODE_GOALS),
+            "episode_goals": [self._goal_payload(row) for row in goals],
+            "active_episode_goals": active_goals,
+            "guardrails": [
+                "a reply edge does not answer or resolve a question by itself",
+                "silence does not reject a proposal",
+                "ANSWERS and ACCEPTS discourse proposals never create definitive outcome events",
+                "proposal acceptance does not establish commitment completion",
+                "reopening and reversal append events; prior evidence is never rewritten",
+                "absence of a reviewed event remains UNKNOWN rather than a terminal status",
+                "generic conversation goals are never inherited as episode truth",
+            ],
+        }
+
+    def _discover_candidates(
+        self,
+        corpus: Corpus,
+        run: AnalysisRun,
+        segmentation: SegmentationRun,
+        foundation_run: AnalysisRun,
+        identity_run: AnalysisRun,
+        identity_map: dict[str, dict[str, Any] | None],
+    ) -> int:
+        proposition_by_span = {
+            proposition.span_id: proposition
+            for proposition in self.session.scalars(
+                select(PropositionMention)
+                .join(Annotation, Annotation.id == PropositionMention.annotation_id)
+                .where(Annotation.run_id == foundation_run.id)
+            )
+        }
+        rows = list(
+            self.session.execute(
+                select(Annotation, Span, MessageRevision, Message, SegmentationMembership)
+                .join(Span, Span.id == Annotation.object_id)
+                .join(MessageRevision, MessageRevision.id == Span.revision_id)
+                .join(Message, Message.id == MessageRevision.message_id)
+                .join(
+                    SegmentationMembership,
+                    and_(
+                        SegmentationMembership.segmentation_run_id == segmentation.id,
+                        SegmentationMembership.revision_id == MessageRevision.id,
+                    ),
+                )
+                .where(
+                    Annotation.run_id == foundation_run.id,
+                    Annotation.object_type == "span",
+                    Annotation.kind == "dialogue_act",
+                )
+                .order_by(
+                    Message.resolved_timestamp,
+                    Message.id,
+                    Span.start_codepoint,
+                    Annotation.id,
+                )
+            )
+        )
+        observed_at = datetime.now(UTC)
+        created = 0
+        for annotation, span, revision, message, membership in rows:
+            label = str(annotation.value.get("label", "")).upper()
+            mapping = DISCOVERY_LABELS.get(label)
+            if mapping is None:
+                continue
+            object_type, initial_status = mapping
+            proposition = proposition_by_span.get(span.id)
+            endpoint = self._endpoint(
+                object_type,
+                revision,
+                span.start_codepoint,
+                span.end_codepoint,
+                proposition.id if proposition is not None else None,
+                identity_map,
+            )
+            exact_text = revision.text[span.start_codepoint : span.end_codepoint]
+            exact_text_hash = hashlib.sha256(exact_text.encode()).hexdigest()
+            review = {
+                "state": "PROVISIONAL",
+                "reviewer": None,
+                "reviewed_at": None,
+                "human_reviewed": False,
+            }
+            evidence = [
+                *annotation.evidence,
+                {
+                    "object_type": "dialogue_act_annotation",
+                    "object_id": annotation.id,
+                    "label": label,
+                    "analysis_run_id": foundation_run.id,
+                },
+            ]
+            payload = {
+                "discovery_run_id": run.id,
+                "source_annotation_id": annotation.id,
+                "object_type": object_type,
+                "source_revision_id": revision.id,
+                "source_span": [span.start_codepoint, span.end_codepoint],
+                "endpoint": endpoint,
+            }
+            item = OutcomeObject(
+                id=new_id(),
+                corpus_id=corpus.id,
+                snapshot_id=run.snapshot_id,
+                discovery_run_id=run.id,
+                semantic_identity_run_id=identity_run.id,
+                segmentation_run_id=segmentation.id,
+                episode_id=membership.episode_id,
+                object_type=object_type,
+                source_message_id=message.id,
+                source_revision_id=revision.id,
+                source_annotation_id=annotation.id,
+                source_start_codepoint=span.start_codepoint,
+                source_end_codepoint=span.end_codepoint,
+                exact_text=exact_text,
+                exact_text_hash=exact_text_hash,
+                endpoint=endpoint,
+                producer=f"{ANALYSIS_VERSION}:deterministic-dialogue-act-candidate",
+                discovery_basis="DETERMINISTIC_PROPOSAL",
+                record_status="PROVISIONAL_CANDIDATE",
+                review=review,
+                evidence=evidence,
+                alternatives=annotation.alternatives,
+                content_hash=_canonical_hash(payload),
+            )
+            self.session.add(item)
+            self.session.flush()
+            self._participants(item, message, [], evidence=evidence)
+            self._append_event_row(
+                item,
+                status=initial_status,
+                episode_id=membership.episode_id,
+                occurred_at=message.resolved_timestamp,
+                observed_at=observed_at,
+                source_message_id=message.id,
+                source_revision_id=revision.id,
+                actor_id=message.sender_id,
+                endpoint=endpoint,
+                producer=f"{ANALYSIS_VERSION}:deterministic-dialogue-act-candidate",
+                review=review,
+                evidence=evidence,
+                alternatives=annotation.alternatives,
+            )
+            created += 1
+        return created
+
+    def _append_event_row(
+        self,
+        item: OutcomeObject,
+        *,
+        status: str,
+        episode_id: str,
+        occurred_at: datetime,
+        observed_at: datetime,
+        source_message_id: str | None,
+        source_revision_id: str | None,
+        actor_id: str | None,
+        endpoint: dict[str, Any],
+        producer: str,
+        review: dict[str, Any],
+        evidence: list[dict[str, Any]],
+        alternatives: list[dict[str, Any]],
+    ) -> OutcomeEvent:
+        self._validate_status(item.object_type, status)
+        sequence = (
+            self.session.scalar(
+                select(func.max(OutcomeEvent.sequence)).where(
+                    OutcomeEvent.outcome_object_id == item.id
+                )
+            )
+            or 0
+        ) + 1
+        payload = {
+            "outcome_object_id": item.id,
+            "sequence": sequence,
+            "episode_id": episode_id,
+            "status": status,
+            "observation_state": "OBSERVED",
+            "occurred_at": occurred_at.isoformat(),
+            "observed_at": observed_at.isoformat(),
+            "source_message_id": source_message_id,
+            "source_revision_id": source_revision_id,
+            "actor_id": actor_id,
+            "endpoint": endpoint,
+            "producer": producer,
+            "review": review,
+            "evidence": evidence,
+            "alternatives": alternatives,
+        }
+        event = OutcomeEvent(
+            id=new_id(),
+            outcome_object_id=item.id,
+            sequence=sequence,
+            episode_id=episode_id,
+            status=status,
+            observation_state="OBSERVED",
+            occurred_at=occurred_at,
+            observed_at=observed_at,
+            source_message_id=source_message_id,
+            source_revision_id=source_revision_id,
+            actor_id=actor_id,
+            endpoint=endpoint,
+            producer=producer,
+            review=review,
+            evidence=evidence,
+            alternatives=alternatives,
+            content_hash=_canonical_hash(payload),
+        )
+        self.session.add(event)
+        self.session.flush()
+        return event
+
+    def _participants(
+        self,
+        item: OutcomeObject,
+        source_message: Message,
+        participant_roles: list[dict[str, str]],
+        *,
+        evidence: list[dict[str, Any]],
+    ) -> None:
+        roles = {
+            (entry["participant_id"], entry.get("role", "PARTICIPANT").upper())
+            for entry in participant_roles
+        }
+        if source_message.sender_id:
+            roles.add((source_message.sender_id, "AUTHOR"))
+        for participant_id, role in sorted(roles):
+            self._require_participant(item.corpus_id, participant_id)
+            payload = {
+                "outcome_object_id": item.id,
+                "participant_id": participant_id,
+                "role": role,
+                "evidence": evidence,
+            }
+            self.session.add(
+                OutcomeParticipant(
+                    id=new_id(),
+                    outcome_object_id=item.id,
+                    participant_id=participant_id,
+                    role=role,
+                    evidence=evidence,
+                    content_hash=_canonical_hash(payload),
+                )
+            )
+
+    def _endpoint(
+        self,
+        object_type: str,
+        revision: MessageRevision,
+        start_codepoint: int,
+        end_codepoint: int,
+        proposition_id: str | None,
+        identity_map: dict[str, dict[str, Any] | None],
+    ) -> dict[str, Any]:
+        if object_type == "QUESTION":
+            text = revision.text[start_codepoint:end_codepoint]
+            exact_text_hash = hashlib.sha256(text.encode()).hexdigest()
+            return {
+                "status": "AVAILABLE",
+                "kind": "QUESTION_SPAN",
+                "question_key": _canonical_hash(
+                    {
+                        "revision_id": revision.id,
+                        "start_codepoint": start_codepoint,
+                        "end_codepoint": end_codepoint,
+                        "exact_text_hash": exact_text_hash,
+                    }
+                ),
+                "revision_id": revision.id,
+                "start_codepoint": start_codepoint,
+                "end_codepoint": end_codepoint,
+                "exact_text_hash": exact_text_hash,
+                "text": text,
+            }
+        if proposition_id is None:
+            return {
+                "status": "UNAVAILABLE",
+                "kind": "PROPOSITION",
+                "reason": "exact_proposition_endpoint_not_materialized",
+                "revision_id": revision.id,
+                "start_codepoint": start_codepoint,
+                "end_codepoint": end_codepoint,
+            }
+        return self._proposition_endpoint(proposition_id, identity_map)
+
+    def _proposition_endpoint(
+        self,
+        proposition_id: str,
+        identity_map: dict[str, dict[str, Any] | None],
+    ) -> dict[str, Any]:
+        proposition = self.session.get(PropositionMention, proposition_id)
+        if proposition is None:
+            raise LookupError("proposition endpoint not found")
+        identity = identity_map.get(proposition.id)
+        comparison_key = (
+            f"cluster:{identity['cluster_id']}:v{identity['cluster_version']}"
+            if identity is not None and identity.get("cluster_id")
+            else f"proposition:{proposition.id}"
+        )
+        return {
+            "status": "AVAILABLE",
+            "kind": "PROPOSITION",
+            "proposition_id": proposition.id,
+            "text": proposition.normalized_text,
+            "comparison_key": comparison_key,
+            "comparison_basis": (
+                identity["identity_level"]
+                if identity is not None
+                else "EXACT_PROPOSITION_MENTION"
+            ),
+            "identity_reference": identity,
+        }
+
+    def _identity_map(
+        self, corpus_id: str, identity_run_id: str
+    ) -> tuple[dict[str, dict[str, Any] | None], str]:
+        payload = SemanticIdentityService(self.session).payload(corpus_id, run_id=identity_run_id)
+        identity_map = {
+            item["id"]: item.get("identity_reference")
+            for item in payload["proposition_mentions"]
+        }
+        return identity_map, _canonical_hash(identity_map)
+
+    def _frozen_identity_map(
+        self,
+        corpus_id: str,
+        outcome_run: AnalysisRun,
+        identity_run_id: str,
+    ) -> dict[str, dict[str, Any] | None]:
+        identity_map, state_hash = self._identity_map(corpus_id, identity_run_id)
+        if state_hash != outcome_run.configuration.get("semantic_identity_state_hash"):
+            raise ValueError(
+                "semantic identity changed after this outcome run; create a new outcome run "
+                "before adding a new endpoint"
+            )
+        return identity_map
+
+    def _object_payload(
+        self,
+        item: OutcomeObject,
+        participants: list[OutcomeParticipant],
+        events: list[OutcomeEvent],
+    ) -> dict[str, Any]:
+        confirmed = [event for event in events if event.review.get("state") == "CONFIRMED"]
+        disputed = [event for event in events if event.review.get("state") == "DISPUTED"]
+        candidate = [
+            event
+            for event in events
+            if event.review.get("state") in {"PROVISIONAL", "DISPUTED"}
+        ]
+        latest_confirmed = confirmed[-1] if confirmed else None
+        latest_candidate = candidate[-1] if candidate else None
+        return {
+            "id": item.id,
+            "object_type": item.object_type,
+            "episode_id": item.episode_id,
+            "segmentation_run_id": item.segmentation_run_id,
+            "source": {
+                "message_id": item.source_message_id,
+                "revision_id": item.source_revision_id,
+                "annotation_id": item.source_annotation_id,
+                "start_codepoint": item.source_start_codepoint,
+                "end_codepoint": item.source_end_codepoint,
+                "exact_text": item.exact_text,
+                "exact_text_hash": item.exact_text_hash,
+            },
+            "endpoint": item.endpoint,
+            "producer": item.producer,
+            "discovery_basis": item.discovery_basis,
+            "record_status": item.record_status,
+            "review": item.review,
+            "evidence": item.evidence,
+            "alternatives": item.alternatives,
+            "participants": [
+                {
+                    "participant_id": participant.participant_id,
+                    "role": participant.role,
+                    "evidence": participant.evidence,
+                }
+                for participant in participants
+            ],
+            "accepted_status": latest_confirmed.status if latest_confirmed else None,
+            "candidate_status": latest_candidate.status if latest_candidate else None,
+            "reviewed_outcome_observation": {
+                "state": "OBSERVED" if latest_confirmed is not None else "UNKNOWN",
+                "latest_confirmed_event_id": latest_confirmed.id if latest_confirmed else None,
+                "missing_evidence_does_not_imply_status": True,
+            },
+            "disputed_event_ids": [event.id for event in disputed],
+            "events": [self._event_payload(event) for event in events],
+        }
+
+    @staticmethod
+    def _event_payload(event: OutcomeEvent) -> dict[str, Any]:
+        return {
+            "id": event.id,
+            "sequence": event.sequence,
+            "episode_id": event.episode_id,
+            "status": event.status,
+            "observation_state": event.observation_state,
+            "occurred_at": event.occurred_at.isoformat(),
+            "observed_at": event.observed_at.isoformat(),
+            "source_message_id": event.source_message_id,
+            "source_revision_id": event.source_revision_id,
+            "actor_id": event.actor_id,
+            "endpoint": event.endpoint,
+            "producer": event.producer,
+            "review": event.review,
+            "evidence": event.evidence,
+            "alternatives": event.alternatives,
+        }
+
+    @staticmethod
+    def _goal_payload(row: EpisodeGoal) -> dict[str, Any]:
+        return {
+            "id": row.id,
+            "episode_id": row.episode_id,
+            "sequence": row.sequence,
+            "goal": row.goal,
+            "action": row.action,
+            "basis": row.basis,
+            "occurred_at": row.occurred_at.isoformat(),
+            "observed_at": row.observed_at.isoformat(),
+            "producer": row.producer,
+            "review": row.review,
+            "evidence": row.evidence,
+            "alternatives": row.alternatives,
+        }
+
+    def _active_goal_payload(self, rows: list[EpisodeGoal]) -> dict[str, list[str]]:
+        active = self._active_goal_set(rows)
+        return {
+            "human_declared": sorted(active["CONFIRMED"]),
+            "provisionally_inferred": sorted(active["PROVISIONAL"]),
+        }
+
+    @staticmethod
+    def _active_goal_set(rows: list[EpisodeGoal]) -> dict[str, set[str]]:
+        active = {"CONFIRMED": set(), "PROVISIONAL": set()}
+        for row in rows:
+            state = str(row.review.get("state"))
+            if state not in active:
+                continue
+            if row.action == "ADD":
+                active[state].add(row.goal)
+            elif row.action == "END":
+                active[state].discard(row.goal)
+        return active
+
+    def _source_context(
+        self,
+        run: AnalysisRun,
+        revision_id: str,
+        start_codepoint: int,
+        end_codepoint: int,
+    ) -> dict[str, Any]:
+        revision = self.session.get(MessageRevision, revision_id)
+        if revision is None:
+            raise LookupError("source revision not found")
+        membership_in_snapshot = self.session.scalar(
+            select(SnapshotMessageRevision.id).where(
+                SnapshotMessageRevision.snapshot_id == run.snapshot_id,
+                SnapshotMessageRevision.revision_id == revision.id,
+            )
+        )
+        if membership_in_snapshot is None:
+            raise ValueError("source revision is outside the outcome run snapshot")
+        if not 0 <= start_codepoint < end_codepoint <= len(revision.text):
+            raise ValueError("source offsets are outside the selected revision")
+        membership = self.session.scalar(
+            select(SegmentationMembership).where(
+                SegmentationMembership.segmentation_run_id
+                == run.configuration["segmentation_run_id"],
+                SegmentationMembership.revision_id == revision.id,
+            )
+        )
+        if membership is None:
+            raise ValueError("source revision is outside the pinned segmentation run")
+        message = self.session.get(Message, revision.message_id)
+        if message is None:
+            raise LookupError("source message not found")
+        exact_text = revision.text[start_codepoint:end_codepoint]
+        return {
+            "revision": revision,
+            "message": message,
+            "membership": membership,
+            "exact_text": exact_text,
+            "exact_text_hash": hashlib.sha256(exact_text.encode()).hexdigest(),
+        }
+
+    def _episode_start(self, episode_id: str) -> datetime:
+        timestamp = self.session.scalar(
+            select(func.min(Message.resolved_timestamp))
+            .join(SegmentationMembership, SegmentationMembership.message_id == Message.id)
+            .where(SegmentationMembership.episode_id == episode_id)
+        )
+        if timestamp is None:
+            raise ValueError("episode has no message membership")
+        return timestamp
+
+    def _segmentation(
+        self,
+        corpus_id: str,
+        snapshot: CorpusSnapshot,
+        run_id: str | None,
+    ) -> SegmentationRun:
+        service = SnapshotSegmentationService(self.session)
+        if run_id is not None:
+            run = service.latest(corpus_id, snapshot_id=snapshot.id, run_id=run_id)
+            if run is None:
+                raise LookupError("segmentation run not found for selected snapshot")
+            return run
+        run = service.latest(corpus_id, snapshot_id=snapshot.id)
+        return run or service.build(snapshot.id)
+
+    def _snapshot(self, corpus_id: str, snapshot_id: str | None) -> CorpusSnapshot:
+        if snapshot_id is not None:
+            snapshot = self.session.get(CorpusSnapshot, snapshot_id)
+            if snapshot is None:
+                raise LookupError("corpus snapshot not found")
+            if snapshot.corpus_id != corpus_id:
+                raise ValueError("selected snapshot does not belong to the corpus")
+            return snapshot
+        snapshot = self.session.scalar(
+            select(CorpusSnapshot)
+            .where(CorpusSnapshot.corpus_id == corpus_id)
+            .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+        )
+        if snapshot is None:
+            raise LookupError("corpus snapshot not found")
+        return snapshot
+
+    def _dependency_run(
+        self, snapshot_id: str, run_type: str, run_id: str | None
+    ) -> AnalysisRun | None:
+        if run_id is not None:
+            run = self.session.get(AnalysisRun, run_id)
+            if run is None:
+                raise LookupError(f"{run_type} run not found")
+            if run.snapshot_id != snapshot_id or run.run_type != run_type:
+                raise ValueError(f"selected run is not a {run_type} run for this snapshot")
+            if run.status != "completed":
+                raise ValueError(f"selected {run_type} run is not completed")
+            return run
+        return self.session.scalar(
+            select(AnalysisRun)
+            .where(
+                AnalysisRun.snapshot_id == snapshot_id,
+                AnalysisRun.run_type == run_type,
+                AnalysisRun.status == "completed",
+            )
+            .order_by(AnalysisRun.completed_at.desc(), AnalysisRun.id.desc())
+        )
+
+    def _latest_outcome_run(self, corpus_id: str, run_id: str | None) -> AnalysisRun:
+        if run_id is not None:
+            return self._outcome_run(corpus_id, run_id)
+        snapshot = self._snapshot(corpus_id, None)
+        run = self.session.scalar(
+            select(AnalysisRun)
+            .where(
+                AnalysisRun.snapshot_id == snapshot.id,
+                AnalysisRun.run_type == RUN_TYPE,
+                AnalysisRun.status == "completed",
+            )
+            .order_by(AnalysisRun.completed_at.desc(), AnalysisRun.id.desc())
+        )
+        if run is None:
+            raise LookupError("outcome run not found")
+        return run
+
+    def _outcome_run(self, corpus_id: str, run_id: str) -> AnalysisRun:
+        run = self.session.get(AnalysisRun, run_id)
+        if run is None:
+            raise LookupError("outcome run not found")
+        if run.run_type != RUN_TYPE:
+            raise ValueError("analysis run must be an outcome-events run")
+        snapshot = self.session.get(CorpusSnapshot, run.snapshot_id)
+        if snapshot is None or snapshot.corpus_id != corpus_id:
+            raise ValueError("outcome run does not belong to the corpus")
+        if run.status != "completed":
+            raise ValueError("outcome run is not completed")
+        return run
+
+    def _require_participant(self, corpus_id: str, participant_id: str) -> Participant:
+        participant = self.session.get(Participant, participant_id)
+        if participant is None:
+            raise LookupError("participant not found")
+        if participant.corpus_id != corpus_id:
+            raise ValueError("participant does not belong to the outcome corpus")
+        return participant
+
+    @staticmethod
+    def _validate_status(object_type: str, status: str) -> None:
+        allowed = OUTCOME_VOCABULARY.get(object_type.upper())
+        if allowed is None:
+            raise ValueError("unsupported outcome object type")
+        if status not in allowed:
+            raise ValueError(
+                f"unsupported {object_type.lower()} status; expected one of {', '.join(allowed)}"
+            )
+
+    @staticmethod
+    def _run_payload(run: AnalysisRun) -> dict[str, Any]:
+        return {
+            "id": run.id,
+            "snapshot_id": run.snapshot_id,
+            "run_type": run.run_type,
+            "status": run.status,
+            "progress": run.progress,
+            "configuration": run.configuration,
+            "started_at": run.started_at,
+            "completed_at": run.completed_at,
+            "error": run.error,
+        }
