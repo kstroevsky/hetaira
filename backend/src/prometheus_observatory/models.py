@@ -1146,6 +1146,94 @@ class AnalyticalArtifact(Base, Timestamped):
     validity_report: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
+class SimulationScenario(Base, Timestamped):
+    __tablename__ = "simulation_scenarios"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(
+        ForeignKey("corpora.id", ondelete="RESTRICT"), index=True
+    )
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="RESTRICT"), index=True
+    )
+    scenario_key: Mapped[str] = mapped_column(String(160), index=True)
+    scenario_version: Mapped[str] = mapped_column(String(40))
+    engine: Mapped[str] = mapped_column(String(80), index=True)
+    manifest_role: Mapped[str] = mapped_column(String(32), index=True)
+    dgp_parameters: Mapped[dict[str, Any]] = mapped_column(JSON)
+    observation_process: Mapped[dict[str, Any]] = mapped_column(JSON)
+    seed_schedule: Mapped[list[int]] = mapped_column(JSON)
+    repetitions: Mapped[int] = mapped_column(Integer)
+    estimator_configuration: Mapped[dict[str, Any]] = mapped_column(JSON)
+    truth: Mapped[dict[str, Any]] = mapped_column(JSON)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    __table_args__ = (
+        UniqueConstraint(
+            "snapshot_id",
+            "scenario_key",
+            "scenario_version",
+            "manifest_role",
+            name="uq_simulation_scenario_manifest",
+        ),
+    )
+
+
+class SimulationRun(Base, Timestamped):
+    __tablename__ = "simulation_runs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(
+        ForeignKey("corpora.id", ondelete="RESTRICT"), index=True
+    )
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="RESTRICT"), index=True
+    )
+    scenario_id: Mapped[str] = mapped_column(
+        ForeignKey("simulation_scenarios.id", ondelete="RESTRICT"), index=True
+    )
+    analysis_run_id: Mapped[str] = mapped_column(
+        ForeignKey("analysis_runs.id", ondelete="RESTRICT"), unique=True, index=True
+    )
+    laboratory_version: Mapped[str] = mapped_column(String(40))
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    results: Mapped[dict[str, Any]] = mapped_column(JSON)
+    computational_cost: Mapped[dict[str, Any]] = mapped_column(JSON)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    __table_args__ = (
+        UniqueConstraint(
+            "scenario_id",
+            "laboratory_version",
+            name="uq_simulation_run_scenario_laboratory",
+        ),
+    )
+
+
+class RecoveryReport(Base, Timestamped):
+    __tablename__ = "recovery_reports"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(
+        ForeignKey("corpora.id", ondelete="RESTRICT"), index=True
+    )
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="RESTRICT"), index=True
+    )
+    analysis_run_id: Mapped[str] = mapped_column(
+        ForeignKey("analysis_runs.id", ondelete="RESTRICT"), index=True
+    )
+    report_kind: Mapped[str] = mapped_column(String(40), index=True)
+    report_version: Mapped[str] = mapped_column(String(40))
+    engine: Mapped[str] = mapped_column(String(80), index=True)
+    manifest_role: Mapped[str] = mapped_column(String(32), index=True)
+    simulation_run_ids: Mapped[list[str]] = mapped_column(JSON)
+    source_report_ids: Mapped[list[str]] = mapped_column(JSON)
+    metrics: Mapped[dict[str, Any]] = mapped_column(JSON)
+    eligibility_observations: Mapped[dict[str, Any]] = mapped_column(JSON)
+    recovery_tolerances: Mapped[dict[str, Any]] = mapped_column(JSON)
+    sample_eligibility_rules: Mapped[dict[str, Any]] = mapped_column(JSON)
+    contract_evaluation: Mapped[dict[str, Any]] = mapped_column(JSON)
+    evidence_status: Mapped[str] = mapped_column(String(64), index=True)
+    interpretation_scope: Mapped[dict[str, Any]] = mapped_column(JSON)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+
+
 IMMUTABLE_MODELS = (
     SourceArtifact,
     Message,
@@ -1163,6 +1251,9 @@ IMMUTABLE_MODELS = (
     SegmentationSession,
     SegmentationEpisode,
     SegmentationMembership,
+    SimulationScenario,
+    SimulationRun,
+    RecoveryReport,
 )
 
 
