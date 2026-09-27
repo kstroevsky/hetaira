@@ -85,6 +85,7 @@ def test_receiver_choice_converged_fit_remains_diagnostic_until_recovery_validat
     assert result["fit_eligibility"]["scientific_eligibility"] == {
         "status": "diagnostic_only",
         "reason": "LAB-01_recovery_contract_not_evaluated",
+        "blocking_checks": [],
     }
 
 
@@ -273,7 +274,7 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
     assert relational["causal_status"] == "associational"
     assert relational["uncertainty"]["reason"] == "fewer_than_10_informative_risk_sets"
     eligibility = relational["fit_eligibility"]
-    assert eligibility["schema"] == "hetaira.fit-eligibility.v1"
+    assert eligibility["schema"] == "hetaira.fit-eligibility.v2"
     assert eligibility["computational_guard"]["status"] == "failed"
     assert eligibility["computational_guard"]["scientific_adequacy"] == "not_established"
     assert eligibility["optimization"]["status"] == "not_attempted"

@@ -9,7 +9,7 @@ afterEach(() => cleanup())
 
 it('renders coordination, censoring, relational-event gates, and full diagnostics', async () => {
   const payload = {
-    run: { id: 'run', snapshot_id: 'snapshot', status: 'completed', progress: 1, configuration: { analysis_version: 'interaction-dynamics@0.9.0' } },
+    run: { id: 'run', snapshot_id: 'snapshot', status: 'completed', progress: 1, configuration: { analysis_version: 'interaction-dynamics@0.10.0' } },
     measurements: {
       'retrospective-whole-snapshot-coordination@0.1.0': {
         estimate: [{ initiator_id: 'participant-a', responder_id: 'participant-b', events: 1, raw_reply_similarity: 0.7, whole_snapshot_baseline_similarity: 0.6, accommodation_delta: 0.1, lower: null, upper: null, interval_status: 'unavailable', interval_reason: 'legacy_retrospective_artifact_no_inferential_interval' }],
@@ -86,5 +86,5 @@ it('renders coordination, censoring, relational-event gates, and full diagnostic
   expect(screen.getByText(/reviewed_edges: unavailable · endpoint_specific_review_contract_not_available/)).toBeVisible()
   expect(screen.getByText('Валидность: предварительная')).toBeVisible()
   fireEvent.click(screen.getByText('Полный технический результат'))
-  expect(screen.getByText(/interaction-dynamics@0.9.0/)).toBeVisible()
+  expect(screen.getByText(/interaction-dynamics@0.10.0/)).toBeVisible()
 })

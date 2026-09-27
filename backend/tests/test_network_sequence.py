@@ -40,6 +40,7 @@ def test_excitation_moment_baseline_is_not_presented_as_fitted_hawkes_model() ->
     assert result["fit_eligibility"]["scientific_eligibility"] == {
         "status": "diagnostic_only",
         "reason": "LAB-01_recovery_contract_not_evaluated",
+        "blocking_checks": [],
     }
 
 

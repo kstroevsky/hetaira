@@ -79,11 +79,26 @@ def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
     )
     assert result["conversation_states"]["predictive_eligible"] is False
     state_eligibility = result["conversation_states"]["fit_eligibility"]
-    assert state_eligibility["schema"] == "hetaira.fit-eligibility.v1"
+    assert state_eligibility["schema"] == "hetaira.fit-eligibility.v2"
     assert state_eligibility["computational_guard"]["status"] == "passed"
     assert state_eligibility["parameter_count"]["count"] == 22
     assert state_eligibility["optimization"]["status"] == "converged"
-    assert state_eligibility["scientific_eligibility"]["status"] == "diagnostic_only"
+    assert state_eligibility["scientific_eligibility"] == {
+        "status": "unavailable",
+        "reason": "failed_variation_or_identifiability_checks",
+        "blocking_checks": [
+            {
+                "category": "variation",
+                "name": "feature_variation:reply_rate",
+                "reason": "feature_has_no_observed_variation",
+            },
+            {
+                "category": "identifiability",
+                "name": "observed_feature_rank",
+                "reason": "observed_feature_rank_below_feature_count",
+            },
+        ],
+    }
     assert result["conversation_states"]["scientific_state_estimates"] == {
         "status": "unavailable",
         "reason": "LAB-01_recovery_contract_not_evaluated",

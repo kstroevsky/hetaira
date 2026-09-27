@@ -47,7 +47,7 @@ from .null_models import RECEIVER_NULL_VERSION, NullModelEngine
 from .opportunities import OpportunityService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "statistical-synthesis@0.6.0"
+ANALYSIS_VERSION = "statistical-synthesis@0.7.0"
 
 
 class StatisticalSynthesisService:

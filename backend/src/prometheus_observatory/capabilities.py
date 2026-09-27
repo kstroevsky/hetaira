@@ -377,11 +377,11 @@ def capability_inventory() -> CapabilityInventory:
                 "survival populations with explicit annotation dependencies."
             ),
             implementation_evidence=[
-                "interaction_dynamics.py@0.9.0",
+                "interaction_dynamics.py@0.10.0",
                 "InteractionDynamicsWorkbench.tsx",
             ],
             tests=["test_interaction_dynamics.py", "InteractionDynamicsWorkbench.test.tsx"],
-            producer="interaction-dynamics@0.9.0",
+            producer="interaction-dynamics@0.10.0",
             configuration=(
                 "source-native explicit-reply endpoint; minutes; event-before-censor ties; "
                 "explicit S=0/S=1 interval unavailability; explicit attained/unattained median "
@@ -409,11 +409,11 @@ def capability_inventory() -> CapabilityInventory:
                 "from frozen episode clusters."
             ),
             implementation_evidence=[
-                "interaction_dynamics.py@0.9.0",
+                "interaction_dynamics.py@0.10.0",
                 "InteractionDynamicsWorkbench.tsx",
             ],
             tests=["test_interaction_dynamics.py", "InteractionDynamicsWorkbench.test.tsx"],
-            producer="interaction-dynamics@0.9.0",
+            producer="interaction-dynamics@0.10.0",
             configuration=(
                 "all strict-prior same-conversation responder history; minimum one prior message; "
                 "nearest responder non-reply strictly before target; pinned dialogue-act match "
@@ -442,8 +442,8 @@ def capability_inventory() -> CapabilityInventory:
             ),
             implementation_evidence=[
                 "null_models.py",
-                "statistical_synthesis.py@0.6.0",
-                "network_sequence.py@0.9.0",
+                "statistical_synthesis.py@0.7.0",
+                "network_sequence.py@0.10.0",
             ],
             tests=[
                 "test_null_models.py",
@@ -477,10 +477,10 @@ def capability_inventory() -> CapabilityInventory:
             ),
             implementation_evidence=[
                 "hypothesis_families.py",
-                "statistical_synthesis.py@0.6.0",
-                "network_sequence.py@0.9.0",
+                "statistical_synthesis.py@0.7.0",
+                "network_sequence.py@0.10.0",
                 "experimental_dynamics.py@0.3.0",
-                "semantic_state.py@0.10.0",
+                "semantic_state.py@0.11.0",
                 "observatory.py@1.6.0",
                 "StatisticalSynthesisWorkbench.tsx",
                 "NetworkSequenceWorkbench.tsx",
@@ -533,10 +533,10 @@ def capability_inventory() -> CapabilityInventory:
             ),
             implementation_evidence=[
                 "fit_eligibility.py",
-                "interaction_dynamics.py@0.7.0",
-                "statistical_synthesis.py@0.6.0",
-                "network_sequence.py@0.6.0",
-                "semantic_state.py@0.6.0",
+                "interaction_dynamics.py@0.10.0",
+                "statistical_synthesis.py@0.7.0",
+                "network_sequence.py@0.10.0",
+                "semantic_state.py@0.11.0",
                 "InteractionDynamicsWorkbench.tsx",
                 "StatisticalSynthesisWorkbench.tsx",
                 "NetworkSequenceWorkbench.tsx",
@@ -544,6 +544,7 @@ def capability_inventory() -> CapabilityInventory:
             ],
             tests=[
                 "test_interaction_dynamics.py",
+                "test_fit_eligibility.py",
                 "test_statistical_synthesis.py",
                 "test_network_sequence.py",
                 "test_semantic_state.py",
@@ -552,18 +553,20 @@ def capability_inventory() -> CapabilityInventory:
                 "NetworkSequenceWorkbench.test.tsx",
                 "SemanticStateWorkbench.test.tsx",
             ],
-            producer="hetaira.fit-eligibility.v1",
+            producer="hetaira.fit-eligibility.v2",
             configuration=(
                 "legacy computational guards remain non-scientific; receiver-choice coefficients "
                 "are relative choice odds; grouped logistic uses fixed-penalty group offsets; "
                 "excitation is an exponential moment baseline; hard-EM state labels are "
                 "diagnostic; "
-                "successful fits remain diagnostic-only until LAB-01 recovery eligibility exists"
+                "failed variation or identifiability checks make scientific eligibility "
+                "unavailable; successful structurally eligible fits remain diagnostic-only until "
+                "LAB-01 recovery eligibility exists"
             ),
             dependencies=["OBS-02-B1"],
             tranche="C",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.BASELINE,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,
@@ -1174,7 +1177,7 @@ def capability_inventory() -> CapabilityInventory:
                 "test_recovery_lab.py",
                 "SemanticStateWorkbench.test.tsx",
             ],
-            producer="semantic-state-dynamics@0.10.0",
+            producer="semantic-state-dynamics@0.11.0",
             configuration=(
                 "conversation-block topic bootstrap plus aligned seed/k/preprocessing sensitivity; "
                 "fixed two-month block search-aware maximum-SSE null with Holm family correction, "
@@ -1219,7 +1222,7 @@ def capability_inventory() -> CapabilityInventory:
                 "test_recovery_lab.py",
                 "NetworkSequenceWorkbench.test.tsx",
             ],
-            producer="network-sequence-dynamics@0.9.0",
+            producer="network-sequence-dynamics@0.10.0",
             configuration=(
                 "adjacent-month Hungarian maximum-overlap alignment with full overlap matrices, "
                 "explicit ambiguous/zero-overlap lineage, split/merge and membership-change "

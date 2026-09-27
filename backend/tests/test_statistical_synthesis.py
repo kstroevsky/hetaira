@@ -130,7 +130,17 @@ def test_statistical_synthesis_runs_nulls_and_hierarchical_reply_model(
         "not_established"
     )
     assert model["fit_eligibility"]["optimization"]["converged"] is True
-    assert model["fit_eligibility"]["scientific_eligibility"]["status"] == "diagnostic_only"
+    assert model["fit_eligibility"]["scientific_eligibility"] == {
+        "status": "unavailable",
+        "reason": "failed_variation_or_identifiability_checks",
+        "blocking_checks": [
+            {
+                "category": "identifiability",
+                "name": "fixed_effect_design_rank",
+                "reason": "fixed_effect_design_rank_below_fixed_parameter_count",
+            }
+        ],
+    }
     assert model["fit_eligibility"]["recovery_eligibility"]["status"] == "unavailable"
     assert model["uncertainty"]["intervals"].startswith("unavailable")
     opportunity_dependencies = list(

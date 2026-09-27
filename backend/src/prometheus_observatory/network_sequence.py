@@ -58,7 +58,7 @@ from .opportunities import OpportunityService
 from .reasoning_graph import ReasoningGraphService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "network-sequence-dynamics@0.9.0"
+ANALYSIS_VERSION = "network-sequence-dynamics@0.10.0"
 
 
 def _maximum_overlap_assignment(matrix: list[list[int]]) -> list[tuple[int, int]]:

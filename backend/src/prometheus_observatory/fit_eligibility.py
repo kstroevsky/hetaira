@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 
-FIT_ELIGIBILITY_SCHEMA = "hetaira.fit-eligibility.v1"
+FIT_ELIGIBILITY_SCHEMA = "hetaira.fit-eligibility.v2"
 LAB_01_RECOVERY_REASON = "LAB-01_recovery_contract_not_evaluated"
+STRUCTURAL_ELIGIBILITY_REASON = "failed_variation_or_identifiability_checks"
 
 
 def eligibility_check(
@@ -75,8 +76,28 @@ def recovery_gated_fit_eligibility(
     fit_available: bool,
     unavailable_reason: str | None = None,
 ) -> dict[str, Any]:
-    scientific_status = "diagnostic_only" if fit_available else "unavailable"
-    scientific_reason = LAB_01_RECOVERY_REASON if fit_available else unavailable_reason
+    blocking_checks = [
+        {
+            "category": category,
+            "name": check["name"],
+            "reason": check.get("reason"),
+        }
+        for category, checks in (
+            ("variation", variation_checks),
+            ("identifiability", identifiability_checks),
+        )
+        for check in checks
+        if check.get("status") == "failed"
+    ]
+    if not fit_available:
+        scientific_status = "unavailable"
+        scientific_reason = unavailable_reason
+    elif blocking_checks:
+        scientific_status = "unavailable"
+        scientific_reason = STRUCTURAL_ELIGIBILITY_REASON
+    else:
+        scientific_status = "diagnostic_only"
+        scientific_reason = LAB_01_RECOVERY_REASON
     return {
         "schema": FIT_ELIGIBILITY_SCHEMA,
         "computational_guard": computational_guard_payload,
@@ -96,5 +117,6 @@ def recovery_gated_fit_eligibility(
         "scientific_eligibility": {
             "status": scientific_status,
             "reason": scientific_reason,
+            "blocking_checks": blocking_checks,
         },
     }

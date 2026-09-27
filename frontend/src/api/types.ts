@@ -109,7 +109,7 @@ export type FitEligibilityCheck = {
 }
 
 export type FitEligibility = {
-  schema: 'hetaira.fit-eligibility.v1'
+  schema: 'hetaira.fit-eligibility.v1' | 'hetaira.fit-eligibility.v2'
   computational_guard: {
     policy: string
     policy_version: string
@@ -139,6 +139,11 @@ export type FitEligibility = {
   scientific_eligibility: {
     status: 'diagnostic_only' | 'unavailable'
     reason: string | null
+    blocking_checks?: Array<{
+      category: 'variation' | 'identifiability'
+      name: string
+      reason: string | null
+    }>
   }
 }
 

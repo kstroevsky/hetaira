@@ -57,7 +57,7 @@ from .populations import PopulationExclusion, PopulationManifestService, Populat
 from .segmentation import SnapshotSegmentationService
 from .validity import provisional_validity_report, resolved_validity_report
 
-ANALYSIS_VERSION = "interaction-dynamics@0.9.0"
+ANALYSIS_VERSION = "interaction-dynamics@0.10.0"
 SURVIVAL_DEFINITION = "response-survival@0.5.0"
 RETROSPECTIVE_COORDINATION_DEFINITION = "retrospective-whole-snapshot-coordination@0.1.0"
 COORDINATION_CONFIGURATION: dict[str, Any] = {

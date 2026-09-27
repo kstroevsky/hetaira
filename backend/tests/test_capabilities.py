@@ -5,13 +5,13 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 9, "PARTIAL": 25}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 10, "PARTIAL": 24}
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.implementation_state == "PARTIAL"
     assert survival.evaluation_state == "REFERENCE_EVALUATED"
     assert survival.promotion_state == "PROVISIONAL"
-    assert survival.producer == "interaction-dynamics@0.9.0"
+    assert survival.producer == "interaction-dynamics@0.10.0"
     reply_evidence = next(record for record in inventory.children if record.id == "FIX-01-A")
     assert reply_evidence.implementation_state == "IMPLEMENTED"
     assert reply_evidence.evaluation_state == "REFERENCE_EVALUATED"
@@ -25,7 +25,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert coordination.tranche == "C"
     assert coordination.implementation_state == "IMPLEMENTED"
     assert coordination.evaluation_state == "UNEVALUATED"
-    assert coordination.producer == "interaction-dynamics@0.9.0"
+    assert coordination.producer == "interaction-dynamics@0.10.0"
     null_worlds = next(record for record in inventory.children if record.id == "STAT-01-C1")
     assert null_worlds.tranche == "C"
     assert null_worlds.implementation_state == "IMPLEMENTED"
@@ -38,9 +38,10 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert families.promotion_state == "PROVISIONAL"
     guarded_fits = next(record for record in inventory.children if record.id == "STAT-03-C1")
     assert guarded_fits.tranche == "C"
-    assert guarded_fits.implementation_state == "PARTIAL"
+    assert guarded_fits.implementation_state == "IMPLEMENTED"
     assert guarded_fits.evaluation_state == "UNEVALUATED"
     assert guarded_fits.promotion_state == "PROVISIONAL"
+    assert guarded_fits.producer == "hetaira.fit-eligibility.v2"
     bounded_execution = next(record for record in inventory.children if record.id == "OPS-01-D1")
     assert bounded_execution.tranche == "D"
     assert bounded_execution.implementation_state == "IMPLEMENTED"
@@ -177,7 +178,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert topic_state_lab.evaluation_state == "UNEVALUATED"
     assert topic_state_lab.promotion_state == "PROVISIONAL"
     assert topic_state_lab.audit_ids == ["AUD-13", "AUD-14", "AUD-17", "AUD-18"]
-    assert topic_state_lab.producer == "semantic-state-dynamics@0.10.0"
+    assert topic_state_lab.producer == "semantic-state-dynamics@0.11.0"
     assert "LAB-01-D1" in topic_state_lab.dependencies
     network_lab = next(record for record in inventory.children if record.id == "LAB-05-D1")
     assert network_lab.tranche == "D"
@@ -186,7 +187,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert network_lab.evaluation_state == "UNEVALUATED"
     assert network_lab.promotion_state == "PROVISIONAL"
     assert network_lab.audit_ids == ["AUD-10", "AUD-19", "AUD-20", "AUD-21"]
-    assert network_lab.producer == "network-sequence-dynamics@0.9.0"
+    assert network_lab.producer == "network-sequence-dynamics@0.10.0"
     assert network_lab.dependencies == ["RUN-02-B1", "OBS-02-B1", "STAT-02-C1", "LAB-01-D1"]
     validity = next(record for record in inventory.children if record.id == "UI-01-A")
     assert validity.implementation_state == "PARTIAL"
