@@ -104,6 +104,7 @@ class PopulationManifestService:
         members: Iterable[PopulationMember],
         exclusions: Iterable[PopulationExclusion],
         resolved_dependency_runs: dict[str, str] | None = None,
+        selector_metadata: dict[str, Any] | None = None,
     ) -> PopulationManifest:
         snapshot = self.session.get(CorpusSnapshot, snapshot_id)
         if snapshot is None:
@@ -148,6 +149,8 @@ class PopulationManifestService:
             "membership_representation": "canonical-jsonl-v1",
             "retention_lineage": "snapshot_revision_membership",
         }
+        if selector_metadata:
+            source_lineage["selector_metadata"] = selector_metadata
         content_hash = self._hash(
             {
                 "snapshot_id": snapshot.id,

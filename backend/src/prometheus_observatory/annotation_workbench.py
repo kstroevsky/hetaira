@@ -870,6 +870,7 @@ class AnnotationWorkbenchService:
         *,
         annotator: str,
         at: datetime | None = None,
+        unit_ids: list[str] | None = None,
     ) -> dict[str, Any] | None:
         source_set = self._set(annotation_set_id)
         annotator = annotator.strip()
@@ -894,6 +895,8 @@ class AnnotationWorkbenchService:
                 if entry.get("original_annotator_identity") != annotator:
                     continue
                 repeat_unit_id = str(entry["repeat_unit_id"])
+                if unit_ids is not None and repeat_unit_id not in unit_ids:
+                    continue
                 pending = (
                     self.session.scalar(
                         select(func.count())
@@ -918,17 +921,25 @@ class AnnotationWorkbenchService:
         self._require_split_policy_frozen(source_set)
         protocol = source_set.sampling_spec.get("judgment_protocol")
         candidate_slots = ["FINAL"] if protocol == "single_final_reference_v1" else ["A", "B"]
+        if unit_ids is not None and not unit_ids:
+            return None
+        pending_query = select(GoldTaskJudgment).where(
+            GoldTaskJudgment.annotation_set_id == source_set.id,
+            GoldTaskJudgment.slot.in_(candidate_slots),
+            GoldTaskJudgment.status == "NOT_ANNOTATED",
+        )
+        if unit_ids is not None:
+            pending_query = pending_query.where(GoldTaskJudgment.unit_id.in_(unit_ids))
         pending_judgments = list(
             self.session.scalars(
-                select(GoldTaskJudgment)
-                .where(
-                    GoldTaskJudgment.annotation_set_id == source_set.id,
-                    GoldTaskJudgment.slot.in_(candidate_slots),
-                    GoldTaskJudgment.status == "NOT_ANNOTATED",
-                )
-                .order_by(GoldTaskJudgment.created_at, GoldTaskJudgment.id)
+                pending_query.order_by(GoldTaskJudgment.created_at, GoldTaskJudgment.id)
             )
         )
+        if unit_ids is not None:
+            queue_order = {unit_id: ordinal for ordinal, unit_id in enumerate(unit_ids)}
+            pending_judgments.sort(
+                key=lambda judgment: queue_order.get(judgment.unit_id, len(queue_order))
+            )
         normal_judgment = None
         for candidate in pending_judgments:
             if candidate.slot not in {"A", "B"}:

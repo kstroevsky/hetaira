@@ -952,6 +952,44 @@ def capability_inventory() -> CapabilityInventory:
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
         CapabilityRecord(
+            id="REF-01-D1",
+            source_reference="algorithmic-nlp-continuation-plan.md#REF-01",
+            audit_ids=["AUD-38", "AUD-39"],
+            intended_behavior=(
+                "Freeze representative test membership independently of acquisition scores and "
+                "support deterministic signal-driven DEVELOPMENT or explicit CHALLENGE queues "
+                "without exposing acquisition signals to blind annotators or admitting reserved "
+                "test units."
+            ),
+            implementation_evidence=[
+                "reference_acquisition.py",
+                "PopulationManifest selector_metadata",
+                "POST /api/annotation-sets/{annotation_set_id}/acquisition-queues",
+                "POST /api/annotation-sets/{annotation_set_id}/frozen-test-manifest",
+                "GET /api/reference-acquisition-manifests/{manifest_id}/blind-queue/next",
+            ],
+            tests=["test_reference_acquisition.py", "test_annotation_workbench.py"],
+            producer="reference-acquisition@0.1.0",
+            configuration=(
+                "active acquisition accepts normalized lexical/encoder, discourse, NLI/argument, "
+                "rarity and uncertainty signals with required producer provenance; candidate "
+                "components are retained in a separate content-addressed signal object and ranked "
+                "by mean available score with deterministic seeded SHA-256 ties. DEVELOPMENT and "
+                "explicit CHALLENGE queues can use only train/development units; test membership "
+                "is frozen as a signal-independent FROZEN_EVALUATION PopulationManifest. Domain "
+                "holdout coverage and public benchmark sanity-check registration remain separate "
+                "REF-01 children."
+            ),
+            dependencies=["RUN-02-B1", "NLP-01-FEATURES-D1"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.IMPLEMENTED,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
             id="REF-03-D1",
             source_reference="algorithmic-nlp-continuation-plan.md#REF-03",
             intended_behavior=(

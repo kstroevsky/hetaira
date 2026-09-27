@@ -48,6 +48,7 @@ from .outcomes import OutcomeService
 from .populations import PopulationManifestService
 from .reasoning_graph import ReasoningGraphService
 from .recovery_lab import RecoveryLabService
+from .reference_acquisition import ReferenceAcquisitionService
 from .research_planner import AnalysisPlan, BoundedPlannerRuntime
 from .retrieval import HybridRetriever
 from .schemas import (
@@ -85,6 +86,7 @@ from .schemas import (
     RecoveryHeldOutManifestCreate,
     RecoveryLabRunCreate,
     RecoveryReportRead,
+    ReferenceAcquisitionCreate,
     ReferenceDriftCheckFinalize,
     ReferenceDriftProtocolCreate,
     ReferenceDriftProtocolRead,
@@ -508,6 +510,75 @@ def get_population_exclusions(
         return service.page_exclusions(
             manifest_id, after_ordinal=after_ordinal, limit=limit
         )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/annotation-sets/{annotation_set_id}/acquisition-queues",
+    response_model=PopulationManifestRead,
+    status_code=201,
+)
+def create_reference_acquisition_queue(
+    annotation_set_id: str,
+    payload: ReferenceAcquisitionCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    service = ReferenceAcquisitionService(
+        session, ContentAddressedStore(get_settings().object_store)
+    )
+    try:
+        manifest = service.create_active_learning_queue(
+            annotation_set_id,
+            manifest_role=payload.manifest_role,
+            target_size=payload.target_size,
+            seed=payload.seed,
+            signals=[signal.model_dump() for signal in payload.signals],
+            signal_provenance=payload.signal_provenance,
+        )
+        session.commit()
+        return service.payload(manifest.id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/annotation-sets/{annotation_set_id}/frozen-test-manifest",
+    response_model=PopulationManifestRead,
+    status_code=201,
+)
+def create_reference_frozen_test_manifest(
+    annotation_set_id: str,
+    session: Session = Depends(get_session),
+) -> dict:
+    service = ReferenceAcquisitionService(
+        session, ContentAddressedStore(get_settings().object_store)
+    )
+    try:
+        manifest = service.create_frozen_test_manifest(annotation_set_id)
+        session.commit()
+        return service.payload(manifest.id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get("/reference-acquisition-manifests/{manifest_id}/blind-queue/next")
+def next_reference_acquisition_item(
+    manifest_id: str,
+    annotator: str,
+    session: Session = Depends(get_session),
+) -> dict | None:
+    service = ReferenceAcquisitionService(
+        session, ContentAddressedStore(get_settings().object_store)
+    )
+    try:
+        return service.next_blind_item(manifest_id, annotator=annotator)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:

@@ -400,6 +400,23 @@ class PopulationPageRead(BaseModel):
     next_cursor: int | None
 
 
+class ReferenceAcquisitionSignal(BaseModel):
+    unit_id: str
+    lexical_encoder_disagreement: float | None = Field(default=None, ge=0, le=1)
+    discourse_disagreement: float | None = Field(default=None, ge=0, le=1)
+    nli_argument_disagreement: float | None = Field(default=None, ge=0, le=1)
+    rarity: float | None = Field(default=None, ge=0, le=1)
+    uncertainty: float | None = Field(default=None, ge=0, le=1)
+
+
+class ReferenceAcquisitionCreate(BaseModel):
+    manifest_role: Literal["DEVELOPMENT", "CHALLENGE"]
+    target_size: int = Field(ge=1)
+    seed: str = Field(min_length=1, max_length=240)
+    signal_provenance: dict[str, str] = Field(default_factory=dict)
+    signals: list[ReferenceAcquisitionSignal] = Field(min_length=1)
+
+
 class ObservationProfilesCreate(BaseModel):
     snapshot_id: str | None = None
 
