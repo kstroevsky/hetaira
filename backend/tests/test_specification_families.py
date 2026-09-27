@@ -342,7 +342,13 @@ def test_evaluation_reports_all_members_effect_range_and_no_winner(db_session: S
         ],
     )
     summary = evaluation.summary
+    evaluation_run = db_session.get(AnalysisRun, evaluation.analysis_run_id)
 
+    assert evaluation_run is not None
+    preflight = evaluation_run.configuration["resource_preflight"]
+    assert preflight["estimated_input"]["units"] == 3
+    assert preflight["estimated_input"]["unit"] == "specification_family_members"
+    assert preflight["estimated_input"]["messages"] is None
     assert summary["family_member_denominator"] == 3
     assert summary["status_counts"] == {"available": 2, "failed": 0, "unavailable": 1}
     assert summary["effect_range_and_sign"]["minimum"] == 0.06

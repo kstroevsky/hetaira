@@ -99,6 +99,13 @@ def test_simulation_run_is_idempotent_immutable_and_execution_provenanced(
     assert run is not None
     assert run.status == "completed"
     assert run.configuration["snapshot_role"] == "execution_framework_anchor_not_simulation_input"
+    preflight = run.configuration["resource_preflight"]
+    assert preflight["estimated_input"]["unit"] == "synthetic_work_units"
+    assert preflight["estimated_input"]["units"] == 72 * scenario.repetitions
+    assert preflight["estimated_input"]["messages"] is None
+    assert preflight["estimated_input"]["basis"] == (
+        "synthetic_event_count_times_declared_repetitions"
+    )
     execution = ExecutionProvenanceService(db_session).producing_execution(run.id)
     assert execution is not None
     assert execution["status"] == "completed"
@@ -208,6 +215,11 @@ def test_contract_freeze_separates_development_from_one_time_held_out_evaluation
     )
     assert contract.evidence_status == "frozen_development_contract"
     assert contract.interpretation_scope["held_out_evaluation_required"] is True
+    contract_run = db_session.get(AnalysisRun, contract.analysis_run_id)
+    assert contract_run is not None
+    contract_preflight = contract_run.configuration["resource_preflight"]
+    assert contract_preflight["estimated_input"]["units"] == 1
+    assert contract_preflight["estimated_input"]["unit"] == "development_recovery_reports"
 
     with pytest.raises(ValueError, match="requires a frozen development recovery contract"):
         service.run_template(

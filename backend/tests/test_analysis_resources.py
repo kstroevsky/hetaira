@@ -161,6 +161,30 @@ def test_small_n_preflight_refuses_over_limit_without_truncation(
         service.require_allowed(snapshot, "semantic-state-dynamics")
 
 
+def test_derived_runs_require_explicit_effective_input_accounting(db_session: Session) -> None:
+    snapshot = _snapshot_with_messages(db_session, count=2)
+    service = AnalysisResourceService(db_session)
+
+    with pytest.raises(ValueError, match="requires an explicit effective input"):
+        service.preflight(snapshot, "recovery-laboratory")
+
+    preflight = service.preflight(
+        snapshot,
+        "recovery-laboratory",
+        effective_input_count=24,
+        effective_input_unit="synthetic_work_units",
+        effective_input_basis="synthetic_time_points_times_declared_repetitions",
+    )
+
+    assert preflight["estimated_input"]["units"] == 24
+    assert preflight["estimated_input"]["unit"] == "synthetic_work_units"
+    assert preflight["estimated_input"]["messages"] is None
+    assert preflight["estimated_input"]["snapshot_messages"] == 2
+    assert preflight["estimated_input"]["text_codepoints"] == 0
+    assert preflight["configured_resource_caps"]["max_input_units"] == 10_000
+    assert preflight["estimated_output"]["rows_per_message_assumption"] is None
+
+
 def test_small_n_service_refuses_before_creating_analysis_run(
     db_session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:

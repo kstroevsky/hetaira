@@ -680,6 +680,16 @@ class AnnotationWorkbenchService:
                 "first_repeat_after violates the chosen washout period for the sentinel sample"
             )
 
+        snapshot = self.session.get(CorpusSnapshot, source_set.snapshot_id)
+        if snapshot is None:
+            raise LookupError("reference set snapshot not found")
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot,
+            "reference-drift-repeat",
+            effective_input_count=len(selected),
+            effective_input_unit="annotation_unit_annotator_groups",
+            effective_input_basis="selected_reference_drift_repeat_groups",
+        )
         protocol_id = new_id()
         repeat_run = AnalysisRun(
             id=new_id(),
@@ -695,6 +705,7 @@ class AnnotationWorkbenchService:
                 "repeated_codebook_key": repeated_codebook_key,
                 "repeated_codebook_version": repeated_codebook_version,
                 "repeated_codebook_artifact_hash": repeated_artifact_hash,
+                "resource_preflight": resource_preflight,
             },
             started_at=self._now(),
         )

@@ -14,6 +14,7 @@ from sklearn.metrics import adjusted_rand_score
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .analysis_resources import AnalysisResourceService
 from .hypothesis_families import DEFAULT_DECISION_LEVEL
 from .interaction_dynamics import (
     ANALYSIS_VERSION as INTERACTION_ANALYSIS_VERSION,
@@ -85,6 +86,17 @@ def _template(
         "truth": truth,
         "repetitions": repetitions,
     }
+
+
+def _scenario_effective_input(scenario: SimulationScenario) -> tuple[int, str]:
+    for key in ("event_count", "sample_size", "time_points", "actors"):
+        value = scenario.dgp_parameters.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return (
+                value * scenario.repetitions,
+                f"synthetic_{key}_times_declared_repetitions",
+            )
+    return scenario.repetitions, "declared_repetitions_without_materialized_dgp_count"
 
 
 REFERENCE_SCENARIOS: dict[str, dict[str, Any]] = {
@@ -519,6 +531,14 @@ class RecoveryLabService:
                 "recovery_contract_hash": contract_hash,
             }
         )
+        effective_input_count, effective_input_basis = _scenario_effective_input(scenario)
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot,
+            "recovery-laboratory",
+            effective_input_count=effective_input_count,
+            effective_input_unit="synthetic_work_units",
+            effective_input_basis=effective_input_basis,
+        )
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=scenario.snapshot_id,
@@ -536,6 +556,7 @@ class RecoveryLabService:
                 "recovery_contract_report_id": contract.id if contract else None,
                 "recovery_contract_hash": contract_hash,
                 "snapshot_role": "execution_framework_anchor_not_simulation_input",
+                "resource_preflight": resource_preflight,
                 "deterministic_expected": scenario.engine != "community",
                 "determinism_notes": (
                     "fixed seed schedule and deterministic production kernels are expected to "
@@ -774,6 +795,13 @@ class RecoveryLabService:
         if existing is not None:
             return existing
         fingerprint = _canonical_hash({"contract": contract_identity, "snapshot_id": snapshot.id})
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot,
+            "recovery-contract-freeze",
+            effective_input_count=len(resolved),
+            effective_input_unit="development_recovery_reports",
+            effective_input_basis="explicit_development_report_set",
+        )
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot.id,
@@ -786,6 +814,7 @@ class RecoveryLabService:
                 "fingerprint": fingerprint,
                 "engine": engine,
                 "source_report_ids": development_report_ids,
+                "resource_preflight": resource_preflight,
                 "deterministic_expected": True,
                 "determinism_notes": "contract freezing is canonical serialization only",
             },

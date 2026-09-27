@@ -17,6 +17,7 @@ from prometheus_observatory.evaluation import (
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.models import (
     AnalysisRun,
+    AnnotationSet,
     AnnotationUnit,
     Corpus,
     GoldTaskJudgment,
@@ -223,6 +224,13 @@ def test_reference_drift_repeat_is_hidden_immutable_and_not_extra_gold(
     )
     entry = protocol.sentinel_manifest[0]
     first_pair = entry["judgment_pairs"][0]
+    repeat_set = db_session.get(AnnotationSet, protocol.repeat_annotation_set_id)
+    assert repeat_set is not None
+    repeat_run = db_session.get(AnalysisRun, repeat_set.analysis_run_id)
+    assert repeat_run is not None
+    preflight = repeat_run.configuration["resource_preflight"]
+    assert preflight["estimated_input"]["units"] == 1
+    assert preflight["estimated_input"]["unit"] == "annotation_unit_annotator_groups"
 
     assert service.next_blind_reference_item(
         created.id,

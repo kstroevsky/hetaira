@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .analysis_resources import AnalysisResourceService
 from .execution_provenance import ExecutionProvenanceService
 from .models import (
     AnalysisRun,
@@ -300,6 +301,16 @@ class SpecificationFamilyService:
                 "evaluation_version": SPECIFICATION_EVALUATION_VERSION,
             }
         )
+        snapshot = self.session.get(CorpusSnapshot, family.snapshot_id)
+        if snapshot is None:
+            raise LookupError("specification family snapshot not found")
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot,
+            "specification-family-evaluation",
+            effective_input_count=len(family.members),
+            effective_input_unit="specification_family_members",
+            effective_input_basis="predeclared_specification_family_members",
+        )
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=family.snapshot_id,
@@ -312,6 +323,7 @@ class SpecificationFamilyService:
                 "specification_family_hash": family.content_hash,
                 "evaluation_version": SPECIFICATION_EVALUATION_VERSION,
                 "fingerprint": fingerprint,
+                "resource_preflight": resource_preflight,
                 "deterministic_expected": True,
                 "determinism_notes": (
                     "evaluation is a deterministic summary of pinned run identities and supplied "
