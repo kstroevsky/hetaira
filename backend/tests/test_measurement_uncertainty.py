@@ -6,8 +6,10 @@ from prometheus_observatory.measurement_uncertainty import (
     REPLY_EDGE_SENSITIVITY_SPECIFICATIONS,
     SensitivitySpecificationResult,
     compare_measurement_specifications,
+    domain_record_uncertainty_input,
     probability_status,
     sampling_eligibility,
+    uncertainty_contract_payload,
 )
 from prometheus_observatory.ontology import (
     MeasurementAlternative,
@@ -64,6 +66,59 @@ def test_calibrated_probability_requires_calibration_identity() -> None:
             calibrated_probability=0.6,
             endpoint_state="ALTERNATIVE_SET",
         )
+
+
+def test_domain_review_contract_never_turns_human_confirmation_into_probability() -> None:
+    item = domain_record_uncertainty_input(
+        source_object_type="outcome_event",
+        source_object_id="event-1",
+        source_revision_id="revision-1",
+        analysis_run_id="run-1",
+        artifact_hash="hash-1",
+        review={
+            "state": "CONFIRMED",
+            "reviewer": "reviewer-a",
+            "reviewed_at": "2026-01-01T09:00:00+00:00",
+            "human_reviewed": True,
+        },
+        alternatives=[{"status": "rejected", "score": 0.9}],
+    )
+
+    assert item.validity_state == "REVIEWED"
+    assert item.endpoint_state == "RESOLVED"
+    assert item.score_semantics == "human_confirmation_not_probability"
+    assert item.calibrated_probability is None
+    assert item.alternatives[0].raw_score == pytest.approx(0.9)
+    assert item.alternatives[0].calibrated_probability is None
+    contract = uncertainty_contract_payload(item)
+    assert contract["probability_status"]["status"] == "unavailable"
+    assert contract["sampling_eligibility"] == {
+        "status": "unavailable",
+        "reason": "calibrated_joint_or_conditional_model_unavailable",
+    }
+
+
+def test_domain_dispute_preserves_alternatives_without_sampling_claim() -> None:
+    item = domain_record_uncertainty_input(
+        source_object_type="knowledge_event",
+        source_object_id="event-2",
+        review={
+            "state": "DISPUTED",
+            "reviewer": "reviewer-a",
+            "reviewed_at": "2026-01-01T09:00:00+00:00",
+            "human_reviewed": True,
+        },
+        alternatives=[
+            {"kind": "POSSIBLE_PRIOR_SOURCE", "message_id": "m1"},
+            {"kind": "INDEPENDENT_REINVENTION"},
+        ],
+    )
+
+    assert item.validity_state == "DISPUTED"
+    assert item.endpoint_state == "DISPUTED"
+    assert len(item.alternatives) == 2
+    assert len({alternative.alternative_id for alternative in item.alternatives}) == 2
+    assert sampling_eligibility(item)["status"] == "unavailable"
 
 
 def test_sampling_requires_legal_correlated_joint_or_conditional_contract() -> None:

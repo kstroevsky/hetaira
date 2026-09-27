@@ -20,6 +20,10 @@ from .analyzer import DeterministicAnalyzer
 from .availability import KNOWN, retrospective_fit_scope, snapshot_availability, utc
 from .feature_dependencies import FeatureDependencyRegistry, FeatureRequirement, FeatureResolution
 from .linguistic_analysis import PRONOUNS, LinguisticAnalysisService
+from .measurement_uncertainty import (
+    domain_record_uncertainty_input,
+    uncertainty_contract_payload,
+)
 from .models import (
     AnalysisRun,
     AnalysisTask,
@@ -44,7 +48,12 @@ from .models import (
     Utterance,
     new_id,
 )
-from .ontology import SemanticIdentityLevel, SemanticIdentityReference, SemanticRelationType
+from .ontology import (
+    MeasurementSourceIdentity,
+    SemanticIdentityLevel,
+    SemanticIdentityReference,
+    SemanticRelationType,
+)
 from .payload_storage import ImmutablePayloadStorage
 from .validity import provisional_validity_report
 
@@ -685,41 +694,7 @@ class SemanticIdentityService:
             ],
             "concept_mentions": [self._concept_payload(item) for item in concepts],
             "candidate_pairs": [
-                {
-                    "id": candidate.id,
-                    "source_scope": candidate.source_scope,
-                    "source_id": candidate.source_id,
-                    "source_text": self._scope_text(candidate.source_scope, candidate.source_id),
-                    "target_scope": candidate.target_scope,
-                    "target_id": candidate.target_id,
-                    "target_text": self._scope_text(candidate.target_scope, candidate.target_id),
-                    "lexical_signal": candidate.lexical_signal,
-                    "lemma_signal": candidate.lemma_signal,
-                    "entity_signal": candidate.entity_signal,
-                    "srl_signal": candidate.srl_signal,
-                    "encoder_signal": candidate.encoder_signal,
-                    "raw_similarity": candidate.raw_similarity,
-                    "calibrated_probability": candidate.calibrated_probability,
-                    "score_semantics": candidate.score_semantics,
-                    "candidate_state": candidate.candidate_state,
-                    "alternatives": [
-                        self._candidate_alternative_payload(candidate, alternative)
-                        for alternative in candidate.alternatives
-                    ],
-                    "reviews": [
-                        {
-                            "id": review.id,
-                            "sequence": review.review_sequence,
-                            "reviewer": review.reviewer,
-                            "decision": review.decision,
-                            "relation_type": review.relation_type,
-                            "evidence": review.evidence,
-                            "reviewed_at": review.reviewed_at,
-                            "availability": self._review_availability(review),
-                        }
-                        for review in reviews_by_candidate.get(candidate.id, [])
-                    ],
-                }
+                self._candidate_payload(candidate, reviews_by_candidate.get(candidate.id, []))
                 for candidate in candidates
             ],
             "proposition_clusters": [
@@ -741,22 +716,7 @@ class SemanticIdentityService:
                 for cluster in concept_clusters
             ],
             "relations": [
-                {
-                    "id": relation.id,
-                    "source_scope": relation.source_scope,
-                    "source_id": relation.source_id,
-                    "target_scope": relation.target_scope,
-                    "target_id": relation.target_id,
-                    "relation_type": relation.relation_type,
-                    "identity_level": relation.identity_level,
-                    "review_id": relation.review_id,
-                    "evidence": relation.evidence,
-                    "availability": self._relation_availability(
-                        relation,
-                        run,
-                        reviews_by_id,
-                    ),
-                }
+                self._relation_payload(relation, run, reviews_by_id)
                 for relation in relations
             ],
             "chronological_mentions": sorted(
@@ -1713,6 +1673,158 @@ class SemanticIdentityService:
                 if isinstance(target_id, str)
                 else None
             ),
+        }
+
+    def _candidate_payload(
+        self,
+        candidate: SemanticIdentityCandidate,
+        reviews: list[SemanticIdentityReview],
+    ) -> dict[str, Any]:
+        latest_review = reviews[-1] if reviews else None
+        review_payload = (
+            {
+                "id": latest_review.id,
+                "state": latest_review.decision,
+                "reviewer": latest_review.reviewer,
+                "reviewed_at": latest_review.reviewed_at,
+                "human_reviewed": True,
+            }
+            if latest_review is not None
+            else None
+        )
+        uncertainty = domain_record_uncertainty_input(
+            source_object_type="semantic_identity_candidate",
+            source_object_id=candidate.id,
+            analysis_run_id=candidate.run_id,
+            artifact_hash=candidate.content_hash,
+            review=review_payload,
+            alternatives=candidate.alternatives,
+            dependencies=[
+                MeasurementSourceIdentity(
+                    object_type=candidate.source_scope.casefold(),
+                    object_id=candidate.source_id,
+                ),
+                MeasurementSourceIdentity(
+                    object_type=candidate.target_scope.casefold(),
+                    object_id=candidate.target_id,
+                ),
+            ],
+            score_semantics=candidate.score_semantics,
+            raw_score=candidate.raw_similarity,
+        )
+        return {
+            "id": candidate.id,
+            "source_scope": candidate.source_scope,
+            "source_id": candidate.source_id,
+            "source_text": self._scope_text(candidate.source_scope, candidate.source_id),
+            "target_scope": candidate.target_scope,
+            "target_id": candidate.target_id,
+            "target_text": self._scope_text(candidate.target_scope, candidate.target_id),
+            "lexical_signal": candidate.lexical_signal,
+            "lemma_signal": candidate.lemma_signal,
+            "entity_signal": candidate.entity_signal,
+            "srl_signal": candidate.srl_signal,
+            "encoder_signal": candidate.encoder_signal,
+            "raw_similarity": candidate.raw_similarity,
+            "calibrated_probability": candidate.calibrated_probability,
+            "score_semantics": candidate.score_semantics,
+            "candidate_state": candidate.candidate_state,
+            "alternatives": [
+                self._candidate_alternative_payload(candidate, alternative)
+                for alternative in candidate.alternatives
+            ],
+            "reviews": [self._semantic_review_payload(review) for review in reviews],
+            **uncertainty_contract_payload(uncertainty),
+        }
+
+    @staticmethod
+    def _semantic_review_payload(review: SemanticIdentityReview) -> dict[str, Any]:
+        uncertainty = domain_record_uncertainty_input(
+            source_object_type="semantic_identity_review",
+            source_object_id=review.id,
+            artifact_hash=review.content_hash,
+            review={
+                "id": review.id,
+                "state": review.decision,
+                "reviewer": review.reviewer,
+                "reviewed_at": review.reviewed_at,
+                "human_reviewed": True,
+            },
+            dependencies=[
+                MeasurementSourceIdentity(
+                    object_type="semantic_identity_candidate",
+                    object_id=review.candidate_id,
+                )
+            ],
+        )
+        return {
+            "id": review.id,
+            "sequence": review.review_sequence,
+            "reviewer": review.reviewer,
+            "decision": review.decision,
+            "relation_type": review.relation_type,
+            "evidence": review.evidence,
+            "reviewed_at": review.reviewed_at,
+            "availability": SemanticIdentityService._review_availability(review),
+            **uncertainty_contract_payload(uncertainty),
+        }
+
+    def _relation_payload(
+        self,
+        relation: SemanticIdentityRelation,
+        run: AnalysisRun,
+        reviews_by_id: dict[str, SemanticIdentityReview],
+    ) -> dict[str, Any]:
+        review = reviews_by_id.get(relation.review_id) if relation.review_id else None
+        review_payload = (
+            {
+                "id": review.id,
+                "state": review.decision,
+                "reviewer": review.reviewer,
+                "reviewed_at": review.reviewed_at,
+                "human_reviewed": True,
+            }
+            if review is not None
+            else None
+        )
+        dependencies = [
+            MeasurementSourceIdentity(
+                object_type=relation.source_scope.casefold(),
+                object_id=relation.source_id,
+            ),
+            MeasurementSourceIdentity(
+                object_type=relation.target_scope.casefold(),
+                object_id=relation.target_id,
+            ),
+        ]
+        if review is not None:
+            dependencies.append(
+                MeasurementSourceIdentity(
+                    object_type="semantic_identity_review",
+                    object_id=review.id,
+                    artifact_hash=review.content_hash,
+                )
+            )
+        uncertainty = domain_record_uncertainty_input(
+            source_object_type="semantic_identity_relation",
+            source_object_id=relation.id,
+            analysis_run_id=relation.run_id,
+            artifact_hash=relation.content_hash,
+            review=review_payload,
+            dependencies=dependencies,
+        )
+        return {
+            "id": relation.id,
+            "source_scope": relation.source_scope,
+            "source_id": relation.source_id,
+            "target_scope": relation.target_scope,
+            "target_id": relation.target_id,
+            "relation_type": relation.relation_type,
+            "identity_level": relation.identity_level,
+            "review_id": relation.review_id,
+            "evidence": relation.evidence,
+            "availability": self._relation_availability(relation, run, reviews_by_id),
+            **uncertainty_contract_payload(uncertainty),
         }
 
     @staticmethod

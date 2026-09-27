@@ -1310,12 +1310,20 @@ def capability_inventory() -> CapabilityInventory:
                 "measurement_uncertainty.py",
                 "conversation_graph.py measurement_uncertainty",
                 "interaction_dynamics.py measurement_sensitivity",
+                "semantic_identity.py domain uncertainty contract",
+                "stance_trajectories.py measurement_uncertainty",
+                "outcomes.py domain uncertainty contract",
+                "knowledge_flow.py domain uncertainty contract",
                 "evaluation.py calibrated_confidence probability metrics",
             ],
             tests=[
                 "test_measurement_uncertainty.py",
                 "test_conversation_graph.py",
                 "test_interaction_dynamics.py",
+                "test_semantic_identity.py",
+                "test_stance_trajectories.py",
+                "test_outcomes.py",
+                "test_knowledge_flow.py",
                 "test_evaluation_v2.py",
             ],
             producer="measurement-uncertainty-input@0.2.0",
@@ -1329,12 +1337,16 @@ def capability_inventory() -> CapabilityInventory:
                 "disputed "
                 "four-member comparison contract; endpoint-specific reviewed/disputed variants "
                 "remain unavailable until their review representation exists; materiality has no "
-                "default."
+                "default. Semantic identity candidates/reviews/relations, stance observations, "
+                "outcome objects/events/goals and knowledge events carry the same contract; rule "
+                "evidence and human confirmation remain non-probabilistic, and calibrated graph "
+                "sampling remains unavailable unless the legal joint/conditional contract is "
+                "actually supplied."
             ),
             dependencies=["LAB-02-D1", "OBS-02-B1", "STAT-03-C1"],
             tranche="D",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,

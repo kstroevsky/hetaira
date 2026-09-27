@@ -10,6 +10,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .analysis_resources import AnalysisResourceService
+from .measurement_uncertainty import (
+    domain_record_uncertainty_input,
+    uncertainty_contract_payload,
+)
 from .models import (
     AnalysisRun,
     AnalysisTask,
@@ -33,6 +37,7 @@ from .models import (
     SourceCompletenessProfile,
     new_id,
 )
+from .ontology import MeasurementSourceIdentity
 from .opportunities import OpportunityService
 from .segmentation import SnapshotSegmentationService
 from .semantic_identity import SemanticIdentityService
@@ -1429,6 +1434,43 @@ class KnowledgeFlowService:
 
     @staticmethod
     def _event_payload(item: KnowledgeEvent) -> dict[str, Any]:
+        dependencies = [
+            MeasurementSourceIdentity(
+                object_type=item.subject_scope.casefold(),
+                object_id=item.subject_id,
+            )
+        ]
+        identity = item.identity_reference
+        if isinstance(identity, dict) and identity.get("cluster_id"):
+            cluster_version = identity.get("cluster_version")
+            dependencies.append(
+                MeasurementSourceIdentity(
+                    object_type="semantic_identity_cluster",
+                    object_id=(
+                        f"{identity['cluster_id']}:v{cluster_version}"
+                        if cluster_version is not None
+                        else str(identity["cluster_id"])
+                    ),
+                )
+            )
+        if item.decision_outcome_object_id is not None:
+            dependencies.append(
+                MeasurementSourceIdentity(
+                    object_type="outcome_object",
+                    object_id=item.decision_outcome_object_id,
+                )
+            )
+        uncertainty = domain_record_uncertainty_input(
+            source_object_type="knowledge_event",
+            source_object_id=item.id,
+            source_revision_id=item.source_revision_id,
+            analysis_run_id=item.analysis_run_id,
+            artifact_hash=item.content_hash,
+            review=item.review,
+            alternatives=item.alternatives,
+            dependencies=dependencies,
+            endpoint_available=bool(item.identity_reference),
+        )
         return {
             "id": item.id,
             "event_type": item.event_type,
@@ -1452,6 +1494,7 @@ class KnowledgeFlowService:
             "review": item.review,
             "evidence": item.evidence,
             "alternatives": item.alternatives,
+            **uncertainty_contract_payload(uncertainty),
         }
 
     @staticmethod

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -27,6 +29,125 @@ REPLY_EDGE_SENSITIVITY_SPECIFICATIONS = (
     "alternative_ranking_threshold",
     "disputed_endpoint_sensitivity",
 )
+
+
+def domain_record_uncertainty_input(
+    *,
+    source_object_type: str,
+    source_object_id: str,
+    review: dict[str, Any] | None,
+    alternatives: list[dict[str, Any]] | None = None,
+    dependencies: list[MeasurementSourceIdentity] | None = None,
+    source_revision_id: str | None = None,
+    analysis_run_id: str | None = None,
+    artifact_hash: str | None = None,
+    endpoint_available: bool = True,
+    score_semantics: str | None = None,
+    raw_score: float | None = None,
+) -> MeasurementUncertaintyInput:
+    """Map immutable domain-event evidence into the horizontal LAB-03 contract.
+
+    This intentionally does not infer probabilities from human review, deterministic rules,
+    alternative ordering, or producer confidence. Calibrated sampling remains unavailable unless
+    a separate calibrated joint/conditional model is supplied through the core ontology.
+    """
+
+    review_payload = review or {}
+    review_state = str(review_payload.get("state", "PROVISIONAL")).upper()
+    validity_by_review = {
+        "CONFIRMED": "REVIEWED",
+        "PROVISIONAL": "PROVISIONAL",
+        "DISPUTED": "DISPUTED",
+        "REJECTED": "REJECTED",
+        "ABSTAIN": "ABSTAIN",
+    }
+    validity_state = validity_by_review.get(review_state, "PROVISIONAL")
+    if review_state == "DISPUTED":
+        endpoint_state = "DISPUTED"
+    elif review_state == "ABSTAIN":
+        endpoint_state = "ABSTAIN"
+    elif review_state == "REJECTED" or not endpoint_available:
+        endpoint_state = "UNAVAILABLE"
+    elif validity_state == "PROVISIONAL" and alternatives:
+        endpoint_state = "ALTERNATIVE_SET"
+    else:
+        endpoint_state = "RESOLVED"
+
+    review_identity = None
+    if review_payload.get("human_reviewed"):
+        review_identity = MeasurementReviewIdentity(
+            review_type=f"embedded_{source_object_type}_review",
+            review_id=str(review_payload.get("id") or f"{source_object_id}:review"),
+            decision=review_state,
+            reviewer=review_payload.get("reviewer"),
+            reviewed_at=review_payload.get("reviewed_at"),
+        )
+
+    alternative_models: list[MeasurementAlternative] = []
+    for index, alternative in enumerate(alternatives or []):
+        encoded = json.dumps(
+            alternative,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            default=str,
+        )
+        explicit_id = alternative.get("alternative_id") or alternative.get("id")
+        alternative_id = str(explicit_id) if explicit_id else (
+            f"{source_object_id}:alternative:{index}:"
+            f"{hashlib.sha256(encoded.encode('utf-8')).hexdigest()[:16]}"
+        )
+        alternative_raw_score = next(
+            (
+                float(alternative[key])
+                for key in ("raw_score", "raw_similarity", "score", "weight")
+                if isinstance(alternative.get(key), (int, float))
+                and not isinstance(alternative.get(key), bool)
+            ),
+            None,
+        )
+        alternative_models.append(
+            MeasurementAlternative(
+                alternative_id=alternative_id,
+                value=alternative,
+                raw_score=alternative_raw_score,
+                calibrated_probability=None,
+                mutual_exclusion_group=(
+                    str(alternative["mutual_exclusion_group"])
+                    if alternative.get("mutual_exclusion_group")
+                    else None
+                ),
+                no_link_state=bool(alternative.get("no_link_state", False)),
+            )
+        )
+
+    human_reviewed = bool(review_payload.get("human_reviewed"))
+    return MeasurementUncertaintyInput(
+        source=MeasurementSourceIdentity(
+            object_type=source_object_type,
+            object_id=source_object_id,
+            revision_id=source_revision_id,
+            analysis_run_id=analysis_run_id,
+            artifact_hash=artifact_hash,
+        ),
+        review=review_identity,
+        validity_state=validity_state,
+        score_semantics=(
+            score_semantics
+            or (
+                "human_confirmation_not_probability"
+                if human_reviewed
+                else "rule_evidence_not_probability"
+            )
+        ),
+        raw_score=raw_score,
+        calibrated_probability=None,
+        calibration_identity=None,
+        alternatives=alternative_models,
+        endpoint_state=endpoint_state,
+        dependencies=dependencies or [],
+        sampling_contract=None,
+    )
 
 
 def source_native_reply_uncertainty_input(
@@ -243,6 +364,14 @@ def sampling_eligibility(item: MeasurementUncertaintyInput) -> dict[str, Any]:
         "mutual_exclusions_explicit": contract.mutual_exclusions_explicit,
         "retains_correlated_choices": contract.retains_correlated_choices,
         "possible_no_link_state_explicit": contract.possible_no_link_state_explicit,
+    }
+
+
+def uncertainty_contract_payload(item: MeasurementUncertaintyInput) -> dict[str, Any]:
+    return {
+        "measurement_uncertainty": item.model_dump(mode="json"),
+        "probability_status": probability_status(item),
+        "sampling_eligibility": sampling_eligibility(item),
     }
 
 

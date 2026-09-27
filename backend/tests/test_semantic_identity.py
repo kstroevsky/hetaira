@@ -232,6 +232,14 @@ def test_semantic_identity_run_preserves_source_spans_and_keeps_similarity_provi
         item["score_semantics"] == "operational_similarity_evidence_not_probability"
         for item in payload["candidate_pairs"]
     )
+    assert all(
+        item["measurement_uncertainty"]["validity_state"] == "PROVISIONAL"
+        and item["measurement_uncertainty"]["endpoint_state"] == "ALTERNATIVE_SET"
+        and item["measurement_uncertainty"]["raw_score"] == item["raw_similarity"]
+        and item["probability_status"]["status"] == "unavailable"
+        and item["sampling_eligibility"]["status"] == "unavailable"
+        for item in payload["candidate_pairs"]
+    )
     assert all(item["source_annotation_id"] for item in payload["proposition_mentions"])
     assert all(
         item["producer"]["analysis_run_id"] == run.configuration["foundation_run_id"]
@@ -365,6 +373,16 @@ def test_only_reviewed_equivalence_unions_identity_and_review_history_is_append_
     equivalent_payload = next(
         item for item in candidate_payload["reviews"] if item["id"] == equivalent.id
     )
+    assert candidate_payload["measurement_uncertainty"]["validity_state"] == "REVIEWED"
+    assert candidate_payload["measurement_uncertainty"]["score_semantics"] == (
+        "operational_similarity_evidence_not_probability"
+    )
+    assert candidate_payload["probability_status"]["status"] == "unavailable"
+    assert equivalent_payload["measurement_uncertainty"]["validity_state"] == "REVIEWED"
+    assert equivalent_payload["measurement_uncertainty"]["score_semantics"] == (
+        "human_confirmation_not_probability"
+    )
+    assert equivalent_payload["probability_status"]["status"] == "unavailable"
     review_available_at = datetime.fromisoformat(
         equivalent_payload["availability"]["available_at"]
     )
@@ -381,6 +399,8 @@ def test_only_reviewed_equivalence_unions_identity_and_review_history_is_append_
     relation_payload = next(
         item for item in payload["relations"] if item["review_id"] == equivalent.id
     )
+    assert relation_payload["measurement_uncertainty"]["validity_state"] == "REVIEWED"
+    assert relation_payload["probability_status"]["status"] == "unavailable"
     assert datetime.fromisoformat(relation_payload["availability"]["available_at"]) >= (
         review_available_at
     )

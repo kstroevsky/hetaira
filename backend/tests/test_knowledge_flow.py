@@ -250,6 +250,13 @@ def test_reply_interaction_is_not_concept_exposure_and_reuse_can_remain_unknown(
     assert "POSSIBLE_PRIOR_SOURCE" in alternative_kinds
     assert "INDEPENDENT_REINVENTION" in alternative_kinds
     assert "UNOBSERVED_EXTERNAL_SOURCE" in alternative_kinds
+    assert reused["measurement_uncertainty"]["validity_state"] == "PROVISIONAL"
+    assert reused["measurement_uncertainty"]["endpoint_state"] == "ALTERNATIVE_SET"
+    assert reused["measurement_uncertainty"]["score_semantics"] == (
+        "rule_evidence_not_probability"
+    )
+    assert reused["probability_status"]["status"] == "unavailable"
+    assert reused["sampling_eligibility"]["status"] == "unavailable"
 
     dmitry = _participant(db_session, corpus.id, "Дмитрий")
     assert not any(
@@ -338,7 +345,13 @@ def test_acknowledgment_does_not_create_endorsement(
     assert any(item["kind"] == "EXACT_SOURCE_SPAN" for item in event.evidence)
 
     refreshed = service.payload(corpus.id, run_id=run_id)
-    assert any(item["id"] == event.id for item in refreshed["events"])
+    stored = next(item for item in refreshed["events"] if item["id"] == event.id)
+    assert stored["measurement_uncertainty"]["validity_state"] == "REVIEWED"
+    assert stored["measurement_uncertainty"]["endpoint_state"] == "RESOLVED"
+    assert stored["measurement_uncertainty"]["score_semantics"] == (
+        "human_confirmation_not_probability"
+    )
+    assert stored["probability_status"]["status"] == "unavailable"
     assert not any(
         item["event_type"] == "ENDORSED" and item["actor_id"] == actor.id
         for item in refreshed["events"]

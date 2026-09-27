@@ -10,6 +10,10 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from .analysis_resources import AnalysisResourceService
+from .measurement_uncertainty import (
+    domain_record_uncertainty_input,
+    uncertainty_contract_payload,
+)
 from .models import (
     AnalysisRun,
     AnalysisTask,
@@ -31,6 +35,7 @@ from .models import (
     Span,
     new_id,
 )
+from .ontology import MeasurementSourceIdentity
 from .segmentation import SnapshotSegmentationService
 from .semantic_identity import SemanticIdentityService
 from .validity import provisional_validity_report
@@ -959,6 +964,20 @@ class OutcomeService:
         ]
         latest_confirmed = confirmed[-1] if confirmed else None
         latest_candidate = candidate[-1] if candidate else None
+        uncertainty = domain_record_uncertainty_input(
+            source_object_type="outcome_object",
+            source_object_id=item.id,
+            source_revision_id=item.source_revision_id,
+            analysis_run_id=item.discovery_run_id,
+            artifact_hash=item.content_hash,
+            review=item.review,
+            alternatives=item.alternatives,
+            dependencies=self._outcome_uncertainty_dependencies(
+                item.endpoint,
+                source_annotation_id=item.source_annotation_id,
+            ),
+            endpoint_available=item.endpoint.get("status") == "AVAILABLE",
+        )
         return {
             "id": item.id,
             "object_type": item.object_type,
@@ -980,6 +999,7 @@ class OutcomeService:
             "review": item.review,
             "evidence": item.evidence,
             "alternatives": item.alternatives,
+            **uncertainty_contract_payload(uncertainty),
             "participants": [
                 {
                     "participant_id": participant.participant_id,
@@ -996,11 +1016,36 @@ class OutcomeService:
                 "missing_evidence_does_not_imply_status": True,
             },
             "disputed_event_ids": [event.id for event in disputed],
-            "events": [self._event_payload(event) for event in events],
+            "events": [
+                self._event_payload(event, analysis_run_id=item.discovery_run_id)
+                for event in events
+            ],
         }
 
-    @staticmethod
-    def _event_payload(event: OutcomeEvent) -> dict[str, Any]:
+    def _event_payload(
+        self,
+        event: OutcomeEvent,
+        *,
+        analysis_run_id: str,
+    ) -> dict[str, Any]:
+        uncertainty = domain_record_uncertainty_input(
+            source_object_type="outcome_event",
+            source_object_id=event.id,
+            source_revision_id=event.source_revision_id,
+            analysis_run_id=analysis_run_id,
+            artifact_hash=event.content_hash,
+            review=event.review,
+            alternatives=event.alternatives,
+            dependencies=[
+                MeasurementSourceIdentity(
+                    object_type="outcome_object",
+                    object_id=event.outcome_object_id,
+                    analysis_run_id=analysis_run_id,
+                ),
+                *self._outcome_uncertainty_dependencies(event.endpoint),
+            ],
+            endpoint_available=event.endpoint.get("status") == "AVAILABLE",
+        )
         return {
             "id": event.id,
             "sequence": event.sequence,
@@ -1017,10 +1062,24 @@ class OutcomeService:
             "review": event.review,
             "evidence": event.evidence,
             "alternatives": event.alternatives,
+            **uncertainty_contract_payload(uncertainty),
         }
 
     @staticmethod
     def _goal_payload(row: EpisodeGoal) -> dict[str, Any]:
+        uncertainty = domain_record_uncertainty_input(
+            source_object_type="episode_goal",
+            source_object_id=row.id,
+            artifact_hash=row.content_hash,
+            review=row.review,
+            alternatives=row.alternatives,
+            dependencies=[
+                MeasurementSourceIdentity(
+                    object_type="segmentation_episode",
+                    object_id=row.episode_id,
+                )
+            ],
+        )
         return {
             "id": row.id,
             "episode_id": row.episode_id,
@@ -1034,7 +1093,45 @@ class OutcomeService:
             "review": row.review,
             "evidence": row.evidence,
             "alternatives": row.alternatives,
+            **uncertainty_contract_payload(uncertainty),
         }
+
+    @staticmethod
+    def _outcome_uncertainty_dependencies(
+        endpoint: dict[str, Any],
+        *,
+        source_annotation_id: str | None = None,
+    ) -> list[MeasurementSourceIdentity]:
+        dependencies: list[MeasurementSourceIdentity] = []
+        if source_annotation_id is not None:
+            dependencies.append(
+                MeasurementSourceIdentity(
+                    object_type="annotation",
+                    object_id=source_annotation_id,
+                )
+            )
+        proposition_id = endpoint.get("proposition_id")
+        if proposition_id:
+            dependencies.append(
+                MeasurementSourceIdentity(
+                    object_type="proposition_mention",
+                    object_id=str(proposition_id),
+                )
+            )
+        identity = endpoint.get("identity_reference")
+        if isinstance(identity, dict) and identity.get("cluster_id"):
+            cluster_version = identity.get("cluster_version")
+            dependencies.append(
+                MeasurementSourceIdentity(
+                    object_type="semantic_identity_cluster",
+                    object_id=(
+                        f"{identity['cluster_id']}:v{cluster_version}"
+                        if cluster_version is not None
+                        else str(identity["cluster_id"])
+                    ),
+                )
+            )
+        return dependencies
 
     def _active_goal_payload(self, rows: list[EpisodeGoal]) -> dict[str, list[str]]:
         active = self._active_goal_set(rows)

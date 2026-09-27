@@ -272,6 +272,14 @@ def test_disputed_competing_endpoint_is_retained_without_becoming_accepted_truth
         {"status": "discussed", "basis": "reviewer-b"},
         {"status": "rejected", "basis": "reviewer-c"},
     ]
+    assert stored["measurement_uncertainty"]["validity_state"] == "DISPUTED"
+    assert stored["measurement_uncertainty"]["endpoint_state"] == "DISPUTED"
+    assert stored["measurement_uncertainty"]["score_semantics"] == (
+        "human_confirmation_not_probability"
+    )
+    assert len(stored["measurement_uncertainty"]["alternatives"]) == 2
+    assert stored["probability_status"]["status"] == "unavailable"
+    assert stored["sampling_eligibility"]["status"] == "unavailable"
 
 
 def test_explicit_unknown_is_distinct_from_missing_outcome_observation(
@@ -413,6 +421,17 @@ def test_episode_goal_history_allows_multiple_goals_and_goal_changes(
         "human_declared": ["decision"],
         "provisionally_inferred": ["planning"],
     }
+    human_goal = refreshed["episode_goals"][0]
+    inferred_goal = refreshed["episode_goals"][2]
+    assert human_goal["measurement_uncertainty"]["validity_state"] == "REVIEWED"
+    assert human_goal["measurement_uncertainty"]["score_semantics"] == (
+        "human_confirmation_not_probability"
+    )
+    assert inferred_goal["measurement_uncertainty"]["validity_state"] == "PROVISIONAL"
+    assert inferred_goal["measurement_uncertainty"]["score_semantics"] == (
+        "rule_evidence_not_probability"
+    )
+    assert inferred_goal["probability_status"]["status"] == "unavailable"
     assert all(
         item.goal != "informal_social"
         for item in db_session.scalars(
