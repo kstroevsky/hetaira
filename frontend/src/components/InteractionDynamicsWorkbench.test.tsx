@@ -9,11 +9,13 @@ afterEach(() => cleanup())
 
 it('renders coordination, censoring, relational-event gates, and full diagnostics', async () => {
   const payload = {
-    run: { id: 'run', snapshot_id: 'snapshot', status: 'completed', progress: 1, configuration: { analysis_version: 'interaction-dynamics@0.5.0' } },
+    run: { id: 'run', snapshot_id: 'snapshot', status: 'completed', progress: 1, configuration: { analysis_version: 'interaction-dynamics@0.6.0' } },
     measurements: {
-      'directional-coordination@0.2.0': {
-        estimate: [{ initiator_id: 'participant-a', responder_id: 'participant-b', events: 3, accommodation_delta: 0.2, lower: 0.1, upper: 0.3 }],
-        sample_size: 3, denominator: 4, uncertainty: { method: 'normal' }, missingness: { missing_sender: 1 }, controls: ['baseline'],
+      'directional-coordination@0.3.0': {
+        estimate: [{ initiator_id: 'participant-a', responder_id: 'participant-b', events: 1, raw_reply_similarity: 0.7, pre_event_baseline_similarity: 0.5, accommodation_delta: 0.2, matched_adjusted_delta: 0.1, matched_events: 1, matching_coverage: 1, episode_cluster_count: 1, conversation_cluster_count: 1, lower: null, upper: null, interval_status: 'unavailable', interval_reason: 'fewer_than_2_episode_clusters', interval_method: 'episode_cluster_bootstrap_percentile' }],
+        sample_size: 1, denominator: 1, uncertainty: { status: 'unavailable', method: 'episode_cluster_bootstrap_percentile' }, missingness: {}, controls: ['baseline'],
+        matching: { matched_events: 1, eligible_events: 1, coverage: 1, time_policy: 'nearest', reply_policy: 'exclude replies', dialogue_act_dependency: {}, topic_dependency: {} },
+        cluster_design: {}, sensitivity: {}, configuration: {},
       },
       'response-survival@0.4.0': {
         estimate: { median_minutes: 12, survival_curve: [{ minutes: 12, survival: 0.5, variance: 0.04, lower: 0.2, upper: 0.8, interval_status: 'available', interval_reason: null, at_risk: 4, replies: 2, censored: 1 }] },
@@ -49,6 +51,8 @@ it('renders coordination, censoring, relational-event gates, and full diagnostic
   render(<QueryClientProvider client={client}><InteractionDynamicsWorkbench corpusId="c1" /></QueryClientProvider>)
 
   expect(await screen.findByText('Направленная языковая координация')).toBeVisible()
+  expect(screen.getByText(/pre-event Δ 0.200 · interval unavailable: fewer_than_2_episode_clusters · matched Δ 0.100/)).toBeVisible()
+  expect(screen.getByText(/matched controls 1\/1 · coverage 100%/)).toBeVisible()
   expect(screen.getByText(/S\(t\) 0.500 \[0.200, 0.800\]/)).toBeVisible()
   expect(screen.getByText('Все сообщения')).toBeVisible()
   expect(screen.getByText(/2 replies \/ 4 eligible · selected 5 · excluded 1/)).toBeVisible()
@@ -56,5 +60,5 @@ it('renders coordination, censoring, relational-event gates, and full diagnostic
   expect(screen.getByText('fewer_than_10_informative_risk_sets')).toBeVisible()
   expect(screen.getByText('Валидность: предварительная')).toBeVisible()
   fireEvent.click(screen.getByText('Полный технический результат'))
-  expect(screen.getByText(/interaction-dynamics@0.5.0/)).toBeVisible()
+  expect(screen.getByText(/interaction-dynamics@0.6.0/)).toBeVisible()
 })

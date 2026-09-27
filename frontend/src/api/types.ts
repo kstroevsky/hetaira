@@ -457,6 +457,43 @@ export type InteractionDynamicsArtifact = {
       missingness: Record<string, number>
       controls: string[]
     }
+    'directional-coordination@0.3.0'?: {
+      estimate: Array<{
+        initiator_id: string
+        responder_id: string
+        events: number
+        raw_reply_similarity: number
+        pre_event_baseline_similarity: number
+        accommodation_delta: number
+        matched_adjusted_delta: number | null
+        matched_events: number
+        matching_coverage: number
+        episode_cluster_count: number
+        conversation_cluster_count: number
+        lower: number | null
+        upper: number | null
+        interval_status: 'available' | 'unavailable'
+        interval_reason: string | null
+        interval_method: string
+      }>
+      sample_size: number
+      denominator: number
+      uncertainty: Record<string, unknown>
+      missingness: Record<string, number>
+      matching: {
+        matched_events: number
+        eligible_events: number
+        coverage: number
+        time_policy: string
+        reply_policy: string
+        dialogue_act_dependency: Record<string, unknown>
+        topic_dependency: Record<string, unknown>
+      }
+      cluster_design: Record<string, unknown>
+      sensitivity: Record<string, unknown>
+      controls: string[]
+      configuration: Record<string, unknown>
+    }
     'response-survival@0.1.0'?: {
       estimate: { median_minutes: number | null; survival_curve: Array<{ minutes: number; survival: number; at_risk: number; replies: number; censored: number }> }
       sample_size: number

@@ -28,7 +28,9 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
   )
   if (!query.data) return <main className="interaction-empty">Загружаем динамику…</main>
   const data = query.data
-  const coordination = data.measurements['directional-coordination@0.2.0']
+  const coordinationV3 = data.measurements['directional-coordination@0.3.0']
+  const coordination = coordinationV3
+    ?? data.measurements['directional-coordination@0.2.0']
     ?? data.measurements['directional-coordination@0.1.0']
   const survivalV4 = data.measurements['response-survival@0.4.0']
   const survival = survivalV4
@@ -49,8 +51,22 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
           <small>n={coordination.sample_size} / {coordination.denominator} explicit reply events</small>
           {coordination.estimate.map((item) => <div key={`${item.initiator_id}:${item.responder_id}`}>
             <strong>{item.initiator_id.slice(0, 6)} → {item.responder_id.slice(0, 6)}</strong>
-            <span>{item.accommodation_delta.toFixed(3)} [{item.lower.toFixed(3)}, {item.upper.toFixed(3)}]</span>
+            <span>
+              pre-event Δ {item.accommodation_delta.toFixed(3)}
+              {typeof item.lower === 'number' && typeof item.upper === 'number'
+                ? ` [${item.lower.toFixed(3)}, ${item.upper.toFixed(3)}]`
+                : 'interval_reason' in item && item.interval_reason
+                  ? ` · interval unavailable: ${item.interval_reason}`
+                  : ''}
+              {coordinationV3 && 'matched_adjusted_delta' in item
+                ? ` · matched Δ ${typeof item.matched_adjusted_delta === 'number' ? item.matched_adjusted_delta.toFixed(3) : '—'}`
+                : ''}
+            </span>
           </div>)}
+          {coordinationV3 ? <small>
+            matched controls {coordinationV3.matching.matched_events}/{coordinationV3.matching.eligible_events}
+            {' · '}coverage {(coordinationV3.matching.coverage * 100).toFixed(0)}%
+          </small> : null}
         </article>
         <article>
           <h2 className="method-heading">Response survival <MethodTip tip="survival" /></h2>

@@ -33,6 +33,8 @@ from .models import (
     OpportunitySet,
     ResponseRelation,
     RiskSet,
+    SegmentationMembership,
+    SegmentationRun,
     SnapshotMessageRevision,
     SourceCompletenessProfile,
     Span,
@@ -41,9 +43,23 @@ from .models import (
 from .object_store import ContentAddressedStore
 from .opportunities import OpportunityService
 from .populations import PopulationExclusion, PopulationManifestService, PopulationMember
+from .segmentation import SnapshotSegmentationService
 from .validity import provisional_validity_report, resolved_validity_report
 
-ANALYSIS_VERSION = "interaction-dynamics@0.5.0"
+ANALYSIS_VERSION = "interaction-dynamics@0.6.0"
+COORDINATION_CONFIGURATION: dict[str, Any] = {
+    "version": "pre-event-matched-coordination-v1",
+    "history_lookback": "all_strict_prior_same_conversation_history",
+    "minimum_prior_responder_messages": 1,
+    "matched_control_count": 1,
+    "matched_control_time_basis": "nearest_responder_message_strictly_before_target",
+    "matched_control_reply_policy": "exclude_source_native_explicit_reply_messages",
+    "dialogue_act_match_policy": "exact_label_set_when_pinned_annotations_available",
+    "topic_match_policy": "unavailable_without_pinned_as_of_topic_annotations",
+    "cluster_unit": "frozen_segmentation_episode_within_conversation",
+    "bootstrap_repetitions": 1000,
+    "bootstrap_seed": 43117,
+}
 FUNCTION_WORDS = {"и", "а", "но", "что", "как", "если", "то", "же", "ли", "бы", "не"}
 PRONOUNS = {"я", "ты", "он", "она", "мы", "вы", "они", "это", "тот", "эта"}
 PARTICLES = {"же", "ли", "бы", "ведь", "вот", "даже", "только", "именно"}
@@ -83,6 +99,8 @@ class InteractionDynamicsService:
         source_availability = snapshot_availability(self.session, snapshot.id)
         opportunity_service = OpportunityService(self.session)
         opportunity_set = opportunity_service.build(snapshot.id)
+        segmentation_run = SnapshotSegmentationService(self.session).build(snapshot.id)
+        coordination_dependencies = self._coordination_dependencies(snapshot.id, segmentation_run)
         survival_population_dependencies = self._survival_population_dependencies(snapshot.id)
         population_dependency_fingerprint = json.dumps(
             survival_population_dependencies,
@@ -93,7 +111,9 @@ class InteractionDynamicsService:
             (
                 f"{snapshot.id}:{snapshot.manifest_hash}:{ANALYSIS_VERSION}:explicit-replies:"
                 f"{opportunity_set.content_hash}:"
-                f"{population_dependency_fingerprint}"
+                f"{population_dependency_fingerprint}:"
+                f"{json.dumps(coordination_dependencies, sort_keys=True, separators=(',', ':'))}:"
+                f"{json.dumps(COORDINATION_CONFIGURATION, sort_keys=True, separators=(',', ':'))}"
             ).encode()
         ).hexdigest()
         existing = next(
@@ -124,6 +144,8 @@ class InteractionDynamicsService:
                 "opportunity_set_id": opportunity_set.id,
                 "opportunity_set_hash": opportunity_set.content_hash,
                 "opportunity_policy": opportunity_set.configuration,
+                "coordination_dependencies": coordination_dependencies,
+                "coordination_configuration": COORDINATION_CONFIGURATION,
                 "survival_population_dependencies": survival_population_dependencies,
                 "fingerprint": fingerprint,
                 "resource_preflight": resource_preflight,
@@ -135,7 +157,12 @@ class InteractionDynamicsService:
         events = self._events(snapshot.id, messages)
         risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
         outputs = {
-            "directional-coordination@0.2.0": self._coordination(messages, events),
+            "directional-coordination@0.3.0": self._coordination(
+                messages,
+                events,
+                segmentation_run,
+                coordination_dependencies,
+            ),
             "response-survival@0.4.0": self._survival(
                 messages,
                 events,
@@ -157,7 +184,7 @@ class InteractionDynamicsService:
             source_availability,
             computed_at=computed_at,
         )
-        outputs["directional-coordination@0.2.0"]["temporal_scope"] = aggregate_scope
+        outputs["directional-coordination@0.3.0"]["temporal_scope"] = aggregate_scope
         outputs["response-survival@0.4.0"]["temporal_scope"] = aggregate_scope
         outputs["relational-event-choice@0.2.0"]["temporal_scope"] = fitted_scope
         run.configuration = {
@@ -265,12 +292,79 @@ class InteractionDynamicsService:
             if relation.source_message_id in messages and relation.target_message_id in messages
         ]
 
+    def _coordination_dependencies(
+        self,
+        snapshot_id: str,
+        segmentation_run: SegmentationRun,
+    ) -> dict[str, Any]:
+        foundation_runs = list(
+            self.session.scalars(
+                select(AnalysisRun)
+                .where(
+                    AnalysisRun.snapshot_id == snapshot_id,
+                    AnalysisRun.run_type == "deterministic-foundation",
+                    AnalysisRun.status == "completed",
+                )
+                .order_by(AnalysisRun.id)
+            )
+        )
+        if len(foundation_runs) == 1 and foundation_runs[0].configuration.get("codebook"):
+            foundation = foundation_runs[0]
+            dialogue_act: dict[str, Any] = {
+                "status": "resolved",
+                "run_id": foundation.id,
+                "annotation_kind": "dialogue_act",
+                "annotation_version": foundation.configuration["codebook"],
+            }
+        elif len(foundation_runs) == 1:
+            dialogue_act = {
+                "status": "unavailable",
+                "reason": "dialogue_act_annotation_version_not_recorded",
+                "run_id": foundation_runs[0].id,
+                "annotation_kind": "dialogue_act",
+            }
+        elif not foundation_runs:
+            dialogue_act = {
+                "status": "unavailable",
+                "reason": "pinned_dialogue_act_annotation_run_not_found",
+                "annotation_kind": "dialogue_act",
+            }
+        else:
+            dialogue_act = {
+                "status": "unavailable",
+                "reason": "dialogue_act_annotation_run_resolves_ambiguously",
+                "candidate_run_ids": [run.id for run in foundation_runs],
+                "annotation_kind": "dialogue_act",
+            }
+        return {
+            "segmentation": {
+                "status": "resolved",
+                "run_id": segmentation_run.id,
+                "algorithm": segmentation_run.algorithm,
+                "configuration": segmentation_run.configuration,
+                "fingerprint": segmentation_run.fingerprint,
+            },
+            "dialogue_act": dialogue_act,
+            "topic": {
+                "status": "unavailable",
+                "reason": "pinned_as_of_topic_annotation_dependency_not_available",
+            },
+        }
+
     def _coordination(
-        self, messages: dict[str, dict[str, Any]], events: list[dict[str, Any]]
+        self,
+        messages: dict[str, dict[str, Any]],
+        events: list[dict[str, Any]],
+        segmentation_run: SegmentationRun,
+        dependencies: dict[str, Any],
     ) -> dict[str, Any]:
         baselines = self._prior_style_baselines(messages)
-        by_pair: dict[tuple[str, str], list[float]] = defaultdict(list)
+        episode_by_message = self._episode_membership(segmentation_run.id)
+        explicit_reply_source_ids = {event["source"]["id"] for event in events}
+        dialogue_acts = self._coordination_dialogue_acts(dependencies["dialogue_act"])
+        by_pair: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
         excluded = Counter()
+        matching_missingness = Counter()
         for event in events:
             reply, target = event["source"], event["target"]
             if not reply["sender_id"] or not target["sender_id"]:
@@ -284,35 +378,147 @@ class InteractionDynamicsService:
                 excluded["no_prior_responder_baseline"] += 1
                 continue
             target_style, reply_style = self._style(target["text"]), self._style(reply["text"])
-            observed = self._similarity(target_style, reply_style)
-            baseline = self._similarity(target_style, baseline_vector)
-            by_pair[(target["sender_id"], reply["sender_id"])].append(observed - baseline)
+            reply_similarity = self._similarity(target_style, reply_style)
+            baseline_similarity = self._similarity(target_style, baseline_vector)
+            matched = self._matched_nonresponse(
+                messages,
+                target=target,
+                responder_id=reply["sender_id"],
+                explicit_reply_source_ids=explicit_reply_source_ids,
+                dialogue_acts=dialogue_acts,
+                dialogue_act_dependency=dependencies["dialogue_act"],
+            )
+            matched_similarity = (
+                self._similarity(target_style, self._style(matched["text"]))
+                if matched is not None
+                else None
+            )
+            if matched is None:
+                matching_missingness["no_pre_event_matched_nonresponse"] += 1
+            episode = episode_by_message.get(reply["id"])
+            if episode is None:
+                excluded["missing_frozen_episode_membership"] += 1
+                continue
+            by_pair[(target["sender_id"], reply["sender_id"])].append(
+                {
+                    "reply_similarity": reply_similarity,
+                    "baseline_similarity": baseline_similarity,
+                    "accommodation_delta": reply_similarity - baseline_similarity,
+                    "matched_similarity": matched_similarity,
+                    "matched_adjusted_delta": (
+                        reply_similarity - matched_similarity
+                        if matched_similarity is not None
+                        else None
+                    ),
+                    "matched_message_id": matched["id"] if matched is not None else None,
+                    "conversation_id": reply["conversation_id"],
+                    "episode_id": episode,
+                }
+            )
         estimates = []
-        for (initiator, responder), values in sorted(by_pair.items()):
-            mean = sum(values) / len(values)
-            se = self._standard_error(values)
+        total_matched = 0
+        available_intervals = 0
+        for (initiator, responder), rows in sorted(by_pair.items()):
+            values = [float(row["accommodation_delta"]) for row in rows]
+            matched_values = [
+                float(row["matched_adjusted_delta"])
+                for row in rows
+                if row["matched_adjusted_delta"] is not None
+            ]
+            total_matched += len(matched_values)
+            interval = self._episode_cluster_interval(rows, initiator, responder)
+            if interval["status"] == "available":
+                available_intervals += 1
             estimates.append(
                 {
                     "initiator_id": initiator,
                     "responder_id": responder,
-                    "events": len(values),
-                    "accommodation_delta": mean,
-                    "lower": mean - 1.96 * se,
-                    "upper": mean + 1.96 * se,
+                    "events": len(rows),
+                    "raw_reply_similarity": sum(
+                        float(row["reply_similarity"]) for row in rows
+                    )
+                    / len(rows),
+                    "pre_event_baseline_similarity": sum(
+                        float(row["baseline_similarity"]) for row in rows
+                    )
+                    / len(rows),
+                    "accommodation_delta": sum(values) / len(values),
+                    "matched_adjusted_delta": (
+                        sum(matched_values) / len(matched_values) if matched_values else None
+                    ),
+                    "matched_events": len(matched_values),
+                    "matching_coverage": len(matched_values) / len(rows),
+                    "episode_cluster_count": len({row["episode_id"] for row in rows}),
+                    "conversation_cluster_count": len(
+                        {row["conversation_id"] for row in rows}
+                    ),
+                    "lower": interval["lower"],
+                    "upper": interval["upper"],
+                    "interval_status": interval["status"],
+                    "interval_reason": interval.get("reason"),
+                    "interval_method": interval["method"],
                 }
             )
+        sample_size = sum(len(rows) for rows in by_pair.values())
+        if sample_size == 0:
+            uncertainty = {
+                "status": "unavailable",
+                "method": "episode_cluster_bootstrap_percentile",
+                "confidence_level": 0.95,
+                "reason": "empty_eligible_population",
+            }
+        elif available_intervals == 0:
+            uncertainty = {
+                "status": "unavailable",
+                "method": "episode_cluster_bootstrap_percentile",
+                "confidence_level": 0.95,
+                "reason": "no_dyad_has_sufficient_episode_clusters",
+            }
+        else:
+            uncertainty = {
+                "status": "available",
+                "method": "episode_cluster_bootstrap_percentile",
+                "confidence_level": 0.95,
+                "available_dyad_count": available_intervals,
+                "unavailable_dyad_count": len(estimates) - available_intervals,
+            }
         return {
             "estimate": estimates,
-            "sample_size": sum(map(len, by_pair.values())),
+            "sample_size": sample_size,
             "denominator": len(events),
             "numerator": None,
-            "uncertainty": {"method": "normal_interval_over_reply_events", "level": 0.95},
-            "missingness": dict(excluded),
+            "uncertainty": uncertainty,
+            "missingness": {**dict(excluded), **dict(matching_missingness)},
+            "matching": {
+                "matched_events": total_matched,
+                "eligible_events": sample_size,
+                "coverage": total_matched / sample_size if sample_size else 0.0,
+                "time_policy": COORDINATION_CONFIGURATION["matched_control_time_basis"],
+                "reply_policy": COORDINATION_CONFIGURATION["matched_control_reply_policy"],
+                "dialogue_act_dependency": dependencies["dialogue_act"],
+                "topic_dependency": dependencies["topic"],
+            },
+            "cluster_design": {
+                "segmentation_run_id": segmentation_run.id,
+                "segmentation_fingerprint": segmentation_run.fingerprint,
+                "unit": COORDINATION_CONFIGURATION["cluster_unit"],
+                "bootstrap_repetitions": COORDINATION_CONFIGURATION["bootstrap_repetitions"],
+                "seed": COORDINATION_CONFIGURATION["bootstrap_seed"],
+            },
+            "sensitivity": {
+                "pooled_dyad_participant_cluster_design": {
+                    "status": "not_applicable",
+                    "reason": "no_pooled_dyadic_effect_is_emitted",
+                }
+            },
             "controls": [
                 "responder_strict_prior_conversation_baseline",
                 "equal_timestamp_messages_excluded_from_prior_history",
                 "ordered_pair",
                 "immediately_replied_message",
+                "matched_nonresponse_strictly_before_target",
+                "matched_nonresponse_excludes_explicit_reply_sources",
+                "frozen_episode_cluster_bootstrap",
             ],
             "null_model": None,
             "causal_status": "descriptive",
@@ -324,6 +530,125 @@ class InteractionDynamicsService:
                 "emoji",
                 "length",
             ],
+            "configuration": COORDINATION_CONFIGURATION,
+        }
+
+    def _episode_membership(self, segmentation_run_id: str) -> dict[str, str]:
+        return {
+            message_id: episode_id
+            for message_id, episode_id in self.session.execute(
+                select(
+                    SegmentationMembership.message_id,
+                    SegmentationMembership.episode_id,
+                ).where(SegmentationMembership.segmentation_run_id == segmentation_run_id)
+            )
+        }
+
+    def _coordination_dialogue_acts(
+        self, dependency: dict[str, Any]
+    ) -> dict[str, frozenset[str]]:
+        if dependency.get("status") != "resolved":
+            return {}
+        labels: dict[str, set[str]] = defaultdict(set)
+        for message_id, value in self.session.execute(
+            select(MessageRevision.message_id, Annotation.value)
+            .join(Span, Span.revision_id == MessageRevision.id)
+            .join(
+                Annotation,
+                (Annotation.object_type == "span") & (Annotation.object_id == Span.id),
+            )
+            .where(
+                Annotation.run_id == dependency["run_id"],
+                Annotation.kind == "dialogue_act",
+            )
+        ):
+            label = value.get("label")
+            if label:
+                labels[message_id].add(str(label))
+        return {message_id: frozenset(values) for message_id, values in labels.items()}
+
+    @staticmethod
+    def _matched_nonresponse(
+        messages: dict[str, dict[str, Any]],
+        *,
+        target: dict[str, Any],
+        responder_id: str,
+        explicit_reply_source_ids: set[str],
+        dialogue_acts: dict[str, frozenset[str]],
+        dialogue_act_dependency: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        target_acts = dialogue_acts.get(target["id"])
+        require_dialogue_act = dialogue_act_dependency.get("status") == "resolved"
+        candidates = []
+        for message in messages.values():
+            if (
+                message["conversation_id"] != target["conversation_id"]
+                or message["sender_id"] != responder_id
+                or not message["text"]
+                or message["sent_at"] >= target["sent_at"]
+                or message["id"] in explicit_reply_source_ids
+            ):
+                continue
+            if require_dialogue_act:
+                candidate_acts = dialogue_acts.get(message["id"])
+                if target_acts is None or candidate_acts != target_acts:
+                    continue
+            candidates.append(message)
+        if not candidates:
+            return None
+        return max(candidates, key=lambda item: (item["sent_at"], item["id"]))
+
+    @staticmethod
+    def _episode_cluster_interval(
+        rows: list[dict[str, Any]], initiator_id: str, responder_id: str
+    ) -> dict[str, Any]:
+        method = "episode_cluster_bootstrap_percentile"
+        clusters_by_conversation: dict[str, dict[str, list[float]]] = defaultdict(
+            lambda: defaultdict(list)
+        )
+        for row in rows:
+            clusters_by_conversation[str(row["conversation_id"])][
+                str(row["episode_id"])
+            ].append(float(row["accommodation_delta"]))
+        cluster_count = sum(len(clusters) for clusters in clusters_by_conversation.values())
+        if cluster_count < 2:
+            return {
+                "status": "unavailable",
+                "method": method,
+                "lower": None,
+                "upper": None,
+                "reason": "fewer_than_2_episode_clusters",
+            }
+        seed_material = hashlib.sha256(f"{initiator_id}:{responder_id}".encode()).digest()
+        pair_offset = int.from_bytes(seed_material[:8], "big")
+        rng = np.random.default_rng(
+            (int(COORDINATION_CONFIGURATION["bootstrap_seed"]) + pair_offset) % (2**63 - 1)
+        )
+        draws: list[float] = []
+        for _ in range(int(COORDINATION_CONFIGURATION["bootstrap_repetitions"])):
+            sampled_values: list[float] = []
+            for conversation_id in sorted(clusters_by_conversation):
+                clusters = clusters_by_conversation[conversation_id]
+                episode_values = [clusters[episode_id] for episode_id in sorted(clusters)]
+                sampled_indices = rng.integers(0, len(episode_values), size=len(episode_values))
+                for index in sampled_indices:
+                    sampled_values.extend(episode_values[int(index)])
+            draws.append(sum(sampled_values) / len(sampled_values))
+        lower, upper = np.quantile(np.asarray(draws), [0.025, 0.975]).tolist()
+        if math.isclose(lower, upper, rel_tol=0.0, abs_tol=1e-15):
+            return {
+                "status": "unavailable",
+                "method": method,
+                "lower": None,
+                "upper": None,
+                "reason": "bootstrap_distribution_degenerate",
+            }
+        return {
+            "status": "available",
+            "method": method,
+            "lower": float(lower),
+            "upper": float(upper),
+            "reason": None,
         }
 
     def _prior_style_baselines(

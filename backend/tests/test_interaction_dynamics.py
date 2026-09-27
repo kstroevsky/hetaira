@@ -87,7 +87,7 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
     assert run.configuration["temporal_scope"]["fit_availability_status"] == "NOT_APPLICABLE"
     assert run.configuration["snapshot_fit_temporal_scope"]["fit_availability_status"] == "KNOWN"
     assert run.configuration["temporal_scope"]["predictive_eligible"] is False
-    coordination = result["measurements"]["directional-coordination@0.2.0"]
+    coordination = result["measurements"]["directional-coordination@0.3.0"]
     assert coordination["temporal_scope"] == run.configuration["temporal_scope"]
     assert coordination["denominator"] == 1
     assert coordination["sample_size"] == 0
@@ -97,7 +97,14 @@ def test_interaction_dynamics_reports_units_controls_censoring_and_missingness(
         "equal_timestamp_messages_excluded_from_prior_history",
         "ordered_pair",
         "immediately_replied_message",
+        "matched_nonresponse_strictly_before_target",
+        "matched_nonresponse_excludes_explicit_reply_sources",
+        "frozen_episode_cluster_bootstrap",
     ]
+    assert coordination["uncertainty"]["reason"] == "empty_eligible_population"
+    assert coordination["matching"]["topic_dependency"]["reason"] == (
+        "pinned_as_of_topic_annotation_dependency_not_available"
+    )
     survival = result["measurements"]["response-survival@0.4.0"]
     assert survival["temporal_scope"] == run.configuration["temporal_scope"]
     assert survival["numerator"] == 0
@@ -465,7 +472,7 @@ def test_coordination_is_prefix_invariant_when_future_messages_are_appended(
     first_run = service.create(corpus.id)
     first = service.result(corpus.id, run_id=first_run.id)[
         "measurements"
-    ]["directional-coordination@0.2.0"]
+    ]["directional-coordination@0.3.0"]
 
     appended = [
         *prefix_messages,
@@ -482,13 +489,136 @@ def test_coordination_is_prefix_invariant_when_future_messages_are_appended(
     second_run = service.create(corpus.id)
     second = service.result(corpus.id, run_id=second_run.id)[
         "measurements"
-    ]["directional-coordination@0.2.0"]
+    ]["directional-coordination@0.3.0"]
 
     assert first_import.snapshot_id != second_import.snapshot_id
     assert first["sample_size"] == 1
     assert second["sample_size"] == 1
     assert first["estimate"] == second["estimate"]
     assert first["missingness"] == second["missingness"]
+    assert first["estimate"][0]["lower"] is None
+    assert first["estimate"][0]["upper"] is None
+    assert first["estimate"][0]["interval_status"] == "unavailable"
+    assert first["estimate"][0]["interval_reason"] == "fewer_than_2_episode_clusters"
+    assert first["uncertainty"]["reason"] == "no_dyad_has_sufficient_episode_clusters"
+
+
+def test_coordination_matches_pre_target_controls_and_bootstraps_complete_episodes(
+    db_session: Session, tmp_path: Path
+) -> None:
+    payload = {
+        "id": "coordination-clusters",
+        "name": "Coordination clusters",
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T09:50:00+00:00",
+                "from": "B",
+                "from_id": "b",
+                "text": "Какой статус?",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-01-01T10:00:00+00:00",
+                "from": "A",
+                "from_id": "a",
+                "text": "Какой вариант выберем?",
+            },
+            {
+                "id": 3,
+                "type": "message",
+                "date": "2026-01-01T10:01:00+00:00",
+                "from": "B",
+                "from_id": "b",
+                "reply_to_message_id": 2,
+                "text": "Выбираем синий вариант.",
+            },
+            {
+                "id": 4,
+                "type": "message",
+                "date": "2026-01-01T19:50:00+00:00",
+                "from": "B",
+                "from_id": "b",
+                "text": "Какой статус теперь?",
+            },
+            {
+                "id": 5,
+                "type": "message",
+                "date": "2026-01-01T20:00:00+00:00",
+                "from": "A",
+                "from_id": "a",
+                "text": "Какой вариант теперь выберем?",
+            },
+            {
+                "id": 6,
+                "type": "message",
+                "date": "2026-01-01T20:01:00+00:00",
+                "from": "B",
+                "from_id": "b",
+                "reply_to_message_id": 5,
+                "text": "Теперь точно выбираем зелёный вариант!!!",
+            },
+        ],
+    }
+    path = tmp_path / "coordination-clusters.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    corpus = Corpus(name="Coordination clusters", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects-coordination").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, path.name, "application/json", "telegram"
+    )
+    foundation = DeterministicAnalyzer(db_session).analyze(corpus.id)
+    service = InteractionDynamicsService(
+        db_session,
+        population_store=ContentAddressedStore(tmp_path / "population-objects-coordination"),
+    )
+    run = service.create(corpus.id)
+    coordination = service.result(corpus.id, run_id=run.id)["measurements"][
+        "directional-coordination@0.3.0"
+    ]
+
+    dependencies = run.configuration["coordination_dependencies"]
+    assert dependencies["dialogue_act"]["status"] == "resolved"
+    assert dependencies["dialogue_act"]["run_id"] == foundation.id
+    assert dependencies["dialogue_act"]["annotation_version"] == foundation.configuration[
+        "codebook"
+    ]
+    assert dependencies["segmentation"]["status"] == "resolved"
+    assert dependencies["segmentation"]["fingerprint"]
+    assert dependencies["topic"] == {
+        "status": "unavailable",
+        "reason": "pinned_as_of_topic_annotation_dependency_not_available",
+    }
+    assert coordination["sample_size"] == 2
+    assert coordination["matching"]["matched_events"] == 2
+    assert coordination["matching"]["coverage"] == 1
+    estimate = coordination["estimate"][0]
+    assert estimate["events"] == 2
+    assert estimate["matched_events"] == 2
+    assert estimate["matching_coverage"] == 1
+    assert estimate["episode_cluster_count"] == 2
+    assert estimate["conversation_cluster_count"] == 1
+    assert estimate["raw_reply_similarity"] is not None
+    assert estimate["pre_event_baseline_similarity"] is not None
+    assert estimate["accommodation_delta"] is not None
+    assert estimate["matched_adjusted_delta"] is not None
+    assert estimate["interval_status"] == "available"
+    assert estimate["lower"] is not None
+    assert estimate["upper"] is not None
+    assert estimate["lower"] < estimate["upper"]
+    assert coordination["uncertainty"]["status"] == "available"
+    assert coordination["cluster_design"]["segmentation_run_id"] == dependencies[
+        "segmentation"
+    ]["run_id"]
+    assert coordination["sensitivity"]["pooled_dyad_participant_cluster_design"] == {
+        "status": "not_applicable",
+        "reason": "no_pooled_dyadic_effect_is_emitted",
+    }
 
 
 def test_coordination_baseline_excludes_equal_timestamp_messages(

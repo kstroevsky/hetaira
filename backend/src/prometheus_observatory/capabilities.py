@@ -352,11 +352,11 @@ def capability_inventory() -> CapabilityInventory:
                 "survival populations with explicit annotation dependencies."
             ),
             implementation_evidence=[
-                "interaction_dynamics.py@0.5.0",
+                "interaction_dynamics.py@0.6.0",
                 "InteractionDynamicsWorkbench.tsx",
             ],
             tests=["test_interaction_dynamics.py", "InteractionDynamicsWorkbench.test.tsx"],
-            producer="interaction-dynamics@0.5.0",
+            producer="interaction-dynamics@0.6.0",
             configuration=(
                 "source-native explicit-reply endpoint; minutes; event-before-censor ties; "
                 "explicit S=0/S=1 interval unavailability; content-addressed all-message/question "
@@ -369,6 +369,36 @@ def capability_inventory() -> CapabilityInventory:
             implementation_state=ImplementationState.PARTIAL,
             method_role=MethodRole.BASELINE,
             evaluation_state=EvaluationState.REFERENCE_EVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
+            id="FIX-04-C1",
+            parent_id="NLP-10",
+            source_reference="algorithmic-nlp-continuation-plan.md#FIX-04",
+            audit_ids=["AUD-08", "AUD-10"],
+            intended_behavior=(
+                "Estimate directional coordination from strict pre-event responder history, add "
+                "matched pre-target non-response controls, and derive within-dyad uncertainty "
+                "from frozen episode clusters."
+            ),
+            implementation_evidence=[
+                "interaction_dynamics.py@0.6.0",
+                "InteractionDynamicsWorkbench.tsx",
+            ],
+            tests=["test_interaction_dynamics.py", "InteractionDynamicsWorkbench.test.tsx"],
+            producer="interaction-dynamics@0.6.0",
+            configuration=(
+                "all strict-prior same-conversation responder history; minimum one prior message; "
+                "nearest responder non-reply strictly before target; pinned dialogue-act match "
+                "when available; typed unavailable topic control; frozen episode cluster bootstrap"
+            ),
+            dependencies=["RUN-02-B1"],
+            tranche="C",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.BASELINE,
+            evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
