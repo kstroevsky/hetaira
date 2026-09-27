@@ -1,6 +1,7 @@
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 from sqlalchemy.orm import Session
 
@@ -128,6 +129,99 @@ def test_community_lineage_ties_zero_overlap_and_calendar_gaps_do_not_force_iden
     assert gap["transitions"][0]["reason"] == "calendar_gap_between_observed_months"
 
 
+def _sequence_rows(episodes: dict[str, list[str]]) -> list[tuple[object, object, object]]:
+    rows = []
+    ordinal = 0
+    for episode_id, sequence in episodes.items():
+        for label in sequence:
+            rows.append(
+                (
+                    SimpleNamespace(id=f"annotation-{ordinal}", value={"label": label}),
+                    SimpleNamespace(conversation_id=f"conversation-{episode_id}"),
+                    SimpleNamespace(episode_id=episode_id),
+                )
+            )
+            ordinal += 1
+    return rows
+
+
+def test_sequence_rule_metrics_use_eligible_episode_support_and_rule_denominators() -> None:
+    metrics = NetworkSequenceService._sequence_rule_metrics(
+        {"e1": ["A", "B", "A", "B"], "e2": ["A", "C", "B"]},
+        ("A", "B"),
+    )
+
+    assert metrics["eligible_episode_count"] == 2
+    assert metrics["support_episode_count"] == 1
+    assert metrics["support"] == 0.5
+    assert metrics["occurrence_count"] == 2
+    assert metrics["prefix_opportunity_count"] == 3
+    assert metrics["confidence"] == 2 / 3
+    assert metrics["next_act_opportunity_count"] == 5
+    assert metrics["next_act_base_rate"] == 3 / 5
+    assert metrics["lift"] == (2 / 3) / (3 / 5)
+
+
+def test_sequence_inference_mines_development_and_tests_frozen_patterns() -> None:
+    episodes = {
+        f"episode-{index}": ["A", "B", "C", "A", "B"]
+        for index in range(10)
+    }
+    rows = _sequence_rows(episodes)
+    family = NetworkSequenceService._sequence_family("foundation-run", rows)
+    result = NetworkSequenceService._sequences(rows, family)
+
+    assert family.family_key == "dialogue-sequence-inference@2"
+    assert len(family.population["development_episode_ids"]) == 8
+    assert len(family.population["held_out_episode_ids"]) == 2
+    assert family.test_universe
+    assert family.correction.method == "holm"
+    assert result["inference_status"] == "available"
+    assert result["descriptive_only"] is False
+    assert result["correction_status"] == "complete"
+    assert result["primary_null"]["method"] == "within-episode-act-shuffle-v1"
+    assert result["markov_specification"]["fit_population"] == (
+        "development_structural_episodes_only"
+    )
+    for test in result["held_out_tests"].values():
+        assert test["eligible_episode_count"] == 2
+        assert test["valid_null_draws"] == family.monte_carlo.execution_draws
+        assert test["expected_support_episode_count"] >= 0
+        assert test["adjusted_p"] >= test["raw_p"]
+        assert test["markov_specification"]["interpretation"] == (
+            "specification_diagnostic_not_primary_null"
+        )
+
+
+def test_sequence_shuffle_null_preserves_each_episode_act_marginals() -> None:
+    episodes = {"e1": ["A", "A", "B", "C"], "e2": ["B", "C", "C"]}
+    worlds = NetworkSequenceService._shuffled_sequence_worlds(episodes, draws=20, seed=17)
+
+    assert len(worlds) == 20
+    for world in worlds:
+        assert {episode_id: sorted(sequence) for episode_id, sequence in world.items()} == {
+            episode_id: sorted(sequence) for episode_id, sequence in episodes.items()
+        }
+
+
+def test_sequence_family_does_not_mine_patterns_from_held_out_episodes() -> None:
+    episode_ids = [f"episode-{index}" for index in range(10)]
+    development_ids, held_out_ids = NetworkSequenceService._sequence_split(episode_ids)
+    episodes = {
+        episode_id: (["A", "B", "A"] if episode_id in development_ids else ["X", "Y", "X"])
+        for episode_id in episode_ids
+    }
+
+    family = NetworkSequenceService._sequence_family("foundation-run", _sequence_rows(episodes))
+
+    assert set(family.population["held_out_episode_ids"]) == set(held_out_ids)
+    assert family.test_universe
+    assert all(
+        "X" not in member.metadata["sequence"] and "Y" not in member.metadata["sequence"]
+        for member in family.test_universe
+    )
+
+
 def test_network_sequence_artifact_keeps_layers_nulls_and_associational_guards(
     db_session: Session, tmp_path: Path
 ) -> None:
@@ -175,12 +269,18 @@ def test_network_sequence_artifact_keeps_layers_nulls_and_associational_guards(
     assert result["dialogue_sequences"]["unit"] == "structural_episode"
     assert result["dialogue_sequences"]["temporal_scope"] == result["temporal_scope"]
     sequence_family = result["dialogue_sequences"]["hypothesis_family"]
-    assert sequence_family["family_key"] == "dialogue-sequence-inference@1"
-    assert sequence_family["test_universe"] == []
-    assert sequence_family["correction"]["method"] == "none"
+    assert sequence_family["family_key"] == "dialogue-sequence-inference@2"
+    assert sequence_family["test_universe"]
+    assert sequence_family["correction"]["method"] == "holm"
     assert sequence_family["correction"]["discovery_flag_policy"] == "disabled"
     assert sequence_family["correction"]["promotion_flag_policy"] == "disabled"
     assert result["dialogue_sequences"]["inference_status"] == "unavailable"
+    assert result["dialogue_sequences"]["inference_reason"] == (
+        "held_out_structural_episode_population_is_empty"
+    )
+    assert result["dialogue_sequences"]["episode_eligibility"][
+        "eligible_complete_episode_count"
+    ] == 1
     assert result["dialogue_sequences"]["descriptive_only"] is True
     assert result["dialogue_sequences"]["outcome_association"]["status"] == "unavailable"
     excitation = result["excitation_moment_baseline"]

@@ -58,7 +58,7 @@ from .opportunities import OpportunityService
 from .reasoning_graph import ReasoningGraphService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "network-sequence-dynamics@0.7.0"
+ANALYSIS_VERSION = "network-sequence-dynamics@0.8.0"
 
 
 def _maximum_overlap_assignment(matrix: list[list[int]]) -> list[tuple[int, int]]:
@@ -1036,13 +1036,89 @@ class NetworkSequenceService:
         )
 
     @staticmethod
-    def _sequence_family(foundation_run: str, rows: list[Any]) -> HypothesisFamily:
-        episode_ids = sorted(
-            {
-                episode.episode_id if episode else message.conversation_id
-                for _annotation, message, episode in rows
-            }
+    def _sequence_episode_maps(
+        rows: list[Any],
+    ) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+        descriptive: dict[str, list[str]] = defaultdict(list)
+        structural: dict[str, list[str]] = defaultdict(list)
+        for annotation, message, episode in rows:
+            label = annotation.value.get("label")
+            if not label:
+                continue
+            episode_id = (
+                episode.episode_id
+                if episode
+                else f"conversation:{message.conversation_id}"
+            )
+            descriptive[episode_id].append(label)
+            if episode is not None:
+                structural[episode.episode_id].append(label)
+        return dict(descriptive), dict(structural)
+
+    @staticmethod
+    def _sequence_split(episode_ids: list[str]) -> tuple[list[str], list[str]]:
+        ranked = sorted(
+            episode_ids,
+            key=lambda item: (hashlib.sha256(item.encode()).hexdigest(), item),
         )
+        if len(ranked) < 2:
+            return ranked, []
+        evaluation_count = max(1, len(ranked) // 5)
+        evaluation = set(ranked[:evaluation_count])
+        return (
+            sorted(item for item in ranked if item not in evaluation),
+            sorted(evaluation),
+        )
+
+    @staticmethod
+    def _sequence_pattern_counts(
+        episodes: dict[str, list[str]],
+    ) -> tuple[Counter[tuple[str, ...]], Counter[tuple[str, ...]]]:
+        occurrences: Counter[tuple[str, ...]] = Counter()
+        episode_support: Counter[tuple[str, ...]] = Counter()
+        for sequence in episodes.values():
+            present: set[tuple[str, ...]] = set()
+            for size in range(2, min(5, len(sequence)) + 1):
+                for index in range(len(sequence) - size + 1):
+                    pattern = tuple(sequence[index : index + size])
+                    occurrences[pattern] += 1
+                    present.add(pattern)
+            episode_support.update(present)
+        return occurrences, episode_support
+
+    @staticmethod
+    def _selected_sequence_patterns(
+        episodes: dict[str, list[str]], limit: int = 12
+    ) -> list[tuple[str, ...]]:
+        occurrences, support = NetworkSequenceService._sequence_pattern_counts(episodes)
+        support_fraction = {
+            pattern: NetworkSequenceService._sequence_rule_metrics(episodes, pattern)["support"]
+            for pattern in occurrences
+        }
+        return sorted(
+            occurrences,
+            key=lambda pattern: (
+                -(support_fraction[pattern] or 0.0),
+                -support[pattern],
+                -occurrences[pattern],
+                len(pattern),
+                pattern,
+            ),
+        )[:limit]
+
+    @staticmethod
+    def _sequence_family(foundation_run: str, rows: list[Any]) -> HypothesisFamily:
+        _descriptive, structural = NetworkSequenceService._sequence_episode_maps(rows)
+        development_ids, evaluation_ids = NetworkSequenceService._sequence_split(
+            sorted(structural)
+        )
+        development = {episode_id: structural[episode_id] for episode_id in development_ids}
+        patterns = NetworkSequenceService._selected_sequence_patterns(development)
+        occurrences, support = NetworkSequenceService._sequence_pattern_counts(development)
+        development_metrics = {
+            pattern: NetworkSequenceService._sequence_rule_metrics(development, pattern)
+            for pattern in patterns
+        }
         label_vocabulary = sorted(
             {
                 annotation.value["label"]
@@ -1051,66 +1127,304 @@ class NetworkSequenceService:
             }
         )
         return make_hypothesis_family(
-            family_key="dialogue-sequence-inference@1",
+            family_key="dialogue-sequence-inference@2",
             population={
                 "foundation_run_id": foundation_run,
                 "unit": "structural_episode",
                 "annotation_ids": sorted(annotation.id for annotation, _message, _episode in rows),
-                "episode_ids": episode_ids,
+                "eligible_complete_episode_ids": sorted(structural),
+                "development_episode_ids": development_ids,
+                "held_out_episode_ids": evaluation_ids,
+                "split_policy": "sha256_episode_id_rank_80_20_with_one_held_out_minimum",
                 "dialogue_act_vocabulary": label_vocabulary,
-                "descriptive_pattern_lengths": [2, 3, 4, 5],
+                "pattern_lengths": [2, 3, 4, 5],
             },
-            test_universe=[],
+            test_universe=[
+                HypothesisMember(
+                    id=f"pattern-{hashlib.sha256(json.dumps(pattern).encode()).hexdigest()[:16]}",
+                    label=" → ".join(pattern),
+                    metadata={
+                        "sequence": list(pattern),
+                        "development_occurrence_count": occurrences[pattern],
+                        "development_episode_support_count": support[pattern],
+                        "development_eligible_episode_count": development_metrics[pattern][
+                            "eligible_episode_count"
+                        ],
+                        "development_support": development_metrics[pattern]["support"],
+                    },
+                )
+                for pattern in patterns
+            ],
             selection_rule=(
-                "no inferential sequence hypotheses are predeclared in this version; frequent "
-                "patterns are outcome-selected descriptive discovery output"
+                "mine lengths 2-5 on development structural episodes only; freeze the top 12 by "
+                "eligible-episode support fraction, support count, occurrence count, shorter "
+                "length, and lexical order"
             ),
-            statistic="not_evaluated_until_selection_aware_sequence_family_is_registered",
-            direction="not_applicable",
-            estimand="not_registered",
-            null_sampler_version="unavailable-selection-aware-sequence-null",
-            correction=correction_spec(
-                "none",
-                justification=(
-                    "Observed top-pattern mining is discovery-only; no significance, discovery, "
-                    "or promotion claim is permitted until a development/evaluation split or "
-                    "selection-aware null is implemented."
-                ),
+            statistic="held-out eligible-episode support count for each frozen contiguous pattern",
+            direction="greater_or_equal_one_sided",
+            estimand=(
+                "departure of held-out episode support from a within-episode act-order null that "
+                "preserves each episode's dialogue-act marginals"
             ),
+            null_sampler_version="within-episode-act-shuffle-v1",
+            correction=correction_spec("holm"),
         )
 
     @staticmethod
-    def _sequences(rows: list[Any], family: HypothesisFamily) -> dict[str, Any]:
-        episodes: dict[str, list[str]] = defaultdict(list)
-        for annotation, message, episode in rows:
-            episodes[episode.episode_id if episode else message.conversation_id].append(
-                annotation.value["label"]
+    def _sequence_rule_metrics(
+        episodes: dict[str, list[str]], pattern: tuple[str, ...]
+    ) -> dict[str, Any]:
+        eligible = [sequence for sequence in episodes.values() if len(sequence) >= len(pattern)]
+        support_count = 0
+        full_occurrences = 0
+        prefix_opportunities = 0
+        next_act_count = 0
+        next_act_opportunities = 0
+        prefix = pattern[:-1]
+        next_act = pattern[-1]
+        for sequence in eligible:
+            occurrences = sum(
+                tuple(sequence[index : index + len(pattern)]) == pattern
+                for index in range(len(sequence) - len(pattern) + 1)
             )
-        patterns = Counter()
+            support_count += int(occurrences > 0)
+            full_occurrences += occurrences
+            for index in range(len(sequence) - len(prefix)):
+                if tuple(sequence[index : index + len(prefix)]) == prefix:
+                    prefix_opportunities += 1
+            for index in range(len(prefix), len(sequence)):
+                next_act_opportunities += 1
+                next_act_count += int(sequence[index] == next_act)
+        confidence = (
+            full_occurrences / prefix_opportunities if prefix_opportunities else None
+        )
+        base_rate = next_act_count / next_act_opportunities if next_act_opportunities else None
+        return {
+            "eligible_episode_count": len(eligible),
+            "support_episode_count": support_count,
+            "support": support_count / len(eligible) if eligible else None,
+            "occurrence_count": full_occurrences,
+            "prefix": list(prefix),
+            "next_act": next_act,
+            "prefix_opportunity_count": prefix_opportunities,
+            "confidence": confidence,
+            "next_act_opportunity_count": next_act_opportunities,
+            "next_act_count": next_act_count,
+            "next_act_base_rate": base_rate,
+            "lift": (
+                confidence / base_rate
+                if confidence is not None and base_rate not in {None, 0.0}
+                else None
+            ),
+        }
+
+    @staticmethod
+    def _shuffled_sequence_worlds(
+        episodes: dict[str, list[str]], *, draws: int, seed: int
+    ) -> list[dict[str, list[str]]]:
+        rng = np.random.default_rng(seed)
+        worlds = []
+        for _ in range(draws):
+            world: dict[str, list[str]] = {}
+            for episode_id in sorted(episodes):
+                values = np.asarray(episodes[episode_id], dtype=object).copy()
+                rng.shuffle(values)
+                world[episode_id] = values.tolist()
+            worlds.append(world)
+        return worlds
+
+    @staticmethod
+    def _markov_sequence_worlds(
+        development: dict[str, list[str]],
+        evaluation: dict[str, list[str]],
+        *,
+        draws: int,
+        seed: int,
+    ) -> list[dict[str, list[str]]]:
+        starts = Counter(sequence[0] for sequence in development.values() if sequence)
+        transitions: dict[str, Counter[str]] = defaultdict(Counter)
+        marginal: Counter[str] = Counter()
+        for sequence in development.values():
+            marginal.update(sequence)
+            for left, right in zip(sequence, sequence[1:], strict=False):
+                transitions[left][right] += 1
+        if not starts or not marginal:
+            return []
+
+        rng = np.random.default_rng(seed)
+
+        def sample(counter: Counter[str]) -> str:
+            labels = sorted(counter)
+            probabilities = np.asarray([counter[label] for label in labels], dtype=float)
+            probabilities /= probabilities.sum()
+            return str(rng.choice(labels, p=probabilities))
+
+        worlds = []
+        for _ in range(draws):
+            world: dict[str, list[str]] = {}
+            for episode_id in sorted(evaluation):
+                length = len(evaluation[episode_id])
+                if length == 0:
+                    world[episode_id] = []
+                    continue
+                sequence = [sample(starts)]
+                while len(sequence) < length:
+                    source = sequence[-1]
+                    sequence.append(sample(transitions[source] or marginal))
+                world[episode_id] = sequence
+            worlds.append(world)
+        return worlds
+
+    @staticmethod
+    def _sequences(rows: list[Any], family: HypothesisFamily) -> dict[str, Any]:
+        descriptive, structural = NetworkSequenceService._sequence_episode_maps(rows)
+        development_ids = family.population["development_episode_ids"]
+        evaluation_ids = family.population["held_out_episode_ids"]
+        development = {
+            episode_id: structural[episode_id]
+            for episode_id in development_ids
+            if episode_id in structural
+        }
+        evaluation = {
+            episode_id: structural[episode_id]
+            for episode_id in evaluation_ids
+            if episode_id in structural
+        }
+        development_occurrences, development_support = (
+            NetworkSequenceService._sequence_pattern_counts(development)
+        )
         transitions = Counter()
-        for sequence in episodes.values():
+        for sequence in descriptive.values():
             transitions.update(zip(sequence, sequence[1:], strict=False))
-            for size in range(2, min(5, len(sequence)) + 1):
-                patterns.update(
-                    tuple(sequence[index : index + size])
-                    for index in range(len(sequence) - size + 1)
+        members = {member.id: member for member in family.test_universe}
+        inference_reason = None
+        held_out_tests: dict[str, dict[str, Any]] = {}
+        correction_status = "not_run"
+
+        if not evaluation:
+            inference_reason = "held_out_structural_episode_population_is_empty"
+        elif not members:
+            inference_reason = "no_development_patterns_selected"
+        elif family.monte_carlo.execution_draws is None:
+            inference_reason = family.monte_carlo.precision_reason or "monte_carlo_plan_unavailable"
+        else:
+            draws = family.monte_carlo.execution_draws
+            shuffle_worlds = NetworkSequenceService._shuffled_sequence_worlds(
+                evaluation,
+                draws=draws,
+                seed=family.monte_carlo.seed_schedule[0],
+            )
+            markov_worlds = NetworkSequenceService._markov_sequence_worlds(
+                development,
+                evaluation,
+                draws=draws,
+                seed=family.monte_carlo.seed_schedule[0] + 1,
+            )
+            raw_p_by_member: dict[str, float | None] = {}
+            for member_id, member in members.items():
+                pattern = tuple(member.metadata["sequence"])
+                observed = NetworkSequenceService._sequence_rule_metrics(evaluation, pattern)
+                null_counts = [
+                    NetworkSequenceService._sequence_rule_metrics(world, pattern)[
+                        "support_episode_count"
+                    ]
+                    for world in shuffle_worlds
+                ]
+                null_mean = float(np.mean(null_counts))
+                null_sd = float(np.std(null_counts, ddof=1)) if len(null_counts) > 1 else 0.0
+                raw_p = (
+                    sum(value >= observed["support_episode_count"] for value in null_counts) + 1
+                ) / (len(null_counts) + 1)
+                raw_p_by_member[member_id] = raw_p
+                markov_counts = [
+                    NetworkSequenceService._sequence_rule_metrics(world, pattern)[
+                        "support_episode_count"
+                    ]
+                    for world in markov_worlds
+                ]
+                markov_mean = float(np.mean(markov_counts)) if markov_counts else None
+                markov_sd = (
+                    float(np.std(markov_counts, ddof=1)) if len(markov_counts) > 1 else 0.0
                 )
+                held_out_tests[member_id] = {
+                    "status": "available",
+                    "sequence": list(pattern),
+                    **observed,
+                    "expected_support_episode_count": null_mean,
+                    "null_sd": null_sd,
+                    "standardized_departure": (
+                        (observed["support_episode_count"] - null_mean) / null_sd
+                        if null_sd
+                        else None
+                    ),
+                    "one_sided_p": raw_p,
+                    "valid_null_draws": len(null_counts),
+                    "markov_specification": {
+                        "status": "available" if markov_counts else "unavailable",
+                        "method": "development_fitted_first_order_markov_v1",
+                        "expected_support_episode_count": markov_mean,
+                        "null_sd": markov_sd if markov_counts else None,
+                        "standardized_departure": (
+                            (observed["support_episode_count"] - markov_mean) / markov_sd
+                            if markov_mean is not None and markov_sd
+                            else None
+                        ),
+                        "interpretation": "specification_diagnostic_not_primary_null",
+                    },
+                }
+            corrections, correction_status = adjust_family_p_values(raw_p_by_member, family)
+            for member_id, correction in corrections.items():
+                held_out_tests[member_id].update(correction)
         return {
             "status": "available" if rows else "unavailable",
             "unit": "structural_episode",
+            "episode_eligibility": {
+                "eligible_complete_episode_count": len(structural),
+                "development_episode_count": len(development),
+                "held_out_episode_count": len(evaluation),
+                "descriptive_fallback_sequence_count": len(descriptive) - len(structural),
+                "rule": "only EpisodeMessage-backed structural episodes enter inference",
+            },
             "hypothesis_family": family.model_dump(mode="json"),
-            "inference_status": "unavailable",
-            "inference_reason": (
-                "outcome_dependent_pattern_discovery_requires_registered_evaluation_family"
-            ),
-            "descriptive_only": True,
+            "inference_status": "available" if held_out_tests else "unavailable",
+            "inference_reason": inference_reason,
+            "descriptive_only": not bool(held_out_tests),
+            "correction_status": correction_status,
+            "held_out_tests": held_out_tests,
+            "primary_null": {
+                "method": "within-episode-act-shuffle-v1",
+                "preserves": [
+                    "held_out_episode_membership",
+                    "episode_length",
+                    "within_episode_dialogue_act_marginals",
+                ],
+                "changes": "within_episode_act_order",
+            },
+            "markov_specification": {
+                "method": "development_fitted_first_order_markov_v1",
+                "role": "challenger_specification_diagnostic",
+                "fit_population": "development_structural_episodes_only",
+            },
             "transitions": [
                 {"from": left, "to": right, "count": count}
                 for (left, right), count in transitions.most_common(30)
             ],
             "frequent_patterns": [
-                {"sequence": list(pattern), "count": count}
-                for pattern, count in patterns.most_common(30)
+                {
+                    "sequence": list(pattern),
+                    "count": count,
+                    "development_episode_support_count": development_support[pattern],
+                    "development_eligible_episode_count": (
+                        NetworkSequenceService._sequence_rule_metrics(development, pattern)[
+                            "eligible_episode_count"
+                        ]
+                    ),
+                    "support": NetworkSequenceService._sequence_rule_metrics(
+                        development, pattern
+                    )["support"],
+                    "selection_population": "development_structural_episodes",
+                }
+                for pattern, count in development_occurrences.most_common(30)
             ],
             "outcome_association": {
                 "status": "unavailable",
