@@ -5,7 +5,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 11, "PARTIAL": 23}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 12, "PARTIAL": 22}
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.implementation_state == "PARTIAL"
@@ -76,10 +76,11 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
         record for record in inventory.children if record.id == "NLP-03-LANGUAGE-D1"
     )
     assert language_routing.tranche == "D"
-    assert language_routing.implementation_state == "PARTIAL"
+    assert language_routing.implementation_state == "IMPLEMENTED"
     assert language_routing.method_role == "BASELINE"
     assert language_routing.evaluation_state == "UNEVALUATED"
     assert language_routing.promotion_state == "PROVISIONAL"
+    assert language_routing.producer == "hetaira.language-routing.v2"
     semantic_change = next(record for record in inventory.children if record.id == "SEM-01-D1")
     assert semantic_change.tranche == "D"
     assert semantic_change.parent_id == "NLP-11"

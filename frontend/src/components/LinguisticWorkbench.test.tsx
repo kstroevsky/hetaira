@@ -17,19 +17,19 @@ it('shows heuristic language routing and inspectable morphology alternatives', a
     sent_at: '2026-01-01T10:00:00Z', text: 'Привет hello замок', reply_count: 0, selected: true,
   }]
   const routing = {
-    schema: 'hetaira.language-routing.v1', policy_version: 'language-routing-heuristic@0.1.0',
+    schema: 'hetaira.language-routing.v2', policy_version: 'language-routing-heuristic@0.2.0',
     message_route: 'MIXED', language_id_status: 'heuristic_only_not_validated',
     score_semantics: 'rule_evidence_not_probability', route_counts: { RUSSIAN: 2, ENGLISH: 1 },
     spans: [
-      { start_codepoint: 0, end_codepoint: 6, text: 'Привет', route: 'RUSSIAN', basis: 'cyrillic_script_proxy_for_russian_morphology', morphology_supported: true },
-      { start_codepoint: 7, end_codepoint: 12, text: 'hello', route: 'ENGLISH', basis: 'fixed_english_lexical_hint', morphology_supported: false },
-      { start_codepoint: 13, end_codepoint: 18, text: 'замок', route: 'RUSSIAN', basis: 'cyrillic_script_proxy_for_russian_morphology', morphology_supported: true },
+      { start_codepoint: 0, end_codepoint: 6, text: 'Привет', route: 'RUSSIAN', basis: 'cyrillic_script_proxy_for_russian_morphology', morphology_supported: true, routing_uncertainty: { status: 'HEURISTIC_UNVALIDATED', reason: 'rule_based_route_is_not_validated_language_identification', validated_language_id: false } },
+      { start_codepoint: 7, end_codepoint: 12, text: 'hello', route: 'ENGLISH', basis: 'fixed_english_lexical_hint', morphology_supported: false, routing_uncertainty: { status: 'HEURISTIC_UNVALIDATED', reason: 'rule_based_route_is_not_validated_language_identification', validated_language_id: false } },
+      { start_codepoint: 13, end_codepoint: 18, text: 'замок', route: 'RUSSIAN', basis: 'cyrillic_script_proxy_for_russian_morphology', morphology_supported: true, routing_uncertainty: { status: 'HEURISTIC_UNVALIDATED', reason: 'rule_based_route_is_not_validated_language_identification', validated_language_id: false } },
     ],
   }
   const analysis = {
     run: {
       id: 'run-1', snapshot_id: 'snapshot-1', run_type: 'linguistic-analysis', status: 'completed',
-      progress: 1, configuration: { analysis_version: 'linguistic-features-ru@0.5.0' },
+      progress: 1, configuration: { analysis_version: 'linguistic-features-ru@0.6.0' },
       started_at: null, completed_at: null, error: null,
       tasks: [{ id: 't1', task_key: 'local_parser', status: 'disabled', progress: 1, checkpoint: {}, error: null }],
     },
@@ -60,6 +60,7 @@ it('shows heuristic language routing and inspectable morphology alternatives', a
   expect(await screen.findByText('MIXED')).toBeVisible()
   expect(screen.getByText('heuristic_only_not_validated')).toBeVisible()
   expect(screen.getAllByText('ENGLISH').length).toBeGreaterThan(0)
+  expect(screen.getAllByText(/HEURISTIC_UNVALIDATED/).length).toBeGreaterThan(0)
   const ambiguity = screen.getByText('замок · selected #0')
   fireEvent.click(ambiguity)
   expect(screen.getByText('pymorphy_rank_score_not_calibrated_probability')).toBeVisible()

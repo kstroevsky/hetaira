@@ -47,8 +47,8 @@ from .snapshot_scan import (
 )
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "linguistic-features-ru@0.5.0"
-LANGUAGE_ROUTING_POLICY_VERSION = "language-routing-heuristic@0.1.0"
+ANALYSIS_VERSION = "linguistic-features-ru@0.6.0"
+LANGUAGE_ROUTING_POLICY_VERSION = "language-routing-heuristic@0.2.0"
 MORPHOLOGY_POLICY_VERSION = "pymorphy3-alternatives@0.1.0"
 TOKEN_PATTERN = re.compile(r"[\w-]+|[^\w\s]", re.UNICODE)
 WORD_PATTERN = re.compile(r"^[\w-]+$", re.UNICODE)
@@ -776,6 +776,32 @@ class LinguisticAnalysisService:
             "has_digits": any(character.isdigit() for character in surface),
         }
 
+    @staticmethod
+    def _routing_uncertainty(route: str) -> dict[str, Any]:
+        if route in {"CODE", "NON_LEXICAL"}:
+            return {
+                "status": "NOT_APPLICABLE",
+                "reason": "route_is_structural_not_language_identification",
+                "validated_language_id": False,
+            }
+        if route == "MIXED":
+            return {
+                "status": "UNRESOLVED",
+                "reason": "mixed_script_span_has_no_unique_language_assignment",
+                "validated_language_id": False,
+            }
+        if route == "UNCERTAIN":
+            return {
+                "status": "UNRESOLVED",
+                "reason": "heuristic_rules_do_not_support_a_language_assignment",
+                "validated_language_id": False,
+            }
+        return {
+            "status": "HEURISTIC_UNVALIDATED",
+            "reason": "rule_based_route_is_not_validated_language_identification",
+            "validated_language_id": False,
+        }
+
     @classmethod
     def _route_word(
         cls,
@@ -791,6 +817,7 @@ class LinguisticAnalysisService:
                 "route": "CODE",
                 "basis": "explicit_backtick_code_span",
                 "script_evidence": script,
+                "routing_uncertainty": cls._routing_uncertainty("CODE"),
                 "morphology_supported": False,
             }
         if script["has_cyrillic"] and script["has_latin"]:
@@ -798,6 +825,7 @@ class LinguisticAnalysisService:
                 "route": "MIXED",
                 "basis": "mixed_cyrillic_latin_script",
                 "script_evidence": script,
+                "routing_uncertainty": cls._routing_uncertainty("MIXED"),
                 "morphology_supported": False,
             }
         if script["has_cyrillic"]:
@@ -805,6 +833,7 @@ class LinguisticAnalysisService:
                 "route": "RUSSIAN",
                 "basis": "cyrillic_script_proxy_for_russian_morphology",
                 "script_evidence": script,
+                "routing_uncertainty": cls._routing_uncertainty("RUSSIAN"),
                 "morphology_supported": True,
             }
         if script["has_latin"]:
@@ -829,12 +858,14 @@ class LinguisticAnalysisService:
                 "route": route,
                 "basis": basis,
                 "script_evidence": script,
+                "routing_uncertainty": cls._routing_uncertainty(route),
                 "morphology_supported": False,
             }
         return {
             "route": "UNCERTAIN",
             "basis": "no_cyrillic_or_latin_language_evidence",
             "script_evidence": script,
+            "routing_uncertainty": cls._routing_uncertainty("UNCERTAIN"),
             "morphology_supported": False,
         }
 
@@ -851,6 +882,7 @@ class LinguisticAnalysisService:
                 "route": "CODE",
                 "basis": "explicit_backtick_code_span",
                 "script_evidence": cls._script_evidence(text[start:end]),
+                "routing_uncertainty": cls._routing_uncertainty("CODE"),
                 "morphology_supported": False,
             }
             for start, end in code_intervals
@@ -889,7 +921,7 @@ class LinguisticAnalysisService:
             message_route = "MIXED"
         route_counts = {route: routes.count(route) for route in sorted(distinct)}
         return {
-            "schema": "hetaira.language-routing.v1",
+            "schema": "hetaira.language-routing.v2",
             "policy_version": LANGUAGE_ROUTING_POLICY_VERSION,
             "message_route": message_route,
             "language_id_status": "heuristic_only_not_validated",
@@ -969,6 +1001,7 @@ class LinguisticAnalysisService:
                     "route": "NON_LEXICAL",
                     "basis": "punctuation_or_symbol",
                     "script_evidence": self._script_evidence(surface),
+                    "routing_uncertainty": self._routing_uncertainty("NON_LEXICAL"),
                     "morphology_supported": False,
                 }
                 morphology = {

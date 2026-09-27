@@ -116,7 +116,7 @@ def test_language_routing_preserves_mixed_spans_and_morphology_ambiguity(
     db_session: Session, tmp_path: Path
 ) -> None:
     get_settings().object_store = tmp_path / "analysis-objects"
-    text = "Привет hello privet OpenAI fooБар `x = y + 1` замок."
+    text = "Привет hello privet OpenAI blorf fooБар `x = y + 1` замок."
     payload = {
         "id": "mixed-language-chat",
         "name": "Смешанный язык",
@@ -156,7 +156,8 @@ def test_language_routing_preserves_mixed_spans_and_morphology_ambiguity(
         if item["kind"] == "linguistic_features"
     )
 
-    assert routing["policy_version"] == "language-routing-heuristic@0.1.0"
+    assert routing["schema"] == "hetaira.language-routing.v2"
+    assert routing["policy_version"] == "language-routing-heuristic@0.2.0"
     assert routing["message_route"] == "MIXED"
     assert routing["language_id_status"] == "heuristic_only_not_validated"
     assert routing["score_semantics"] == "rule_evidence_not_probability"
@@ -164,6 +165,7 @@ def test_language_routing_preserves_mixed_spans_and_morphology_ambiguity(
     for span in routing["spans"]:
         start, end = span["start_codepoint"], span["end_codepoint"]
         assert text[start:end] == span["text"]
+        assert span["routing_uncertainty"]["validated_language_id"] is False
 
     tokens = {token["text"]: token for token in features["tokens"]}
     assert tokens["Привет"]["language_route"]["route"] == "RUSSIAN"
@@ -172,7 +174,15 @@ def test_language_routing_preserves_mixed_spans_and_morphology_ambiguity(
     assert tokens["hello"]["morphology"]["status"] == "unavailable"
     assert tokens["privet"]["language_route"]["route"] == "TRANSLITERATED_RUSSIAN"
     assert tokens["OpenAI"]["language_route"]["route"] == "NAME_OR_PRODUCT"
+    assert tokens["blorf"]["language_route"]["route"] == "UNCERTAIN"
+    assert tokens["blorf"]["language_route"]["routing_uncertainty"] == {
+        "status": "UNRESOLVED",
+        "reason": "heuristic_rules_do_not_support_a_language_assignment",
+        "validated_language_id": False,
+    }
+    assert tokens["blorf"]["morphology"]["status"] == "unavailable"
     assert tokens["fooБар"]["language_route"]["route"] == "MIXED"
+    assert tokens["fooБар"]["language_route"]["routing_uncertainty"]["status"] == "UNRESOLVED"
     assert tokens["x"]["language_route"]["route"] == "CODE"
     assert tokens["y"]["language_route"]["route"] == "CODE"
 

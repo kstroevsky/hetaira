@@ -717,7 +717,7 @@ def capability_inventory() -> CapabilityInventory:
                 "claiming validated language identification or full UD parsing."
             ),
             implementation_evidence=[
-                "linguistic_analysis.py@0.5.0",
+                "linguistic_analysis.py@0.6.0",
                 "LinguisticWorkbench.tsx",
                 "MethodTip.tsx",
             ],
@@ -725,17 +725,18 @@ def capability_inventory() -> CapabilityInventory:
                 "test_linguistic_analysis.py",
                 "LinguisticWorkbench.test.tsx",
             ],
-            producer="hetaira.language-routing.v1",
+            producer="hetaira.language-routing.v2",
             configuration=(
-                "language-routing-heuristic@0.1.0; Russian/English/code/transliterated-Russian/"
+                "language-routing-heuristic@0.2.0; Russian/English/code/transliterated-Russian/"
                 "name-product/mixed/uncertain spans; script evidence is heuristic-only; pymorphy3 "
                 "runs only on Russian-routed spans; all morphology alternatives retain rank scores "
-                "with non-probability semantics; POS is OpenCorpora→UD-style baseline"
+                "with non-probability semantics; every routed span/token carries explicit routing "
+                "uncertainty; POS is OpenCorpora→UD-style baseline"
             ),
             dependencies=["RUN-01-B1"],
             tranche="D",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.BASELINE,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,

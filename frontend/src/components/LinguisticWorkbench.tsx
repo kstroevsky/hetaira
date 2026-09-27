@@ -34,6 +34,11 @@ type Token = {
     route: string
     basis: string
     morphology_supported: boolean
+    routing_uncertainty?: {
+      status: string
+      reason: string
+      validated_language_id: boolean
+    }
   }
   morphology?: {
     status: string
@@ -68,6 +73,11 @@ type LanguageRouting = {
     route: string
     basis: string
     morphology_supported: boolean
+    routing_uncertainty?: {
+      status: string
+      reason: string
+      validated_language_id: boolean
+    }
   }>
 }
 
@@ -264,6 +274,9 @@ export function LinguisticWorkbench({
                     <strong>{span.text}</strong>
                     <code>{span.route}</code>
                     <small>{span.basis}</small>
+                    {span.routing_uncertainty ? (
+                      <small>{span.routing_uncertainty.status} · {span.routing_uncertainty.reason}</small>
+                    ) : null}
                     <i>{span.start_codepoint}:{span.end_codepoint}</i>
                   </article>
                 ))}
