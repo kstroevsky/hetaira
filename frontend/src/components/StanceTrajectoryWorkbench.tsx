@@ -157,6 +157,12 @@ export function StanceTrajectoryWorkbench({ corpusId }: { corpusId: string }) {
                     <small>
                       gap {Math.round(transition.elapsed_seconds)}s · {transition.gap.status} · carry-forward no
                     </small>
+                    <small>
+                      uncertainty {transition.from_uncertainty?.validity_state ?? 'legacy unavailable'} /
+                      {' '}{transition.from_uncertainty?.endpoint_state ?? 'legacy unavailable'} →{' '}
+                      {transition.to_uncertainty?.validity_state ?? 'legacy unavailable'} /
+                      {' '}{transition.to_uncertainty?.endpoint_state ?? 'legacy unavailable'}
+                    </small>
                   </div>
                 ))}
               </article>
@@ -174,6 +180,19 @@ export function StanceTrajectoryWorkbench({ corpusId }: { corpusId: string }) {
               UNAVAILABLE · {artifact.agreement_graph.reason}
             </p>
           ) : null}
+          <div className="stance-wide-list">
+            {artifact.agreement_graph.comparison_candidates.map((candidate) => (
+              <article key={`candidate:${candidate.left_event_id}:${candidate.right_event_id}`}>
+                <strong>shared target · {candidate.time_support_status}</strong>
+                <p>{candidate.target.text ?? candidate.target.proposition_id}</p>
+                <small>
+                  {participantName(candidate.left_holder_id)} {candidate.left_position ?? 'position unavailable'} ↔{' '}
+                  {participantName(candidate.right_holder_id)} {candidate.right_position ?? 'position unavailable'} · gap{' '}
+                  {candidate.gap_seconds}s
+                </small>
+              </article>
+            ))}
+          </div>
           <div className="stance-list">
             {artifact.agreement_graph.edges.map((edge) => (
               <article key={`${edge.left_event_id}:${edge.right_event_id}`}>

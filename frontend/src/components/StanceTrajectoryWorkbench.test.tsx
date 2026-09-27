@@ -18,7 +18,7 @@ const artifact = {
   validity_report: makeValidityReport({
     unavailable_reasons: ['identity_clusters_are_not_independently_validated'],
   }),
-  analysis_version: 'stance-trajectories@0.1.0',
+  analysis_version: 'stance-trajectories@0.3.0',
   corpus_id: 'corpus-1',
   snapshot_id: 'snapshot-1',
   dependencies: {
@@ -51,7 +51,16 @@ const artifact = {
       observation_ids: ['s1', 's2'], observations: 2,
       transitions: [{
         from_event_id: 's1', to_event_id: 's2', from_state: { position: 'support' },
-        to_state: { position: 'oppose' }, observed_endpoint_difference: true, elapsed_seconds: 240,
+        to_state: { position: 'oppose' },
+        from_uncertainty: {
+          validity_state: 'PROVISIONAL', endpoint_state: 'RESOLVED',
+          score_semantics: 'rule_evidence_not_probability', calibrated_probability: null,
+        },
+        to_uncertainty: {
+          validity_state: 'DISPUTED', endpoint_state: 'DISPUTED',
+          score_semantics: 'human_confirmation_not_probability', calibrated_probability: null,
+        },
+        observed_endpoint_difference: true, elapsed_seconds: 240,
         gap: { status: 'UNOBSERVED_INTERVAL', start_at: '2026-01-01T09:00:00+00:00', end_at: '2026-01-01T09:04:00+00:00', carry_forward_applied: false },
       }],
       carry_forward_policy: 'NONE',
@@ -70,8 +79,15 @@ const artifact = {
   agreement_graph: {
     status: 'UNAVAILABLE', reason: 'time_support_policy_not_declared', layer: 'STANCE_POSITION_ONLY',
     time_support_policy: { policy: 'UNDECLARED', max_gap_seconds: null },
-    comparison_candidates: [], edges: [],
-    missingness: { unresolved_or_disputed_stance_observations: 1, eligible_stance_observations: 2, shared_target_candidate_pairs: 0 },
+    comparison_candidates: [{
+      comparison_key: 'proposition:p1',
+      target: { proposition_id: 'p1', text: 'План готов', comparison_key: 'proposition:p1', comparison_basis: 'EXACT_PROPOSITION_MENTION', identity_reference: null },
+      left_event_id: 's1', right_event_id: 's3', left_holder_id: 'anna', right_holder_id: 'boris',
+      left_position: 'support', right_position: 'oppose', gap_seconds: 180,
+      time_support_status: 'OUTSIDE_OR_UNDECLARED_TIME_SUPPORT',
+    }],
+    edges: [],
+    missingness: { unresolved_or_disputed_stance_observations: 1, eligible_stance_observations: 2, shared_target_candidate_pairs: 1 },
     interpretation: 'descriptive_agreement_primitives_only', coalition_status: 'GATED', persuasion_status: 'GATED',
   },
   guardrails: [],
@@ -99,6 +115,9 @@ test('shows evidence gaps and sends only an explicitly entered time-support spec
   expect(await screen.findByText(/agreement edges unavailable/i)).toBeVisible()
   expect(screen.getByText(/observed endpoint difference/i)).toBeVisible()
   expect(screen.getByText(/carry-forward no/i)).toBeVisible()
+  expect(screen.getByText(/uncertainty PROVISIONAL \/ RESOLVED → DISPUTED \/ DISPUTED/i)).toBeVisible()
+  expect(screen.getByText(/shared target · OUTSIDE_OR_UNDECLARED_TIME_SUPPORT/i)).toBeVisible()
+  expect(screen.getByText(/Анна support ↔ Борис oppose · gap 180s/i)).toBeVisible()
   expect(screen.getByText(/ABSTAIN · DISPUTED/i)).toBeVisible()
   expect(screen.getByText(/weight 0.5/i)).toBeVisible()
   expect(screen.getByText(/attributed to Анна; not speaker position/i)).toBeVisible()

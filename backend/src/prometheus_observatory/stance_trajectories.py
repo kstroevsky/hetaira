@@ -48,7 +48,7 @@ from .ontology import (
 from .semantic_identity import SemanticIdentityService
 from .validity import provisional_validity_report, resolved_validity_report
 
-ANALYSIS_VERSION = "stance-trajectories@0.2.0"
+ANALYSIS_VERSION = "stance-trajectories@0.3.0"
 ARTIFACT_TYPE = "stance-trajectories"
 RUN_TYPE = "stance-trajectories"
 NO_CARRY_FORWARD = "NONE"
@@ -221,7 +221,7 @@ class StanceTrajectoryService:
                 or event["review_state"] in {"DISPUTED", "REJECTED"}
             ]
             payload = {
-                "schema": "hetaira.stance-trajectories.v1",
+                "schema": "hetaira.stance-trajectories.v2",
                 "analysis_version": ANALYSIS_VERSION,
                 "corpus_id": corpus_id,
                 "snapshot_id": snapshot.id,
@@ -589,6 +589,8 @@ class StanceTrajectoryService:
                         "to_event_id": current["id"],
                         "from_state": previous_state,
                         "to_state": current_state,
+                        "from_uncertainty": self._transition_uncertainty(previous),
+                        "to_uncertainty": self._transition_uncertainty(current),
                         "observed_endpoint_difference": previous_state != current_state,
                         "elapsed_seconds": elapsed,
                         "gap": {
@@ -778,6 +780,8 @@ class StanceTrajectoryService:
                     "right_event_id": right["id"],
                     "left_holder_id": left["holder_id"],
                     "right_holder_id": right["holder_id"],
+                    "left_position": left["position"],
+                    "right_position": right["position"],
                     "gap_seconds": gap,
                     "time_support_status": (
                         "COMPARABLE" if within_support else "OUTSIDE_OR_UNDECLARED_TIME_SUPPORT"
@@ -1332,6 +1336,16 @@ class StanceTrajectoryService:
             "certainty": event.get("certainty"),
             "attributed_source_id": event.get("attributed_source_id"),
             "review_state": event.get("review_state"),
+        }
+
+    @staticmethod
+    def _transition_uncertainty(event: dict[str, Any]) -> dict[str, Any]:
+        uncertainty = event.get("measurement_uncertainty") or {}
+        return {
+            "validity_state": uncertainty.get("validity_state"),
+            "endpoint_state": uncertainty.get("endpoint_state"),
+            "score_semantics": uncertainty.get("score_semantics"),
+            "calibrated_probability": uncertainty.get("calibrated_probability"),
         }
 
     @staticmethod

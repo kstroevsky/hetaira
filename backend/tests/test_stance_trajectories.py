@@ -135,7 +135,8 @@ def test_stance_trajectories_use_observed_endpoints_and_explicit_time_support(
         "carry_forward_policy": "NONE",
         "carry_forward_is_observed": False,
     }
-    assert payload["analysis_version"] == "stance-trajectories@0.2.0"
+    assert payload["schema"] == "hetaira.stance-trajectories.v2"
+    assert payload["analysis_version"] == "stance-trajectories@0.3.0"
     assert payload["temporal_scope"]["mode"] == "RETROSPECTIVE_SNAPSHOT"
     assert payload["temporal_scope"]["predictive_eligible"] is False
     assert payload["temporal_scope"]["availability_status"] == "KNOWN"
@@ -167,6 +168,17 @@ def test_stance_trajectories_use_observed_endpoints_and_explicit_time_support(
     assert transition["observed_endpoint_difference"] is True
     assert transition["gap"]["status"] == "UNOBSERVED_INTERVAL"
     assert transition["gap"]["carry_forward_applied"] is False
+    assert transition["from_uncertainty"]["validity_state"] == "PROVISIONAL"
+    assert transition["to_uncertainty"]["validity_state"] == "PROVISIONAL"
+    assert transition["from_uncertainty"]["endpoint_state"] == "RESOLVED"
+    assert transition["to_uncertainty"]["endpoint_state"] == "RESOLVED"
+
+    comparison_candidates = payload["agreement_graph"]["comparison_candidates"]
+    assert comparison_candidates
+    assert all(
+        candidate["left_position"] and candidate["right_position"]
+        for candidate in comparison_candidates
+    )
 
     assert all(
         event["measurement_uncertainty"]["calibrated_probability"] is None
@@ -215,6 +227,11 @@ def test_agreement_graph_is_unavailable_without_declared_time_support(
     assert payload["agreement_graph"]["status"] == "UNAVAILABLE"
     assert payload["agreement_graph"]["reason"] == "time_support_policy_not_declared"
     assert payload["agreement_graph"]["edges"] == []
+    assert payload["agreement_graph"]["comparison_candidates"]
+    assert all(
+        item["time_support_status"] == "OUTSIDE_OR_UNDECLARED_TIME_SUPPORT"
+        for item in payload["agreement_graph"]["comparison_candidates"]
+    )
     assert "agreement_time_support_policy_not_declared" in artifact.validity_report[
         "unavailable_reasons"
     ]

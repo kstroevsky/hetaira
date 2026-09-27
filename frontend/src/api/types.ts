@@ -593,6 +593,7 @@ export type StanceTrajectoryArtifact = {
       weight: number | null
       calibrated_probability: number | null
     }>
+    measurement_uncertainty: MeasurementUncertaintyInput
     speaker_position_eligible: boolean
     speaker_position_ineligibility_reason: string | null
     probability_status: Record<string, unknown>
@@ -612,6 +613,12 @@ export type StanceTrajectoryArtifact = {
     resolution_status: string
     review_state: string
     target: StanceTargetReference
+    alternatives: Array<{
+      target: StanceTargetReference
+      weight: number | null
+      calibrated_probability: number | null
+    }>
+    measurement_uncertainty: MeasurementUncertaintyInput
     speaker_position_eligible: boolean
     speaker_position_ineligibility_reason: string | null
   }>
@@ -627,6 +634,18 @@ export type StanceTrajectoryArtifact = {
       to_event_id: string
       from_state: Record<string, unknown>
       to_state: Record<string, unknown>
+      from_uncertainty?: {
+        validity_state: MeasurementUncertaintyInput['validity_state'] | null
+        endpoint_state: MeasurementUncertaintyInput['endpoint_state'] | null
+        score_semantics: string | null
+        calibrated_probability: number | null
+      }
+      to_uncertainty?: {
+        validity_state: MeasurementUncertaintyInput['validity_state'] | null
+        endpoint_state: MeasurementUncertaintyInput['endpoint_state'] | null
+        score_semantics: string | null
+        calibrated_probability: number | null
+      }
       observed_endpoint_difference: boolean
       elapsed_seconds: number
       gap: {
@@ -647,7 +666,18 @@ export type StanceTrajectoryArtifact = {
       policy: 'MAX_OBSERVATION_GAP_SECONDS' | 'UNDECLARED'
       max_gap_seconds: number | null
     }
-    comparison_candidates: Array<Record<string, unknown>>
+    comparison_candidates: Array<{
+      comparison_key: string
+      target: StanceTargetReference
+      left_event_id: string
+      right_event_id: string
+      left_holder_id: string
+      right_holder_id: string
+      left_position?: string
+      right_position?: string
+      gap_seconds: number
+      time_support_status: 'COMPARABLE' | 'OUTSIDE_OR_UNDECLARED_TIME_SUPPORT'
+    }>
     edges: Array<{
       comparison_key: string
       target: StanceTargetReference

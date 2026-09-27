@@ -836,26 +836,28 @@ def capability_inventory() -> CapabilityInventory:
                 "an explicitly declared time-support specification."
             ),
             implementation_evidence=[
-                "stance_trajectories.py@0.2.0",
+                "stance_trajectories.py@0.3.0",
+                "StanceTrajectoryWorkbench.tsx",
                 "AnalyticalArtifact:stance-trajectories",
                 "POST /api/corpora/{corpus_id}/stance-trajectory-runs",
                 "GET /api/corpora/{corpus_id}/stance-trajectories",
             ],
             tests=["test_stance_trajectories.py"],
-            producer="stance-trajectories@0.2.0",
+            producer="stance-trajectories@0.3.0",
             configuration=(
                 "persisted semantic-identity and observation-state hashes; no implicit carry-"
                 "forward; ABSTAIN/DISPUTED and weighted alternatives retained through the LAB-03 "
                 "uncertainty contract; attributed/quoted views excluded from speaker position; "
                 "event time, source evidence availability, semantic-identity availability and "
                 "review availability remain distinct under an explicit retrospective scope; "
-                "agreement is unavailable until an explicit maximum observation gap is supplied; "
-                "coalition and persuasion interpretation remain gated"
+                "trajectory endpoints expose uncertainty summaries and shared-target candidates "
+                "remain inspectable even when agreement is unavailable until an explicit maximum "
+                "observation gap is supplied; coalition and persuasion interpretation remain gated"
             ),
             dependencies=["DOM-01-D1", "OBS-03", "LAB-03-D1"],
             tranche="D",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,
