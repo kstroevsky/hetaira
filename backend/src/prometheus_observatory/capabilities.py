@@ -437,6 +437,41 @@ def capability_inventory() -> CapabilityInventory:
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
+        CapabilityRecord(
+            id="STAT-02-C1",
+            parent_id="NLP-18",
+            source_reference="algorithmic-nlp-continuation-plan.md#STAT-02",
+            audit_ids=["AUD-14", "AUD-15", "AUD-21"],
+            intended_behavior=(
+                "Register outcome-independent hypothesis families before inference, retain the "
+                "full planned universe including zero-count eligible tests, and apply declared "
+                "multiplicity correction with frozen Monte Carlo resolution."
+            ),
+            implementation_evidence=[
+                "hypothesis_families.py",
+                "statistical_synthesis.py@0.5.0",
+                "StatisticalSynthesisWorkbench.tsx",
+            ],
+            tests=[
+                "test_hypothesis_families.py",
+                "test_statistical_synthesis.py",
+                "StatisticalSynthesisWorkbench.test.tsx",
+            ],
+            producer="hetaira.hypothesis-family.v1",
+            configuration=(
+                "opportunity-exposure dyad universe; Holm default; BH requires explicit dependence "
+                "assessment; none requires justification; 0.005 target p-resolution tightened by "
+                "the family first-step threshold; 50000-draw cap returns unavailable"
+            ),
+            dependencies=["STAT-01-C1", "OBS-02-B1"],
+            tranche="C",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.BASELINE,
+            evaluation_state=EvaluationState.REFERENCE_EVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
     ]
     dimensions = (
         "implementation_state",

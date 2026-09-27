@@ -84,7 +84,9 @@ def test_receiver_null_exact_oracle_and_rejection_sampler_share_legal_worlds() -
     assert sample.metadata["distinct_worlds"] == 2
     assert sample.metadata["duplicate_draws"] == 998
 
-    dyads = StatisticalSynthesisService._dyad_nulls(events, risks, _opportunity())
+    opportunity = _opportunity()
+    family = StatisticalSynthesisService._dyad_family(events, risks, opportunity)
+    dyads = StatisticalSynthesisService._dyad_nulls(events, risks, opportunity, family)
     assert dyads["status"] == "available"
     assert dyads["tests"]
     assert all(item["null_sd"] == 0 for item in dyads["tests"])

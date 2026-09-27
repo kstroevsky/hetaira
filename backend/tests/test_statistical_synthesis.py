@@ -1,11 +1,18 @@
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.importers import ImportService
-from prometheus_observatory.models import Corpus, DependencyFingerprint
+from prometheus_observatory.models import (
+    AnalysisRun,
+    Corpus,
+    DependencyFingerprint,
+    OpportunitySet,
+    RiskSet,
+)
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.statistical_synthesis import StatisticalSynthesisService
 
@@ -70,11 +77,32 @@ def test_statistical_synthesis_runs_nulls_and_hierarchical_reply_model(
     assert "source_event_times_and_order" in nulls["preserves"]
     assert "receiver_event_totals_within_declared_block" in nulls["preserves"]
     assert nulls["opportunity"]["opportunity_set_id"] == result["opportunity_set_id"]
-    assert nulls["tests"][0]["permutations"] == 200
-    assert nulls["tests"][0]["valid_null_draws"] == 200
+    family = nulls["hypothesis_family"]
+    planned_draws = family["monte_carlo"]["execution_draws"]
+    assert planned_draws is not None
+    assert nulls["accepted_draws"] == planned_draws
+    assert nulls["family_size"] == len(family["test_universe"])
+    assert nulls["family_size"] == len(nulls["tests"])
+    assert "observed reply counts are not used" in family["selection_rule"]
+    assert nulls["minimum_attainable_p"] <= family["monte_carlo"][
+        "target_min_attainable_p"
+    ]
+    assert any(item["event_count"] == 0 for item in nulls["tests"])
+    assert all(item["correction"] == "holm" for item in nulls["tests"])
+    assert all("q_value" not in item for item in nulls["tests"])
+    assert all(item["raw_p"] == item["one_sided_p"] for item in nulls["tests"])
+    assert all(
+        item["adjusted_p"] is None or item["adjusted_p"] >= item["raw_p"]
+        for item in nulls["tests"]
+    )
+    assert nulls["tests"][0]["permutations"] == planned_draws
+    assert nulls["tests"][0]["valid_null_draws"] == planned_draws
     if nulls["tests"][0]["null_sd"] == 0:
         assert nulls["tests"][0]["z_score"] is None
         assert nulls["tests"][0]["standardized_score_reason"] == "zero_null_variance"
+    run = db_session.get(AnalysisRun, artifact.run_id)
+    assert run is not None
+    assert run.configuration["hypothesis_family"]["id"] == family["id"]
     model = result["hierarchical_reply_model"]
     assert model["temporal_scope"] == result["snapshot_fit_temporal_scope"]
     assert model["status"] == "available"
@@ -102,3 +130,59 @@ def test_statistical_synthesis_runs_nulls_and_hierarchical_reply_model(
     assert len(opportunity_dependencies) == 1
     assert opportunity_dependencies[0].dependency_key == result["opportunity_set_id"]
     assert opportunity_dependencies[0].fingerprint == result["opportunity_set_hash"]
+
+
+def test_dyad_family_identity_does_not_depend_on_observed_receiver_labels() -> None:
+    opportunity = OpportunitySet(
+        id="opportunity",
+        content_hash="frozen-hash",
+        policy="OBSERVED_STRICT_PRIOR_PARTICIPATION",
+        policy_version="opportunity-policy-v1",
+    )
+    started = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def event(index: int, receiver: str) -> dict:
+        return {
+            "source": {
+                "id": f"source-{index}",
+                "conversation_id": "conversation",
+                "sender_id": "sender",
+                "sent_at": started + timedelta(minutes=index),
+            },
+            "target": {"sender_id": receiver},
+        }
+
+    risk_sets = {
+        f"source-{index}": RiskSet(
+            id=f"risk-{index}",
+            opportunity_set_id=opportunity.id,
+            observed_receiver_mismatch=False,
+            exclusion_reason=None,
+            eligible_receiver_ids=["receiver-a", "receiver-b"],
+        )
+        for index in range(1, 4)
+    }
+    family_a = StatisticalSynthesisService._dyad_family(
+        [event(1, "receiver-a"), event(2, "receiver-a"), event(3, "receiver-b")],
+        risk_sets,
+        opportunity,
+    )
+    family_b = StatisticalSynthesisService._dyad_family(
+        [event(1, "receiver-b"), event(2, "receiver-b"), event(3, "receiver-a")],
+        risk_sets,
+        opportunity,
+    )
+
+    assert family_a.id == family_b.id
+    assert [member.model_dump() for member in family_a.test_universe] == [
+        member.model_dump() for member in family_b.test_universe
+    ]
+    assert {
+        (member.metadata["source_id"], member.metadata["target_id"]): member.metadata[
+            "opportunity_exposure"
+        ]
+        for member in family_a.test_universe
+    } == {
+        ("sender", "receiver-a"): 3,
+        ("sender", "receiver-b"): 3,
+    }

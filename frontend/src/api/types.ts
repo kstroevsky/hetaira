@@ -401,16 +401,59 @@ export type StatisticalSynthesisArtifact = {
     distinct_worlds?: number
     duplicate_draws?: number
     exact_oracle?: Record<string, unknown>
+    family_size?: number
+    correction_status?: string
+    minimum_attainable_p?: number | null
+    hypothesis_family?: {
+      id: string
+      family_key: string
+      selection_rule: string
+      statistic: string
+      direction: string
+      estimand: string
+      null_sampler_version: string
+      test_universe: Array<{
+        id: string
+        label: string
+        metadata: Record<string, unknown>
+      }>
+      monte_carlo: {
+        decision_level: number
+        requested_p_resolution: number
+        family_first_step_threshold: number | null
+        target_min_attainable_p: number | null
+        requested_draws: number
+        execution_draws: number | null
+        draw_cap: number
+        minimum_attainable_p: number | null
+        proposal_cap: number | null
+        seed_schedule: number[]
+        precision_status: string
+        precision_reason?: string | null
+      }
+      correction: {
+        method: string
+        rationale: string
+      }
+    }
     tests?: Array<{
       source_id: string
       target_id: string
-      observed: number
-      null_mean: number
-      null_sd: number
-      z_score: number | null
+      family_member_id?: string
+      opportunity_exposure?: number
+      event_count?: number
+      observed?: number
+      null_mean?: number
+      null_sd?: number
+      z_score?: number | null
       standardized_score_status?: string
       standardized_score_reason?: string | null
-      one_sided_p: number
+      one_sided_p?: number | null
+      raw_p?: number | null
+      adjusted_p?: number | null
+      correction?: string
+      status?: string
+      reason?: string | null
       valid_null_draws?: number
     }>
     reason?: string

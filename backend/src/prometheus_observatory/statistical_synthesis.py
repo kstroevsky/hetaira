@@ -14,6 +14,13 @@ from sqlalchemy.orm import Session, aliased
 
 from .analysis_resources import AnalysisResourceService
 from .availability import retrospective_fit_scope, snapshot_availability
+from .hypothesis_families import (
+    HypothesisFamily,
+    HypothesisMember,
+    adjust_family_p_values,
+    correction_spec,
+    make_hypothesis_family,
+)
 from .models import (
     AnalysisRun,
     AnalysisTask,
@@ -24,6 +31,7 @@ from .models import (
     DerivationEdge,
     Message,
     MessageRevision,
+    OpportunitySet,
     ResponseRelation,
     RiskSet,
     SnapshotMessageRevision,
@@ -32,10 +40,7 @@ from .models import (
 from .null_models import RECEIVER_NULL_VERSION, NullModelEngine
 from .opportunities import OpportunityService
 
-ANALYSIS_VERSION = "statistical-synthesis@0.4.0"
-NULL_DRAWS = 200
-NULL_SEED = 42
-NULL_PROPOSAL_CAP = 100_000
+ANALYSIS_VERSION = "statistical-synthesis@0.5.0"
 
 
 class StatisticalSynthesisService:
@@ -59,10 +64,14 @@ class StatisticalSynthesisService:
         source_availability = snapshot_availability(self.session, snapshot.id)
         opportunity_service = OpportunityService(self.session)
         opportunity_set = opportunity_service.build(snapshot.id)
+        messages = self._messages(snapshot.id)
+        events = self._events(snapshot.id, messages)
+        risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
+        dyad_family = self._dyad_family(events, risk_sets, opportunity_set)
         fingerprint = hashlib.sha256(
             (
                 f"{snapshot.id}:{snapshot.manifest_hash}:{ANALYSIS_VERSION}:"
-                f"{opportunity_set.content_hash}"
+                f"{opportunity_set.content_hash}:{dyad_family.id}"
             ).encode()
         ).hexdigest()
         existing = self.session.scalar(
@@ -80,13 +89,15 @@ class StatisticalSynthesisService:
             configuration={
                 "analysis_version": ANALYSIS_VERSION,
                 "fingerprint": fingerprint,
-                "permutations": NULL_DRAWS,
-                "random_seed": NULL_SEED,
+                "permutations": dyad_family.monte_carlo.execution_draws or 0,
+                "random_seed": dyad_family.monte_carlo.seed_schedule[0],
+                "seed_schedule": dyad_family.monte_carlo.seed_schedule,
                 "null_sampler": RECEIVER_NULL_VERSION,
-                "null_proposal_cap": NULL_PROPOSAL_CAP,
+                "null_proposal_cap": dyad_family.monte_carlo.proposal_cap,
                 "opportunity_set_id": opportunity_set.id,
                 "opportunity_set_hash": opportunity_set.content_hash,
                 "opportunity_policy": opportunity_set.configuration,
+                "hypothesis_family": dyad_family.model_dump(mode="json"),
                 "resource_preflight": resource_preflight,
             },
         )
@@ -119,10 +130,7 @@ class StatisticalSynthesisService:
                 ),
             ]
         )
-        messages = self._messages(snapshot.id)
-        events = self._events(snapshot.id, messages)
-        risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
-        null_models = self._dyad_nulls(events, risk_sets, opportunity_set)
+        null_models = self._dyad_nulls(events, risk_sets, opportunity_set, dyad_family)
         task.progress = 0.5
         task.checkpoint = {"stage": "null_models", "reply_events": len(events)}
         hierarchical = self._hierarchical_reply_model(
@@ -270,32 +278,184 @@ class StatisticalSynthesisService:
         ]
 
     @staticmethod
+    def _dyad_family(
+        events: list[dict[str, Any]],
+        risk_sets: dict[str, RiskSet],
+        opportunity_set: OpportunitySet,
+    ) -> HypothesisFamily:
+        exposure = Counter()
+        selected_event_ids: list[str] = []
+        excluded = Counter()
+        for event in sorted(
+            events,
+            key=lambda item: (
+                item["source"]["conversation_id"],
+                item["source"]["sent_at"],
+                item["source"]["id"],
+            ),
+        ):
+            source = event["source"]
+            risk_set = risk_sets.get(source["id"])
+            if risk_set is None:
+                excluded["missing_shared_risk_set"] += 1
+                continue
+            if risk_set.opportunity_set_id != opportunity_set.id:
+                excluded["risk_set_from_different_opportunity_set"] += 1
+                continue
+            if risk_set.exclusion_reason is not None:
+                excluded[risk_set.exclusion_reason.casefold()] += 1
+                continue
+            sender_id = source["sender_id"]
+            if not sender_id:
+                excluded["unresolved_sender"] += 1
+                continue
+            eligible_receivers = sorted(
+                receiver_id
+                for receiver_id in set(risk_set.eligible_receiver_ids)
+                if receiver_id != sender_id
+            )
+            if not eligible_receivers:
+                excluded["no_eligible_receivers"] += 1
+                continue
+            selected_event_ids.append(source["id"])
+            for receiver_id in eligible_receivers:
+                exposure[(sender_id, receiver_id)] += 1
+
+        members = []
+        for (source_id, target_id), opportunity_exposure in sorted(exposure.items()):
+            member_id = hashlib.sha256(
+                f"dyad\0{source_id}\0{target_id}".encode()
+            ).hexdigest()
+            members.append(
+                HypothesisMember(
+                    id=member_id,
+                    label=f"{source_id} → {target_id}",
+                    metadata={
+                        "source_id": source_id,
+                        "target_id": target_id,
+                        "opportunity_exposure": opportunity_exposure,
+                    },
+                )
+            )
+        return make_hypothesis_family(
+            family_key="dyad-receiver-counts@1",
+            population={
+                "event_population": "source_native_explicit_reply_events",
+                "event_selector_version": "explicit-reply-source-events@1",
+                "event_ids": selected_event_ids,
+                "event_count": len(selected_event_ids),
+                "selection_exclusions": dict(sorted(excluded.items())),
+                "opportunity_set_id": opportunity_set.id,
+                "opportunity_set_hash": opportunity_set.content_hash,
+                "opportunity_policy": opportunity_set.policy,
+                "opportunity_policy_version": opportunity_set.policy_version,
+            },
+            test_universe=members,
+            selection_rule=(
+                "all sender→eligible-receiver dyads with positive event-time opportunity exposure "
+                "in the registered explicit-reply source-event population; observed reply counts "
+                "are not used for family membership"
+            ),
+            statistic="source-native explicit reply event count for ordered sender→receiver dyad",
+            direction="greater_or_equal_one_sided",
+            estimand=(
+                "receiver event count conditional on a source-native explicit reply event and the "
+                "frozen event-time OpportunitySet"
+            ),
+            null_sampler_version=RECEIVER_NULL_VERSION,
+            correction=correction_spec("holm"),
+        )
+
+    @staticmethod
     def _dyad_nulls(
         events: list[dict[str, Any]],
         risk_sets: dict[str, RiskSet],
-        opportunity_set,
+        opportunity_set: OpportunitySet,
+        family: HypothesisFamily,
     ) -> dict[str, Any]:
+        family_payload = family.model_dump(mode="json")
+        family_members = {
+            member.id: member
+            for member in family.test_universe
+        }
+        if family.monte_carlo.execution_draws is None:
+            reason = family.monte_carlo.precision_reason or "monte_carlo_plan_unavailable"
+            corrections, correction_status = adjust_family_p_values(
+                {member_id: None for member_id in family_members},
+                family,
+            )
+            return {
+                "status": "unavailable",
+                "reason": reason,
+                "hypothesis_family": family_payload,
+                "family_size": len(family_members),
+                "correction_status": correction_status,
+                "tests": [
+                    {
+                        "family_member_id": member_id,
+                        **member.metadata,
+                        "status": "unavailable",
+                        "reason": reason,
+                        **corrections[member_id],
+                    }
+                    for member_id, member in family_members.items()
+                ],
+            }
+
         sample = NullModelEngine.receiver_worlds(
             events,
             risk_sets,
             opportunity_set,
-            requested_draws=NULL_DRAWS,
-            seed=NULL_SEED,
-            proposal_cap=NULL_PROPOSAL_CAP,
+            requested_draws=family.monte_carlo.execution_draws,
+            seed=family.monte_carlo.seed_schedule[0],
+            proposal_cap=family.monte_carlo.proposal_cap or family.monte_carlo.execution_draws,
         )
         metadata = {
             **sample.metadata,
             "accepted_worlds": sample.metadata["accepted_draws"],
             "requested_worlds": sample.metadata["requested_draws"],
+            "hypothesis_family": family_payload,
+            "family_size": len(family_members),
+            "minimum_attainable_p": (
+                1 / (sample.metadata["accepted_draws"] + 1)
+                if sample.metadata["accepted_draws"]
+                else None
+            ),
         }
-        if metadata["status"] != "available":
-            return metadata
 
         observed = Counter(
             (event.sender_id, event.observed_receiver_id) for event in sample.events
         )
-        tests = []
-        for (source, target), count in observed.most_common(50):
+        if metadata["status"] != "available":
+            corrections, correction_status = adjust_family_p_values(
+                {member_id: None for member_id in family_members},
+                family,
+            )
+            return {
+                **metadata,
+                "correction_status": correction_status,
+                "tests": [
+                    {
+                        "family_member_id": member_id,
+                        **member.metadata,
+                        "event_count": observed.get(
+                            (member.metadata["source_id"], member.metadata["target_id"]),
+                            0,
+                        ),
+                        "status": "unavailable",
+                        "reason": metadata.get("reason"),
+                        **corrections[member_id],
+                    }
+                    for member_id, member in family_members.items()
+                ],
+            }
+
+        tests_by_member: dict[str, dict[str, Any]] = {}
+        raw_p_by_member: dict[str, float | None] = {}
+        for member_id, member in family_members.items():
+            source = member.metadata["source_id"]
+            target = member.metadata["target_id"]
+            count = observed.get((source, target), 0)
             null = [
                 float(
                     sum(
@@ -308,25 +468,39 @@ class StatisticalSynthesisService:
             mean = sum(null) / len(null)
             sd = float(np.std(null, ddof=1)) if len(null) > 1 else 0.0
             extreme = sum(value >= count for value in null)
-            tests.append(
-                {
-                    "source_id": source,
-                    "target_id": target,
-                    "event_count": count,
-                    "observed": float(count),
-                    "null_mean": mean,
-                    "null_sd": sd,
-                    "z_score": (count - mean) / sd if sd else None,
-                    "standardized_score_status": "available" if sd else "unavailable",
-                    "standardized_score_reason": None if sd else "zero_null_variance",
-                    "one_sided_p": (extreme + 1) / (len(null) + 1),
-                    "valid_null_draws": len(null),
-                    "permutations": len(null),
-                    "random_seed": NULL_SEED,
-                }
+            raw_p = (extreme + 1) / (len(null) + 1)
+            raw_p_by_member[member_id] = raw_p
+            tests_by_member[member_id] = {
+                "family_member_id": member_id,
+                **member.metadata,
+                "event_count": count,
+                "observed": float(count),
+                "null_mean": mean,
+                "null_sd": sd,
+                "z_score": (count - mean) / sd if sd else None,
+                "standardized_score_status": "available" if sd else "unavailable",
+                "standardized_score_reason": None if sd else "zero_null_variance",
+                "one_sided_p": raw_p,
+                "valid_null_draws": len(null),
+                "permutations": len(null),
+                "random_seed": family.monte_carlo.seed_schedule[0],
+                "status": "available",
+            }
+        corrections, correction_status = adjust_family_p_values(raw_p_by_member, family)
+        tests = []
+        for member_id, test in tests_by_member.items():
+            tests.append({**test, **corrections[member_id]})
+        tests.sort(
+            key=lambda item: (
+                -item["event_count"],
+                item["source_id"],
+                item["target_id"],
             )
+        )
         return {
             **metadata,
+            "correction_status": correction_status,
+            "display_order": "observed_event_count_desc_after_full_family_testing",
             "tests": tests,
         }
 
