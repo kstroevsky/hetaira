@@ -69,6 +69,9 @@ CHANGE_POINT_MIN_SEGMENT_LENGTH = 2
 CHANGE_POINT_NULL_VERSION = "calendar-block-permutation@0.1.0"
 CHANGE_POINT_NULL_BLOCK_SIZE = 2
 CHANGE_POINT_LOCATION_BOOTSTRAP_DRAWS = 199
+STATE_COMPARISON_INITIALIZATION_SEEDS = (11, 29, 47, 83)
+STATE_BOOTSTRAP_SEEDS = (401, 503, 607)
+STATE_BOOTSTRAP_BLOCK_SIZE = 2
 STATE_FEATURES = (
     "message_count",
     "question_rate",
@@ -2383,12 +2386,659 @@ class SemanticStateService:
             },
         ]
 
+    @staticmethod
+    def _state_log_emissions(
+        values: np.ndarray,
+        means: np.ndarray,
+        variances: np.ndarray,
+    ) -> np.ndarray:
+        return np.asarray(
+            [
+                [
+                    -0.5
+                    * float(
+                        (
+                            np.log(2 * np.pi * variances[state])
+                            + ((row - means[state]) ** 2) / variances[state]
+                        ).sum()
+                    )
+                    for state in range(len(means))
+                ]
+                for row in values
+            ]
+        )
+
+    @classmethod
+    def _generic_state_parameters(
+        cls,
+        values: np.ndarray,
+        labels: np.ndarray,
+        state_count: int,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        overall_mean = values.mean(axis=0)
+        means = np.asarray(
+            [
+                values[labels == state].mean(axis=0)
+                if np.any(labels == state)
+                else overall_mean
+                for state in range(state_count)
+            ]
+        )
+        variances = np.asarray(
+            [
+                values[labels == state].var(axis=0) + 0.1
+                if np.any(labels == state)
+                else np.ones(values.shape[1])
+                for state in range(state_count)
+            ]
+        )
+        transitions = np.ones((state_count, state_count), dtype=float)
+        for left, right in zip(labels[:-1], labels[1:], strict=True):
+            transitions[int(left), int(right)] += 1
+        transitions /= transitions.sum(axis=1, keepdims=True)
+        return (
+            means,
+            variances,
+            transitions,
+            cls._state_log_emissions(values, means, variances),
+        )
+
+    @classmethod
+    def _viterbi_labels(
+        cls,
+        log_emit: np.ndarray,
+        transitions: np.ndarray,
+    ) -> np.ndarray:
+        state_count = log_emit.shape[1]
+        dp = np.zeros_like(log_emit)
+        back = np.zeros_like(log_emit, dtype=int)
+        dp[0] = -math.log(state_count) + log_emit[0]
+        log_transitions = np.log(transitions)
+        for index in range(1, len(log_emit)):
+            for state in range(state_count):
+                candidates = dp[index - 1] + log_transitions[:, state]
+                back[index, state] = int(np.argmax(candidates))
+                dp[index, state] = candidates[back[index, state]] + log_emit[index, state]
+        labels = np.zeros(len(log_emit), dtype=int)
+        labels[-1] = int(np.argmax(dp[-1]))
+        for index in range(len(log_emit) - 2, -1, -1):
+            labels[index] = back[index + 1, labels[index + 1]]
+        return labels
+
+    @classmethod
+    def _forward_log_probabilities(
+        cls,
+        log_emit: np.ndarray,
+        transitions: np.ndarray,
+        *,
+        initial_probabilities: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, float]:
+        state_count = log_emit.shape[1]
+        initial = (
+            np.asarray(initial_probabilities, dtype=float)
+            if initial_probabilities is not None
+            else np.full(state_count, 1 / state_count, dtype=float)
+        )
+        initial = np.clip(initial, 1e-12, None)
+        initial /= initial.sum()
+        log_alpha = np.full_like(log_emit, -np.inf, dtype=float)
+        log_alpha[0] = np.log(initial) + log_emit[0]
+        log_transitions = np.log(transitions)
+        for index in range(1, len(log_emit)):
+            for state in range(state_count):
+                log_alpha[index, state] = (
+                    cls._logsumexp(log_alpha[index - 1] + log_transitions[:, state])
+                    + log_emit[index, state]
+                )
+        return log_alpha, cls._logsumexp(log_alpha[-1])
+
+    @classmethod
+    def _posterior_state_probabilities(
+        cls,
+        log_emit: np.ndarray,
+        transitions: np.ndarray,
+    ) -> np.ndarray:
+        log_alpha, _log_likelihood = cls._forward_log_probabilities(log_emit, transitions)
+        log_beta = np.zeros_like(log_emit, dtype=float)
+        log_transitions = np.log(transitions)
+        for index in range(len(log_emit) - 2, -1, -1):
+            for state in range(log_emit.shape[1]):
+                log_beta[index, state] = cls._logsumexp(
+                    log_transitions[state]
+                    + log_emit[index + 1]
+                    + log_beta[index + 1]
+                )
+        posterior = np.zeros_like(log_emit, dtype=float)
+        for index in range(len(log_emit)):
+            log_joint = log_alpha[index] + log_beta[index]
+            log_joint -= cls._logsumexp(log_joint)
+            posterior[index] = np.exp(log_joint)
+        return posterior
+
+    @staticmethod
+    def _initial_state_labels(
+        values: np.ndarray,
+        state_count: int,
+        seed: int,
+    ) -> np.ndarray:
+        if state_count == 1:
+            return np.zeros(len(values), dtype=int)
+        rng = np.random.default_rng(seed)
+        direction = rng.normal(size=values.shape[1])
+        norm = float(np.linalg.norm(direction))
+        if norm <= 1e-12:
+            direction = np.ones(values.shape[1], dtype=float)
+            norm = float(np.linalg.norm(direction))
+        projection = values @ (direction / norm)
+        order = np.argsort(projection, kind="stable")
+        labels = np.zeros(len(values), dtype=int)
+        for rank, index in enumerate(order):
+            labels[int(index)] = min(state_count - 1, rank * state_count // len(values))
+        return labels
+
+    @classmethod
+    def _fit_generic_state_model(
+        cls,
+        values: np.ndarray,
+        state_count: int,
+        seed: int,
+    ) -> dict[str, Any]:
+        if len(values) < max(2, state_count):
+            return {
+                "status": "unavailable",
+                "reason": "fewer_observations_than_required_states",
+                "state_count": state_count,
+                "seed": seed,
+            }
+        labels = cls._initial_state_labels(values, state_count, seed)
+        converged = state_count == 1
+        iterations = 1 if state_count == 1 else 0
+        if state_count > 1:
+            for iteration in range(20):
+                iterations = iteration + 1
+                means, variances, transitions, log_emit = cls._generic_state_parameters(
+                    values,
+                    labels,
+                    state_count,
+                )
+                updated = cls._viterbi_labels(log_emit, transitions)
+                if np.array_equal(updated, labels):
+                    converged = True
+                    break
+                labels = updated
+        means, variances, transitions, log_emit = cls._generic_state_parameters(
+            values,
+            labels,
+            state_count,
+        )
+        _log_alpha, log_likelihood = cls._forward_log_probabilities(log_emit, transitions)
+        posterior = cls._posterior_state_probabilities(log_emit, transitions)
+        return {
+            "status": "available" if converged else "unavailable",
+            "reason": None if converged else "hard_em_iteration_limit_reached",
+            "state_count": state_count,
+            "seed": seed,
+            "converged": converged,
+            "iterations": iterations,
+            "labels": labels,
+            "means": means,
+            "variances": variances,
+            "transitions": transitions,
+            "log_emit": log_emit,
+            "log_likelihood": float(log_likelihood),
+            "posterior": posterior,
+        }
+
+    @classmethod
+    def _fit_generic_state_multistart(
+        cls,
+        values: np.ndarray,
+        state_count: int,
+        *,
+        seeds: tuple[int, ...] = STATE_COMPARISON_INITIALIZATION_SEEDS,
+    ) -> dict[str, Any]:
+        effective_seeds = (0,) if state_count == 1 else seeds
+        fits = [cls._fit_generic_state_model(values, state_count, seed) for seed in effective_seeds]
+        available = [fit for fit in fits if fit.get("status") == "available"]
+        candidates = available or [fit for fit in fits if "log_likelihood" in fit]
+        if not candidates:
+            return {
+                "status": "unavailable",
+                "reason": "all_initializations_failed",
+                "state_count": state_count,
+                "initializations": fits,
+            }
+        selected = max(
+            candidates,
+            key=lambda fit: (float(fit["log_likelihood"]), -int(fit["seed"])),
+        )
+        return {
+            **selected,
+            "status": "available" if available else "unavailable",
+            "reason": None if available else "no_converged_initialization",
+            "initializations": [
+                {
+                    "seed": int(fit["seed"]),
+                    "status": fit["status"],
+                    "reason": fit.get("reason"),
+                    "converged": bool(fit.get("converged", False)),
+                    "iterations": fit.get("iterations"),
+                    "log_likelihood": fit.get("log_likelihood"),
+                }
+                for fit in fits
+            ],
+            "selected_seed": int(selected["seed"]),
+        }
+
+    @staticmethod
+    def _state_parameter_count(state_count: int, feature_count: int) -> int:
+        return 2 * state_count * feature_count + state_count * (state_count - 1)
+
+    @staticmethod
+    def _state_transition_counts(labels: np.ndarray, state_count: int) -> np.ndarray:
+        counts = np.zeros((state_count, state_count), dtype=int)
+        for left, right in zip(labels[:-1], labels[1:], strict=True):
+            counts[int(left), int(right)] += 1
+        return counts
+
+    @staticmethod
+    def _state_label_alignment(
+        reference: np.ndarray,
+        candidate: np.ndarray,
+        state_count: int,
+    ) -> dict[str, Any]:
+        if len(reference) != len(candidate):
+            return {"status": "unavailable", "reason": "evaluation_populations_differ"}
+        best_mapping: dict[int, int] | None = None
+        best_agreement = -1.0
+        for permutation in permutations(range(state_count)):
+            mapping = {
+                candidate_state: permutation[candidate_state]
+                for candidate_state in range(state_count)
+            }
+            aligned = np.asarray([mapping[int(label)] for label in candidate], dtype=int)
+            agreement = float(np.mean(reference == aligned))
+            if agreement > best_agreement:
+                best_agreement = agreement
+                best_mapping = mapping
+        assert best_mapping is not None
+        aligned = np.asarray([best_mapping[int(label)] for label in candidate], dtype=int)
+        return {
+            "status": "available",
+            "mapping": {f"state_{key}": f"state_{value}" for key, value in best_mapping.items()},
+            "assignment_agreement": best_agreement,
+            "adjusted_rand_index": float(adjusted_rand_score(reference, aligned)),
+        }
+
+    @staticmethod
+    def _state_block_bootstrap_indices(
+        count: int,
+        rng: np.random.Generator,
+        *,
+        block_size: int = STATE_BOOTSTRAP_BLOCK_SIZE,
+    ) -> np.ndarray:
+        indices: list[int] = []
+        while len(indices) < count:
+            start = int(rng.integers(0, count))
+            indices.extend((start + offset) % count for offset in range(block_size))
+        return np.asarray(indices[:count], dtype=int)
+
+    @classmethod
+    def _state_held_out_likelihood(
+        cls,
+        matrix: np.ndarray,
+        state_count: int,
+    ) -> dict[str, Any]:
+        if len(matrix) < 8:
+            return {
+                "status": "unavailable",
+                "reason": "fewer_than_8_time_points_for_chronological_holdout",
+                "fit_scope": "chronological_training_prefix",
+            }
+        train_count = max(6, int(math.floor(len(matrix) * 0.75)))
+        if len(matrix) - train_count < 2:
+            train_count = len(matrix) - 2
+        if train_count < 6:
+            return {
+                "status": "unavailable",
+                "reason": "training_prefix_below_6_time_points",
+                "fit_scope": "chronological_training_prefix",
+            }
+        training = matrix[:train_count]
+        holdout = matrix[train_count:]
+        center = training.mean(axis=0)
+        scale = training.std(axis=0)
+        scale[scale == 0] = 1
+        training_values = (training - center) / scale
+        holdout_values = (holdout - center) / scale
+        fitted = cls._fit_generic_state_multistart(training_values, state_count)
+        if fitted.get("status") != "available":
+            return {
+                "status": "unavailable",
+                "reason": fitted.get("reason", "training_fit_unavailable"),
+                "fit_scope": "chronological_training_prefix",
+                "train_time_points": train_count,
+                "held_out_time_points": len(holdout),
+            }
+        train_log_alpha, _train_log_likelihood = cls._forward_log_probabilities(
+            fitted["log_emit"],
+            fitted["transitions"],
+        )
+        final_log = train_log_alpha[-1] - cls._logsumexp(train_log_alpha[-1])
+        final_probabilities = np.exp(final_log)
+        predictive_initial = final_probabilities @ fitted["transitions"]
+        held_out_log_emit = cls._state_log_emissions(
+            holdout_values,
+            fitted["means"],
+            fitted["variances"],
+        )
+        _held_out_alpha, held_out_log_likelihood = cls._forward_log_probabilities(
+            held_out_log_emit,
+            fitted["transitions"],
+            initial_probabilities=predictive_initial,
+        )
+        return {
+            "status": "available",
+            "fit_scope": "chronological_training_prefix",
+            "transform_scope": "center_and_scale_fit_on_training_prefix_only",
+            "train_time_points": train_count,
+            "held_out_time_points": len(holdout),
+            "train_end_index": train_count - 1,
+            "held_out_start_index": train_count,
+            "log_likelihood": float(held_out_log_likelihood),
+            "mean_log_likelihood_per_time_point": float(held_out_log_likelihood / len(holdout)),
+            "selected_seed": fitted["selected_seed"],
+            "initializations": fitted["initializations"],
+        }
+
+    @classmethod
+    def _state_bootstrap_stability(
+        cls,
+        matrix: np.ndarray,
+        state_count: int,
+        reference_labels: np.ndarray,
+    ) -> dict[str, Any]:
+        if state_count == 1:
+            return {
+                "status": "not_applicable",
+                "reason": "one_state_baseline_has_no_exchangeable_latent_labels",
+            }
+        results: list[dict[str, Any]] = []
+        failures: list[dict[str, Any]] = []
+        for seed in STATE_BOOTSTRAP_SEEDS:
+            rng = np.random.default_rng(seed)
+            indices = cls._state_block_bootstrap_indices(len(matrix), rng)
+            sampled = matrix[indices]
+            center = sampled.mean(axis=0)
+            scale = sampled.std(axis=0)
+            scale[scale == 0] = 1
+            sampled_values = (sampled - center) / scale
+            fitted = cls._fit_generic_state_multistart(
+                sampled_values,
+                state_count,
+                seeds=(seed, seed + 1, seed + 2),
+            )
+            if fitted.get("status") != "available":
+                failures.append(
+                    {"seed": seed, "reason": fitted.get("reason", "bootstrap_fit_unavailable")}
+                )
+                continue
+            evaluation_values = (matrix - center) / scale
+            evaluation_log_emit = cls._state_log_emissions(
+                evaluation_values,
+                fitted["means"],
+                fitted["variances"],
+            )
+            candidate_labels = cls._viterbi_labels(
+                evaluation_log_emit,
+                fitted["transitions"],
+            )
+            alignment = cls._state_label_alignment(
+                reference_labels,
+                candidate_labels,
+                state_count,
+            )
+            if alignment.get("status") != "available":
+                failures.append({"seed": seed, "reason": alignment.get("reason")})
+                continue
+            results.append(
+                {
+                    "seed": seed,
+                    "sampled_indices": indices.tolist(),
+                    "alignment": alignment,
+                    "selected_initialization_seed": fitted["selected_seed"],
+                }
+            )
+        if not results:
+            return {
+                "status": "unavailable",
+                "reason": "no_successful_block_bootstrap_fit",
+                "resampling_unit": "contiguous_time_block",
+                "block_size": STATE_BOOTSTRAP_BLOCK_SIZE,
+                "requested_draws": len(STATE_BOOTSTRAP_SEEDS),
+                "successful_draws": 0,
+                "failures": failures,
+            }
+        return {
+            "status": "available" if len(results) == len(STATE_BOOTSTRAP_SEEDS) else "partial",
+            "resampling_unit": "contiguous_time_block",
+            "block_size": STATE_BOOTSTRAP_BLOCK_SIZE,
+            "requested_draws": len(STATE_BOOTSTRAP_SEEDS),
+            "successful_draws": len(results),
+            "mean_aligned_assignment_agreement": float(
+                np.mean([item["alignment"]["assignment_agreement"] for item in results])
+            ),
+            "mean_adjusted_rand_index": float(
+                np.mean([item["alignment"]["adjusted_rand_index"] for item in results])
+            ),
+            "draws": results,
+            "failures": failures,
+        }
+
+    @classmethod
+    def _state_comparison_model(
+        cls,
+        observations: list[dict[str, Any]],
+        matrix: np.ndarray,
+        state_count: int,
+    ) -> dict[str, Any]:
+        if state_count > 1 and not bool(np.any(np.ptp(matrix, axis=0) > 1e-12)):
+            return {
+                "status": "unavailable",
+                "reason": "insufficient_feature_variation_for_latent_state_challenger",
+                "state_count": state_count,
+                "role": "latent_state_challenger",
+                "states_are_unlabeled": True,
+                "initializations": [],
+                "held_out_likelihood": {
+                    "status": "unavailable",
+                    "reason": "insufficient_feature_variation_for_latent_state_challenger",
+                    "fit_scope": "chronological_training_prefix",
+                },
+                "bootstrap_stability": {
+                    "status": "unavailable",
+                    "reason": "insufficient_feature_variation_for_latent_state_challenger",
+                },
+            }
+        center = matrix.mean(axis=0)
+        scale = matrix.std(axis=0)
+        scale[scale == 0] = 1
+        values = (matrix - center) / scale
+        fitted = cls._fit_generic_state_multistart(values, state_count)
+        if fitted.get("status") != "available":
+            return {
+                "status": "unavailable",
+                "reason": fitted.get("reason", "state_model_fit_unavailable"),
+                "state_count": state_count,
+                "role": (
+                    "no_latent_structure_baseline"
+                    if state_count == 1
+                    else "latent_state_challenger"
+                ),
+                "initializations": fitted.get("initializations", []),
+                "held_out_likelihood": cls._state_held_out_likelihood(matrix, state_count),
+            }
+        labels = np.asarray(fitted["labels"], dtype=int)
+        posterior = np.asarray(fitted["posterior"], dtype=float)
+        transition_counts = cls._state_transition_counts(labels, state_count)
+        occupancy = {
+            f"state_{state}": int(np.count_nonzero(labels == state))
+            for state in range(state_count)
+        }
+        outgoing = transition_counts.sum(axis=1)
+        parameter_count = cls._state_parameter_count(state_count, matrix.shape[1])
+        log_likelihood = float(fitted["log_likelihood"])
+        aic = 2 * parameter_count - 2 * log_likelihood
+        bic = parameter_count * math.log(len(matrix)) - 2 * log_likelihood
+        return {
+            "status": "available",
+            "state_count": state_count,
+            "role": (
+                "no_latent_structure_baseline"
+                if state_count == 1
+                else "latent_state_challenger"
+            ),
+            "states_are_unlabeled": state_count > 1,
+            "fit_method": (
+                "single_diagonal_gaussian_no_latent_structure"
+                if state_count == 1
+                else "diagonal_gaussian_hmm_hard_em_viterbi_diagnostic"
+            ),
+            "selected_initialization_seed": fitted["selected_seed"],
+            "initializations": fitted["initializations"],
+            "sequence": [
+                {"month": item["month"], "state": f"state_{int(label)}"}
+                for item, label in zip(observations, labels, strict=True)
+            ],
+            "posterior_probabilities": [
+                {
+                    "month": item["month"],
+                    "probabilities": {
+                        f"state_{state}": float(probabilities[state])
+                        for state in range(state_count)
+                    },
+                }
+                for item, probabilities in zip(observations, posterior, strict=True)
+            ],
+            "posterior_probability_semantics": (
+                "forward_backward_smoothing_under_selected_hard_em_parameters; "
+                "not_calibrated_probability_of_true_state_identity"
+            ),
+            "occupancy": occupancy,
+            "transition_counts": transition_counts.tolist(),
+            "outgoing_transition_support": {
+                f"state_{state}": int(outgoing[state]) for state in range(state_count)
+            },
+            "transition_matrix": fitted["transitions"].tolist(),
+            "state_means_standardized": fitted["means"].tolist(),
+            "state_variances_standardized": fitted["variances"].tolist(),
+            "log_likelihood": log_likelihood,
+            "information_criteria": {
+                "status": "diagnostic_hard_em_likelihood_approximation",
+                "parameter_count": parameter_count,
+                "parameter_count_basis": (
+                    "diagonal_gaussian_means_and_variances_plus_free_transition_rows; "
+                    "uniform_initial_distribution_fixed"
+                ),
+                "aic": float(aic),
+                "bic": float(bic),
+            },
+            "held_out_likelihood": cls._state_held_out_likelihood(matrix, state_count),
+            "bootstrap_stability": cls._state_bootstrap_stability(
+                matrix,
+                state_count,
+                labels,
+            ),
+        }
+
+    @classmethod
+    def _state_reliability_report(
+        cls,
+        observations: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        base = {
+            "schema": "hetaira.latent-state-reliability.v1",
+            "scientific_status": "diagnostic_only",
+            "scientific_state_estimates": {
+                "status": "unavailable",
+                "reason": LAB_01_RECOVERY_REASON,
+            },
+            "comparison_policy": {
+                "state_counts": [1, 2, 3],
+                "initialization_seeds": list(STATE_COMPARISON_INITIALIZATION_SEEDS),
+                "state_identity": "unlabeled_exchangeable_for_two_and_three_state_models",
+                "model_selection_claim": "none_until_recovery_and_independent_evaluation",
+            },
+        }
+        if len(observations) < 6:
+            return {
+                **base,
+                "status": "unavailable",
+                "reason": "fewer_than_6_time_points",
+                "held_out_policy": {
+                    "status": "unavailable",
+                    "reason": "fewer_than_8_time_points_for_chronological_holdout",
+                    "training_fraction": 0.75,
+                    "minimum_training_time_points": 6,
+                    "minimum_held_out_time_points": 2,
+                },
+                "models": {},
+            }
+        matrix = np.asarray(
+            [[item[key] for key in STATE_FEATURES] for item in observations],
+            dtype=float,
+        )
+        held_out_available = len(observations) >= 8
+        models = {
+            str(state_count): cls._state_comparison_model(
+                observations,
+                matrix,
+                state_count,
+            )
+            for state_count in (1, 2, 3)
+        }
+        available_count = sum(model.get("status") == "available" for model in models.values())
+        all_available = available_count == len(models)
+        return {
+            **base,
+            "status": (
+                "available"
+                if all_available and held_out_available
+                else "partial"
+                if available_count
+                else "unavailable"
+            ),
+            "reason": (
+                None
+                if all_available and held_out_available
+                else "some_state_model_comparisons_or_holdout_diagnostics_unavailable"
+                if available_count
+                else "all_state_model_comparisons_unavailable"
+            ),
+            "features": list(STATE_FEATURES),
+            "time_points": len(observations),
+            "held_out_policy": {
+                "status": "available" if held_out_available else "unavailable",
+                "reason": (
+                    None
+                    if held_out_available
+                    else "fewer_than_8_time_points_for_chronological_holdout"
+                ),
+                "training_fraction": 0.75,
+                "minimum_training_time_points": 6,
+                "minimum_held_out_time_points": 2,
+                "future_rows_allowed_in_fit": False,
+            },
+            "models": models,
+        }
+
     @classmethod
     def _state_model(
         cls,
         observations: list[dict[str, Any]],
         temporal_scope: dict[str, Any],
     ) -> dict[str, Any]:
+        reliability = cls._state_reliability_report(observations)
         fitted = cls._fit_state_parameters(observations)
         fit_eligibility = cls._state_fit_eligibility(observations, fitted)
         if fitted is None:
@@ -2402,6 +3052,7 @@ class SemanticStateService:
                     "status": "unavailable",
                     "reason": LAB_01_RECOVERY_REASON,
                 },
+                "reliability": reliability,
                 "temporal_scope": cls._fit_scope(temporal_scope),
             }
         labels = fitted["labels"]
@@ -2427,6 +3078,7 @@ class SemanticStateService:
                 "status": "unavailable",
                 "reason": LAB_01_RECOVERY_REASON,
             },
+            "reliability": reliability,
             "temporal_scope": cls._fit_scope(temporal_scope),
         }
 
@@ -2436,6 +3088,7 @@ class SemanticStateService:
         observations: list[dict[str, Any]],
         temporal_scope: dict[str, Any],
     ) -> dict[str, Any]:
+        reliability = cls._state_reliability_report(observations)
         fitted = cls._fit_state_parameters(observations)
         fit_eligibility = cls._state_fit_eligibility(observations, fitted)
         if fitted is None:
@@ -2449,6 +3102,7 @@ class SemanticStateService:
                     "status": "unavailable",
                     "reason": LAB_01_RECOVERY_REASON,
                 },
+                "reliability": reliability,
                 "temporal_scope": cls._fit_scope(temporal_scope),
             }
         means = fitted["means"]
@@ -2497,6 +3151,7 @@ class SemanticStateService:
                 "status": "unavailable",
                 "reason": LAB_01_RECOVERY_REASON,
             },
+            "reliability": reliability,
             "temporal_scope": cls._fit_scope(temporal_scope),
         }
 

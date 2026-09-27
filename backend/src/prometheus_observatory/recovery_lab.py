@@ -316,7 +316,11 @@ REFERENCE_SCENARIOS: dict[str, dict[str, Any]] = {
         },
         observation={"missing_time_points": []},
         estimator={
-            "method": "two_state_diagonal_gaussian_hmm_hard_em_diagnostic",
+            "method": "one_two_three_state_diagonal_gaussian_comparison",
+            "state_counts": [1, 2, 3],
+            "multiple_initializations": True,
+            "chronological_holdout": True,
+            "block_bootstrap_label_alignment": True,
             "analysis_version": SEMANTIC_ANALYSIS_VERSION,
         },
         truth={"state_count": 1},
@@ -333,7 +337,11 @@ REFERENCE_SCENARIOS: dict[str, dict[str, Any]] = {
         },
         observation={"missing_time_points": []},
         estimator={
-            "method": "two_state_diagonal_gaussian_hmm_hard_em_diagnostic",
+            "method": "one_two_three_state_diagonal_gaussian_comparison",
+            "state_counts": [1, 2, 3],
+            "multiple_initializations": True,
+            "chronological_holdout": True,
+            "block_bootstrap_label_alignment": True,
             "analysis_version": SEMANTIC_ANALYSIS_VERSION,
         },
         truth={"state_count": 2},
@@ -350,7 +358,11 @@ REFERENCE_SCENARIOS: dict[str, dict[str, Any]] = {
         },
         observation={"missing_time_points": []},
         estimator={
-            "method": "two_state_diagonal_gaussian_hmm_hard_em_diagnostic",
+            "method": "one_two_three_state_diagonal_gaussian_comparison",
+            "state_counts": [1, 2, 3],
+            "multiple_initializations": True,
+            "chronological_holdout": True,
+            "block_bootstrap_label_alignment": True,
             "analysis_version": SEMANTIC_ANALYSIS_VERSION,
         },
         truth={"expected_status": "withheld_by_legacy_computational_guard"},
@@ -1330,6 +1342,7 @@ class RecoveryLabService:
             observations.append(
                 {"month": f"t{index:03d}", **dict(zip(STATE_FEATURES, values, strict=True))}
             )
+        state_model_comparison = SemanticStateService._state_reliability_report(observations)
         fitted = SemanticStateService._fit_state_parameters(observations)
         if fitted is None:
             return {
@@ -1338,6 +1351,7 @@ class RecoveryLabService:
                 "reason": "fewer_than_6_time_points",
                 "converged": None,
                 "metrics": {},
+                "state_model_comparison": state_model_comparison,
             }
         inferred = [int(value) for value in fitted["labels"]]
         metrics: dict[str, float | None] = {}
@@ -1348,6 +1362,20 @@ class RecoveryLabService:
         else:
             metrics["spurious_two_state_partition"] = float(len(set(inferred)) > 1)
             metrics["state_recovery_accuracy"] = None
+        for comparison_state_count in (1, 2, 3):
+            model = state_model_comparison.get("models", {}).get(str(comparison_state_count), {})
+            held_out = model.get("held_out_likelihood", {})
+            if held_out.get("status") == "available":
+                metrics[f"state_{comparison_state_count}_held_out_mean_log_likelihood"] = float(
+                    held_out["mean_log_likelihood_per_time_point"]
+                )
+        two_state_bootstrap = (
+            state_model_comparison.get("models", {}).get("2", {}).get("bootstrap_stability", {})
+        )
+        if two_state_bootstrap.get("status") in {"available", "partial"}:
+            metrics["two_state_bootstrap_assignment_agreement"] = float(
+                two_state_bootstrap["mean_aligned_assignment_agreement"]
+            )
         return {
             "seed": seed,
             "status": "available" if fitted["converged"] else "unavailable",
@@ -1356,6 +1384,7 @@ class RecoveryLabService:
             "metrics": metrics,
             "label_alignment": alignment,
             "iterations": int(fitted["iterations"]),
+            "state_model_comparison": state_model_comparison,
         }
 
     @staticmethod

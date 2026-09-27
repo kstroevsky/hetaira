@@ -157,6 +157,13 @@ def test_recovery_reports_measure_error_coverage_location_and_aligned_states(
     hmm_payload = service.report_payload(hmm)
     outcomes = hmm_payload["scenarios"][0]["result_summary"]["repetition_outcomes"]
     assert any(item.get("label_alignment", {}).get("status") == "available" for item in outcomes)
+    assert all(
+        set(item["state_model_comparison"]["models"]) == {"1", "2", "3"}
+        for item in outcomes
+        if item["status"] == "available"
+    )
+    assert hmm.metrics["two_state_bootstrap_assignment_agreement_n"] > 0
+    assert 0 <= hmm.metrics["two_state_bootstrap_assignment_agreement_mean"] <= 1
 
 
 def test_null_and_community_recovery_keep_family_and_label_metrics(db_session: Session) -> None:

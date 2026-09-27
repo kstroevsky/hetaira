@@ -88,6 +88,11 @@ def test_semantic_state_challengers_expose_disagreement_and_unlabeled_states(
         "status": "unavailable",
         "reason": "LAB-01_recovery_contract_not_evaluated",
     }
+    state_reliability = result["conversation_states"]["reliability"]
+    assert state_reliability["schema"] == "hetaira.latent-state-reliability.v1"
+    assert set(state_reliability["models"]) == {"1", "2", "3"}
+    assert state_reliability["models"]["1"]["role"] == "no_latent_structure_baseline"
+    assert state_reliability["scientific_state_estimates"]["status"] == "unavailable"
     assert result["temporal_scope"]["mode"] == "RETROSPECTIVE_SNAPSHOT"
     assert result["temporal_scope"]["input_availability_status"] == "KNOWN"
     assert result["temporal_scope"]["fit_availability_status"] == "KNOWN"
@@ -481,6 +486,9 @@ def test_predictive_semantic_state_is_prefix_invariant_after_future_append(
     )
     assert first["conversation_states"]["predictive_eligible"] is True
     assert len(first["conversation_states"]["sequence"]) == 1
+    assert first["conversation_states"]["reliability"]["held_out_policy"][
+        "future_rows_allowed_in_fit"
+    ] is False
 
 
 def test_predictive_semantic_state_blocks_unknown_revision_availability(
@@ -612,3 +620,101 @@ def test_search_aware_change_point_test_allows_no_change_and_withholds_gaps() ->
         "reason": "calendar_gap_or_unobserved_month_in_series",
         "minimum_segment_length": 2,
     }
+
+
+def test_latent_state_reliability_compares_baseline_challengers_and_posteriors() -> None:
+    observations = []
+    feature_names = (
+        "message_count",
+        "question_rate",
+        "reply_rate",
+        "participant_entropy",
+        "mean_length",
+    )
+    for index in range(30):
+        state_shift = -1.5 if index < 15 else 1.5
+        observations.append(
+            {
+                "month": f"t{index:02d}",
+                **{
+                    feature: state_shift + ((index + offset) % 5) * 0.08
+                    for offset, feature in enumerate(feature_names)
+                },
+            }
+        )
+
+    report = SemanticStateService._state_reliability_report(observations)
+
+    assert report["schema"] == "hetaira.latent-state-reliability.v1"
+    assert report["status"] == "available"
+    assert report["scientific_state_estimates"] == {
+        "status": "unavailable",
+        "reason": "LAB-01_recovery_contract_not_evaluated",
+    }
+    assert report["held_out_policy"]["status"] == "available"
+    assert set(report["models"]) == {"1", "2", "3"}
+    assert report["models"]["1"]["role"] == "no_latent_structure_baseline"
+    for state_count in (1, 2, 3):
+        model = report["models"][str(state_count)]
+        assert model["status"] == "available"
+        assert model["state_count"] == state_count
+        assert len(model["posterior_probabilities"]) == len(observations)
+        assert all(
+            abs(sum(point["probabilities"].values()) - 1.0) < 1e-8
+            for point in model["posterior_probabilities"]
+        )
+        assert sum(model["occupancy"].values()) == len(observations)
+        assert model["information_criteria"]["aic"] is not None
+        assert model["information_criteria"]["bic"] is not None
+        assert model["held_out_likelihood"]["status"] == "available"
+        assert model["held_out_likelihood"]["fit_scope"] == "chronological_training_prefix"
+        if state_count > 1:
+            assert len(model["initializations"]) >= 3
+            assert model["states_are_unlabeled"] is True
+            assert model["bootstrap_stability"]["status"] == "available"
+            assert model["bootstrap_stability"]["successful_draws"] > 0
+            assert 0 <= model["bootstrap_stability"]["mean_aligned_assignment_agreement"] <= 1
+
+
+def test_latent_state_reliability_withholds_short_histories() -> None:
+    observations = [
+        {
+            "month": f"t{index:02d}",
+            "message_count": float(index),
+            "question_rate": float(index),
+            "reply_rate": float(index),
+            "participant_entropy": float(index),
+            "mean_length": float(index),
+        }
+        for index in range(5)
+    ]
+
+    report = SemanticStateService._state_reliability_report(observations)
+
+    assert report["status"] == "unavailable"
+    assert report["reason"] == "fewer_than_6_time_points"
+    assert report["scientific_state_estimates"]["status"] == "unavailable"
+
+
+def test_latent_state_reliability_withholds_degenerate_latent_challengers() -> None:
+    observations = [
+        {
+            "month": f"t{index:02d}",
+            "message_count": 1.0,
+            "question_rate": 0.0,
+            "reply_rate": 0.0,
+            "participant_entropy": 0.0,
+            "mean_length": 10.0,
+        }
+        for index in range(12)
+    ]
+
+    report = SemanticStateService._state_reliability_report(observations)
+
+    assert report["status"] == "partial"
+    assert report["models"]["1"]["status"] == "available"
+    for state_count in (2, 3):
+        model = report["models"][str(state_count)]
+        assert model["status"] == "unavailable"
+        assert model["reason"] == "insufficient_feature_variation_for_latent_state_challenger"
+    assert report["scientific_state_estimates"]["status"] == "unavailable"
