@@ -978,6 +978,60 @@ class EpisodeGoal(Base, Timestamped):
     )
 
 
+class KnowledgeEvent(Base, Timestamped):
+    __tablename__ = "knowledge_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(
+        ForeignKey("corpora.id", ondelete="RESTRICT"), index=True
+    )
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="RESTRICT"), index=True
+    )
+    analysis_run_id: Mapped[str] = mapped_column(
+        ForeignKey("analysis_runs.id", ondelete="RESTRICT"), index=True
+    )
+    semantic_identity_run_id: Mapped[str] = mapped_column(
+        ForeignKey("analysis_runs.id", ondelete="RESTRICT"), index=True
+    )
+    segmentation_run_id: Mapped[str] = mapped_column(
+        ForeignKey("segmentation_runs.id", ondelete="RESTRICT"), index=True
+    )
+    event_type: Mapped[str] = mapped_column(String(48), index=True)
+    subject_scope: Mapped[str] = mapped_column(String(24), index=True)
+    subject_id: Mapped[str] = mapped_column(String(36), index=True)
+    identity_reference: Mapped[dict[str, Any]] = mapped_column(JSON)
+    actor_id: Mapped[str | None] = mapped_column(
+        ForeignKey("participants.id", ondelete="RESTRICT"), index=True
+    )
+    source_participant_id: Mapped[str | None] = mapped_column(
+        ForeignKey("participants.id", ondelete="RESTRICT"), index=True
+    )
+    recipient_id: Mapped[str | None] = mapped_column(
+        ForeignKey("participants.id", ondelete="RESTRICT"), index=True
+    )
+    source_message_id: Mapped[str | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="RESTRICT"), index=True
+    )
+    source_revision_id: Mapped[str | None] = mapped_column(
+        ForeignKey("message_revisions.id", ondelete="RESTRICT"), index=True
+    )
+    source_start_codepoint: Mapped[int | None] = mapped_column(Integer)
+    source_end_codepoint: Mapped[int | None] = mapped_column(Integer)
+    decision_outcome_object_id: Mapped[str | None] = mapped_column(
+        ForeignKey("outcome_objects.id", ondelete="RESTRICT"), index=True
+    )
+    event_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    exposure_level: Mapped[str] = mapped_column(String(24), index=True)
+    exposure_basis: Mapped[dict[str, Any]] = mapped_column(JSON)
+    uncertainty: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    producer: Mapped[str] = mapped_column(String(160))
+    review: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    alternatives: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+
+
 class PropositionRelation(Base, Timestamped):
     __tablename__ = "proposition_relations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -1644,6 +1698,7 @@ IMMUTABLE_MODELS = (
     OutcomeParticipant,
     OutcomeEvent,
     EpisodeGoal,
+    KnowledgeEvent,
 )
 
 
