@@ -450,18 +450,23 @@ def capability_inventory() -> CapabilityInventory:
             implementation_evidence=[
                 "hypothesis_families.py",
                 "statistical_synthesis.py@0.5.0",
+                "network_sequence.py@0.4.0",
                 "StatisticalSynthesisWorkbench.tsx",
+                "NetworkSequenceWorkbench.tsx",
             ],
             tests=[
                 "test_hypothesis_families.py",
                 "test_statistical_synthesis.py",
+                "test_network_sequence.py",
                 "StatisticalSynthesisWorkbench.test.tsx",
+                "NetworkSequenceWorkbench.test.tsx",
             ],
             producer="hetaira.hypothesis-family.v1",
             configuration=(
-                "opportunity-exposure dyad universe; Holm default; BH requires explicit dependence "
-                "assessment; none requires justification; 0.005 target p-resolution tightened by "
-                "the family first-step threshold; 50000-draw cap returns unavailable"
+                "opportunity-exposure dyad universe plus fixed reciprocal/transitive motif family; "
+                "Holm default; BH requires explicit dependence assessment; none requires "
+                "justification; 0.005 target p-resolution tightened by the family first-step "
+                "threshold; 50000-draw cap returns unavailable"
             ),
             dependencies=["STAT-01-C1", "OBS-02-B1"],
             tranche="C",

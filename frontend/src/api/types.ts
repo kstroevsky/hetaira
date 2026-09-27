@@ -368,14 +368,33 @@ export type NetworkSequenceArtifact = {
     distinct_worlds?: number
     duplicate_draws?: number
     block_policy?: string
+    family_size?: number
+    correction_status?: string
+    minimum_attainable_p?: number | null
+    hypothesis_family?: {
+      id: string
+      family_key: string
+      test_universe: Array<{ id: string; label: string; metadata: Record<string, unknown> }>
+      monte_carlo: {
+        execution_draws: number | null
+        minimum_attainable_p: number | null
+        target_min_attainable_p: number | null
+      }
+      correction: { method: string; rationale: string }
+    }
     motifs: Record<string, {
-      observed: number
-      null_mean: number
-      null_sd: number
+      status?: string
+      reason?: string | null
+      observed?: number
+      null_mean?: number
+      null_sd?: number
       z_score?: number | null
       standardized_score_status?: string
       standardized_score_reason?: string | null
-      one_sided_p?: number
+      one_sided_p?: number | null
+      raw_p?: number | null
+      adjusted_p?: number | null
+      correction?: string
       valid_null_draws?: number
     }>
   }

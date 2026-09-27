@@ -47,6 +47,11 @@ def test_network_sequence_artifact_keeps_layers_nulls_and_associational_guards(
     assert motifs["permutations"] == 0
     assert motifs["method"] == "opportunity-receiver-label-permutation-v1"
     assert motifs["exact_oracle"]["valid_world_count"] == 1
+    assert motifs["family_size"] == 2
+    assert motifs["hypothesis_family"]["correction"]["method"] == "holm"
+    assert set(motifs["motifs"]) == {"reciprocal_dyads", "transitive_triads"}
+    assert all(item["status"] == "unavailable" for item in motifs["motifs"].values())
+    assert all(item["adjusted_p"] is None for item in motifs["motifs"].values())
     assert motifs["conversation_pooling_policy"] == "motifs_counted_within_conversation_then_summed"
     assert result["dialogue_sequences"]["unit"] == "structural_episode"
     assert result["dialogue_sequences"]["temporal_scope"] == result["temporal_scope"]
@@ -105,15 +110,23 @@ def test_network_motifs_use_the_shared_opportunity_constrained_null(
     motifs = artifact.payload["network_motifs"]
 
     assert motifs["status"] == "available"
-    assert motifs["accepted_draws"] == 100
-    assert motifs["permutations"] == 100
+    planned_draws = motifs["hypothesis_family"]["monte_carlo"]["execution_draws"]
+    assert planned_draws == 200
+    assert motifs["accepted_draws"] == planned_draws
+    assert motifs["permutations"] == planned_draws
     assert motifs["opportunity"]["opportunity_set_id"]
     assert motifs["exact_oracle"]["status"] == "available"
     assert motifs["exact_oracle"]["valid_world_count"] > 1
+    assert motifs["family_size"] == 2
+    assert motifs["correction_status"] == "complete"
     assert motifs["conversation_pooling_policy"] == "motifs_counted_within_conversation_then_summed"
     assert motifs["motifs"]
     for result in motifs["motifs"].values():
-        assert result["valid_null_draws"] == 100
+        assert result["valid_null_draws"] == planned_draws
+        assert result["raw_p"] == result["one_sided_p"]
+        assert result["adjusted_p"] >= result["raw_p"]
+        assert result["correction"] == "holm"
+        assert "q_value" not in result
         if result["null_sd"] == 0:
             assert result["z_score"] is None
             assert result["standardized_score_reason"] == "zero_null_variance"

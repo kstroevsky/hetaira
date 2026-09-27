@@ -23,7 +23,18 @@ it('shows motif null degeneracy instead of hiding it behind the sampler name', a
       accepted_draws: 0,
       distinct_worlds: 1,
       duplicate_draws: 0,
-      motifs: {},
+      family_size: 2,
+      minimum_attainable_p: null,
+      hypothesis_family: {
+        id: 'motif-family', family_key: 'network-motifs@1',
+        test_universe: [{ id: 'reciprocal_dyads', label: 'Reciprocal dyads', metadata: {} }, { id: 'transitive_triads', label: 'Transitive triads', metadata: {} }],
+        monte_carlo: { execution_draws: 200, minimum_attainable_p: 1 / 201, target_min_attainable_p: 0.005 },
+        correction: { method: 'holm', rationale: 'dependent tests' },
+      },
+      motifs: {
+        reciprocal_dyads: { status: 'unavailable', reason: 'no_meaningful_counterfactual_variability', raw_p: null, adjusted_p: null, correction: 'holm' },
+        transitive_triads: { status: 'unavailable', reason: 'no_meaningful_counterfactual_variability', raw_p: null, adjusted_p: null, correction: 'holm' },
+      },
     },
     dialogue_sequences: { frequent_patterns: [], transitions: [] },
     guardrail: 'Associational only.',
@@ -35,6 +46,7 @@ it('shows motif null degeneracy instead of hiding it behind the sampler name', a
   render(<QueryClientProvider client={client}><NetworkSequenceWorkbench corpusId="c1" /></QueryClientProvider>)
 
   expect(await screen.findByText(/unavailable · opportunity-receiver-label-permutation-v1/)).toBeVisible()
-  expect(screen.getByText('no_meaningful_counterfactual_variability')).toBeVisible()
   expect(screen.getByText(/valid 0 · distinct 1 · duplicates 0/)).toBeVisible()
+  expect(screen.getByText(/family 2 · holm · planned B 200 · p-min —/)).toBeVisible()
+  expect(screen.getAllByText('no_meaningful_counterfactual_variability')).toHaveLength(3)
 })

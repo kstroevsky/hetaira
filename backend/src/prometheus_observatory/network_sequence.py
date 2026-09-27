@@ -18,6 +18,13 @@ from sqlalchemy.orm import Session, aliased
 from .analysis_resources import AnalysisResourceService
 from .analyzer import DeterministicAnalyzer
 from .availability import retrospective_fit_scope, snapshot_availability
+from .hypothesis_families import (
+    HypothesisFamily,
+    HypothesisMember,
+    adjust_family_p_values,
+    correction_spec,
+    make_hypothesis_family,
+)
 from .models import (
     AnalysisRun,
     AnalysisTask,
@@ -44,10 +51,7 @@ from .null_models import RECEIVER_NULL_VERSION, NullModelEngine
 from .opportunities import OpportunityService
 from .reasoning_graph import ReasoningGraphService
 
-ANALYSIS_VERSION = "network-sequence-dynamics@0.3.0"
-MOTIF_NULL_DRAWS = 100
-MOTIF_NULL_SEED = 42
-MOTIF_NULL_PROPOSAL_CAP = 50_000
+ANALYSIS_VERSION = "network-sequence-dynamics@0.4.0"
 
 
 class NetworkSequenceService:
@@ -77,10 +81,14 @@ class NetworkSequenceService:
             reasoning = ReasoningGraphService(self.session).create(corpus_id, include_nli=False)
         opportunity_service = OpportunityService(self.session)
         opportunity_set = opportunity_service.build(snapshot.id)
+        messages = self._messages(snapshot.id)
+        reply_events = self._reply_events(snapshot.id, messages)
+        risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
+        motif_family = self._motif_family(reply_events, opportunity_set)
         fingerprint = hashlib.sha256(
             (
                 f"{snapshot.id}:{snapshot.manifest_hash}:{foundation.id}:{reasoning.id}:"
-                f"{opportunity_set.content_hash}:{ANALYSIS_VERSION}"
+                f"{opportunity_set.content_hash}:{motif_family.id}:{ANALYSIS_VERSION}"
             ).encode()
         ).hexdigest()
         existing = self.session.scalar(
@@ -102,9 +110,10 @@ class NetworkSequenceService:
                 "opportunity_set_id": opportunity_set.id,
                 "opportunity_set_hash": opportunity_set.content_hash,
                 "motif_null_sampler": RECEIVER_NULL_VERSION,
-                "motif_null_draws": MOTIF_NULL_DRAWS,
+                "motif_null_draws": motif_family.monte_carlo.execution_draws or 0,
+                "motif_hypothesis_family": motif_family.model_dump(mode="json"),
                 "fingerprint": fingerprint,
-                "random_seed": 42,
+                "random_seed": motif_family.monte_carlo.seed_schedule[0],
                 "resource_preflight": resource_preflight,
             },
         )
@@ -137,15 +146,12 @@ class NetworkSequenceService:
                 ),
             ]
         )
-        messages = self._messages(snapshot.id)
-        reply_events = self._reply_events(snapshot.id, messages)
-        risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
         task.progress = 0.2
         layers = self._layers(
             corpus_id, snapshot.id, foundation.id, reasoning.id, messages, reply_events
         )
         task.progress = 0.45
-        motifs = self._motifs(reply_events, risk_sets, opportunity_set)
+        motifs = self._motifs(reply_events, risk_sets, opportunity_set, motif_family)
         task.progress = 0.65
         sequences = self._sequences(foundation.id)
         task.progress = 0.8
@@ -407,6 +413,49 @@ class NetworkSequenceService:
         }
 
     @staticmethod
+    def _motif_family(
+        replies: list[dict[str, Any]],
+        opportunity_set,
+    ) -> HypothesisFamily:
+        return make_hypothesis_family(
+            family_key="network-motifs@1",
+            population={
+                "event_population": "source_native_explicit_reply_events",
+                "event_selector_version": "explicit-reply-source-events@1",
+                "event_ids": sorted(event["source"]["id"] for event in replies),
+                "event_count": len(replies),
+                "opportunity_set_id": opportunity_set.id,
+                "opportunity_set_hash": opportunity_set.content_hash,
+                "opportunity_policy": opportunity_set.policy,
+                "opportunity_policy_version": opportunity_set.policy_version,
+            },
+            test_universe=[
+                HypothesisMember(
+                    id="reciprocal_dyads",
+                    label="Reciprocal dyads",
+                    metadata={"motif": "reciprocal_dyads"},
+                ),
+                HypothesisMember(
+                    id="transitive_triads",
+                    label="Transitive triads",
+                    metadata={"motif": "transitive_triads"},
+                ),
+            ],
+            selection_rule=(
+                "fixed predeclared motif universe; no observed motif count participates in "
+                "family membership"
+            ),
+            statistic="within-conversation motif count summed across conversations",
+            direction="greater_or_equal_one_sided",
+            estimand=(
+                "departure of observed network motif counts from the opportunity-constrained "
+                "receiver-label null"
+            ),
+            null_sampler_version=RECEIVER_NULL_VERSION,
+            correction=correction_spec("holm"),
+        )
+
+    @staticmethod
     def _motif_counts(edges: list[tuple[str, str, str]]) -> dict[str, int]:
         by_conversation: dict[str, set[tuple[str, str]]] = defaultdict(set)
         for conversation_id, left, right in edges:
@@ -430,6 +479,7 @@ class NetworkSequenceService:
         replies: list[dict[str, Any]],
         risk_sets: dict[str, RiskSet],
         opportunity_set,
+        family: HypothesisFamily,
     ) -> dict[str, Any]:
         descriptive_edges = [
             (
@@ -441,26 +491,71 @@ class NetworkSequenceService:
             if event["source"]["sender_id"] and event["target"]["sender_id"]
         ]
         descriptive = self._motif_counts(descriptive_edges)
+        family_payload = family.model_dump(mode="json")
+        members = {member.id: member for member in family.test_universe}
+        if family.monte_carlo.execution_draws is None:
+            reason = family.monte_carlo.precision_reason or "monte_carlo_plan_unavailable"
+            corrections, correction_status = adjust_family_p_values(
+                {member_id: None for member_id in members}, family
+            )
+            return {
+                "status": "unavailable",
+                "reason": reason,
+                "method": RECEIVER_NULL_VERSION,
+                "permutations": 0,
+                "valid_null_draws": 0,
+                "hypothesis_family": family_payload,
+                "family_size": len(members),
+                "correction_status": correction_status,
+                "motifs": {
+                    member_id: {
+                        "status": "unavailable",
+                        "reason": reason,
+                        **corrections[member_id],
+                    }
+                    for member_id in members
+                },
+                "observed_descriptive_all_resolved_replies": descriptive,
+                "conversation_pooling_policy": "motifs_counted_within_conversation_then_summed",
+            }
+
         sample = NullModelEngine.receiver_worlds(
             replies,
             risk_sets,
             opportunity_set,
-            requested_draws=MOTIF_NULL_DRAWS,
-            seed=MOTIF_NULL_SEED,
-            proposal_cap=MOTIF_NULL_PROPOSAL_CAP,
+            requested_draws=family.monte_carlo.execution_draws,
+            seed=family.monte_carlo.seed_schedule[0],
+            proposal_cap=family.monte_carlo.proposal_cap or family.monte_carlo.execution_draws,
         )
         base = {
             **sample.metadata,
             "method": RECEIVER_NULL_VERSION,
             "permutations": len(sample.worlds),
             "valid_null_draws": len(sample.worlds),
-            "random_seed": MOTIF_NULL_SEED,
+            "random_seed": family.monte_carlo.seed_schedule[0],
             "event_count": len(sample.events),
+            "hypothesis_family": family_payload,
+            "family_size": len(members),
+            "minimum_attainable_p": 1 / (len(sample.worlds) + 1) if sample.worlds else None,
             "observed_descriptive_all_resolved_replies": descriptive,
             "conversation_pooling_policy": "motifs_counted_within_conversation_then_summed",
         }
         if sample.metadata["status"] != "available":
-            return {**base, "motifs": {}}
+            corrections, correction_status = adjust_family_p_values(
+                {member_id: None for member_id in members}, family
+            )
+            return {
+                **base,
+                "correction_status": correction_status,
+                "motifs": {
+                    member_id: {
+                        "status": "unavailable",
+                        "reason": sample.metadata.get("reason"),
+                        **corrections[member_id],
+                    }
+                    for member_id in members
+                },
+            }
 
         observed_edges = [
             (event.conversation_id, event.sender_id, event.observed_receiver_id)
@@ -472,22 +567,30 @@ class NetworkSequenceService:
             for world in sample.worlds
         ]
         summary = {}
-        for key, value in observed.items():
+        raw_p_by_member: dict[str, float | None] = {}
+        for key in members:
+            value = observed[key]
             values = [item[key] for item in null]
             mean = sum(values) / len(values)
             sd = float(np.std(values, ddof=1)) if len(values) > 1 else 0.0
             extreme = sum(item >= value for item in values)
+            raw_p = (extreme + 1) / (len(values) + 1)
+            raw_p_by_member[key] = raw_p
             summary[key] = {
+                "status": "available",
                 "observed": value,
                 "null_mean": mean,
                 "null_sd": sd,
                 "z_score": (value - mean) / sd if sd else None,
                 "standardized_score_status": "available" if sd else "unavailable",
                 "standardized_score_reason": None if sd else "zero_null_variance",
-                "one_sided_p": (extreme + 1) / (len(values) + 1),
+                "one_sided_p": raw_p,
                 "valid_null_draws": len(values),
             }
-        return {**base, "motifs": summary}
+        corrections, correction_status = adjust_family_p_values(raw_p_by_member, family)
+        for member_id in summary:
+            summary[member_id].update(corrections[member_id])
+        return {**base, "correction_status": correction_status, "motifs": summary}
 
     def _sequences(self, foundation_run: str) -> dict[str, Any]:
         rows = list(
