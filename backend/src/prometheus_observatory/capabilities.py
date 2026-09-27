@@ -564,6 +564,58 @@ def capability_inventory() -> CapabilityInventory:
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
         CapabilityRecord(
+            id="OPS-01-D1",
+            source_reference="algorithmic-nlp-continuation-plan.md#OPS-01",
+            audit_ids=["AUD-03", "AUD-35"],
+            intended_behavior=(
+                "Bound every production analysis with an explicit execution class and resource "
+                "preflight; use manifest-bound keyset checkpoints for streaming scans; preserve "
+                "durable cancel/resume and completed-only artifact publication; and verify the "
+                "STREAMING paths on a frozen million-message workload."
+            ),
+            implementation_evidence=[
+                "analysis_resources.py",
+                "snapshot_scan.py",
+                "linguistic_analysis.py",
+                "conversation_graph.py",
+                "AnalysisPreflight.tsx",
+                "LinguisticWorkbench.tsx",
+                "ConversationGraphWorkbench.tsx",
+                "scripts/run_analysis_scale_gate.py",
+                "docs/plans/algorithmic-nlp-continuation/benchmarks/"
+                "ops-01-analysis-scale-1m-5dc6b99.json",
+            ],
+            tests=[
+                "test_analysis_resources.py",
+                "test_snapshot_scan.py",
+                "test_linguistic_analysis.py",
+                "test_conversation_graph.py",
+                "LinguisticWorkbench.test.tsx",
+                "ConversationGraphWorkbench.test.tsx",
+                "AnnotationWorkbench.test.tsx",
+                "RecoveryLabWorkbench.test.tsx",
+                "SemanticIdentityWorkbench.test.tsx",
+            ],
+            producer="hetaira.analysis-resource-preflight.v1",
+            configuration=(
+                "all production AnalysisRun constructors are registry-covered and preflighted; "
+                "STREAMING uses a 2,000-message maximum batch plus bounded history state and "
+                "manifest-bound (conversation_id,resolved_timestamp,message_id) keyset cursors; "
+                "SMALL-N RESEARCH refuses over-cap effective inputs without truncation; no active "
+                "analysis advertises MATRIX; current clean-commit 1M scale evidence passed for "
+                "linguistic-analysis and conversation-graph after forced cancellation/resume; "
+                "engineering scalability evidence does not confer scientific validity"
+            ),
+            dependencies=["RUN-01-B1", "RUN-03-B1"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.IMPLEMENTED,
+            method_role=MethodRole.PRODUCTION,
+            evaluation_state=EvaluationState.REFERENCE_EVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
+        CapabilityRecord(
             id="NLP-01-FEATURES-D1",
             parent_id="NLP-01",
             source_reference="algorithmic-nlp-continuation-plan.md#NLP-01-FEATURES",

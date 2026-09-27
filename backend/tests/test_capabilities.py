@@ -5,7 +5,7 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     inventory = capability_inventory()
 
     assert inventory.parent_ids == [f"NLP-{index:02d}" for index in range(1, 23)]
-    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 4, "PARTIAL": 28}
+    assert inventory.counts["implementation_state"] == {"IMPLEMENTED": 5, "PARTIAL": 28}
     survival = next(record for record in inventory.children if record.id == "FIX-03-C1")
     assert survival.tranche == "C"
     assert survival.evaluation_state == "REFERENCE_EVALUATED"
@@ -26,6 +26,18 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
     assert guarded_fits.implementation_state == "PARTIAL"
     assert guarded_fits.evaluation_state == "UNEVALUATED"
     assert guarded_fits.promotion_state == "PROVISIONAL"
+    bounded_execution = next(record for record in inventory.children if record.id == "OPS-01-D1")
+    assert bounded_execution.tranche == "D"
+    assert bounded_execution.implementation_state == "IMPLEMENTED"
+    assert bounded_execution.method_role == "PRODUCTION"
+    assert bounded_execution.evaluation_state == "REFERENCE_EVALUATED"
+    assert bounded_execution.promotion_state == "PROVISIONAL"
+    assert bounded_execution.audit_ids == ["AUD-03", "AUD-35"]
+    assert bounded_execution.dependencies == ["RUN-01-B1", "RUN-03-B1"]
+    assert any(
+        "ops-01-analysis-scale-1m-5dc6b99.json" in item
+        for item in bounded_execution.implementation_evidence
+    )
     reply_features = next(
         record for record in inventory.children if record.id == "NLP-01-FEATURES-D1"
     )
