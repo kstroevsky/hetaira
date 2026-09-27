@@ -210,6 +210,79 @@ def test_null_and_community_recovery_keep_family_and_label_metrics(db_session: S
         item.get("lineage_recovery", {}).get("status") == "available"
         for item in outcomes
     )
+    sensitivity = next(
+        item["lineage_sensitivity"]
+        for item in outcomes
+        if item.get("lineage_sensitivity", {}).get("status") == "available"
+    )
+    assert sensitivity["mode"] == "development_candidate_grid"
+    assert sensitivity["selected_parameters"] is None
+    assert len(sensitivity["rows"]) == 9
+
+
+def test_community_recovery_freezes_lineage_policy_and_evaluates_resolution_sensitivity(
+    db_session: Session,
+) -> None:
+    corpus, _snapshot = make_corpus(db_session)
+    service = RecoveryLabService(db_session)
+    development = service.run_template(corpus.id, "community-planted-churn")
+    production_parameters = {
+        "overlap_metric": "jaccard",
+        "minimum_overlap_fraction": 0.5,
+        "leiden_resolution": 1.0,
+        "resolution_sensitivity_values": [0.5, 1.0, 1.5],
+    }
+
+    contract = service.freeze_contract(
+        corpus.id,
+        development_report_ids=[development.id],
+        recovery_tolerances={"availability_rate": {"operator": ">=", "value": 0.0}},
+        sample_eligibility_rules={"actors": {"operator": ">=", "value": 1.0}},
+        production_parameters=production_parameters,
+    )
+    assert contract.interpretation_scope["production_parameters"] == production_parameters
+    assert contract.interpretation_scope["development_grid"]["coverage_status"] == "complete"
+
+    held_out = service.evaluate_held_out_manifest(corpus.id, contract.id)
+
+    assert held_out.evidence_status == "held_out_manifest_passed"
+    assert held_out.interpretation_scope["production_parameters"] == production_parameters
+    payload = service.report_payload(held_out)
+    outcome = payload["scenarios"][0]["result_summary"]["repetition_outcomes"][0]
+    assert outcome["lineage_sensitivity"]["mode"] == "held_out_frozen_production_policy"
+    assert outcome["lineage_sensitivity"]["selected_parameters"] == production_parameters
+    assert len(outcome["lineage_sensitivity"]["rows"]) == 3
+    aggregate = payload["scenarios"][0]["result_summary"]["aggregate_metrics"]
+    assert aggregate["lineage_resolution_sensitivity_min_continuity_accuracy_n"] > 0
+    assert aggregate["lineage_resolution_sensitivity_continuity_range_n"] > 0
+
+
+def test_community_recovery_contract_refuses_unfrozen_or_unexplored_policy(
+    db_session: Session,
+) -> None:
+    corpus, _snapshot = make_corpus(db_session)
+    service = RecoveryLabService(db_session)
+    development = service.run_template(corpus.id, "community-planted-churn")
+    kwargs = {
+        "development_report_ids": [development.id],
+        "recovery_tolerances": {"availability_rate": {"operator": ">=", "value": 0.0}},
+        "sample_eligibility_rules": {"actors": {"operator": ">=", "value": 1.0}},
+    }
+
+    with pytest.raises(ValueError, match="explicit frozen production_parameters"):
+        service.freeze_contract(corpus.id, **kwargs)
+
+    with pytest.raises(ValueError, match="development simulation candidate grid"):
+        service.freeze_contract(
+            corpus.id,
+            **kwargs,
+            production_parameters={
+                "overlap_metric": "jaccard",
+                "minimum_overlap_fraction": 0.6,
+                "leiden_resolution": 1.0,
+                "resolution_sensitivity_values": [0.5, 1.0, 1.5],
+            },
+        )
 
 
 def test_contract_freeze_separates_development_from_one_time_held_out_evaluation(

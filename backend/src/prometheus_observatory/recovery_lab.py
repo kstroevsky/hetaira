@@ -61,8 +61,9 @@ from .statistical_synthesis import (
 
 LABORATORY_VERSION = "recovery-lab@0.3.0"
 SCENARIO_VERSION = "recovery-scenario@0.2.0"
+COMMUNITY_SCENARIO_VERSION = "community-recovery-scenario@0.3.0"
 REPORT_VERSION = "recovery-report@0.2.0"
-CONTRACT_VERSION = "recovery-contract@0.2.0"
+CONTRACT_VERSION = "recovery-contract@0.3.0"
 DEVELOPMENT_GRID_VERSION = "recovery-development-grid@0.1.0"
 HELD_OUT_MANIFEST_VERSION = "recovery-held-out-manifest@0.1.0"
 DEVELOPMENT = "DEVELOPMENT"
@@ -78,10 +79,11 @@ def _template(
     estimator: dict[str, Any],
     truth: dict[str, Any],
     repetitions: int = 8,
+    scenario_version: str = SCENARIO_VERSION,
 ) -> dict[str, Any]:
     return {
         "engine": engine,
-        "scenario_version": SCENARIO_VERSION,
+        "scenario_version": scenario_version,
         "conditions": conditions,
         "dgp_parameters": dgp,
         "observation_process": observation,
@@ -445,8 +447,15 @@ REFERENCE_SCENARIOS: dict[str, dict[str, Any]] = {
             "between_weight_mean": 0.8,
         },
         observation={"actor_dropout_probability": 0.12},
-        estimator={"method": "leiden_modularity", "analysis_version": NETWORK_ANALYSIS_VERSION},
+        estimator={
+            "method": "leiden_modularity",
+            "analysis_version": NETWORK_ANALYSIS_VERSION,
+            "lineage_overlap_metric": "jaccard",
+            "lineage_overlap_fraction_candidates": [0.25, 0.5, 0.75],
+            "resolution_candidates": [0.5, 1.0, 1.5],
+        },
         truth={"community_assignment": "first_half_vs_second_half"},
+        scenario_version=COMMUNITY_SCENARIO_VERSION,
     ),
     "semantic-apd-stationary-adequate": _template(
         SEMANTIC_WINDOW_RECOVERY_ENGINE,
@@ -772,9 +781,20 @@ class RecoveryLabService:
             started = time.perf_counter()
             repetitions: list[dict[str, Any]] = []
             costs_ms: list[float] = []
+            production_parameters = (
+                contract.interpretation_scope.get("production_parameters", {})
+                if contract is not None
+                else {}
+            )
             for index, seed in enumerate(scenario.seed_schedule[: scenario.repetitions]):
                 repetition_started = time.perf_counter()
-                repetitions.append(self._execute_engine(scenario, int(seed)))
+                repetitions.append(
+                    self._execute_engine(
+                        scenario,
+                        int(seed),
+                        production_parameters=production_parameters,
+                    )
+                )
                 costs_ms.append((time.perf_counter() - repetition_started) * 1000)
                 task.progress = (index + 1) / scenario.repetitions
                 task.checkpoint = {
@@ -802,6 +822,7 @@ class RecoveryLabService:
                 "aggregate_metrics": metrics,
                 "scope": {
                     "validates": "statistical_engine_under_declared_synthetic_DGP_only",
+                    "production_parameters": production_parameters,
                     "does_not_validate": [
                         "russian_linguistic_labels",
                         "causal_interpretation",
@@ -844,6 +865,7 @@ class RecoveryLabService:
                 "interpretation_scope": {
                     "validated_domain": "declared_synthetic_scenario_only",
                     "scientific_fit_gate_updated": False,
+                    "production_parameters": production_parameters,
                     "reason": (
                         "LAB-01 evidence is inspectable but production fit gates remain unchanged "
                         "until a reviewed recovery contract is explicitly wired to the estimator"
@@ -1048,6 +1070,7 @@ class RecoveryLabService:
         development_report_ids: list[str],
         recovery_tolerances: dict[str, dict[str, Any]],
         sample_eligibility_rules: dict[str, dict[str, Any]],
+        production_parameters: dict[str, Any] | None = None,
     ) -> RecoveryReport:
         if not development_report_ids:
             raise ValueError("at least one development recovery report is required")
@@ -1075,6 +1098,43 @@ class RecoveryLabService:
             raise ValueError("a recovery contract must target exactly one engine")
         engine = next(iter(engines))
         scenarios = [self._scenario_from_report(report) for report in resolved]
+        frozen_production_parameters = dict(production_parameters or {})
+        if engine == "community":
+            if not frozen_production_parameters:
+                raise ValueError(
+                    "community recovery contracts require explicit frozen production_parameters"
+                )
+            frozen_production_parameters = (
+                NetworkSequenceService.validate_community_lineage_production_parameters(
+                    frozen_production_parameters
+                )
+            )
+            candidate_thresholds = {
+                float(value)
+                for scenario in scenarios
+                for value in scenario.estimator_configuration.get(
+                    "lineage_overlap_fraction_candidates", []
+                )
+            }
+            candidate_resolutions = {
+                float(value)
+                for scenario in scenarios
+                for value in scenario.estimator_configuration.get("resolution_candidates", [])
+            }
+            if frozen_production_parameters["minimum_overlap_fraction"] not in candidate_thresholds:
+                raise ValueError(
+                    "community minimum_overlap_fraction must be selected from the development "
+                    "simulation candidate grid"
+                )
+            selected_resolutions = {
+                frozen_production_parameters["leiden_resolution"],
+                *frozen_production_parameters["resolution_sensitivity_values"],
+            }
+            if not selected_resolutions <= candidate_resolutions:
+                raise ValueError(
+                    "community resolution settings must be selected from the development "
+                    "simulation candidate grid"
+                )
         scenario_snapshot_ids = {scenario.snapshot_id for scenario in scenarios}
         if len(scenario_snapshot_ids) != 1:
             raise ValueError(
@@ -1095,6 +1155,7 @@ class RecoveryLabService:
             ],
             "recovery_tolerances": recovery_tolerances,
             "sample_eligibility_rules": sample_eligibility_rules,
+            "production_parameters": frozen_production_parameters,
         }
         content_hash = _canonical_hash(contract_identity)
         existing = self.session.scalar(
@@ -1182,6 +1243,7 @@ class RecoveryLabService:
                 "development_grid_coverage": development_grid["coverage_status"],
                 "production_fit_gate_updated": False,
                 "threshold_origin": "explicit_user_or_reviewer_selection_from_development_evidence",
+                "production_parameters": frozen_production_parameters,
             },
             content_hash=content_hash,
         )
@@ -1472,6 +1534,9 @@ class RecoveryLabService:
                 "validated_domain": "frozen_held_out_scenario_manifest_only",
                 "held_out_manifest": manifest,
                 "development_grid": contract.interpretation_scope.get("development_grid"),
+                "production_parameters": contract.interpretation_scope.get(
+                    "production_parameters", {}
+                ),
                 "scientific_fit_gate_updated": False,
                 "reason": (
                     "held-out recovery evidence is preserved as an engine diagnostic until a "
@@ -1698,7 +1763,13 @@ class RecoveryLabService:
             raise ValueError("recovery contract is not frozen development evidence")
         return report
 
-    def _execute_engine(self, scenario: SimulationScenario, seed: int) -> dict[str, Any]:
+    def _execute_engine(
+        self,
+        scenario: SimulationScenario,
+        seed: int,
+        *,
+        production_parameters: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         if scenario.engine == "receiver_choice":
             return self._receiver_choice(scenario, seed)
         if scenario.engine == "survival":
@@ -1710,7 +1781,11 @@ class RecoveryLabService:
         if scenario.engine == "receiver_null":
             return self._receiver_null(scenario, seed)
         if scenario.engine == "community":
-            return self._community(scenario, seed)
+            return self._community(
+                scenario,
+                seed,
+                production_parameters=production_parameters,
+            )
         if scenario.engine == SEMANTIC_WINDOW_RECOVERY_ENGINE:
             return self._semantic_change_apd(scenario, seed)
         if scenario.engine == "hawkes_timing":
@@ -2205,7 +2280,12 @@ class RecoveryLabService:
         }
 
     @staticmethod
-    def _community(scenario: SimulationScenario, seed: int) -> dict[str, Any]:
+    def _community(
+        scenario: SimulationScenario,
+        seed: int,
+        *,
+        production_parameters: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         rng = np.random.default_rng(seed)
         dgp = scenario.dgp_parameters
         count = int(dgp["actors"])
@@ -2214,14 +2294,10 @@ class RecoveryLabService:
         dropout = float(scenario.observation_process.get("actor_dropout_probability", 0.0))
         names = {actor: actor for actor in actors}
 
-        def simulate_month() -> tuple[list[str], dict[str, Any]]:
+        def simulate_month() -> tuple[list[str], list[tuple[str, str, float]], str | None]:
             observed = [actor for actor in actors if rng.random() >= dropout]
             if len(observed) < 2:
-                return observed, {
-                    "status": "unavailable",
-                    "reason": "fewer_than_two_observed_actors_after_churn",
-                    "communities": [],
-                }
+                return observed, [], "fewer_than_two_observed_actors_after_churn"
             edges: list[tuple[str, str, float]] = []
             for left_index, left in enumerate(observed):
                 for right in observed[left_index + 1 :]:
@@ -2233,81 +2309,240 @@ class RecoveryLabService:
                     weight = float(rng.poisson(mean))
                     if weight > 0:
                         edges.append((left, right, weight))
-            return observed, NetworkSequenceService._communities(edges, names)
+            if not edges:
+                return observed, [], "no_edges_after_actor_churn"
+            return observed, edges, None
 
-        observed, result = simulate_month()
-        next_observed, next_result = simulate_month()
-        unavailable = next(
-            (
-                item
-                for item in (result, next_result)
-                if item["status"] != "available"
-            ),
-            None,
-        )
-        if unavailable is not None:
+        observed, edges, reason = simulate_month()
+        next_observed, next_edges, next_reason = simulate_month()
+        if reason is not None or next_reason is not None:
             return {
                 "seed": seed,
                 "status": "unavailable",
-                "reason": unavailable.get("reason"),
+                "reason": reason or next_reason,
                 "metrics": {},
             }
-        inferred: dict[str, int] = {}
-        for community in result["communities"]:
-            for participant in community["participants"]:
-                inferred[str(participant["id"])] = int(community["community_id"])
-        shared = sorted(set(observed) & set(inferred))
-        true_labels = [truth[actor] for actor in shared]
-        predicted_labels = [inferred[actor] for actor in shared]
-        alignment = _align_labels(true_labels, predicted_labels)
-        lineage = NetworkSequenceService._community_lineage(
-            [
-                {"month": "2026-01", **result},
-                {"month": "2026-02", **next_result},
+
+        estimator = scenario.estimator_configuration
+        if production_parameters:
+            selected_parameters = (
+                NetworkSequenceService.validate_community_lineage_production_parameters(
+                    production_parameters
+                )
+            )
+            thresholds = [selected_parameters["minimum_overlap_fraction"]]
+            resolutions = selected_parameters["resolution_sensitivity_values"]
+            selected_resolution = selected_parameters["leiden_resolution"]
+            selected_threshold: float | None = selected_parameters["minimum_overlap_fraction"]
+            sensitivity_mode = "held_out_frozen_production_policy"
+        else:
+            selected_parameters = None
+            thresholds = [
+                float(value)
+                for value in estimator.get("lineage_overlap_fraction_candidates", [])
             ]
-        )
-        transition = lineage["transitions"][0]
-        previous_lineage = {
-            actor: community["lineage_id"]
-            for community in transition["previous_communities"]
-            for actor in community["members"]
-        }
-        current_lineage = {
-            actor: community["lineage_id"]
-            for community in transition["current_communities"]
-            for actor in community["members"]
-        }
-        persistent_actors = sorted(set(previous_lineage) & set(current_lineage))
-        lineage_accuracy = (
-            sum(previous_lineage[actor] == current_lineage[actor] for actor in persistent_actors)
-            / len(persistent_actors)
-            if persistent_actors
-            else None
-        )
-        ambiguous_events = [
-            event for event in lineage["events"] if event["type"] == "ambiguous_lineage"
+            resolutions = [float(value) for value in estimator.get("resolution_candidates", [])]
+            if not thresholds or not resolutions:
+                return {
+                    "seed": seed,
+                    "status": "unavailable",
+                    "reason": "community_sensitivity_grid_not_declared",
+                    "metrics": {},
+                }
+            selected_resolution = 1.0 if 1.0 in resolutions else resolutions[0]
+            selected_threshold = None
+            sensitivity_mode = "development_candidate_grid"
+
+        partitions: dict[float, tuple[dict[str, Any], dict[str, Any]]] = {}
+        for resolution in resolutions:
+            result = NetworkSequenceService._communities(
+                edges,
+                names,
+                resolution=resolution,
+            )
+            next_result = NetworkSequenceService._communities(
+                next_edges,
+                names,
+                resolution=resolution,
+            )
+            partitions[resolution] = (result, next_result)
+
+        def community_alignment(
+            observed_actors: list[str], result: dict[str, Any]
+        ) -> tuple[dict[str, Any], float, int]:
+            inferred: dict[str, int] = {}
+            for community in result["communities"]:
+                for participant in community["participants"]:
+                    inferred[str(participant["id"])] = int(community["community_id"])
+            shared = sorted(set(observed_actors) & set(inferred))
+            true_labels = [truth[actor] for actor in shared]
+            predicted_labels = [inferred[actor] for actor in shared]
+            alignment = _align_labels(true_labels, predicted_labels)
+            ari = float(adjusted_rand_score(true_labels, predicted_labels))
+            return alignment, ari, len(shared)
+
+        def evaluate_specification(
+            resolution: float,
+            minimum_overlap_fraction: float | None,
+        ) -> dict[str, Any]:
+            result, next_result = partitions[resolution]
+            unavailable = next(
+                (
+                    item
+                    for item in (result, next_result)
+                    if item["status"] != "available"
+                ),
+                None,
+            )
+            if unavailable is not None:
+                return {
+                    "status": "unavailable",
+                    "resolution": resolution,
+                    "minimum_overlap_fraction": minimum_overlap_fraction,
+                    "reason": unavailable.get("reason"),
+                }
+            alignment, ari, shared_count = community_alignment(observed, result)
+            next_alignment, next_ari, next_shared_count = community_alignment(
+                next_observed, next_result
+            )
+            lineage = NetworkSequenceService._community_lineage(
+                [
+                    {"month": "2026-01", **result},
+                    {"month": "2026-02", **next_result},
+                ],
+                minimum_overlap_fraction=minimum_overlap_fraction,
+            )
+            transition = lineage["transitions"][0]
+            previous_lineage = {
+                actor: community["lineage_id"]
+                for community in transition["previous_communities"]
+                for actor in community["members"]
+            }
+            current_lineage = {
+                actor: community["lineage_id"]
+                for community in transition["current_communities"]
+                for actor in community["members"]
+            }
+            persistent_actors = sorted(set(previous_lineage) & set(current_lineage))
+            lineage_accuracy = (
+                sum(
+                    previous_lineage[actor] == current_lineage[actor]
+                    for actor in persistent_actors
+                )
+                / len(persistent_actors)
+                if persistent_actors
+                else None
+            )
+            ambiguous_events = [
+                event for event in lineage["events"] if event["type"] == "ambiguous_lineage"
+            ]
+            threshold_rejections = [
+                event
+                for event in lineage["events"]
+                if event["type"] == "lineage_threshold_rejection"
+            ]
+            return {
+                "status": "available",
+                "resolution": resolution,
+                "minimum_overlap_fraction": minimum_overlap_fraction,
+                "community_recovery_accuracy": alignment["accuracy"],
+                "adjusted_rand_index": ari,
+                "observed_actor_count": shared_count,
+                "next_community_recovery_accuracy": next_alignment["accuracy"],
+                "next_adjusted_rand_index": next_ari,
+                "next_observed_actor_count": next_shared_count,
+                "lineage_actor_continuity_accuracy": lineage_accuracy,
+                "lineage_ambiguity_event_count": len(ambiguous_events),
+                "lineage_threshold_rejection_count": len(threshold_rejections),
+                "lineage_persistent_actor_count": len(persistent_actors),
+                "variation_of_information": transition["diagnostics"][
+                    "variation_of_information"
+                ],
+                "label_alignment": alignment,
+                "next_label_alignment": next_alignment,
+                "lineage": lineage,
+            }
+
+        if selected_threshold is None:
+            selected = evaluate_specification(selected_resolution, None)
+        else:
+            selected = evaluate_specification(selected_resolution, selected_threshold)
+        if selected["status"] != "available":
+            return {
+                "seed": seed,
+                "status": "unavailable",
+                "reason": selected.get("reason"),
+                "metrics": {},
+            }
+
+        sensitivity_rows = [
+            evaluate_specification(resolution, threshold)
+            for threshold in thresholds
+            for resolution in resolutions
         ]
+        metrics: dict[str, Any] = {
+            "community_recovery_accuracy": selected["community_recovery_accuracy"],
+            "adjusted_rand_index": selected["adjusted_rand_index"],
+            "observed_actor_fraction": selected["observed_actor_count"] / len(actors),
+            "next_community_recovery_accuracy": selected[
+                "next_community_recovery_accuracy"
+            ],
+            "next_adjusted_rand_index": selected["next_adjusted_rand_index"],
+            "lineage_actor_continuity_accuracy": selected[
+                "lineage_actor_continuity_accuracy"
+            ],
+            "lineage_ambiguity_event_count": float(
+                selected["lineage_ambiguity_event_count"]
+            ),
+            "lineage_threshold_rejection_count": float(
+                selected["lineage_threshold_rejection_count"]
+            ),
+            "lineage_persistent_actor_count": float(selected["lineage_persistent_actor_count"]),
+            "next_observed_actor_fraction": selected["next_observed_actor_count"] / len(actors),
+        }
+        if selected_parameters is not None:
+            continuity_values = [
+                float(row["lineage_actor_continuity_accuracy"])
+                for row in sensitivity_rows
+                if row.get("status") == "available"
+                and row.get("lineage_actor_continuity_accuracy") is not None
+            ]
+            if continuity_values:
+                metrics["lineage_resolution_sensitivity_min_continuity_accuracy"] = min(
+                    continuity_values
+                )
+                metrics["lineage_resolution_sensitivity_continuity_range"] = max(
+                    continuity_values
+                ) - min(continuity_values)
+                metrics["lineage_resolution_sensitivity_available_resolution_count"] = float(
+                    len(continuity_values)
+                )
+
         return {
             "seed": seed,
             "status": "available",
             "reason": None,
-            "metrics": {
-                "community_recovery_accuracy": alignment["accuracy"],
-                "adjusted_rand_index": float(adjusted_rand_score(true_labels, predicted_labels)),
-                "observed_actor_fraction": len(shared) / len(actors),
-                "lineage_actor_continuity_accuracy": lineage_accuracy,
-                "lineage_ambiguity_event_count": float(len(ambiguous_events)),
-                "lineage_persistent_actor_count": float(len(persistent_actors)),
-                "next_observed_actor_fraction": len(next_observed) / len(actors),
-            },
-            "label_alignment": alignment,
+            "metrics": metrics,
+            "label_alignment": selected["label_alignment"],
             "lineage_recovery": {
                 "status": "available",
                 "truth": "stable_two_community_identity_across_adjacent_months_under_actor_churn",
-                "persistent_actor_count": len(persistent_actors),
-                "actor_continuity_accuracy": lineage_accuracy,
-                "ambiguity_event_count": len(ambiguous_events),
-                "lineage": lineage,
+                "persistent_actor_count": selected["lineage_persistent_actor_count"],
+                "actor_continuity_accuracy": selected[
+                    "lineage_actor_continuity_accuracy"
+                ],
+                "ambiguity_event_count": selected["lineage_ambiguity_event_count"],
+                "threshold_rejection_count": selected[
+                    "lineage_threshold_rejection_count"
+                ],
+                "lineage": selected["lineage"],
+            },
+            "lineage_sensitivity": {
+                "status": "available",
+                "mode": sensitivity_mode,
+                "overlap_metric": "jaccard",
+                "selected_parameters": selected_parameters,
+                "rows": sensitivity_rows,
             },
         }
 

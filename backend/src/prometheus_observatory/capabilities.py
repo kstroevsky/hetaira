@@ -1416,6 +1416,7 @@ def capability_inventory() -> CapabilityInventory:
                 "network_sequence.py community_lineage",
                 "network_sequence.py dialogue-sequence-inference@2",
                 "network_sequence.py receiver-choice-gof@1",
+                "recovery_bindings.py production RecoveryReport binding",
                 "null_models.py opportunity-uniform-receiver-choice-gof-v1",
                 "recovery_lab.py community-planted-churn lineage recovery",
                 "NetworkSequenceWorkbench.tsx",
@@ -1426,7 +1427,7 @@ def capability_inventory() -> CapabilityInventory:
                 "test_recovery_lab.py",
                 "NetworkSequenceWorkbench.test.tsx",
             ],
-            producer="network-sequence-dynamics@0.10.0",
+            producer="network-sequence-dynamics@0.11.0",
             configuration=(
                 "adjacent-month Hungarian maximum-overlap alignment with full overlap matrices, "
                 "explicit ambiguous/zero-overlap lineage, split/merge and membership-change "
@@ -1434,14 +1435,20 @@ def capability_inventory() -> CapabilityInventory:
                 "selected contiguous act patterns with held-out episode support, prefix-to-next "
                 "confidence/lift, within-episode act-shuffle inference, Holm correction and a "
                 "development-fitted first-order Markov challenger; conditional uniform eligible-"
-                "receiver GOF for degree, reciprocity, triads and receiver concentration. Lineage "
-                "threshold/resolution calibration, outcome association and temporal GOF remain "
-                "unavailable or provisional until their declared evidence/model gates are met."
+                "receiver GOF for degree, reciprocity, triads and receiver concentration. "
+                "Community lineage calibration uses an explicit reviewer-frozen Jaccard overlap "
+                "threshold "
+                "plus Leiden resolution and resolution-sensitivity set selected from the declared "
+                "development simulation grid, evaluated on the held-out community RecoveryReport, "
+                "and bound by report/contract hashes before production use; unbound lineage "
+                "remains provisional. Outcome association and temporal GOF remain unavailable "
+                "until their "
+                "declared evidence/model gates are met."
             ),
             dependencies=["RUN-02-B1", "OBS-02-B1", "STAT-02-C1", "LAB-01-D1"],
             tranche="D",
             disposition=PlanDisposition.ACTIVE,
-            implementation_state=ImplementationState.PARTIAL,
+            implementation_state=ImplementationState.IMPLEMENTED,
             method_role=MethodRole.PRODUCTION,
             evaluation_state=EvaluationState.UNEVALUATED,
             promotion_state=PromotionState.PROVISIONAL,

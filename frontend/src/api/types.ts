@@ -1281,6 +1281,13 @@ export type SemanticStateBuildRequest = {
 export type NetworkSequenceArtifact = {
   artifact_id: string
   content_hash: string
+  community_lineage_recovery_binding?: {
+    status: 'bound' | 'unavailable'
+    reason?: string | null
+    recovery_report_id?: string
+    recovery_contract_report_id?: string
+    production_parameters?: Record<string, unknown>
+  }
   excitation_moment_baseline?: {
     status: string
     method?: string
@@ -1304,8 +1311,20 @@ export type NetworkSequenceArtifact = {
       scientific_status: string
       method?: string
       identity_rule?: string
-      threshold_calibration?: { status: string; reason?: string }
-      resolution_sensitivity?: { status: string; reason?: string }
+      threshold_calibration?: {
+        status: string
+        reason?: string
+        overlap_metric?: string
+        minimum_overlap_fraction?: number
+        recovery_report_id?: string
+      }
+      resolution_sensitivity?: {
+        status: string
+        reason?: string
+        selected_resolution?: number
+        evaluated_resolutions?: number[]
+        recovery_report_id?: string
+      }
       interpretation?: string
       events: Array<{ type: string; [key: string]: unknown }>
       transitions: Array<{

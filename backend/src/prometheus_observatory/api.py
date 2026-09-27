@@ -75,6 +75,7 @@ from .schemas import (
     MeasurementAnalysisPayloadResponse,
     MessageListItem,
     MicroscopeResponse,
+    NetworkSequenceRunCreate,
     ObservationArtifactsRead,
     ObservationProfilesCreate,
     OpportunitySetCreate,
@@ -239,6 +240,7 @@ def freeze_recovery_contract(
             sample_eligibility_rules={
                 key: value.model_dump() for key, value in payload.sample_eligibility_rules.items()
             },
+            production_parameters=payload.production_parameters,
         )
         return service.report_payload(report)
     except LookupError as error:
@@ -1444,9 +1446,18 @@ def get_semantic_state(
 @router.post(
     "/corpora/{corpus_id}/network-sequence", status_code=201, response_model=AnalysisPayloadResponse
 )
-def build_network_sequence(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def build_network_sequence(
+    corpus_id: str,
+    payload: NetworkSequenceRunCreate | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     try:
-        artifact = NetworkSequenceService(session).build(corpus_id)
+        artifact = NetworkSequenceService(session).build(
+            corpus_id,
+            community_lineage_recovery_report_id=(
+                payload.community_lineage_recovery_report_id if payload is not None else None
+            ),
+        )
         return _artifact_response(artifact, session)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error

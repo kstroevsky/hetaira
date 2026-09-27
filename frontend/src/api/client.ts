@@ -101,6 +101,7 @@ export function freezeRecoveryContract(
     development_report_ids: string[]
     recovery_tolerances: Record<string, RecoveryThresholdSpec>
     sample_eligibility_rules: Record<string, RecoveryThresholdSpec>
+    production_parameters?: Record<string, unknown>
   },
 ): Promise<RecoveryReport> {
   return request(`/api/corpora/${corpusId}/recovery-lab/contracts`, {
@@ -556,8 +557,19 @@ export function fetchNetworkSequence(corpusId: string): Promise<NetworkSequenceA
   return request(`/api/corpora/${corpusId}/network-sequence`)
 }
 
-export function buildNetworkSequence(corpusId: string): Promise<NetworkSequenceArtifact> {
-  return request(`/api/corpora/${corpusId}/network-sequence`, { method: 'POST' })
+export function buildNetworkSequence(
+  corpusId: string,
+  payload?: { community_lineage_recovery_report_id?: string },
+): Promise<NetworkSequenceArtifact> {
+  return request(`/api/corpora/${corpusId}/network-sequence`, {
+    method: 'POST',
+    ...(payload
+      ? {
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }
+      : {}),
+  })
 }
 
 export function fetchStatisticalSynthesis(corpusId: string): Promise<StatisticalSynthesisArtifact> {

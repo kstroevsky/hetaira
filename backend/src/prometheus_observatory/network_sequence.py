@@ -56,9 +56,12 @@ from .models import (
 from .null_models import RECEIVER_GOF_VERSION, RECEIVER_NULL_VERSION, NullModelEngine
 from .opportunities import OpportunityService
 from .reasoning_graph import ReasoningGraphService
+from .recovery_bindings import validated_engine_recovery_binding
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "network-sequence-dynamics@0.10.0"
+ANALYSIS_VERSION = "network-sequence-dynamics@0.11.0"
+COMMUNITY_RECOVERY_ENGINE = "community"
+COMMUNITY_LINEAGE_POLICY_VERSION = "community-lineage-policy@0.1.0"
 
 
 def _maximum_overlap_assignment(matrix: list[list[int]]) -> list[tuple[int, int]]:
@@ -135,7 +138,105 @@ class NetworkSequenceService:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def build(self, corpus_id: str) -> AnalyticalArtifact:
+    @staticmethod
+    def validate_community_lineage_production_parameters(
+        parameters: dict[str, Any],
+    ) -> dict[str, Any]:
+        expected_keys = {
+            "overlap_metric",
+            "minimum_overlap_fraction",
+            "leiden_resolution",
+            "resolution_sensitivity_values",
+        }
+        if set(parameters) != expected_keys:
+            raise ValueError(
+                "community production_parameters must define exactly overlap_metric, "
+                "minimum_overlap_fraction, leiden_resolution and resolution_sensitivity_values"
+            )
+        if parameters["overlap_metric"] != "jaccard":
+            raise ValueError("community lineage overlap_metric must be jaccard")
+
+        threshold = parameters["minimum_overlap_fraction"]
+        if (
+            isinstance(threshold, bool)
+            or not isinstance(threshold, (int, float))
+            or not 0 < float(threshold) <= 1
+        ):
+            raise ValueError("community minimum_overlap_fraction must be in (0, 1]")
+        resolution = parameters["leiden_resolution"]
+        if (
+            isinstance(resolution, bool)
+            or not isinstance(resolution, (int, float))
+            or float(resolution) <= 0
+        ):
+            raise ValueError("community leiden_resolution must be a positive number")
+        sensitivity = parameters["resolution_sensitivity_values"]
+        if not isinstance(sensitivity, list) or len(sensitivity) < 2:
+            raise ValueError(
+                "community resolution_sensitivity_values must contain at least two values"
+            )
+        normalized_sensitivity: list[float] = []
+        for value in sensitivity:
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or float(value) <= 0
+            ):
+                raise ValueError(
+                    "community resolution_sensitivity_values must contain positive numbers"
+                )
+            normalized_sensitivity.append(float(value))
+        if len(set(normalized_sensitivity)) != len(normalized_sensitivity):
+            raise ValueError("community resolution_sensitivity_values must be unique")
+        if float(resolution) not in normalized_sensitivity:
+            raise ValueError(
+                "community resolution_sensitivity_values must include leiden_resolution"
+            )
+        return {
+            "overlap_metric": "jaccard",
+            "minimum_overlap_fraction": float(threshold),
+            "leiden_resolution": float(resolution),
+            "resolution_sensitivity_values": sorted(normalized_sensitivity),
+        }
+
+    @classmethod
+    def _community_lineage_policy(cls, binding: dict[str, Any]) -> dict[str, Any]:
+        if binding.get("status") != "bound":
+            return {
+                "schema": "hetaira.community-lineage-policy.v1",
+                "version": COMMUNITY_LINEAGE_POLICY_VERSION,
+                "status": "unavailable",
+                "reason": binding.get("reason"),
+                "overlap_metric": "jaccard",
+                "minimum_overlap_fraction": None,
+                "leiden_resolution": 1.0,
+                "resolution_sensitivity_values": [],
+                "scientific_scope": "provisional_uncalibrated_lineage",
+            }
+        parameters = cls.validate_community_lineage_production_parameters(
+            binding.get("production_parameters", {})
+        )
+        return {
+            "schema": "hetaira.community-lineage-policy.v1",
+            "version": COMMUNITY_LINEAGE_POLICY_VERSION,
+            "status": "bound",
+            "reason": None,
+            **parameters,
+            "recovery_report_id": binding["recovery_report_id"],
+            "recovery_report_hash": binding["recovery_report_hash"],
+            "recovery_contract_report_id": binding["recovery_contract_report_id"],
+            "recovery_contract_hash": binding["recovery_contract_hash"],
+            "held_out_manifest_hash": binding["held_out_manifest_hash"],
+            "development_grid_hash": binding["development_grid_hash"],
+            "scientific_scope": "frozen_synthetic_recovery_contract_only",
+        }
+
+    def build(
+        self,
+        corpus_id: str,
+        *,
+        community_lineage_recovery_report_id: str | None = None,
+    ) -> AnalyticalArtifact:
         corpus = self.session.get(Corpus, corpus_id)
         if corpus is None:
             raise LookupError("corpus not found")
@@ -146,6 +247,20 @@ class NetworkSequenceService:
         )
         if snapshot is None:
             raise LookupError("corpus snapshot not found")
+        community_recovery_binding = validated_engine_recovery_binding(
+            self.session,
+            corpus_id,
+            community_lineage_recovery_report_id,
+            engine=COMMUNITY_RECOVERY_ENGINE,
+        )
+        community_lineage_policy = self._community_lineage_policy(community_recovery_binding)
+        community_lineage_policy_hash = hashlib.sha256(
+            json.dumps(
+                community_lineage_policy,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
         resource_preflight = AnalysisResourceService(self.session).require_allowed(
             snapshot, "network-sequence-dynamics"
         )
@@ -169,7 +284,7 @@ class NetworkSequenceService:
             (
                 f"{snapshot.id}:{snapshot.manifest_hash}:{foundation.id}:{reasoning.id}:"
                 f"{opportunity_set.content_hash}:{motif_family.id}:{receiver_gof_family.id}:"
-                f"{sequence_family.id}:"
+                f"{sequence_family.id}:{community_lineage_policy_hash}:"
                 f"{ANALYSIS_VERSION}"
             ).encode()
         ).hexdigest()
@@ -197,6 +312,9 @@ class NetworkSequenceService:
                 "receiver_gof_null_sampler": RECEIVER_GOF_VERSION,
                 "receiver_gof_hypothesis_family": receiver_gof_family.model_dump(mode="json"),
                 "sequence_hypothesis_family": sequence_family.model_dump(mode="json"),
+                "community_recovery_binding": community_recovery_binding,
+                "community_lineage_policy": community_lineage_policy,
+                "community_lineage_policy_hash": community_lineage_policy_hash,
                 "fingerprint": fingerprint,
                 "random_seed": motif_family.monte_carlo.seed_schedule[0],
                 "resource_preflight": resource_preflight,
@@ -231,9 +349,36 @@ class NetworkSequenceService:
                 ),
             ]
         )
+        if community_recovery_binding.get("status") == "bound":
+            self.session.add_all(
+                [
+                    DependencyFingerprint(
+                        id=new_id(),
+                        task_id=task.id,
+                        dependency_type="community_recovery_report",
+                        dependency_key=community_recovery_binding["recovery_report_id"],
+                        fingerprint=community_recovery_binding["recovery_report_hash"],
+                    ),
+                    DependencyFingerprint(
+                        id=new_id(),
+                        task_id=task.id,
+                        dependency_type="community_recovery_contract",
+                        dependency_key=community_recovery_binding[
+                            "recovery_contract_report_id"
+                        ],
+                        fingerprint=community_recovery_binding["recovery_contract_hash"],
+                    ),
+                ]
+            )
         task.progress = 0.2
         layers = self._layers(
-            corpus_id, snapshot.id, foundation.id, reasoning.id, messages, reply_events
+            corpus_id,
+            snapshot.id,
+            foundation.id,
+            reasoning.id,
+            messages,
+            reply_events,
+            community_lineage_policy=community_lineage_policy,
         )
         task.progress = 0.45
         motifs = self._motifs(reply_events, risk_sets, opportunity_set, motif_family)
@@ -268,6 +413,7 @@ class NetworkSequenceService:
             "snapshot_fit_temporal_scope": fitted_scope,
             "excitation_moment_baseline": excitation_moment_baseline,
             "multilayer_communities": layers,
+            "community_lineage_recovery_binding": community_recovery_binding,
             "network_motifs": motifs,
             "receiver_choice_gof": receiver_gof,
             "dialogue_sequences": sequences,
@@ -385,6 +531,8 @@ class NetworkSequenceService:
         reasoning_run: str,
         messages: dict[str, dict[str, Any]],
         replies: list[dict[str, Any]],
+        *,
+        community_lineage_policy: dict[str, Any],
     ) -> dict[str, Any]:
         names = {
             item.id: item.display_name
@@ -454,7 +602,14 @@ class NetworkSequenceService:
                 month = event["source"]["sent_at"].strftime("%Y-%m")
                 interaction_by_month[month].append((source, target, 1.0))
         dynamic_interaction = [
-            {"month": month, **self._communities(edges, names)}
+            {
+                "month": month,
+                **self._communities(
+                    edges,
+                    names,
+                    resolution=float(community_lineage_policy["leiden_resolution"]),
+                ),
+            }
             for month, edges in sorted(interaction_by_month.items())
         ]
         return {
@@ -462,7 +617,13 @@ class NetworkSequenceService:
                 layer: self._communities(edges, names) for layer, edges in layer_edges.items()
             },
             "dynamic_interaction": dynamic_interaction,
-            "community_lineage": self._community_lineage(dynamic_interaction),
+            "community_lineage": self._community_lineage(
+                dynamic_interaction,
+                minimum_overlap_fraction=community_lineage_policy[
+                    "minimum_overlap_fraction"
+                ],
+                calibration=community_lineage_policy,
+            ),
             "knowledge_flow": {
                 "status": "unavailable",
                 "reason": "validated_concept_uptake_edges_not_available",
@@ -483,7 +644,12 @@ class NetworkSequenceService:
         }
 
     @staticmethod
-    def _community_lineage(months: list[dict[str, Any]]) -> dict[str, Any]:
+    def _community_lineage(
+        months: list[dict[str, Any]],
+        *,
+        minimum_overlap_fraction: float | None = None,
+        calibration: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         available = [
             month
             for month in sorted(months, key=lambda item: item["month"])
@@ -555,22 +721,56 @@ class NetworkSequenceService:
                 resolution_by_key=resolution_by_key,
                 allocate_lineage=allocate_lineage,
                 events=events,
+                minimum_overlap_fraction=minimum_overlap_fraction,
             )
             transitions.append(transition)
 
+        calibrated = minimum_overlap_fraction is not None and calibration is not None
         return {
             "status": "available",
             "method": "hungarian_maximum_overlap_with_explicit_split_merge_diagnostics",
             "scientific_status": "provisional",
-            "identity_rule": "positive_unique_row_and_column_maximum_after_hungarian_assignment",
-            "threshold_calibration": {
-                "status": "unavailable",
-                "reason": "nontrivial_overlap_threshold_requires_planted_churn_calibration",
-            },
-            "resolution_sensitivity": {
-                "status": "provisional",
-                "reason": "leiden_resolution_sensitivity_not_yet_calibrated_on_planted_churn",
-            },
+            "identity_rule": (
+                "positive_unique_row_and_column_maximum_after_hungarian_assignment_with_"
+                "frozen_jaccard_minimum"
+                if calibrated
+                else "positive_unique_row_and_column_maximum_after_hungarian_assignment"
+            ),
+            "threshold_calibration": (
+                {
+                    "status": "bound",
+                    "overlap_metric": "jaccard",
+                    "minimum_overlap_fraction": minimum_overlap_fraction,
+                    "recovery_report_id": calibration.get("recovery_report_id"),
+                    "recovery_report_hash": calibration.get("recovery_report_hash"),
+                    "recovery_contract_report_id": calibration.get(
+                        "recovery_contract_report_id"
+                    ),
+                    "recovery_contract_hash": calibration.get("recovery_contract_hash"),
+                    "scientific_scope": calibration.get("scientific_scope"),
+                }
+                if calibrated
+                else {
+                    "status": "unavailable",
+                    "reason": "nontrivial_overlap_threshold_requires_planted_churn_calibration",
+                }
+            ),
+            "resolution_sensitivity": (
+                {
+                    "status": "bound",
+                    "selected_resolution": calibration.get("leiden_resolution"),
+                    "evaluated_resolutions": calibration.get(
+                        "resolution_sensitivity_values", []
+                    ),
+                    "recovery_report_id": calibration.get("recovery_report_id"),
+                    "scientific_scope": calibration.get("scientific_scope"),
+                }
+                if calibrated
+                else {
+                    "status": "provisional",
+                    "reason": "leiden_resolution_sensitivity_not_yet_calibrated_on_planted_churn",
+                }
+            ),
             "interpretation": "interaction_communities_are_not_position_coalitions",
             "events": events,
             "transitions": transitions,
@@ -591,6 +791,7 @@ class NetworkSequenceService:
         resolution_by_key: dict[tuple[str, str], str],
         allocate_lineage: Any,
         events: list[dict[str, Any]],
+        minimum_overlap_fraction: float | None = None,
     ) -> dict[str, Any]:
         previous_communities = sorted(
             previous["communities"], key=lambda item: str(item["community_id"])
@@ -617,16 +818,25 @@ class NetworkSequenceService:
             left_index = assigned_by_current.get(right_index)
             ambiguity_reasons: list[str] = []
             inherited = False
+            threshold_rejected = False
+            assigned_overlap_fraction: float | None = None
             if left_index is not None:
                 overlap = matrix[left_index][right_index]
                 row = matrix[left_index]
                 column = [matrix[index][right_index] for index in range(len(matrix))]
                 if overlap > 0:
+                    union_size = len(previous_sets[left_index] | current_sets[right_index])
+                    assigned_overlap_fraction = overlap / union_size if union_size else 0.0
                     if row.count(max(row)) > 1:
                         ambiguity_reasons.append("source_overlap_tie")
                     if column.count(max(column)) > 1:
                         ambiguity_reasons.append("target_overlap_tie")
-                    if not ambiguity_reasons:
+                    if (
+                        minimum_overlap_fraction is not None
+                        and assigned_overlap_fraction < minimum_overlap_fraction
+                    ):
+                        threshold_rejected = True
+                    if not ambiguity_reasons and not threshold_rejected:
                         source = previous_communities[left_index]
                         source_key = key(previous["month"], source)
                         target_key = key(current["month"], community)
@@ -642,6 +852,8 @@ class NetworkSequenceService:
                                 "to_community_id": community["community_id"],
                                 "lineage_id": lineage_by_key[source_key],
                                 "overlap_count": overlap,
+                                "overlap_fraction": assigned_overlap_fraction,
+                                "overlap_metric": "jaccard",
                                 "member_gains": sorted(
                                     current_sets[right_index] - previous_sets[left_index]
                                 ),
@@ -665,6 +877,33 @@ class NetworkSequenceService:
                         "community_id": community["community_id"],
                         "lineage_id": lineage_by_key[target_key],
                         "members": sorted(current_sets[right_index]),
+                    }
+                )
+            elif threshold_rejected and not ambiguity_reasons:
+                resolution_by_key[target_key] = "new_below_frozen_overlap_threshold"
+                source = previous_communities[left_index] if left_index is not None else None
+                events.append(
+                    {
+                        "type": "lineage_threshold_rejection",
+                        "from_month": previous["month"],
+                        "to_month": current["month"],
+                        "from_community_id": (
+                            source["community_id"] if source is not None else None
+                        ),
+                        "to_community_id": community["community_id"],
+                        "overlap_metric": "jaccard",
+                        "overlap_fraction": assigned_overlap_fraction,
+                        "minimum_overlap_fraction": minimum_overlap_fraction,
+                    }
+                )
+                events.append(
+                    {
+                        "type": "appearance",
+                        "month": current["month"],
+                        "community_id": community["community_id"],
+                        "lineage_id": lineage_by_key[target_key],
+                        "members": sorted(current_sets[right_index]),
+                        "reason": "below_frozen_overlap_threshold",
                     }
                 )
             else:
@@ -818,7 +1057,12 @@ class NetworkSequenceService:
         return entropy(left) + entropy(right) - 2 * mutual_information
 
     @staticmethod
-    def _communities(edges: list[tuple[str, str, float]], names: dict[str, str]) -> dict[str, Any]:
+    def _communities(
+        edges: list[tuple[str, str, float]],
+        names: dict[str, str],
+        *,
+        resolution: float = 1.0,
+    ) -> dict[str, Any]:
         vertices = sorted({endpoint for edge in edges for endpoint in edge[:2]})
         if len(vertices) < 2 or not edges:
             return {"status": "unavailable", "reason": "insufficient_edges", "communities": []}
@@ -830,10 +1074,15 @@ class NetworkSequenceService:
             weights[tuple(sorted((left, right)))] += weight
         graph.add_edges(list(combined))
         graph.es["weight"] = [weights[edge] for edge in combined]
-        partition = graph.community_leiden(weights="weight", objective_function="modularity")
+        partition = graph.community_leiden(
+            weights="weight",
+            objective_function="modularity",
+            resolution=resolution,
+        )
         return {
             "status": "available",
             "method": "leiden_modularity",
+            "resolution": resolution,
             "communities": [
                 {
                     "community_id": index,

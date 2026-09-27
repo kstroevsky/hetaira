@@ -41,10 +41,15 @@ class RecoveryContractCreate(BaseModel):
     development_report_ids: list[str] = Field(min_length=1)
     recovery_tolerances: dict[str, RecoveryThresholdSpec] = Field(min_length=1)
     sample_eligibility_rules: dict[str, RecoveryThresholdSpec] = Field(min_length=1)
+    production_parameters: dict[str, Any] = Field(default_factory=dict)
 
 
 class RecoveryHeldOutManifestCreate(BaseModel):
     recovery_contract_report_id: str = Field(min_length=1)
+
+
+class NetworkSequenceRunCreate(BaseModel):
+    community_lineage_recovery_report_id: str | None = None
 
 
 class RecoveryReportRead(BaseModel):

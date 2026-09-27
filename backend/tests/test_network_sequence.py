@@ -4,13 +4,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.importers import ImportService
-from prometheus_observatory.models import Corpus
+from prometheus_observatory.models import AnalysisRun, AnalysisTask, Corpus, DependencyFingerprint
 from prometheus_observatory.network_sequence import NetworkSequenceService
 from prometheus_observatory.null_models import RECEIVER_GOF_VERSION, NullModelEngine
 from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.recovery_lab import RecoveryLabService
 
 FIXTURE = Path(__file__).parent / "fixtures" / "telegram.json"
 
@@ -232,6 +234,110 @@ def test_community_lineage_ties_zero_overlap_and_calendar_gaps_do_not_force_iden
     )
     assert gap["transitions"][0]["status"] == "unavailable"
     assert gap["transitions"][0]["reason"] == "calendar_gap_between_observed_months"
+
+
+def test_community_lineage_applies_frozen_jaccard_threshold() -> None:
+    months = [
+        _monthly_communities("2026-01", [(0, ["a", "b", "c", "d"])]),
+        _monthly_communities("2026-02", [(0, ["a", "b", "c"])]),
+    ]
+    calibration = {
+        "recovery_report_id": "recovery-report",
+        "recovery_report_hash": "a" * 64,
+        "recovery_contract_report_id": "recovery-contract",
+        "recovery_contract_hash": "b" * 64,
+        "leiden_resolution": 1.0,
+        "resolution_sensitivity_values": [0.5, 1.0, 1.5],
+        "scientific_scope": "frozen_synthetic_recovery_contract_only",
+    }
+
+    accepted = NetworkSequenceService._community_lineage(
+        months,
+        minimum_overlap_fraction=0.7,
+        calibration=calibration,
+    )
+    rejected = NetworkSequenceService._community_lineage(
+        months,
+        minimum_overlap_fraction=0.8,
+        calibration=calibration,
+    )
+
+    accepted_transition = accepted["transitions"][0]
+    rejected_transition = rejected["transitions"][0]
+    assert accepted_transition["overlap_matrix"] == [[3]]
+    assert accepted_transition["current_communities"][0]["lineage_id"] == (
+        accepted_transition["previous_communities"][0]["lineage_id"]
+    )
+    assert rejected_transition["current_communities"][0]["lineage_id"] != (
+        rejected_transition["previous_communities"][0]["lineage_id"]
+    )
+    rejection = next(
+        item for item in rejected["events"] if item["type"] == "lineage_threshold_rejection"
+    )
+    assert rejection["overlap_metric"] == "jaccard"
+    assert rejection["overlap_fraction"] == 0.75
+    assert rejection["minimum_overlap_fraction"] == 0.8
+    assert rejected["threshold_calibration"]["status"] == "bound"
+    assert rejected["resolution_sensitivity"]["evaluated_resolutions"] == [0.5, 1.0, 1.5]
+
+
+def test_network_sequence_binds_passed_community_recovery_contract(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus = Corpus(name="Calibrated network lineage", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with FIXTURE.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects-calibrated-lineage").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, FIXTURE.name, "application/json", "telegram"
+    )
+
+    recovery = RecoveryLabService(db_session)
+    development = recovery.run_template(corpus.id, "community-planted-churn")
+    production_parameters = {
+        "overlap_metric": "jaccard",
+        "minimum_overlap_fraction": 0.5,
+        "leiden_resolution": 1.0,
+        "resolution_sensitivity_values": [0.5, 1.0, 1.5],
+    }
+    contract = recovery.freeze_contract(
+        corpus.id,
+        development_report_ids=[development.id],
+        recovery_tolerances={"availability_rate": {"operator": ">=", "value": 0.0}},
+        sample_eligibility_rules={"actors": {"operator": ">=", "value": 1.0}},
+        production_parameters=production_parameters,
+    )
+    held_out = recovery.evaluate_held_out_manifest(corpus.id, contract.id)
+    assert held_out.evidence_status == "held_out_manifest_passed"
+
+    service = NetworkSequenceService(db_session)
+    uncalibrated = service.build(corpus.id)
+    calibrated = service.build(
+        corpus.id,
+        community_lineage_recovery_report_id=held_out.id,
+    )
+
+    assert calibrated.id != uncalibrated.id
+    binding = calibrated.payload["community_lineage_recovery_binding"]
+    lineage = calibrated.payload["multilayer_communities"]["community_lineage"]
+    assert binding["status"] == "bound"
+    assert binding["production_parameters"] == production_parameters
+    assert lineage["threshold_calibration"]["status"] == "bound"
+    assert lineage["threshold_calibration"]["minimum_overlap_fraction"] == 0.5
+    assert lineage["resolution_sensitivity"]["status"] == "bound"
+    run = db_session.get(AnalysisRun, calibrated.run_id)
+    assert run is not None
+    task = db_session.scalar(select(AnalysisTask).where(AnalysisTask.run_id == run.id))
+    assert task is not None
+    dependencies = list(
+        db_session.scalars(
+            select(DependencyFingerprint).where(DependencyFingerprint.task_id == task.id)
+        )
+    )
+    dependency_types = {item.dependency_type for item in dependencies}
+    assert "community_recovery_report" in dependency_types
+    assert "community_recovery_contract" in dependency_types
 
 
 def _sequence_rows(episodes: dict[str, list[str]]) -> list[tuple[object, object, object]]:
