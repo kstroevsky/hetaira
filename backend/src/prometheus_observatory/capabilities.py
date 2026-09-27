@@ -613,6 +613,42 @@ def capability_inventory() -> CapabilityInventory:
             promotion_state=PromotionState.PROVISIONAL,
             contract_state=ContractState.CONTRACT_DEFINED,
         ),
+        CapabilityRecord(
+            id="SEM-01-D1",
+            parent_id="NLP-11",
+            source_reference="algorithmic-nlp-continuation-plan.md#SEM-01",
+            audit_ids=["AUD-11", "AUD-12"],
+            intended_behavior=(
+                "Measure descriptive message-proxy semantic change only across adjacent calendar "
+                "months within each conversation, preserving coverage uncertainty, representation "
+                "identity and LAB-01-gated support eligibility."
+            ),
+            implementation_evidence=[
+                "semantic_state.py@0.7.0",
+                "SemanticStateWorkbench.tsx",
+                "MethodTip.tsx",
+            ],
+            tests=[
+                "test_semantic_state.py",
+                "test_feature_dependencies.py",
+                "SemanticStateWorkbench.test.tsx",
+            ],
+            producer="adjacent-calendar-months@0.1.0",
+            configuration=(
+                "per-conversation adjacent calendar months; empty months retained with unknown "
+                "coverage unless completeness is established; bounded exact APD over distinct "
+                "message contexts; sentence embeddings remain contextual-message proxies; token "
+                "occurrence change unavailable; LAB-01 support thresholds intentionally unset"
+            ),
+            dependencies=["RUN-01-B1", "OBS-01-B1"],
+            tranche="D",
+            disposition=PlanDisposition.ACTIVE,
+            implementation_state=ImplementationState.PARTIAL,
+            method_role=MethodRole.BASELINE,
+            evaluation_state=EvaluationState.UNEVALUATED,
+            promotion_state=PromotionState.PROVISIONAL,
+            contract_state=ContractState.CONTRACT_DEFINED,
+        ),
     ]
     dimensions = (
         "implementation_state",

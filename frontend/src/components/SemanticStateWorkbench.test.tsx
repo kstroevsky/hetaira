@@ -78,10 +78,40 @@ it('labels outcome-selected semantic and change-point rankings as discovery only
     corpus_id: 'corpus-1', snapshot_id: 'snapshot-1',
     resolved_dependencies: { representation: 'tfidf_context', version: 'sklearn-tfidf-v1' },
     semantic_change: {
-      status: 'available', representation: 'tfidf_context_fallback', terms: [],
+      status: 'available', representation: 'tfidf_lexical_message_proxy',
+      representation_role: 'lexical_message_proxy', terms: [],
+      window_policy: {
+        policy: 'per_conversation_adjacent_calendar_months',
+        version: 'adjacent-calendar-months@0.1.0',
+        timezone_policy: 'persisted_message.resolved_timestamp_with_recorded_source_timezone_assumption',
+        empty_month_policy: 'retain_explicitly_without_converting_unknown_coverage_to_zero',
+      },
+      eligibility_policy: {
+        status: 'unavailable', required_contract: 'LAB-01',
+        reason: 'LAB-01_development_eligibility_thresholds_not_frozen',
+        thresholds: { minimum_occurrences: null, minimum_distinct_messages: null, minimum_distinct_participants: null },
+      },
+      occurrence_level_change: {
+        status: 'unavailable',
+        required_contract: 'pinned_local_encoder_exact_token_offsets_layer_and_pooling_metadata',
+        reason: 'token_occurrence_encoder_contract_not_defined',
+      },
+      comparisons: [{
+        conversation_id: 'conversation-1', status: 'available', reason: null,
+        left: { month: '2025-01', observed_message_count: 3, coverage: { status: 'UNKNOWN' } },
+        right: { month: '2025-02', observed_message_count: 4, coverage: { status: 'UNKNOWN' } },
+        terms: [{
+          term: 'команда', status: 'available', average_pairwise_cosine_distance: 0.24,
+          support: {
+            left: { occurrences: 3, distinct_messages: 3, distinct_participants: 2 },
+            right: { occurrences: 4, distinct_messages: 4, distinct_participants: 2 },
+          },
+          scientific_eligibility: { status: 'unavailable', required_contract: 'LAB-01' },
+        }],
+      }],
       descriptive_only: true, inference_status: 'unavailable',
       inference_reason: 'outcome_dependent_term_ranking_requires_registered_evaluation_family_or_selection_aware_null',
-      hypothesis_family: emptyFamily('semantic-change-term-inference@1'),
+      hypothesis_family: emptyFamily('semantic-change-term-inference@2'),
     },
     topic_challengers: { models: {}, agreement: null },
     change_points: {
@@ -118,4 +148,9 @@ it('labels outcome-selected semantic and change-point rankings as discovery only
   expect(screen.getByText('Hard-EM latent-state diagnostic')).toBeVisible()
   expect(screen.getByText(/scientific diagnostic_only · recovery unavailable/)).toBeVisible()
   expect(screen.getByText(/scientific state estimates unavailable: LAB-01_recovery_contract_not_evaluated/)).toBeVisible()
+  expect(screen.getByText(/adjacent-calendar-months@0.1.0/)).toBeVisible()
+  expect(screen.getByText(/occurrence-level unavailable: token_occurrence_encoder_contract_not_defined/)).toBeVisible()
+  expect(screen.getByText(/scientific eligibility unavailable · requires LAB-01/)).toBeVisible()
+  expect(screen.getByText(/2025-01 → 2025-02/)).toBeVisible()
+  expect(screen.getByText(/coverage UNKNOWN\/UNKNOWN · top команда APD 0.240/)).toBeVisible()
 })

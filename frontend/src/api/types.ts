@@ -369,9 +369,28 @@ export type SemanticStateArtifact = {
   semantic_change: {
     status: string
     representation?: string
+    representation_role?: string
+    reason?: string
     inference_status?: string
     inference_reason?: string
     descriptive_only?: boolean
+    window_policy?: {
+      policy: string
+      version: string
+      timezone_policy: string
+      empty_month_policy: string
+    }
+    eligibility_policy?: {
+      status: string
+      required_contract: string
+      reason: string
+      thresholds: Record<string, number | null>
+    }
+    occurrence_level_change?: {
+      status: string
+      required_contract: string
+      reason: string
+    }
     hypothesis_family?: {
       id: string
       family_key: string
@@ -379,6 +398,31 @@ export type SemanticStateArtifact = {
       correction: { method: string; rationale: string; discovery_flag_policy?: string; promotion_flag_policy?: string }
     }
     terms: Array<{ term: string; average_pairwise_cosine_distance: number }>
+    window_inventory?: Array<{
+      conversation_id: string
+      month: string
+      observed_message_count: number
+      distinct_participants: number
+      activity_status: string
+      coverage: { status: string; reason: string }
+    }>
+    comparisons?: Array<{
+      conversation_id: string
+      status: string
+      reason: string | null
+      left: { month: string; observed_message_count: number; coverage: { status: string } }
+      right: { month: string; observed_message_count: number; coverage: { status: string } }
+      terms: Array<{
+        term: string
+        status: string
+        average_pairwise_cosine_distance: number | null
+        support: {
+          left: { occurrences: number; distinct_messages: number; distinct_participants: number }
+          right: { occurrences: number; distinct_messages: number; distinct_participants: number }
+        }
+        scientific_eligibility: { status: string; required_contract: string }
+      }>
+    }>
   }
   topic_challengers: {
     models: Record<string, {

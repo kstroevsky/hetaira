@@ -50,10 +50,20 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
     <section className="state-grid">
       <article><h2 className="method-heading">Тематические challengers <MethodTip tip="topicChallengers" /></h2>{Object.entries(data.topic_challengers.models).map(([name, model]) => <div key={name}><strong>{name.toUpperCase()}</strong><span>{model.status} · {model.topic_count ?? model.reason}</span></div>)}
         <p>ARI: {data.topic_challengers.agreement?.adjusted_rand_index.toFixed(3) ?? '—'} · disagreement = uncertainty</p></article>
-      <article><h2 className="method-heading">Семантическое изменение <MethodTip tip="semanticChange" /></h2><small>{data.semantic_change.representation ?? data.semantic_change.status}</small>
+      <article className="state-wide"><h2 className="method-heading">Семантическое изменение <MethodTip tip="semanticChange" /></h2><small>{data.semantic_change.representation ?? data.semantic_change.status}{data.semantic_change.representation_role ? ` · ${data.semantic_change.representation_role}` : ''}</small>
+        {data.semantic_change.window_policy ? <small>baseline {data.semantic_change.window_policy.version} · {data.semantic_change.window_policy.policy}</small> : null}
+        {data.semantic_change.occurrence_level_change ? <small>occurrence-level {data.semantic_change.occurrence_level_change.status}: {data.semantic_change.occurrence_level_change.reason}</small> : null}
+        {data.semantic_change.eligibility_policy ? <small>scientific eligibility {data.semantic_change.eligibility_policy.status} · requires {data.semantic_change.eligibility_policy.required_contract}</small> : null}
         {data.semantic_change.hypothesis_family ? <small>{data.semantic_change.descriptive_only ? 'descriptive discovery only' : 'inferential'} · family {data.semantic_change.hypothesis_family.test_universe.length} · {data.semantic_change.hypothesis_family.correction.method} · inference {data.semantic_change.inference_status ?? 'unknown'}</small> : null}
         {data.semantic_change.inference_reason ? <small>{data.semantic_change.inference_reason}</small> : null}
-        {data.semantic_change.terms.slice(0, 8).map((item) => <div key={item.term}><strong>{item.term}</strong><span>{item.average_pairwise_cosine_distance.toFixed(3)}</span></div>)}</article>
+        {(data.semantic_change.comparisons ?? []).slice(0, 8).map((comparison) => <div key={`${comparison.conversation_id}:${comparison.left.month}:${comparison.right.month}`}>
+          <strong>{comparison.left.month} → {comparison.right.month}</strong>
+          <span>{comparison.status} · coverage {comparison.left.coverage.status}/{comparison.right.coverage.status}{comparison.terms[0]?.average_pairwise_cosine_distance != null ? ` · top ${comparison.terms[0].term} APD ${comparison.terms[0].average_pairwise_cosine_distance.toFixed(3)}` : ''}</span>
+        </div>)}
+        {(data.semantic_change.comparisons ?? []).length === 0
+          ? data.semantic_change.terms.slice(0, 8).map((item) => <div key={item.term}><strong>{item.term}</strong><span>{item.average_pairwise_cosine_distance.toFixed(3)}</span></div>)
+          : null}
+      </article>
       <article><h2 className="method-heading">Кандидаты точек изменения <MethodTip tip="changePoints" /></h2>
         {data.change_points.hypothesis_family ? <small>{data.change_points.descriptive_only ? 'descriptive discovery only' : 'inferential'} · family {data.change_points.hypothesis_family.test_universe.length} · {data.change_points.hypothesis_family.correction.method} · inference {data.change_points.inference_status ?? 'unknown'}</small> : null}
         {data.change_points.inference_reason ? <small>{data.change_points.inference_reason}</small> : null}
