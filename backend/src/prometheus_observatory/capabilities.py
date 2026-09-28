@@ -233,7 +233,7 @@ def capability_inventory() -> CapabilityInventory:
                 "feature_dependencies.py",
                 "a31b7c9d2e40",
                 "semantic_state.py@0.17.0",
-                "semantic_identity.py@0.3.0",
+                "semantic_identity.py@0.4.0",
                 "SemanticStateWorkbench.tsx",
                 "SemanticIdentityWorkbench.tsx",
             ],
@@ -874,7 +874,7 @@ def capability_inventory() -> CapabilityInventory:
                 "human grouping can union identity."
             ),
             implementation_evidence=[
-                "semantic_identity.py@0.3.0",
+                "semantic_identity.py@0.4.0",
                 "SemanticIdentityWorkbench.tsx",
                 "ConceptMention",
                 "ConceptCluster",
@@ -886,14 +886,17 @@ def capability_inventory() -> CapabilityInventory:
                 "POST /api/semantic-identity/candidates/{candidate_id}/reviews",
             ],
             tests=["test_semantic_identity.py"],
-            producer="semantic-identity@0.3.0",
+            producer="semantic-identity@0.4.0",
             configuration=(
                 "versioned exact proposition key preserves predicate arguments, resolved "
                 "referents/context, attribution, negation, modality, time and numeric qualifiers; "
-                "bounded lexical/lemma/entity/SRL/pinned-encoder candidate evidence remains "
-                "uncalibrated; only exact identity or reviewed semantic equivalence forms accepted "
-                "groups; source/fit support and later review availability are exposed separately "
-                "from event/computation time; proposition source producer provenance and bounded "
+                "bounded proposition and concept candidate evidence remains uncalibrated, with "
+                "lexical/lemma/resolved-entity and pinned-encoder signals and SRL explicitly "
+                "unavailable for concept mentions; only exact identity or reviewed semantic "
+                "equivalence forms accepted groups; proposition and concept merge/split history "
+                "appends immutable versions and preserves predecessor references; source/fit "
+                "support and later review availability are exposed separately from event/"
+                "computation time; proposition and concept source provenance plus bounded "
                 "candidate alternatives remain inspectable in the chronological browser; "
                 "independent endpoint/pair and cluster validation remains required"
             ),

@@ -12,6 +12,8 @@ from prometheus_observatory.config import get_settings
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.models import (
     Annotation,
+    ConceptCluster,
+    ConceptClusterMembership,
     ConceptMention,
     Corpus,
     MessageRevision,
@@ -418,6 +420,125 @@ def test_only_reviewed_equivalence_unions_identity_and_review_history_is_append_
         and datetime.fromisoformat(reference["availability"]["available_at"])
         >= review_available_at
         for reference in reviewed_references
+    )
+
+
+def test_concept_equivalence_is_reviewed_and_split_history_is_reversible(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus = _import_identity_fixture(db_session, tmp_path)
+    service = SemanticIdentityService(db_session)
+    run = service.create(corpus.id)
+    candidates = list(
+        db_session.scalars(
+            select(SemanticIdentityCandidate)
+            .where(
+                SemanticIdentityCandidate.run_id == run.id,
+                SemanticIdentityCandidate.source_scope == "CONCEPT_MENTION",
+            )
+            .order_by(SemanticIdentityCandidate.created_at, SemanticIdentityCandidate.id)
+        )
+    )
+    assert candidates
+    candidate = next(
+        item
+        for item in candidates
+        if (
+            db_session.get(ConceptMention, item.source_id).mention_kind == "NOUN_PHRASE"
+            or db_session.get(ConceptMention, item.target_id).mention_kind == "NOUN_PHRASE"
+        )
+    )
+    assert candidate.candidate_state == PROVISIONAL
+    assert candidate.calibrated_probability is None
+    assert candidate.srl_signal["status"] == "unavailable"
+    assert candidate.srl_signal["reason"] == "not_applicable_to_concept_mentions"
+
+    review = service.review_candidate(
+        candidate.id,
+        reviewer="reviewer-concept",
+        decision="CONFIRMED",
+        relation_type="SEMANTICALLY_EQUIVALENT",
+        evidence=[{"basis": "human_semantic_review"}],
+    )
+    reviewed_clusters = list(
+        db_session.scalars(
+            select(ConceptCluster).where(
+                ConceptCluster.run_id == run.id,
+                ConceptCluster.identity_level == REVIEWED,
+            )
+        )
+    )
+    assert reviewed_clusters
+    parent = reviewed_clusters[-1]
+    memberships = list(
+        db_session.scalars(
+            select(ConceptClusterMembership).where(
+                ConceptClusterMembership.cluster_id == parent.id
+            )
+        )
+    )
+    member_ids = sorted(item.mention_id for item in memberships)
+    assert {candidate.source_id, candidate.target_id}.issubset(member_ids)
+    assert parent.validation_status == "UNEVALUATED"
+    assert parent.validation_evidence["human_review_does_not_establish_scientific_validation"]
+    assert any(item.review_id == review.id for item in memberships)
+
+    left = service.append_concept_cluster_version(
+        run_id=run.id,
+        predecessor_ids=[parent.id],
+        mention_ids=[member_ids[0]],
+        decision_type="SPLIT",
+        identity_level=REVIEWED,
+    )
+    right = service.append_concept_cluster_version(
+        run_id=run.id,
+        predecessor_ids=[parent.id],
+        mention_ids=member_ids[1:],
+        decision_type="SPLIT",
+        identity_level=REVIEWED,
+    )
+    db_session.commit()
+
+    assert db_session.get(ConceptCluster, parent.id) is not None
+    assert db_session.get(ConceptCluster, left.id) is not None
+    assert db_session.get(ConceptCluster, right.id) is not None
+    assert left.predecessor_ids == [parent.id]
+    assert right.predecessor_ids == [parent.id]
+
+    payload = service.payload(corpus.id, run_id=run.id)
+    candidate_payload = next(
+        item for item in payload["candidate_pairs"] if item["id"] == candidate.id
+    )
+    assert candidate_payload["source_scope"] == "CONCEPT_MENTION"
+    assert candidate_payload["score_semantics"] == (
+        "operational_similarity_evidence_not_probability"
+    )
+    cluster_ids = {item["id"] for item in payload["concept_clusters"]}
+    assert {parent.id, left.id, right.id}.issubset(cluster_ids)
+    parent_payload = next(item for item in payload["concept_clusters"] if item["id"] == parent.id)
+    assert parent_payload["validation_evidence"][
+        "human_review_does_not_establish_scientific_validation"
+    ]
+    chronological_concepts = payload["chronological_concept_mentions"]
+    assert chronological_concepts == sorted(
+        chronological_concepts,
+        key=lambda item: (item["occurred_at"], item["message_id"], item["start_codepoint"]),
+    )
+    reviewed_mentions = {
+        item["id"]: item
+        for item in chronological_concepts
+        if item["id"] in {candidate.source_id, candidate.target_id}
+    }
+    assert set(reviewed_mentions) == {candidate.source_id, candidate.target_id}
+    assert all(item["identity_reference"] is not None for item in reviewed_mentions.values())
+    assert all(
+        item["identity_reference"]["identity_level"] == REVIEWED
+        and item["identity_reference"]["cluster_version"] >= 1
+        and item["identity_reference"]["identity_key_version"] == (
+            "concept-exact-identity@0.1.0"
+        )
+        for item in reviewed_mentions.values()
     )
 
 

@@ -81,7 +81,20 @@ it('keeps similarity provisional while exposing review and chronological identit
         members: [{ proposition_id: 'prop-c' }],
       },
     ],
-    concept_clusters: [],
+    concept_clusters: [
+      {
+        id: 'concept-cluster-1',
+        cluster_key: 'concept-key-1',
+        version: 2,
+        predecessor_ids: ['concept-cluster-0'],
+        decision_type: 'SPLIT',
+        identity_level: 'REVIEWED_SEMANTIC_IDENTITY',
+        identity_key_version: 'concept-exact-identity@0.1.0',
+        validation_status: 'UNEVALUATED',
+        validation_evidence: {},
+        members: [{ mention_id: 'concept-a' }],
+      },
+    ],
     relations: [],
     chronological_mentions: [
       {
@@ -113,6 +126,31 @@ it('keeps similarity provisional while exposing review and chronological identit
         identity_reference: null,
       },
     ],
+    chronological_concept_mentions: [
+      {
+        id: 'concept-a',
+        message_id: 'message-a',
+        revision_id: 'revision-a',
+        start_codepoint: 0,
+        end_codepoint: 4,
+        exact_text: 'Анна',
+        normalized_text: 'анна',
+        mention_kind: 'ENTITY',
+        language: 'ru',
+        producer: 'linguistic-entity-baseline',
+        evidence: [],
+        occurred_at: '2026-09-27T05:00:00Z',
+        identity_reference: {
+          identity_level: 'REVIEWED_SEMANTIC_IDENTITY',
+          cluster_id: 'concept-cluster-1',
+          cluster_key: 'concept-key-1',
+          cluster_version: 2,
+          identity_key_version: 'concept-exact-identity@0.1.0',
+          exact_identity_key: null,
+          validation_status: 'UNEVALUATED',
+        },
+      },
+    ],
     guardrails: [],
   }
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -139,13 +177,18 @@ it('keeps similarity provisional while exposing review and chronological identit
 
   expect((await screen.findAllByText('Анна отправит отчёт.')).length).toBeGreaterThan(0)
   expect(screen.getByText('PROVISIONAL_SEMANTIC_NEIGHBORHOOD')).toBeVisible()
+  expect(screen.getByText('PROPOSITION_MENTION')).toBeVisible()
+  expect(screen.getByText(/CONCEPT · REVIEWED_SEMANTIC_IDENTITY · v2/)).toBeVisible()
+  expect(screen.getByText(/1 proposition · 1 concept clusters/)).toBeVisible()
+  expect(screen.getByText(/1 proposition · 1 concept mentions/)).toBeVisible()
+  expect(screen.getByText('concept: ENTITY')).toBeVisible()
   expect(screen.getByText('operational_similarity_evidence_not_probability')).toBeVisible()
   expect(screen.getByText(/#2 Отчёт уже отправлен\. · 0.400/)).toBeVisible()
   expect(screen.getByText(/source revision · span 0–21 · ru · producer rules-ru-v1/)).toBeVisible()
   expect(screen.getByText(/Борис отправит отчёт\. · similarity 0.500/)).toBeVisible()
   expect(screen.getByText(/predicate_arguments_unresolved/)).toBeVisible()
   expect(screen.getByText(/human confirmation validated: no/)).toBeVisible()
-  expect(screen.getByText(/validation UNEVALUATED/)).toBeVisible()
+  expect(screen.getAllByText(/validation UNEVALUATED/)).toHaveLength(2)
   expect(screen.getByText('Валидность: предварительная')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Полный технический результат' })).toBeVisible()
 

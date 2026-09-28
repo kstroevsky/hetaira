@@ -432,19 +432,7 @@ export type SemanticIdentityArtifact = {
     human_confirmation_is_scientific_validation: false
   }
   proposition_mentions: SemanticIdentityPropositionMention[]
-  concept_mentions: Array<{
-    id: string
-    message_id: string
-    revision_id: string
-    start_codepoint: number
-    end_codepoint: number
-    exact_text: string
-    normalized_text: string
-    mention_kind: string
-    language: string
-    producer: string
-    evidence: Array<Record<string, unknown>>
-  }>
+  concept_mentions: SemanticIdentityConceptMention[]
   candidate_pairs: Array<{
     id: string
     source_scope: string
@@ -492,6 +480,7 @@ export type SemanticIdentityArtifact = {
     evidence: Array<Record<string, unknown>>
   }>
   chronological_mentions: SemanticIdentityPropositionMention[]
+  chronological_concept_mentions: SemanticIdentityConceptMention[]
   guardrails: string[]
 }
 
@@ -539,6 +528,22 @@ export type SemanticIdentityPropositionMention = {
     exact_identity_key: string | null
     validation_status: string
   } | null
+}
+
+export type SemanticIdentityConceptMention = {
+  id: string
+  message_id: string
+  revision_id: string
+  start_codepoint: number
+  end_codepoint: number
+  exact_text: string
+  normalized_text: string
+  mention_kind: string
+  language: string
+  producer: string
+  evidence: Array<Record<string, unknown>>
+  occurred_at: string
+  identity_reference: SemanticIdentityPropositionMention['identity_reference']
 }
 
 export type SemanticIdentityCluster = {

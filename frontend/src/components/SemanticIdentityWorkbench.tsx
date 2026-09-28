@@ -165,6 +165,7 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
                 type="button"
               >
                 <span>{candidate.candidate_state}</span>
+                <small>{candidate.source_scope}</small>
                 <p>{candidate.source_text ?? candidate.source_id}</p>
                 <small>↔ {candidate.target_text ?? candidate.target_id}</small>
                 <strong>
@@ -272,7 +273,10 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
             <span>CHRONOLOGICAL MENTIONS</span>
             <h2>История пропозиций</h2>
           </div>
-          <small>{artifact.chronological_mentions.length} mentions</small>
+          <small>
+            {artifact.chronological_mentions.length} proposition ·{' '}
+            {artifact.chronological_concept_mentions.length} concept mentions
+          </small>
         </div>
         <div className="identity-mention-browser">
           {artifact.chronological_mentions.map((mention) => {
@@ -320,6 +324,45 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
               </article>
             )
           })}
+          {artifact.chronological_concept_mentions.map((mention) => {
+            const mentionCandidates = candidatesByMention.get(mention.id) ?? []
+            return (
+              <article key={mention.id}>
+                <time>{new Date(mention.occurred_at).toLocaleString('ru-RU')}</time>
+                <p>{mention.exact_text}</p>
+                <div>
+                  <span>concept: {mention.mention_kind}</span>
+                  <span>
+                    cluster: {mention.identity_reference
+                      ? `${mention.identity_reference.identity_level} · v${mention.identity_reference.cluster_version}`
+                      : 'none'}
+                  </span>
+                  <span>
+                    validation: {mention.identity_reference?.validation_status ?? 'UNEVALUATED'}
+                  </span>
+                </div>
+                <small>
+                  source {mention.revision_id.slice(0, 8)} · span {mention.start_codepoint}–{mention.end_codepoint}
+                  {' · '}{mention.language} · producer {mention.producer}
+                </small>
+                <div className="identity-alternatives">
+                  <strong>Candidate alternatives / counterexamples</strong>
+                  {mentionCandidates.length ? mentionCandidates.map((candidate) => {
+                    const isSource = candidate.source_id === mention.id
+                    const counterpart = isSource
+                      ? candidate.target_text ?? candidate.target_id
+                      : candidate.source_text ?? candidate.source_id
+                    return (
+                      <span key={candidate.id}>
+                        {counterpart} · similarity{' '}
+                        {candidate.raw_similarity?.toFixed(3) ?? 'unavailable'}
+                      </span>
+                    )
+                  }) : <span>Нет bounded identity candidates.</span>}
+                </div>
+              </article>
+            )
+          })}
         </div>
       </section>
 
@@ -329,12 +372,24 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
             <span>REVERSIBLE CLUSTERS</span>
             <h2>Version history</h2>
           </div>
-          <small>{artifact.proposition_clusters.length} proposition clusters</small>
+          <small>
+            {artifact.proposition_clusters.length} proposition · {artifact.concept_clusters.length} concept clusters
+          </small>
         </div>
         <div className="identity-cluster-list">
           {artifact.proposition_clusters.map((cluster) => (
             <article key={cluster.id}>
-              <strong>{cluster.identity_level} · v{cluster.version}</strong>
+              <strong>PROPOSITION · {cluster.identity_level} · v{cluster.version}</strong>
+              <span>{cluster.decision_type} · {cluster.members.length} members</span>
+              <span>validation {cluster.validation_status}</span>
+              <small>
+                predecessors {cluster.predecessor_ids.length ? cluster.predecessor_ids.join(', ') : 'none'}
+              </small>
+            </article>
+          ))}
+          {artifact.concept_clusters.map((cluster) => (
+            <article key={cluster.id}>
+              <strong>CONCEPT · {cluster.identity_level} · v{cluster.version}</strong>
               <span>{cluster.decision_type} · {cluster.members.length} members</span>
               <span>validation {cluster.validation_status}</span>
               <small>
