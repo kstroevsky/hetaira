@@ -1004,14 +1004,14 @@ def capability_inventory() -> CapabilityInventory:
                 "declared actor-concept uptake denominators without forcing a diffusion funnel."
             ),
             implementation_evidence=[
-                "knowledge_flow.py@0.2.0",
+                "knowledge_flow.py@0.3.0",
                 "KnowledgeEvent",
                 "POST /api/corpora/{corpus_id}/knowledge-flow-runs",
                 "GET /api/corpora/{corpus_id}/knowledge-flow",
                 "POST /api/corpora/{corpus_id}/knowledge-events",
             ],
             tests=["test_knowledge_flow.py"],
-            producer="knowledge-flow@0.2.0",
+            producer="knowledge-flow@0.3.0",
             configuration=(
                 "exact/reviewed semantic identity and segmentation are pinned per run; OBS-02 "
                 "risk sets are opportunity provenance only; source-native replies remain message-"
@@ -1021,7 +1021,9 @@ def capability_inventory() -> CapabilityInventory:
                 "attribution; decision incorporation pins a DOM-03 reached decision and a prior "
                 "matching prior uptake span; descriptive uptake rates use pinned observation "
                 "windows, exclude prior-uptake/introducing actors and post-censor reuse, and split "
-                "observed/proxy/unknown denominators plus first/repeat uptake"
+                "observed/proxy/unknown denominators plus first/repeat uptake; one deterministic "
+                "first-observed introduction anchors each identity population while additional "
+                "human introduction judgments remain visible without duplicating denominators"
             ),
             dependencies=[
                 "RUN-02-B1",

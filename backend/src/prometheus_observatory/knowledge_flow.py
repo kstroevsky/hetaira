@@ -43,7 +43,7 @@ from .segmentation import SnapshotSegmentationService
 from .semantic_identity import SemanticIdentityService
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "knowledge-flow@0.2.0"
+ANALYSIS_VERSION = "knowledge-flow@0.3.0"
 RUN_TYPE = "knowledge-flow"
 
 EVENT_TYPES = {
@@ -124,6 +124,9 @@ class KnowledgeFlowService:
             "discovery_policy": {
                 "identity_levels": sorted(ACCEPTED_IDENTITY_LEVELS),
                 "deterministic_event_types": ["INTRODUCED", "REUSED"],
+                "introduction_anchor_policy": (
+                    "one_deterministic_first_observed_anchor_per_identity"
+                ),
                 "reuse_default_exposure": "UNKNOWN",
                 "source_native_reply_is_concept_exposure": False,
                 "proxy_exposure_creates_knowledge_event": False,
@@ -249,6 +252,24 @@ class KnowledgeFlowService:
         if event_at is not None and event_at.tzinfo is None:
             raise ValueError("event_at must include an explicit timezone")
         resolved_event_at = self._aware(event_at or source["message"].resolved_timestamp)
+        if event_type == "INTRODUCED" and self._uses_canonical_introduction_anchors(run):
+            anchor = self._deterministic_introduction_anchor(run, identity_reference)
+            if anchor is None:
+                raise ValueError(
+                    "INTRODUCED review requires the deterministic first-observed anchor"
+                )
+            if (
+                anchor.subject_scope != subject_scope
+                or anchor.subject_id != subject_id
+                or anchor.source_revision_id != source["revision"].id
+                or anchor.source_start_codepoint != source["start"]
+                or anchor.source_end_codepoint != source["end"]
+                or self._aware(anchor.event_at) != resolved_event_at
+            ):
+                raise ValueError(
+                    "INTRODUCED review must reference the first observed mention in the "
+                    "selected window"
+                )
         for participant_id in (actor_id, source_participant_id, recipient_id):
             if participant_id is not None:
                 self._require_participant(corpus_id, participant_id)
@@ -403,7 +424,7 @@ class KnowledgeFlowService:
         )
         return {
             "schema": "hetaira.knowledge-flow.v1",
-            "analysis_version": ANALYSIS_VERSION,
+            "analysis_version": str(run.configuration.get("analysis_version") or ANALYSIS_VERSION),
             "run": self._run_payload(run),
             "validity_report": provisional_validity_report(
                 run_id=run.id,
@@ -686,7 +707,7 @@ class KnowledgeFlowService:
         run: AnalysisRun,
         events: list[KnowledgeEvent],
     ) -> list[dict[str, Any]]:
-        introductions = [item for item in events if item.event_type == "INTRODUCED"]
+        introductions = self._introduction_anchors(run, events)
         memberships = list(
             self.session.execute(
                 select(SegmentationMembership, Message)
@@ -821,7 +842,7 @@ class KnowledgeFlowService:
             conversation_id: window
             for conversation_id, (_profile, window) in observation_artifacts.items()
         }
-        introductions = [row for row in events if row.event_type == "INTRODUCED"]
+        introductions = self._introduction_anchors(run, events)
         reuses = [
             row
             for row in events
@@ -1438,6 +1459,77 @@ class KnowledgeFlowService:
         if participant.corpus_id != corpus_id:
             raise ValueError("participant does not belong to the corpus")
         return participant
+
+    @staticmethod
+    def _uses_canonical_introduction_anchors(run: AnalysisRun) -> bool:
+        return run.configuration.get("analysis_version") == ANALYSIS_VERSION
+
+    def _deterministic_introduction_anchor(
+        self,
+        run: AnalysisRun,
+        identity_reference: dict[str, Any],
+    ) -> KnowledgeEvent | None:
+        identity_key = self._identity_key(identity_reference)
+        candidates = [
+            row
+            for row in self.session.scalars(
+                select(KnowledgeEvent)
+                .where(
+                    KnowledgeEvent.analysis_run_id == run.id,
+                    KnowledgeEvent.event_type == "INTRODUCED",
+                    KnowledgeEvent.producer == ANALYSIS_VERSION,
+                )
+                .order_by(
+                    KnowledgeEvent.event_at,
+                    KnowledgeEvent.created_at,
+                    KnowledgeEvent.id,
+                )
+            )
+            if self._identity_key(row.identity_reference) == identity_key
+        ]
+        return candidates[0] if candidates else None
+
+    def _introduction_anchors(
+        self,
+        run: AnalysisRun,
+        events: list[KnowledgeEvent],
+    ) -> list[KnowledgeEvent]:
+        introductions = [row for row in events if row.event_type == "INTRODUCED"]
+        if not self._uses_canonical_introduction_anchors(run):
+            return introductions
+
+        by_identity: dict[str, list[KnowledgeEvent]] = defaultdict(list)
+        for row in introductions:
+            by_identity[self._identity_key(row.identity_reference)].append(row)
+
+        anchors: list[KnowledgeEvent] = []
+        for rows in by_identity.values():
+            deterministic = [row for row in rows if row.producer == ANALYSIS_VERSION]
+            eligible = deterministic or [
+                row
+                for row in rows
+                if row.review.get("state") in {"PROVISIONAL", "CONFIRMED"}
+            ]
+            if not eligible:
+                continue
+            anchors.append(
+                min(
+                    eligible,
+                    key=lambda row: (
+                        self._aware(row.event_at),
+                        self._aware(row.created_at),
+                        row.id,
+                    ),
+                )
+            )
+        anchors.sort(
+            key=lambda row: (
+                self._aware(row.event_at),
+                self._identity_key(row.identity_reference),
+                row.id,
+            )
+        )
+        return anchors
 
     @staticmethod
     def _identity_key(reference: dict[str, Any]) -> str:

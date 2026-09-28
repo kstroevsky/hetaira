@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -430,6 +430,84 @@ def test_introduced_is_window_scoped_and_preserves_origin_alternatives(
     assert "INDEPENDENT_REINVENTION" in kinds
     assert "UNOBSERVED_EXTERNAL_SOURCE" in kinds
     assert "PRIOR_HISTORY" in kinds
+
+
+def test_reviewed_introduction_judgments_do_not_duplicate_population_anchors(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, _identity, service, _identity_run_id, run_id = _knowledge_fixture(
+        db_session, tmp_path
+    )
+    baseline = service.payload(corpus.id, run_id=run_id)
+    introduced = _knowledge_event(baseline, "INTRODUCED")
+    identity_reference = introduced["identity_reference"]
+    baseline_summaries = [
+        item
+        for item in baseline["uptake_summaries"]
+        if item["identity_reference"] == identity_reference
+    ]
+    baseline_exposure_count = sum(
+        item["identity_reference"] == identity_reference
+        for item in baseline["exposure_evidence"]
+    )
+    assert baseline["analysis_version"] == "knowledge-flow@0.3.0"
+    assert len(baseline_summaries) == 1
+
+    confirmed = service.create_manual_event(
+        corpus.id,
+        run_id=run_id,
+        event_type="INTRODUCED",
+        subject_scope=introduced["subject_scope"],
+        subject_id=introduced["subject_id"],
+        reviewer="reviewer-confirmed",
+        review_state="CONFIRMED",
+        actor_id=introduced["actor_id"],
+    )
+    rejected = service.create_manual_event(
+        corpus.id,
+        run_id=run_id,
+        event_type="INTRODUCED",
+        subject_scope=introduced["subject_scope"],
+        subject_id=introduced["subject_id"],
+        reviewer="reviewer-rejected",
+        review_state="REJECTED",
+        actor_id=introduced["actor_id"],
+    )
+
+    with pytest.raises(ValueError, match="first observed mention"):
+        service.create_manual_event(
+            corpus.id,
+            run_id=run_id,
+            event_type="INTRODUCED",
+            subject_scope=introduced["subject_scope"],
+            subject_id=introduced["subject_id"],
+            reviewer="reviewer-late",
+            actor_id=introduced["actor_id"],
+            event_at=service._aware(introduced["event_at"]) + timedelta(seconds=1),
+        )
+
+    refreshed = service.payload(corpus.id, run_id=run_id)
+    matching_summaries = [
+        item
+        for item in refreshed["uptake_summaries"]
+        if item["identity_reference"] == identity_reference
+    ]
+    assert len(matching_summaries) == 1
+    assert matching_summaries[0]["introduced_event_id"] == introduced["id"]
+    assert (
+        sum(
+            item["identity_reference"] == identity_reference
+            for item in refreshed["exposure_evidence"]
+        )
+        == baseline_exposure_count
+    )
+    review_rows = {
+        item["id"]: item["review"]["state"]
+        for item in refreshed["events"]
+        if item["id"] in {confirmed.id, rejected.id}
+    }
+    assert review_rows == {confirmed.id: "CONFIRMED", rejected.id: "REJECTED"}
 
 
 def test_reuse_preserves_multiple_competing_prior_sources(
