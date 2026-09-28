@@ -921,18 +921,20 @@ def capability_inventory() -> CapabilityInventory:
                 "an explicitly declared time-support specification."
             ),
             implementation_evidence=[
-                "stance_trajectories.py@0.3.0",
+                "stance_trajectories.py@0.4.0",
                 "StanceTrajectoryWorkbench.tsx",
                 "AnalyticalArtifact:stance-trajectories",
                 "POST /api/corpora/{corpus_id}/stance-trajectory-runs",
                 "GET /api/corpora/{corpus_id}/stance-trajectories",
             ],
             tests=["test_stance_trajectories.py"],
-            producer="stance-trajectories@0.3.0",
+            producer="stance-trajectories@0.4.0",
             configuration=(
                 "persisted semantic-identity and observation-state hashes; no implicit carry-"
                 "forward; ABSTAIN/DISPUTED and weighted alternatives retained through the LAB-03 "
                 "uncertainty contract; attributed/quoted views excluded from speaker position; "
+                "authoritative unresolved/abstained endpoints cannot enter position agreement; "
+                "observed unsigned positions remain visible without inventing a numeric sign; "
                 "event time, source evidence availability, semantic-identity availability and "
                 "review availability remain distinct under an explicit retrospective scope; "
                 "trajectory endpoints expose uncertainty summaries and shared-target candidates "

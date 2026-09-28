@@ -13,9 +13,11 @@ from prometheus_observatory.config import get_settings
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.models import (
     AnalysisRun,
+    Annotation,
     Corpus,
     EpistemicObservation,
     Participant,
+    StanceObservation,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.schemas import StanceTrajectoryRunCreate
@@ -135,8 +137,8 @@ def test_stance_trajectories_use_observed_endpoints_and_explicit_time_support(
         "carry_forward_policy": "NONE",
         "carry_forward_is_observed": False,
     }
-    assert payload["schema"] == "hetaira.stance-trajectories.v2"
-    assert payload["analysis_version"] == "stance-trajectories@0.3.0"
+    assert payload["schema"] == "hetaira.stance-trajectories.v3"
+    assert payload["analysis_version"] == "stance-trajectories@0.4.0"
     assert payload["temporal_scope"]["mode"] == "RETROSPECTIVE_SNAPSHOT"
     assert payload["temporal_scope"]["predictive_eligible"] is False
     assert payload["temporal_scope"]["availability_status"] == "KNOWN"
@@ -235,6 +237,79 @@ def test_agreement_graph_is_unavailable_without_declared_time_support(
     assert "agreement_time_support_policy_not_declared" in artifact.validity_report[
         "unavailable_reasons"
     ]
+
+
+def test_abstained_endpoint_and_observed_unsigned_position_remain_distinct(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, foundation_run_id, identity_run_id = _stance_fixture(db_session, tmp_path)
+    rows = list(
+        db_session.execute(
+            select(StanceObservation, Annotation)
+            .join(Annotation, Annotation.id == StanceObservation.annotation_id)
+            .where(Annotation.run_id == foundation_run_id)
+            .order_by(Annotation.created_at, Annotation.id)
+        )
+    )
+    assert len(rows) >= 3
+    neutral_observation, neutral_annotation = rows[0]
+    _abstained_observation, abstained_annotation = rows[-1]
+    neutral_observation.position = "neutral"
+    abstained_annotation.status = "ABSTAIN"
+    db_session.commit()
+
+    artifact = StanceTrajectoryService(db_session).create(
+        corpus.id,
+        foundation_run_id=foundation_run_id,
+        semantic_identity_run_id=identity_run_id,
+        time_support_seconds=600,
+    )
+    payload = artifact.payload
+    neutral_event = next(
+        item
+        for item in payload["stance_events"]
+        if item["annotation_id"] == neutral_annotation.id
+    )
+    abstained_event = next(
+        item
+        for item in payload["stance_events"]
+        if item["annotation_id"] == abstained_annotation.id
+    )
+
+    assert neutral_event["position"] == "neutral"
+    assert neutral_event["speaker_position_eligible"] is True
+    assert neutral_event["measurement_uncertainty"]["endpoint_state"] == "RESOLVED"
+    assert abstained_event["resolution_status"] == "RESOLVED"
+    assert abstained_event["review_state"] == "ABSTAIN"
+    assert abstained_event["speaker_position_eligible"] is False
+    assert abstained_event["speaker_position_ineligibility_reason"] == (
+        "abstained_endpoint_not_position"
+    )
+    assert abstained_event["measurement_uncertainty"]["validity_state"] == "ABSTAIN"
+    assert abstained_event["measurement_uncertainty"]["endpoint_state"] == "ABSTAIN"
+
+    neutral_candidates = [
+        item
+        for item in payload["agreement_graph"]["comparison_candidates"]
+        if neutral_event["id"] in {item["left_event_id"], item["right_event_id"]}
+    ]
+    assert neutral_candidates
+    assert all(
+        item["position_support_status"] == "UNSIGNED_OBSERVED_POSITION"
+        for item in neutral_candidates
+    )
+    assert all(
+        abstained_event["id"] not in {item["left_event_id"], item["right_event_id"]}
+        for item in payload["agreement_graph"]["comparison_candidates"]
+    )
+    assert all(
+        neutral_event["id"] not in {edge["left_event_id"], edge["right_event_id"]}
+        for edge in payload["agreement_graph"]["edges"]
+    )
+    missingness = payload["agreement_graph"]["missingness"]
+    assert missingness["observed_unsigned_position_observations"] == 1
+    assert missingness["speaker_position_ineligible_observations"] >= 1
 
 
 def test_unresolved_stance_preserves_abstain_dispute_and_weighted_alternatives(

@@ -183,7 +183,10 @@ export function StanceTrajectoryWorkbench({ corpusId }: { corpusId: string }) {
           <div className="stance-wide-list">
             {artifact.agreement_graph.comparison_candidates.map((candidate) => (
               <article key={`candidate:${candidate.left_event_id}:${candidate.right_event_id}`}>
-                <strong>shared target · {candidate.time_support_status}</strong>
+                <strong>
+                  shared target · {candidate.time_support_status} ·{' '}
+                  {candidate.position_support_status ?? 'POSITION_SUPPORT_UNRECORDED'}
+                </strong>
                 <p>{candidate.target.text ?? candidate.target.proposition_id}</p>
                 <small>
                   {participantName(candidate.left_holder_id)} {candidate.left_position ?? 'position unavailable'} ↔{' '}
@@ -208,6 +211,10 @@ export function StanceTrajectoryWorkbench({ corpusId }: { corpusId: string }) {
           <dl className="stance-missingness">
             <div><dt>eligible</dt><dd>{artifact.agreement_graph.missingness.eligible_stance_observations}</dd></div>
             <div><dt>unresolved/disputed</dt><dd>{artifact.agreement_graph.missingness.unresolved_or_disputed_stance_observations}</dd></div>
+            <div>
+              <dt>observed unsigned</dt>
+              <dd>{artifact.agreement_graph.missingness.observed_unsigned_position_observations ?? 0}</dd>
+            </div>
             <div><dt>shared-target pairs</dt><dd>{artifact.agreement_graph.missingness.shared_target_candidate_pairs}</dd></div>
           </dl>
         </section>

@@ -697,6 +697,7 @@ export type StanceTrajectoryArtifact = {
       right_position?: string
       gap_seconds: number
       time_support_status: 'COMPARABLE' | 'OUTSIDE_OR_UNDECLARED_TIME_SUPPORT'
+      position_support_status?: 'SIGNED_COMPARABLE' | 'UNSIGNED_OBSERVED_POSITION'
     }>
     edges: Array<{
       comparison_key: string
@@ -715,8 +716,12 @@ export type StanceTrajectoryArtifact = {
     }>
     missingness: {
       unresolved_or_disputed_stance_observations: number
+      speaker_position_ineligible_observations?: number
+      observed_target_position_observations?: number
+      observed_unsigned_position_observations?: number
       eligible_stance_observations: number
       shared_target_candidate_pairs: number
+      signed_shared_target_candidate_pairs?: number
     }
     interpretation: string
     coalition_status: 'GATED'

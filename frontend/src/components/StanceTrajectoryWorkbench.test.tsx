@@ -18,7 +18,7 @@ const artifact = {
   validity_report: makeValidityReport({
     unavailable_reasons: ['identity_clusters_are_not_independently_validated'],
   }),
-  analysis_version: 'stance-trajectories@0.3.0',
+  analysis_version: 'stance-trajectories@0.4.0',
   corpus_id: 'corpus-1',
   snapshot_id: 'snapshot-1',
   dependencies: {
@@ -85,9 +85,18 @@ const artifact = {
       left_event_id: 's1', right_event_id: 's3', left_holder_id: 'anna', right_holder_id: 'boris',
       left_position: 'support', right_position: 'oppose', gap_seconds: 180,
       time_support_status: 'OUTSIDE_OR_UNDECLARED_TIME_SUPPORT',
+      position_support_status: 'SIGNED_COMPARABLE',
     }],
     edges: [],
-    missingness: { unresolved_or_disputed_stance_observations: 1, eligible_stance_observations: 2, shared_target_candidate_pairs: 1 },
+    missingness: {
+      unresolved_or_disputed_stance_observations: 1,
+      speaker_position_ineligible_observations: 1,
+      observed_target_position_observations: 2,
+      observed_unsigned_position_observations: 0,
+      eligible_stance_observations: 2,
+      shared_target_candidate_pairs: 1,
+      signed_shared_target_candidate_pairs: 1,
+    },
     interpretation: 'descriptive_agreement_primitives_only', coalition_status: 'GATED', persuasion_status: 'GATED',
   },
   guardrails: [],
@@ -116,7 +125,8 @@ test('shows evidence gaps and sends only an explicitly entered time-support spec
   expect(screen.getByText(/observed endpoint difference/i)).toBeVisible()
   expect(screen.getByText(/carry-forward no/i)).toBeVisible()
   expect(screen.getByText(/uncertainty PROVISIONAL \/ RESOLVED → DISPUTED \/ DISPUTED/i)).toBeVisible()
-  expect(screen.getByText(/shared target · OUTSIDE_OR_UNDECLARED_TIME_SUPPORT/i)).toBeVisible()
+  expect(screen.getByText(/shared target · OUTSIDE_OR_UNDECLARED_TIME_SUPPORT · SIGNED_COMPARABLE/i)).toBeVisible()
+  expect(screen.getByText('observed unsigned')).toBeVisible()
   expect(screen.getByText(/Анна support ↔ Борис oppose · gap 180s/i)).toBeVisible()
   expect(screen.getByText(/ABSTAIN · DISPUTED/i)).toBeVisible()
   expect(screen.getByText(/weight 0.5/i)).toBeVisible()

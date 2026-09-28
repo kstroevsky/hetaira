@@ -48,7 +48,7 @@ from .ontology import (
 from .semantic_identity import SemanticIdentityService
 from .validity import provisional_validity_report, resolved_validity_report
 
-ANALYSIS_VERSION = "stance-trajectories@0.3.0"
+ANALYSIS_VERSION = "stance-trajectories@0.4.0"
 ARTIFACT_TYPE = "stance-trajectories"
 RUN_TYPE = "stance-trajectories"
 NO_CARRY_FORWARD = "NONE"
@@ -218,10 +218,10 @@ class StanceTrajectoryService:
                 event
                 for event in stance_events
                 if event["resolution_status"] != "RESOLVED"
-                or event["review_state"] in {"DISPUTED", "REJECTED"}
+                or event["review_state"] in {"ABSTAIN", "DISPUTED", "REJECTED"}
             ]
             payload = {
-                "schema": "hetaira.stance-trajectories.v2",
+                "schema": "hetaira.stance-trajectories.v3",
                 "analysis_version": ANALYSIS_VERSION,
                 "corpus_id": corpus_id,
                 "snapshot_id": snapshot.id,
@@ -433,6 +433,12 @@ class StanceTrajectoryService:
                 alternatives=alternatives,
                 source_revision_id=source.get("revision_id"),
             )
+            speaker_position_eligible, speaker_position_reason = (
+                self._speaker_position_eligibility(
+                    endpoint_state=uncertainty.endpoint_state,
+                    attribution_reason=attribution.get("ineligibility_reason"),
+                )
+            )
             events.append(
                 {
                     "id": f"stance:{annotation.id}",
@@ -470,15 +476,8 @@ class StanceTrajectoryService:
                     "measurement_uncertainty": uncertainty.model_dump(mode="json"),
                     "probability_status": probability_status(uncertainty),
                     "sampling_eligibility": sampling_eligibility(uncertainty),
-                    "speaker_position_eligible": (
-                        resolution_status == "RESOLVED"
-                        and target is not None
-                        and self._review_state(annotation, review) not in {"DISPUTED", "REJECTED"}
-                        and attribution["speaker_position_eligible"]
-                    ),
-                    "speaker_position_ineligibility_reason": attribution.get(
-                        "ineligibility_reason"
-                    ),
+                    "speaker_position_eligible": speaker_position_eligible,
+                    "speaker_position_ineligibility_reason": speaker_position_reason,
                 }
             )
         events.sort(key=self._event_sort_key)
@@ -524,6 +523,14 @@ class StanceTrajectoryService:
                 source_revision_id=context["revision_id"],
             )
             attributed = observation.attributed_source_id is not None
+            speaker_position_eligible, speaker_position_reason = (
+                self._speaker_position_eligibility(
+                    endpoint_state=uncertainty.endpoint_state,
+                    attribution_reason=(
+                        "attributed_view_not_speaker_position" if attributed else None
+                    ),
+                )
+            )
             events.append(
                 {
                     "id": f"epistemic:{annotation.id}",
@@ -552,13 +559,8 @@ class StanceTrajectoryService:
                     "measurement_uncertainty": uncertainty.model_dump(mode="json"),
                     "probability_status": probability_status(uncertainty),
                     "sampling_eligibility": sampling_eligibility(uncertainty),
-                    "speaker_position_eligible": (
-                        not attributed
-                        and self._review_state(annotation, review) not in {"DISPUTED", "REJECTED"}
-                    ),
-                    "speaker_position_ineligibility_reason": (
-                        "attributed_view_not_speaker_position" if attributed else None
-                    ),
+                    "speaker_position_eligible": speaker_position_eligible,
+                    "speaker_position_ineligibility_reason": speaker_position_reason,
                 }
             )
         events.sort(key=self._event_sort_key)
@@ -753,15 +755,14 @@ class StanceTrajectoryService:
         stance_events: list[dict[str, Any]],
         time_support_seconds: int | None,
     ) -> dict[str, Any]:
-        eligible = [
+        target_observations = [
             event
             for event in stance_events
             if event["speaker_position_eligible"]
-            and self._stance_sign(event.get("position")) is not None
             and event.get("target") is not None
         ]
         grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for event in eligible:
+        for event in target_observations:
             grouped[event["target"]["comparison_key"]].append(event)
         candidates: list[dict[str, Any]] = []
         edges: list[dict[str, Any]] = []
@@ -773,6 +774,9 @@ class StanceTrajectoryService:
                 right_time = datetime.fromisoformat(right["occurred_at"])
                 gap = abs((right_time - left_time).total_seconds())
                 within_support = time_support_seconds is not None and gap <= time_support_seconds
+                left_sign = self._stance_sign(left.get("position"))
+                right_sign = self._stance_sign(right.get("position"))
+                signed_positions = left_sign is not None and right_sign is not None
                 candidate = {
                     "comparison_key": comparison_key,
                     "target": left["target"],
@@ -786,13 +790,14 @@ class StanceTrajectoryService:
                     "time_support_status": (
                         "COMPARABLE" if within_support else "OUTSIDE_OR_UNDECLARED_TIME_SUPPORT"
                     ),
+                    "position_support_status": (
+                        "SIGNED_COMPARABLE"
+                        if signed_positions
+                        else "UNSIGNED_OBSERVED_POSITION"
+                    ),
                 }
                 candidates.append(candidate)
-                if not within_support:
-                    continue
-                left_sign = self._stance_sign(left.get("position"))
-                right_sign = self._stance_sign(right.get("position"))
-                if left_sign is None or right_sign is None:
+                if not within_support or not signed_positions:
                     continue
                 edges.append(
                     {
@@ -830,8 +835,28 @@ class StanceTrajectoryService:
                     for event in stance_events
                     if not event["speaker_position_eligible"]
                 ),
-                "eligible_stance_observations": len(eligible),
+                "speaker_position_ineligible_observations": sum(
+                    1
+                    for event in stance_events
+                    if not event["speaker_position_eligible"]
+                ),
+                "observed_target_position_observations": len(target_observations),
+                "observed_unsigned_position_observations": sum(
+                    1
+                    for event in target_observations
+                    if self._stance_sign(event.get("position")) is None
+                ),
+                "eligible_stance_observations": sum(
+                    1
+                    for event in target_observations
+                    if self._stance_sign(event.get("position")) is not None
+                ),
                 "shared_target_candidate_pairs": len(candidates),
+                "signed_shared_target_candidate_pairs": sum(
+                    1
+                    for candidate in candidates
+                    if candidate["position_support_status"] == "SIGNED_COMPARABLE"
+                ),
             },
             "interpretation": "descriptive_agreement_primitives_only",
             "coalition_status": "GATED",
@@ -912,7 +937,7 @@ class StanceTrajectoryService:
         elif review_state == "DISPUTED":
             validity_state = "DISPUTED"
             endpoint_state = "ABSTAIN" if resolution_status == "ABSTAIN" else "DISPUTED"
-        elif resolution_status == "ABSTAIN":
+        elif review_state == "ABSTAIN" or resolution_status == "ABSTAIN":
             validity_state = "ABSTAIN"
             endpoint_state = "ABSTAIN"
         elif alternatives and target is None:
@@ -1311,6 +1336,24 @@ class StanceTrajectoryService:
         if review is not None:
             return review.decision.upper()
         return annotation.status.upper()
+
+    @staticmethod
+    def _speaker_position_eligibility(
+        *,
+        endpoint_state: str,
+        attribution_reason: str | None,
+    ) -> tuple[bool, str | None]:
+        if attribution_reason is not None:
+            return False, attribution_reason
+        if endpoint_state == "RESOLVED":
+            return True, None
+        reason_by_endpoint = {
+            "ABSTAIN": "abstained_endpoint_not_position",
+            "DISPUTED": "disputed_endpoint_not_position",
+            "ALTERNATIVE_SET": "unresolved_alternative_set_not_position",
+            "UNAVAILABLE": "unavailable_endpoint_not_position",
+        }
+        return False, reason_by_endpoint.get(endpoint_state, "unresolved_endpoint_not_position")
 
     @staticmethod
     def _stance_sign(position: Any) -> int | None:
