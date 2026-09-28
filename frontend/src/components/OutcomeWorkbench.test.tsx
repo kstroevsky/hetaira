@@ -89,13 +89,16 @@ const artifact = {
   ],
 }
 
-function renderWorkbench() {
+function renderWorkbench(onOpenEvidence = vi.fn()) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
-    <QueryClientProvider client={client}>
-      <OutcomeWorkbench corpusId="corpus-1" />
-    </QueryClientProvider>,
-  )
+  return {
+    onOpenEvidence,
+    ...render(
+      <QueryClientProvider client={client}>
+        <OutcomeWorkbench corpusId="corpus-1" onOpenEvidence={onOpenEvidence} />
+      </QueryClientProvider>,
+    ),
+  }
 }
 
 test('keeps candidate, accepted truth, disputes, unknown observation and goals visibly separate', async () => {
@@ -104,7 +107,7 @@ test('keeps candidate, accepted truth, disputes, unknown observation and goals v
     headers: { 'Content-Type': 'application/json' },
   })))
 
-  renderWorkbench()
+  const { onOpenEvidence } = renderWorkbench()
 
   expect(await screen.findByText(/candidate accepted · accepted none · observation UNKNOWN/i)).toBeVisible()
   expect(screen.getByText(/DISPUTED/i)).toBeVisible()
@@ -117,6 +120,8 @@ test('keeps candidate, accepted truth, disputes, unknown observation and goals v
   expect(screen.getByText(/scientific validity: provisional/i)).toBeVisible()
   expect(screen.getByText('Валидность: предварительная')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Полный технический результат' })).toBeVisible()
+  fireEvent.click(screen.getAllByRole('button', { name: /Открыть source evidence: message-1/i })[0])
+  expect(onOpenEvidence).toHaveBeenCalledWith('message-1')
 })
 
 test('appends a reviewed transition only with explicit time and evidence', async () => {

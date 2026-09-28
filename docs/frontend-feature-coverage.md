@@ -14,6 +14,10 @@ link to execution records and recognized message evidence links to its microscop
 whose current API has no validity report show **Валидность: не оценена** rather than inferring
 validity from successful execution. The complete raw payload remains separately inspectable.
 
+Identity, stance, outcome and knowledge-flow cards keep exact source-message navigation back to the
+application microscope. Their unbounded top-level evidence collections render in 20-item pages;
+pagination only bounds the visible cards and never truncates the immutable technical payload.
+
 Every methodology-bearing section and metric has an adjacent help control. The explanations define
 the method in plain language, tell the reader how to interpret the displayed value, and state the
 main epistemic limitation. The same guidance covers the source timeline, per-message microscope,
@@ -37,14 +41,14 @@ and clamp width, height, and coordinates to a 12 px viewport margin. This contra
 | NLP-09, NLP-15–17 | Сети | Hawkes status/matrix, layer and monthly communities, unavailable layers, motif/null comparison, dialogue transitions and frequent patterns |
 | NLP-18–19 | Статистика | Dyad permutation statistics, preserved-null details, fixed effects, participant/conversation intercepts, controls, uncertainty/sample gates |
 | NLP-20–21 | Эксперименты | Transfer entropy/null p-values, estimator bias, PID components, multidimensional affect trajectories and interpretation boundary |
-| DOM-01 | Идентичность | Raw similarity evidence and score semantics, unavailable signal reasons, alternatives, chronological mentions, reversible cluster history, human review state, typed validity and full technical payload |
-| DOM-02 | Позиции | Exact-target stance observations, observed endpoint differences, explicit unobserved gaps, no carry-forward, agreement time-support gate, missingness, attributed-view boundary, typed validity and full technical payload |
-| DOM-03 | Исходы | Candidate state, accepted truth and reviewed observation shown separately; disputes, alternatives, explicit event time, goal provenance, typed validity and full technical payload |
-| DOM-04 | Потоки знаний | Exposure levels, concept-exposure proxies, gaps and alternatives, first/repeat uptake denominators and rate semantics, typed validity and full technical payload |
+| DOM-01 | Идентичность | Raw similarity evidence and score semantics, unavailable signal reasons, alternatives, paged chronological mentions/clusters/candidates, source-message microscope navigation, reversible cluster history, human review state, typed validity and full technical payload |
+| DOM-02 | Позиции | Exact-target stance observations, observed endpoint differences, explicit unobserved gaps, no carry-forward, paged stance/agreement/epistemic evidence, source-message microscope navigation, agreement time-support gate, missingness, attributed-view boundary, typed validity and full technical payload |
+| DOM-03 | Исходы | Candidate state, accepted truth and reviewed observation shown separately; paged objects/event/goal history, exact source-message microscope navigation, disputes, alternatives, explicit event time, goal provenance, typed validity and full technical payload |
+| DOM-04 | Потоки знаний | Exposure levels, concept-exposure proxies, gaps and alternatives, paged trace/uptake collections, event/exposure source-message microscope navigation, first/repeat uptake denominators and rate semantics, typed validity and full technical payload |
 | LAB-01–03 | Надёжность | Frozen recovery scenarios/contracts, held-out gating, specification-family membership/dependence/evaluation, uncertainty outputs present in reports, explicit unassessed validity where no `ValidityReport` exists, and full laboratory payload |
 | LAB-04 | Состояния / Надёжность | Topic stability coverage/failures, dependence-respecting conversation bootstrap, search-aware change-point decisions with effect/location diagnostics and explicit gaps, 1/2/3-state multistart/held-out/AIC-BIC/posterior/support/bootstrap diagnostics; scientific promotion remains explicitly unavailable pending LAB-01 evidence |
 | LAB-05 | Сети / Надёжность | Provisional interaction-community lineage with overlap/VI and ambiguity/gap visibility; development-selected/held-out act-sequence support, confidence, lift, expected counts and adjusted tests with Markov challenger; conditional receiver-choice GOF for degree/reciprocity/triads/concentration while temporal GOF remains explicitly unavailable |
-| UI-01 | Shared analysis detail | Execution, source review and scientific validity kept separate; full typed validity dimensions, sample/cluster scope, controls, actionable unavailable/provisional reasons, run/message evidence navigation, explicit unassessed fallback when absent, Russian method help and collapsible raw technical payload |
+| UI-01 | Shared analysis detail | Execution, source review and scientific validity kept separate; full typed validity dimensions, sample/cluster scope, controls, actionable unavailable/provisional reasons, connected run/message evidence navigation, paged large evidence collections, explicit unassessed fallback when absent, Russian method help and collapsible raw technical payload |
 | RUN-01 | Состояния / Идентичность | Explicit immutable feature-set or producer-run selectors, exact resolved producer/model/configuration/membership/fit-population identity in technical payloads, completed-producer gating and explicit TF-IDF-without-fallback semantics |
 | RUN-02 | Состояния / Сети | Optional exact snapshot and segmentation-run selectors for semantic/topic and sequence builds; resolved immutable segmentation run/fingerprint/algorithm provenance remains inspectable, while legacy artifacts stay readable |
 

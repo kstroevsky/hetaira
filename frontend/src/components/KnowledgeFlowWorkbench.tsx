@@ -8,7 +8,10 @@ import type {
 } from '../api/types'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
+import { CollectionPagination } from './CollectionPagination'
+import { usePagedItems } from './pagedCollection'
 import { MethodTip } from './MethodTip'
+import { SourceEvidenceButton } from './SourceEvidenceButton'
 
 function short(value: unknown, length = 12) {
   return typeof value === 'string' && value.length > length ? `${value.slice(0, length)}…` : String(value ?? '—')
@@ -36,7 +39,13 @@ function exposureLabel(item: KnowledgeExposureEvidence) {
   return `${item.concept_exposure_level} concept-exposure proxy · ${item.basis}`
 }
 
-function TraceCard({ trace }: { trace: KnowledgeTrace }) {
+function TraceCard({
+  trace,
+  onOpenEvidence,
+}: {
+  trace: KnowledgeTrace
+  onOpenEvidence: (messageId: string) => void
+}) {
   return (
     <article className="knowledge-trace">
       <header>
@@ -61,6 +70,13 @@ function TraceCard({ trace }: { trace: KnowledgeTrace }) {
                 ? ` · decision ${short(event.decision_outcome_object_id, 8)}`
                 : ''}
             </small>
+            {event.source_message_id ? (
+              <SourceEvidenceButton
+                messageId={event.source_message_id}
+                revisionId={event.source_revision_id}
+                onOpenEvidence={onOpenEvidence}
+              />
+            ) : null}
           </div>
         ))}
       </div>
@@ -68,10 +84,16 @@ function TraceCard({ trace }: { trace: KnowledgeTrace }) {
         <strong>Opportunity / exposure evidence</strong>
         {trace.opportunities_and_exposure.length ? (
           trace.opportunities_and_exposure.map((item, index) => (
-            <p key={`${item.participant_id}-${item.basis}-${index}`}>
-              <span>{exposureLabel(item)}</span>
-              <small>participant {short(item.participant_id, 8)} · concept read {item.concept_read_status}</small>
-            </p>
+            <div key={`${item.participant_id}-${item.basis}-${index}`}>
+              <p>
+                <span>{exposureLabel(item)}</span>
+                <small>participant {short(item.participant_id, 8)} · concept read {item.concept_read_status}</small>
+              </p>
+              <SourceEvidenceButton
+                messageId={item.source_message_id}
+                onOpenEvidence={onOpenEvidence}
+              />
+            </div>
           ))
         ) : (
           <p><span>UNKNOWN exposure</span><small>no evidenced opportunity or exposure proxy</small></p>
@@ -131,7 +153,13 @@ function UptakeCard({ summary }: { summary: KnowledgeUptakeSummary }) {
   )
 }
 
-export function KnowledgeFlowWorkbench({ corpusId }: { corpusId: string }) {
+export function KnowledgeFlowWorkbench({
+  corpusId,
+  onOpenEvidence,
+}: {
+  corpusId: string
+  onOpenEvidence: (messageId: string) => void
+}) {
   const queryClient = useQueryClient()
   const knowledgeQuery = useQuery({
     queryKey: ['knowledge-flow', corpusId],
@@ -142,6 +170,8 @@ export function KnowledgeFlowWorkbench({ corpusId }: { corpusId: string }) {
     mutationFn: () => createKnowledgeFlowRun(corpusId),
     onSuccess: (data) => queryClient.setQueryData(['knowledge-flow', corpusId], data),
   })
+  const tracePage = usePagedItems(knowledgeQuery.data?.traces ?? [])
+  const uptakePage = usePagedItems(knowledgeQuery.data?.uptake_summaries ?? [])
 
   if (knowledgeQuery.isLoading) {
     return <main className="knowledge-workbench"><p>Загружаем knowledge-flow evidence…</p></main>
@@ -207,9 +237,16 @@ export function KnowledgeFlowWorkbench({ corpusId }: { corpusId: string }) {
         </div>
         <div className="knowledge-trace-list">
           {artifact.traces.length
-            ? artifact.traces.map((trace, index) => <TraceCard key={`${identityLabel(trace.identity_reference)}-${index}`} trace={trace} />)
+            ? tracePage.items.map((trace, index) => (
+              <TraceCard
+                key={`${identityLabel(trace.identity_reference)}-${tracePage.start + index}`}
+                trace={trace}
+                onOpenEvidence={onOpenEvidence}
+              />
+            ))
             : <p className="knowledge-unavailable">No accepted exact/reviewed identity produced a trace.</p>}
         </div>
+        <CollectionPagination label="knowledge traces" pagination={tracePage} />
       </section>
 
       <section className="knowledge-section" aria-label="Uptake denominators">
@@ -219,11 +256,12 @@ export function KnowledgeFlowWorkbench({ corpusId }: { corpusId: string }) {
         </div>
         <div className="knowledge-uptake-list">
           {artifact.uptake_summaries.length
-            ? artifact.uptake_summaries.map((summary, index) => (
-              <UptakeCard key={`${summary.introduced_event_id}-${index}`} summary={summary} />
+            ? uptakePage.items.map((summary, index) => (
+              <UptakeCard key={`${summary.introduced_event_id}-${uptakePage.start + index}`} summary={summary} />
             ))
             : <p className="knowledge-unavailable">No declared actor×concept uptake population.</p>}
         </div>
+        <CollectionPagination label="uptake summaries" pagination={uptakePage} />
       </section>
 
       <section className="knowledge-validity" aria-label="Knowledge flow validity">

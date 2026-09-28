@@ -9,7 +9,10 @@ import {
 import type { SemanticIdentityRelationType } from '../api/types'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
+import { CollectionPagination } from './CollectionPagination'
+import { usePagedItems } from './pagedCollection'
 import { MethodTip } from './MethodTip'
+import { SourceEvidenceButton } from './SourceEvidenceButton'
 
 const relationTypes: SemanticIdentityRelationType[] = [
   'SEMANTICALLY_EQUIVALENT',
@@ -20,7 +23,13 @@ const relationTypes: SemanticIdentityRelationType[] = [
   'RELATED',
 ]
 
-export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
+export function SemanticIdentityWorkbench({
+  corpusId,
+  onOpenEvidence,
+}: {
+  corpusId: string
+  onOpenEvidence: (messageId: string) => void
+}) {
   const queryClient = useQueryClient()
   const [featureSetId, setFeatureSetId] = useState('')
   const [featureRunId, setFeatureRunId] = useState('')
@@ -82,6 +91,12 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
     }
     return result
   }, [candidates])
+
+  const candidatePage = usePagedItems(candidates)
+  const propositionMentionPage = usePagedItems(identityQuery.data?.chronological_mentions ?? [])
+  const conceptMentionPage = usePagedItems(identityQuery.data?.chronological_concept_mentions ?? [])
+  const propositionClusterPage = usePagedItems(identityQuery.data?.proposition_clusters ?? [])
+  const conceptClusterPage = usePagedItems(identityQuery.data?.concept_clusters ?? [])
 
   if (identityQuery.isLoading) {
     return <main className="semantic-identity-workbench"><p>Загружаем semantic identity…</p></main>
@@ -157,7 +172,7 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
             <small>{candidates.length} candidates</small>
           </div>
           <div className="semantic-identity-candidates">
-            {candidates.length ? candidates.map((candidate) => (
+            {candidatePage.total ? candidatePage.items.map((candidate) => (
               <button
                 className={selectedCandidate?.id === candidate.id ? 'identity-candidate selected' : 'identity-candidate'}
                 key={candidate.id}
@@ -174,6 +189,7 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
               </button>
             )) : <p>Нет candidate pairs в bounded neighborhood.</p>}
           </div>
+          <CollectionPagination label="semantic identity candidates" pagination={candidatePage} />
         </section>
 
         <section aria-label="Candidate evidence">
@@ -279,7 +295,7 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
           </small>
         </div>
         <div className="identity-mention-browser">
-          {artifact.chronological_mentions.map((mention) => {
+          {propositionMentionPage.items.map((mention) => {
             const mentionCandidates = candidatesByMention.get(mention.id) ?? []
             const producer = mention.producer.model
               ?? mention.producer.pipeline_version
@@ -303,6 +319,11 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
                   source {mention.revision_id.slice(0, 8)} · span {mention.start_codepoint}–{mention.end_codepoint}
                   {' · '}{mention.language} · producer {producer}
                 </small>
+                <SourceEvidenceButton
+                  messageId={mention.message_id}
+                  revisionId={mention.revision_id}
+                  onOpenEvidence={onOpenEvidence}
+                />
                 {mention.exact_identity?.unavailable_reasons.length ? (
                   <small>{mention.exact_identity.unavailable_reasons.join(' · ')}</small>
                 ) : null}
@@ -324,7 +345,8 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
               </article>
             )
           })}
-          {artifact.chronological_concept_mentions.map((mention) => {
+          <CollectionPagination label="proposition mentions" pagination={propositionMentionPage} />
+          {conceptMentionPage.items.map((mention) => {
             const mentionCandidates = candidatesByMention.get(mention.id) ?? []
             return (
               <article key={mention.id}>
@@ -345,6 +367,11 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
                   source {mention.revision_id.slice(0, 8)} · span {mention.start_codepoint}–{mention.end_codepoint}
                   {' · '}{mention.language} · producer {mention.producer}
                 </small>
+                <SourceEvidenceButton
+                  messageId={mention.message_id}
+                  revisionId={mention.revision_id}
+                  onOpenEvidence={onOpenEvidence}
+                />
                 <div className="identity-alternatives">
                   <strong>Candidate alternatives / counterexamples</strong>
                   {mentionCandidates.length ? mentionCandidates.map((candidate) => {
@@ -363,6 +390,7 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
               </article>
             )
           })}
+          <CollectionPagination label="concept mentions" pagination={conceptMentionPage} />
         </div>
       </section>
 
@@ -377,7 +405,7 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
           </small>
         </div>
         <div className="identity-cluster-list">
-          {artifact.proposition_clusters.map((cluster) => (
+          {propositionClusterPage.items.map((cluster) => (
             <article key={cluster.id}>
               <strong>PROPOSITION · {cluster.identity_level} · v{cluster.version}</strong>
               <span>{cluster.decision_type} · {cluster.members.length} members</span>
@@ -387,7 +415,8 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
               </small>
             </article>
           ))}
-          {artifact.concept_clusters.map((cluster) => (
+          <CollectionPagination label="proposition clusters" pagination={propositionClusterPage} />
+          {conceptClusterPage.items.map((cluster) => (
             <article key={cluster.id}>
               <strong>CONCEPT · {cluster.identity_level} · v{cluster.version}</strong>
               <span>{cluster.decision_type} · {cluster.members.length} members</span>
@@ -397,6 +426,7 @@ export function SemanticIdentityWorkbench({ corpusId }: { corpusId: string }) {
               </small>
             </article>
           ))}
+          <CollectionPagination label="concept clusters" pagination={conceptClusterPage} />
         </div>
       </section>
 

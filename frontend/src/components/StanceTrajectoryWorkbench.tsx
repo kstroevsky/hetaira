@@ -4,13 +4,22 @@ import { useMemo, useState } from 'react'
 import { createStanceTrajectoryRun, fetchStanceTrajectories } from '../api/client'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
+import { CollectionPagination } from './CollectionPagination'
+import { usePagedItems } from './pagedCollection'
 import { MethodTip } from './MethodTip'
+import { SourceEvidenceButton } from './SourceEvidenceButton'
 
 function formatTime(value: string) {
   return new Date(value).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
 }
 
-export function StanceTrajectoryWorkbench({ corpusId }: { corpusId: string }) {
+export function StanceTrajectoryWorkbench({
+  corpusId,
+  onOpenEvidence,
+}: {
+  corpusId: string
+  onOpenEvidence: (messageId: string) => void
+}) {
   const queryClient = useQueryClient()
   const [timeSupport, setTimeSupport] = useState('')
   const stanceQuery = useQuery({
@@ -38,6 +47,21 @@ export function StanceTrajectoryWorkbench({ corpusId }: { corpusId: string }) {
     }
     return (id: string) => result.get(id) ?? id.slice(0, 8)
   }, [stanceQuery.data?.participants])
+
+  const observationEventsById = useMemo(
+    () => new Map(
+      [
+        ...(stanceQuery.data?.stance_events ?? []),
+        ...(stanceQuery.data?.epistemic_events ?? []),
+      ].map((event) => [event.id, event]),
+    ),
+    [stanceQuery.data?.epistemic_events, stanceQuery.data?.stance_events],
+  )
+  const trajectoryPage = usePagedItems(stanceQuery.data?.trajectories ?? [])
+  const comparisonCandidatePage = usePagedItems(stanceQuery.data?.agreement_graph.comparison_candidates ?? [])
+  const agreementEdgePage = usePagedItems(stanceQuery.data?.agreement_graph.edges ?? [])
+  const unresolvedPage = usePagedItems(stanceQuery.data?.unresolved_observations ?? [])
+  const epistemicPage = usePagedItems(stanceQuery.data?.epistemic_events ?? [])
 
   if (stanceQuery.isLoading) {
     return <main className="stance-workbench"><p>Загружаем stance trajectories…</p></main>
@@ -144,11 +168,26 @@ export function StanceTrajectoryWorkbench({ corpusId }: { corpusId: string }) {
             <small>{artifact.trajectories.length} trajectories</small>
           </div>
           <div className="stance-list">
-            {artifact.trajectories.map((trajectory) => (
+            {trajectoryPage.items.map((trajectory) => {
+              const sourceEvents = trajectory.observation_ids.flatMap((eventId) => {
+                const event = observationEventsById.get(eventId)
+                return event?.source_message_id ? [event] : []
+              })
+              return (
               <article key={`${trajectory.channel}:${trajectory.holder_id}:${trajectory.comparison_key}`}>
                 <strong>{participantName(trajectory.holder_id)} · {trajectory.channel}</strong>
                 <p>{trajectory.target.text ?? trajectory.target.proposition_id}</p>
                 <small>{trajectory.target.comparison_basis} · {trajectory.observations} observations</small>
+                <div className="source-evidence-links">
+                  {sourceEvents.map((event) => (
+                    <SourceEvidenceButton
+                      key={event.id}
+                      messageId={event.source_message_id as string}
+                      revisionId={event.source_revision_id}
+                      onOpenEvidence={onOpenEvidence}
+                    />
+                  ))}
+                </div>
                 {trajectory.transitions.map((transition) => (
                   <div key={`${transition.from_event_id}:${transition.to_event_id}`}>
                     <span>
@@ -166,8 +205,10 @@ export function StanceTrajectoryWorkbench({ corpusId }: { corpusId: string }) {
                   </div>
                 ))}
               </article>
-            ))}
+              )
+            })}
           </div>
+          <CollectionPagination label="stance trajectories" pagination={trajectoryPage} />
         </section>
 
         <section aria-label="Agreement primitives">
@@ -181,7 +222,7 @@ export function StanceTrajectoryWorkbench({ corpusId }: { corpusId: string }) {
             </p>
           ) : null}
           <div className="stance-wide-list">
-            {artifact.agreement_graph.comparison_candidates.map((candidate) => (
+            {comparisonCandidatePage.items.map((candidate) => (
               <article key={`candidate:${candidate.left_event_id}:${candidate.right_event_id}`}>
                 <strong>
                   shared target · {candidate.time_support_status} ·{' '}
@@ -196,8 +237,9 @@ export function StanceTrajectoryWorkbench({ corpusId }: { corpusId: string }) {
               </article>
             ))}
           </div>
+          <CollectionPagination label="agreement comparison candidates" pagination={comparisonCandidatePage} />
           <div className="stance-list">
-            {artifact.agreement_graph.edges.map((edge) => (
+            {agreementEdgePage.items.map((edge) => (
               <article key={`${edge.left_event_id}:${edge.right_event_id}`}>
                 <strong>{edge.alignment} · {edge.signed_alignment > 0 ? '+1' : '−1'}</strong>
                 <p>{edge.target.text ?? edge.target.proposition_id}</p>
@@ -208,6 +250,7 @@ export function StanceTrajectoryWorkbench({ corpusId }: { corpusId: string }) {
               </article>
             ))}
           </div>
+          <CollectionPagination label="agreement edges" pagination={agreementEdgePage} />
           <dl className="stance-missingness">
             <div><dt>eligible</dt><dd>{artifact.agreement_graph.missingness.eligible_stance_observations}</dd></div>
             <div><dt>unresolved/disputed</dt><dd>{artifact.agreement_graph.missingness.unresolved_or_disputed_stance_observations}</dd></div>
@@ -226,7 +269,7 @@ export function StanceTrajectoryWorkbench({ corpusId }: { corpusId: string }) {
           <small>{artifact.unresolved_observations.length} observations</small>
         </div>
         <div className="stance-wide-list">
-          {artifact.unresolved_observations.length ? artifact.unresolved_observations.map((event) => (
+          {unresolvedPage.total ? unresolvedPage.items.map((event) => (
             <article key={event.id}>
               <strong>{participantName(event.holder_id)} · {event.resolution_status} · {event.review_state}</strong>
               <p>{event.source_text}</p>
@@ -235,9 +278,17 @@ export function StanceTrajectoryWorkbench({ corpusId }: { corpusId: string }) {
                   `${alternative.target.text ?? alternative.target.proposition_id} (weight ${alternative.weight ?? 'unknown'})`
                 )).join(' · ') || 'No resolved target; no alternatives recorded.'}
               </small>
+              {event.source_message_id ? (
+                <SourceEvidenceButton
+                  messageId={event.source_message_id}
+                  revisionId={event.source_revision_id}
+                  onOpenEvidence={onOpenEvidence}
+                />
+              ) : null}
             </article>
           )) : <p className="stance-unavailable">Нет unresolved stance observations.</p>}
         </div>
+        <CollectionPagination label="unresolved stance observations" pagination={unresolvedPage} />
       </section>
 
       <section aria-label="Epistemic observations">
@@ -246,7 +297,7 @@ export function StanceTrajectoryWorkbench({ corpusId }: { corpusId: string }) {
           <small>{artifact.epistemic_events.length} observations</small>
         </div>
         <div className="stance-wide-list">
-          {artifact.epistemic_events.map((event) => (
+          {epistemicPage.items.map((event) => (
             <article key={event.id}>
               <strong>{participantName(event.holder_id)} · {event.polarity} · {event.commitment.toFixed(2)}</strong>
               <p>{event.target.text ?? event.target.proposition_id}</p>
@@ -256,9 +307,15 @@ export function StanceTrajectoryWorkbench({ corpusId }: { corpusId: string }) {
                   ? `attributed to ${participantName(event.attributed_source_id)}; not speaker position`
                   : 'speaker-position eligible subject to review/validation'}
               </small>
+              <SourceEvidenceButton
+                messageId={event.source_message_id}
+                revisionId={event.source_revision_id}
+                onOpenEvidence={onOpenEvidence}
+              />
             </article>
           ))}
         </div>
+        <CollectionPagination label="epistemic observations" pagination={epistemicPage} />
       </section>
 
       <section className="stance-validity" aria-label="Scientific validity boundary">

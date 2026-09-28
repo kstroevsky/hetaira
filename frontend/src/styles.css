@@ -1601,3 +1601,53 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   .recovery-report dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .artifact-details { margin: 10px; }
 }
+
+.collection-pagination {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  grid-column: 1 / -1;
+  justify-content: space-between;
+  margin-top: 8px;
+  min-width: 0;
+}
+.collection-pagination span {
+  color: var(--slate-600);
+  font-size: 11px;
+  text-align: center;
+}
+.collection-pagination button {
+  white-space: nowrap;
+}
+@media (max-width: 700px) {
+  .collection-pagination {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}
+
+.source-evidence-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.source-evidence-button {
+  align-items: flex-start;
+  background: #fff;
+  border: 1px solid var(--slate-300);
+  color: #176bb8;
+  cursor: pointer;
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 7px;
+  text-align: left;
+}
+.source-evidence-button:hover {
+  border-color: #176bb8;
+}
+.source-evidence-button small {
+  color: var(--slate-600);
+  font-size: 9px;
+}

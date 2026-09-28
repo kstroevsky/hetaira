@@ -32,11 +32,15 @@ const artifact = {
     { id: 'anna', display_name: 'Анна', pseudonym: 'p1' },
     { id: 'boris', display_name: 'Борис', pseudonym: 'p2' },
   ],
-  stance_events: [],
+  stance_events: [
+    { id: 's1', source_message_id: 'message-s1', source_revision_id: 'revision-s1' },
+    { id: 's2', source_message_id: 'message-s2', source_revision_id: 'revision-s2' },
+  ],
   epistemic_events: [
     {
       id: 'epistemic-1', channel: 'EPISTEMIC', annotation_id: 'a2', holder_id: 'boris',
-      occurred_at: '2026-01-01T09:03:00+00:00', polarity: 'accept', commitment: 0.78,
+      occurred_at: '2026-01-01T09:03:00+00:00', source_message_id: 'message-epistemic',
+      source_revision_id: 'revision-epistemic', polarity: 'accept', commitment: 0.78,
       certainty: 0.78, evidential_basis: 'reported', attributed_source_id: 'anna',
       resolution_status: 'RESOLVED', review_state: 'PROVISIONAL',
       target: { proposition_id: 'p1', text: 'План готов', comparison_key: 'proposition:p1', comparison_basis: 'EXACT_PROPOSITION_MENTION', identity_reference: null },
@@ -69,6 +73,7 @@ const artifact = {
   unresolved_observations: [
     {
       id: 'stance-abstain', holder_id: 'boris', resolution_status: 'ABSTAIN', review_state: 'DISPUTED',
+      source_message_id: 'message-abstain', source_revision_id: 'revision-abstain',
       source_text: 'Согласен, это важно.',
       alternatives: [{
         target: { proposition_id: 'p1', text: 'План готов', comparison_key: 'proposition:p1', comparison_basis: 'EXACT_PROPOSITION_MENTION', identity_reference: null },
@@ -102,13 +107,16 @@ const artifact = {
   guardrails: [],
 }
 
-function renderWorkbench() {
+function renderWorkbench(onOpenEvidence = vi.fn()) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
-    <QueryClientProvider client={client}>
-      <StanceTrajectoryWorkbench corpusId="corpus-1" />
-    </QueryClientProvider>,
-  )
+  return {
+    onOpenEvidence,
+    ...render(
+      <QueryClientProvider client={client}>
+        <StanceTrajectoryWorkbench corpusId="corpus-1" onOpenEvidence={onOpenEvidence} />
+      </QueryClientProvider>,
+    ),
+  }
 }
 
 test('shows evidence gaps and sends only an explicitly entered time-support specification', async () => {
@@ -119,7 +127,7 @@ test('shows evidence gaps and sends only an explicitly entered time-support spec
     return new Response(JSON.stringify(artifact), { status: 200, headers: { 'Content-Type': 'application/json' } })
   }))
 
-  renderWorkbench()
+  const { onOpenEvidence } = renderWorkbench()
 
   expect(await screen.findByText(/agreement edges unavailable/i)).toBeVisible()
   expect(screen.getByText(/observed endpoint difference/i)).toBeVisible()
@@ -135,6 +143,10 @@ test('shows evidence gaps and sends only an explicitly entered time-support spec
   expect(screen.getByText(/persuasion: GATED/i)).toBeVisible()
   expect(screen.getByText('Валидность: предварительная')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Полный технический результат' })).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: /Открыть source evidence: message-s1/i }))
+  fireEvent.click(screen.getByRole('button', { name: /Открыть source evidence: message-epistemic/i }))
+  expect(onOpenEvidence).toHaveBeenCalledWith('message-s1')
+  expect(onOpenEvidence).toHaveBeenCalledWith('message-epistemic')
 
   fireEvent.change(screen.getByLabelText(/maximum stance observation gap/i), {
     target: { value: '900' },

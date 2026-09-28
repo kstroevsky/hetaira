@@ -168,10 +168,11 @@ it('keeps similarity provisional while exposing review and chronological identit
   })
   vi.stubGlobal('fetch', fetchMock)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const onOpenEvidence = vi.fn()
 
   render(
     <QueryClientProvider client={client}>
-      <SemanticIdentityWorkbench corpusId="c1" />
+      <SemanticIdentityWorkbench corpusId="c1" onOpenEvidence={onOpenEvidence} />
     </QueryClientProvider>,
   )
 
@@ -191,6 +192,8 @@ it('keeps similarity provisional while exposing review and chronological identit
   expect(screen.getAllByText(/validation UNEVALUATED/)).toHaveLength(2)
   expect(screen.getByText('Валидность: предварительная')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Полный технический результат' })).toBeVisible()
+  fireEvent.click(screen.getAllByRole('button', { name: /Открыть source evidence: message-a/i })[0])
+  expect(onOpenEvidence).toHaveBeenCalledWith('message-a')
 
   fireEvent.change(screen.getByLabelText('Reviewer'), { target: { value: 'reviewer-a' } })
   fireEvent.change(screen.getByLabelText('Semantic relation'), {
@@ -242,7 +245,7 @@ it('shows resource preflight before creating a semantic identity run', async () 
 
   render(
     <QueryClientProvider client={client}>
-      <SemanticIdentityWorkbench corpusId="c1" />
+      <SemanticIdentityWorkbench corpusId="c1" onOpenEvidence={() => undefined} />
     </QueryClientProvider>,
   )
 
@@ -276,7 +279,7 @@ it('submits exact embedding dependency selectors when creating semantic identity
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={client}>
-      <SemanticIdentityWorkbench corpusId="c1" />
+      <SemanticIdentityWorkbench corpusId="c1" onOpenEvidence={() => undefined} />
     </QueryClientProvider>,
   )
 

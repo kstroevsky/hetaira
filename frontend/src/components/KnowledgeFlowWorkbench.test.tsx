@@ -208,13 +208,16 @@ const artifact: KnowledgeFlowArtifact = {
   ],
 }
 
-function renderWorkbench() {
+function renderWorkbench(onOpenEvidence = vi.fn()) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
-    <QueryClientProvider client={client}>
-      <KnowledgeFlowWorkbench corpusId="corpus-1" />
-    </QueryClientProvider>,
-  )
+  return {
+    onOpenEvidence,
+    ...render(
+      <QueryClientProvider client={client}>
+        <KnowledgeFlowWorkbench corpusId="corpus-1" onOpenEvidence={onOpenEvidence} />
+      </QueryClientProvider>,
+    ),
+  }
 }
 
 test('shows interaction evidence, evidence limits, alternatives and separated uptake strata', async () => {
@@ -223,7 +226,7 @@ test('shows interaction evidence, evidence limits, alternatives and separated up
     headers: { 'Content-Type': 'application/json' },
   })))
 
-  renderWorkbench()
+  const { onOpenEvidence } = renderWorkbench()
 
   expect(await screen.findByText(/OBSERVED message interaction · concept exposure UNKNOWN/i)).toBeVisible()
   expect(screen.getByText(/LIKELY concept-exposure proxy/i)).toBeVisible()
@@ -234,6 +237,8 @@ test('shows interaction evidence, evidence limits, alternatives and separated up
   expect(screen.getByText(/validity: provisional/i)).toBeVisible()
   expect(screen.getByText('Валидность: предварительная')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Полный технический результат' })).toBeVisible()
+  fireEvent.click(screen.getAllByRole('button', { name: /Открыть source evidence: message-1/i })[0])
+  expect(onOpenEvidence).toHaveBeenCalledWith('message-1')
 })
 
 test('creates a knowledge-flow run when the current snapshot has none', async () => {

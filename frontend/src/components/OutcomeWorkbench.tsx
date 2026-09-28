@@ -10,7 +10,10 @@ import {
 import type { OutcomeObject } from '../api/types'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
+import { CollectionPagination } from './CollectionPagination'
+import { usePagedItems } from './pagedCollection'
 import { MethodTip } from './MethodTip'
+import { SourceEvidenceButton } from './SourceEvidenceButton'
 
 function formatTime(value: string) {
   return new Date(value).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
@@ -30,7 +33,13 @@ function localTimeToIso(value: string) {
   return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString()
 }
 
-export function OutcomeWorkbench({ corpusId }: { corpusId: string }) {
+export function OutcomeWorkbench({
+  corpusId,
+  onOpenEvidence,
+}: {
+  corpusId: string
+  onOpenEvidence: (messageId: string) => void
+}) {
   const queryClient = useQueryClient()
   const [selectedObjectId, setSelectedObjectId] = useState('')
   const [reviewer, setReviewer] = useState('')
@@ -64,6 +73,13 @@ export function OutcomeWorkbench({ corpusId }: { corpusId: string }) {
   const effectiveStatus = allowedStatuses.includes(eventStatus)
     ? eventStatus
     : allowedStatuses[0] ?? ''
+  const selectedEpisodeGoals = useMemo(
+    () => artifact?.episode_goals.filter((item) => item.episode_id === selectedObject?.episode_id) ?? [],
+    [artifact?.episode_goals, selectedObject?.episode_id],
+  )
+  const objectPage = usePagedItems(artifact?.objects ?? [])
+  const eventPage = usePagedItems(selectedObject?.events ?? [])
+  const episodeGoalPage = usePagedItems(selectedEpisodeGoals)
 
   useEffect(() => {
     if (artifact?.objects.length && !selectedObjectId) {
@@ -182,7 +198,7 @@ export function OutcomeWorkbench({ corpusId }: { corpusId: string }) {
             <small>{artifact.objects.length} objects</small>
           </div>
           <div className="outcome-list">
-            {artifact.objects.map((item) => (
+            {objectPage.items.map((item) => (
               <button
                 className={item.id === selectedObject?.id ? 'selected' : ''}
                 key={item.id}
@@ -202,6 +218,7 @@ export function OutcomeWorkbench({ corpusId }: { corpusId: string }) {
               </button>
             ))}
           </div>
+          <CollectionPagination label="outcome objects" pagination={objectPage} />
         </section>
 
         <section aria-label="Outcome event history">
@@ -215,9 +232,14 @@ export function OutcomeWorkbench({ corpusId }: { corpusId: string }) {
                 <strong>{endpointLabel(selectedObject)}</strong>
                 <span>episode {selectedObject.episode_id.slice(0, 8)}…</span>
                 <small>{selectedObject.discovery_basis} · exact source hash {selectedObject.source.exact_text_hash.slice(0, 12)}…</small>
+                <SourceEvidenceButton
+                  messageId={selectedObject.source.message_id}
+                  revisionId={selectedObject.source.revision_id}
+                  onOpenEvidence={onOpenEvidence}
+                />
               </div>
               <div className="outcome-history">
-                {selectedObject.events.map((event) => (
+                {eventPage.items.map((event) => (
                   <article key={event.id}>
                     <strong>#{event.sequence} · {event.status}</strong>
                     <span>
@@ -236,9 +258,17 @@ export function OutcomeWorkbench({ corpusId }: { corpusId: string }) {
                     {event.alternatives.length ? (
                       <small>alternatives: {JSON.stringify(event.alternatives)}</small>
                     ) : null}
+                    {event.source_message_id ? (
+                      <SourceEvidenceButton
+                        messageId={event.source_message_id}
+                        revisionId={event.source_revision_id}
+                        onOpenEvidence={onOpenEvidence}
+                      />
+                    ) : null}
                   </article>
                 ))}
               </div>
+              <CollectionPagination label="outcome event history" pagination={eventPage} />
             </>
           ) : null}
         </section>
@@ -331,9 +361,7 @@ export function OutcomeWorkbench({ corpusId }: { corpusId: string }) {
             </button>
           </div>
           <div className="outcome-history">
-            {artifact.episode_goals
-              .filter((item) => item.episode_id === selectedObject.episode_id)
-              .map((item) => (
+            {episodeGoalPage.items.map((item) => (
                 <article key={item.id}>
                   <strong>#{item.sequence} · {item.action} {item.goal}</strong>
                   <span>{item.basis}</span>
@@ -341,6 +369,7 @@ export function OutcomeWorkbench({ corpusId }: { corpusId: string }) {
                 </article>
               ))}
           </div>
+          <CollectionPagination label="episode goal history" pagination={episodeGoalPage} />
         </section>
       ) : null}
 

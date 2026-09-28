@@ -625,6 +625,8 @@ export type StanceTrajectoryArtifact = {
     annotation_id: string
     holder_id: string
     occurred_at: string
+    source_message_id: string
+    source_revision_id: string
     polarity: string
     commitment: number
     certainty: number

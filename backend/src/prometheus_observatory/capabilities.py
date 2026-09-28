@@ -159,10 +159,18 @@ def capability_inventory() -> CapabilityInventory:
             id="UI-01-A",
             source_reference="algorithmic-nlp-continuation-plan.md#UI-01",
             audit_ids=["AUD-40"],
-            intended_behavior="Typed validity metadata with explicit legacy unassessed state.",
+            intended_behavior=(
+                "Typed validity metadata with explicit legacy unassessed state, connected source "
+                "evidence navigation and bounded rendering of large evidence collections."
+            ),
             implementation_evidence=[
                 "validity.py",
                 "ArtifactDetails.tsx",
+                "App.tsx evidence navigation",
+                "SourceEvidenceButton.tsx",
+                "CollectionPagination.tsx",
+                "pagedCollection.ts",
+                "api/types.ts epistemic source identity",
                 "SemanticIdentityWorkbench.tsx",
                 "StanceTrajectoryWorkbench.tsx",
                 "OutcomeWorkbench.tsx",
@@ -172,6 +180,8 @@ def capability_inventory() -> CapabilityInventory:
             tests=[
                 "test_validity.py",
                 "ArtifactDetails.test.tsx",
+                "CollectionPagination.test.tsx",
+                "App.test.tsx",
                 "InteractionDynamicsWorkbench.test.tsx",
                 "SemanticIdentityWorkbench.test.tsx",
                 "StanceTrajectoryWorkbench.test.tsx",
@@ -180,7 +190,11 @@ def capability_inventory() -> CapabilityInventory:
                 "RecoveryLabWorkbench.test.tsx",
             ],
             producer="hetaira.validity-report.v1",
-            configuration="tranche-A validity contract",
+            configuration=(
+                "shared validity contract; application microscope links for exact source-message "
+                "evidence; 20-item client pages for unbounded domain evidence collections while "
+                "the complete immutable technical payload remains inspectable"
+            ),
             dependencies=["GOV-01"],
             tranche="A",
             disposition=PlanDisposition.ACTIVE,
