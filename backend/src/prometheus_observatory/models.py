@@ -1611,6 +1611,8 @@ class RetrievalTrace(Base, Timestamped):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     corpus_id: Mapped[str] = mapped_column(ForeignKey("corpora.id"), index=True)
     snapshot_id: Mapped[str] = mapped_column(ForeignKey("corpus_snapshots.id"), index=True)
+    snapshot_identity_status: Mapped[str] = mapped_column(String(24), index=True)
+    snapshot_identity_provenance: Mapped[dict[str, Any]] = mapped_column(JSON)
     query: Mapped[str] = mapped_column(Text)
     strategy: Mapped[str] = mapped_column(String(80))
     language: Mapped[str] = mapped_column(String(16), default="ru")

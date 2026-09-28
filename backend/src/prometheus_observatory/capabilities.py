@@ -202,12 +202,14 @@ def capability_inventory() -> CapabilityInventory:
                 "e16d203ab7c4",
                 "f2a1c3d4e5f6",
                 "e4f5a6b7c8d9",
+                "b7c8d9e0f1a2",
             ],
             tests=[
                 "SQLite upgrade-downgrade-upgrade",
                 "PostgreSQL upgrade-downgrade-upgrade including reasoning graph provenance",
                 "nightly synthetic recovery and million-message analysis gates",
                 "manual operator full-corpus/local-model gate with RUN-04 environment report",
+                "legacy retrieval snapshot identity backfill preserves UNKNOWN provenance",
             ],
             producer="github-actions-ci",
             configuration=(

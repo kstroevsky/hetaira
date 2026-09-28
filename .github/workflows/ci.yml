@@ -43,6 +43,10 @@ jobs:
         env:
           PROMETHEUS_DATABASE_URL: sqlite:////tmp/hetaira-migration.db
         run: alembic -c backend/alembic.ini upgrade head && alembic -c backend/alembic.ini downgrade base && alembic -c backend/alembic.ini upgrade head
+      - name: PostgreSQL legacy retrieval identity replay
+        env:
+          HETAIRA_POSTGRES_MIGRATION_TEST_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/hetaira_test
+        run: pytest backend/tests/test_migration_reliability.py -k postgres
       - name: PostgreSQL migration replay
         env:
           PROMETHEUS_DATABASE_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/hetaira_test
