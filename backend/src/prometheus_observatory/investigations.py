@@ -514,6 +514,27 @@ class InvestigationService:
             )
         return participant
 
+    def _require_pair(self, corpus_id: str, pair_key: str) -> tuple[Participant, Participant]:
+        raw = pair_key.strip()
+        parts = raw.split(":")
+        if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
+            raise InvestigationValidationError(
+                "pair subject_id must use canonical '<participant_a_id>:<participant_b_id>' format."
+            )
+        a_id, b_id = parts[0].strip(), parts[1].strip()
+        if a_id == b_id:
+            raise InvestigationValidationError(
+                "pair subject_id must name two distinct participants."
+            )
+        if a_id > b_id:
+            raise InvestigationValidationError(
+                f"pair subject_id '{raw}' must be canonically ordered as '{b_id}:{a_id}'."
+            )
+        return (
+            self._require_participant(corpus_id, a_id),
+            self._require_participant(corpus_id, b_id),
+        )
+
     def _load_scoped_message(
         self,
         corpus_id: str,
@@ -984,14 +1005,21 @@ class InvestigationService:
         if not scope_statement.strip():
             raise InvestigationValidationError("scope_statement must not be empty.")
 
-        if subject_type == "group" and subject_id:
+        clean_subject_id = subject_id.strip() if subject_id else None
+        if subject_type == "group" and clean_subject_id:
             raise InvestigationValidationError("Group interpretations must not set subject_id.")
         if subject_type == "participant":
-            if not subject_id:
+            if not clean_subject_id:
                 raise InvestigationValidationError(
                     "Participant interpretations require subject_id."
                 )
-            self._require_participant(corpus_id, subject_id)
+            self._require_participant(corpus_id, clean_subject_id)
+        elif subject_type == "pair":
+            if not clean_subject_id:
+                raise InvestigationValidationError("Pair interpretations require subject_id.")
+            self._require_pair(corpus_id, clean_subject_id)
+        elif subject_type == "idea" and not clean_subject_id:
+            raise InvestigationValidationError("Idea interpretations require subject_id.")
 
         evidence_set = self.session.scalar(
             select(EvidenceSet).where(
@@ -1064,6 +1092,11 @@ class InvestigationService:
                     )
                 self._require_participant(corpus_id, subject_id)
                 subject_key = subject_id
+            elif view_type == "pair":
+                if not subject_id:
+                    raise InvestigationValidationError("Pair placement requires subject_id.")
+                self._require_pair(corpus_id, subject_id)
+                subject_key = subject_id
             else:
                 if not subject_id:
                     raise InvestigationValidationError(
@@ -1116,8 +1149,9 @@ class InvestigationService:
             status=status,
             producer_kind=producer_kind,
         )
+        clean_subject_id = subject_id.strip() if subject_id else None
         default_placements = placements or [
-            {"view_type": subject_type, "subject_id": subject_id, "lens": lens}
+            {"view_type": subject_type, "subject_id": clean_subject_id, "lens": lens}
         ]
         validated_placements = self._validate_placements(corpus_id, default_placements)
 
@@ -1144,7 +1178,7 @@ class InvestigationService:
                 "comparison_id": comparison.id if comparison else None,
                 "lens": lens,
                 "subject_type": subject_type,
-                "subject_id": subject_id,
+                "subject_id": clean_subject_id,
                 "claim": claim.strip(),
                 "scope_statement": scope_statement.strip(),
                 "alternative_explanation": alternative_explanation.strip(),
@@ -1198,7 +1232,7 @@ class InvestigationService:
             comparison_id=comparison.id if comparison else None,
             lens=lens,
             subject_type=subject_type,
-            subject_id=subject_id,
+            subject_id=clean_subject_id,
             claim=claim.strip(),
             scope_statement=scope_statement.strip(),
             alternative_explanation=alternative_explanation.strip(),
@@ -1806,6 +1840,8 @@ class InvestigationService:
             raise InvestigationValidationError("Group live claims must not specify subject_id.")
         if view_type == "participant" and subject_id is not None:
             self._require_participant(corpus_id, subject_id)
+        if view_type == "pair" and subject_id is not None:
+            self._require_pair(corpus_id, subject_id)
 
         latest_events = self._latest_invalidations_by_key(corpus_id)
 
@@ -2275,4 +2311,399 @@ class InvestigationService:
             "pinned_comparisons": pinned_comparisons,
             "content_hash": saved.content_hash,
             "created_at": _format_dt(saved.created_at),
+        }
+
+    # ------------------------------------------------------------------
+    # P2.1 Saved Investigation Diff & Refresh ("Explain what changed")
+    # ------------------------------------------------------------------
+
+    def diff_saved_investigation(
+        self,
+        corpus_id: str,
+        investigation_id: str,
+        *,
+        target_snapshot_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Compute structured P2.1 diff for a SavedInvestigation vs target snapshot & reviews."""
+        self._require_corpus(corpus_id)
+        saved = self.session.scalar(
+            select(SavedInvestigation).where(
+                SavedInvestigation.id == investigation_id,
+                SavedInvestigation.corpus_id == corpus_id,
+            )
+        )
+        if saved is None:
+            raise InvestigationNotFoundError(
+                f"SavedInvestigation '{investigation_id}' not found in corpus '{corpus_id}'."
+            )
+        pinned_snap = self._require_snapshot(corpus_id, saved.pinned_snapshot_id)
+        target_snap = (
+            self._require_snapshot(corpus_id, target_snapshot_id)
+            if target_snapshot_id
+            else (self._latest_snapshot(corpus_id) or pinned_snap)
+        )
+        snapshot_changed = target_snap.id != pinned_snap.id
+        message_count_delta = target_snap.message_count - pinned_snap.message_count
+        new_message_delta = max(0, message_count_delta)
+
+        # Build lookup of target snapshot message -> revision to detect edited/removed anchors
+        target_rev_by_msg: dict[str, str] = {}
+        if snapshot_changed:
+            rows = self.session.execute(
+                select(
+                    SnapshotMessageRevision.message_id,
+                    SnapshotMessageRevision.revision_id,
+                ).where(SnapshotMessageRevision.snapshot_id == target_snap.id)
+            ).all()
+            target_rev_by_msg = {mid: rid for mid, rid in rows}
+
+        latest_events = self._latest_invalidations_by_key(corpus_id)
+        saved_cutoff = _as_utc(saved.created_at)
+
+        claim_diffs: list[dict[str, Any]] = []
+        counts_by_change: dict[str, int] = {
+            "unchanged": 0,
+            "strengthened": 0,
+            "weakened": 0,
+            "superseded": 0,
+            "invalidated_pending_review": 0,
+            "snapshot_expanded": 0,
+        }
+
+        for rid in saved.pinned_interpretation_revision_ids:
+            pinned_rev = self.session.get(InterpretationRevision, rid)
+            if pinned_rev is None:
+                continue
+            # Resolve latest revision SCOPED to target_snap first (so refreshing onto S1 or an
+            # intermediate S2 works cleanly even after a newer snapshot S3 has revisions!).
+            latest_on_target = self.session.scalar(
+                select(InterpretationRevision)
+                .where(
+                    InterpretationRevision.corpus_id == corpus_id,
+                    InterpretationRevision.interpretation_key == pinned_rev.interpretation_key,
+                    InterpretationRevision.snapshot_id == target_snap.id,
+                )
+                .order_by(desc(InterpretationRevision.version))
+                .limit(1)
+            )
+            latest_global = self.session.scalar(
+                select(InterpretationRevision)
+                .where(
+                    InterpretationRevision.corpus_id == corpus_id,
+                    InterpretationRevision.interpretation_key == pinned_rev.interpretation_key,
+                )
+                .order_by(desc(InterpretationRevision.version))
+                .limit(1)
+            )
+            latest_rev = latest_on_target or latest_global
+            assert latest_rev is not None
+            ready_for_target = latest_on_target is not None
+
+            # Scope challenges to revisions on pinned_rev/target_snap (and <= latest_rev.version)
+            eligible_rev_ids_stmt = select(InterpretationRevision.id).where(
+                InterpretationRevision.corpus_id == corpus_id,
+                InterpretationRevision.interpretation_key == pinned_rev.interpretation_key,
+                InterpretationRevision.version <= latest_rev.version,
+                InterpretationRevision.snapshot_id.in_({pinned_rev.snapshot_id, target_snap.id}),
+            )
+            later_challenges = [
+                c
+                for c in self.session.scalars(
+                    select(InterpretationChallenge)
+                    .where(
+                        InterpretationChallenge.corpus_id == corpus_id,
+                        InterpretationChallenge.interpretation_revision_id.in_(
+                            eligible_rev_ids_stmt
+                        ),
+                    )
+                    .order_by(
+                        InterpretationChallenge.created_at.asc(),
+                        InterpretationChallenge.id.asc(),
+                    )
+                ).all()
+                if _as_utc(c.created_at) > saved_cutoff
+            ]
+
+            eval_status, eval_reason, eval_event_id = self._evaluate_dependencies(
+                corpus_id,
+                latest_rev.consumed_dependencies or [],
+                latest_events,
+            )
+            placements = self.session.scalars(
+                select(InterpretationPlacement).where(
+                    InterpretationPlacement.corpus_id == corpus_id,
+                    InterpretationPlacement.interpretation_key == pinned_rev.interpretation_key,
+                )
+            ).all()
+            pending_review = eval_status == "pending_review" or any(
+                p.live_status == "pending_review" for p in placements
+            )
+
+            # Check whether concrete message anchors changed or disappeared in target_snap
+            # (skip absent_search items where message_id is None!).
+            ev_set = self.session.get(EvidenceSet, pinned_rev.evidence_set_id)
+            edited_anchor_ids: list[str] = []
+            missing_anchor_ids: list[str] = []
+            if snapshot_changed and ev_set is not None:
+                for item in ev_set.items or []:
+                    raw_mid = item.get("message_id")
+                    if not raw_mid or not isinstance(raw_mid, str):
+                        continue
+                    mid = raw_mid.strip()
+                    if not mid:
+                        continue
+                    raw_old_rid = item.get("revision_id")
+                    old_rid = raw_old_rid.strip() if isinstance(raw_old_rid, str) else ""
+                    new_rid = target_rev_by_msg.get(mid)
+                    if new_rid is None:
+                        missing_anchor_ids.append(mid)
+                    elif old_rid and new_rid != old_rid:
+                        edited_anchor_ids.append(mid)
+
+            superseded = latest_rev.id != pinned_rev.id and (
+                latest_on_target is not None or not snapshot_changed
+            )
+            has_human_review_activity = bool(later_challenges) or (
+                superseded and latest_rev.snapshot_id == pinned_rev.snapshot_id
+            )
+            has_new_snapshot_revision = (
+                superseded and latest_rev.snapshot_id != pinned_rev.snapshot_id
+            )
+            has_snapshot_evidence_shift = bool(
+                snapshot_changed
+                and (
+                    not ready_for_target
+                    or message_count_delta != 0
+                    or edited_anchor_ids
+                    or missing_anchor_ids
+                )
+            )
+
+            # Determine change category & transparent cause attribution
+            causes: list[str] = []
+            if has_human_review_activity or pending_review:
+                causes.append("human_review")
+            if has_new_snapshot_revision or has_snapshot_evidence_shift:
+                causes.append("new_snapshot")
+            cause_category = (
+                "both"
+                if len(causes) == 2
+                else (causes[0] if len(causes) == 1 else "none")
+            )
+
+            if pending_review:
+                change_status = "invalidated_pending_review"
+                explanation = (
+                    eval_reason
+                    or "Связанная зависимость обновилась; живой вывод ожидает повторной проверки."
+                )
+            elif superseded:
+                if latest_rev.status in {"narrowed", "rejected", "insufficient_evidence"} or any(
+                    c.outcome in {"narrower_wording", "insufficient_evidence"}
+                    for c in later_challenges
+                ):
+                    change_status = "weakened"
+                    explanation = (
+                        f"Вывод сужен или ослаблен в ревизии v{latest_rev.version} "
+                        f"(статус: {latest_rev.status})."
+                    )
+                elif any(c.outcome == "support" for c in later_challenges) and not any(
+                    c.outcome == "changed_interpretation" for c in later_challenges
+                ):
+                    change_status = "strengthened"
+                    explanation = (
+                        f"Вывод усилен и обновлён в ревизии v{latest_rev.version} "
+                        f"после подтверждающей проверки."
+                    )
+                else:
+                    change_status = "superseded"
+                    explanation = (
+                        f"Вывод заменён новой ревизией v{latest_rev.version} "
+                        f"(снимок {latest_rev.snapshot_id[:8]})."
+                    )
+            elif later_challenges:
+                outcomes = [c.outcome for c in later_challenges]
+                if any(o in {"narrower_wording", "insufficient_evidence"} for o in outcomes):
+                    change_status = "weakened"
+                    explanation = (
+                        "После сохранения добавлена проверка/возражение, требующее сужения "
+                        "или пересмотра вывода."
+                    )
+                elif any(o == "changed_interpretation" for o in outcomes):
+                    change_status = "invalidated_pending_review"
+                    explanation = (
+                        "После сохранения предложено изменение трактовки, но новая ревизия "
+                        "вывода ещё не создана."
+                    )
+                elif any(o == "support" for o in outcomes):
+                    change_status = "strengthened"
+                    explanation = (
+                        f"После сохранения добавлено подтверждение проверки "
+                        f"({len(later_challenges)})."
+                    )
+                else:
+                    change_status = "unchanged"
+                    explanation = "Опорные данные, зависимости и ревизия вывода не изменились."
+            elif has_snapshot_evidence_shift:
+                change_status = "snapshot_expanded"
+                explanation = (
+                    f"Выбран другой снимок (дельта сообщений: {message_count_delta:+d}, "
+                    f"изменённых опор: {len(edited_anchor_ids)}, "
+                    f"отсутствующих опор: {len(missing_anchor_ids)})."
+                )
+            else:
+                change_status = "unchanged"
+                explanation = "Опорные данные, зависимости и ревизия вывода не изменились."
+
+            counts_by_change[change_status] += 1
+            claim_diffs.append(
+                {
+                    "interpretation_key": pinned_rev.interpretation_key,
+                    "pinned_revision_id": pinned_rev.id,
+                    "pinned_version": pinned_rev.version,
+                    "pinned_snapshot_id": pinned_rev.snapshot_id,
+                    "pinned_claim": pinned_rev.claim,
+                    "latest_revision_id": latest_rev.id,
+                    "latest_version": latest_rev.version,
+                    "latest_snapshot_id": latest_rev.snapshot_id,
+                    "latest_claim": latest_rev.claim,
+                    "latest_status": latest_rev.status,
+                    "change_status": change_status,
+                    "cause_category": cause_category,
+                    "explanation": explanation,
+                    "invalidation_event_id": eval_event_id,
+                    "later_challenge_count": len(later_challenges),
+                    "later_challenge_outcomes": [c.outcome for c in later_challenges],
+                    "edited_anchor_message_ids": edited_anchor_ids,
+                    "missing_anchor_message_ids": missing_anchor_ids,
+                    "ready_for_target_snapshot": ready_for_target,
+                }
+            )
+
+        has_changes = any(
+            d["change_status"] != "unchanged" for d in claim_diffs
+        ) or snapshot_changed
+        return {
+            "investigation_id": saved.id,
+            "corpus_id": corpus_id,
+            "title": saved.title,
+            "pinned_snapshot_id": pinned_snap.id,
+            "pinned_snapshot_message_count": pinned_snap.message_count,
+            "target_snapshot_id": target_snap.id,
+            "target_snapshot_message_count": target_snap.message_count,
+            "snapshot_changed": snapshot_changed,
+            "message_count_delta": message_count_delta,
+            "new_message_delta": new_message_delta,
+            "has_changes": has_changes,
+            "counts_by_change": counts_by_change,
+            "claims": claim_diffs,
+        }
+
+    def refresh_saved_investigation(
+        self,
+        corpus_id: str,
+        investigation_id: str,
+        *,
+        target_snapshot_id: str | None = None,
+        replacement_revision_ids: list[str] | None = None,
+        title: str | None = None,
+        notes: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a new refreshed SavedInvestigation while preserving the original pinned record."""
+        saved = self.session.scalar(
+            select(SavedInvestigation).where(
+                SavedInvestigation.id == investigation_id,
+                SavedInvestigation.corpus_id == corpus_id,
+            )
+        )
+        if saved is None:
+            raise InvestigationNotFoundError(
+                f"SavedInvestigation '{investigation_id}' not found in corpus '{corpus_id}'."
+            )
+
+        diff = self.diff_saved_investigation(
+            corpus_id,
+            investigation_id,
+            target_snapshot_id=target_snapshot_id,
+        )
+        resolved_target_snap = diff["target_snapshot_id"]
+
+        if replacement_revision_ids:
+            next_rev_ids = list(dict.fromkeys(replacement_revision_ids))
+        else:
+            next_rev_ids = []
+            not_ready_keys: list[str] = []
+            for claim in diff["claims"]:
+                if claim["ready_for_target_snapshot"]:
+                    next_rev_ids.append(claim["latest_revision_id"])
+                else:
+                    not_ready_keys.append(claim["interpretation_key"])
+            if not_ready_keys:
+                raise InvestigationConflictError(
+                    "refresh_requires_target_snapshot_revisions",
+                    f"Target snapshot '{resolved_target_snap}' does not yet have revised "
+                    f"interpretations for keys: {', '.join(not_ready_keys)}. Review and "
+                    "supersede those interpretations on the target snapshot or pass "
+                    "replacement_revision_ids, or pass target_snapshot_id equal to the "
+                    "pinned snapshot to refresh human-review updates.",
+                )
+
+        # Build actual pinned replacement mapping by interpretation_key for honest scope audit
+        replacement_by_key: dict[str, str] = {}
+        for r_id in next_rev_ids:
+            rev_obj = self.session.get(InterpretationRevision, r_id)
+            if rev_obj is not None and rev_obj.corpus_id == corpus_id:
+                replacement_by_key[rev_obj.interpretation_key] = rev_obj.id
+
+        # Keep title <= VARCHAR(240) without compounding repeated "(обновление)" suffixes
+        suffix = " (обновление)"
+        if title:
+            new_title = title.strip()[:240]
+        else:
+            base_title = saved.title.strip()
+            if base_title.endswith(suffix):
+                base_title = base_title[: -len(suffix)].rstrip()
+            new_title = f"{base_title[: 240 - len(suffix)]}{suffix}"
+
+        new_notes = (notes if notes is not None else saved.notes).strip()
+        new_scope = {
+            **dict(saved.scope or {}),
+            "refreshed_from_investigation_id": saved.id,
+            "refreshed_from_snapshot_id": saved.pinned_snapshot_id,
+            "refresh_counts_by_change": diff["counts_by_change"],
+            "refresh_claim_statuses": [
+                {
+                    "interpretation_key": c["interpretation_key"],
+                    "from_revision_id": c["pinned_revision_id"],
+                    "to_revision_id": replacement_by_key.get(
+                        c["interpretation_key"], c["latest_revision_id"]
+                    ),
+                    "change_status": c["change_status"],
+                    "cause_category": c["cause_category"],
+                }
+                for c in diff["claims"]
+            ],
+        }
+        same_snapshot = resolved_target_snap == saved.pinned_snapshot_id
+        refreshed = self.create_saved_investigation(
+            corpus_id,
+            title=new_title,
+            question=saved.question,
+            pinned_snapshot_id=resolved_target_snap,
+            pinned_interpretation_revision_ids=next_rev_ids,
+            pinned_evidence_set_ids=(
+                list(saved.pinned_evidence_set_ids) if same_snapshot else None
+            ),
+            pinned_comparison_ids=(
+                list(saved.pinned_comparison_ids) if same_snapshot else None
+            ),
+            scope=new_scope,
+            notes=new_notes,
+            idempotency_key=idempotency_key,
+        )
+        return {
+            "refreshed_investigation": refreshed,
+            "original_investigation_id": saved.id,
+            "diff": diff,
         }

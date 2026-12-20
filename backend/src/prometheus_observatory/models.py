@@ -2098,6 +2098,117 @@ class SavedInvestigation(Base, Timestamped):
     )
 
 
+class ContinuingThread(Base, Timestamped):
+    """Immutable versioned continuing-thread / debate history projection (P0.4 & P1.4)."""
+
+    __tablename__ = "continuing_threads"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(
+        ForeignKey("corpora.id", ondelete="RESTRICT"), index=True
+    )
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="RESTRICT"), index=True
+    )
+    thread_key: Mapped[str] = mapped_column(String(160), index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    predecessor_id: Mapped[str | None] = mapped_column(
+        ForeignKey("continuing_threads.id", ondelete="RESTRICT"), nullable=True
+    )
+    title: Mapped[str] = mapped_column(String(240))
+    topic_summary: Mapped[str] = mapped_column(Text, default="")
+    debate_category: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="active")
+    reviewer: Mapped[str] = mapped_column(String(120), default="operator")
+    idempotency_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    membership_hash: Mapped[str] = mapped_column(String(64), index=True)
+    content_hash: Mapped[str] = mapped_column(String(64), index=True)
+    __table_args__ = (
+        UniqueConstraint(
+            "corpus_id",
+            "thread_key",
+            "version",
+            name="uq_continuing_thread_key_version",
+        ),
+        UniqueConstraint(
+            "corpus_id",
+            "idempotency_key",
+            name="uq_continuing_thread_corpus_idempotency",
+        ),
+    )
+
+
+class ContinuingThreadMembership(Base, Timestamped):
+    """Immutable ordered turn membership inside a ContinuingThread version.
+
+    The same (message_id, revision_id) may belong to multiple plausible threads
+    simultaneously (interleaved threads) while remaining unique per thread version.
+    """
+
+    __tablename__ = "continuing_thread_memberships"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    thread_id: Mapped[str] = mapped_column(
+        ForeignKey("continuing_threads.id", ondelete="CASCADE"), index=True
+    )
+    message_id: Mapped[str] = mapped_column(
+        ForeignKey("messages.id", ondelete="RESTRICT"), index=True
+    )
+    revision_id: Mapped[str] = mapped_column(
+        ForeignKey("message_revisions.id", ondelete="RESTRICT"), index=True
+    )
+    episode_index: Mapped[int] = mapped_column(Integer, default=1)
+    position_in_thread: Mapped[int] = mapped_column(Integer, default=0)
+    transition_kind: Mapped[str] = mapped_column(String(40), default="context")
+    branch_label: Mapped[str] = mapped_column(String(120), default="main")
+    membership_status: Mapped[str] = mapped_column(String(32), default="primary")
+    attribution_note: Mapped[str] = mapped_column(Text, default="")
+    __table_args__ = (
+        UniqueConstraint(
+            "thread_id",
+            "message_id",
+            name="uq_continuing_thread_member_msg",
+        ),
+    )
+
+
+class ContinuingThreadLink(Base, Timestamped):
+    """Immutable versioned link connecting turns/episodes within a ContinuingThread."""
+
+    __tablename__ = "continuing_thread_links"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    thread_id: Mapped[str] = mapped_column(
+        ForeignKey("continuing_threads.id", ondelete="CASCADE"), index=True
+    )
+    source_message_id: Mapped[str] = mapped_column(
+        ForeignKey("messages.id", ondelete="RESTRICT"), index=True
+    )
+    source_revision_id: Mapped[str] = mapped_column(
+        ForeignKey("message_revisions.id", ondelete="RESTRICT"), index=True
+    )
+    target_message_id: Mapped[str] = mapped_column(
+        ForeignKey("messages.id", ondelete="RESTRICT"), index=True
+    )
+    target_revision_id: Mapped[str] = mapped_column(
+        ForeignKey("message_revisions.id", ondelete="RESTRICT"), index=True
+    )
+    link_kind: Mapped[str] = mapped_column(String(40), default="cross_episode_continuation")
+    evidence_rationale: Mapped[str] = mapped_column(Text, default="")
+    time_gap_hours: Mapped[float | None] = mapped_column(Float, nullable=True)
+    provenance: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    review_status: Mapped[str] = mapped_column(String(32), default="provisional")
+    reviewer: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    review_note: Mapped[str] = mapped_column(Text, default="")
+    __table_args__ = (
+        UniqueConstraint(
+            "thread_id",
+            "source_message_id",
+            "target_message_id",
+            "link_kind",
+            name="uq_continuing_thread_link_edge",
+        ),
+    )
+
+
 IMMUTABLE_MODELS = (
     SourceArtifact,
     Message,
@@ -2149,6 +2260,9 @@ IMMUTABLE_MODELS = (
     DependencyInvalidation,
     SavedInvestigation,
     SnapshotMessageObservation,
+    ContinuingThread,
+    ContinuingThreadMembership,
+    ContinuingThreadLink,
 )
 
 

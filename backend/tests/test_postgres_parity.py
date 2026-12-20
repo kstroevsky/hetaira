@@ -535,3 +535,196 @@ def test_postgres_export_merge_and_reaction_observation_parity(
             assert resp.json()["merge_manifest"]["counts"]["recovered_reply_targets"] == 1
     finally:
         engine.dispose()
+
+
+def test_postgres_continuing_threads_relationship_atlas_and_p21_refresh(tmp_path: Path) -> None:
+    """Verify P0.4 continuing threads, P1.3 relationship atlas, P1.4 idea history, and P2.1
+    saved investigation diff/refresh end-to-end against live PostgreSQL 18 (migration e0f1a2b3c4d5).
+    """
+    from prometheus_observatory.config import get_settings
+
+    url = _postgres_url()
+    _prepare_clean_postgres(url)
+    get_settings.cache_clear()
+    engine = create_configured_engine(url)
+    store = ContentAddressedStore(tmp_path / "pg_atlas_objects")
+    try:
+        with Session(engine, expire_on_commit=False) as db:
+            corpus = Corpus(name="PG18 Atlas Corpus", language="ru")
+            db.add(corpus)
+            db.commit()
+
+            payload = {
+                "id": "pg-atlas-chat",
+                "name": "PG Атлас",
+                "messages": [
+                    {
+                        "id": 1,
+                        "type": "message",
+                        "date": "2025-01-01T09:00:00+00:00",
+                        "from": "Анна",
+                        "from_id": "u1",
+                        "text": "Какие критерии доказательности мы считаем обязательными?",
+                    },
+                    {
+                        "id": 2,
+                        "type": "message",
+                        "date": "2025-01-01T09:10:00+00:00",
+                        "from": "Борис",
+                        "from_id": "u2",
+                        "reply_to_message_id": 1,
+                        "text": "Возражаю против смешения единичных кейсов и выборочных оценок.",
+                    },
+                    {
+                        "id": 3,
+                        "type": "message",
+                        "date": "2025-02-20T10:00:00+00:00",
+                        "from": "Анна",
+                        "from_id": "u1",
+                        "reply_to_message_id": 2,
+                        "text": "Возвращаюсь к спору: разведём практические кейсы и общие выводы.",
+                    },
+                ],
+            }
+            obj = store.put_stream(
+                io.BytesIO(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+            )
+            snap_id = (
+                ImportService(db)
+                .import_object(corpus, obj, "atlas.json", "application/json", "telegram")
+                .snapshot_id
+            )
+            msgs = {
+                int(m.external_id): m.id
+                for m in db.scalars(select(Message)).all()
+            }
+            revs = {
+                r.message_id: r.id
+                for r in db.scalars(select(MessageRevision)).all()
+            }
+            parts = {
+                p.display_name: p.id
+                for p in db.scalars(
+                    select(Participant).where(Participant.corpus_id == corpus.id)
+                ).all()
+            }
+
+            app = FastAPI()
+            app.include_router(router)
+            app.dependency_overrides[get_session] = lambda: db
+            client = TestClient(app)
+
+            # 1. Create long-gap continuing thread and review link -> immutable v2
+            v1 = client.post(
+                f"/api/corpora/{corpus.id}/threads",
+                json={
+                    "snapshot_id": snap_id,
+                    "thread_key": "pg-debate-criteria",
+                    "title": "Критерии доказательности",
+                    "debate_category": "evidence_standard",
+                    "memberships": [
+                        {
+                            "message_id": msgs[1],
+                            "episode_index": 1,
+                            "transition_kind": "first_observed",
+                        },
+                        {
+                            "message_id": msgs[2],
+                            "episode_index": 1,
+                            "transition_kind": "objection",
+                        },
+                        {
+                            "message_id": msgs[3],
+                            "episode_index": 2,
+                            "transition_kind": "distinction",
+                        },
+                    ],
+                    "links": [
+                        {
+                            "source_message_id": msgs[3],
+                            "target_message_id": msgs[2],
+                            "link_kind": "cross_episode_continuation",
+                        }
+                    ],
+                },
+            )
+            assert v1.status_code == 201, v1.text
+            assert v1.json()["episodes"][1]["is_long_gap"] is True
+
+            v2 = client.post(
+                f"/api/corpora/{corpus.id}/threads/{v1.json()['id']}"
+                f"/links/{v1.json()['links'][0]['id']}/review",
+                json={"decision": "accepted", "reviewer": "pg-reviewer"},
+            )
+            assert v2.status_code == 201, v2.text
+            assert v2.json()["version"] == 2
+
+            # 2. Pair Atlas separates engagement & alignment on PG18
+            pair = client.get(
+                f"/api/corpora/{corpus.id}/relationships/{parts['Анна']}/{parts['Борис']}"
+            )
+            assert pair.status_code == 200, pair.text
+            assert pair.json()["engagement"]["total_directed_replies"] == 2
+            assert pair.json()["expressed_alignment"]["status"] == "observed"
+
+            # 3. P2.1 diff & refresh on PG18
+            ev = client.post(
+                f"/api/corpora/{corpus.id}/evidence-sets",
+                json={
+                    "snapshot_id": snap_id,
+                    "title": "PG Опоры",
+                    "items": [
+                        {
+                            "message_id": msgs[3],
+                            "revision_id": revs[msgs[3]],
+                            "role": "support",
+                        }
+                    ],
+                },
+            ).json()
+            rev = client.post(
+                f"/api/corpora/{corpus.id}/interpretations",
+                json={
+                    "interpretation_key": "pg-p21-claim",
+                    "snapshot_id": snap_id,
+                    "evidence_set_id": ev["id"],
+                    "lens": "intellectual",
+                    "subject_type": "idea",
+                    "subject_id": "pg-debate-criteria",
+                    "claim": "Спор вернулся с уточнением критериев.",
+                    "scope_statement": "PG18 snapshot.",
+                },
+            ).json()
+            saved = client.post(
+                f"/api/corpora/{corpus.id}/saved-investigations",
+                json={
+                    "title": "PG Расследование",
+                    "question": "Что изменилось при возвращении спора?",
+                    "pinned_snapshot_id": snap_id,
+                    "pinned_interpretation_revision_ids": [rev["revision"]["id"]],
+                },
+            ).json()
+            client.post(
+                f"/api/corpora/{corpus.id}/interpretations/{rev['revision']['id']}/challenges",
+                json={
+                    "outcome": "narrower_wording",
+                    "rationale": "Уточнение области.",
+                    "reviewer": "pg-reviewer",
+                    "create_superseding_revision": True,
+                    "updated_claim": "Уточнение касалось только практических кейсов.",
+                    "updated_status": "narrowed",
+                },
+            )
+            ref = client.post(
+                f"/api/corpora/{corpus.id}/saved-investigations/{saved['id']}/refresh",
+                json={"target_snapshot_id": snap_id},
+            )
+            assert ref.status_code == 201, ref.text
+            ref_json = ref.json()
+            assert ref_json["diff"]["claims"][0]["change_status"] == "weakened"
+            assert (
+                ref_json["refreshed_investigation"]["pinned_revisions"][0]["revision"]["version"]
+                == 2
+            )
+    finally:
+        engine.dispose()

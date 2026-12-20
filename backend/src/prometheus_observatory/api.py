@@ -19,6 +19,7 @@ from .analysis_resources import AnalysisResourceService
 from .analyzer import DeterministicAnalyzer
 from .annotation_workbench import AnnotationWorkbenchService
 from .archive_search import ArchiveSearchRestartRequired, ArchiveSearchService
+from .atlas import AtlasService
 from .capabilities import CapabilityInventory, capability_inventory
 from .config import get_settings
 from .conversation_graph import ConversationGraphService
@@ -90,6 +91,8 @@ from .schemas import (
     ChronologicalEvaluationManifestCreate,
     ChronologicalEvaluationManifestRead,
     ComparisonCreate,
+    ContinuingThreadCreate,
+    ContinuingThreadLinkReviewRequest,
     ConversationGraphRunCreate,
     CorpusCreate,
     CorpusRead,
@@ -139,6 +142,7 @@ from .schemas import (
     RiskSetPageRead,
     RunRead,
     SavedInvestigationCreate,
+    SavedInvestigationRefreshRequest,
     ScopedSourceResponse,
     SegmentationRunCreate,
     SegmentationRunRead,
@@ -2931,6 +2935,179 @@ def get_saved_investigation(
     try:
         return InvestigationService(session).get_saved_investigation(
             corpus_id, investigation_id
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/saved-investigations/{investigation_id}/diff")
+def diff_saved_investigation(
+    corpus_id: str,
+    investigation_id: str,
+    target_snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).diff_saved_investigation(
+            corpus_id,
+            investigation_id,
+            target_snapshot_id=target_snapshot_id,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post(
+    "/corpora/{corpus_id}/saved-investigations/{investigation_id}/refresh",
+    status_code=201,
+)
+def refresh_saved_investigation(
+    corpus_id: str,
+    investigation_id: str,
+    payload: SavedInvestigationRefreshRequest,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).refresh_saved_investigation(
+            corpus_id,
+            investigation_id,
+            target_snapshot_id=payload.target_snapshot_id,
+            replacement_revision_ids=payload.replacement_revision_ids or None,
+            title=payload.title,
+            notes=payload.notes,
+            idempotency_key=payload.idempotency_key,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post("/corpora/{corpus_id}/threads", status_code=201)
+def create_continuing_thread(
+    corpus_id: str,
+    payload: ContinuingThreadCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return AtlasService(session).create_thread(
+            corpus_id,
+            snapshot_id=payload.snapshot_id,
+            thread_key=payload.thread_key,
+            title=payload.title,
+            topic_summary=payload.topic_summary,
+            debate_category=payload.debate_category,
+            memberships=[item.model_dump() for item in payload.memberships],
+            links=[item.model_dump() for item in payload.links],
+            reviewer=payload.reviewer,
+            idempotency_key=payload.idempotency_key,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/threads")
+def list_continuing_threads(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    try:
+        return AtlasService(session).list_threads(corpus_id, snapshot_id=snapshot_id)
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/threads/{thread_id}")
+def get_continuing_thread(
+    corpus_id: str,
+    thread_id: str,
+    lens: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return AtlasService(session).get_thread(corpus_id, thread_id, lens=lens)
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/ideas/{thread_key}")
+def get_idea_history(
+    corpus_id: str,
+    thread_key: str,
+    version: int | None = None,
+    lens: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return AtlasService(session).get_thread_by_key(
+            corpus_id, thread_key, version=version, lens=lens
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post("/corpora/{corpus_id}/threads/{thread_id}/links/{link_id}/review", status_code=201)
+def review_continuing_thread_link(
+    corpus_id: str,
+    thread_id: str,
+    link_id: str,
+    payload: ContinuingThreadLinkReviewRequest,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return AtlasService(session).review_thread_link(
+            corpus_id,
+            thread_id,
+            link_id,
+            decision=payload.decision,
+            reviewer=payload.reviewer,
+            reason=payload.reason,
+            expected_version=payload.expected_version,
+            idempotency_key=payload.idempotency_key,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/relationships")
+def list_relationship_pairs(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    limit: int = 50,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return AtlasService(session).list_pairs(corpus_id, snapshot_id=snapshot_id, limit=limit)
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/relationships/{participant_a_id}/{participant_b_id}")
+def get_relationship_pair_atlas(
+    corpus_id: str,
+    participant_a_id: str,
+    participant_b_id: str,
+    snapshot_id: str | None = None,
+    topic_thread_key: str | None = None,
+    lens: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return AtlasService(session).get_pair_atlas(
+            corpus_id,
+            participant_a_id,
+            participant_b_id,
+            snapshot_id=snapshot_id,
+            topic_thread_key=topic_thread_key,
+            lens=lens,
         )
     except Exception as error:
         _handle_investigation_error(error)

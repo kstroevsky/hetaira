@@ -1266,3 +1266,72 @@ class SavedInvestigationCreate(BaseModel):
     scope: dict[str, Any] = Field(default_factory=dict)
     notes: str = ""
     idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class SavedInvestigationRefreshRequest(BaseModel):
+    target_snapshot_id: str | None = None
+    replacement_revision_ids: list[str] = Field(default_factory=list)
+    title: str | None = Field(default=None, max_length=240)
+    notes: str | None = None
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class ContinuingThreadMemberInput(BaseModel):
+    message_id: str
+    revision_id: str | None = None
+    episode_index: int = Field(default=1, ge=1)
+    transition_kind: Literal[
+        "first_observed",
+        "formulation",
+        "objection",
+        "distinction",
+        "qualification",
+        "revision",
+        "repetition",
+        "reuse_without_endorsement",
+        "endorsement",
+        "unresolved_branch",
+        "context",
+    ] = "context"
+    branch_label: str = Field(default="main", min_length=1, max_length=120)
+    membership_status: Literal["primary", "plausible_alternative"] = "primary"
+    attribution_note: str = ""
+
+
+class ContinuingThreadLinkInput(BaseModel):
+    source_message_id: str
+    target_message_id: str
+    link_kind: Literal[
+        "native_reply",
+        "explicit_reference",
+        "cross_episode_continuation",
+        "branch",
+        "competing_continuation",
+    ] = "cross_episode_continuation"
+    evidence_rationale: str = ""
+    provenance: dict[str, Any] | None = None
+    review_status: Literal["provisional", "accepted", "rejected"] | None = None
+    reviewer: str | None = Field(default=None, max_length=120)
+    review_note: str = ""
+
+
+class ContinuingThreadCreate(BaseModel):
+    snapshot_id: str
+    thread_key: str = Field(min_length=1, max_length=160)
+    title: str = Field(min_length=1, max_length=240)
+    topic_summary: str = ""
+    debate_category: (
+        Literal["fact", "definition", "evidence_standard", "value", "practical_tradeoff"] | None
+    ) = None
+    memberships: list[ContinuingThreadMemberInput] = Field(min_length=1)
+    links: list[ContinuingThreadLinkInput] = Field(default_factory=list)
+    reviewer: str = Field(default="operator", min_length=1, max_length=120)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class ContinuingThreadLinkReviewRequest(BaseModel):
+    decision: Literal["accepted", "rejected"]
+    reviewer: str = Field(default="operator", min_length=1, max_length=120)
+    reason: str = ""
+    expected_version: int | None = Field(default=None, ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=120)
