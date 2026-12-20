@@ -309,7 +309,13 @@ class WorkspaceService:
                     ],
                 )
             )
-        supporting, counterexamples = self._comparison_cases(membership.snapshot_id, annotations)
+        resolved_corpus_id = corpus_id
+        if resolved_corpus_id is None:
+            conv = self.session.get(Conversation, message.conversation_id)
+            resolved_corpus_id = conv.corpus_id if conv is not None else ""
+        supporting, counterexamples = self._comparison_cases(
+            resolved_corpus_id, membership.snapshot_id, annotations
+        )
         return MicroscopeResponse(
             message=MessageListItem(
                 id=message.id,
@@ -371,14 +377,14 @@ class WorkspaceService:
         )
 
     def _comparison_cases(
-        self, snapshot_id: str, annotations: list[Annotation]
+        self, corpus_id: str, snapshot_id: str, annotations: list[Annotation]
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         key_labels = {
             annotation.value.get("label")
             for annotation in annotations
             if annotation.kind in {"dialogue_act", "epistemic_state"}
         }
-        if not key_labels:
+        if not key_labels or not corpus_id:
             return [], []
         all_annotations = list(
             self.session.scalars(
@@ -398,7 +404,25 @@ class WorkspaceService:
             evidence = annotation.evidence[0] if annotation.evidence else None
             if not evidence:
                 continue
-            span = self.session.get(Span, evidence.get("object_id"))
+            span = self.session.scalar(
+                select(Span)
+                .join(MessageRevision, MessageRevision.id == Span.revision_id)
+                .join(Message, Message.id == MessageRevision.message_id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(
+                    SnapshotMessageRevision,
+                    and_(
+                        SnapshotMessageRevision.snapshot_id == snapshot_id,
+                        SnapshotMessageRevision.message_id == Message.id,
+                        SnapshotMessageRevision.revision_id == MessageRevision.id,
+                    ),
+                )
+                .where(
+                    Span.id == evidence.get("object_id"),
+                    Conversation.corpus_id == corpus_id,
+                    MessageRevision.message_id == Message.id,
+                )
+            )
             if not span:
                 continue
             item = {

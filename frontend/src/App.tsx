@@ -432,6 +432,31 @@ function AppWorkspace() {
           updateSelection(deepLink?.messageId ?? '', deepLink?.revisionId ?? '')
           return
         }
+        if (deepLink && record.corpusId && deepLink.corpusId !== record.corpusId) {
+          // Cross-corpus history URL conflict: prefer the explicit deep link on a single corpus
+          // and drop the incompatible search record so search/workspace/source/microscope agree.
+          if (deepLink.corpusId !== activeCorpusRef.current) {
+            setRequestedCorpusId(deepLink.corpusId)
+          }
+          searchHitsRef.current = []
+          searchPageCountRef.current = 0
+          setQuery('')
+          setFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
+          setCommittedQuery('')
+          setCommittedFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
+          setSearchHits([])
+          setSearchResponse(null)
+          setSearchPageCount(0)
+          setExpiredRefNotice(null)
+          setFiltersOpen(false)
+          setSearchActive(false)
+          setActiveSearchRefId(null)
+          setCommittedSnapshotId(deepLink.snapshotId)
+          setActiveSourceLink(deepLink)
+          setActiveNav('Корпусы')
+          updateSelection(deepLink.messageId, deepLink.revisionId ?? '')
+          return
+        }
         if (record.corpusId && record.corpusId !== activeCorpusRef.current) {
           setRequestedCorpusId(record.corpusId)
         }
@@ -451,11 +476,12 @@ function AppWorkspace() {
         setSearchActive(true)
         setActiveNav('Корпусы')
         setActiveSourceLink(deepLink)
-        // Unconditionally restore selection (deep link takes precedence when present).
-        updateSelection(
-          deepLink?.messageId ?? record.selectedMessageId,
-          deepLink?.revisionId ?? record.selectedRevisionId,
-        )
+        // Never inherit an unrelated search hit's revision when a deep link omits revisionId.
+        if (deepLink) {
+          updateSelection(deepLink.messageId, deepLink.revisionId ?? '')
+        } else {
+          updateSelection(record.selectedMessageId, record.selectedRevisionId)
+        }
         return
       }
 
@@ -644,7 +670,13 @@ function AppWorkspace() {
       (isScopedMicroscope && (microscopeQuery.isError || scopedSourceQuery.isError)),
   )
   const scopedMicroscopeLoading = Boolean(
-    isScopedMicroscope && microscopeQuery.isLoading && !microscopeQuery.data,
+    isScopedMicroscope &&
+      !scopedMicroscopeBlocked &&
+      (microscopeQuery.isLoading ||
+        !microscopeQuery.data ||
+        (activeSourceLink !== null &&
+          !activeSourceLink.invalidSpanReason &&
+          (scopedSourceQuery.isLoading || !scopedSourceQuery.data))),
   )
   const microscope: Microscope | null = scopedMicroscopeBlocked || scopedMicroscopeLoading
     ? null

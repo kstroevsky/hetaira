@@ -375,11 +375,37 @@ class SourceReaderService:
             .order_by(ResponseRelation.rank.asc(), ResponseRelation.id.asc())
         ).all()
 
-        # Validate every referenced Annotation strictly within the same snapshot, run, and message,
-        # and detect candidate-set annotations shared across multiple ranked ResponseRelations.
+        # Validate every referenced Annotation strictly within the same snapshot, run, message,
+        # response-link kind, and target identity, and detect candidate-set annotations even when
+        # result_limit=1 persisted only one ResponseRelation row.
+        source_rev = self.session.get(MessageRevision, revision_id)
+        source_text_hash = source_rev.text_hash if source_rev is not None else None
+        allowed_link_kinds = {"responds_to_candidates", "response_candidate"}
+        allowed_object_types = {"message", "message_pair", "message_pair_ranking"}
+
+        def _evidence_contradicts_target(
+            ev: Any,
+            expected_message_id: str,
+            expected_revision_id: str,
+            expected_text_hash: str | None,
+        ) -> bool:
+            if not isinstance(ev, dict):
+                return True
+            if str(ev.get("object_type")) != "message":
+                return True
+            if str(ev.get("object_id")) != expected_message_id:
+                return True
+            if str(ev.get("revision_id")) != expected_revision_id:
+                return True
+            return bool(
+                expected_text_hash is not None
+                and str(ev.get("exact_text_hash")) != expected_text_hash
+            )
+
         validated_annotations: dict[str, Annotation] = {}
+        annotation_is_candidate_set: dict[str, bool] = {}
         annotation_usage: Counter[str] = Counter()
-        for relation, _target_msg, _target_rev, _target_participant in rows:
+        for relation, _target_msg, target_rev, _target_participant in rows:
             if not relation.annotation_id:
                 continue
             annotation = self.session.get(Annotation, relation.annotation_id)
@@ -388,9 +414,145 @@ class SourceReaderService:
                 or annotation.snapshot_id != snapshot_id
                 or annotation.run_id != relation.run_id
                 or annotation.object_id != message_id
+                or annotation.object_type not in allowed_object_types
                 or annotation.superseded_by is not None
+                or annotation.kind not in allowed_link_kinds
             ):
                 continue
+            ann_prov = annotation.provenance if isinstance(annotation.provenance, dict) else {}
+            if (
+                ann_prov.get("corpus_snapshot_id") is not None
+                and str(ann_prov["corpus_snapshot_id"]) != snapshot_id
+            ):
+                continue
+            ann_val = annotation.value if isinstance(annotation.value, dict) else {}
+            if (
+                ann_val.get("source_message_id") is not None
+                and str(ann_val["source_message_id"]) != message_id
+            ):
+                continue
+            if (
+                ann_val.get("source_revision_id") is not None
+                and str(ann_val["source_revision_id"]) != revision_id
+            ):
+                continue
+            if (
+                ann_val.get("relation_type") is not None
+                and str(ann_val["relation_type"]) != relation.relation_type
+            ):
+                continue
+            if (
+                ann_val.get("method") is not None
+                and str(ann_val["method"]) != relation.scoring_method
+            ):
+                continue
+            if "target_evidence" in ann_val and _evidence_contradicts_target(
+                ann_val["target_evidence"],
+                relation.target_message_id,
+                relation.target_revision_id,
+                target_rev.text_hash,
+            ):
+                continue
+
+            evidence_contradiction = False
+            for ev in annotation.evidence or []:
+                if not isinstance(ev, dict):
+                    continue
+                ev_type = ev.get("object_type")
+                ev_id = str(ev["object_id"]) if ev.get("object_id") is not None else None
+                ev_rev = str(ev["revision_id"]) if ev.get("revision_id") is not None else None
+                ev_hash = (
+                    str(ev["exact_text_hash"]) if ev.get("exact_text_hash") is not None else None
+                )
+                if (
+                    ev_type == "message"
+                    and ev_id == message_id
+                    and (
+                        (ev_rev and ev_rev != revision_id)
+                        or (
+                            source_text_hash is not None
+                            and ev_hash
+                            and ev_hash != source_text_hash
+                        )
+                    )
+                ):
+                    evidence_contradiction = True
+                    break
+                if (
+                    ev_type == "message"
+                    and ev_id == relation.target_message_id
+                    and (
+                        (ev_rev and ev_rev != relation.target_revision_id)
+                        or (ev_hash and ev_hash != target_rev.text_hash)
+                    )
+                ):
+                    evidence_contradiction = True
+                    break
+            if evidence_contradiction:
+                continue
+
+            val_tid = (
+                str(ann_val["target_message_id"])
+                if ann_val.get("target_message_id") is not None
+                else None
+            )
+            val_rev = (
+                str(ann_val["target_revision_id"])
+                if ann_val.get("target_revision_id") is not None
+                else None
+            )
+            if val_tid is not None:
+                if val_tid != relation.target_message_id:
+                    continue
+                if val_rev is not None and val_rev != relation.target_revision_id:
+                    continue
+            elif val_rev is not None and val_rev != relation.target_revision_id:
+                continue
+
+            matched_target = val_tid == relation.target_message_id
+            alt_contradiction = False
+            alt_targets: set[str] = set()
+            for alt in annotation.alternatives or []:
+                if isinstance(alt, dict):
+                    alt_val = alt.get("value")
+                    if isinstance(alt_val, dict) and alt_val.get("target_message_id") is not None:
+                        tid = str(alt_val["target_message_id"])
+                        alt_targets.add(tid)
+                        if tid == relation.target_message_id:
+                            alt_rev = (
+                                str(alt_val["target_revision_id"])
+                                if alt_val.get("target_revision_id") is not None
+                                else None
+                            )
+                            if alt_rev is not None and alt_rev != relation.target_revision_id:
+                                alt_contradiction = True
+                                break
+                            if (
+                                "target_evidence" in alt_val
+                                and _evidence_contradicts_target(
+                                    alt_val["target_evidence"],
+                                    relation.target_message_id,
+                                    relation.target_revision_id,
+                                    target_rev.text_hash,
+                                )
+                            ):
+                                alt_contradiction = True
+                                break
+                            matched_target = True
+            if alt_contradiction or not matched_target:
+                continue
+
+            universe_raw = ann_val.get("candidate_universe_size")
+            universe_size = (
+                universe_raw
+                if isinstance(universe_raw, int) and not isinstance(universe_raw, bool)
+                else 0
+            )
+            annotation_is_candidate_set[annotation.id] = bool(
+                len(alt_targets) > 1
+                or len(annotation.alternatives or []) > 1
+                or universe_size > 1
+            )
             validated_annotations[relation.id] = annotation
             annotation_usage[annotation.id] += 1
 
@@ -424,7 +586,10 @@ class SourceReaderService:
                     )
                     for rev in review_rows
                 ]
-                is_shared = shared_counts.get(annotation.id, 1) > 1
+                is_shared = (
+                    shared_counts.get(annotation.id, 1) > 1
+                    or annotation_is_candidate_set.get(annotation.id, False)
+                )
                 review_scope = "shared_candidate_set" if is_shared else "single_link"
                 reviewable = not is_shared
             else:

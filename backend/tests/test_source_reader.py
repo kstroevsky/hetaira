@@ -933,3 +933,337 @@ def test_scoped_source_rejects_cross_corpus_corrupted_snapshot_membership(
         ).status_code
         == 404
     )
+
+
+def test_microscope_suppresses_foreign_corpus_supporting_span_evidence(
+    db_session: Session, tmp_path: Path
+) -> None:
+    from prometheus_observatory.models import Span
+
+    corpus, other, s1, l1, _s2, _l2 = _build_history_fixture(db_session, tmp_path)
+    store = ContentAddressedStore(tmp_path / "objects_other")
+    base = json.loads(FIXTURE.read_text(encoding="utf-8"))["messages"][0]
+    other_snap_id = _ingest(
+        db_session,
+        other,
+        store,
+        [dict(base, id=501, date="2025-01-01T10:00:00+00:00", text="СЕКРЕТ ЧУЖОГО ЧАТА")],
+    )
+    other_lookup = _lookup(db_session, other_snap_id)
+    other_msg_id, other_rev_id = other_lookup[501]
+    msg1_id, rev1_id = l1[1]
+
+    foreign_span = Span(
+        revision_id=other_rev_id,
+        start_codepoint=0,
+        end_codepoint=18,
+        exact_text="СЕКРЕТ ЧУЖОГО ЧАТА",
+        exact_text_hash=hashlib.sha256("СЕКРЕТ ЧУЖОГО ЧАТА".encode()).hexdigest(),
+    )
+    local_span = Span(
+        revision_id=rev1_id,
+        start_codepoint=0,
+        end_codepoint=5,
+        exact_text="Свой!",
+        exact_text_hash=hashlib.sha256("Свой!".encode()).hexdigest(),
+    )
+    db_session.add_all([foreign_span, local_span])
+    db_session.flush()
+
+    run = AnalysisRun(
+        snapshot_id=s1,
+        run_type="conversation-graph",
+        status="completed",
+        progress=1.0,
+        configuration={},
+    )
+    db_session.add(run)
+    db_session.flush()
+
+    db_session.add_all(
+        [
+            Annotation(
+                snapshot_id=s1,
+                run_id=run.id,
+                object_type="message",
+                object_id=msg1_id,
+                kind="dialogue_act",
+                value={"label": "QUESTION"},
+                evidence=[{"object_type": "span", "object_id": local_span.id}],
+                status="provisional",
+                raw_confidence=0.8,
+                alternatives=[],
+                provenance={},
+            ),
+            Annotation(
+                snapshot_id=s1,
+                run_id=run.id,
+                object_type="message",
+                object_id=msg1_id,
+                kind="dialogue_act",
+                value={"label": "QUESTION"},
+                evidence=[{"object_type": "span", "object_id": foreign_span.id}],
+                status="provisional",
+                raw_confidence=0.99,
+                alternatives=[{"hard_negative": True}],
+                provenance={},
+            ),
+        ]
+    )
+    db_session.commit()
+
+    client = _make_client(db_session)
+    res = client.get(f"/api/corpora/{corpus.id}/snapshots/{s1}/messages/{msg1_id}/microscope")
+    assert res.status_code == 200
+    body = res.json()
+    all_case_texts = [c["text"] for c in body["supporting_cases"]] + [
+        c["text"] for c in body["counterexamples"]
+    ]
+    assert "СЕКРЕТ ЧУЖОГО ЧАТА" not in all_case_texts
+    assert "Свой!" in [c["text"] for c in body["supporting_cases"]]
+
+
+def test_proposed_links_reject_non_response_annotation_kind_and_mark_result_limit_1_shared(
+    db_session: Session, tmp_path: Path
+) -> None:
+    # 1. Production ConversationGraphService with 3 messages (2 eligible targets), result_limit=1:
+    #    even though only 1 ResponseRelation is persisted, the ranking annotation retains both
+    #    candidates so review_scope MUST be shared_candidate_set and reviewable=False.
+    corpus = Corpus(name="Проверка лимита кандидатов", language="ru")
+    db_session.add(corpus)
+    db_session.commit()
+    store = ContentAddressedStore(tmp_path / "objects_limit1")
+    base = json.loads(FIXTURE.read_text(encoding="utf-8"))["messages"][0]
+    messages = [
+        dict(
+            base,
+            id=1,
+            date="2025-01-01T09:00:00+00:00",
+            text="Нужно проверить поиск по архиву и морфологию.",
+        ),
+        dict(
+            base,
+            id=2,
+            date="2025-01-01T09:01:00+00:00",
+            text="Да, поиск по архиву и архитектура важны.",
+        ),
+        dict(
+            base,
+            id=3,
+            reply_to_message_id=None,
+            date="2025-01-01T09:02:00+00:00",
+            text="Проверим поиск по архиву сегодня.",
+        ),
+    ]
+    s1 = _ingest(db_session, corpus, store, messages)
+    l1 = _lookup(db_session, s1)
+    msg1_id, rev1_id = l1[1]
+    msg3_id, rev3_id = l1[3]
+
+    ConversationGraphService(db_session).create(
+        corpus.id, result_limit=1, include_encoder=False
+    )
+
+    # 2. Unrelated dialogue_act annotation attached to a ResponseRelation (same snapshot, run,
+    #    and source message) MUST NOT leak confirmed status or enable reviewing that annotation.
+    run = AnalysisRun(
+        snapshot_id=s1,
+        run_type="conversation-graph",
+        status="completed",
+        progress=1.0,
+        configuration={},
+    )
+    db_session.add(run)
+    db_session.flush()
+    da_ann = Annotation(
+        snapshot_id=s1,
+        run_id=run.id,
+        object_type="message",
+        object_id=msg3_id,
+        kind="dialogue_act",
+        value={"label": "QUESTION"},
+        evidence=[],
+        status="confirmed",
+        alternatives=[],
+        provenance={},
+    )
+    db_session.add(da_ann)
+    db_session.flush()
+    db_session.add(
+        AnnotationReview(
+            annotation_id=da_ann.id,
+            decision="confirmed",
+            reviewer="da-reviewer",
+        )
+    )
+    db_session.add(
+        ResponseRelation(
+            snapshot_id=s1,
+            run_id=run.id,
+            source_message_id=msg3_id,
+            target_message_id=msg1_id,
+            source_revision_id=rev3_id,
+            target_revision_id=rev1_id,
+            relation_type="RESPONDS_TO",
+            annotation_id=da_ann.id,
+            confidence=0.6,
+            explicit=False,
+            scoring_method="wrong-ann-kind",
+            rank=1,
+            status="provisional",
+        )
+    )
+    db_session.commit()
+
+    client = _make_client(db_session)
+    res = client.get(f"/api/corpora/{corpus.id}/snapshots/{s1}/messages/{msg3_id}/source")
+    assert res.status_code == 200
+    links = res.json()["proposed_links"]
+    wrong = next(item for item in links if item["scoring_method"] == "wrong-ann-kind")
+    assert wrong["annotation_id"] is None
+    assert wrong["reviews"] == []
+    assert wrong["review_scope"] == "none"
+    assert wrong["reviewable"] is False
+    assert wrong["status"] == "provisional"
+
+    prod_links = [item for item in links if item["scoring_method"] != "wrong-ann-kind"]
+    assert len(prod_links) == 1
+    assert prod_links[0]["annotation_id"] is not None
+    assert prod_links[0]["review_scope"] == "shared_candidate_set"
+    assert prod_links[0]["reviewable"] is False
+
+    # 3. Mutating, omitting fields from, or emptying the matching alternative's nested
+    #    target_evidence on that production annotation must reject it and strip reviews/status.
+    prod_ann = db_session.get(Annotation, prod_links[0]["annotation_id"])
+    assert prod_ann is not None
+    target_id = prod_links[0]["target"]["message_id"]
+    original_alts = json.loads(json.dumps(prod_ann.alternatives))
+    db_session.add(
+        AnnotationReview(
+            annotation_id=prod_ann.id,
+            decision="rejected",
+            reviewer="nested-ev-reviewer",
+        )
+    )
+    for mutation in ("wrong_revision", "missing_revision", "empty_evidence"):
+        mutated_alts = []
+        for alt in original_alts:
+            alt_copy = json.loads(json.dumps(alt))
+            if alt_copy["value"]["target_message_id"] == target_id:
+                if mutation == "wrong_revision":
+                    alt_copy["value"]["target_evidence"]["revision_id"] = rev3_id
+                elif mutation == "missing_revision":
+                    del alt_copy["value"]["target_evidence"]["revision_id"]
+                else:
+                    alt_copy["value"]["target_evidence"] = {}
+            mutated_alts.append(alt_copy)
+        prod_ann.alternatives = mutated_alts
+        db_session.commit()
+
+        res_mutated = client.get(
+            f"/api/corpora/{corpus.id}/snapshots/{s1}/messages/{msg3_id}/source"
+        )
+        assert res_mutated.status_code == 200
+        prod_after = [
+            item
+            for item in res_mutated.json()["proposed_links"]
+            if item["scoring_method"] != "wrong-ann-kind"
+        ]
+        assert len(prod_after) == 1
+        assert prod_after[0]["annotation_id"] is None, mutation
+        assert prod_after[0]["reviews"] == [], mutation
+        assert prod_after[0]["review_scope"] == "none", mutation
+        assert prod_after[0]["reviewable"] is False, mutation
+        assert prod_after[0]["status"] == "provisional", mutation
+
+
+def test_proposed_links_reject_contradictory_source_and_revision_identities(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, _other, s1, l1, _s2, _l2 = _build_history_fixture(db_session, tmp_path)
+    msg1_id, rev1_id = l1[1]
+    msg2_id, rev2_id = l1[2]
+    msg3_id, rev3_id = l1[3]
+
+    run = AnalysisRun(
+        snapshot_id=s1,
+        run_type="conversation-graph",
+        status="completed",
+        progress=1.0,
+        configuration={},
+    )
+    db_session.add(run)
+    db_session.flush()
+
+    contradictory_specs = [
+        (
+            "wrong-source-msg",
+            {"source_message_id": msg2_id, "target_message_id": msg1_id},
+            [{"object_type": "message", "object_id": msg3_id, "revision_id": rev3_id}],
+            [],
+        ),
+        (
+            "wrong-source-ev-rev",
+            {"target_message_id": msg1_id},
+            [{"object_type": "message", "object_id": msg3_id, "revision_id": rev2_id}],
+            [],
+        ),
+        (
+            "wrong-target-rev-with-unversioned-alt",
+            {"target_message_id": msg1_id, "target_revision_id": rev2_id},
+            [{"object_type": "message", "object_id": msg3_id, "revision_id": rev3_id}],
+            [{"value": {"target_message_id": msg1_id}}],
+        ),
+    ]
+    for rank, (method, val, ev, alts) in enumerate(contradictory_specs, start=1):
+        ann = Annotation(
+            snapshot_id=s1,
+            run_id=run.id,
+            object_type="message",
+            object_id=msg3_id,
+            kind="response_candidate",
+            value=val,
+            evidence=ev,
+            status="rejected",
+            alternatives=alts,
+            provenance={},
+        )
+        db_session.add(ann)
+        db_session.flush()
+        db_session.add(
+            AnnotationReview(
+                annotation_id=ann.id,
+                decision="rejected",
+                reviewer="strict-reviewer",
+            )
+        )
+        db_session.add(
+            ResponseRelation(
+                snapshot_id=s1,
+                run_id=run.id,
+                source_message_id=msg3_id,
+                target_message_id=msg1_id,
+                source_revision_id=rev3_id,
+                target_revision_id=rev1_id,
+                relation_type="RESPONDS_TO",
+                annotation_id=ann.id,
+                confidence=0.65,
+                explicit=False,
+                scoring_method=method,
+                rank=rank,
+                status="provisional",
+            )
+        )
+    db_session.commit()
+
+    client = _make_client(db_session)
+    res = client.get(f"/api/corpora/{corpus.id}/snapshots/{s1}/messages/{msg3_id}/source")
+    assert res.status_code == 200
+    by_method = {item["scoring_method"]: item for item in res.json()["proposed_links"]}
+    assert set(by_method) == {spec[0] for spec in contradictory_specs}
+    for method, link in by_method.items():
+        assert link["annotation_id"] is None, method
+        assert link["reviews"] == [], method
+        assert link["review_scope"] == "none", method
+        assert link["reviewable"] is False, method
+        assert link["status"] == "provisional", method

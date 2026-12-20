@@ -924,4 +924,203 @@ describe('P0.2 scoped exact-source reader & fresh-session deep links', () => {
     await waitFor(() => expect(searchRequestBodies.length).toBeGreaterThanOrEqual(2))
     expect(searchRequestBodies[1]?.snapshot_id).toBe('snap-latest2')
   })
+
+  it('defers microscope until /source verifies span hash, resolves cross-corpus history conflicts, and highlights astral codepoints', async () => {
+    let resolveSource!: (resp: Response) => void
+    const pendingSource = new Promise<Response>((resolve) => {
+      resolveSource = resolve
+    })
+    const corpus2 = { ...corpus1, id: 'c2', name: 'Второй корпус' }
+    const workspaceC2 = {
+      ...workspaceS2,
+      corpus: corpus2,
+      overview: { ...workspaceS2.overview, snapshot_id: 'snap-c2' },
+    }
+    const requestedMicroscopeUrls: string[] = []
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/microscope')) requestedMicroscopeUrls.push(url)
+        if (url.includes('/snapshots/snap-old1111/messages/m204/source')) {
+          return pendingSource
+        }
+        if (url.includes('/snapshots/snap-old1111/messages/m204/microscope')) {
+          return new Response(
+            JSON.stringify({
+              ...workspaceS2.microscope,
+              snapshot_id: 'snap-old1111',
+              revision_id: 'rev-s1-204',
+              message: { ...workspaceS2.microscope.message, id: 'm204', text: '😀abc' },
+              sections: [
+                {
+                  key: 'claims',
+                  title: 'Утверждения',
+                  annotations: [
+                    {
+                      id: 'ann-astral',
+                      kind: 'dialogue_act',
+                      value: { label: 'ASSERT' },
+                      status: 'provisional',
+                      raw_confidence: 0.9,
+                      evidence: [{ start_codepoint: 1, end_codepoint: 2 }],
+                      alternatives: [],
+                      provenance: {},
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.includes('/snapshots/snap-c2/messages/m-b1/source')) {
+          return new Response(
+            JSON.stringify(
+              makeScopedSource({
+                corpus_id: 'c2',
+                snapshot_id: 'snap-c2',
+                anchor: {
+                  ...makeScopedSource().anchor,
+                  message_id: 'm-b1',
+                  revision_id: 'rev-b1',
+                  text: '😀abc',
+                },
+              }),
+            ),
+            { status: 200 },
+          )
+        }
+        if (url.includes('/snapshots/snap-c2/messages/m-b1/microscope')) {
+          return new Response(
+            JSON.stringify({
+              ...workspaceS2.microscope,
+              snapshot_id: 'snap-c2',
+              revision_id: 'rev-b1',
+              message: { ...workspaceS2.microscope.message, id: 'm-b1', text: '😀abc' },
+              sections: [
+                {
+                  key: 'claims',
+                  title: 'Утверждения',
+                  annotations: [
+                    {
+                      id: 'ann-astral',
+                      kind: 'dialogue_act',
+                      value: { label: 'ASSERT' },
+                      status: 'provisional',
+                      raw_confidence: 0.9,
+                      evidence: [{ start_codepoint: 1, end_codepoint: 2 }],
+                      alternatives: [],
+                      provenance: {},
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.includes('/api/workspace?corpus_id=c2')) {
+          return new Response(JSON.stringify(workspaceC2), { status: 200 })
+        }
+        if (url.includes('/api/corpora')) {
+          return new Response(JSON.stringify([corpus1, corpus2]), { status: 200 })
+        }
+        return new Response(JSON.stringify(workspaceS2), { status: 200 })
+      }),
+    )
+
+    // 1. While /source is still verifying a bad span_hash, microscope MUST NOT flash!
+    const badHash = 'a'.repeat(64)
+    window.history.replaceState(
+      {},
+      '',
+      `/?corpus=c1&snapshot=snap-old1111&message=m204&start=0&end=4&span_hash=${badHash}`,
+    )
+    renderApp()
+    await waitFor(() =>
+      expect(
+        requestedMicroscopeUrls.some((u) => u.includes('/snapshots/snap-old1111/messages/m204/microscope')),
+      ).toBe(true),
+    )
+    expect(screen.queryByLabelText('Микроскоп анализа')).not.toBeInTheDocument()
+
+    resolveSource(
+      new Response(JSON.stringify({ detail: 'span_hash does not match requested slice' }), {
+        status: 409,
+      }),
+    )
+    expect(await screen.findByText(/span_hash does not match/)).toBeVisible()
+    expect(screen.queryByLabelText('Микроскоп анализа')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(/Загружаем микроскоп закреплённого снимка/),
+    ).not.toBeInTheDocument()
+
+    // 2. Popstate combining a corpus c1 search_ref with a corpus c2 deep link (omitting revision)
+    //    must keep workspace, source, and microscope consistently on c2 without inheriting c1's
+    //    revision — and AnalysisMicroscope highlights astral codepoint [1, 2) as 'a'!
+    const refA = 'sr_cross_corpus_conflict'
+    window.sessionStorage.setItem(
+      `hetaira:archive-search:${refA}`,
+      JSON.stringify({
+        refId: refA,
+        corpusId: 'c1',
+        snapshotId: 'snap-old1111',
+        query: 'c1-query',
+        filters: { mode: 'auto', participantId: '', conversationId: '', dateFrom: '', dateToExclusive: '' },
+        hits: [],
+        response: null,
+        pageCount: 1,
+        selectedMessageId: 'm204',
+        selectedRevisionId: 'rev-c1-unrelated',
+      }),
+    )
+    act(() => {
+      window.history.replaceState(
+        {},
+        '',
+        `/?search_ref=${refA}&corpus=c2&snapshot=snap-c2&message=m-b1`,
+      )
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    const micro = await screen.findByLabelText('Микроскоп анализа')
+    expect(micro).toBeVisible()
+    expect(screen.queryByText(/c1-query/)).not.toBeInTheDocument()
+    const mark = micro.querySelector('mark.highlight')
+    expect(mark?.textContent).toBe('a')
+    expect(
+      requestedMicroscopeUrls.some((u) => u.includes('rev-c1-unrelated')),
+    ).toBe(false)
+
+    // 3. Same-corpus search_ref + deep link omitting revision also MUST NOT inherit record.selectedRevisionId!
+    const refSame = 'sr_same_corpus_omit_rev'
+    window.sessionStorage.setItem(
+      `hetaira:archive-search:${refSame}`,
+      JSON.stringify({
+        refId: refSame,
+        corpusId: 'c2',
+        snapshotId: 'snap-c2',
+        query: 'c2-query',
+        filters: { mode: 'auto', participantId: '', conversationId: '', dateFrom: '', dateToExclusive: '' },
+        hits: [],
+        response: null,
+        pageCount: 1,
+        selectedMessageId: 'm-other',
+        selectedRevisionId: 'rev-stale-search-selection',
+      }),
+    )
+    act(() => {
+      window.history.replaceState(
+        {},
+        '',
+        `/?search_ref=${refSame}&corpus=c2&snapshot=snap-c2&message=m-b1`,
+      )
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await waitFor(() => expect(screen.getByLabelText('Микроскоп анализа')).toBeVisible())
+    expect(
+      requestedMicroscopeUrls.some((u) => u.includes('rev-stale-search-selection')),
+    ).toBe(false)
+  })
 })
