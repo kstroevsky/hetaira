@@ -2497,3 +2497,49 @@ def test_available_lenses_implicit_explicit_s2_consistency_and_target_reply_coun
     assert pp["outgoing_contributions"]["representative_turns"][0]["reply_count"] == 2
     assert pp["incoming_reception"]["incoming_examples"][0]["target_turn"]["reply_count"] == 2
 
+
+def test_portrait_live_claims_echoes_requested_lens(tmp_path: Path) -> None:
+    """Slice 11 regression: portraits echo live_claims['lens'] == requested lens."""
+    session = _make_session()
+    client = _make_client(session)
+    corpus = Corpus(name="Lens Echo", language="ru")
+    session.add(corpus)
+    session.commit()
+
+    base = datetime(2025, 11, 1, 10, 0, tzinfo=UTC)
+    _import_json(
+        session,
+        tmp_path,
+        corpus,
+        [
+            {
+                "id": 1,
+                "type": "message",
+                "date": base.isoformat(),
+                "from": "Анна",
+                "from_id": "u1",
+                "text": "Тестовое сообщение для проверки эха линзы.",
+            }
+        ],
+    )
+    alice_id = session.scalar(
+        select(Participant.id).where(
+            Participant.corpus_id == corpus.id, Participant.display_name == "Анна"
+        )
+    )
+    assert alice_id is not None
+
+    gp = client.get(
+        f"/api/corpora/{corpus.id}/group-portrait", params={"lens": "relational"}
+    ).json()
+    assert gp["live_claims"]["lens"] == "relational"
+
+    gp_all = client.get(f"/api/corpora/{corpus.id}/group-portrait").json()
+    assert gp_all["live_claims"]["lens"] is None
+
+    pp = client.get(
+        f"/api/corpora/{corpus.id}/participants/{alice_id}/portrait",
+        params={"lens": "cultural"},
+    ).json()
+    assert pp["live_claims"]["lens"] == "cultural"
+

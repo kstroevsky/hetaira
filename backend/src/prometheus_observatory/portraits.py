@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 import statistics
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -50,7 +51,6 @@ from .models import (
     ResponseRelation,
     SnapshotMessageRevision,
 )
-from .workspace import sender_display_name
 
 VALID_COMPARE_DIMENSIONS = frozenset({"period", "partner", "topic", "purpose"})
 SPARSE_SLICE_THRESHOLD = 5
@@ -144,13 +144,41 @@ def _ratio(numerator: int, denominator: int) -> float | None:
     return round(numerator / denominator, 4)
 
 
+@dataclass(frozen=True, slots=True)
+class _LightMsg:
+    id: str
+    conversation_id: str
+    external_id: str
+    sent_at: datetime
+    reply_to_external_id: str | None
+    message_type: str
+
+
+@dataclass(frozen=True, slots=True)
+class _LightRev:
+    id: str
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class _LightPart:
+    id: str
+    display_name: str
+
+
+def _light_sender_name(msg: _LightMsg, part: _LightPart | None) -> str:
+    if part is not None:
+        return part.display_name
+    return "Система" if msg.message_type == "service" else "Неизвестный отправитель"
+
+
 def _make_turn_card(
     *,
     corpus_id: str,
     snapshot_id: str,
-    msg: Message,
-    rev: MessageRevision,
-    part: Participant | None,
+    msg: _LightMsg,
+    rev: _LightRev,
+    part: _LightPart | None,
     conversation_title: str,
     role_note: str | None = None,
     reply_count: int = 0,
@@ -161,7 +189,7 @@ def _make_turn_card(
         "conversation_id": msg.conversation_id,
         "conversation_title": conversation_title,
         "sender_id": part.id if part is not None else None,
-        "sender_name": sender_display_name(msg, part),
+        "sender_name": _light_sender_name(msg, part),
         "sender_identity_status": "resolved" if part is not None else "unresolved",
         "sent_at": _format_dt(msg.sent_at),
         "char_count": len(rev.text.strip()),
@@ -229,20 +257,38 @@ class PortraitService:
         *,
         censor_window_hours: float,
     ) -> dict[str, Any]:
-        """Load snapshot-scoped messages, conversations, participants, replies, and threads."""
+        """Load snapshot-scoped messages, conversations, participants, replies, and threads
+        using lightweight scalar column tuples (avoiding full ORM & raw_metadata hydration).
+        """
+        part_rows = self.session.execute(
+            select(Participant.id, Participant.display_name)
+            .where(Participant.corpus_id == corpus_id)
+            .order_by(Participant.display_name.asc(), Participant.id.asc())
+        ).all()
+        participants = [_LightPart(id=pid, display_name=name) for pid, name in part_rows]
+        part_by_id = {p.id: p for p in participants}
+
+        conv_rows = self.session.execute(
+            select(Conversation.id, Conversation.title).where(Conversation.corpus_id == corpus_id)
+        ).all()
+        conv_titles_all = {cid: title for cid, title in conv_rows}
+
         rows = self.session.execute(
-            select(Message, MessageRevision, Conversation, Participant)
+            select(
+                Message.id,
+                Message.conversation_id,
+                Message.external_id,
+                Message.sent_at,
+                Message.reply_to_external_id,
+                Message.message_type,
+                Message.sender_id,
+                MessageRevision.id,
+                MessageRevision.text,
+            )
             .select_from(SnapshotMessageRevision)
             .join(Message, Message.id == SnapshotMessageRevision.message_id)
             .join(Conversation, Conversation.id == Message.conversation_id)
             .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-            .outerjoin(
-                Participant,
-                and_(
-                    Participant.id == Message.sender_id,
-                    Participant.corpus_id == corpus_id,
-                ),
-            )
             .where(
                 SnapshotMessageRevision.snapshot_id == snapshot.id,
                 Conversation.corpus_id == corpus_id,
@@ -251,26 +297,40 @@ class PortraitService:
             .order_by(Message.sent_at.asc(), Message.id.asc())
         ).all()
 
-        msg_map: dict[str, tuple[Message, MessageRevision, Participant | None]] = {}
+        msg_map: dict[str, tuple[_LightMsg, _LightRev, _LightPart | None]] = {}
         ordered_ids: list[str] = []
         conv_titles: dict[str, str] = {}
         by_conv_ext: dict[tuple[str, str], str] = {}
-        for msg, rev, conv, part in rows:
-            msg_map[msg.id] = (msg, rev, part)
-            ordered_ids.append(msg.id)
-            conv_titles[conv.id] = conv.title
-            by_conv_ext[(msg.conversation_id, msg.external_id)] = msg.id
+        for (
+            msg_id,
+            conv_id,
+            ext_id,
+            sent_at,
+            reply_to_ext,
+            msg_type,
+            sender_id,
+            rev_id,
+            rev_text,
+        ) in rows:
+            part = part_by_id.get(sender_id) if sender_id is not None else None
+            msg_map[msg_id] = (
+                _LightMsg(
+                    id=msg_id,
+                    conversation_id=conv_id,
+                    external_id=ext_id,
+                    sent_at=sent_at,
+                    reply_to_external_id=reply_to_ext,
+                    message_type=msg_type,
+                ),
+                _LightRev(id=rev_id, text=rev_text),
+                part,
+            )
+            ordered_ids.append(msg_id)
+            if conv_id not in conv_titles:
+                conv_titles[conv_id] = conv_titles_all.get(conv_id, "")
+            by_conv_ext[(conv_id, ext_id)] = msg_id
         # Sort in Python by normalized UTC timestamp so SQLite mixed-offset strings never diverge
         ordered_ids.sort(key=lambda mid: (_as_utc(msg_map[mid][0].sent_at), mid))
-
-        participants = list(
-            self.session.scalars(
-                select(Participant)
-                .where(Participant.corpus_id == corpus_id)
-                .order_by(Participant.display_name.asc(), Participant.id.asc())
-            )
-        )
-        part_by_id = {p.id: p for p in participants}
 
         # Explicit replies inside this exact snapshot (from ResponseRelation + native metadata)
         edges: set[tuple[str, str]] = set()
@@ -560,6 +620,7 @@ class PortraitService:
 
         return {
             **live_claims_all_lenses,
+            "lens": lens,
             "items": filtered_items,
             "available_lenses": available_lenses,
         }
@@ -567,7 +628,7 @@ class PortraitService:
     def _split_chronological(
         self,
         msg_ids: list[str],
-        msg_map: dict[str, tuple[Message, MessageRevision, Participant | None]],
+        msg_map: dict[str, tuple[_LightMsg, _LightRev, _LightPart | None]],
         *,
         split_at: str | None,
     ) -> tuple[list[str], list[str], str | None, str, str | None]:
