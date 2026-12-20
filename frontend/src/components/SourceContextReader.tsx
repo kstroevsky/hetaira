@@ -1,9 +1,14 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, ArrowLeft, Check, Copy, Link2, Reply, X } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, BookmarkPlus, Check, Copy, Link2, Reply, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { reviewManualAnnotation } from '../api/client'
-import type { ScopedSource, ScopedSourceSpan, ScopedSourceTurn } from '../api/types'
+import type {
+  EvidenceBasketItem,
+  ScopedSource,
+  ScopedSourceSpan,
+  ScopedSourceTurn,
+} from '../api/types'
 import { type SourceDeepLink, buildSourceDeepLinkHref } from '../sourceLinkState'
 
 type SourceContextReaderProps = {
@@ -12,6 +17,7 @@ type SourceContextReaderProps = {
   error: Error | null
   activeLink: SourceDeepLink
   onSelectTurn: (turn: ScopedSourceTurn) => void
+  onPinEvidence?: (item: EvidenceBasketItem) => void
   onClose: () => void
   returnLabel?: string
 }
@@ -71,6 +77,7 @@ export function SourceContextReader({
   error,
   activeLink,
   onSelectTurn,
+  onPinEvidence,
   onClose,
   returnLabel = 'Закрыть контекст',
 }: SourceContextReaderProps) {
@@ -265,6 +272,27 @@ export function SourceContextReader({
                 <span className="revision-chip">
                   SHA-256 {source.anchor.text_hash.slice(0, 10)}…
                 </span>
+                {onPinEvidence ? (
+                  <button
+                    type="button"
+                    className="pin-evidence-btn"
+                    onClick={() =>
+                      onPinEvidence({
+                        corpus_id: source.corpus_id,
+                        snapshot_id: source.snapshot_id,
+                        message_id: source.anchor.message_id,
+                        revision_id: source.anchor.revision_id,
+                        sender_name: source.anchor.sender_name,
+                        sent_at: source.anchor.sent_at,
+                        excerpt: source.anchor.text.slice(0, 260),
+                        role: 'support',
+                        rationale: '',
+                      })
+                    }
+                  >
+                    <BookmarkPlus aria-hidden="true" size={13} /> В доказательства
+                  </button>
+                ) : null}
               </div>
               <SpanHighlightedText text={source.anchor.text} span={source.selected_span} />
               {source.selected_span ? (

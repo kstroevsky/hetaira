@@ -14,6 +14,8 @@ import type {
   ConversationGraph,
   ConversationGraphRun,
   ConversationGraphEvaluation,
+  EvidenceSetRead,
+  GroupPortraitResponse,
   LinguisticAnalysis,
   ReasoningGraph,
   SemanticIdentityArtifact,
@@ -28,12 +30,16 @@ import type {
   InteractionDynamicsArtifact,
   InterpretationChallengeRead,
   InterpretationLens,
+  InterpretationRevisionRead,
   KnowledgeFlowArtifact,
   LiveClaimsResponse,
   Microscope,
   ObservatoryOverview,
   EpisodeMicroscope,
   ParticipantIdentityProfile,
+  ParticipantPortraitResponse,
+  ParticipantSliceCompareResponse,
+  ParticipantSliceDimension,
   RecoveryLabTemplate,
   RecoveryReport,
   RecoveryThresholdSpec,
@@ -1096,6 +1102,157 @@ export async function fetchRelationshipPairAtlas(
   const response = await fetch(
     `/api/corpora/${encodeURIComponent(corpusId)}/relationships/${encodeURIComponent(participantAId)}/${encodeURIComponent(participantBId)}${suffix}`,
     { signal },
+  )
+  return parseJsonOrConflict(response)
+}
+
+export async function fetchGroupPortrait(
+  corpusId: string,
+  options?: { snapshotId?: string; splitAt?: string; lens?: string; censorWindowHours?: number },
+  signal?: AbortSignal,
+): Promise<GroupPortraitResponse | null> {
+  const qs = new URLSearchParams()
+  if (options?.snapshotId) qs.set('snapshot_id', options.snapshotId)
+  if (options?.splitAt) qs.set('split_at', options.splitAt)
+  if (options?.lens) qs.set('lens', options.lens)
+  if (options?.censorWindowHours !== undefined) {
+    qs.set('censor_window_hours', String(options.censorWindowHours))
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/group-portrait${suffix}`,
+    { signal },
+  )
+  if (response.status === 404) {
+    return null
+  }
+  const parsed = await parseJsonOrConflict<unknown>(response)
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    !('coverage' in parsed) ||
+    !('period_comparison' in parsed)
+  ) {
+    return null
+  }
+  return parsed as GroupPortraitResponse
+}
+
+export async function fetchParticipantPortrait(
+  corpusId: string,
+  participantId: string,
+  options?: { snapshotId?: string; lens?: string; censorWindowHours?: number },
+  signal?: AbortSignal,
+): Promise<ParticipantPortraitResponse | null> {
+  const qs = new URLSearchParams()
+  if (options?.snapshotId) qs.set('snapshot_id', options.snapshotId)
+  if (options?.lens) qs.set('lens', options.lens)
+  if (options?.censorWindowHours !== undefined) {
+    qs.set('censor_window_hours', String(options.censorWindowHours))
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/participants/${encodeURIComponent(participantId)}/portrait${suffix}`,
+    { signal },
+  )
+  if (response.status === 404) {
+    return null
+  }
+  const parsed = await parseJsonOrConflict<unknown>(response)
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    !('outgoing_contributions' in parsed) ||
+    !('incoming_reception' in parsed)
+  ) {
+    return null
+  }
+  return parsed as ParticipantPortraitResponse
+}
+
+export async function fetchParticipantSliceCompare(
+  corpusId: string,
+  participantId: string,
+  options: {
+    dimension: ParticipantSliceDimension
+    snapshotId?: string
+    sliceA?: string
+    sliceB?: string
+    censorWindowHours?: number
+  },
+  signal?: AbortSignal,
+): Promise<ParticipantSliceCompareResponse> {
+  const qs = new URLSearchParams()
+  qs.set('dimension', options.dimension)
+  if (options.snapshotId) qs.set('snapshot_id', options.snapshotId)
+  if (options.sliceA) qs.set('slice_a', options.sliceA)
+  if (options.sliceB) qs.set('slice_b', options.sliceB)
+  if (options.censorWindowHours !== undefined) {
+    qs.set('censor_window_hours', String(options.censorWindowHours))
+  }
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/participants/${encodeURIComponent(participantId)}/compare?${qs.toString()}`,
+    { signal },
+  )
+  return parseJsonOrConflict(response)
+}
+
+export async function createEvidenceSet(
+  corpusId: string,
+  payload: {
+    snapshot_id: string
+    title: string
+    items: Array<{
+      message_id: string
+      revision_id: string
+      role: 'support' | 'exception' | 'context'
+      note?: string
+    }>
+    selection_provenance?: Record<string, unknown>
+  },
+): Promise<EvidenceSetRead> {
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/evidence-sets`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
+  return parseJsonOrConflict(response)
+}
+
+export async function createInterpretation(
+  corpusId: string,
+  payload: {
+    interpretation_key: string
+    snapshot_id: string
+    evidence_set_id: string
+    lens: InterpretationLens
+    subject_type: 'group' | 'participant' | 'pair' | 'idea'
+    subject_id?: string | null
+    claim: string
+    scope_statement: string
+    alternative_explanation?: string
+    next_question?: string
+    reviewer?: string
+    placements?: Array<{
+      view_type: 'group' | 'participant' | 'pair' | 'idea'
+      subject_id: string | null
+      lens: InterpretationLens
+    }>
+    idempotency_key?: string
+  },
+): Promise<{ revision: InterpretationRevisionRead }> {
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/interpretations`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
   )
   return parseJsonOrConflict(response)
 }

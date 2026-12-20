@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, BookOpen, GitBranch, RefreshCw, Users } from 'lucide-react'
+import { AlertTriangle, BookOpen, BookmarkPlus, GitBranch, RefreshCw, Users } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 
 import {
@@ -9,8 +9,13 @@ import {
   fetchSavedInvestigations,
   refreshSavedInvestigation,
 } from '../api/client'
-import type { InterpretationLens, SavedInvestigationRead } from '../api/types'
+import type {
+  EvidenceBasketItem,
+  InterpretationLens,
+  SavedInvestigationRead,
+} from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
+import { ParticipantPortraitPanel } from './ParticipantPortraitPanel'
 import { SharedInterpretationCard } from './SharedInterpretationCard'
 
 const LENS_LABELS: Record<InterpretationLens, string> = {
@@ -151,6 +156,7 @@ export function GroupLiveFindingsStrip({
 
 type PeopleInvestigationsViewProps = {
   corpusId: string
+  snapshotId?: string
   selectedSubjectId: string
   lens: InterpretationLens | ''
   onSelectSubject: (subjectId: string) => void
@@ -162,10 +168,12 @@ type PeopleInvestigationsViewProps = {
     lens: InterpretationLens | '',
   ) => void
   onOpenSavedInvestigation: (investigation: SavedInvestigationRead) => void
+  onPinEvidence?: (item: EvidenceBasketItem) => void
 }
 
 export function PeopleInvestigationsView({
   corpusId,
+  snapshotId,
   selectedSubjectId,
   lens,
   onSelectSubject,
@@ -173,6 +181,7 @@ export function PeopleInvestigationsView({
   onOpenSourceAnchor,
   onNavigatePlacement,
   onOpenSavedInvestigation,
+  onPinEvidence,
 }: PeopleInvestigationsViewProps) {
   // Fetch participant roster first (or all participant placements)
   const rosterQuery = useQuery({
@@ -288,6 +297,18 @@ export function PeopleInvestigationsView({
           </div>
         ) : null}
 
+        {effectiveSubjectId ? (
+          <ParticipantPortraitPanel
+            corpusId={corpusId}
+            participantId={effectiveSubjectId}
+            snapshotId={snapshotId}
+            lens={lens}
+            onOpenSourceAnchor={onOpenSourceAnchor}
+            onNavigatePlacement={onNavigatePlacement}
+            onPinEvidence={onPinEvidence}
+          />
+        ) : null}
+
         {effectiveSubjectId && data && data.items.length === 0 ? (
           <div className="search-banner info" role="status">
             {lens
@@ -330,6 +351,8 @@ type SavedInvestigationsViewProps = {
     subjectId: string | null,
     lens: InterpretationLens | '',
   ) => void
+  basketCount?: number
+  onOpenComposer?: () => void
 }
 
 const CHANGE_STATUS_LABELS: Record<string, string> = {
@@ -354,6 +377,8 @@ export function SavedInvestigationsView({
   onSelectInvestigation,
   onOpenSourceAnchor,
   onNavigatePlacement,
+  basketCount = 0,
+  onOpenComposer,
 }: SavedInvestigationsViewProps) {
   const queryClient = useQueryClient()
   const activeCorpusRef = useRef(corpusId)
@@ -425,6 +450,16 @@ export function SavedInvestigationsView({
           <BookOpen aria-hidden="true" size={16} />
           <h2>Расследования ({items.length})</h2>
         </div>
+        {onOpenComposer ? (
+          <button
+            type="button"
+            className="primary-btn composer-launch-btn"
+            onClick={onOpenComposer}
+          >
+            <BookmarkPlus aria-hidden="true" size={15} /> Собрать исследование
+            {basketCount > 0 ? ` (${basketCount})` : ''}
+          </button>
+        ) : null}
         {listQuery.isError ? (
           <div className="search-banner error" role="alert">
             Не удалось загрузить список расследований:{' '}

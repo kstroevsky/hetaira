@@ -3407,3 +3407,290 @@ export type SavedInvestigationRefreshResponse = {
   original_investigation_id: string
   diff: SavedInvestigationDiff
 }
+
+export type PortraitTurnCard = {
+  message_id: string
+  revision_id: string
+  conversation_id: string
+  conversation_title: string
+  sender_id: string | null
+  sender_name: string
+  sender_identity_status: 'resolved' | 'unresolved'
+  sent_at: string | null
+  char_count: number
+  is_question: boolean
+  reply_count: number
+  excerpt: string
+  role_note: string | null
+  source_anchor: SourceAnchorRef
+}
+
+export type PortraitExpressedAlignment = {
+  available: boolean
+  agreeing_count: number
+  disagreeing_count: number
+  uncertain_or_repair_count: number
+  total_classified: number
+  unavailable_reason: string | null
+}
+
+export type PortraitComparisonBlock = {
+  result: ComparisonComputedResult
+  limitations: string[]
+}
+
+export type GroupDiscoveryLead = {
+  lead_id: string
+  lens: InterpretationLens
+  title: string
+  summary: string
+  why_worth_checking: string
+  target_view: 'group' | 'participant' | 'pair' | 'idea' | 'source'
+  target_subject_id: string | null
+  source_anchor: SourceAnchorRef | null
+}
+
+export type GroupPortraitResponse = {
+  corpus_id: string
+  snapshot_id: string
+  snapshot_manifest_hash: string
+  archive_min_sent_at: string | null
+  archive_max_sent_at: string | null
+  coverage: {
+    total_messages: number
+    resolved_sender_messages: number
+    unresolved_sender_messages: number
+    resolved_participants_count: number
+    total_corpus_participants_count: number
+    conversations_count: number
+    explicit_replies_in_snapshot: number
+    missing_reply_targets_count: number
+    question_messages_count: number
+    right_censored_messages_count: number
+    censor_window_hours: number
+    continuing_threads_count: number
+    live_group_claims_count: number
+    archive_bounded_note: string
+    unresolved_excluded_note: string
+  }
+  period_comparison: {
+    available: boolean
+    unavailable_reason: string | null
+    split_at: string | null
+    split_strategy: 'explicit' | 'midpoint_messages' | 'unavailable'
+    outcome_definition: string
+    all_participants: PortraitComparisonBlock | null
+    continuing_participants: {
+      available: boolean
+      unavailable_reason: string | null
+      result: ComparisonComputedResult | null
+      limitations: string[]
+    } | null
+    continuing_participants_count: number
+    before_only_participants_count: number
+    after_only_participants_count: number
+    reversals_or_notes: string[]
+  }
+  attention_and_roles: {
+    participants: Array<{
+      participant_id: string
+      display_name: string
+      initials: string
+      messages_sent: number
+      questions_asked: number
+      replies_sent: number
+      replies_received: number
+      distinct_partners: number
+      threads_participated_in: number
+      incoming_reply_rate_confirmed: number | null
+      incoming_reply_rate_upper_bound: number | null
+      messages_with_reply: number
+      unresolved_outcome_messages: number
+    }>
+    total_active_resolved_participants: number
+    unresolved_sender_messages_excluded: number
+  }
+  cultural_and_social_entries: {
+    first_observed_welcomes: Array<{
+      participant_id: string
+      participant_name: string
+      archive_bounded_first_observed: boolean
+      replies_count: number
+      opening_turn: PortraitTurnCard
+      first_reply_turn: PortraitTurnCard
+    }>
+    joint_multi_person_exchanges: Array<{
+      anchor_message_id: string
+      anchor_revision_id: string
+      conversation_id: string
+      conversation_title: string
+      distinct_participants_count: number
+      participant_names: string[]
+      turn_count: number
+      started_at: string | null
+      ended_at: string | null
+      excerpt: string
+      counted_as_single_joint_event: boolean
+      source_anchor: SourceAnchorRef
+    }>
+    unanswered_questions: PortraitTurnCard[]
+  }
+  continuing_threads_preview: ContinuingThreadSummary[]
+  active_pairs_preview: RelationshipPairSummary[]
+  discovery_leads: GroupDiscoveryLead[]
+  live_claims: LiveClaimsResponse
+}
+
+export type ParticipantPartnerRow = {
+  participant_id: string
+  display_name: string
+  initials: string
+  pair_key: string
+  sent_to_partner: number
+  received_from_partner: number
+  questions_to_partner: number
+  questions_from_partner: number
+  total_replies: number
+}
+
+export type ParticipantThreadRow = {
+  thread_key: string
+  thread_id: string
+  title: string
+  version: number
+  debate_category: string | null
+  participant_message_count: number
+  total_thread_messages: number
+}
+
+export type ParticipantPortraitResponse = {
+  corpus_id: string
+  snapshot_id: string
+  snapshot_manifest_hash: string
+  archive_min_sent_at: string | null
+  archive_max_sent_at: string | null
+  participant: {
+    id: string
+    display_name: string
+    initials: string
+  }
+  coverage: {
+    snapshot_total_messages: number
+    snapshot_resolved_messages: number
+    snapshot_unresolved_sender_messages: number
+    participant_messages_count: number
+    first_observed_at: string | null
+    last_observed_at: string | null
+    censor_window_hours: number
+    archive_bounded_note: string
+    available_conversations: Array<{
+      conversation_id: string
+      title: string
+      message_count: number
+    }>
+    available_threads: ParticipantThreadRow[]
+    available_partners: ParticipantPartnerRow[]
+  }
+  outgoing_contributions: {
+    messages_sent: number
+    share_of_resolved_messages: number | null
+    questions_asked: number
+    question_rate: number | null
+    explicit_replies_sent: number
+    unsolicited_or_opening_messages: number
+    substantive_messages_count: number
+    substantive_rate: number | null
+    median_message_chars: number | null
+    distinct_partners_addressed: number
+    conversations_active_in: number
+    group_baseline: {
+      available: boolean
+      other_resolved_messages: number
+      question_rate: number | null
+      substantive_rate: number | null
+      median_message_chars: number | null
+    }
+    representative_turns: PortraitTurnCard[]
+    atypical_or_exception_turns: PortraitTurnCard[]
+  }
+  incoming_reception: {
+    explicit_replies_received: number
+    questions_received_from_others: number
+    distinct_partners_replying: number
+    messages_with_at_least_one_reply: number
+    eligible_messages_for_reply_rate: number
+    right_censored_messages: number
+    unresolved_outcome_messages: number
+    unresolved_sender_replies_received: number
+    incoming_reply_rate_confirmed: number | null
+    incoming_reply_rate_lower_bound: number | null
+    incoming_reply_rate_upper_bound: number | null
+    group_baseline_reply_rate_confirmed: number | null
+    group_baseline_reply_rate_upper_bound: number | null
+    expressed_alignment_received: PortraitExpressedAlignment
+    incoming_examples: Array<{
+      is_incoming_question: boolean
+      target_turn: PortraitTurnCard
+      incoming_turn: PortraitTurnCard
+    }>
+    unacknowledged_examples: PortraitTurnCard[]
+  }
+  top_partners: ParticipantPartnerRow[]
+  top_threads: ParticipantThreadRow[]
+  live_claims: LiveClaimsResponse
+}
+
+export type ParticipantSliceDimension = 'period' | 'partner' | 'topic' | 'purpose'
+
+export type ParticipantSliceSummary = {
+  label: string
+  eligible_messages: number
+  sparse_warning: boolean
+  questions_count: number
+  question_rate: number | null
+  substantive_count: number
+  substantive_rate: number | null
+  median_chars: number | null
+  replies_sent_count: number
+  confirmed_replied_to: number
+  unresolved_replied_to: number
+  reply_rate_confirmed: number | null
+  reply_rate_lower_bound: number | null
+  reply_rate_upper_bound: number | null
+  expressed_alignment: PortraitExpressedAlignment
+  representative_turns: PortraitTurnCard[]
+  complicating_turns: PortraitTurnCard[]
+}
+
+export type ParticipantSliceCompareResponse = {
+  corpus_id: string
+  snapshot_id: string
+  participant: {
+    id: string
+    display_name: string
+    initials: string
+  }
+  dimension: ParticipantSliceDimension
+  slice_a_param: string | null
+  slice_b_param: string | null
+  split_at: string | null
+  outcome_definition: string
+  slice_a: ParticipantSliceSummary
+  slice_b: ParticipantSliceSummary
+  comparison_available: boolean
+  comparison_unavailable_reason: string | null
+  reply_rate_comparison: PortraitComparisonBlock | null
+  caveats: string[]
+}
+
+export type EvidenceBasketItem = {
+  corpus_id: string
+  snapshot_id: string
+  message_id: string
+  revision_id: string
+  sender_name: string
+  sent_at: string | null
+  excerpt: string
+  role: 'support' | 'exception' | 'context'
+  rationale: string
+}

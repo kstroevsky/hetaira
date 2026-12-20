@@ -15,6 +15,7 @@ import {
 import type {
   ArchiveSearchHit,
   ArchiveSearchResponse,
+  EvidenceBasketItem,
   InterpretationLens,
   Microscope,
   SavedInvestigationRead,
@@ -43,7 +44,9 @@ import { AnnotationWorkbench } from './components/AnnotationWorkbench'
 import { ArchiveSearchPanel } from './components/ArchiveSearchPanel'
 import { ConversationGraphWorkbench } from './components/ConversationGraphWorkbench'
 import { EvidenceChain } from './components/EvidenceChain'
+import { GroupPortraitPanel } from './components/GroupPortraitPanel'
 import { ImportDialog } from './components/ImportDialog'
+import { InvestigationComposerModal } from './components/InvestigationComposerModal'
 import {
   GroupLiveFindingsStrip,
   PeopleInvestigationsView,
@@ -254,6 +257,8 @@ function AppWorkspace() {
   const [activeSourceLink, setActiveSourceLink] = useState<SourceDeepLink | null>(initialDeepLink)
   const [query, setQuery] = useState('')
   const [importOpen, setImportOpen] = useState(false)
+  const [composerOpen, setComposerOpen] = useState(false)
+  const [evidenceBasket, setEvidenceBasket] = useState<EvidenceBasketItem[]>([])
 
   // Editable filter draft vs committed/submitted search scope (keeps pagination & Back consistent).
   const [filtersOpen, setFiltersOpen] = useState(false)
@@ -309,7 +314,7 @@ function AppWorkspace() {
     queryKey: ['archive-search-facets', corpusId, searchSnapshotId],
     queryFn: ({ signal }) =>
       fetchArchiveSearchFacets(corpusId, searchSnapshotId || undefined, signal),
-    enabled: Boolean(corpusId && (filtersOpen || searchActive)),
+    enabled: Boolean(corpusId && (filtersOpen || searchActive || composerOpen)),
   })
 
   const scopedSourceQuery = useQuery({
@@ -636,6 +641,62 @@ function AppWorkspace() {
       searchAbortRef.current?.abort()
     }
   }, [])
+
+  // Close composer and drop cross-corpus basket items whenever active corpus changes.
+  useEffect(() => {
+    setComposerOpen(false)
+    setEvidenceBasket((prev) => prev.filter((item) => item.corpus_id === corpusId))
+  }, [corpusId])
+
+  const handlePinEvidence = useCallback((item: EvidenceBasketItem) => {
+    setEvidenceBasket((prev) => {
+      const sameCorpus = prev.filter((existing) => existing.corpus_id === item.corpus_id)
+      const exists = sameCorpus.some(
+        (existing) =>
+          existing.snapshot_id === item.snapshot_id &&
+          existing.message_id === item.message_id &&
+          existing.revision_id === item.revision_id,
+      )
+      if (exists) return sameCorpus
+      return [...sameCorpus, item]
+    })
+  }, [])
+
+  const handleUpdateBasketItem = useCallback(
+    (
+      snapshotId: string,
+      messageId: string,
+      revisionId: string,
+      patch: Partial<Pick<EvidenceBasketItem, 'role' | 'rationale'>>,
+    ) => {
+      setEvidenceBasket((prev) =>
+        prev.map((item) =>
+          item.snapshot_id === snapshotId &&
+          item.message_id === messageId &&
+          item.revision_id === revisionId
+            ? { ...item, ...patch }
+            : item,
+        ),
+      )
+    },
+    [],
+  )
+
+  const handleRemoveBasketItem = useCallback(
+    (snapshotId: string, messageId: string, revisionId: string) => {
+      setEvidenceBasket((prev) =>
+        prev.filter(
+          (item) =>
+            !(
+              item.snapshot_id === snapshotId &&
+              item.message_id === messageId &&
+              item.revision_id === revisionId
+            ),
+        ),
+      )
+    },
+    [],
+  )
 
   const executeArchiveSearch = useCallback(
     async (options: {
@@ -1062,14 +1123,38 @@ function AppWorkspace() {
           </div>
         ) : null}
         <div className="snapshot-strip" aria-label="Активный снимок корпуса">
-          Снимок {workspaceQuery.data.overview.snapshot_id.slice(0, 8)} · manifest{' '}
-          {workspaceQuery.data.overview.snapshot_manifest_hash.slice(0, 12)}…
+          <span>
+            Снимок {workspaceQuery.data.overview.snapshot_id.slice(0, 8)} · manifest{' '}
+            {workspaceQuery.data.overview.snapshot_manifest_hash.slice(0, 12)}…
+          </span>
+          {evidenceBasket.filter((item) => item.corpus_id === corpus.id).length > 0 ? (
+            <button
+              type="button"
+              className="basket-strip-btn"
+              onClick={() => setComposerOpen(true)}
+            >
+              Корзина доказательств (
+              {evidenceBasket.filter((item) => item.corpus_id === corpus.id).length}) · Собрать
+              исследование
+            </button>
+          ) : null}
         </div>
         {activeNav === 'Обзор' ? (
           <div className="overview-with-findings">
-            <ObservatoryOverview
+            <GroupPortraitPanel
               corpusId={corpus.id}
-              onOpenEvidence={openEvidence}
+              snapshotId={activeSnapshotId || undefined}
+              lens={selectedLens}
+              onLensChange={(nextLens) => {
+                setSelectedLens(nextLens)
+                writeInvestigationViewToHistory(
+                  { view: 'group', corpus: corpus.id, lens: nextLens },
+                  true,
+                )
+              }}
+              onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
+              onNavigatePlacement={handleNavigatePlacement}
+              onPinEvidence={handlePinEvidence}
             />
             <GroupLiveFindingsStrip
               corpusId={corpus.id}
@@ -1085,10 +1170,15 @@ function AppWorkspace() {
               onNavigatePlacement={handleNavigatePlacement}
               onOpenSavedInvestigation={handleOpenSavedInvestigation}
             />
+            <ObservatoryOverview
+              corpusId={corpus.id}
+              onOpenEvidence={openEvidence}
+            />
           </div>
         ) : activeNav === 'Участники' ? (
           <PeopleInvestigationsView
             corpusId={corpus.id}
+            snapshotId={activeSnapshotId || undefined}
             selectedSubjectId={selectedPeopleSubjectId}
             lens={selectedLens}
             onSelectSubject={(subjectId) => {
@@ -1113,6 +1203,7 @@ function AppWorkspace() {
             onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
             onNavigatePlacement={handleNavigatePlacement}
             onOpenSavedInvestigation={handleOpenSavedInvestigation}
+            onPinEvidence={handlePinEvidence}
           />
         ) : activeNav === 'Отношения' ? (
           <RelationshipAtlasView
@@ -1216,6 +1307,8 @@ function AppWorkspace() {
             }}
             onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
             onNavigatePlacement={handleNavigatePlacement}
+            basketCount={evidenceBasket.filter((item) => item.corpus_id === corpus.id).length}
+            onOpenComposer={() => setComposerOpen(true)}
           />
         ) : activeNav === 'Разметка' ? (
           <AnnotationWorkbench
@@ -1259,6 +1352,7 @@ function AppWorkspace() {
           <main className="workspace-grid">
             {searchActive ? (
               <ArchiveSearchPanel
+                corpusId={corpus.id}
                 snapshotId={searchSnapshotId}
                 activeWorkspaceSnapshotId={activeSnapshotId}
                 facets={facetsQuery.data}
@@ -1323,6 +1417,7 @@ function AppWorkspace() {
                   })
                 }}
                 onSelectHit={handleSelectSearchHit}
+                onPinEvidence={handlePinEvidence}
                 onCloseSearch={() => {
                   searchAbortRef.current?.abort()
                   searchAbortRef.current = null
@@ -1357,6 +1452,7 @@ function AppWorkspace() {
                   error={scopedSourceQuery.error instanceof Error ? scopedSourceQuery.error : null}
                   activeLink={activeSourceLink}
                   onSelectTurn={handleSelectSourceTurn}
+                  onPinEvidence={handlePinEvidence}
                   onClose={() => {
                     const sourceValid =
                       !scopedSourceQuery.isError && !activeSourceLink.invalidSpanReason
@@ -1452,6 +1548,30 @@ function AppWorkspace() {
         onClose={() => setImportOpen(false)}
         onSubmit={async (platform, file) => {
           await importMutation.mutateAsync({ platform, file })
+        }}
+      />
+      <InvestigationComposerModal
+        key={corpus.id}
+        open={composerOpen}
+        corpusId={corpus.id}
+        activeSnapshotId={activeSnapshotId}
+        participants={
+          (facetsQuery.data?.participants ?? []).map((p) => ({
+            id: p.id,
+            display_name: p.display_name,
+          }))
+        }
+        items={evidenceBasket}
+        onUpdateItem={handleUpdateBasketItem}
+        onRemoveItem={handleRemoveBasketItem}
+        onClearBasket={() => setEvidenceBasket([])}
+        onClose={() => setComposerOpen(false)}
+        onCreatedInvestigation={(saved, targetView, subjectId, createdLens) => {
+          if (saved) {
+            handleOpenSavedInvestigation(saved)
+          } else {
+            handleNavigatePlacement(targetView, subjectId, createdLens)
+          }
         }}
       />
     </div>

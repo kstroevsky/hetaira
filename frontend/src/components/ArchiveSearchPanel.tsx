@@ -1,10 +1,11 @@
-import { AlertTriangle, ArrowDown, RefreshCw, RotateCcw } from 'lucide-react'
+import { AlertTriangle, ArrowDown, BookmarkPlus, RefreshCw, RotateCcw } from 'lucide-react'
 
 import type {
   ArchiveSearchFacets,
   ArchiveSearchHit,
   ArchiveSearchMode,
   ArchiveSearchResponse,
+  EvidenceBasketItem,
 } from '../api/types'
 import {
   type ArchiveSearchFilterDraft,
@@ -12,6 +13,7 @@ import {
 } from '../archiveSearchState'
 
 type ArchiveSearchPanelProps = {
+  corpusId?: string
   snapshotId: string
   activeWorkspaceSnapshotId: string
   facets?: ArchiveSearchFacets
@@ -35,6 +37,7 @@ type ArchiveSearchPanelProps = {
   onRestartSearch: () => void
   onLoadMore: () => void
   onSelectHit: (hit: ArchiveSearchHit) => void
+  onPinEvidence?: (item: EvidenceBasketItem) => void
   onCloseSearch: () => void
 }
 
@@ -71,6 +74,7 @@ function HighlightedHitText({ hit }: { hit: ArchiveSearchHit }) {
 }
 
 export function ArchiveSearchPanel({
+  corpusId,
   snapshotId,
   activeWorkspaceSnapshotId,
   facets,
@@ -94,6 +98,7 @@ export function ArchiveSearchPanel({
   onRestartSearch,
   onLoadMore,
   onSelectHit,
+  onPinEvidence,
   onCloseSearch,
 }: ArchiveSearchPanelProps) {
   const hasInvertedDates = Boolean(
@@ -357,35 +362,57 @@ export function ArchiveSearchPanel({
         ) : null}
 
         {hits.map((hit, index) => (
-          <button
-            type="button"
-            key={`${hit.message_id}:${hit.revision_id}`}
-            className={
-              hit.message_id === selectedMessageId &&
-              (!selectedRevisionId || hit.revision_id === selectedRevisionId)
-                ? 'message-row selected'
-                : 'message-row'
-            }
-            onClick={() => onSelectHit(hit)}
-          >
-            <time>{dateTimeFormatter.format(new Date(hit.sent_at))}</time>
-            <div className={`avatar ${avatarColors[index % avatarColors.length]}`}>
-              {hit.sender_initials}
-            </div>
-            <div className="message-body">
-              <div className="message-author">
-                <strong>{hit.sender_name}</strong>
-                {hit.sender_identity_status === 'unresolved' ? (
-                  <span className="identity-chip unresolved">неустановлен</span>
-                ) : hit.sender_identity_status === 'service' ? (
-                  <span className="identity-chip service">система</span>
-                ) : null}
-                {hit.exact_match ? <span className="exact-chip">точное</span> : null}
-                <span className="revision-chip">rev {hit.revision_id.slice(0, 8)}</span>
+          <div className="search-hit-row-wrap" key={`${hit.message_id}:${hit.revision_id}`}>
+            <button
+              type="button"
+              className={
+                hit.message_id === selectedMessageId &&
+                (!selectedRevisionId || hit.revision_id === selectedRevisionId)
+                  ? 'message-row selected'
+                  : 'message-row'
+              }
+              onClick={() => onSelectHit(hit)}
+            >
+              <time>{dateTimeFormatter.format(new Date(hit.sent_at))}</time>
+              <div className={`avatar ${avatarColors[index % avatarColors.length]}`}>
+                {hit.sender_initials}
               </div>
-              <HighlightedHitText hit={hit} />
-            </div>
-          </button>
+              <div className="message-body">
+                <div className="message-author">
+                  <strong>{hit.sender_name}</strong>
+                  {hit.sender_identity_status === 'unresolved' ? (
+                    <span className="identity-chip unresolved">неустановлен</span>
+                  ) : hit.sender_identity_status === 'service' ? (
+                    <span className="identity-chip service">система</span>
+                  ) : null}
+                  {hit.exact_match ? <span className="exact-chip">точное</span> : null}
+                  <span className="revision-chip">rev {hit.revision_id.slice(0, 8)}</span>
+                </div>
+                <HighlightedHitText hit={hit} />
+              </div>
+            </button>
+            {onPinEvidence && corpusId && resolvedSnapshotId ? (
+              <button
+                type="button"
+                className="pin-evidence-btn search-hit-pin-btn"
+                onClick={() =>
+                  onPinEvidence({
+                    corpus_id: corpusId,
+                    snapshot_id: resolvedSnapshotId,
+                    message_id: hit.message_id,
+                    revision_id: hit.revision_id,
+                    sender_name: hit.sender_name,
+                    sent_at: hit.sent_at,
+                    excerpt: hit.text.slice(0, 260),
+                    role: 'support',
+                    rationale: '',
+                  })
+                }
+              >
+                <BookmarkPlus aria-hidden="true" size={13} /> В доказательства
+              </button>
+            ) : null}
+          </div>
         ))}
       </div>
 
