@@ -75,8 +75,16 @@ export function InvestigationComposerModal({
   onCreatedInvestigation,
 }: InvestigationComposerModalProps) {
   const queryClient = useQueryClient()
+  const mountedRef = useRef(true)
   const activeCorpusRef = useRef(corpusId)
   activeCorpusRef.current = corpusId
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const [title, setTitle] = useState('')
   const [question, setQuestion] = useState('')
@@ -115,18 +123,6 @@ export function InvestigationComposerModal({
     interpretationRevisionId: null,
     saveIdempotencyKey: null,
   })
-
-  // Close modal on Escape key
-  useEffect(() => {
-    if (!open) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, onClose])
 
   const submitError =
     submitErrorState?.corpusId === corpusId ? submitErrorState.message : null
@@ -327,7 +323,7 @@ export function InvestigationComposerModal({
         saveIdempotencyKey: null,
       }
       await invalidateAllViews(vars.corpusId)
-      if (activeCorpusRef.current !== vars.corpusId) {
+      if (!mountedRef.current || activeCorpusRef.current !== vars.corpusId) {
         return
       }
       setSubmitErrorState(null)
@@ -342,6 +338,9 @@ export function InvestigationComposerModal({
       onCreatedInvestigation(saved, vars.subjectType, vars.subjectId, vars.lens)
     },
     onError: (err, vars) => {
+      if (!mountedRef.current || activeCorpusRef.current !== vars.corpusId) {
+        return
+      }
       setSubmitErrorState({
         corpusId: vars.corpusId,
         message: err instanceof Error ? err.message : String(err),
@@ -349,8 +348,25 @@ export function InvestigationComposerModal({
     },
   })
 
+  // Close modal on Escape key only when no publish request is in flight.
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !publishMutation.isPending) {
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open, publishMutation.isPending, onClose])
+
   if (!open) {
     return null
+  }
+
+  const safeClose = () => {
+    if (publishMutation.isPending) return
+    onClose()
   }
 
   // Strictly validate participant IDs against current corpus roster so stale IDs never slip in.
@@ -420,7 +436,7 @@ export function InvestigationComposerModal({
       aria-label="Собрать исследование из доказательств"
       onClick={(event) => {
         if (event.target === event.currentTarget) {
-          onClose()
+          safeClose()
         }
       }}
     >
@@ -433,8 +449,9 @@ export function InvestigationComposerModal({
           <button
             type="button"
             className="secondary-btn"
+            disabled={publishMutation.isPending}
             aria-label="Закрыть конструктор исследования"
-            onClick={onClose}
+            onClick={safeClose}
           >
             <X aria-hidden="true" size={16} /> Закрыть
           </button>
@@ -465,7 +482,12 @@ export function InvestigationComposerModal({
                   </>
                 ) : null}
               </strong>
-              <button type="button" className="link-inline" onClick={onClearBasket}>
+              <button
+                type="button"
+                className="link-inline"
+                disabled={publishMutation.isPending}
+                onClick={onClearBasket}
+              >
                 Очистить корзину
               </button>
             </div>
@@ -480,6 +502,7 @@ export function InvestigationComposerModal({
                   <span className="revision-chip">rev {item.revision_id.slice(0, 8)}</span>
                   <select
                     aria-label={`Роль доказательства ${item.message_id} (${item.snapshot_id.slice(0, 8)})`}
+                    disabled={publishMutation.isPending}
                     value={item.role}
                     onChange={(e) =>
                       onUpdateItem(item.snapshot_id, item.message_id, item.revision_id, {
@@ -494,6 +517,7 @@ export function InvestigationComposerModal({
                   <button
                     type="button"
                     className="link-inline"
+                    disabled={publishMutation.isPending}
                     aria-label={`Удалить доказательство ${item.message_id} (${item.snapshot_id.slice(0, 8)})`}
                     onClick={() =>
                       onRemoveItem(item.snapshot_id, item.message_id, item.revision_id)
@@ -505,6 +529,7 @@ export function InvestigationComposerModal({
                 <p className="composer-basket-excerpt">{item.excerpt}</p>
                 <input
                   type="text"
+                  disabled={publishMutation.isPending}
                   aria-label={`Пояснение к доказательству ${item.message_id} (${item.snapshot_id.slice(0, 8)})`}
                   placeholder="Почему эта реплика важна (необязательно)"
                   value={item.rationale}
@@ -708,7 +733,12 @@ export function InvestigationComposerModal({
           ) : null}
 
           <div className="composer-form-actions">
-            <button type="button" className="secondary-btn" onClick={onClose}>
+            <button
+              type="button"
+              className="secondary-btn"
+              disabled={publishMutation.isPending}
+              onClick={safeClose}
+            >
               Отмена
             </button>
             <button type="submit" className="primary-btn" disabled={!canSubmit}>

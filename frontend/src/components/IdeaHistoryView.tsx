@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Clock, ExternalLink, GitBranch, Lightbulb, X } from 'lucide-react'
+import { Check, Clock, ExternalLink, GitBranch, Lightbulb, Plus, X } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 
 import {
@@ -74,6 +74,8 @@ function formatGapHours(hours: number | null): string {
 type IdeaHistoryViewProps = {
   corpusId: string
   snapshotId?: string
+  activeWorkspaceSnapshotId?: string
+  onResetToActiveSnapshot?: () => void
   selectedIdeaKey: string
   selectedVersion: number | null
   lens: InterpretationLens | ''
@@ -86,11 +88,15 @@ type IdeaHistoryViewProps = {
     lens: InterpretationLens | '',
   ) => void
   onOpenSavedInvestigation: (investigation: SavedInvestigationRead) => void
+  basketCount?: number
+  onOpenThreadComposer?: () => void
 }
 
 export function IdeaHistoryView({
   corpusId,
   snapshotId,
+  activeWorkspaceSnapshotId,
+  onResetToActiveSnapshot,
   selectedIdeaKey,
   selectedVersion,
   lens,
@@ -99,6 +105,8 @@ export function IdeaHistoryView({
   onOpenSourceAnchor,
   onNavigatePlacement,
   onOpenSavedInvestigation,
+  basketCount = 0,
+  onOpenThreadComposer,
 }: IdeaHistoryViewProps) {
   const queryClient = useQueryClient()
   const activeCorpusRef = useRef(corpusId)
@@ -124,17 +132,23 @@ export function IdeaHistoryView({
     return threads[0]?.thread_key || ''
   }, [listQuery.isSuccess, selectedIdeaKey, threads])
 
-  const errorScope = `${corpusId}:${effectiveKey}:${selectedVersion ?? 'latest'}`
+  const selectedThread = useMemo(
+    () => threads.find((t) => t.thread_key === effectiveKey) ?? null,
+    [threads, effectiveKey],
+  )
+  const effectiveVersion = selectedVersion ?? selectedThread?.version ?? null
+
+  const errorScope = `${corpusId}:${effectiveKey}:${effectiveVersion ?? 'latest'}`
   const reviewError = reviewErrorState?.scope === errorScope ? reviewErrorState.message : null
 
   const detailQuery = useQuery({
-    queryKey: ['idea-history', corpusId, effectiveKey, selectedVersion ?? 'latest', lens],
+    queryKey: ['idea-history', corpusId, effectiveKey, effectiveVersion ?? 'latest', lens],
     queryFn: ({ signal }) =>
       fetchIdeaHistory(
         corpusId,
         effectiveKey,
         {
-          version: selectedVersion ?? undefined,
+          version: effectiveVersion ?? undefined,
           lens: lens || undefined,
         },
         signal,
@@ -195,6 +209,34 @@ export function IdeaHistoryView({
           <Lightbulb aria-hidden="true" size={16} />
           <h2>Идеи и споры ({threads.length})</h2>
         </div>
+        {snapshotId &&
+        activeWorkspaceSnapshotId &&
+        snapshotId !== activeWorkspaceSnapshotId ? (
+          <div className="search-banner info" role="status">
+            <span>
+              Исторический снимок <code>{snapshotId.slice(0, 8)}</code>
+            </span>
+            {onResetToActiveSnapshot ? (
+              <button
+                type="button"
+                className="link-inline"
+                onClick={onResetToActiveSnapshot}
+              >
+                К текущему снимку
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {onOpenThreadComposer ? (
+          <button
+            type="button"
+            className="primary-btn composer-launch-btn"
+            onClick={onOpenThreadComposer}
+          >
+            <Plus aria-hidden="true" size={14} /> Собрать ветку спора
+            {basketCount > 0 ? ` (${basketCount})` : ''}
+          </button>
+        ) : null}
         {listQuery.isError ? (
           <div className="search-banner error" role="alert">
             Не удалось загрузить список веток:{' '}

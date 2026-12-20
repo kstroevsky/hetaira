@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ArchiveSearchRestartError,
   fetchArchiveSearchFacets,
+  fetchContinuingThreads,
   fetchCorpora,
   fetchMicroscope,
   fetchScopedMicroscope,
@@ -11,11 +12,13 @@ import {
   fetchWorkspace,
   searchArchive,
   uploadExport,
+  uploadMergedExports,
 } from './api/client'
 import type {
   ArchiveSearchHit,
   ArchiveSearchResponse,
   EvidenceBasketItem,
+  ImportPlatform,
   InterpretationLens,
   Microscope,
   SavedInvestigationRead,
@@ -47,6 +50,7 @@ import { EvidenceChain } from './components/EvidenceChain'
 import { GroupPortraitPanel } from './components/GroupPortraitPanel'
 import { ImportDialog } from './components/ImportDialog'
 import { InvestigationComposerModal } from './components/InvestigationComposerModal'
+import { ThreadComposerModal } from './components/ThreadComposerModal'
 import {
   GroupLiveFindingsStrip,
   PeopleInvestigationsView,
@@ -94,6 +98,7 @@ const INVESTIGATION_VIEW_PARAMS = [
   'topic',
   'idea',
   'version',
+  'idea_snapshot',
 ] as const
 
 type InvestigationViewName = 'group' | 'people' | 'relationships' | 'ideas' | 'investigations' | ''
@@ -108,6 +113,7 @@ function readInvestigationViewFromLocation(): {
   topic: string
   idea: string
   version: number | null
+  ideaSnapshot: string
 } {
   const params = new URLSearchParams(window.location.search)
   const rawView = params.get('view')
@@ -132,7 +138,8 @@ function readInvestigationViewFromLocation(): {
   const rawVersion = params.get('version')
   const parsedVersion = rawVersion && /^\d+$/.test(rawVersion) ? Number.parseInt(rawVersion, 10) : null
   const version = parsedVersion && parsedVersion >= 1 ? parsedVersion : null
-  return { view, corpus, subject, lens, investigation, pair, topic, idea, version }
+  const ideaSnapshot = params.get('idea_snapshot') ?? ''
+  return { view, corpus, subject, lens, investigation, pair, topic, idea, version, ideaSnapshot }
 }
 
 function stripInvestigationViewParamsInPlace(keepCorpus = false) {
@@ -163,6 +170,7 @@ function writeInvestigationViewToHistory(
     topic?: string
     idea?: string
     version?: number | null
+    ideaSnapshot?: string
   },
   replace = false,
 ) {
@@ -190,6 +198,7 @@ function writeInvestigationViewToHistory(
   if (params.view === 'ideas') {
     if (params.idea) url.searchParams.set('idea', params.idea)
     if (params.version && params.version >= 1) url.searchParams.set('version', String(params.version))
+    if (params.ideaSnapshot) url.searchParams.set('idea_snapshot', params.ideaSnapshot)
   }
   if (
     (params.view === 'people' ||
@@ -245,6 +254,9 @@ function AppWorkspace() {
   const [selectedIdeaVersion, setSelectedIdeaVersion] = useState<number | null>(
     initialInvView.version,
   )
+  const [selectedIdeaSnapshotId, setSelectedIdeaSnapshotId] = useState(
+    initialInvView.ideaSnapshot,
+  )
   const [selectedLens, setSelectedLens] = useState<InterpretationLens | ''>(initialInvView.lens)
   const [selectedInvestigationId, setSelectedInvestigationId] = useState(
     initialInvView.investigation,
@@ -258,6 +270,7 @@ function AppWorkspace() {
   const [query, setQuery] = useState('')
   const [importOpen, setImportOpen] = useState(false)
   const [composerOpen, setComposerOpen] = useState(false)
+  const [threadComposerOpen, setThreadComposerOpen] = useState(false)
   const [evidenceBasket, setEvidenceBasket] = useState<EvidenceBasketItem[]>([])
 
   // Editable filter draft vs committed/submitted search scope (keeps pagination & Back consistent).
@@ -317,6 +330,23 @@ function AppWorkspace() {
     enabled: Boolean(corpusId && (filtersOpen || searchActive || composerOpen)),
   })
 
+  const corpusBasketSnapshots = Array.from(
+    new Set(
+      evidenceBasket
+        .filter((item) => item.corpus_id === corpusId)
+        .map((item) => item.snapshot_id),
+    ),
+  )
+  const threadComposerSnapshotId =
+    corpusBasketSnapshots.length === 1 ? corpusBasketSnapshots[0] : activeSnapshotId
+
+  const composerThreadsQuery = useQuery({
+    queryKey: ['continuing-threads', corpusId, threadComposerSnapshotId],
+    queryFn: ({ signal }) =>
+      fetchContinuingThreads(corpusId, threadComposerSnapshotId || undefined, signal),
+    enabled: Boolean(corpusId && threadComposerOpen && corpusBasketSnapshots.length <= 1),
+  })
+
   const scopedSourceQuery = useQuery({
     queryKey: [
       'scoped-source',
@@ -374,20 +404,55 @@ function AppWorkspace() {
     enabled: Boolean(effectiveMessageId && !activeSourceLink?.invalidSpanReason),
   })
 
+  const invalidateAfterImport = useCallback(
+    async (targetCorpusId: string) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['workspace', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['corpora'] }),
+        queryClient.invalidateQueries({ queryKey: ['archive-search-facets', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['group-portrait', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['participant-portrait', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['participant-slice-compare', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['relationship-pairs', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['continuing-threads', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['idea-history', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['live-claims', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['saved-investigations', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['saved-investigation', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['saved-investigation-diff', targetCorpusId] }),
+      ])
+    },
+    [queryClient],
+  )
+
   const importMutation = useMutation({
     mutationFn: ({
+      targetCorpusId,
       platform,
       file,
     }: {
-      platform: 'telegram' | 'whatsapp'
+      targetCorpusId: string
+      platform: ImportPlatform
       file: File
-    }) => uploadExport(corpusId, platform, file),
-    onSuccess: async () => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['workspace', corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['corpora'] }),
-        queryClient.invalidateQueries({ queryKey: ['archive-search-facets', corpusId] }),
-      ])
+    }) => uploadExport(targetCorpusId, platform, file),
+    onSuccess: async (_res, vars) => {
+      await invalidateAfterImport(vars.targetCorpusId)
+    },
+  })
+
+  const mergeImportMutation = useMutation({
+    mutationFn: ({
+      targetCorpusId,
+      files,
+      options,
+    }: {
+      targetCorpusId: string
+      files: File[]
+      options: { platform: 'auto' | 'telegram' | 'telegram_html'; preserveInputOrder: boolean }
+    }) => uploadMergedExports(targetCorpusId, files, options),
+    onSuccess: async (_res, vars) => {
+      await invalidateAfterImport(vars.targetCorpusId)
     },
   })
 
@@ -453,6 +518,7 @@ function AppWorkspace() {
           setSelectedPairTopic('')
           setSelectedIdeaKey('')
           setSelectedIdeaVersion(null)
+          setSelectedIdeaSnapshotId('')
           setSelectedInvestigationId('')
         } else if (invView.view === 'relationships') {
           setActiveNav('Отношения')
@@ -462,11 +528,13 @@ function AppWorkspace() {
           setSelectedPeopleSubjectId('')
           setSelectedIdeaKey('')
           setSelectedIdeaVersion(null)
+          setSelectedIdeaSnapshotId('')
           setSelectedInvestigationId('')
         } else if (invView.view === 'ideas') {
           setActiveNav('Идеи и споры')
           setSelectedIdeaKey(invView.idea)
           setSelectedIdeaVersion(invView.version)
+          setSelectedIdeaSnapshotId(invView.ideaSnapshot)
           setSelectedLens(invView.lens)
           setSelectedPeopleSubjectId('')
           setSelectedPairKey('')
@@ -480,6 +548,7 @@ function AppWorkspace() {
           setSelectedPairTopic('')
           setSelectedIdeaKey('')
           setSelectedIdeaVersion(null)
+          setSelectedIdeaSnapshotId('')
           setSelectedLens('')
         } else if (invView.view === 'group') {
           setActiveNav('Обзор')
@@ -489,6 +558,7 @@ function AppWorkspace() {
           setSelectedPairTopic('')
           setSelectedIdeaKey('')
           setSelectedIdeaVersion(null)
+          setSelectedIdeaSnapshotId('')
           setSelectedInvestigationId('')
         } else {
           setActiveNav('Обзор')
@@ -497,6 +567,7 @@ function AppWorkspace() {
           setSelectedPairTopic('')
           setSelectedIdeaKey('')
           setSelectedIdeaVersion(null)
+          setSelectedIdeaSnapshotId('')
           setSelectedLens('')
           setSelectedInvestigationId('')
         }
@@ -512,6 +583,7 @@ function AppWorkspace() {
             setSelectedPairTopic('')
             setSelectedIdeaKey('')
             setSelectedIdeaVersion(null)
+            setSelectedIdeaSnapshotId('')
             setSelectedLens('')
             setSelectedInvestigationId('')
             setRequestedCorpusId(deepLink.corpusId)
@@ -543,6 +615,7 @@ function AppWorkspace() {
             setSelectedPairTopic('')
             setSelectedIdeaKey('')
             setSelectedIdeaVersion(null)
+            setSelectedIdeaSnapshotId('')
             setSelectedLens('')
             setSelectedInvestigationId('')
             setRequestedCorpusId(deepLink.corpusId)
@@ -572,6 +645,7 @@ function AppWorkspace() {
           setSelectedPairTopic('')
           setSelectedIdeaKey('')
           setSelectedIdeaVersion(null)
+          setSelectedIdeaSnapshotId('')
           setSelectedLens('')
           setSelectedInvestigationId('')
           setRequestedCorpusId(record.corpusId)
@@ -608,6 +682,7 @@ function AppWorkspace() {
           setSelectedPairTopic('')
           setSelectedIdeaKey('')
           setSelectedIdeaVersion(null)
+          setSelectedIdeaSnapshotId('')
           setSelectedLens('')
           setSelectedInvestigationId('')
           setRequestedCorpusId(deepLink.corpusId)
@@ -642,9 +717,11 @@ function AppWorkspace() {
     }
   }, [])
 
-  // Close composer and drop cross-corpus basket items whenever active corpus changes.
+  // Close modals and drop cross-corpus basket items whenever active corpus changes.
   useEffect(() => {
+    setImportOpen(false)
     setComposerOpen(false)
+    setThreadComposerOpen(false)
     setEvidenceBasket((prev) => prev.filter((item) => item.corpus_id === corpusId))
   }, [corpusId])
 
@@ -915,6 +992,7 @@ function AppWorkspace() {
       const nextIdea = subjectId ?? ''
       setSelectedIdeaKey(nextIdea)
       setSelectedIdeaVersion(null)
+      setSelectedIdeaSnapshotId('')
       setSelectedLens(lens)
       setActiveNav('Идеи и споры')
       writeInvestigationViewToHistory(
@@ -1036,6 +1114,7 @@ function AppWorkspace() {
                 corpus: corpus.id,
                 idea: selectedIdeaKey,
                 version: selectedIdeaVersion,
+                ideaSnapshot: selectedIdeaSnapshotId,
                 lens: selectedLens,
               },
               false,
@@ -1073,6 +1152,7 @@ function AppWorkspace() {
             setSelectedPairTopic('')
             setSelectedIdeaKey('')
             setSelectedIdeaVersion(null)
+            setSelectedIdeaSnapshotId('')
             setSelectedLens('')
             setSelectedInvestigationId('')
             if (activeNav === 'Участники') {
@@ -1128,15 +1208,24 @@ function AppWorkspace() {
             {workspaceQuery.data.overview.snapshot_manifest_hash.slice(0, 12)}…
           </span>
           {evidenceBasket.filter((item) => item.corpus_id === corpus.id).length > 0 ? (
-            <button
-              type="button"
-              className="basket-strip-btn"
-              onClick={() => setComposerOpen(true)}
-            >
-              Корзина доказательств (
-              {evidenceBasket.filter((item) => item.corpus_id === corpus.id).length}) · Собрать
-              исследование
-            </button>
+            <div className="basket-strip-actions">
+              <button
+                type="button"
+                className="basket-strip-btn"
+                onClick={() => setComposerOpen(true)}
+              >
+                Корзина доказательств (
+                {evidenceBasket.filter((item) => item.corpus_id === corpus.id).length}) · Собрать
+                исследование
+              </button>
+              <button
+                type="button"
+                className="basket-strip-btn"
+                onClick={() => setThreadComposerOpen(true)}
+              >
+                Собрать ветку спора
+              </button>
+            </div>
           ) : null}
         </div>
         {activeNav === 'Обзор' ? (
@@ -1257,7 +1346,17 @@ function AppWorkspace() {
         ) : activeNav === 'Идеи и споры' ? (
           <IdeaHistoryView
             corpusId={corpus.id}
-            snapshotId={activeSnapshotId || undefined}
+            snapshotId={selectedIdeaSnapshotId || activeSnapshotId || undefined}
+            activeWorkspaceSnapshotId={activeSnapshotId || undefined}
+            onResetToActiveSnapshot={() => {
+              setSelectedIdeaSnapshotId('')
+              setSelectedIdeaKey('')
+              setSelectedIdeaVersion(null)
+              writeInvestigationViewToHistory(
+                { view: 'ideas', corpus: corpus.id, lens: selectedLens },
+                false,
+              )
+            }}
             selectedIdeaKey={selectedIdeaKey}
             selectedVersion={selectedIdeaVersion}
             lens={selectedLens}
@@ -1270,6 +1369,7 @@ function AppWorkspace() {
                   corpus: corpus.id,
                   idea: threadKey,
                   version: nextVersion ?? null,
+                  ideaSnapshot: selectedIdeaSnapshotId,
                   lens: selectedLens,
                 },
                 false,
@@ -1285,6 +1385,7 @@ function AppWorkspace() {
                   corpus: corpus.id,
                   idea: ideaForUrl,
                   version: selectedIdeaVersion,
+                  ideaSnapshot: selectedIdeaSnapshotId,
                   lens: nextLens,
                 },
                 true,
@@ -1293,6 +1394,8 @@ function AppWorkspace() {
             onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
             onNavigatePlacement={handleNavigatePlacement}
             onOpenSavedInvestigation={handleOpenSavedInvestigation}
+            basketCount={evidenceBasket.filter((item) => item.corpus_id === corpus.id).length}
+            onOpenThreadComposer={() => setThreadComposerOpen(true)}
           />
         ) : activeNav === 'Исследования' ? (
           <SavedInvestigationsView
@@ -1544,14 +1647,22 @@ function AppWorkspace() {
         />
       </div>
       <ImportDialog
+        key={`import-${corpus.id}`}
         open={importOpen}
-        onClose={() => setImportOpen(false)}
-        onSubmit={async (platform, file) => {
-          await importMutation.mutateAsync({ platform, file })
+        corpusId={corpus.id}
+        onClose={() => {
+          if (activeCorpusRef.current !== corpus.id) return
+          setImportOpen(false)
         }}
+        onSubmit={async (platform, file) => {
+          await importMutation.mutateAsync({ targetCorpusId: corpus.id, platform, file })
+        }}
+        onSubmitMerge={async (files, options) =>
+          mergeImportMutation.mutateAsync({ targetCorpusId: corpus.id, files, options })
+        }
       />
       <InvestigationComposerModal
-        key={corpus.id}
+        key={`investigation-${corpus.id}`}
         open={composerOpen}
         corpusId={corpus.id}
         activeSnapshotId={activeSnapshotId}
@@ -1564,14 +1675,61 @@ function AppWorkspace() {
         items={evidenceBasket}
         onUpdateItem={handleUpdateBasketItem}
         onRemoveItem={handleRemoveBasketItem}
-        onClearBasket={() => setEvidenceBasket([])}
-        onClose={() => setComposerOpen(false)}
+        onClearBasket={() => {
+          if (activeCorpusRef.current !== corpus.id) return
+          setEvidenceBasket([])
+        }}
+        onClose={() => {
+          if (activeCorpusRef.current !== corpus.id) return
+          setComposerOpen(false)
+        }}
         onCreatedInvestigation={(saved, targetView, subjectId, createdLens) => {
+          if (activeCorpusRef.current !== corpus.id) return
           if (saved) {
             handleOpenSavedInvestigation(saved)
           } else {
             handleNavigatePlacement(targetView, subjectId, createdLens)
           }
+        }}
+      />
+      <ThreadComposerModal
+        key={`thread-${corpus.id}`}
+        open={threadComposerOpen}
+        corpusId={corpus.id}
+        activeSnapshotId={activeSnapshotId}
+        items={evidenceBasket}
+        existingThreads={composerThreadsQuery.data ?? []}
+        onRemoveItem={handleRemoveBasketItem}
+        onClearBasket={() => {
+          if (activeCorpusRef.current !== corpus.id) return
+          setEvidenceBasket([])
+        }}
+        onClose={() => {
+          if (activeCorpusRef.current !== corpus.id) return
+          setThreadComposerOpen(false)
+        }}
+        onCreatedThread={(created) => {
+          if (activeCorpusRef.current !== corpus.id) return
+          const nextIdeaSnap =
+            created.snapshot_id && created.snapshot_id !== activeSnapshotId
+              ? created.snapshot_id
+              : ''
+          setActiveSourceLink(null)
+          setSelectedIdeaSnapshotId(nextIdeaSnap)
+          setSelectedIdeaKey(created.thread_key)
+          setSelectedIdeaVersion(created.version)
+          setActiveNav('Идеи и споры')
+          writeInvestigationViewToHistory(
+            {
+              view: 'ideas',
+              corpus: corpus.id,
+              idea: created.thread_key,
+              version: created.version,
+              ideaSnapshot: nextIdeaSnap,
+              lens: selectedLens,
+            },
+            false,
+          )
         }}
       />
     </div>

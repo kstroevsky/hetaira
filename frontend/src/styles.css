@@ -580,9 +580,14 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   background: rgba(4, 27, 52, .35);
   display: grid;
   place-items: center;
+  padding: 16px;
+  overflow-y: auto;
 }
 .import-dialog {
-  width: 460px;
+  width: min(520px, calc(100vw - 32px));
+  max-height: 90vh;
+  overflow-y: auto;
+  box-sizing: border-box;
   position: static;
   margin: 0;
   background: #fff;
@@ -3127,4 +3132,138 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+.basket-strip-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.import-mode-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.merge-file-list {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--slate-200);
+  border-radius: 6px;
+  background: var(--slate-50);
+  font-size: 12px;
+}
+.merge-file-list-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.merge-file-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  background: #fff;
+  border: 1px solid var(--slate-200);
+}
+.merge-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.merge-file-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.merge-result-summary {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid #86efac;
+  background: #f0fdf4;
+  color: #14532d;
+  font-size: 12px;
+}
+.merge-result-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.merge-result-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+.thread-turn-controls {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.thread-turn-controls label {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--slate-600);
+}
+.thread-turn-controls input,
+.thread-turn-controls select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--slate-300);
+  border-radius: 4px;
+  padding: 4px 6px;
+  font-size: 12px;
+  background: #fff;
+}
+.thread-links-builder {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--slate-200);
+  border-radius: 6px;
+  background: var(--slate-50);
+}
+.thread-link-row {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--slate-200);
+  border-radius: 5px;
+  background: #fff;
+}
+.thread-link-selects {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: end;
+}
+.thread-link-selects label {
+  min-width: 0;
+}
+.thread-link-selects select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+@media (max-width: 900px) {
+  .thread-turn-controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .thread-link-selects {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 600px) {
+  .merge-result-grid,
+  .thread-turn-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

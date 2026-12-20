@@ -8,6 +8,7 @@ import type {
   ArchiveSearchRequest,
   ArchiveSearchResponse,
   ArchiveSearchTraceSummary,
+  ContinuingThreadCreatePayload,
   ContinuingThreadDetail,
   ContinuingThreadSummary,
   Corpus,
@@ -16,7 +17,10 @@ import type {
   ConversationGraphEvaluation,
   EvidenceSetRead,
   GroupPortraitResponse,
+  ImportPlatform,
+  ImportResult,
   LinguisticAnalysis,
+  MergeImportResult,
   ReasoningGraph,
   SemanticIdentityArtifact,
   SemanticIdentityRelationType,
@@ -323,15 +327,45 @@ export function fetchMicroscope(messageId: string): Promise<Microscope> {
 
 export function uploadExport(
   corpusId: string,
-  platform: 'telegram' | 'whatsapp',
+  platform: ImportPlatform,
   file: File,
-): Promise<{ imported_messages: number; warnings: string[] }> {
+): Promise<ImportResult> {
   const data = new FormData()
   data.append('file', file)
-  return request(`/api/corpora/${corpusId}/imports/${platform}`, {
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/imports/${platform}`, {
     method: 'POST',
     body: data,
   })
+}
+
+export async function uploadMergedExports(
+  corpusId: string,
+  files: File[],
+  options?: {
+    platform?: 'auto' | 'telegram' | 'telegram_html'
+    preserveInputOrder?: boolean
+  },
+): Promise<MergeImportResult> {
+  const data = new FormData()
+  for (const file of files) {
+    data.append('files', file)
+  }
+  const qs = new URLSearchParams()
+  if (options?.platform && options.platform !== 'auto') {
+    qs.set('platform', options.platform)
+  }
+  if (options?.preserveInputOrder) {
+    qs.set('preserve_input_order', 'true')
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/imports/merge${suffix}`,
+    {
+      method: 'POST',
+      body: data,
+    },
+  )
+  return parseJsonOrConflict(response)
 }
 
 export function fetchAnnotationSets(corpusId: string): Promise<AnnotationSet[]> {
@@ -851,9 +885,27 @@ async function parseJsonOrConflict<T>(response: Response): Promise<T> {
     let message = `HTTP ${response.status}`
     try {
       const parsed = (await response.json()) as {
-        detail?: { code?: string; message?: string } | string
+        detail?:
+          | { code?: string; message?: string }
+          | string
+          | Array<{ loc?: Array<string | number>; msg?: string }>
       }
-      if (typeof parsed.detail === 'object' && parsed.detail?.message) {
+      if (Array.isArray(parsed.detail) && parsed.detail.length > 0) {
+        const formatted = parsed.detail
+          .map((item) => {
+            const loc = Array.isArray(item.loc) ? item.loc.join('.') : ''
+            const msg = typeof item.msg === 'string' ? item.msg : ''
+            return loc && msg ? `${loc}: ${msg}` : msg || loc
+          })
+          .filter(Boolean)
+          .join('; ')
+        if (formatted) message = formatted
+      } else if (
+        parsed.detail &&
+        typeof parsed.detail === 'object' &&
+        'message' in parsed.detail &&
+        parsed.detail.message
+      ) {
         message = parsed.detail.message
       } else if (typeof parsed.detail === 'string') {
         message = parsed.detail
@@ -1030,6 +1082,21 @@ export async function fetchContinuingThreads(
   )
   const parsed = await parseJsonOrConflict<unknown>(response)
   return Array.isArray(parsed) ? (parsed as ContinuingThreadSummary[]) : []
+}
+
+export async function createContinuingThread(
+  corpusId: string,
+  payload: ContinuingThreadCreatePayload,
+): Promise<ContinuingThreadDetail> {
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/threads`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
+  return parseJsonOrConflict(response)
 }
 
 export async function fetchIdeaHistory(

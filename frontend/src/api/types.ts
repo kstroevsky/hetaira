@@ -3694,3 +3694,112 @@ export type EvidenceBasketItem = {
   role: 'support' | 'exception' | 'context'
   rationale: string
 }
+
+export type ImportPlatform = 'telegram' | 'telegram_html' | 'whatsapp'
+
+export type ImportResult = {
+  import_run_id: string
+  corpus_id: string
+  snapshot_id: string
+  artifact_id: string
+  source_hash: string
+  imported_messages: number
+  imported_participants: number
+  warnings: string[]
+}
+
+export type MergeManifestCounts = {
+  export_count?: number
+  total_merged_messages?: number
+  unchanged?: number
+  recovered_deleted?: number
+  outside_later_coverage?: number
+  added_in_newer?: number
+  backfilled_missing?: number
+  edited?: number
+  tombstoned?: number
+  metadata_updated?: number
+  total_revisions?: number
+  multi_revision_messages?: number
+  identity_preserved_from_older?: number
+  identity_upgraded_from_newer?: number
+  became_deleted_account?: number
+  sender_renamed?: number
+  reaction_updated?: number
+  media_reconciled?: number
+  recovered_reply_targets?: number
+  identity_conflicts?: number
+  reply_conflicts?: number
+}
+
+export type MergeImportManifest = {
+  policy_version?: string
+  merge_hash?: string
+  conversation_external_id?: string
+  conversation_title?: string
+  primary_platform?: string
+  source_namespace?: string
+  compatibility_basis?: string
+  exports?: Array<{
+    label?: string
+    platform?: string
+    source_hash?: string
+    message_count?: number
+  }>
+  counts?: MergeManifestCounts
+  warnings?: string[]
+  identity_conflicts?: Array<Record<string, unknown>>
+  reply_conflicts?: Array<Record<string, unknown>>
+}
+
+export type MergeImportResult = ImportResult & {
+  merge_manifest: MergeImportManifest
+}
+
+export type ContinuingThreadTransitionKind =
+  | 'first_observed'
+  | 'formulation'
+  | 'objection'
+  | 'distinction'
+  | 'qualification'
+  | 'revision'
+  | 'repetition'
+  | 'reuse_without_endorsement'
+  | 'endorsement'
+  | 'unresolved_branch'
+  | 'context'
+
+export type ContinuingThreadLinkKind =
+  | 'native_reply'
+  | 'explicit_reference'
+  | 'cross_episode_continuation'
+  | 'branch'
+  | 'competing_continuation'
+
+export type ContinuingThreadCreatePayload = {
+  snapshot_id: string
+  thread_key: string
+  title: string
+  topic_summary?: string
+  debate_category?: DebateCategory | null
+  memberships: Array<{
+    message_id: string
+    revision_id?: string | null
+    episode_index?: number
+    transition_kind?: ContinuingThreadTransitionKind
+    branch_label?: string
+    membership_status?: 'primary' | 'plausible_alternative'
+    attribution_note?: string
+  }>
+  links?: Array<{
+    source_message_id: string
+    target_message_id: string
+    link_kind?: ContinuingThreadLinkKind
+    evidence_rationale?: string
+    review_status?: 'provisional' | 'accepted' | 'rejected'
+    reviewer?: string
+    review_note?: string
+  }>
+  reviewer?: string
+  idempotency_key?: string
+}
