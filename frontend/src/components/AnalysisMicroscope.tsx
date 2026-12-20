@@ -6,6 +6,7 @@ import { MethodTip } from './MethodTip'
 
 type AnalysisMicroscopeProps = {
   microscope: Microscope
+  onShowContext?: () => void
 }
 
 const labelTranslations: Record<string, string> = {
@@ -79,7 +80,7 @@ function EvidenceText({ microscope }: { microscope: Microscope }) {
   return <p>{parts}</p>
 }
 
-export function AnalysisMicroscope({ microscope }: AnalysisMicroscopeProps) {
+export function AnalysisMicroscope({ microscope, onShowContext }: AnalysisMicroscopeProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   const [compareOpen, setCompareOpen] = useState(false)
   const toggle = (key: string) => {
@@ -111,7 +112,9 @@ export function AnalysisMicroscope({ microscope }: AnalysisMicroscopeProps) {
         </div>
         <div className="source-foot">
           <span>SHA-256 · {microscope.text_hash.slice(0, 12)}…</span>
-          <button type="button">Показать в контексте</button>
+          <button type="button" onClick={onShowContext}>
+            Показать в контексте
+          </button>
         </div>
       </div>
       <div className="annotation-sections">

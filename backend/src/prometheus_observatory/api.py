@@ -115,6 +115,7 @@ from .schemas import (
     ReferencePromotionManifestRead,
     RiskSetPageRead,
     RunRead,
+    ScopedSourceResponse,
     SegmentationRunCreate,
     SegmentationRunRead,
     SemanticIdentityReviewCreate,
@@ -132,6 +133,7 @@ from .schemas import (
 from .segmentation import SnapshotSegmentationService
 from .semantic_identity import SemanticIdentityService
 from .semantic_state import SemanticStateService
+from .source_reader import SourceReaderService, SourceRevisionMismatchError
 from .specification_families import SpecificationFamilyService
 from .stance_trajectories import StanceTrajectoryService
 from .statistical_synthesis import StatisticalSynthesisService
@@ -1841,6 +1843,82 @@ def get_microscope(message_id: str, session: Session = Depends(get_session)) -> 
         return WorkspaceService(session).microscope(message_id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+
+
+@router.get(
+    "/corpora/{corpus_id}/snapshots/{snapshot_id}/messages/{message_id}/microscope",
+    response_model=MicroscopeResponse,
+)
+def get_scoped_microscope(
+    corpus_id: str,
+    snapshot_id: str,
+    message_id: str,
+    revision_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> MicroscopeResponse:
+    try:
+        return WorkspaceService(session).microscope(
+            message_id,
+            corpus_id=corpus_id,
+            snapshot_id=snapshot_id,
+            revision_id=revision_id,
+        )
+    except SourceRevisionMismatchError as error:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "revision_snapshot_mismatch",
+                "message": str(error),
+            },
+        ) from error
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get(
+    "/corpora/{corpus_id}/snapshots/{snapshot_id}/messages/{message_id}/source",
+    response_model=ScopedSourceResponse,
+)
+def get_scoped_source(
+    corpus_id: str,
+    snapshot_id: str,
+    message_id: str,
+    revision_id: str | None = None,
+    conversation_id: str | None = None,
+    start_codepoint: int | None = None,
+    end_codepoint: int | None = None,
+    span_hash: str | None = None,
+    context_before: int = 3,
+    context_after: int = 3,
+    session: Session = Depends(get_session),
+) -> ScopedSourceResponse:
+    try:
+        return SourceReaderService(session).read_scoped_source(
+            corpus_id,
+            snapshot_id,
+            message_id,
+            revision_id=revision_id,
+            conversation_id=conversation_id,
+            start_codepoint=start_codepoint,
+            end_codepoint=end_codepoint,
+            span_hash=span_hash,
+            context_before=context_before,
+            context_after=context_after,
+        )
+    except SourceRevisionMismatchError as error:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "revision_snapshot_mismatch",
+                "message": str(error),
+            },
+        ) from error
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("/workspace", response_model=WorkspaceResponse)

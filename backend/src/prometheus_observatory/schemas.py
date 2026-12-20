@@ -857,6 +857,7 @@ class EvidenceStage(BaseModel):
 
 class MicroscopeResponse(BaseModel):
     message: MessageListItem
+    snapshot_id: str | None = None
     revision_id: str
     text_hash: str
     sections: list[MicroscopeSection]
@@ -1018,3 +1019,83 @@ class ArchiveSearchTraceSummaryRead(BaseModel):
     coverage: float
     result_refs: list[dict[str, Any]]
     created_at: datetime
+
+
+class ScopedSourceTurnRead(BaseModel):
+    message_id: str
+    external_id: str
+    revision_id: str
+    revision_number: int
+    revision_kind: str
+    conversation_id: str
+    sender_id: str | None
+    sender_name: str
+    sender_initials: str
+    sender_identity_status: Literal["resolved", "unresolved", "service"]
+    sent_at: datetime
+    text: str
+    text_hash: str
+    reply_to_external_id: str | None = None
+
+
+class ScopedSourceSpanRead(BaseModel):
+    start_codepoint: int = Field(ge=0)
+    end_codepoint: int = Field(gt=0)
+    start_utf16: int = Field(ge=0)
+    end_utf16: int = Field(gt=0)
+    exact_text: str
+    exact_text_hash: str
+    hash_algorithm: str
+    verified: bool
+
+
+class ScopedSourceProvenanceRead(BaseModel):
+    fidelity_level: Literal["stored_normalized_revision"]
+    normalization_applied: str
+    raw_export_verified: bool
+    edited_at: datetime | None = None
+    source_artifact_id: str | None = None
+    source_artifact_name: str | None = None
+    source_artifact_sha256: str | None = None
+    source_artifact_media_type: str | None = None
+
+
+class ScopedSourceLinkReviewRead(BaseModel):
+    id: str
+    decision: str
+    reviewer: str
+    reviewed_at: datetime
+
+
+class ScopedSourceProposedLinkRead(BaseModel):
+    relation_id: str
+    annotation_id: str | None
+    relation_type: str
+    scoring_method: str
+    confidence: float
+    status: str
+    review_scope: Literal["single_link", "shared_candidate_set", "none"] = "none"
+    reviewable: bool = False
+    target: ScopedSourceTurnRead
+    reviews: list[ScopedSourceLinkReviewRead] = Field(default_factory=list)
+
+
+class ScopedSourceResponse(BaseModel):
+    corpus_id: str
+    snapshot_id: str
+    snapshot_manifest_hash: str
+    is_latest_snapshot: bool
+    latest_snapshot_id: str
+    newer_revision_exists: bool
+    conversation_id: str
+    conversation_title: str
+    conversation_platform: str
+    anchor: ScopedSourceTurnRead
+    selected_span: ScopedSourceSpanRead | None = None
+    reply_target_status: Literal["resolved_in_snapshot", "missing_in_snapshot", "not_applicable"]
+    reply_target_external_id: str | None = None
+    reply_target: ScopedSourceTurnRead | None = None
+    neighbors_before: list[ScopedSourceTurnRead] = Field(default_factory=list)
+    neighbors_after: list[ScopedSourceTurnRead] = Field(default_factory=list)
+    provenance: ScopedSourceProvenanceRead
+    proposed_links: list[ScopedSourceProposedLinkRead] = Field(default_factory=list)

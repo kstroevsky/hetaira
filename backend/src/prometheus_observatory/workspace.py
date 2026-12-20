@@ -3,12 +3,13 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from .models import (
     AnalysisRun,
     Annotation,
+    Conversation,
     Corpus,
     CorpusSnapshot,
     DerivationEdge,
@@ -110,25 +111,100 @@ class WorkspaceService:
             for message, revision, participant in rows
         ]
 
-    def microscope(self, message_id: str) -> MicroscopeResponse:
-        membership = self.session.scalar(
-            select(SnapshotMessageRevision)
-            .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotMessageRevision.snapshot_id)
-            .where(SnapshotMessageRevision.message_id == message_id)
-            .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
-        )
-        if membership is None:
-            raise LookupError("message is not present in any snapshot")
-        row = self.session.execute(
-            select(Message, MessageRevision, Participant)
-            .select_from(Message)
-            .join(MessageRevision, MessageRevision.id == membership.revision_id)
-            .outerjoin(Participant, Participant.id == Message.sender_id)
-            .where(Message.id == message_id)
-        ).one_or_none()
-        if row is None:
-            raise LookupError("message not found")
-        message, revision, participant = row
+    def microscope(
+        self,
+        message_id: str,
+        *,
+        corpus_id: str | None = None,
+        snapshot_id: str | None = None,
+        revision_id: str | None = None,
+    ) -> MicroscopeResponse:
+        if (corpus_id is None) != (snapshot_id is None):
+            raise ValueError("corpus_id and snapshot_id must be provided together")
+        if corpus_id is not None and snapshot_id is not None:
+            corpus = self.session.get(Corpus, corpus_id)
+            if corpus is None:
+                raise LookupError("corpus not found")
+            snapshot = self.session.get(CorpusSnapshot, snapshot_id)
+            if snapshot is None:
+                raise LookupError("snapshot not found")
+            if snapshot.corpus_id != corpus_id:
+                raise ValueError("snapshot does not belong to corpus")
+            membership = self.session.scalar(
+                select(SnapshotMessageRevision).where(
+                    SnapshotMessageRevision.snapshot_id == snapshot.id,
+                    SnapshotMessageRevision.message_id == message_id,
+                )
+            )
+            if membership is None:
+                raise LookupError("message is not present in the requested snapshot")
+            row = self.session.execute(
+                select(Message, MessageRevision, Participant)
+                .select_from(Message)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(MessageRevision, MessageRevision.id == membership.revision_id)
+                .outerjoin(
+                    Participant,
+                    and_(
+                        Participant.id == Message.sender_id,
+                        Participant.corpus_id == corpus_id,
+                    ),
+                )
+                .where(
+                    Message.id == message_id,
+                    Conversation.corpus_id == corpus_id,
+                    MessageRevision.message_id == Message.id,
+                )
+            ).one_or_none()
+            if row is None:
+                raise LookupError("message is not present in the requested corpus snapshot")
+            message, revision, participant = row
+            if revision_id is not None and revision.id != revision_id:
+                from .source_reader import SourceRevisionMismatchError
+
+                requested = self.session.get(MessageRevision, revision_id)
+                if requested is not None and requested.message_id == message.id:
+                    raise SourceRevisionMismatchError(
+                        f"requested revision {revision_id} does not match snapshot "
+                        f"{snapshot.id} revision {revision.id}; refusing to fall forward"
+                    )
+                raise ValueError("requested revision does not belong to message")
+        else:
+            membership = self.session.scalar(
+                select(SnapshotMessageRevision)
+                .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotMessageRevision.snapshot_id)
+                .join(Message, Message.id == SnapshotMessageRevision.message_id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+                .where(
+                    SnapshotMessageRevision.message_id == message_id,
+                    CorpusSnapshot.corpus_id == Conversation.corpus_id,
+                    MessageRevision.message_id == Message.id,
+                )
+                .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+            )
+            if membership is None:
+                raise LookupError("message is not present in any snapshot")
+            row = self.session.execute(
+                select(Message, MessageRevision, Participant)
+                .select_from(Message)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(MessageRevision, MessageRevision.id == membership.revision_id)
+                .outerjoin(
+                    Participant,
+                    and_(
+                        Participant.id == Message.sender_id,
+                        Participant.corpus_id == Conversation.corpus_id,
+                    ),
+                )
+                .where(
+                    Message.id == message_id,
+                    MessageRevision.message_id == Message.id,
+                )
+            ).one_or_none()
+            if row is None:
+                raise LookupError("message not found")
+            message, revision, participant = row
         span_ids = list(
             self.session.scalars(select(Span.id).where(Span.revision_id == revision.id))
         )
@@ -238,12 +314,13 @@ class WorkspaceService:
             message=MessageListItem(
                 id=message.id,
                 external_id=message.external_id,
-                sender_id=message.sender_id,
+                sender_id=participant.id if participant is not None else None,
                 sender_name=sender_display_name(message, participant),
                 sender_initials=initials(sender_display_name(message, participant)),
                 sent_at=message.sent_at,
                 text=revision.text,
             ),
+            snapshot_id=membership.snapshot_id,
             revision_id=revision.id,
             text_hash=revision.text_hash,
             sections=sections,

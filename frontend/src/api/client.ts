@@ -32,6 +32,7 @@ import type {
   RecoveryLabTemplate,
   RecoveryReport,
   RecoveryThresholdSpec,
+  ScopedSource,
   SpecificationFamily,
   Workspace,
 } from './types'
@@ -194,6 +195,110 @@ export function fetchArchiveSearchTrace(
     `/api/corpora/${encodeURIComponent(corpusId)}/archive-search/traces/${encodeURIComponent(traceId)}`,
     { signal },
   )
+}
+
+export class SourceRevisionMismatchError extends Error {
+  readonly code = 'revision_snapshot_mismatch'
+  readonly status = 409
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'SourceRevisionMismatchError'
+  }
+}
+
+export async function fetchScopedSource(
+  corpusId: string,
+  snapshotId: string,
+  messageId: string,
+  options?: {
+    revisionId?: string
+    conversationId?: string
+    startCodepoint?: number
+    endCodepoint?: number
+    spanHash?: string
+    contextBefore?: number
+    contextAfter?: number
+  },
+  signal?: AbortSignal,
+): Promise<ScopedSource> {
+  const params = new URLSearchParams()
+  if (options?.revisionId) params.set('revision_id', options.revisionId)
+  if (options?.conversationId) params.set('conversation_id', options.conversationId)
+  if (options?.startCodepoint !== undefined) {
+    params.set('start_codepoint', String(options.startCodepoint))
+  }
+  if (options?.endCodepoint !== undefined) {
+    params.set('end_codepoint', String(options.endCodepoint))
+  }
+  if (options?.spanHash) params.set('span_hash', options.spanHash)
+  if (options?.contextBefore !== undefined) {
+    params.set('context_before', String(options.contextBefore))
+  }
+  if (options?.contextAfter !== undefined) {
+    params.set('context_after', String(options.contextAfter))
+  }
+  const suffix = params.size ? `?${params}` : ''
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/snapshots/${encodeURIComponent(snapshotId)}/messages/${encodeURIComponent(messageId)}/source${suffix}`,
+    { signal },
+  )
+  if (response.status === 409) {
+    let message = 'Запрошенная ревизия не совпадает со снимком.'
+    try {
+      const parsed = (await response.json()) as {
+        detail?: { code?: string; message?: string } | string
+      }
+      if (typeof parsed.detail === 'object' && parsed.detail?.message) {
+        message = parsed.detail.message
+      } else if (typeof parsed.detail === 'string') {
+        message = parsed.detail
+      }
+    } catch {
+      // Retain default message.
+    }
+    throw new SourceRevisionMismatchError(message)
+  }
+  if (!response.ok) {
+    const detail = await response.text()
+    throw new Error(detail || `HTTP ${response.status}`)
+  }
+  return response.json() as Promise<ScopedSource>
+}
+
+export async function fetchScopedMicroscope(
+  corpusId: string,
+  snapshotId: string,
+  messageId: string,
+  revisionId?: string,
+  signal?: AbortSignal,
+): Promise<Microscope> {
+  const suffix = revisionId ? `?revision_id=${encodeURIComponent(revisionId)}` : ''
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/snapshots/${encodeURIComponent(snapshotId)}/messages/${encodeURIComponent(messageId)}/microscope${suffix}`,
+    { signal },
+  )
+  if (response.status === 409) {
+    let message = 'Запрошенная ревизия не совпадает со снимком.'
+    try {
+      const parsed = (await response.json()) as {
+        detail?: { code?: string; message?: string } | string
+      }
+      if (typeof parsed.detail === 'object' && parsed.detail?.message) {
+        message = parsed.detail.message
+      } else if (typeof parsed.detail === 'string') {
+        message = parsed.detail
+      }
+    } catch {
+      // Retain default message.
+    }
+    throw new SourceRevisionMismatchError(message)
+  }
+  if (!response.ok) {
+    const detail = await response.text()
+    throw new Error(detail || `HTTP ${response.status}`)
+  }
+  return response.json() as Promise<Microscope>
 }
 
 export function fetchMicroscope(messageId: string): Promise<Microscope> {

@@ -6,6 +6,8 @@ import {
   fetchArchiveSearchFacets,
   fetchCorpora,
   fetchMicroscope,
+  fetchScopedMicroscope,
+  fetchScopedSource,
   fetchWorkspace,
   searchArchive,
   uploadExport,
@@ -14,6 +16,7 @@ import type {
   ArchiveSearchHit,
   ArchiveSearchResponse,
   Microscope,
+  ScopedSourceTurn,
 } from './api/types'
 import {
   type ArchiveSearchFilterDraft,
@@ -27,6 +30,12 @@ import {
   readSearchRefFromLocation,
   saveSearchSessionRecord,
 } from './archiveSearchState'
+import {
+  type SourceDeepLink,
+  pushSearchRefClearingDeepLink,
+  readSourceDeepLinkFromLocation,
+  writeSourceDeepLinkToHistory,
+} from './sourceLinkState'
 import { AnalysisMicroscope } from './components/AnalysisMicroscope'
 import { AnnotationWorkbench } from './components/AnnotationWorkbench'
 import { ArchiveSearchPanel } from './components/ArchiveSearchPanel'
@@ -40,6 +49,7 @@ import { ReasoningGraphWorkbench } from './components/ReasoningGraphWorkbench'
 import { RecoveryLabWorkbench } from './components/RecoveryLabWorkbench'
 import { SemanticStateWorkbench } from './components/SemanticStateWorkbench'
 import { SemanticIdentityWorkbench } from './components/SemanticIdentityWorkbench'
+import { SourceContextReader } from './components/SourceContextReader'
 import { StanceTrajectoryWorkbench } from './components/StanceTrajectoryWorkbench'
 import { OutcomeWorkbench } from './components/OutcomeWorkbench'
 import { KnowledgeFlowWorkbench } from './components/KnowledgeFlowWorkbench'
@@ -59,10 +69,17 @@ export default function App() {
 
 function AppWorkspace() {
   const queryClient = useQueryClient()
-  const [activeNav, setActiveNav] = useState('Обзор')
-  const [requestedCorpusId, setRequestedCorpusId] = useState('')
-  const [selectedMessageId, setSelectedMessageId] = useState('')
-  const [selectedRevisionId, setSelectedRevisionId] = useState('')
+  const initialDeepLinkRef = useRef<SourceDeepLink | null | undefined>(undefined)
+  if (initialDeepLinkRef.current === undefined) {
+    initialDeepLinkRef.current = readSourceDeepLinkFromLocation()
+  }
+  const initialDeepLink = initialDeepLinkRef.current
+
+  const [activeNav, setActiveNav] = useState(initialDeepLink ? 'Корпусы' : 'Обзор')
+  const [requestedCorpusId, setRequestedCorpusId] = useState(initialDeepLink?.corpusId ?? '')
+  const [selectedMessageId, setSelectedMessageId] = useState(initialDeepLink?.messageId ?? '')
+  const [selectedRevisionId, setSelectedRevisionId] = useState(initialDeepLink?.revisionId ?? '')
+  const [activeSourceLink, setActiveSourceLink] = useState<SourceDeepLink | null>(initialDeepLink)
   const [query, setQuery] = useState('')
   const [importOpen, setImportOpen] = useState(false)
 
@@ -73,7 +90,9 @@ function AppWorkspace() {
   const [committedFilters, setCommittedFilters] = useState<ArchiveSearchFilterDraft>(
     DEFAULT_ARCHIVE_SEARCH_FILTERS,
   )
-  const [committedSnapshotId, setCommittedSnapshotId] = useState('')
+  const [committedSnapshotId, setCommittedSnapshotId] = useState(
+    initialDeepLink?.snapshotId ?? '',
+  )
 
   const [searchActive, setSearchActive] = useState(false)
   const [searchLoading, setSearchLoading] = useState(false)
@@ -89,8 +108,8 @@ function AppWorkspace() {
   const searchRequestSeqRef = useRef(0)
   const searchAbortRef = useRef<AbortController | null>(null)
   const activeCorpusRef = useRef('')
-  const selectedMessageIdRef = useRef('')
-  const selectedRevisionIdRef = useRef('')
+  const selectedMessageIdRef = useRef(initialDeepLink?.messageId ?? '')
+  const selectedRevisionIdRef = useRef(initialDeepLink?.revisionId ?? '')
   const searchHitsRef = useRef<ArchiveSearchHit[]>([])
   const searchPageCountRef = useRef(0)
 
@@ -121,11 +140,61 @@ function AppWorkspace() {
     enabled: Boolean(corpusId && (filtersOpen || searchActive)),
   })
 
+  const scopedSourceQuery = useQuery({
+    queryKey: [
+      'scoped-source',
+      activeSourceLink?.corpusId ?? '',
+      activeSourceLink?.snapshotId ?? '',
+      activeSourceLink?.messageId ?? '',
+      activeSourceLink?.revisionId ?? '',
+      activeSourceLink?.startCodepoint ?? '',
+      activeSourceLink?.endCodepoint ?? '',
+      activeSourceLink?.spanHash ?? '',
+    ],
+    queryFn: ({ signal }) =>
+      fetchScopedSource(
+        activeSourceLink!.corpusId,
+        activeSourceLink!.snapshotId,
+        activeSourceLink!.messageId,
+        {
+          revisionId: activeSourceLink!.revisionId,
+          startCodepoint: activeSourceLink!.startCodepoint,
+          endCodepoint: activeSourceLink!.endCodepoint,
+          spanHash: activeSourceLink!.spanHash,
+        },
+        signal,
+      ),
+    enabled: Boolean(activeSourceLink && !activeSourceLink.invalidSpanReason),
+  })
+
   const effectiveMessageId = selectedMessageId || workspaceQuery.data?.selected_message_id || ''
+  const scopedMicroscopeSnapshotId =
+    activeSourceLink?.snapshotId || (selectedRevisionId ? searchSnapshotId : '')
+  const isScopedMicroscope = Boolean(
+    scopedMicroscopeSnapshotId && (activeSourceLink?.corpusId || corpusId),
+  )
   const microscopeQuery = useQuery({
-    queryKey: ['microscope', corpusId, searchSnapshotId, effectiveMessageId, selectedRevisionId],
-    queryFn: () => fetchMicroscope(effectiveMessageId),
-    enabled: Boolean(effectiveMessageId),
+    queryKey: [
+      'microscope',
+      isScopedMicroscope ? 'scoped' : 'legacy',
+      isScopedMicroscope ? activeSourceLink?.corpusId || corpusId : '',
+      isScopedMicroscope ? scopedMicroscopeSnapshotId : '',
+      effectiveMessageId,
+      isScopedMicroscope ? activeSourceLink?.revisionId ?? selectedRevisionId : '',
+    ],
+    queryFn: ({ signal }) => {
+      if (isScopedMicroscope) {
+        return fetchScopedMicroscope(
+          activeSourceLink?.corpusId || corpusId,
+          scopedMicroscopeSnapshotId,
+          effectiveMessageId,
+          activeSourceLink?.revisionId || selectedRevisionId || undefined,
+          signal,
+        )
+      }
+      return fetchMicroscope(effectiveMessageId)
+    },
+    enabled: Boolean(effectiveMessageId && !activeSourceLink?.invalidSpanReason),
   })
 
   const importMutation = useMutation({
@@ -168,15 +237,17 @@ function AppWorkspace() {
       setExpiredRefNotice(null)
       setRestartRequiredMessage(null)
       setActiveSearchRefId(null)
+      setActiveSourceLink(null)
       updateSelection('', '')
       if (clearHistory) {
         pushOpaqueSearchRef(null, true)
+        writeSourceDeepLinkToHistory(null, true)
       }
     },
     [updateSelection],
   )
 
-  // Restore opaque local search state on browser Back/Forward without putting queries in URL.
+  // Restore opaque local search state AND exact-source deep links on browser Back/Forward.
   useEffect(() => {
     const restoreFromLocation = () => {
       // Always cancel any in-flight request and invalidate its sequence before handling navigation.
@@ -189,49 +260,86 @@ function AppWorkspace() {
       setRestartRequiredMessage(null)
 
       const refId = readSearchRefFromLocation()
-      if (!refId) {
+      const deepLink = readSourceDeepLinkFromLocation()
+
+      if (!refId && !deepLink) {
         resetSearchState(false)
         return
       }
-      const record = loadSearchSessionRecord(refId)
-      if (!record) {
+
+      if (refId) {
+        const record = loadSearchSessionRecord(refId)
+        if (!record) {
+          if (deepLink?.corpusId && deepLink.corpusId !== activeCorpusRef.current) {
+            setRequestedCorpusId(deepLink.corpusId)
+          }
+          searchHitsRef.current = []
+          searchPageCountRef.current = 0
+          setQuery('')
+          setFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
+          setCommittedQuery('')
+          setCommittedFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
+          setCommittedSnapshotId(deepLink?.snapshotId ?? '')
+          setSearchHits([])
+          setSearchResponse(null)
+          setSearchPageCount(0)
+          setActiveSearchRefId(null)
+          setSearchActive(true)
+          setActiveNav('Корпусы')
+          setExpiredRefNotice('Сохранённая страница поиска устарела — выполните поиск повторно.')
+          setActiveSourceLink(deepLink)
+          updateSelection(deepLink?.messageId ?? '', deepLink?.revisionId ?? '')
+          return
+        }
+        if (record.corpusId && record.corpusId !== activeCorpusRef.current) {
+          setRequestedCorpusId(record.corpusId)
+        }
+        const restoredSnapshot = record.snapshotId ?? record.response?.snapshot_id ?? ''
+        searchHitsRef.current = record.hits
+        searchPageCountRef.current = record.pageCount
+        setQuery(record.query)
+        setFilters(record.filters)
+        setCommittedQuery(record.query)
+        setCommittedFilters(record.filters)
+        setCommittedSnapshotId(restoredSnapshot)
+        setSearchHits(record.hits)
+        setSearchResponse(record.response)
+        setSearchPageCount(record.pageCount)
+        setExpiredRefNotice(null)
+        setActiveSearchRefId(record.refId)
+        setSearchActive(true)
+        setActiveNav('Корпусы')
+        setActiveSourceLink(deepLink)
+        // Unconditionally restore selection (deep link takes precedence when present).
+        updateSelection(
+          deepLink?.messageId ?? record.selectedMessageId,
+          deepLink?.revisionId ?? record.selectedRevisionId,
+        )
+        return
+      }
+
+      if (deepLink) {
+        if (deepLink.corpusId !== activeCorpusRef.current) {
+          setRequestedCorpusId(deepLink.corpusId)
+        }
         searchHitsRef.current = []
         searchPageCountRef.current = 0
         setQuery('')
         setFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
         setCommittedQuery('')
         setCommittedFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
-        setCommittedSnapshotId('')
         setSearchHits([])
         setSearchResponse(null)
         setSearchPageCount(0)
+        setExpiredRefNotice(null)
+        setFiltersOpen(false)
+        setSearchActive(false)
         setActiveSearchRefId(null)
-        setSearchActive(true)
+        setCommittedSnapshotId(deepLink.snapshotId)
+        setActiveSourceLink(deepLink)
         setActiveNav('Корпусы')
-        setExpiredRefNotice('Сохранённая страница поиска устарела — выполните поиск повторно.')
-        updateSelection('', '')
-        return
+        updateSelection(deepLink.messageId, deepLink.revisionId ?? '')
       }
-      if (record.corpusId && record.corpusId !== activeCorpusRef.current) {
-        setRequestedCorpusId(record.corpusId)
-      }
-      const restoredSnapshot = record.snapshotId ?? record.response?.snapshot_id ?? ''
-      searchHitsRef.current = record.hits
-      searchPageCountRef.current = record.pageCount
-      setQuery(record.query)
-      setFilters(record.filters)
-      setCommittedQuery(record.query)
-      setCommittedFilters(record.filters)
-      setCommittedSnapshotId(restoredSnapshot)
-      setSearchHits(record.hits)
-      setSearchResponse(record.response)
-      setSearchPageCount(record.pageCount)
-      setExpiredRefNotice(null)
-      setActiveSearchRefId(record.refId)
-      setSearchActive(true)
-      setActiveNav('Корпусы')
-      // Unconditionally restore selection (clearing prior selection when record had none).
-      updateSelection(record.selectedMessageId, record.selectedRevisionId)
     }
     window.addEventListener('popstate', restoreFromLocation)
     return () => window.removeEventListener('popstate', restoreFromLocation)
@@ -325,6 +433,7 @@ function AppWorkspace() {
         setCommittedFilters(options.filterDraft)
         setCommittedSnapshotId(nextSnapshotId)
         if (!isAppend) {
+          setActiveSourceLink(null)
           updateSelection('', '')
         }
 
@@ -344,7 +453,12 @@ function AppWorkspace() {
           selectedMessageId: isAppend ? selectedMessageIdRef.current : '',
           selectedRevisionId: isAppend ? selectedRevisionIdRef.current : '',
         })
-        pushOpaqueSearchRef(refId, isAppend)
+        if (isAppend) {
+          pushOpaqueSearchRef(refId, true)
+        } else {
+          // Single atomic pushState preserves any prior deep-link entry in browser history.
+          pushSearchRefClearingDeepLink(refId, false)
+        }
       } catch (err) {
         if (controller.signal.aborted) return
         if (seq !== searchRequestSeqRef.current || activeCorpusRef.current !== targetCorpusId) {
@@ -383,7 +497,20 @@ function AppWorkspace() {
   }
 
   const messages = workspaceQuery.data.messages
-  const microscope: Microscope = microscopeQuery.data ?? workspaceQuery.data.microscope
+  const scopedMicroscopeBlocked = Boolean(
+    activeSourceLink?.invalidSpanReason ||
+      (isScopedMicroscope && (microscopeQuery.isError || scopedSourceQuery.isError)),
+  )
+  const scopedMicroscopeLoading = Boolean(
+    isScopedMicroscope && microscopeQuery.isLoading && !microscopeQuery.data,
+  )
+  const microscope: Microscope | null = scopedMicroscopeBlocked || scopedMicroscopeLoading
+    ? null
+    : microscopeQuery.data?.message
+      ? microscopeQuery.data
+      : isScopedMicroscope
+        ? null
+        : workspaceQuery.data.microscope
   const corpus = workspaceQuery.data.corpus
   const selectedSearchHit = searchHits.find(
     (hit) =>
@@ -393,22 +520,34 @@ function AppWorkspace() {
   const hasHistoricalRevisionMismatch = Boolean(
     selectedRevisionId &&
       selectedSearchHit &&
+      microscope &&
       microscope.message.id === selectedSearchHit.message_id &&
       microscope.revision_id !== selectedRevisionId,
   )
 
+  const openScopedSourceLink = (link: SourceDeepLink, replace = false) => {
+    setActiveSourceLink(link)
+    updateSelection(link.messageId, link.revisionId ?? '')
+    setActiveNav('Корпусы')
+    writeSourceDeepLinkToHistory(link, replace)
+  }
+
   const openEvidence = (messageId: string) => {
+    setCommittedSnapshotId('')
     updateSelection(messageId, '')
+    setActiveSourceLink(null)
+    writeSourceDeepLinkToHistory(null, true)
     setActiveNav('Корпусы')
   }
 
   const handleSelectSearchHit = (hit: ArchiveSearchHit) => {
+    const pinnedSnap = committedSnapshotId || searchResponse?.snapshot_id || activeSnapshotId
     updateSelection(hit.message_id, hit.revision_id)
     if (activeSearchRefId) {
       saveSearchSessionRecord({
         refId: activeSearchRefId,
         corpusId: corpus.id,
-        snapshotId: committedSnapshotId || searchResponse?.snapshot_id || activeSnapshotId,
+        snapshotId: pinnedSnap,
         // Persist committed search query & filters, never unsubmitted draft edits.
         query: committedQuery,
         filters: committedFilters,
@@ -420,6 +559,38 @@ function AppWorkspace() {
       })
       pushOpaqueSearchRef(activeSearchRefId, true)
     }
+    if (pinnedSnap) {
+      const firstSpan = hit.match_spans[0]
+      openScopedSourceLink(
+        {
+          corpusId: corpus.id,
+          snapshotId: pinnedSnap,
+          messageId: hit.message_id,
+          revisionId: hit.revision_id,
+          ...(firstSpan
+            ? {
+                startCodepoint: firstSpan.start_codepoint,
+                endCodepoint: firstSpan.end_codepoint,
+                spanHash: firstSpan.exact_text_hash,
+              }
+            : {}),
+        },
+        true,
+      )
+    }
+  }
+
+  const handleSelectSourceTurn = (turn: ScopedSourceTurn) => {
+    if (!activeSourceLink) return
+    openScopedSourceLink(
+      {
+        corpusId: activeSourceLink.corpusId,
+        snapshotId: activeSourceLink.snapshotId,
+        messageId: turn.message_id,
+        revisionId: turn.revision_id,
+      },
+      false,
+    )
   }
 
   return (
@@ -595,11 +766,74 @@ function AppWorkspace() {
               <MessageTimeline
                 messages={messages}
                 selectedId={effectiveMessageId}
-                onSelect={(id) => updateSelection(id, '')}
+                onSelect={(id) => {
+                  setActiveSourceLink(null)
+                  setCommittedSnapshotId('')
+                  writeSourceDeepLinkToHistory(null, true)
+                  updateSelection(id, '')
+                }}
               />
             )}
             <div className="microscope-column">
-              {hasHistoricalRevisionMismatch && selectedSearchHit ? (
+              {activeSourceLink ? (
+                <SourceContextReader
+                  source={
+                    scopedSourceQuery.data && 'anchor' in scopedSourceQuery.data
+                      ? scopedSourceQuery.data
+                      : undefined
+                  }
+                  loading={scopedSourceQuery.isLoading}
+                  error={scopedSourceQuery.error instanceof Error ? scopedSourceQuery.error : null}
+                  activeLink={activeSourceLink}
+                  onSelectTurn={handleSelectSourceTurn}
+                  onClose={() => {
+                    const sourceValid =
+                      !scopedSourceQuery.isError && !activeSourceLink.invalidSpanReason
+                    const backedByLoadedSearchHit = Boolean(
+                      searchActive &&
+                        searchResponse &&
+                        sourceValid &&
+                        activeSourceLink.revisionId &&
+                        selectedRevisionId &&
+                        activeSourceLink.snapshotId === searchResponse.snapshot_id &&
+                        searchHits.some(
+                          (hit) =>
+                            hit.message_id === activeSourceLink.messageId &&
+                            hit.revision_id === activeSourceLink.revisionId,
+                        ),
+                    )
+                    const backedByTimelineMessage = Boolean(
+                      !searchActive &&
+                        sourceValid &&
+                        activeSnapshotId &&
+                        activeSourceLink.snapshotId === activeSnapshotId &&
+                        messages.some((msg) => msg.id === activeSourceLink.messageId),
+                    )
+                    setActiveSourceLink(null)
+                    writeSourceDeepLinkToHistory(null, false)
+                    if (backedByLoadedSearchHit) {
+                      return
+                    }
+                    if (backedByTimelineMessage) {
+                      setCommittedSnapshotId('')
+                      updateSelection(activeSourceLink.messageId, '')
+                      return
+                    }
+                    // Clear selection and abandoned deep-link snapshot so closing failed,
+                    // invalid-span, or historical/unbacked links never sticks errors or
+                    // silently falls forward to latest S2 microscope.
+                    setCommittedSnapshotId(searchResponse?.snapshot_id ?? '')
+                    updateSelection('', '')
+                  }}
+                  returnLabel={searchActive ? 'Свернуть контекст' : 'Закрыть контекст'}
+                />
+              ) : null}
+              {microscopeQuery.error instanceof Error ? (
+                <div className="search-banner error revision-mismatch-banner" role="alert">
+                  {microscopeQuery.error.message}
+                </div>
+              ) : null}
+              {hasHistoricalRevisionMismatch && selectedSearchHit && microscope ? (
                 <div className="search-banner partial revision-mismatch-banner" role="alert">
                   <strong>Историческая ревизия отличается от последнего микроскопа:</strong>{' '}
                   выбранный результат закреплён за ревизией{' '}
@@ -608,9 +842,33 @@ function AppWorkspace() {
                   <code>{microscope.revision_id.slice(0, 8)}</code>.
                 </div>
               ) : null}
-              <AnalysisMicroscope microscope={microscope} />
+              {scopedMicroscopeLoading ? (
+                <div className="search-banner info revision-mismatch-banner" role="status">
+                  Загружаем микроскоп закреплённого снимка…
+                </div>
+              ) : microscope ? (
+                <AnalysisMicroscope
+                  microscope={microscope}
+                  onShowContext={() => {
+                    if (!effectiveMessageId || !activeSnapshotId) return
+                    openScopedSourceLink(
+                      {
+                        corpusId: corpus.id,
+                        snapshotId: scopedMicroscopeSnapshotId || activeSnapshotId,
+                        messageId: effectiveMessageId,
+                        revisionId:
+                          selectedRevisionId ||
+                          (microscope.message.id === effectiveMessageId
+                            ? microscope.revision_id
+                            : undefined),
+                      },
+                      false,
+                    )
+                  }}
+                />
+              ) : null}
             </div>
-            <EvidenceChain microscope={microscope} />
+            {microscope ? <EvidenceChain microscope={microscope} /> : <aside className="evidence-pane" aria-label="Цепочка доказательств" />}
           </main>
         )}
         <RunStrip

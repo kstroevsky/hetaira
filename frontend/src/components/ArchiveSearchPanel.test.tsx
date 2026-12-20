@@ -446,9 +446,9 @@ describe('P0.1 server-backed archive search frontend', () => {
             { status: 200 },
           )
         }
+        if (url.includes('/microscope')) return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
         if (url.includes('/observatory')) return new Response(JSON.stringify(observatoryStub), { status: 200 })
         if (url.includes('/api/corpora')) return new Response(JSON.stringify([corpus1]), { status: 200 })
-        if (url.includes('/microscope')) return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
         return new Response(JSON.stringify(makeWorkspace()), { status: 200 })
       }),
     )
@@ -563,9 +563,9 @@ describe('P0.1 server-backed archive search frontend', () => {
             { status: 200 },
           )
         }
+        if (url.includes('/microscope')) return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
         if (url.includes('/observatory')) return new Response(JSON.stringify(observatoryStub), { status: 200 })
         if (url.includes('/api/corpora')) return new Response(JSON.stringify([corpus1]), { status: 200 })
-        if (url.includes('/microscope')) return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
         return new Response(JSON.stringify(makeWorkspace()), { status: 200 })
       }),
     )
@@ -649,9 +649,9 @@ describe('P0.1 server-backed archive search frontend', () => {
             { status: 200 },
           )
         }
+        if (url.includes('/microscope')) return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
         if (url.includes('/observatory')) return new Response(JSON.stringify(observatoryStub), { status: 200 })
         if (url.includes('/api/corpora')) return new Response(JSON.stringify([corpus1]), { status: 200 })
-        if (url.includes('/microscope')) return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
         return new Response(JSON.stringify(makeWorkspace()), { status: 200 })
       }),
     )
@@ -703,9 +703,9 @@ describe('P0.1 server-backed archive search frontend', () => {
             { status: 200 },
           )
         }
+        if (url.includes('/microscope')) return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
         if (url.includes('/observatory')) return new Response(JSON.stringify(observatoryStub), { status: 200 })
         if (url.includes('/api/corpora')) return new Response(JSON.stringify([corpus1]), { status: 200 })
-        if (url.includes('/microscope')) return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
         return new Response(JSON.stringify(makeWorkspace()), { status: 200 })
       }),
     )
@@ -826,7 +826,7 @@ describe('P0.1 server-backed archive search frontend', () => {
                   next_cursor: 'alpha-p2',
                   hits: [
                     makeHit({
-                      message_id: 'm-alpha-1',
+                      message_id: 'm-101',
                       revision_id: 'rev-a1',
                       text: 'Результат альфа 1',
                       match_spans: [],
@@ -846,7 +846,7 @@ describe('P0.1 server-backed archive search frontend', () => {
                   next_cursor: null,
                   hits: [
                     makeHit({
-                      message_id: 'm-alpha-2',
+                      message_id: 'm-102',
                       revision_id: 'rev-a2',
                       text: 'Результат альфа 2',
                       match_spans: [],
@@ -891,9 +891,9 @@ describe('P0.1 server-backed archive search frontend', () => {
             { status: 200 },
           )
         }
+        if (url.includes('/microscope')) return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
         if (url.includes('/observatory')) return new Response(JSON.stringify(observatoryStub), { status: 200 })
         if (url.includes('/api/corpora')) return new Response(JSON.stringify([corpus1]), { status: 200 })
-        if (url.includes('/microscope')) return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
         return new Response(JSON.stringify(makeWorkspace()), { status: 200 })
       }),
     )
@@ -980,9 +980,9 @@ describe('P0.1 server-backed archive search frontend', () => {
           if (body.query === 'медленный-после-назад') return slowPromise
           return new Response(JSON.stringify(makeSearchResponse()), { status: 200 })
         }
+        if (url.includes('/microscope')) return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
         if (url.includes('/observatory')) return new Response(JSON.stringify(observatoryStub), { status: 200 })
         if (url.includes('/api/corpora')) return new Response(JSON.stringify([corpus1]), { status: 200 })
-        if (url.includes('/microscope')) return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
         return new Response(JSON.stringify(makeWorkspace()), { status: 200 })
       }),
     )
@@ -1054,9 +1054,9 @@ describe('P0.1 server-backed archive search frontend', () => {
             { status: 200 },
           )
         }
+        if (url.includes('/microscope')) return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
         if (url.includes('/observatory')) return new Response(JSON.stringify(observatoryStub), { status: 200 })
         if (url.includes('/api/corpora')) return new Response(JSON.stringify([corpus1]), { status: 200 })
-        if (url.includes('/microscope')) return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
         return new Response(JSON.stringify(makeWorkspace()), { status: 200 })
       }),
     )
@@ -1292,9 +1292,9 @@ describe('P0.1 server-backed archive search frontend', () => {
             { status: 200 },
           )
         }
+        if (url.includes('/microscope')) return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
         if (url.includes('/observatory')) return new Response(JSON.stringify(observatoryStub), { status: 200 })
         if (url.includes('/api/corpora')) return new Response(JSON.stringify([corpus1]), { status: 200 })
-        if (url.includes('/microscope')) return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
         return new Response(JSON.stringify(makeWorkspace(corpus1, 'snap-22222222')), { status: 200 })
       }),
     )
@@ -1396,9 +1396,9 @@ describe('P0.1 server-backed archive search frontend', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input)
+        if (url.includes('/microscope')) return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
         if (url.includes('/observatory')) return new Response(JSON.stringify(observatoryStub), { status: 200 })
         if (url.includes('/api/corpora')) return new Response(JSON.stringify([corpus1]), { status: 200 })
-        if (url.includes('/microscope')) return new Response(JSON.stringify(makeWorkspace().microscope), { status: 200 })
         return new Response(JSON.stringify(makeWorkspace()), { status: 200 })
       }),
     )

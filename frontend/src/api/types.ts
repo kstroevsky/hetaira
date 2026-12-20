@@ -51,6 +51,7 @@ export type EvidenceStage = {
 
 export type Microscope = {
   message: MessageItem
+  snapshot_id?: string | null
   revision_id: string
   text_hash: string
   sections: MicroscopeSection[]
@@ -2158,6 +2159,86 @@ export type ArchiveSearchTraceSummary = {
   coverage: number
   result_refs: Array<Record<string, unknown>>
   created_at: string
+}
+
+export type ScopedSourceTurn = {
+  message_id: string
+  external_id: string
+  revision_id: string
+  revision_number: number
+  revision_kind: string
+  conversation_id: string
+  sender_id: string | null
+  sender_name: string
+  sender_initials: string
+  sender_identity_status: 'resolved' | 'unresolved' | 'service'
+  sent_at: string
+  text: string
+  text_hash: string
+  reply_to_external_id: string | null
+}
+
+export type ScopedSourceSpan = {
+  start_codepoint: number
+  end_codepoint: number
+  start_utf16: number
+  end_utf16: number
+  exact_text: string
+  exact_text_hash: string
+  hash_algorithm: string
+  verified: boolean
+}
+
+export type ScopedSourceProvenance = {
+  fidelity_level: 'stored_normalized_revision'
+  normalization_applied: string
+  raw_export_verified: boolean
+  edited_at: string | null
+  source_artifact_id: string | null
+  source_artifact_name: string | null
+  source_artifact_sha256: string | null
+  source_artifact_media_type: string | null
+}
+
+export type ScopedSourceLinkReview = {
+  id: string
+  decision: string
+  reviewer: string
+  reviewed_at: string
+}
+
+export type ScopedSourceProposedLink = {
+  relation_id: string
+  annotation_id: string | null
+  relation_type: string
+  scoring_method: string
+  confidence: number
+  status: string
+  review_scope?: 'single_link' | 'shared_candidate_set' | 'none'
+  reviewable?: boolean
+  target: ScopedSourceTurn
+  reviews: ScopedSourceLinkReview[]
+}
+
+export type ScopedSource = {
+  corpus_id: string
+  snapshot_id: string
+  snapshot_manifest_hash: string
+  is_latest_snapshot: boolean
+  latest_snapshot_id: string
+  newer_revision_exists: boolean
+  conversation_id: string
+  conversation_title: string
+  conversation_platform: string
+  anchor: ScopedSourceTurn
+  selected_span: ScopedSourceSpan | null
+  reply_target_status: 'resolved_in_snapshot' | 'missing_in_snapshot' | 'not_applicable'
+  reply_target_external_id: string | null
+  reply_target: ScopedSourceTurn | null
+  neighbors_before: ScopedSourceTurn[]
+  neighbors_after: ScopedSourceTurn[]
+  provenance: ScopedSourceProvenance
+  proposed_links: ScopedSourceProposedLink[]
 }
 
 export type AnnotationSet = {
