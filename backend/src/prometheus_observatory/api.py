@@ -1,7 +1,17 @@
 from __future__ import annotations
 
+import lzma
+import shutil
+import tarfile
+import tempfile
+import zlib
+from pathlib import Path
+from typing import Literal
+
+import ijson
 import yaml
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from lxml import etree
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -24,7 +34,7 @@ from .evaluation import (
 from .execution_provenance import ExecutionProvenanceService
 from .experimental_dynamics import ExperimentalDynamicsService
 from .identity import ParticipantIdentityService
-from .importers import ImportService
+from .importers import ExportInput, ExportMergeError, ImportService
 from .interaction_dynamics import InteractionDynamicsService
 from .investigations import (
     InvestigationConflictError,
@@ -97,6 +107,7 @@ from .schemas import (
     LinguisticRunCreate,
     ManualAnnotationCreate,
     MeasurementAnalysisPayloadResponse,
+    MergeImportResult,
     MessageListItem,
     MicroscopeResponse,
     NegativeControlRunCreate,
@@ -848,6 +859,72 @@ def create_corpus(payload: CorpusCreate, session: Session = Depends(get_session)
     session.add(corpus)
     session.commit()
     return corpus
+
+
+def _safe_upload_suffix(filename: str) -> str:
+    lowered = filename.lower()
+    for suffix in (".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tar", ".json", ".html"):
+        if lowered.endswith(suffix):
+            return suffix
+    return ""
+
+
+@router.post("/corpora/{corpus_id}/imports/merge", response_model=MergeImportResult)
+def import_merged_corpus(
+    corpus_id: str,
+    files: list[UploadFile] = File(...),
+    platform: Literal["auto", "telegram", "telegram_html"] = "auto",
+    preserve_input_order: bool = False,
+    session: Session = Depends(get_session),
+) -> MergeImportResult:
+    corpus = session.get(Corpus, corpus_id)
+    if corpus is None:
+        raise HTTPException(404, "corpus not found")
+    if len(files) < 2:
+        raise HTTPException(422, "At least two export files are required for merge import.")
+    settings = get_settings()
+    store = ContentAddressedStore(settings.object_store)
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        try:
+            export_inputs: list[ExportInput] = []
+            for idx, upload in enumerate(files):
+                raw_name = Path(upload.filename or f"export_{idx + 1}.json").name
+                safe_label = raw_name[:120] or f"export_{idx + 1}.json"
+                suffix = _safe_upload_suffix(raw_name)
+                dest = Path(tmp_dir) / f"upload_{idx:03d}{suffix}"
+                with dest.open("wb") as out_fh:
+                    shutil.copyfileobj(upload.file, out_fh)
+                export_inputs.append(
+                    ExportInput(
+                        path=dest,
+                        platform=None if platform == "auto" else platform,
+                        label=safe_label,
+                    )
+                )
+            return ImportService(session).import_merged_exports(
+                corpus,
+                export_inputs,
+                store=store,
+                original_name=f"merged_{len(files)}_exports.json",
+                preserve_input_order=preserve_input_order,
+                include_filesystem_paths=False,
+            )
+        except (
+            ExportMergeError,
+            ValueError,
+            KeyError,
+            OverflowError,
+            OSError,
+            tarfile.TarError,
+            EOFError,
+            zlib.error,
+            lzma.LZMAError,
+            ijson.common.JSONError,
+            etree.Error,
+        ) as error:
+            session.rollback()
+            detail = str(error).replace(tmp_dir, "<upload>")
+            raise HTTPException(422, detail) from error
 
 
 @router.post("/corpora/{corpus_id}/imports/{platform}", response_model=ImportResult)

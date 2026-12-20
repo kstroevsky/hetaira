@@ -608,6 +608,10 @@ class ImportResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class MergeImportResult(ImportResult):
+    merge_manifest: dict[str, Any] = Field(default_factory=dict)
+
+
 class ImportRunRead(ORMModel):
     id: str
     corpus_id: str

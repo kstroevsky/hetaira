@@ -213,6 +213,30 @@ class SnapshotMessageRevision(Base, Timestamped):
     )
 
 
+class SnapshotMessageObservation(Base, Timestamped):
+    """Immutable snapshot observation of message presence, reactions, and merge provenance."""
+
+    __tablename__ = "snapshot_message_observations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="CASCADE"), index=True
+    )
+    message_id: Mapped[str] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), index=True
+    )
+    revision_id: Mapped[str] = mapped_column(
+        ForeignKey("message_revisions.id", ondelete="CASCADE"), index=True
+    )
+    presence_status: Mapped[str] = mapped_column(String(32), default="observed", index=True)
+    reactions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    reactions_hash: Mapped[str] = mapped_column(String(64), index=True)
+    observed_sender_name: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    merge_provenance: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    __table_args__ = (
+        UniqueConstraint("snapshot_id", "message_id", name="uq_snapshot_message_observation"),
+    )
+
+
 class AttachmentRef(Base, Timestamped):
     __tablename__ = "attachment_refs"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -2124,6 +2148,7 @@ IMMUTABLE_MODELS = (
     InterpretationChallenge,
     DependencyInvalidation,
     SavedInvestigation,
+    SnapshotMessageObservation,
 )
 
 

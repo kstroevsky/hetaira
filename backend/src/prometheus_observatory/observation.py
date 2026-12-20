@@ -301,7 +301,11 @@ class ObservationCompletenessService:
             return {}, ["source_lineage_unknown_for_selected_conversation"], None, None
         warnings = list(source.import_run.warnings or [])
         path = Path(source.import_run.object_path)
-        parser = PARSERS.get(source.import_run.platform)
+        checkpoint = source.import_run.checkpoint or {}
+        is_merged_json = source.import_run.media_type == "application/json" and (
+            checkpoint.get("import_mode") == "merged_export" or "merge_manifest" in checkpoint
+        )
+        parser = PARSERS["telegram"] if is_merged_json else PARSERS.get(source.import_run.platform)
         if parser is None:
             return (
                 {},
@@ -331,7 +335,19 @@ class ObservationCompletenessService:
             if item.reply_to_external_id:
                 reply_targets.append(item.reply_to_external_id)
             tombstone_count += int(item.tombstone)
-            edited_count += int(item.edited_at is not None)
+            merged_edited = False
+            if is_merged_json:
+                raw_source = item.metadata.get("source")
+                merge_meta = (
+                    raw_source.get("hetaira_merge") if isinstance(raw_source, dict) else None
+                )
+                rev_count = merge_meta.get("revision_count") if isinstance(merge_meta, dict) else 0
+                merged_edited = (
+                    isinstance(rev_count, int)
+                    and not isinstance(rev_count, bool)
+                    and rev_count > 1
+                )
+            edited_count += int(item.edited_at is not None or merged_edited)
             reactions = item.metadata.get("reactions")
             if isinstance(reactions, list) and reactions:
                 reaction_message_count += 1

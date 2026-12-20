@@ -21,8 +21,15 @@ from sqlalchemy.orm import Session
 
 from prometheus_observatory.api import router
 from prometheus_observatory.database import create_configured_engine, get_session
-from prometheus_observatory.importers import ImportService
-from prometheus_observatory.models import Corpus, Participant
+from prometheus_observatory.importers import ExportInput, ImportService
+from prometheus_observatory.models import (
+    Corpus,
+    Message,
+    MessageRevision,
+    Participant,
+    ResponseRelation,
+    SnapshotMessageObservation,
+)
 from prometheus_observatory.object_store import ContentAddressedStore
 
 ROOT = Path(__file__).parents[2]
@@ -56,13 +63,31 @@ def _alembic(database_url: str, command: str, revision: str) -> None:
     assert completed.returncode == 0, completed.stderr
 
 
+def _reset_test_rows(database_url: str) -> None:
+    engine = create_configured_engine(database_url)
+    try:
+        with engine.begin() as conn:
+            exists = conn.execute(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM information_schema.tables "
+                    "WHERE table_schema = 'public' AND table_name = 'corpora')"
+                )
+            ).scalar()
+            if exists:
+                conn.execute(text("TRUNCATE TABLE corpora CASCADE"))
+    finally:
+        engine.dispose()
+
+
 def _prepare_clean_postgres(database_url: str) -> None:
+    _reset_test_rows(database_url)
     _alembic(database_url, "downgrade", "base")
     _alembic(database_url, "upgrade", "head")
 
 
 def test_postgres_full_alembic_round_trip() -> None:
     url = _postgres_url()
+    _reset_test_rows(url)
     _alembic(url, "upgrade", "head")
     _alembic(url, "downgrade", "base")
     _alembic(url, "upgrade", "head")
@@ -360,5 +385,153 @@ def test_postgres_archive_search_source_reader_and_investigations_parity(
                     )
                 )
                 db.commit()
+    finally:
+        engine.dispose()
+
+
+def test_postgres_export_merge_and_reaction_observation_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = _postgres_url()
+    _prepare_clean_postgres(url)
+    monkeypatch.setenv("PROMETHEUS_OBJECT_STORE", str(tmp_path / "http_objects"))
+    from prometheus_observatory.config import get_settings
+
+    get_settings.cache_clear()
+    engine = create_configured_engine(url)
+    store = ContentAddressedStore(tmp_path / "objects")
+    try:
+        with Session(engine, expire_on_commit=False) as db:
+            corpus = Corpus(name="PG18 Merge Corpus", language="ru")
+            db.add(corpus)
+            db.commit()
+
+            exp1 = tmp_path / "pg_old.json"
+            exp2 = tmp_path / "pg_new.json"
+            exp1.write_text(
+                json.dumps(
+                    {
+                        "id": "pg-chat-merge",
+                        "name": "PG Merge",
+                        "messages": [
+                            {
+                                "id": 1,
+                                "type": "message",
+                                "date": "2025-01-01T09:00:00+00:00",
+                                "from": "Анна",
+                                "from_id": "u1",
+                                "text": "Версия до правки",
+                                "reactions": [],
+                            },
+                            {
+                                "id": 2,
+                                "type": "message",
+                                "date": "2025-01-01T09:05:00+00:00",
+                                "from": "Борис",
+                                "from_id": "u2",
+                                "text": "Удалённое сообщение с редким словом дихотомия",
+                                "reactions": [{"emoji": "🔥", "count": 2}],
+                            },
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            exp2.write_text(
+                json.dumps(
+                    {
+                        "id": "pg-chat-merge",
+                        "name": "PG Merge",
+                        "messages": [
+                            {
+                                "id": 1,
+                                "type": "message",
+                                "date": "2025-01-01T09:00:00+00:00",
+                                "from": "Анна",
+                                "from_id": "u1",
+                                "text": "Версия после правки",
+                                "reactions": [{"emoji": "👍", "count": 4}],
+                            },
+                            {
+                                "id": 3,
+                                "type": "message",
+                                "date": "2025-01-02T09:00:00+00:00",
+                                "from": "Вера",
+                                "from_id": "u3",
+                                "reply_to_message_id": 2,
+                                "text": "Ответ на удалённое #2",
+                            },
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            svc = ImportService(db)
+            svc.settings = svc.settings.model_copy(update={"import_batch_size": 2})
+            merged = svc.import_merged_exports(
+                corpus, [ExportInput(exp2), ExportInput(exp1)], store=store
+            )
+            assert merged.merge_manifest["counts"]["recovered_deleted"] == 1
+            assert merged.merge_manifest["counts"]["recovered_reply_targets"] == 1
+
+            msg1 = db.scalar(select(Message).where(Message.external_id == "1"))
+            msg2 = db.scalar(select(Message).where(Message.external_id == "2"))
+            msg3 = db.scalar(select(Message).where(Message.external_id == "3"))
+            assert msg1 is not None and msg2 is not None and msg3 is not None
+            revs1 = list(
+                db.scalars(
+                    select(MessageRevision)
+                    .where(MessageRevision.message_id == msg1.id)
+                    .order_by(MessageRevision.revision_number.asc())
+                )
+            )
+            assert [r.text for r in revs1] == ["Версия до правки", "Версия после правки"]
+
+            # Cross-batch explicit reply to recovered deleted message #2 is materialized on PG18!
+            rel = db.scalar(
+                select(ResponseRelation).where(
+                    ResponseRelation.source_message_id == msg3.id,
+                    ResponseRelation.target_message_id == msg2.id,
+                    ResponseRelation.explicit.is_(True),
+                )
+            )
+            assert rel is not None
+
+            obs1 = db.scalar(
+                select(SnapshotMessageObservation).where(
+                    SnapshotMessageObservation.snapshot_id == merged.snapshot_id,
+                    SnapshotMessageObservation.message_id == msg1.id,
+                )
+            )
+            obs2 = db.scalar(
+                select(SnapshotMessageObservation).where(
+                    SnapshotMessageObservation.snapshot_id == merged.snapshot_id,
+                    SnapshotMessageObservation.message_id == msg2.id,
+                )
+            )
+            assert obs1 is not None and obs1.reactions == [{"emoji": "👍", "count": 4}]
+            assert obs2 is not None and obs2.presence_status == "recovered_deleted"
+
+            # Verify HTTP POST /imports/merge end-to-end against live PostgreSQL 18!
+            app = FastAPI()
+            app.include_router(router)
+            app.dependency_overrides[get_session] = lambda: db
+            client = TestClient(app)
+            http_corpus = Corpus(name="PG18 HTTP Merge", language="ru")
+            db.add(http_corpus)
+            db.commit()
+            resp = client.post(
+                f"/api/corpora/{http_corpus.id}/imports/merge",
+                files=[
+                    ("files", ("pg_new.json", exp2.read_bytes(), "application/json")),
+                    ("files", ("pg_old.json", exp1.read_bytes(), "application/json")),
+                ],
+            )
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["merge_manifest"]["counts"]["recovered_deleted"] == 1
+            assert resp.json()["merge_manifest"]["counts"]["recovered_reply_targets"] == 1
     finally:
         engine.dispose()
