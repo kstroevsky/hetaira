@@ -3090,3 +3090,320 @@ export type SavedInvestigationRead = {
   content_hash: string
   created_at: string
 }
+
+export type SourceAnchorRef = {
+  corpus_id: string
+  snapshot_id: string
+  message_id: string
+  revision_id: string
+}
+
+export type DebateCategory =
+  | 'fact'
+  | 'definition'
+  | 'evidence_standard'
+  | 'value'
+  | 'practical_tradeoff'
+
+export type ContinuingThreadSummary = {
+  id: string
+  corpus_id: string
+  snapshot_id: string
+  thread_key: string
+  version: number
+  title: string
+  topic_summary: string
+  debate_category: DebateCategory | null
+  status: string
+  turn_count: number
+  episode_count: number
+  branch_count: number
+  link_count: number
+  provisional_link_count: number
+  max_gap_hours: number
+  has_long_gap: boolean
+  content_hash: string
+  created_at: string
+}
+
+export type ContinuingThreadTurn = {
+  membership_id: string
+  message_id: string
+  revision_id: string
+  external_id: string
+  conversation_id: string
+  sender_id: string | null
+  sender_name: string
+  sender_identity_status: 'resolved' | 'unresolved'
+  sent_at: string
+  text: string
+  text_hash: string
+  episode_index: number
+  position_in_thread: number
+  transition_kind: string
+  branch_label: string
+  membership_status: 'primary' | 'plausible_alternative'
+  attribution_note: string
+  also_in_threads: Array<{
+    thread_id: string
+    thread_key: string
+    title: string
+    version: number
+    membership_status: 'primary' | 'plausible_alternative'
+    branch_label: string
+  }>
+  source_anchor: SourceAnchorRef
+}
+
+export type ContinuingThreadEpisode = {
+  episode_index: number
+  started_at: string
+  ended_at: string
+  turn_count: number
+  gap_hours_since_previous: number | null
+  is_long_gap: boolean
+  turns: ContinuingThreadTurn[]
+}
+
+export type ContinuingThreadLinkRead = {
+  id: string
+  source_message_id: string
+  source_revision_id: string
+  target_message_id: string
+  target_revision_id: string
+  link_kind: string
+  evidence_rationale: string
+  time_gap_hours: number | null
+  provenance: Record<string, unknown>
+  review_status: 'provisional' | 'accepted' | 'rejected'
+  reviewer: string | null
+  reviewed_at: string | null
+  review_note: string
+}
+
+export type ContinuingThreadDetail = {
+  id: string
+  corpus_id: string
+  snapshot_id: string
+  thread_key: string
+  version: number
+  latest_version: number
+  predecessor_id: string | null
+  title: string
+  topic_summary: string
+  debate_category: DebateCategory | null
+  status: string
+  reviewer: string
+  membership_hash: string
+  content_hash: string
+  created_at: string
+  first_observed_at: string | null
+  archive_earliest_at: string | null
+  archive_latest_at: string | null
+  archive_bound_note: string
+  separated_evidence_counts: {
+    attention_turns: number
+    formulations: number
+    objections: number
+    distinctions: number
+    qualifications: number
+    revisions: number
+    repetitions: number
+    reuses_without_endorsement: number
+    endorsements: number
+    unresolved_branches: number
+  }
+  episodes: ContinuingThreadEpisode[]
+  branches: Array<{
+    branch_label: string
+    turn_count: number
+    has_unresolved: boolean
+    status: 'active' | 'unresolved'
+    first_seen_at: string
+    last_seen_at: string
+  }>
+  turns: ContinuingThreadTurn[]
+  links: ContinuingThreadLinkRead[]
+  participant_contributions: Array<{
+    participant_id: string
+    display_name: string
+    initials: string
+    total_turns: number
+    roles: Record<string, number>
+  }>
+  versions: Array<{
+    id: string
+    version: number
+    reviewer: string
+    content_hash: string
+    created_at: string
+  }>
+  live_claims: LiveClaimsResponse
+}
+
+export type RelationshipParticipantBadge = {
+  id: string
+  display_name: string
+  initials: string
+}
+
+export type RelationshipPairSummary = {
+  pair_key: string
+  participant_a: RelationshipParticipantBadge
+  participant_b: RelationshipParticipantBadge
+  a_to_b_replies: number
+  b_to_a_replies: number
+  total_directed_replies: number
+  live_claim_count: number
+}
+
+export type RelationshipPairsResponse = {
+  corpus_id: string
+  snapshot_id: string
+  participants: RelationshipParticipantBadge[]
+  pairs: RelationshipPairSummary[]
+}
+
+export type RelationshipAlignmentEpisode = {
+  origin: 'discourse_relation' | 'continuing_thread'
+  thread_key?: string
+  thread_title?: string
+  relation_type: string
+  status: string
+  speaker_id: string
+  speaker_name: string
+  target_speaker_id: string
+  target_speaker_name: string
+  message_id: string
+  revision_id: string
+  sent_at: string
+  excerpt: string
+  source_anchor: SourceAnchorRef
+}
+
+export type RelationshipPairAtlas = {
+  corpus_id: string
+  snapshot_id: string
+  pair_key: string
+  topic_thread_key: string | null
+  topic_thread_title: string | null
+  available_topics: Array<{
+    thread_key: string
+    title: string
+    version: number
+    debate_category: DebateCategory | null
+  }>
+  participant_a: RelationshipParticipantBadge
+  participant_b: RelationshipParticipantBadge
+  interaction_status: 'observed' | 'sparse' | 'none'
+  availability_note: string
+  engagement: {
+    total_directed_replies: number
+    a_to_b_replies: number
+    b_to_a_replies: number
+    a_initiations: number
+    b_initiations: number
+    sustained_exchange_count: number
+    median_a_to_b_latency_seconds: number | null
+    median_b_to_a_latency_seconds: number | null
+    substantive_turn_count: number
+    substantive_turn_share: number | null
+    episodes: Array<{
+      anchor_message_id: string
+      anchor_revision_id: string
+      started_at: string
+      ended_at: string
+      initiator_id: string | null
+      initiator_name: string
+      turn_count: number
+      is_sustained: boolean
+      excerpt: string
+      source_anchor: SourceAnchorRef
+    }>
+  }
+  expressed_alignment: {
+    status: 'observed' | 'unavailable'
+    note: string
+    agreeing_count: number
+    disagreeing_count: number
+    uncertain_or_repair_count: number
+    agreeing_episodes: RelationshipAlignmentEpisode[]
+    disagreeing_episodes: RelationshipAlignmentEpisode[]
+    uncertain_or_repair_episodes: RelationshipAlignmentEpisode[]
+  }
+  baseline: {
+    scope_snapshot_id: string
+    a_total_messages: number
+    a_total_explicit_replies: number
+    a_full_snapshot_to_b_replies: number
+    a_share_directed_to_b: number | null
+    b_total_messages: number
+    b_total_explicit_replies: number
+    b_full_snapshot_to_a_replies: number
+    b_share_directed_to_a: number | null
+    pair_baseline_comparisons: ComparisonArtifactRead[]
+  }
+  triad_episodes: Array<{
+    third_participant_id: string
+    third_participant_name: string
+    direction: 'third_replied_to_pair' | 'pair_replied_to_third'
+    message_id: string
+    revision_id: string
+    target_message_id: string
+    target_sender_name: string
+    sent_at: string
+    excerpt: string
+    source_anchor: SourceAnchorRef
+  }>
+  live_claims: LiveClaimsResponse
+}
+
+export type SavedInvestigationDiffClaim = {
+  interpretation_key: string
+  pinned_revision_id: string
+  pinned_version: number
+  pinned_snapshot_id: string
+  pinned_claim: string
+  latest_revision_id: string
+  latest_version: number
+  latest_snapshot_id: string
+  latest_claim: string
+  latest_status: string
+  change_status:
+    | 'unchanged'
+    | 'strengthened'
+    | 'weakened'
+    | 'superseded'
+    | 'invalidated_pending_review'
+    | 'snapshot_expanded'
+  cause_category: 'none' | 'human_review' | 'new_snapshot' | 'both'
+  explanation: string
+  invalidation_event_id: string | null
+  later_challenge_count: number
+  later_challenge_outcomes: string[]
+  edited_anchor_message_ids: string[]
+  missing_anchor_message_ids: string[]
+  ready_for_target_snapshot: boolean
+}
+
+export type SavedInvestigationDiff = {
+  investigation_id: string
+  corpus_id: string
+  title: string
+  pinned_snapshot_id: string
+  pinned_snapshot_message_count: number
+  target_snapshot_id: string
+  target_snapshot_message_count: number
+  snapshot_changed: boolean
+  message_count_delta: number
+  new_message_delta: number
+  has_changes: boolean
+  counts_by_change: Record<string, number>
+  claims: SavedInvestigationDiffClaim[]
+}
+
+export type SavedInvestigationRefreshResponse = {
+  refreshed_investigation: SavedInvestigationRead
+  original_investigation_id: string
+  diff: SavedInvestigationDiff
+}

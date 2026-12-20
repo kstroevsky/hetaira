@@ -72,9 +72,9 @@ type SharedInterpretationCardProps = {
   pinnedLiveState?: SavedInvestigationLiveState
   onOpenSourceAnchor: (link: SourceDeepLink) => void
   onNavigatePlacement?: (
-    viewType: 'group' | 'participant',
+    viewType: 'group' | 'participant' | 'pair' | 'idea',
     subjectId: string | null,
-    lens: InterpretationLens,
+    lens: InterpretationLens | '',
   ) => void
   onOpenSavedInvestigation?: (investigation: SavedInvestigationRead) => void
 }
@@ -159,6 +159,10 @@ export function SharedInterpretationCard({
       void queryClient.invalidateQueries({ queryKey: ['live-claims', vars.corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['saved-investigations', vars.corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['saved-investigation', vars.corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['saved-investigation-diff', vars.corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', vars.corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['relationship-pairs', vars.corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['idea-history', vars.corpusId] })
     },
     onError: (err) => {
       setActionError(err instanceof Error ? err.message : String(err))
@@ -190,6 +194,10 @@ export function SharedInterpretationCard({
       void queryClient.invalidateQueries({ queryKey: ['live-claims', vars.corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['saved-investigations', vars.corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['saved-investigation', vars.corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['saved-investigation-diff', vars.corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', vars.corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['relationship-pairs', vars.corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['idea-history', vars.corpusId] })
     },
     onError: (err) => {
       setActionError(err instanceof Error ? err.message : String(err))
@@ -274,17 +282,25 @@ export function SharedInterpretationCard({
           <div className="shared-placement-links" aria-label="Связанные представления вывода">
             <span>Разделяется в:</span>
             {sharedPlacements.map((pl) => {
-              if (pl.view_type !== 'group' && pl.view_type !== 'participant') return null
-              const label =
-                pl.view_type === 'group'
-                  ? 'Обзор (группа)'
-                  : `Участник: ${(pl.subject_id && participantNames[pl.subject_id]) || pl.subject_id || '—'}`
+              let label = 'Обзор (группа)'
+              if (pl.view_type === 'participant') {
+                label = `Участник: ${(pl.subject_id && participantNames[pl.subject_id]) || pl.subject_id || '—'}`
+              } else if (pl.view_type === 'pair') {
+                const [aId, bId] = (pl.subject_id ?? '').split(':')
+                const pairLabel =
+                  aId && bId
+                    ? `${participantNames[aId] || aId} ↔ ${participantNames[bId] || bId}`
+                    : pl.subject_id || '—'
+                label = `Пара: ${pairLabel}`
+              } else if (pl.view_type === 'idea') {
+                label = `Идея: ${pl.subject_id || '—'}`
+              }
               return (
                 <button
                   key={pl.placement_id}
                   type="button"
                   className="placement-jump-btn"
-                  onClick={() => onNavigatePlacement(pl.view_type as 'group' | 'participant', pl.subject_id, pl.lens)}
+                  onClick={() => onNavigatePlacement(pl.view_type, pl.subject_id, pl.lens)}
                 >
                   {label}
                 </button>

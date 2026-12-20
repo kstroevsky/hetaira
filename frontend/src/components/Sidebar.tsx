@@ -21,13 +21,20 @@ import {
   Waypoints,
   ListChecks,
   Share2,
+  Handshake,
+  Lightbulb,
 } from 'lucide-react'
 
-const items = [
+const primaryItems = [
   { label: 'Обзор', icon: LayoutDashboard },
-  { label: 'Корпусы', icon: Database },
   { label: 'Участники', icon: Users },
+  { label: 'Отношения', icon: Handshake },
+  { label: 'Идеи и споры', icon: Lightbulb },
+  { label: 'Корпусы', icon: Database },
   { label: 'Исследования', icon: BookOpen },
+]
+
+const methodItems = [
   { label: 'Разметка', icon: Tags },
   { label: 'Граф диалога', icon: GitFork },
   { label: 'Лингвистика', icon: Braces },
@@ -60,7 +67,20 @@ export function Sidebar({ active, onChange }: SidebarProps) {
         <span>Prometheus</span>
       </div>
       <nav>
-        {items.map(({ label, icon: Icon }) => (
+        {primaryItems.map(({ label, icon: Icon }) => (
+          <button
+            aria-label={label}
+            className={active === label ? 'nav-item active' : 'nav-item'}
+            key={label}
+            onClick={() => onChange(label)}
+            type="button"
+          >
+            <Icon aria-hidden="true" />
+            <span>{label}</span>
+          </button>
+        ))}
+        <div className="sidebar-section-label">Методы и проверка</div>
+        {methodItems.map(({ label, icon: Icon }) => (
           <button
             aria-label={label}
             className={active === label ? 'nav-item active' : 'nav-item'}

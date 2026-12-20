@@ -49,6 +49,8 @@ import {
   PeopleInvestigationsView,
   SavedInvestigationsView,
 } from './components/InvestigationsWorkspace'
+import { RelationshipAtlasView } from './components/RelationshipAtlasView'
+import { IdeaHistoryView } from './components/IdeaHistoryView'
 import { MessageTimeline } from './components/MessageTimeline'
 import { TooltipProvider } from './components/MetricTip'
 import { LinguisticWorkbench } from './components/LinguisticWorkbench'
@@ -79,19 +81,41 @@ const VALID_INVESTIGATION_LENSES = new Set<InterpretationLens>([
   'historical',
 ])
 
-const INVESTIGATION_VIEW_PARAMS = ['view', 'corpus', 'subject', 'lens', 'investigation'] as const
+const INVESTIGATION_VIEW_PARAMS = [
+  'view',
+  'corpus',
+  'subject',
+  'lens',
+  'investigation',
+  'pair',
+  'topic',
+  'idea',
+  'version',
+] as const
+
+type InvestigationViewName = 'group' | 'people' | 'relationships' | 'ideas' | 'investigations' | ''
 
 function readInvestigationViewFromLocation(): {
-  view: 'group' | 'people' | 'investigations' | ''
+  view: InvestigationViewName
   corpus: string
   subject: string
   lens: InterpretationLens | ''
   investigation: string
+  pair: string
+  topic: string
+  idea: string
+  version: number | null
 } {
   const params = new URLSearchParams(window.location.search)
   const rawView = params.get('view')
-  const view =
-    rawView === 'group' || rawView === 'people' || rawView === 'investigations' ? rawView : ''
+  const view: InvestigationViewName =
+    rawView === 'group' ||
+    rawView === 'people' ||
+    rawView === 'relationships' ||
+    rawView === 'ideas' ||
+    rawView === 'investigations'
+      ? rawView
+      : ''
   const corpus = view ? (params.get('corpus') ?? '') : ''
   const subject = params.get('subject') ?? ''
   const rawLens = params.get('lens') ?? ''
@@ -99,7 +123,13 @@ function readInvestigationViewFromLocation(): {
     ? (rawLens as InterpretationLens)
     : ''
   const investigation = params.get('investigation') ?? ''
-  return { view, corpus, subject, lens, investigation }
+  const pair = params.get('pair') ?? ''
+  const topic = params.get('topic') ?? ''
+  const idea = params.get('idea') ?? ''
+  const rawVersion = params.get('version')
+  const parsedVersion = rawVersion && /^\d+$/.test(rawVersion) ? Number.parseInt(rawVersion, 10) : null
+  const version = parsedVersion && parsedVersion >= 1 ? parsedVersion : null
+  return { view, corpus, subject, lens, investigation, pair, topic, idea, version }
 }
 
 function stripInvestigationViewParamsInPlace(keepCorpus = false) {
@@ -121,11 +151,15 @@ function stripInvestigationViewParamsInPlace(keepCorpus = false) {
 
 function writeInvestigationViewToHistory(
   params: {
-    view: 'group' | 'people' | 'investigations'
+    view: Exclude<InvestigationViewName, ''>
     corpus?: string
     subject?: string
     lens?: InterpretationLens | ''
     investigation?: string
+    pair?: string
+    topic?: string
+    idea?: string
+    version?: number | null
   },
   replace = false,
 ) {
@@ -146,7 +180,21 @@ function writeInvestigationViewToHistory(
   url.searchParams.set('view', params.view)
   if (params.corpus) url.searchParams.set('corpus', params.corpus)
   if (params.view === 'people' && params.subject) url.searchParams.set('subject', params.subject)
-  if ((params.view === 'people' || params.view === 'group') && params.lens) {
+  if (params.view === 'relationships') {
+    if (params.pair) url.searchParams.set('pair', params.pair)
+    if (params.topic) url.searchParams.set('topic', params.topic)
+  }
+  if (params.view === 'ideas') {
+    if (params.idea) url.searchParams.set('idea', params.idea)
+    if (params.version && params.version >= 1) url.searchParams.set('version', String(params.version))
+  }
+  if (
+    (params.view === 'people' ||
+      params.view === 'group' ||
+      params.view === 'relationships' ||
+      params.view === 'ideas') &&
+    params.lens
+  ) {
     url.searchParams.set('lens', params.lens)
   }
   if (params.view === 'investigations' && params.investigation) {
@@ -182,10 +230,18 @@ function AppWorkspace() {
   const [activeNav, setActiveNav] = useState(() => {
     if (initialDeepLink) return 'Корпусы'
     if (initialInvView.view === 'people') return 'Участники'
+    if (initialInvView.view === 'relationships') return 'Отношения'
+    if (initialInvView.view === 'ideas') return 'Идеи и споры'
     if (initialInvView.view === 'investigations') return 'Исследования'
     return 'Обзор'
   })
   const [selectedPeopleSubjectId, setSelectedPeopleSubjectId] = useState(initialInvView.subject)
+  const [selectedPairKey, setSelectedPairKey] = useState(initialInvView.pair)
+  const [selectedPairTopic, setSelectedPairTopic] = useState(initialInvView.topic)
+  const [selectedIdeaKey, setSelectedIdeaKey] = useState(initialInvView.idea)
+  const [selectedIdeaVersion, setSelectedIdeaVersion] = useState<number | null>(
+    initialInvView.version,
+  )
   const [selectedLens, setSelectedLens] = useState<InterpretationLens | ''>(initialInvView.lens)
   const [selectedInvestigationId, setSelectedInvestigationId] = useState(
     initialInvView.investigation,
@@ -388,20 +444,54 @@ function AppWorkspace() {
           setActiveNav('Участники')
           setSelectedPeopleSubjectId(invView.subject)
           setSelectedLens(invView.lens)
+          setSelectedPairKey('')
+          setSelectedPairTopic('')
+          setSelectedIdeaKey('')
+          setSelectedIdeaVersion(null)
+          setSelectedInvestigationId('')
+        } else if (invView.view === 'relationships') {
+          setActiveNav('Отношения')
+          setSelectedPairKey(invView.pair)
+          setSelectedPairTopic(invView.topic)
+          setSelectedLens(invView.lens)
+          setSelectedPeopleSubjectId('')
+          setSelectedIdeaKey('')
+          setSelectedIdeaVersion(null)
+          setSelectedInvestigationId('')
+        } else if (invView.view === 'ideas') {
+          setActiveNav('Идеи и споры')
+          setSelectedIdeaKey(invView.idea)
+          setSelectedIdeaVersion(invView.version)
+          setSelectedLens(invView.lens)
+          setSelectedPeopleSubjectId('')
+          setSelectedPairKey('')
+          setSelectedPairTopic('')
           setSelectedInvestigationId('')
         } else if (invView.view === 'investigations') {
           setActiveNav('Исследования')
           setSelectedInvestigationId(invView.investigation)
           setSelectedPeopleSubjectId('')
+          setSelectedPairKey('')
+          setSelectedPairTopic('')
+          setSelectedIdeaKey('')
+          setSelectedIdeaVersion(null)
           setSelectedLens('')
         } else if (invView.view === 'group') {
           setActiveNav('Обзор')
           setSelectedLens(invView.lens)
           setSelectedPeopleSubjectId('')
+          setSelectedPairKey('')
+          setSelectedPairTopic('')
+          setSelectedIdeaKey('')
+          setSelectedIdeaVersion(null)
           setSelectedInvestigationId('')
         } else {
           setActiveNav('Обзор')
           setSelectedPeopleSubjectId('')
+          setSelectedPairKey('')
+          setSelectedPairTopic('')
+          setSelectedIdeaKey('')
+          setSelectedIdeaVersion(null)
           setSelectedLens('')
           setSelectedInvestigationId('')
         }
@@ -412,6 +502,13 @@ function AppWorkspace() {
         const record = loadSearchSessionRecord(refId)
         if (!record) {
           if (deepLink?.corpusId && deepLink.corpusId !== activeCorpusRef.current) {
+            setSelectedPeopleSubjectId('')
+            setSelectedPairKey('')
+            setSelectedPairTopic('')
+            setSelectedIdeaKey('')
+            setSelectedIdeaVersion(null)
+            setSelectedLens('')
+            setSelectedInvestigationId('')
             setRequestedCorpusId(deepLink.corpusId)
           }
           searchHitsRef.current = []
@@ -436,6 +533,13 @@ function AppWorkspace() {
           // Cross-corpus history URL conflict: prefer the explicit deep link on a single corpus
           // and drop the incompatible search record so search/workspace/source/microscope agree.
           if (deepLink.corpusId !== activeCorpusRef.current) {
+            setSelectedPeopleSubjectId('')
+            setSelectedPairKey('')
+            setSelectedPairTopic('')
+            setSelectedIdeaKey('')
+            setSelectedIdeaVersion(null)
+            setSelectedLens('')
+            setSelectedInvestigationId('')
             setRequestedCorpusId(deepLink.corpusId)
           }
           searchHitsRef.current = []
@@ -458,6 +562,13 @@ function AppWorkspace() {
           return
         }
         if (record.corpusId && record.corpusId !== activeCorpusRef.current) {
+          setSelectedPeopleSubjectId('')
+          setSelectedPairKey('')
+          setSelectedPairTopic('')
+          setSelectedIdeaKey('')
+          setSelectedIdeaVersion(null)
+          setSelectedLens('')
+          setSelectedInvestigationId('')
           setRequestedCorpusId(record.corpusId)
         }
         const restoredSnapshot = record.snapshotId ?? record.response?.snapshot_id ?? ''
@@ -487,6 +598,13 @@ function AppWorkspace() {
 
       if (deepLink) {
         if (deepLink.corpusId !== activeCorpusRef.current) {
+          setSelectedPeopleSubjectId('')
+          setSelectedPairKey('')
+          setSelectedPairTopic('')
+          setSelectedIdeaKey('')
+          setSelectedIdeaVersion(null)
+          setSelectedLens('')
+          setSelectedInvestigationId('')
           setRequestedCorpusId(deepLink.corpusId)
         }
         searchHitsRef.current = []
@@ -708,9 +826,9 @@ function AppWorkspace() {
   }
 
   const handleNavigatePlacement = (
-    viewType: 'group' | 'participant',
+    viewType: 'group' | 'participant' | 'pair' | 'idea',
     subjectId: string | null,
-    lens: InterpretationLens,
+    lens: InterpretationLens | '',
   ) => {
     setActiveSourceLink(null)
     if (viewType === 'participant') {
@@ -720,6 +838,26 @@ function AppWorkspace() {
       setActiveNav('Участники')
       writeInvestigationViewToHistory(
         { view: 'people', corpus: corpus.id, subject: nextSubject, lens },
+        false,
+      )
+    } else if (viewType === 'pair') {
+      const nextPair = subjectId ?? ''
+      setSelectedPairKey(nextPair)
+      setSelectedPairTopic('')
+      setSelectedLens(lens)
+      setActiveNav('Отношения')
+      writeInvestigationViewToHistory(
+        { view: 'relationships', corpus: corpus.id, pair: nextPair, lens },
+        false,
+      )
+    } else if (viewType === 'idea') {
+      const nextIdea = subjectId ?? ''
+      setSelectedIdeaKey(nextIdea)
+      setSelectedIdeaVersion(null)
+      setSelectedLens(lens)
+      setActiveNav('Идеи и споры')
+      writeInvestigationViewToHistory(
+        { view: 'ideas', corpus: corpus.id, idea: nextIdea, lens },
         false,
       )
     } else {
@@ -817,6 +955,30 @@ function AppWorkspace() {
               },
               false,
             )
+          } else if (nextNav === 'Отношения') {
+            setActiveSourceLink(null)
+            writeInvestigationViewToHistory(
+              {
+                view: 'relationships',
+                corpus: corpus.id,
+                pair: selectedPairKey,
+                topic: selectedPairTopic,
+                lens: selectedLens,
+              },
+              false,
+            )
+          } else if (nextNav === 'Идеи и споры') {
+            setActiveSourceLink(null)
+            writeInvestigationViewToHistory(
+              {
+                view: 'ideas',
+                corpus: corpus.id,
+                idea: selectedIdeaKey,
+                version: selectedIdeaVersion,
+                lens: selectedLens,
+              },
+              false,
+            )
           } else if (nextNav === 'Исследования') {
             setActiveSourceLink(null)
             writeInvestigationViewToHistory(
@@ -846,10 +1008,18 @@ function AppWorkspace() {
           onCorpusChange={(id) => {
             resetSearchState(true)
             setSelectedPeopleSubjectId('')
+            setSelectedPairKey('')
+            setSelectedPairTopic('')
+            setSelectedIdeaKey('')
+            setSelectedIdeaVersion(null)
             setSelectedLens('')
             setSelectedInvestigationId('')
             if (activeNav === 'Участники') {
               writeInvestigationViewToHistory({ view: 'people', corpus: id }, true)
+            } else if (activeNav === 'Отношения') {
+              writeInvestigationViewToHistory({ view: 'relationships', corpus: id }, true)
+            } else if (activeNav === 'Идеи и споры') {
+              writeInvestigationViewToHistory({ view: 'ideas', corpus: id }, true)
             } else if (activeNav === 'Исследования') {
               writeInvestigationViewToHistory({ view: 'investigations', corpus: id }, true)
             } else if (activeNav === 'Обзор') {
@@ -935,6 +1105,95 @@ function AppWorkspace() {
                   view: 'people',
                   corpus: corpus.id,
                   subject: selectedPeopleSubjectId,
+                  lens: nextLens,
+                },
+                true,
+              )
+            }}
+            onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
+            onNavigatePlacement={handleNavigatePlacement}
+            onOpenSavedInvestigation={handleOpenSavedInvestigation}
+          />
+        ) : activeNav === 'Отношения' ? (
+          <RelationshipAtlasView
+            corpusId={corpus.id}
+            snapshotId={activeSnapshotId || undefined}
+            selectedPairKey={selectedPairKey}
+            topicThreadKey={selectedPairTopic}
+            lens={selectedLens}
+            onSelectPair={(pairKey) => {
+              setSelectedPairKey(pairKey)
+              setSelectedPairTopic('')
+              writeInvestigationViewToHistory(
+                { view: 'relationships', corpus: corpus.id, pair: pairKey, lens: selectedLens },
+                false,
+              )
+            }}
+            onTopicChange={(nextTopic, activePair) => {
+              const pairForUrl = activePair || selectedPairKey
+              if (activePair && activePair !== selectedPairKey) setSelectedPairKey(activePair)
+              setSelectedPairTopic(nextTopic)
+              writeInvestigationViewToHistory(
+                {
+                  view: 'relationships',
+                  corpus: corpus.id,
+                  pair: pairForUrl,
+                  topic: nextTopic,
+                  lens: selectedLens,
+                },
+                true,
+              )
+            }}
+            onLensChange={(nextLens, activePair) => {
+              const pairForUrl = activePair || selectedPairKey
+              if (activePair && activePair !== selectedPairKey) setSelectedPairKey(activePair)
+              setSelectedLens(nextLens)
+              writeInvestigationViewToHistory(
+                {
+                  view: 'relationships',
+                  corpus: corpus.id,
+                  pair: pairForUrl,
+                  topic: selectedPairTopic,
+                  lens: nextLens,
+                },
+                true,
+              )
+            }}
+            onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
+            onNavigatePlacement={handleNavigatePlacement}
+            onOpenSavedInvestigation={handleOpenSavedInvestigation}
+          />
+        ) : activeNav === 'Идеи и споры' ? (
+          <IdeaHistoryView
+            corpusId={corpus.id}
+            snapshotId={activeSnapshotId || undefined}
+            selectedIdeaKey={selectedIdeaKey}
+            selectedVersion={selectedIdeaVersion}
+            lens={selectedLens}
+            onSelectIdea={(threadKey, nextVersion = null) => {
+              setSelectedIdeaKey(threadKey)
+              setSelectedIdeaVersion(nextVersion ?? null)
+              writeInvestigationViewToHistory(
+                {
+                  view: 'ideas',
+                  corpus: corpus.id,
+                  idea: threadKey,
+                  version: nextVersion ?? null,
+                  lens: selectedLens,
+                },
+                false,
+              )
+            }}
+            onLensChange={(nextLens, activeIdea) => {
+              const ideaForUrl = activeIdea || selectedIdeaKey
+              if (activeIdea && activeIdea !== selectedIdeaKey) setSelectedIdeaKey(activeIdea)
+              setSelectedLens(nextLens)
+              writeInvestigationViewToHistory(
+                {
+                  view: 'ideas',
+                  corpus: corpus.id,
+                  idea: ideaForUrl,
+                  version: selectedIdeaVersion,
                   lens: nextLens,
                 },
                 true,

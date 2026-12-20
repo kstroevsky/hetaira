@@ -8,6 +8,8 @@ import type {
   ArchiveSearchRequest,
   ArchiveSearchResponse,
   ArchiveSearchTraceSummary,
+  ContinuingThreadDetail,
+  ContinuingThreadSummary,
   Corpus,
   ConversationGraph,
   ConversationGraphRun,
@@ -35,7 +37,11 @@ import type {
   RecoveryLabTemplate,
   RecoveryReport,
   RecoveryThresholdSpec,
+  RelationshipPairAtlas,
+  RelationshipPairsResponse,
+  SavedInvestigationDiff,
   SavedInvestigationRead,
+  SavedInvestigationRefreshResponse,
   ScopedSource,
   SpecificationFamily,
   Workspace,
@@ -961,6 +967,134 @@ export async function fetchSavedInvestigation(
 ): Promise<SavedInvestigationRead> {
   const response = await fetch(
     `/api/corpora/${encodeURIComponent(corpusId)}/saved-investigations/${encodeURIComponent(investigationId)}`,
+    { signal },
+  )
+  return parseJsonOrConflict(response)
+}
+
+export async function fetchSavedInvestigationDiff(
+  corpusId: string,
+  investigationId: string,
+  targetSnapshotId?: string,
+  signal?: AbortSignal,
+): Promise<SavedInvestigationDiff> {
+  const qs = new URLSearchParams()
+  if (targetSnapshotId) qs.set('target_snapshot_id', targetSnapshotId)
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/saved-investigations/${encodeURIComponent(investigationId)}/diff${suffix}`,
+    { signal },
+  )
+  return parseJsonOrConflict(response)
+}
+
+export async function refreshSavedInvestigation(
+  corpusId: string,
+  investigationId: string,
+  payload: {
+    target_snapshot_id?: string
+    replacement_revision_ids?: string[]
+    title?: string
+    notes?: string
+    idempotency_key?: string
+  } = {},
+): Promise<SavedInvestigationRefreshResponse> {
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/saved-investigations/${encodeURIComponent(investigationId)}/refresh`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
+  return parseJsonOrConflict(response)
+}
+
+export async function fetchContinuingThreads(
+  corpusId: string,
+  snapshotId?: string,
+  signal?: AbortSignal,
+): Promise<ContinuingThreadSummary[]> {
+  const qs = new URLSearchParams()
+  if (snapshotId) qs.set('snapshot_id', snapshotId)
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/threads${suffix}`,
+    { signal },
+  )
+  const parsed = await parseJsonOrConflict<unknown>(response)
+  return Array.isArray(parsed) ? (parsed as ContinuingThreadSummary[]) : []
+}
+
+export async function fetchIdeaHistory(
+  corpusId: string,
+  threadKey: string,
+  options?: { version?: number; lens?: string },
+  signal?: AbortSignal,
+): Promise<ContinuingThreadDetail> {
+  const qs = new URLSearchParams()
+  if (options?.version) qs.set('version', String(options.version))
+  if (options?.lens) qs.set('lens', options.lens)
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/ideas/${encodeURIComponent(threadKey)}${suffix}`,
+    { signal },
+  )
+  return parseJsonOrConflict(response)
+}
+
+export async function reviewContinuingThreadLink(
+  corpusId: string,
+  threadId: string,
+  linkId: string,
+  payload: {
+    decision: 'accepted' | 'rejected'
+    reviewer?: string
+    reason?: string
+    expected_version?: number
+    idempotency_key?: string
+  },
+): Promise<ContinuingThreadDetail> {
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/threads/${encodeURIComponent(threadId)}/links/${encodeURIComponent(linkId)}/review`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
+  return parseJsonOrConflict(response)
+}
+
+export async function fetchRelationshipPairs(
+  corpusId: string,
+  snapshotId?: string,
+  signal?: AbortSignal,
+): Promise<RelationshipPairsResponse> {
+  const qs = new URLSearchParams()
+  if (snapshotId) qs.set('snapshot_id', snapshotId)
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/relationships${suffix}`,
+    { signal },
+  )
+  return parseJsonOrConflict(response)
+}
+
+export async function fetchRelationshipPairAtlas(
+  corpusId: string,
+  participantAId: string,
+  participantBId: string,
+  options?: { snapshotId?: string; topicThreadKey?: string; lens?: string },
+  signal?: AbortSignal,
+): Promise<RelationshipPairAtlas> {
+  const qs = new URLSearchParams()
+  if (options?.snapshotId) qs.set('snapshot_id', options.snapshotId)
+  if (options?.topicThreadKey) qs.set('topic_thread_key', options.topicThreadKey)
+  if (options?.lens) qs.set('lens', options.lens)
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/relationships/${encodeURIComponent(participantAId)}/${encodeURIComponent(participantBId)}${suffix}`,
     { signal },
   )
   return parseJsonOrConflict(response)

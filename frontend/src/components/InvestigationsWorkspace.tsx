@@ -1,11 +1,13 @@
-import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, BookOpen, GitBranch, Users } from 'lucide-react'
-import { useMemo } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, BookOpen, GitBranch, RefreshCw, Users } from 'lucide-react'
+import { useMemo, useRef, useState } from 'react'
 
 import {
   fetchLiveClaims,
   fetchSavedInvestigation,
+  fetchSavedInvestigationDiff,
   fetchSavedInvestigations,
+  refreshSavedInvestigation,
 } from '../api/client'
 import type { InterpretationLens, SavedInvestigationRead } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
@@ -35,9 +37,9 @@ type GroupLiveFindingsStripProps = {
   onLensChange: (lens: InterpretationLens | '') => void
   onOpenSourceAnchor: (link: SourceDeepLink) => void
   onNavigatePlacement: (
-    viewType: 'group' | 'participant',
+    viewType: 'group' | 'participant' | 'pair' | 'idea',
     subjectId: string | null,
-    lens: InterpretationLens,
+    lens: InterpretationLens | '',
   ) => void
   onOpenSavedInvestigation: (investigation: SavedInvestigationRead) => void
 }
@@ -155,9 +157,9 @@ type PeopleInvestigationsViewProps = {
   onLensChange: (lens: InterpretationLens | '') => void
   onOpenSourceAnchor: (link: SourceDeepLink) => void
   onNavigatePlacement: (
-    viewType: 'group' | 'participant',
+    viewType: 'group' | 'participant' | 'pair' | 'idea',
     subjectId: string | null,
-    lens: InterpretationLens,
+    lens: InterpretationLens | '',
   ) => void
   onOpenSavedInvestigation: (investigation: SavedInvestigationRead) => void
 }
@@ -324,10 +326,26 @@ type SavedInvestigationsViewProps = {
   onSelectInvestigation: (investigationId: string) => void
   onOpenSourceAnchor: (link: SourceDeepLink) => void
   onNavigatePlacement: (
-    viewType: 'group' | 'participant',
+    viewType: 'group' | 'participant' | 'pair' | 'idea',
     subjectId: string | null,
-    lens: InterpretationLens,
+    lens: InterpretationLens | '',
   ) => void
+}
+
+const CHANGE_STATUS_LABELS: Record<string, string> = {
+  unchanged: 'Без изменений',
+  strengthened: 'Усилено',
+  weakened: 'Ослаблено / сужено',
+  superseded: 'Заменено ревизией',
+  invalidated_pending_review: 'Требует пересмотра',
+  snapshot_expanded: 'Новый снимок',
+}
+
+const CAUSE_LABELS: Record<string, string> = {
+  none: 'нет изменений',
+  human_review: 'проверка рецензента',
+  new_snapshot: 'новый снимок корпуса',
+  both: 'проверка и новый снимок',
 }
 
 export function SavedInvestigationsView({
@@ -337,6 +355,15 @@ export function SavedInvestigationsView({
   onOpenSourceAnchor,
   onNavigatePlacement,
 }: SavedInvestigationsViewProps) {
+  const queryClient = useQueryClient()
+  const activeCorpusRef = useRef(corpusId)
+  activeCorpusRef.current = corpusId
+  const [diffScope, setDiffScope] = useState<string>('')
+  const [refreshErrorState, setRefreshErrorState] = useState<{
+    scope: string
+    message: string
+  } | null>(null)
+
   const listQuery = useQuery({
     queryKey: ['saved-investigations', corpusId],
     queryFn: ({ signal }) => fetchSavedInvestigations(corpusId, signal),
@@ -355,6 +382,41 @@ export function SavedInvestigationsView({
   })
 
   const detail = detailQuery.data
+  const currentScope = `${corpusId}:${detail?.id ?? ''}`
+  const diffActive = Boolean(detail && diffScope === currentScope)
+  const refreshError = refreshErrorState?.scope === currentScope ? refreshErrorState.message : null
+
+  const diffQuery = useQuery({
+    queryKey: ['saved-investigation-diff', corpusId, detail?.id ?? ''],
+    queryFn: ({ signal }) => fetchSavedInvestigationDiff(corpusId, detail!.id, undefined, signal),
+    enabled: diffActive,
+  })
+
+  const refreshMutation = useMutation({
+    mutationFn: (vars: {
+      corpusId: string
+      investigationId: string
+      targetSnapshotId: string
+      scope: string
+    }) =>
+      refreshSavedInvestigation(vars.corpusId, vars.investigationId, {
+        target_snapshot_id: vars.targetSnapshotId,
+      }),
+    onSuccess: async (res, vars) => {
+      setRefreshErrorState(null)
+      setDiffScope('')
+      await queryClient.invalidateQueries({ queryKey: ['saved-investigations', vars.corpusId] })
+      if (activeCorpusRef.current === vars.corpusId) {
+        onSelectInvestigation(res.refreshed_investigation.id)
+      }
+    },
+    onError: (err, vars) => {
+      setRefreshErrorState({
+        scope: vars.scope,
+        message: err instanceof Error ? err.message : String(err),
+      })
+    },
+  })
 
   return (
     <main className="investigations-page" aria-label="Сохранённые расследования">
@@ -363,7 +425,13 @@ export function SavedInvestigationsView({
           <BookOpen aria-hidden="true" size={16} />
           <h2>Расследования ({items.length})</h2>
         </div>
-        {items.length === 0 ? (
+        {listQuery.isError ? (
+          <div className="search-banner error" role="alert">
+            Не удалось загрузить список расследований:{' '}
+            {listQuery.error instanceof Error ? listQuery.error.message : String(listQuery.error)}
+          </div>
+        ) : null}
+        {items.length === 0 && !listQuery.isLoading && !listQuery.isError ? (
           <p className="muted-note">
             Сохранённых расследований пока нет. Вы можете закрепить любой вывод из разделов «Обзор»
             или «Участники».
@@ -377,7 +445,11 @@ export function SavedInvestigationsView({
                 role="option"
                 aria-selected={inv.id === effectiveId}
                 className={inv.id === effectiveId ? 'saved-inv-item active' : 'saved-inv-item'}
-                onClick={() => onSelectInvestigation(inv.id)}
+                onClick={() => {
+                  setDiffScope('')
+                  setRefreshErrorState(null)
+                  onSelectInvestigation(inv.id)
+                }}
               >
                 <strong>{inv.title}</strong>
                 <span className="muted-note">
@@ -419,8 +491,146 @@ export function SavedInvestigationsView({
                     manifest {detail.pinned_snapshot_manifest_hash.slice(0, 10)}…
                   </span>
                 ) : null}
+                <button
+                  type="button"
+                  className="evidence-jump-btn"
+                  onClick={() => {
+                    setRefreshErrorState(null)
+                    setDiffScope(diffActive ? '' : currentScope)
+                  }}
+                >
+                  <RefreshCw aria-hidden="true" size={14} />{' '}
+                  {diffActive ? 'Скрыть проверку обновлений' : 'Проверить обновления'}
+                </button>
               </div>
             </div>
+
+            {diffActive ? (
+              <section
+                className="atlas-card refresh-diff-panel"
+                aria-label="Сравнение изменений расследования"
+              >
+                <h3>Что изменилось после сохранения</h3>
+                {diffQuery.isLoading ? (
+                  <p className="muted-note">Сравниваем закреплённые ревизии и зависимости…</p>
+                ) : null}
+                {diffQuery.isError ? (
+                  <div className="search-banner error" role="alert">
+                    Не удалось проверить обновления:{' '}
+                    {diffQuery.error instanceof Error
+                      ? diffQuery.error.message
+                      : String(diffQuery.error)}
+                  </div>
+                ) : null}
+                {refreshError ? (
+                  <div className="search-banner error" role="alert">
+                    Не удалось сохранить обновлённую версию: {refreshError}
+                  </div>
+                ) : null}
+                {diffQuery.data ? (
+                  (() => {
+                    const diff = diffQuery.data
+                    const allReadyForTarget = diff.claims.every((c) => c.ready_for_target_snapshot)
+                    return (
+                      <>
+                        <p className="muted-note">
+                          Целевой снимок: <code>{diff.target_snapshot_id.slice(0, 8)}</code>
+                          {diff.snapshot_changed
+                            ? ` (дельта сообщений: ${diff.message_count_delta >= 0 ? '+' : ''}${diff.message_count_delta})`
+                            : ' (тот же снимок)'}
+                        </p>
+                        {diff.snapshot_changed && !allReadyForTarget ? (
+                          <div className="search-banner partial" role="status">
+                            <AlertTriangle aria-hidden="true" size={16} />
+                            <div>
+                              <strong>Новый снимок ещё не готов к автообновлению:</strong> часть
+                              выводов не имеет новой ревизии на снимке{' '}
+                              <code>{diff.target_snapshot_id.slice(0, 8)}</code>. Пересмотрите
+                              отмеченные выводы на новом снимке перед обновлением.
+                            </div>
+                          </div>
+                        ) : null}
+                        <div className="atlas-episodes-list">
+                          {diff.claims.map((cl) => (
+                            <div key={cl.interpretation_key} className="atlas-episode-row">
+                              <div className="atlas-episode-head">
+                                <strong>{cl.interpretation_key}</strong>
+                                <span className={`claim-status-pill status-${cl.change_status}`}>
+                                  {CHANGE_STATUS_LABELS[cl.change_status] ?? cl.change_status}
+                                </span>
+                                <span className="revision-chip">
+                                  причина: {CAUSE_LABELS[cl.cause_category] ?? cl.cause_category}
+                                </span>
+                                <span className="revision-chip">
+                                  v{cl.pinned_version} → v{cl.latest_version}
+                                </span>
+                                {!cl.ready_for_target_snapshot ? (
+                                  <span className="revision-chip branch-unresolved">
+                                    нет ревизии на целевом снимке
+                                  </span>
+                                ) : null}
+                                {cl.edited_anchor_message_ids.length > 0 ? (
+                                  <span className="revision-chip branch-unresolved">
+                                    правленных опор: {cl.edited_anchor_message_ids.length}
+                                  </span>
+                                ) : null}
+                                {cl.missing_anchor_message_ids.length > 0 ? (
+                                  <span className="revision-chip branch-unresolved">
+                                    отсутствующих опор: {cl.missing_anchor_message_ids.length}
+                                  </span>
+                                ) : null}
+                              </div>
+                              <p className="atlas-episode-excerpt">{cl.explanation}</p>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="atlas-episode-actions">
+                          <button
+                            type="button"
+                            className="placement-jump-btn"
+                            disabled={refreshMutation.isPending || !allReadyForTarget}
+                            onClick={() =>
+                              refreshMutation.mutate({
+                                corpusId,
+                                investigationId: detail.id,
+                                targetSnapshotId: diff.target_snapshot_id,
+                                scope: currentScope,
+                              })
+                            }
+                          >
+                            <RefreshCw aria-hidden="true" size={14} />{' '}
+                            {diff.snapshot_changed
+                              ? `Сохранить обновлённую версию на снимке ${diff.target_snapshot_id.slice(0, 8)}`
+                              : 'Сохранить обновлённую версию'}
+                          </button>
+                          {diff.snapshot_changed && !allReadyForTarget && detail.live_claim_status_changed ? (
+                            <button
+                              type="button"
+                              className="evidence-jump-btn"
+                              disabled={refreshMutation.isPending}
+                              onClick={() =>
+                                refreshMutation.mutate({
+                                  corpusId,
+                                  investigationId: detail.id,
+                                  targetSnapshotId: detail.pinned_snapshot_id,
+                                  scope: currentScope,
+                                })
+                              }
+                            >
+                              Обновить ревизии только на снимке{' '}
+                              {detail.pinned_snapshot_id.slice(0, 8)}
+                            </button>
+                          ) : null}
+                          <span className="muted-note">
+                            Исходное закреплённое расследование останется доступным без изменений.
+                          </span>
+                        </div>
+                      </>
+                    )
+                  })()
+                ) : null}
+              </section>
+            ) : null}
 
             {detail.newer_snapshot_available ? (
               <div className="search-banner partial" role="status">
