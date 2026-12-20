@@ -2052,6 +2052,114 @@ export type Workspace = {
   }
 }
 
+export type ArchiveSearchMode = 'lexical' | 'phrase'
+
+export type ArchiveSearchMatchSpan = {
+  start_codepoint: number
+  end_codepoint: number
+  start_utf16: number
+  end_utf16: number
+  exact_text: string
+  exact_text_hash: string
+}
+
+export type ArchiveSearchHit = {
+  message_id: string
+  revision_id: string
+  conversation_id: string
+  sender_id: string | null
+  sender_name: string
+  sender_initials: string
+  sender_identity_status: 'resolved' | 'unresolved' | 'service'
+  sent_at: string
+  text: string
+  score: number
+  exact_match: boolean
+  match_spans: ArchiveSearchMatchSpan[]
+}
+
+export type ArchiveSearchBounds = {
+  lexical_candidate_cap: number
+  phrase_candidate_cap: number
+  scan_cap: number | null
+}
+
+export type ArchiveSearchFilters = {
+  participant_id: string | null
+  conversation_id: string | null
+  date_from: string | null
+  date_to_exclusive: string | null
+}
+
+export type ArchiveSearchRequest = {
+  query: string
+  mode?: ArchiveSearchMode
+  limit?: number
+  candidate_cap?: number
+  participant_id?: string | null
+  conversation_id?: string | null
+  date_from?: string | null
+  date_to_exclusive?: string | null
+  snapshot_id?: string | null
+  cursor?: string | null
+}
+
+export type ArchiveSearchResponse = {
+  trace_id: string | null
+  snapshot_id: string | null
+  snapshot_manifest_hash: string | null
+  status: 'empty_query' | 'complete' | 'partial' | 'unavailable'
+  status_message: string | null
+  effective_mode: 'lexical' | 'phrase' | 'substring_fallback'
+  strategy: string
+  policy_version: string
+  normalization_policy: string
+  index_status: string
+  scan_order: string
+  snapshot_message_count: number
+  indexed_revision_count: number | null
+  scanned_message_count: number | null
+  scan_complete: boolean
+  candidate_count: number
+  lexical_candidate_count: number
+  phrase_candidate_count: number
+  candidate_set_complete: boolean
+  truncation_reasons: string[]
+  warnings: string[]
+  bounds: ArchiveSearchBounds
+  filters: ArchiveSearchFilters
+  has_more: boolean
+  next_cursor: string | null
+  page_size: number
+  hits: ArchiveSearchHit[]
+}
+
+export type ArchiveSearchFacets = {
+  snapshot_id: string
+  snapshot_manifest_hash: string
+  participants: Array<{ id: string; display_name: string }>
+  conversations: Array<{ id: string; title: string; message_count: number }>
+  date_bounds: {
+    min_sent_at: string | null
+    max_sent_at: string | null
+  }
+}
+
+export type ArchiveSearchTraceSummary = {
+  trace_id: string
+  corpus_id: string
+  snapshot_id: string
+  snapshot_identity_status: string
+  strategy: string
+  query: string
+  filters: Record<string, unknown>
+  candidate_count: number
+  returned_count: number
+  coverage: number
+  result_refs: Array<Record<string, unknown>>
+  created_at: string
+}
+
 export type AnnotationSet = {
   id: string
   corpus_id: string

@@ -4,6 +4,10 @@ import type {
   AnnotationUnit,
   AnnotationUnitContext,
   AnalysisPreflight,
+  ArchiveSearchFacets,
+  ArchiveSearchRequest,
+  ArchiveSearchResponse,
+  ArchiveSearchTraceSummary,
   Corpus,
   ConversationGraph,
   ConversationGraphRun,
@@ -120,6 +124,76 @@ export function evaluateRecoveryHeldOutManifest(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ recovery_contract_report_id: recoveryContractReportId }),
   })
+}
+
+export class ArchiveSearchRestartError extends Error {
+  readonly code = 'search_restart_required'
+  readonly status = 409
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'ArchiveSearchRestartError'
+  }
+}
+
+export async function searchArchive(
+  corpusId: string,
+  payload: ArchiveSearchRequest,
+  signal?: AbortSignal,
+): Promise<ArchiveSearchResponse> {
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/archive-search`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    },
+  )
+  if (response.status === 409) {
+    let message = 'Контекст поиска изменился; начните поиск заново.'
+    try {
+      const parsed = (await response.json()) as {
+        detail?: { code?: string; message?: string } | string
+      }
+      if (typeof parsed.detail === 'object' && parsed.detail?.message) {
+        message = parsed.detail.message
+      } else if (typeof parsed.detail === 'string') {
+        message = parsed.detail
+      }
+    } catch {
+      // Keep fallback message when body is non-JSON.
+    }
+    throw new ArchiveSearchRestartError(message)
+  }
+  if (!response.ok) {
+    const detail = await response.text()
+    throw new Error(detail || `HTTP ${response.status}`)
+  }
+  return response.json() as Promise<ArchiveSearchResponse>
+}
+
+export function fetchArchiveSearchFacets(
+  corpusId: string,
+  snapshotId?: string,
+  signal?: AbortSignal,
+): Promise<ArchiveSearchFacets> {
+  const suffix = snapshotId ? `?snapshot_id=${encodeURIComponent(snapshotId)}` : ''
+  return request(
+    `/api/corpora/${encodeURIComponent(corpusId)}/archive-search/facets${suffix}`,
+    { signal },
+  )
+}
+
+export function fetchArchiveSearchTrace(
+  corpusId: string,
+  traceId: string,
+  signal?: AbortSignal,
+): Promise<ArchiveSearchTraceSummary> {
+  return request(
+    `/api/corpora/${encodeURIComponent(corpusId)}/archive-search/traces/${encodeURIComponent(traceId)}`,
+    { signal },
+  )
 }
 
 export function fetchMicroscope(messageId: string): Promise<Microscope> {
