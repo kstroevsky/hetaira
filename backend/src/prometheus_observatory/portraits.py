@@ -1,0 +1,2316 @@
+"""P1.1 Live Group Portrait and P1.2 Bidirectional Contextual Participant Portraits.
+
+Snapshot-scoped, deterministic, read-only analytical projections over immutable archive revisions:
+- Strict corpus/snapshot ownership and message-revision integrity
+- Unresolved senders explicitly accounted for and excluded from person-level aggregates
+- Kitagawa common-support decomposition & exact missingness bounds via `compute_comparison_result`
+- Directed engagement strictly separated from expressed alignment (DiscourseRelation)
+- Archive-bounded first-observed appearances, multi-person joint exchanges, and within-person
+  contextual slice comparisons (`period`, `partner`, `topic`, `purpose`)
+"""
+
+from __future__ import annotations
+
+import math
+import statistics
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import and_, desc, select
+from sqlalchemy.orm import Session, aliased
+
+from .atlas import (
+    AGREEING_DISCOURSE,
+    DISAGREEING_DISCOURSE,
+    SUBSTANTIVE_MIN_CHARS,
+    UNCERTAIN_OR_REPAIR_DISCOURSE,
+    AtlasService,
+    canonical_pair_key,
+)
+from .investigations import (
+    VALID_LENSES,
+    InvestigationNotFoundError,
+    InvestigationService,
+    InvestigationValidationError,
+    StratumInput,
+    compute_comparison_result,
+)
+from .models import (
+    AnalysisRun,
+    ContinuingThread,
+    ContinuingThreadMembership,
+    Conversation,
+    Corpus,
+    CorpusSnapshot,
+    DiscourseRelation,
+    Message,
+    MessageRevision,
+    Participant,
+    ResponseRelation,
+    SnapshotMessageRevision,
+)
+from .workspace import sender_display_name
+
+VALID_COMPARE_DIMENSIONS = frozenset({"period", "partner", "topic", "purpose"})
+SPARSE_SLICE_THRESHOLD = 5
+MAX_CENSOR_WINDOW_HOURS = 720.0
+
+LENGTH_STRATA: tuple[tuple[str, str], ...] = (
+    ("short_lt50", "Короткие (<50 симв.)"),
+    ("medium_50_199", "Средние (50–199 симв.)"),
+    ("long_ge200", "Развёрнутые (≥200 симв.)"),
+)
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _format_dt(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    return _as_utc(value).isoformat()
+
+
+def _parse_iso_utc(raw: str, *, field_name: str) -> datetime:
+    text = raw.strip()
+    if not text:
+        raise InvestigationValidationError(f"{field_name} must not be empty.")
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise InvestigationValidationError(
+            f"Invalid ISO-8601 date/datetime for {field_name}: '{raw}'."
+        ) from exc
+    try:
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+    except OverflowError as exc:
+        raise InvestigationValidationError(
+            f"Timestamp out of supported UTC range for {field_name}: '{raw}'."
+        ) from exc
+
+
+def _validate_censor_window(censor_window_hours: float) -> float:
+    if (
+        isinstance(censor_window_hours, bool)
+        or not isinstance(censor_window_hours, (int, float))
+        or math.isnan(censor_window_hours)
+        or math.isinf(censor_window_hours)
+        or censor_window_hours < 0.0
+        or censor_window_hours > MAX_CENSOR_WINDOW_HOURS
+    ):
+        raise InvestigationValidationError(
+            f"censor_window_hours must be between 0 and {int(MAX_CENSOR_WINDOW_HOURS)}."
+        )
+    return float(censor_window_hours)
+
+
+def _initials(name: str) -> str:
+    parts = [p for p in name.strip().split() if p]
+    if not parts:
+        return "?"
+    if len(parts) == 1:
+        return parts[0][:2].upper()
+    return (parts[0][0] + parts[1][0]).upper()
+
+
+def _length_stratum(text: str) -> tuple[str, str]:
+    length = len(text.strip())
+    if length < 50:
+        return LENGTH_STRATA[0]
+    if length < 200:
+        return LENGTH_STRATA[1]
+    return LENGTH_STRATA[2]
+
+
+def _is_question(text: str) -> bool:
+    return "?" in text
+
+
+def _is_substantive(text: str) -> bool:
+    return len(text.strip()) >= SUBSTANTIVE_MIN_CHARS
+
+
+def _ratio(numerator: int, denominator: int) -> float | None:
+    if denominator <= 0:
+        return None
+    return round(numerator / denominator, 4)
+
+
+def _make_turn_card(
+    *,
+    corpus_id: str,
+    snapshot_id: str,
+    msg: Message,
+    rev: MessageRevision,
+    part: Participant | None,
+    conversation_title: str,
+    role_note: str | None = None,
+    reply_count: int = 0,
+) -> dict[str, Any]:
+    return {
+        "message_id": msg.id,
+        "revision_id": rev.id,
+        "conversation_id": msg.conversation_id,
+        "conversation_title": conversation_title,
+        "sender_id": part.id if part is not None else None,
+        "sender_name": sender_display_name(msg, part),
+        "sender_identity_status": "resolved" if part is not None else "unresolved",
+        "sent_at": _format_dt(msg.sent_at),
+        "char_count": len(rev.text.strip()),
+        "is_question": _is_question(rev.text),
+        "reply_count": reply_count,
+        "excerpt": rev.text[:260],
+        "role_note": role_note,
+        "source_anchor": {
+            "corpus_id": corpus_id,
+            "snapshot_id": snapshot_id,
+            "message_id": msg.id,
+            "revision_id": rev.id,
+        },
+    }
+
+
+class PortraitService:
+    """Deterministic P1.1 Group Portrait & P1.2 Bidirectional Participant Portrait service."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def _require_corpus(self, corpus_id: str) -> Corpus:
+        corpus = self.session.get(Corpus, corpus_id)
+        if corpus is None:
+            raise InvestigationNotFoundError(f"Corpus '{corpus_id}' not found.")
+        return corpus
+
+    def _resolve_snapshot(self, corpus_id: str, snapshot_id: str | None) -> CorpusSnapshot:
+        self._require_corpus(corpus_id)
+        if snapshot_id:
+            snap = self.session.get(CorpusSnapshot, snapshot_id)
+            if snap is None or snap.corpus_id != corpus_id:
+                raise InvestigationNotFoundError(
+                    f"Snapshot '{snapshot_id}' not found for corpus '{corpus_id}'."
+                )
+            return snap
+        snap = self.session.scalar(
+            select(CorpusSnapshot)
+            .where(CorpusSnapshot.corpus_id == corpus_id)
+            .order_by(desc(CorpusSnapshot.created_at), desc(CorpusSnapshot.id))
+            .limit(1)
+        )
+        if snap is None:
+            raise InvestigationNotFoundError(f"Corpus '{corpus_id}' has no imported snapshots.")
+        return snap
+
+    def _require_participant(self, corpus_id: str, participant_id: str) -> Participant:
+        participant = self.session.scalar(
+            select(Participant).where(
+                Participant.id == participant_id,
+                Participant.corpus_id == corpus_id,
+            )
+        )
+        if participant is None:
+            raise InvestigationNotFoundError(
+                f"Participant '{participant_id}' not found in corpus '{corpus_id}'."
+            )
+        return participant
+
+    def _load_snapshot_context(
+        self,
+        corpus_id: str,
+        snapshot: CorpusSnapshot,
+        *,
+        censor_window_hours: float,
+    ) -> dict[str, Any]:
+        """Load snapshot-scoped messages, conversations, participants, replies, and threads."""
+        rows = self.session.execute(
+            select(Message, MessageRevision, Conversation, Participant)
+            .select_from(SnapshotMessageRevision)
+            .join(Message, Message.id == SnapshotMessageRevision.message_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+            .outerjoin(
+                Participant,
+                and_(
+                    Participant.id == Message.sender_id,
+                    Participant.corpus_id == corpus_id,
+                ),
+            )
+            .where(
+                SnapshotMessageRevision.snapshot_id == snapshot.id,
+                Conversation.corpus_id == corpus_id,
+                MessageRevision.message_id == Message.id,
+            )
+            .order_by(Message.sent_at.asc(), Message.id.asc())
+        ).all()
+
+        msg_map: dict[str, tuple[Message, MessageRevision, Participant | None]] = {}
+        ordered_ids: list[str] = []
+        conv_titles: dict[str, str] = {}
+        by_conv_ext: dict[tuple[str, str], str] = {}
+        for msg, rev, conv, part in rows:
+            msg_map[msg.id] = (msg, rev, part)
+            ordered_ids.append(msg.id)
+            conv_titles[conv.id] = conv.title
+            by_conv_ext[(msg.conversation_id, msg.external_id)] = msg.id
+        # Sort in Python by normalized UTC timestamp so SQLite mixed-offset strings never diverge
+        ordered_ids.sort(key=lambda mid: (_as_utc(msg_map[mid][0].sent_at), mid))
+
+        participants = list(
+            self.session.scalars(
+                select(Participant)
+                .where(Participant.corpus_id == corpus_id)
+                .order_by(Participant.display_name.asc(), Participant.id.asc())
+            )
+        )
+        part_by_id = {p.id: p for p in participants}
+
+        # Explicit replies inside this exact snapshot (from ResponseRelation + native metadata)
+        edges: set[tuple[str, str]] = set()
+        if msg_map:
+            src_smr = aliased(SnapshotMessageRevision)
+            tgt_smr = aliased(SnapshotMessageRevision)
+            rel_rows = self.session.execute(
+                select(ResponseRelation.source_message_id, ResponseRelation.target_message_id)
+                .join(
+                    src_smr,
+                    and_(
+                        src_smr.snapshot_id == snapshot.id,
+                        src_smr.message_id == ResponseRelation.source_message_id,
+                    ),
+                )
+                .join(
+                    tgt_smr,
+                    and_(
+                        tgt_smr.snapshot_id == snapshot.id,
+                        tgt_smr.message_id == ResponseRelation.target_message_id,
+                    ),
+                )
+                .where(ResponseRelation.explicit.is_(True))
+            ).all()
+            for src_id, tgt_id in rel_rows:
+                if src_id != tgt_id and src_id in msg_map and tgt_id in msg_map:
+                    edges.add((src_id, tgt_id))
+
+        missing_reply_target_msg_ids: set[str] = set()
+        outgoing_by_msg: dict[str, set[str]] = defaultdict(set)
+        incoming_by_msg: dict[str, set[str]] = defaultdict(set)
+        for src_id, tgt_id in edges:
+            outgoing_by_msg[src_id].add(tgt_id)
+            incoming_by_msg[tgt_id].add(src_id)
+
+        for msg_id in ordered_ids:
+            msg, _, _ = msg_map[msg_id]
+            if msg.reply_to_external_id:
+                tgt_id = by_conv_ext.get((msg.conversation_id, msg.reply_to_external_id))
+                if tgt_id and tgt_id != msg.id:
+                    edges.add((msg.id, tgt_id))
+                    outgoing_by_msg[msg.id].add(tgt_id)
+                    incoming_by_msg[tgt_id].add(msg.id)
+                elif not outgoing_by_msg.get(msg.id):
+                    missing_reply_target_msg_ids.add(msg.id)
+
+        archive_min_dt: datetime | None = (
+            _as_utc(msg_map[ordered_ids[0]][0].sent_at) if ordered_ids else None
+        )
+        archive_max_dt: datetime | None = (
+            _as_utc(msg_map[ordered_ids[-1]][0].sent_at) if ordered_ids else None
+        )
+        censor_cutoff_dt: datetime | None = None
+        if archive_max_dt is not None and censor_window_hours > 0.0:
+            censor_cutoff_dt = archive_max_dt - timedelta(hours=censor_window_hours)
+
+        # Classify per-message incoming reply outcome for resolved-sender messages:
+        #   "confirmed": replied to by >=1 different resolved participant in snapshot
+        #   "unresolved": no confirmed reply, AND either replied to by an unresolved sender OR
+        #                 sent within right-censoring tail window before archive_max_dt
+        #   "negative": observable follow-up window with 0 explicit replies in snapshot
+        reply_outcome_by_msg: dict[str, tuple[str, str | None]] = {}
+        right_censored_count = 0
+        for msg_id in ordered_ids:
+            msg, _, part = msg_map[msg_id]
+            if part is None:
+                continue
+            repliers = incoming_by_msg.get(msg_id, set())
+            has_other_resolved_reply = False
+            has_unresolved_reply = False
+            for r_id in repliers:
+                _, _, r_part = msg_map[r_id]
+                if r_part is None:
+                    has_unresolved_reply = True
+                elif r_part.id != part.id:
+                    has_other_resolved_reply = True
+            if has_other_resolved_reply:
+                reply_outcome_by_msg[msg_id] = ("confirmed", None)
+            elif has_unresolved_reply:
+                reply_outcome_by_msg[msg_id] = ("unresolved", "unresolved_sender_reply")
+            elif censor_cutoff_dt is not None and _as_utc(msg.sent_at) > censor_cutoff_dt:
+                reply_outcome_by_msg[msg_id] = ("unresolved", "right_censored_end_of_archive")
+                right_censored_count += 1
+            else:
+                reply_outcome_by_msg[msg_id] = ("negative", None)
+
+        # Latest continuing threads on this exact snapshot (key -> (thread, member_msg_ids))
+        all_threads = list(
+            self.session.scalars(
+                select(ContinuingThread)
+                .where(
+                    ContinuingThread.corpus_id == corpus_id,
+                    ContinuingThread.snapshot_id == snapshot.id,
+                )
+                .order_by(ContinuingThread.thread_key.asc(), desc(ContinuingThread.version))
+            )
+        )
+        latest_threads_by_key: dict[str, ContinuingThread] = {}
+        for thread in all_threads:
+            latest_threads_by_key.setdefault(thread.thread_key, thread)
+
+        thread_members_by_key: dict[str, set[str]] = {}
+        msg_threads: dict[str, set[str]] = defaultdict(set)
+        if latest_threads_by_key:
+            thread_id_to_key = {t.id: key for key, t in latest_threads_by_key.items()}
+            memberships = list(
+                self.session.scalars(
+                    select(ContinuingThreadMembership).where(
+                        ContinuingThreadMembership.thread_id.in_(list(thread_id_to_key.keys()))
+                    )
+                )
+            )
+            for mem in memberships:
+                if mem.message_id not in msg_map:
+                    continue
+                _, rev, _ = msg_map[mem.message_id]
+                if rev.id != mem.revision_id:
+                    continue
+                tkey = thread_id_to_key[mem.thread_id]
+                thread_members_by_key.setdefault(tkey, set()).add(mem.message_id)
+                msg_threads[mem.message_id].add(tkey)
+
+        # Latest completed ConversationGraph DiscourseRelation rows (for expressed alignment only).
+        # Prefer the latest completed conversation-graph run directly so a newer run with 0 rows
+        # does not silently fall back to stale relations from an older run.
+        latest_cg_run_id = self.session.scalar(
+            select(AnalysisRun.id)
+            .where(
+                AnalysisRun.snapshot_id == snapshot.id,
+                AnalysisRun.run_type == "conversation-graph",
+                AnalysisRun.status == "completed",
+            )
+            .order_by(desc(AnalysisRun.created_at), desc(AnalysisRun.id))
+            .limit(1)
+        )
+        if latest_cg_run_id is None:
+            latest_cg_run_id = self.session.scalar(
+                select(AnalysisRun.id)
+                .where(
+                    AnalysisRun.snapshot_id == snapshot.id,
+                    AnalysisRun.status == "completed",
+                    AnalysisRun.id.in_(
+                        select(DiscourseRelation.run_id).where(
+                            DiscourseRelation.snapshot_id == snapshot.id
+                        )
+                    ),
+                )
+                .order_by(desc(AnalysisRun.created_at), desc(AnalysisRun.id))
+                .limit(1)
+            )
+        discourse_rows: list[DiscourseRelation] = []
+        if latest_cg_run_id is not None and msg_map:
+            src_smr = aliased(SnapshotMessageRevision)
+            tgt_smr = aliased(SnapshotMessageRevision)
+            discourse_rows = list(
+                self.session.scalars(
+                    select(DiscourseRelation)
+                    .join(
+                        src_smr,
+                        and_(
+                            src_smr.snapshot_id == snapshot.id,
+                            src_smr.message_id == DiscourseRelation.source_message_id,
+                            src_smr.revision_id == DiscourseRelation.source_revision_id,
+                        ),
+                    )
+                    .join(
+                        tgt_smr,
+                        and_(
+                            tgt_smr.snapshot_id == snapshot.id,
+                            tgt_smr.message_id == DiscourseRelation.target_message_id,
+                            tgt_smr.revision_id == DiscourseRelation.target_revision_id,
+                        ),
+                    )
+                    .where(
+                        DiscourseRelation.snapshot_id == snapshot.id,
+                        DiscourseRelation.run_id == latest_cg_run_id,
+                        DiscourseRelation.status != "rejected",
+                    )
+                    .order_by(DiscourseRelation.created_at.asc(), DiscourseRelation.id.asc())
+                )
+            )
+
+        return {
+            "msg_map": msg_map,
+            "ordered_ids": ordered_ids,
+            "conv_titles": conv_titles,
+            "participants": participants,
+            "part_by_id": part_by_id,
+            "edges": sorted(edges),
+            "outgoing_by_msg": outgoing_by_msg,
+            "incoming_by_msg": incoming_by_msg,
+            "missing_reply_target_msg_ids": missing_reply_target_msg_ids,
+            "archive_min_dt": archive_min_dt,
+            "archive_max_dt": archive_max_dt,
+            "censor_cutoff_dt": censor_cutoff_dt,
+            "censor_window_hours": censor_window_hours,
+            "right_censored_count": right_censored_count,
+            "reply_outcome_by_msg": reply_outcome_by_msg,
+            "latest_threads_by_key": latest_threads_by_key,
+            "thread_members_by_key": thread_members_by_key,
+            "msg_threads": msg_threads,
+            "latest_cg_run_id": latest_cg_run_id,
+            "discourse_rows": discourse_rows,
+        }
+
+    def _resolved_other_reply_count(
+        self,
+        msg_id: str,
+        author_id: str | None,
+        ctx: dict[str, Any],
+    ) -> int:
+        """Count only explicit replies from OTHER resolved participants in this snapshot."""
+        msg_map = ctx["msg_map"]
+        count = 0
+        for rid in ctx["incoming_by_msg"].get(msg_id, set()):
+            r_part = msg_map[rid][2]
+            if r_part is not None and r_part.id != author_id:
+                count += 1
+        return count
+
+    def _allowed_snapshot_ids(self, corpus_id: str, snapshot: CorpusSnapshot) -> set[str]:
+        """Return snapshot.id and its ancestor lineage within corpus_id (never future snapshots)."""
+        snaps = list(
+            self.session.scalars(
+                select(CorpusSnapshot).where(CorpusSnapshot.corpus_id == corpus_id)
+            )
+        )
+        by_id = {s.id: s for s in snaps}
+        allowed: set[str] = set()
+        curr_id: str | None = snapshot.id
+        while curr_id and curr_id not in allowed and curr_id in by_id:
+            allowed.add(curr_id)
+            curr_id = by_id[curr_id].parent_snapshot_id
+        # Also exclude any snapshot that has `snapshot.id` as an ancestor, and for independent
+        # non-linked root snapshots (if any), allow only strictly older ones.
+        descendants: set[str] = set()
+        for s in snaps:
+            walk = s.parent_snapshot_id
+            seen_walk: set[str] = {s.id}
+            while walk and walk not in seen_walk and walk in by_id:
+                if walk == snapshot.id:
+                    descendants.add(s.id)
+                    break
+                seen_walk.add(walk)
+                walk = by_id[walk].parent_snapshot_id
+        target_key = (_as_utc(snapshot.created_at), snapshot.id)
+        for s in snaps:
+            if s.id in allowed or s.id in descendants:
+                continue
+            if s.parent_snapshot_id is None and (_as_utc(s.created_at), s.id) < target_key:
+                allowed.add(s.id)
+        return allowed
+
+    def _filter_live_claims_for_snapshot(
+        self,
+        corpus_id: str,
+        snapshot: CorpusSnapshot,
+        live_claims_all_lenses: dict[str, Any],
+        *,
+        lens: str | None = None,
+    ) -> dict[str, Any]:
+        """Scope live claims uniformly to `snapshot` and its ancestor lineage (never future
+        snapshots), compute `available_lenses` from placement lenses before lens filtering,
+        and then apply optional `lens` filtering.
+        """
+        allowed_snaps = self._allowed_snapshot_ids(corpus_id, snapshot)
+        scoped_all = [
+            item
+            for item in live_claims_all_lenses.get("items", [])
+            if item.get("revision", {}).get("snapshot_id") in allowed_snaps
+        ]
+        available_lenses = sorted(
+            {
+                item.get("lens") or item.get("revision", {}).get("lens")
+                for item in scoped_all
+                if item.get("lens") or item.get("revision", {}).get("lens")
+            }
+        )
+        if lens is not None:
+            filtered_items = [
+                item
+                for item in scoped_all
+                if (item.get("lens") or item.get("revision", {}).get("lens")) == lens
+            ]
+        else:
+            filtered_items = scoped_all
+
+        return {
+            **live_claims_all_lenses,
+            "items": filtered_items,
+            "available_lenses": available_lenses,
+        }
+
+    def _split_chronological(
+        self,
+        msg_ids: list[str],
+        msg_map: dict[str, tuple[Message, MessageRevision, Participant | None]],
+        *,
+        split_at: str | None,
+    ) -> tuple[list[str], list[str], str | None, str, str | None]:
+        """Split message IDs into (before, after, split_at_iso, strategy, unavailable_reason).
+
+        Always validates `split_at` before checking message count and never splits tied timestamps.
+        """
+        parsed_split_dt: datetime | None = None
+        if split_at is not None:
+            parsed_split_dt = _parse_iso_utc(split_at, field_name="split_at")
+
+        if len(msg_ids) < 2:
+            return (
+                [],
+                [],
+                _format_dt(parsed_split_dt) if parsed_split_dt is not None else None,
+                "explicit" if parsed_split_dt is not None else "unavailable",
+                "Недостаточно сообщений для хронологического сравнения периодов.",
+            )
+        ordered = sorted(msg_ids, key=lambda mid: (_as_utc(msg_map[mid][0].sent_at), mid))
+
+        if parsed_split_dt is not None:
+            before = [mid for mid in ordered if _as_utc(msg_map[mid][0].sent_at) < parsed_split_dt]
+            after = [mid for mid in ordered if _as_utc(msg_map[mid][0].sent_at) >= parsed_split_dt]
+            if not before or not after:
+                return (
+                    before,
+                    after,
+                    _format_dt(parsed_split_dt),
+                    "explicit",
+                    "Выбранная дата разбиения оставляет один из периодов пустым.",
+                )
+            return before, after, _format_dt(parsed_split_dt), "explicit", None
+
+        # Automatic midpoint split respecting strict timestamp boundaries (no tied-timestamp cuts)
+        n = len(ordered)
+        if n < 4:
+            return (
+                [],
+                [],
+                None,
+                "unavailable",
+                (
+                    "Для автоматического сравнения раннего и позднего периодов "
+                    "нужно минимум 4 сообщения."
+                ),
+            )
+        timestamps = [_as_utc(msg_map[mid][0].sent_at) for mid in ordered]
+        boundaries = [idx for idx in range(1, n) if timestamps[idx - 1] < timestamps[idx]]
+        if not boundaries:
+            return (
+                [],
+                [],
+                None,
+                "unavailable",
+                (
+                    "Все сообщения имеют одинаковую метку времени; "
+                    "хронологическое разбиение невозможно."
+                ),
+            )
+        target = n / 2.0
+        best_idx = min(boundaries, key=lambda idx: (abs(idx - target), idx))
+        before = ordered[:best_idx]
+        after = ordered[best_idx:]
+        return before, after, _format_dt(timestamps[best_idx]), "midpoint_messages", None
+
+    def _build_length_strata(
+        self,
+        msg_ids: list[str],
+        ctx: dict[str, Any],
+    ) -> list[StratumInput]:
+        msg_map = ctx["msg_map"]
+        outcomes = ctx["reply_outcome_by_msg"]
+        buckets: dict[str, dict[str, Any]] = {}
+        for mid in msg_ids:
+            _, rev, part = msg_map[mid]
+            if part is None:
+                continue
+            key, label = _length_stratum(rev.text)
+            slot = buckets.setdefault(
+                key,
+                {
+                    "label": label,
+                    "eligible": 0,
+                    "confirmed": 0,
+                    "unresolved": 0,
+                    "unresolved_ids": [],
+                },
+            )
+            slot["eligible"] += 1
+            state, _ = outcomes.get(mid, ("negative", None))
+            if state == "confirmed":
+                slot["confirmed"] += 1
+            elif state == "unresolved":
+                slot["unresolved"] += 1
+                if len(slot["unresolved_ids"]) < 10:
+                    slot["unresolved_ids"].append(mid)
+        result: list[StratumInput] = []
+        for key, _label in LENGTH_STRATA:
+            if key in buckets:
+                b = buckets[key]
+                result.append(
+                    StratumInput(
+                        stratum_key=key,
+                        label=b["label"],
+                        eligible=b["eligible"],
+                        confirmed=b["confirmed"],
+                        unresolved=b["unresolved"],
+                        evidence_message_ids=tuple(b["unresolved_ids"]),
+                    )
+                )
+        return result
+
+    def _compute_alignment_summary(
+        self,
+        ctx: dict[str, Any],
+        *,
+        target_msg_ids: set[str],
+        source_msg_ids: set[str] | None = None,
+        allowed_sender_ids_by_target: dict[str, set[str]] | None = None,
+    ) -> dict[str, Any]:
+        """Compute expressed alignment strictly separately from reply volume."""
+        if ctx["latest_cg_run_id"] is None:
+            return {
+                "available": False,
+                "agreeing_count": 0,
+                "disagreeing_count": 0,
+                "uncertain_or_repair_count": 0,
+                "total_classified": 0,
+                "unavailable_reason": (
+                    "Граф дискурсивных отношений для этого снимка ещё не построен; "
+                    "число ответов не заменяет оценку согласия или несогласия."
+                ),
+            }
+        msg_map = ctx["msg_map"]
+        agreeing = 0
+        disagreeing = 0
+        uncertain = 0
+        seen: set[tuple[str, str, str]] = set()
+        for rel in ctx["discourse_rows"]:
+            if rel.target_message_id not in target_msg_ids:
+                continue
+            if source_msg_ids is not None and rel.source_message_id not in source_msg_ids:
+                continue
+            if allowed_sender_ids_by_target is not None:
+                src_tuple = msg_map.get(rel.source_message_id)
+                src_part = src_tuple[2] if src_tuple is not None else None
+                allowed_senders = allowed_sender_ids_by_target.get(rel.target_message_id, set())
+                if src_part is None or src_part.id not in allowed_senders:
+                    continue
+            if rel.relation_type in AGREEING_DISCOURSE:
+                bucket = "agreeing"
+            elif rel.relation_type in DISAGREEING_DISCOURSE:
+                bucket = "disagreeing"
+            elif rel.relation_type in UNCERTAIN_OR_REPAIR_DISCOURSE:
+                bucket = "uncertain"
+            else:
+                continue
+            key = (rel.source_message_id, rel.target_message_id, bucket)
+            if key in seen:
+                continue
+            seen.add(key)
+            if bucket == "agreeing":
+                agreeing += 1
+            elif bucket == "disagreeing":
+                disagreeing += 1
+            else:
+                uncertain += 1
+        total = agreeing + disagreeing + uncertain
+        return {
+            "available": total > 0,
+            "agreeing_count": agreeing,
+            "disagreeing_count": disagreeing,
+            "uncertain_or_repair_count": uncertain,
+            "total_classified": total,
+            "unavailable_reason": (
+                None
+                if total > 0
+                else (
+                    "В завершённом дискурсивном запуске нет размеченных оценок согласия/несогласия "
+                    "для этой выборки."
+                )
+            ),
+        }
+
+    # ------------------------------------------------------------------
+    # P1.1 · Live Group Portrait
+    # ------------------------------------------------------------------
+
+    def get_group_portrait(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        split_at: str | None = None,
+        lens: str | None = None,
+        censor_window_hours: float = 24.0,
+    ) -> dict[str, Any]:
+        censor_hours = _validate_censor_window(censor_window_hours)
+        if lens is not None and lens not in VALID_LENSES:
+            raise InvestigationValidationError(f"Unsupported lens '{lens}'.")
+        snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
+        ctx = self._load_snapshot_context(
+            corpus_id, snapshot, censor_window_hours=censor_hours
+        )
+        msg_map = ctx["msg_map"]
+        ordered_ids = ctx["ordered_ids"]
+        conv_titles = ctx["conv_titles"]
+        incoming_by_msg = ctx["incoming_by_msg"]
+        outcomes = ctx["reply_outcome_by_msg"]
+
+        resolved_ids = [mid for mid in ordered_ids if msg_map[mid][2] is not None]
+        unresolved_count = len(ordered_ids) - len(resolved_ids)
+        question_count = sum(1 for mid in ordered_ids if _is_question(msg_map[mid][1].text))
+
+        # 1. Period Comparison: All resolved participants + Continuing-member cohort
+        before_ids, after_ids, resolved_split_at, split_strategy, split_reason = (
+            self._split_chronological(resolved_ids, msg_map, split_at=split_at)
+        )
+        reversals_or_notes: list[str] = []
+        if split_reason is not None:
+            period_comparison: dict[str, Any] = {
+                "available": False,
+                "unavailable_reason": split_reason,
+                "split_at": resolved_split_at,
+                "split_strategy": split_strategy,
+                "outcome_definition": "received_explicit_reply_from_other_resolved_participant",
+                "all_participants": None,
+                "continuing_participants": None,
+                "continuing_participants_count": 0,
+                "before_only_participants_count": 0,
+                "after_only_participants_count": 0,
+                "reversals_or_notes": [],
+            }
+        else:
+            all_before_strata = self._build_length_strata(before_ids, ctx)
+            all_after_strata = self._build_length_strata(after_ids, ctx)
+            all_comp, all_limits = compute_comparison_result(all_before_strata, all_after_strata)
+            all_comp_payload = {"result": all_comp, "limitations": all_limits}
+
+            before_senders = {msg_map[mid][2].id for mid in before_ids if msg_map[mid][2]}
+            after_senders = {msg_map[mid][2].id for mid in after_ids if msg_map[mid][2]}
+            continuing_senders = before_senders & after_senders
+            before_only = before_senders - after_senders
+            after_only = after_senders - before_senders
+
+            cont_before_ids = [
+                mid
+                for mid in before_ids
+                if msg_map[mid][2] and msg_map[mid][2].id in continuing_senders
+            ]
+            cont_after_ids = [
+                mid
+                for mid in after_ids
+                if msg_map[mid][2] and msg_map[mid][2].id in continuing_senders
+            ]
+            if cont_before_ids and cont_after_ids:
+                cont_comp, cont_limits = compute_comparison_result(
+                    self._build_length_strata(cont_before_ids, ctx),
+                    self._build_length_strata(cont_after_ids, ctx),
+                )
+                continuing_payload: dict[str, Any] = {
+                    "available": True,
+                    "unavailable_reason": None,
+                    "result": cont_comp,
+                    "limitations": cont_limits,
+                }
+            else:
+                continuing_payload = {
+                    "available": False,
+                    "unavailable_reason": (
+                        "Нет участников с сообщениями в обоих периодах; "
+                        "сравнение постоянной когорты недоступно."
+                    ),
+                    "result": None,
+                    "limitations": [],
+                }
+
+            # Honest diagnostic notes for Kitagawa reversal, missingness ambiguity, cohort shift
+            kit = all_comp.get("kitagawa_decomposition") or {}
+            if kit.get("direction_reversal"):
+                reversals_or_notes.append(
+                    "Обнаружен сдвиг состава (парадокс Симпсона): направление общего изменения "
+                    "противоположно изменению внутри сопоставимых по длине сообщений."
+                )
+            bounds = all_comp.get("missingness_bounds") or {}
+            if bounds.get("direction_ambiguous"):
+                low_pp = bounds.get("diff_lower_pp")
+                high_pp = bounds.get("diff_upper_pp")
+                reversals_or_notes.append(
+                    "С учётом неразрешённых/цензурированных случаев интервал сдвига пересекает 0 "
+                    f"({low_pp:+.1f} .. {high_pp:+.1f} п.п.): "
+                    "направление изменения остаётся открытым."
+                )
+            cont_delta = (
+                continuing_payload["result"].get("total_change_pp")
+                if continuing_payload["available"]
+                else None
+            )
+            if (
+                all_comp.get("total_change_pp") is not None
+                and cont_delta is not None
+                and (all_comp["total_change_pp"] * cont_delta) < 0
+            ):
+                reversals_or_notes.append(
+                    "Смена состава участников меняет знак тренда: у постоянных участников "
+                    f"сдвиг {continuing_payload['result']['total_change_pp']:+.1f} п.п., "
+                    f"а по всем участникам {all_comp['total_change_pp']:+.1f} п.п."
+                )
+
+            period_comparison = {
+                "available": True,
+                "unavailable_reason": None,
+                "split_at": resolved_split_at,
+                "split_strategy": split_strategy,
+                "outcome_definition": "received_explicit_reply_from_other_resolved_participant",
+                "all_participants": all_comp_payload,
+                "continuing_participants": continuing_payload,
+                "continuing_participants_count": len(continuing_senders),
+                "before_only_participants_count": len(before_only),
+                "after_only_participants_count": len(after_only),
+                "reversals_or_notes": reversals_or_notes,
+            }
+
+        # 2. Descriptive Participation & Attention Table (resolved only; no value scores)
+        p_stats: dict[str, dict[str, Any]] = {}
+        for p in ctx["participants"]:
+            p_stats[p.id] = {
+                "participant_id": p.id,
+                "display_name": p.display_name,
+                "initials": _initials(p.display_name),
+                "messages_sent": 0,
+                "questions_asked": 0,
+                "replies_sent": 0,
+                "replies_received": 0,
+                "messages_with_reply": 0,
+                "unresolved_outcome_messages": 0,
+                "partners": set(),
+                "threads": set(),
+            }
+
+        for mid in resolved_ids:
+            msg, rev, part = msg_map[mid]
+            if part is None or part.id not in p_stats:
+                continue
+            st = p_stats[part.id]
+            st["messages_sent"] += 1
+            if _is_question(rev.text):
+                st["questions_asked"] += 1
+            st["threads"].update(ctx["msg_threads"].get(mid, set()))
+            outcome_state, _ = outcomes.get(mid, ("negative", None))
+            if outcome_state == "confirmed":
+                st["messages_with_reply"] += 1
+            elif outcome_state == "unresolved":
+                st["unresolved_outcome_messages"] += 1
+
+        for src_id, tgt_id in ctx["edges"]:
+            _, _, src_part = msg_map[src_id]
+            _, _, tgt_part = msg_map[tgt_id]
+            if src_part is None or tgt_part is None or src_part.id == tgt_part.id:
+                continue
+            if src_part.id in p_stats:
+                p_stats[src_part.id]["replies_sent"] += 1
+                p_stats[src_part.id]["partners"].add(tgt_part.id)
+            if tgt_part.id in p_stats:
+                p_stats[tgt_part.id]["replies_received"] += 1
+                p_stats[tgt_part.id]["partners"].add(src_part.id)
+
+        participant_rows: list[dict[str, Any]] = []
+        for st in p_stats.values():
+            if st["messages_sent"] == 0 and st["replies_received"] == 0:
+                continue
+            participant_rows.append(
+                {
+                    "participant_id": st["participant_id"],
+                    "display_name": st["display_name"],
+                    "initials": st["initials"],
+                    "messages_sent": st["messages_sent"],
+                    "questions_asked": st["questions_asked"],
+                    "replies_sent": st["replies_sent"],
+                    "replies_received": st["replies_received"],
+                    "distinct_partners": len(st["partners"]),
+                    "threads_participated_in": len(st["threads"]),
+                    "incoming_reply_rate_confirmed": _ratio(
+                        st["messages_with_reply"], st["messages_sent"]
+                    ),
+                    "incoming_reply_rate_upper_bound": _ratio(
+                        st["messages_with_reply"] + st["unresolved_outcome_messages"],
+                        st["messages_sent"],
+                    ),
+                    "messages_with_reply": st["messages_with_reply"],
+                    "unresolved_outcome_messages": st["unresolved_outcome_messages"],
+                }
+            )
+        participant_rows.sort(
+            key=lambda r: (
+                -r["messages_sent"],
+                -r["replies_received"],
+                r["display_name"],
+                r["participant_id"],
+            )
+        )
+
+        # 3. Cultural & Social Entries (non-debate requirement of P1.1)
+        # 3a) First-observed appearances receiving explicit replies (archive-bounded!)
+        first_msg_by_participant: dict[str, tuple[int, str]] = {}
+        for idx, mid in enumerate(resolved_ids):
+            part = msg_map[mid][2]
+            if part is not None and part.id not in first_msg_by_participant:
+                first_msg_by_participant[part.id] = (idx, mid)
+
+        first_observed_welcomes: list[dict[str, Any]] = []
+        for pid, (idx, first_mid) in sorted(
+            first_msg_by_participant.items(), key=lambda item: item[1][0]
+        ):
+            if idx == 0:
+                continue
+            first_msg, first_rev, first_part = msg_map[first_mid]
+            if first_part is None:
+                continue
+            other_replies = sorted(
+                (
+                    rid
+                    for rid in incoming_by_msg.get(first_mid, set())
+                    if msg_map[rid][2] is not None and msg_map[rid][2].id != pid
+                ),
+                key=lambda rid: (_as_utc(msg_map[rid][0].sent_at), rid),
+            )
+            if not other_replies:
+                continue
+            reply_msg, reply_rev, reply_part = msg_map[other_replies[0]]
+            first_observed_welcomes.append(
+                {
+                    "participant_id": first_part.id,
+                    "participant_name": first_part.display_name,
+                    "archive_bounded_first_observed": True,
+                    "replies_count": len(other_replies),
+                    "opening_turn": _make_turn_card(
+                        corpus_id=corpus_id,
+                        snapshot_id=snapshot.id,
+                        msg=first_msg,
+                        rev=first_rev,
+                        part=first_part,
+                        conversation_title=conv_titles.get(first_msg.conversation_id, ""),
+                        role_note="Первое наблюдаемое сообщение участника в этом снимке",
+                        reply_count=len(other_replies),
+                    ),
+                    "first_reply_turn": _make_turn_card(
+                        corpus_id=corpus_id,
+                        snapshot_id=snapshot.id,
+                        msg=reply_msg,
+                        rev=reply_rev,
+                        part=reply_part,
+                        conversation_title=conv_titles.get(reply_msg.conversation_id, ""),
+                        role_note="Первый наблюдаемый ответ",
+                        reply_count=self._resolved_other_reply_count(
+                            reply_msg.id,
+                            reply_part.id if reply_part is not None else None,
+                            ctx,
+                        ),
+                    ),
+                }
+            )
+        first_observed_welcomes.sort(
+            key=lambda w: (
+                -w["replies_count"],
+                w["opening_turn"]["sent_at"] or "",
+                w["participant_id"],
+            )
+        )
+        first_observed_welcomes = first_observed_welcomes[:5]
+
+        # 3b) Joint multi-person exchanges (>=3 distinct resolved participants in one component)
+        adj: dict[str, set[str]] = defaultdict(set)
+        for src_id, tgt_id in ctx["edges"]:
+            if msg_map[src_id][2] is not None and msg_map[tgt_id][2] is not None:
+                adj[src_id].add(tgt_id)
+                adj[tgt_id].add(src_id)
+        visited: set[str] = set()
+        joint_exchanges: list[dict[str, Any]] = []
+        for mid in sorted(adj.keys()):
+            if mid in visited:
+                continue
+            comp: list[str] = []
+            stack = [mid]
+            visited.add(mid)
+            while stack:
+                curr = stack.pop()
+                comp.append(curr)
+                for nxt in adj[curr]:
+                    if nxt not in visited:
+                        visited.add(nxt)
+                        stack.append(nxt)
+            comp.sort(key=lambda x: (_as_utc(msg_map[x][0].sent_at), x))
+            comp_parts: dict[str, str] = {}
+            for cid in comp:
+                p = msg_map[cid][2]
+                if p is not None:
+                    comp_parts[p.id] = p.display_name
+            if len(comp_parts) < 3:
+                continue
+            first_msg, first_rev, first_part = msg_map[comp[0]]
+            last_msg = msg_map[comp[-1]][0]
+            joint_exchanges.append(
+                {
+                    "anchor_message_id": first_msg.id,
+                    "anchor_revision_id": first_rev.id,
+                    "conversation_id": first_msg.conversation_id,
+                    "conversation_title": conv_titles.get(first_msg.conversation_id, ""),
+                    "distinct_participants_count": len(comp_parts),
+                    "participant_names": [comp_parts[pid] for pid in sorted(comp_parts)],
+                    "turn_count": len(comp),
+                    "started_at": _format_dt(first_msg.sent_at),
+                    "ended_at": _format_dt(last_msg.sent_at),
+                    "excerpt": first_rev.text[:240],
+                    "counted_as_single_joint_event": True,
+                    "source_anchor": {
+                        "corpus_id": corpus_id,
+                        "snapshot_id": snapshot.id,
+                        "message_id": first_msg.id,
+                        "revision_id": first_rev.id,
+                    },
+                }
+            )
+        joint_exchanges.sort(
+            key=lambda ep: (
+                -ep["distinct_participants_count"],
+                -ep["turn_count"],
+                ep["started_at"] or "",
+                ep["anchor_message_id"],
+            )
+        )
+        joint_exchanges = joint_exchanges[:5]
+
+        # 3c) Unanswered questions (observable non-censored questions with 0 explicit replies)
+        unanswered_questions: list[dict[str, Any]] = []
+        for mid in resolved_ids:
+            msg, rev, part = msg_map[mid]
+            if part is None or not _is_question(rev.text):
+                continue
+            state, _ = outcomes.get(mid, ("negative", None))
+            if state == "negative":
+                unanswered_questions.append(
+                    _make_turn_card(
+                        corpus_id=corpus_id,
+                        snapshot_id=snapshot.id,
+                        msg=msg,
+                        rev=rev,
+                        part=part,
+                        conversation_title=conv_titles.get(msg.conversation_id, ""),
+                        role_note=(
+                            "Вопрос без наблюдаемого явного ответа в снимке "
+                            "(молчание не трактуется как отказ или несогласие)"
+                        ),
+                        reply_count=0,
+                    )
+                )
+        unanswered_questions.sort(
+            key=lambda q: (-q["char_count"], q["sent_at"] or "", q["message_id"])
+        )
+        unanswered_questions = unanswered_questions[:5]
+
+        # 4. Previews from AtlasService & Snapshot-Safe Live Group Claims
+        atlas = AtlasService(self.session)
+        threads_preview = atlas.list_threads(corpus_id, snapshot_id=snapshot.id)[:5]
+
+        # Filter live claims strictly for snapshot scope (never leak S2 claims into S1)
+        inv_service = InvestigationService(self.session)
+        raw_group_claims = inv_service.list_live_claims(corpus_id, view_type="group", lens=None)
+        live_claims = self._filter_live_claims_for_snapshot(
+            corpus_id,
+            snapshot,
+            raw_group_claims,
+            lens=lens,
+        )
+
+        # Build snapshot-scoped pairs preview (only pairs with replies on THIS snapshot OR
+        # live pair claims valid on THIS snapshot — never leaking future-snapshot zero-reply pairs)
+        raw_pair_claims = inv_service.list_live_claims(corpus_id, view_type="pair", lens=None)
+        scoped_pair_claims = self._filter_live_claims_for_snapshot(
+            corpus_id,
+            snapshot,
+            raw_pair_claims,
+            lens=None,
+        )
+        scoped_pair_claim_counts: dict[str, int] = defaultdict(int)
+        for item in scoped_pair_claims["items"]:
+            if item.get("subject_id"):
+                scoped_pair_claim_counts[item["subject_id"]] += 1
+
+        pairs_payload = atlas.list_pairs(corpus_id, snapshot_id=snapshot.id, limit=50)
+        pairs_preview = []
+        for pair in pairs_payload["pairs"]:
+            pkey = pair["pair_key"]
+            scoped_claims_cnt = scoped_pair_claim_counts.get(pkey, 0)
+            if pair["total_directed_replies"] == 0 and scoped_claims_cnt == 0:
+                continue
+            pairs_preview.append({**pair, "live_claim_count": scoped_claims_cnt})
+        pairs_preview = pairs_preview[:5]
+
+        # 5. Deterministic Archive-Grounded Discovery Leads (never invented!)
+        discovery_leads: list[dict[str, Any]] = []
+        if period_comparison["available"]:
+            all_res = period_comparison["all_participants"]["result"]
+            kit = all_res.get("kitagawa_decomposition") or {}
+            bounds = all_res.get("missingness_bounds") or {}
+            if kit.get("direction_reversal"):
+                common_change = kit["total_common_change_pp"]
+                dropped_any = bool(
+                    kit.get("dropped_before_strata") or kit.get("dropped_after_strata")
+                )
+                pooled_note = (
+                    f" (с учётом несопоставимых страт общий сдвиг: "
+                    f"{all_res['total_change_pp']:+.1f} п.п.)"
+                    if dropped_any and all_res.get("total_change_pp") is not None
+                    else ""
+                )
+                discovery_leads.append(
+                    {
+                        "lead_id": "lead-kitagawa-reversal",
+                        "lens": "historical",
+                        "title": (
+                            "Общий сдвиг откликов расходится с динамикой внутри "
+                            "сопоставимых сообщений"
+                        ),
+                        "summary": (
+                            f"На общей области сравнения сдвиг составил {common_change:+.1f} п.п., "
+                            f"тогда как внутри сопоставимых контекстов: "
+                            f"{kit['within_context_change_pp']:+.1f} п.п. "
+                            f"(вклад состава: {kit['composition_change_pp']:+.1f} п.п.)"
+                            f"{pooled_note}."
+                        ),
+                        "why_worth_checking": (
+                            "Показывает, изменилось ли поведение участников или сместился "
+                            "состав тем и длины реплик."
+                        ),
+                        "target_view": "group",
+                        "target_subject_id": None,
+                        "source_anchor": None,
+                    }
+                )
+            elif bounds.get("direction_ambiguous"):
+                discovery_leads.append(
+                    {
+                        "lead_id": "lead-missingness-ambiguity",
+                        "lens": "historical",
+                        "title": "Границы неопределённости пересекают ноль в сравнении периодов",
+                        "summary": (
+                            f"Возможный диапазон сдвига от {bounds['diff_lower_pp']:+.1f} до "
+                            f"{bounds['diff_upper_pp']:+.1f} п.п. из-за "
+                            f"{bounds['decisive_unresolved_count']} "
+                            "неразрешённых/цензурированных случаев."
+                        ),
+                        "why_worth_checking": (
+                            "Проверьте решающую страту до того, как делать вывод "
+                            "об улучшении или ухудшении."
+                        ),
+                        "target_view": "group",
+                        "target_subject_id": None,
+                        "source_anchor": None,
+                    }
+                )
+
+        # Participant with strongest outgoing-vs-incoming contrast (minimum 3 messages)
+        eligible_people = [r for r in participant_rows if r["messages_sent"] >= 3]
+        if eligible_people:
+            standout = max(
+                eligible_people,
+                key=lambda r: (
+                    abs(r["replies_received"] - r["replies_sent"]),
+                    r["messages_sent"],
+                    r["participant_id"],
+                ),
+            )
+            discovery_leads.append(
+                {
+                    "lead_id": f"lead-person-{standout['participant_id']}",
+                    "lens": "personal",
+                    "title": f"Двусторонний профиль: {standout['display_name']}",
+                    "summary": (
+                        f"{standout['messages_sent']} сообщений, {standout['replies_sent']} "
+                        f"исходящих ответов и {standout['replies_received']} входящих откликов "
+                        f"с {standout['distinct_partners']} собеседниками."
+                    ),
+                    "why_worth_checking": (
+                        "Сравните, меняется ли стиль и отклик участника по собеседникам, "
+                        "темам и периодам."
+                    ),
+                    "target_view": "participant",
+                    "target_subject_id": standout["participant_id"],
+                    "source_anchor": None,
+                }
+            )
+
+        active_reply_pairs = [p for p in pairs_preview if p["total_directed_replies"] > 0]
+        if active_reply_pairs:
+            top_pair = active_reply_pairs[0]
+            discovery_leads.append(
+                {
+                    "lead_id": f"lead-pair-{top_pair['pair_key']}",
+                    "lens": "relational",
+                    "title": (
+                        f"Активная пара: {top_pair['participant_a']['display_name']} ↔ "
+                        f"{top_pair['participant_b']['display_name']}"
+                    ),
+                    "summary": (
+                        f"{top_pair['total_directed_replies']} явных направленных ответов "
+                        f"({top_pair['a_to_b_replies']} / {top_pair['b_to_a_replies']})."
+                    ),
+                    "why_worth_checking": (
+                        "Отделите плотность вовлечённости от выраженного "
+                        "согласия/несогласия и проверьте триады."
+                    ),
+                    "target_view": "pair",
+                    "target_subject_id": top_pair["pair_key"],
+                    "source_anchor": None,
+                }
+            )
+
+        if threads_preview:
+            long_gap = next(
+                (t for t in threads_preview if t.get("has_long_gap")),
+                threads_preview[0],
+            )
+            discovery_leads.append(
+                {
+                    "lead_id": f"lead-idea-{long_gap['thread_key']}",
+                    "lens": "intellectual",
+                    "title": f"Возвращающаяся ветка: {long_gap['title']}",
+                    "summary": (
+                        f"{long_gap['turn_count']} реплик, v{long_gap['version']}"
+                        + (
+                            f", максимальный разрыв {long_gap['max_gap_hours']} ч."
+                            if long_gap.get("has_long_gap")
+                            else "."
+                        )
+                    ),
+                    "why_worth_checking": (
+                        "Проследите, какие оговорки появились или потерялись при возвращении темы."
+                    ),
+                    "target_view": "idea",
+                    "target_subject_id": long_gap["thread_key"],
+                    "source_anchor": None,
+                }
+            )
+
+        if first_observed_welcomes:
+            w = first_observed_welcomes[0]
+            discovery_leads.append(
+                {
+                    "lead_id": f"lead-welcome-{w['participant_id']}",
+                    "lens": "cultural",
+                    "title": f"Первое наблюдаемое появление: {w['participant_name']}",
+                    "summary": (
+                        f"Первая наблюдаемая реплика участника получила {w['replies_count']} "
+                        "явных ответов в снимке."
+                    ),
+                    "why_worth_checking": (
+                        "Показывает наблюдаемую реакцию группы на дебютную реплику "
+                        "без домысливания даты вступления."
+                    ),
+                    "target_view": "source",
+                    "target_subject_id": w["participant_id"],
+                    "source_anchor": w["opening_turn"]["source_anchor"],
+                }
+            )
+        elif joint_exchanges:
+            je = joint_exchanges[0]
+            discovery_leads.append(
+                {
+                    "lead_id": f"lead-joint-{je['anchor_message_id']}",
+                    "lens": "social",
+                    "title": (
+                        "Совместный обмен с участием "
+                        f"{je['distinct_participants_count']} собеседников"
+                    ),
+                    "summary": (
+                        f"Цепочка из {je['turn_count']} реплик "
+                        f"({', '.join(je['participant_names'][:4])})."
+                    ),
+                    "why_worth_checking": (
+                        "Учитывается как единое многостороннее событие, а не сумма несвязанных пар."
+                    ),
+                    "target_view": "source",
+                    "target_subject_id": None,
+                    "source_anchor": je["source_anchor"],
+                }
+            )
+
+        if lens is not None:
+            discovery_leads = [lead for lead in discovery_leads if lead["lens"] == lens]
+
+        return {
+            "corpus_id": corpus_id,
+            "snapshot_id": snapshot.id,
+            "snapshot_manifest_hash": snapshot.manifest_hash,
+            "archive_min_sent_at": _format_dt(ctx["archive_min_dt"]),
+            "archive_max_sent_at": _format_dt(ctx["archive_max_dt"]),
+            "coverage": {
+                "total_messages": len(ordered_ids),
+                "resolved_sender_messages": len(resolved_ids),
+                "unresolved_sender_messages": unresolved_count,
+                "resolved_participants_count": len(
+                    {msg_map[mid][2].id for mid in resolved_ids if msg_map[mid][2] is not None}
+                ),
+                "total_corpus_participants_count": len(ctx["participants"]),
+                "conversations_count": len(conv_titles),
+                "explicit_replies_in_snapshot": len(ctx["edges"]),
+                "missing_reply_targets_count": len(ctx["missing_reply_target_msg_ids"]),
+                "question_messages_count": question_count,
+                "right_censored_messages_count": ctx["right_censored_count"],
+                "censor_window_hours": censor_hours,
+                "continuing_threads_count": len(ctx["latest_threads_by_key"]),
+                "live_group_claims_count": len(live_claims["items"]),
+                "archive_bounded_note": (
+                    "Все наблюдения ограничены этим снимком архива: первые появления, "
+                    "число ответов и отсутствие откликов не отражают внешнее общение "
+                    "или сообщения, удалённые до экспорта."
+                ),
+                "unresolved_excluded_note": (
+                    f"Сообщений с неразрешённым отправителем: {unresolved_count} "
+                    "(исключены из персональных агрегатов и парных счётчиков, "
+                    "но доступны в исходном контексте)."
+                ),
+            },
+            "period_comparison": period_comparison,
+            "attention_and_roles": {
+                "participants": participant_rows[:20],
+                "total_active_resolved_participants": len(participant_rows),
+                "unresolved_sender_messages_excluded": unresolved_count,
+            },
+            "cultural_and_social_entries": {
+                "first_observed_welcomes": first_observed_welcomes,
+                "joint_multi_person_exchanges": joint_exchanges,
+                "unanswered_questions": unanswered_questions,
+            },
+            "continuing_threads_preview": threads_preview,
+            "active_pairs_preview": pairs_preview,
+            "discovery_leads": discovery_leads[:6],
+            "live_claims": live_claims,
+        }
+
+    # ------------------------------------------------------------------
+    # P1.2 · Bidirectional Contextual Participant Portrait
+    # ------------------------------------------------------------------
+
+    def get_participant_portrait(
+        self,
+        corpus_id: str,
+        participant_id: str,
+        *,
+        snapshot_id: str | None = None,
+        lens: str | None = None,
+        censor_window_hours: float = 24.0,
+    ) -> dict[str, Any]:
+        censor_hours = _validate_censor_window(censor_window_hours)
+        if lens is not None and lens not in VALID_LENSES:
+            raise InvestigationValidationError(f"Unsupported lens '{lens}'.")
+        snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
+        participant = self._require_participant(corpus_id, participant_id)
+        ctx = self._load_snapshot_context(
+            corpus_id, snapshot, censor_window_hours=censor_hours
+        )
+        msg_map = ctx["msg_map"]
+        ordered_ids = ctx["ordered_ids"]
+        conv_titles = ctx["conv_titles"]
+        outgoing_by_msg = ctx["outgoing_by_msg"]
+        outcomes = ctx["reply_outcome_by_msg"]
+
+        resolved_ids = [mid for mid in ordered_ids if msg_map[mid][2] is not None]
+        unresolved_count = len(ordered_ids) - len(resolved_ids)
+        person_ids = [mid for mid in resolved_ids if msg_map[mid][2].id == participant.id]
+        person_set = set(person_ids)
+        other_resolved_ids = [mid for mid in resolved_ids if msg_map[mid][2].id != participant.id]
+
+        # Direction 1: Outgoing contributions
+        p_questions = [mid for mid in person_ids if _is_question(msg_map[mid][1].text)]
+        p_substantive = [mid for mid in person_ids if _is_substantive(msg_map[mid][1].text)]
+        p_lengths = [len(msg_map[mid][1].text.strip()) for mid in person_ids]
+        p_opening = [
+            mid
+            for mid in person_ids
+            if not outgoing_by_msg.get(mid) and not msg_map[mid][0].reply_to_external_id
+        ]
+
+        # Directional partner accounting
+        partner_stats: dict[str, dict[str, int]] = defaultdict(
+            lambda: {
+                "sent_to_partner": 0,
+                "received_from_partner": 0,
+                "questions_to_partner": 0,
+                "questions_from_partner": 0,
+            }
+        )
+        replies_sent_to_others = 0
+        replies_received_from_others = 0
+        questions_received_from_others = 0
+        unresolved_replies_received = 0
+        incoming_reply_pairs: list[tuple[str, str]] = []  # (person_msg_id, reply_msg_id)
+
+        for src_id, tgt_id in ctx["edges"]:
+            _, src_rev, src_part = msg_map[src_id]
+            _, _, tgt_part = msg_map[tgt_id]
+            if src_id in person_set and tgt_part is not None and tgt_part.id != participant.id:
+                replies_sent_to_others += 1
+                partner_stats[tgt_part.id]["sent_to_partner"] += 1
+                if _is_question(src_rev.text):
+                    partner_stats[tgt_part.id]["questions_to_partner"] += 1
+            elif tgt_id in person_set:
+                if src_part is None:
+                    unresolved_replies_received += 1
+                elif src_part.id != participant.id:
+                    replies_received_from_others += 1
+                    partner_stats[src_part.id]["received_from_partner"] += 1
+                    incoming_reply_pairs.append((tgt_id, src_id))
+                    if _is_question(src_rev.text):
+                        questions_received_from_others += 1
+                        partner_stats[src_part.id]["questions_from_partner"] += 1
+
+        # Group baseline (strictly OTHER resolved participants so person isn't compared to self)
+        other_questions = sum(1 for mid in other_resolved_ids if _is_question(msg_map[mid][1].text))
+        other_substantive = sum(
+            1 for mid in other_resolved_ids if _is_substantive(msg_map[mid][1].text)
+        )
+        other_lengths = [len(msg_map[mid][1].text.strip()) for mid in other_resolved_ids]
+        other_confirmed_replied = sum(
+            1
+            for mid in other_resolved_ids
+            if outcomes.get(mid, ("negative", None))[0] == "confirmed"
+        )
+        other_unresolved_replied = sum(
+            1
+            for mid in other_resolved_ids
+            if outcomes.get(mid, ("negative", None))[0] == "unresolved"
+        )
+
+        # Incoming reception stats on participant's own messages
+        confirmed_replied = 0
+        unresolved_outcome = 0
+        right_censored_p = 0
+        for mid in person_ids:
+            state, reason = outcomes.get(mid, ("negative", None))
+            if state == "confirmed":
+                confirmed_replied += 1
+            elif state == "unresolved":
+                unresolved_outcome += 1
+                if reason == "right_censored_end_of_archive":
+                    right_censored_p += 1
+
+        # Representative & atypical outgoing turns (source-linked; resolved other replies only!)
+        used_rep_ids: set[str] = set()
+        representative_turns: list[dict[str, Any]] = []
+        if person_ids:
+            # 1) Most-replied-to or longest substantive turn
+            top_substantive = max(
+                person_ids,
+                key=lambda mid: (
+                    self._resolved_other_reply_count(mid, participant.id, ctx),
+                    len(msg_map[mid][1].text.strip()),
+                    mid,
+                ),
+            )
+            used_rep_ids.add(top_substantive)
+            m, r, p = msg_map[top_substantive]
+            representative_turns.append(
+                _make_turn_card(
+                    corpus_id=corpus_id,
+                    snapshot_id=snapshot.id,
+                    msg=m,
+                    rev=r,
+                    part=p,
+                    conversation_title=conv_titles.get(m.conversation_id, ""),
+                    role_note="Показательная содержательная / обсуждаемая реплика",
+                    reply_count=self._resolved_other_reply_count(
+                        top_substantive, participant.id, ctx
+                    ),
+                )
+            )
+            # 2) Representative question turn if distinct
+            q_candidates = [mid for mid in p_questions if mid not in used_rep_ids]
+            if q_candidates:
+                best_q = max(
+                    q_candidates,
+                    key=lambda mid: (
+                        self._resolved_other_reply_count(mid, participant.id, ctx),
+                        len(msg_map[mid][1].text),
+                        mid,
+                    ),
+                )
+                used_rep_ids.add(best_q)
+                m, r, p = msg_map[best_q]
+                representative_turns.append(
+                    _make_turn_card(
+                        corpus_id=corpus_id,
+                        snapshot_id=snapshot.id,
+                        msg=m,
+                        rev=r,
+                        part=p,
+                        conversation_title=conv_titles.get(m.conversation_id, ""),
+                        role_note="Показательный вопрос участника",
+                        reply_count=self._resolved_other_reply_count(
+                            best_q, participant.id, ctx
+                        ),
+                    )
+                )
+            # 3) Thread/topic opening turn if distinct
+            open_candidates = [mid for mid in p_opening if mid not in used_rep_ids]
+            if open_candidates:
+                best_open = max(
+                    open_candidates,
+                    key=lambda mid: (len(msg_map[mid][1].text.strip()), mid),
+                )
+                used_rep_ids.add(best_open)
+                m, r, p = msg_map[best_open]
+                representative_turns.append(
+                    _make_turn_card(
+                        corpus_id=corpus_id,
+                        snapshot_id=snapshot.id,
+                        msg=m,
+                        rev=r,
+                        part=p,
+                        conversation_title=conv_titles.get(m.conversation_id, ""),
+                        role_note="Инициирующая (не ответная) реплика",
+                        reply_count=self._resolved_other_reply_count(
+                            best_open, participant.id, ctx
+                        ),
+                    )
+                )
+
+        atypical_turns: list[dict[str, Any]] = []
+        if len(person_ids) >= 2:
+            # Contrasting terse or unanswered turn
+            unanswered_p = [
+                mid
+                for mid in person_ids
+                if mid not in used_rep_ids
+                and outcomes.get(mid, ("negative", None))[0] == "negative"
+            ]
+            if unanswered_p:
+                pick = max(
+                    unanswered_p,
+                    key=lambda mid: (
+                        _is_question(msg_map[mid][1].text),
+                        len(msg_map[mid][1].text),
+                        mid,
+                    ),
+                )
+                used_rep_ids.add(pick)
+                m, r, p = msg_map[pick]
+                atypical_turns.append(
+                    _make_turn_card(
+                        corpus_id=corpus_id,
+                        snapshot_id=snapshot.id,
+                        msg=m,
+                        rev=r,
+                        part=p,
+                        conversation_title=conv_titles.get(m.conversation_id, ""),
+                        role_note="Реплика без наблюдаемого явного ответа в снимке",
+                        reply_count=0,
+                    )
+                )
+            remaining = [mid for mid in person_ids if mid not in used_rep_ids]
+            if remaining:
+                shortest = min(remaining, key=lambda mid: (len(msg_map[mid][1].text.strip()), mid))
+                m, r, p = msg_map[shortest]
+                atypical_turns.append(
+                    _make_turn_card(
+                        corpus_id=corpus_id,
+                        snapshot_id=snapshot.id,
+                        msg=m,
+                        rev=r,
+                        part=p,
+                        conversation_title=conv_titles.get(m.conversation_id, ""),
+                        role_note="Контрастная краткая реплика",
+                        reply_count=self._resolved_other_reply_count(
+                            shortest, participant.id, ctx
+                        ),
+                    )
+                )
+
+        # Incoming examples (what others ask or return to this participant)
+        incoming_reply_pairs.sort(
+            key=lambda pair: (
+                not _is_question(msg_map[pair[1]][1].text),
+                -len(msg_map[pair[1]][1].text.strip()),
+                _as_utc(msg_map[pair[1]][0].sent_at),
+                pair[1],
+            )
+        )
+        incoming_examples: list[dict[str, Any]] = []
+        seen_in_replies: set[str] = set()
+        for target_mid, reply_mid in incoming_reply_pairs:
+            if reply_mid in seen_in_replies:
+                continue
+            seen_in_replies.add(reply_mid)
+            tm, tr, tp = msg_map[target_mid]
+            rm, rr, rp = msg_map[reply_mid]
+            incoming_examples.append(
+                {
+                    "is_incoming_question": _is_question(rr.text),
+                    "target_turn": _make_turn_card(
+                        corpus_id=corpus_id,
+                        snapshot_id=snapshot.id,
+                        msg=tm,
+                        rev=tr,
+                        part=tp,
+                        conversation_title=conv_titles.get(tm.conversation_id, ""),
+                        role_note="Реплика участника, на которую откликнулись",
+                        reply_count=self._resolved_other_reply_count(
+                            tm.id,
+                            tp.id if tp is not None else None,
+                            ctx,
+                        ),
+                    ),
+                    "incoming_turn": _make_turn_card(
+                        corpus_id=corpus_id,
+                        snapshot_id=snapshot.id,
+                        msg=rm,
+                        rev=rr,
+                        part=rp,
+                        conversation_title=conv_titles.get(rm.conversation_id, ""),
+                        role_note=(
+                            "Входящий вопрос к участнику"
+                            if _is_question(rr.text)
+                            else "Входящий содержательный ответ участнику"
+                        ),
+                        reply_count=self._resolved_other_reply_count(
+                            rm.id,
+                            rp.id if rp is not None else None,
+                            ctx,
+                        ),
+                    ),
+                }
+            )
+            if len(incoming_examples) >= 3:
+                break
+
+        unacknowledged_examples: list[dict[str, Any]] = []
+        for mid in person_ids:
+            if outcomes.get(mid, ("negative", None))[0] == "negative":
+                m, r, p = msg_map[mid]
+                unacknowledged_examples.append(
+                    _make_turn_card(
+                        corpus_id=corpus_id,
+                        snapshot_id=snapshot.id,
+                        msg=m,
+                        rev=r,
+                        part=p,
+                        conversation_title=conv_titles.get(m.conversation_id, ""),
+                        role_note="Без наблюдаемого явного ответа (вне цензурированного хвоста)",
+                        reply_count=0,
+                    )
+                )
+        unacknowledged_examples.sort(
+            key=lambda card: (not card["is_question"], -card["char_count"], card["message_id"])
+        )
+        unacknowledged_examples = unacknowledged_examples[:2]
+
+        # Expressed alignment received on this participant's messages (SEPARATE from reply volume!)
+        alignment_received = self._compute_alignment_summary(
+            ctx,
+            target_msg_ids=person_set,
+            source_msg_ids={
+                mid for mid in resolved_ids if msg_map[mid][2].id != participant.id
+            },
+        )
+
+        # Partners list (with canonical pair_key for one-click jump to Relationships Atlas)
+        part_by_id = ctx["part_by_id"]
+        partners_list: list[dict[str, Any]] = []
+        for other_id, st in partner_stats.items():
+            other = part_by_id.get(other_id)
+            if other is None:
+                continue
+            total = st["sent_to_partner"] + st["received_from_partner"]
+            partners_list.append(
+                {
+                    "participant_id": other.id,
+                    "display_name": other.display_name,
+                    "initials": _initials(other.display_name),
+                    "pair_key": canonical_pair_key(participant.id, other.id),
+                    "sent_to_partner": st["sent_to_partner"],
+                    "received_from_partner": st["received_from_partner"],
+                    "questions_to_partner": st["questions_to_partner"],
+                    "questions_from_partner": st["questions_from_partner"],
+                    "total_replies": total,
+                }
+            )
+        partners_list.sort(
+            key=lambda row: (-row["total_replies"], row["display_name"], row["participant_id"])
+        )
+
+        # Conversations & Continuing threads this participant appears in
+        conv_counts: dict[str, int] = defaultdict(int)
+        for mid in person_ids:
+            conv_counts[msg_map[mid][0].conversation_id] += 1
+        available_conversations = [
+            {
+                "conversation_id": cid,
+                "title": conv_titles.get(cid, cid),
+                "message_count": cnt,
+            }
+            for cid, cnt in sorted(conv_counts.items(), key=lambda item: (-item[1], item[0]))
+        ]
+
+        available_threads: list[dict[str, Any]] = []
+        for tkey, thread in sorted(ctx["latest_threads_by_key"].items()):
+            members = ctx["thread_members_by_key"].get(tkey, set())
+            overlap = len(members & person_set)
+            if overlap > 0:
+                available_threads.append(
+                    {
+                        "thread_key": tkey,
+                        "thread_id": thread.id,
+                        "title": thread.title,
+                        "version": thread.version,
+                        "debate_category": thread.debate_category,
+                        "participant_message_count": overlap,
+                        "total_thread_messages": len(members),
+                    }
+                )
+        available_threads.sort(
+            key=lambda t: (-t["participant_message_count"], t["thread_key"])
+        )
+
+        raw_person_claims = InvestigationService(self.session).list_live_claims(
+            corpus_id,
+            view_type="participant",
+            subject_id=participant.id,
+            lens=None,
+        )
+        live_claims = self._filter_live_claims_for_snapshot(
+            corpus_id,
+            snapshot,
+            raw_person_claims,
+            lens=lens,
+        )
+
+        return {
+            "corpus_id": corpus_id,
+            "snapshot_id": snapshot.id,
+            "snapshot_manifest_hash": snapshot.manifest_hash,
+            "archive_min_sent_at": _format_dt(ctx["archive_min_dt"]),
+            "archive_max_sent_at": _format_dt(ctx["archive_max_dt"]),
+            "participant": {
+                "id": participant.id,
+                "display_name": participant.display_name,
+                "initials": _initials(participant.display_name),
+            },
+            "coverage": {
+                "snapshot_total_messages": len(ordered_ids),
+                "snapshot_resolved_messages": len(resolved_ids),
+                "snapshot_unresolved_sender_messages": unresolved_count,
+                "participant_messages_count": len(person_ids),
+                "first_observed_at": (
+                    _format_dt(msg_map[person_ids[0]][0].sent_at) if person_ids else None
+                ),
+                "last_observed_at": (
+                    _format_dt(msg_map[person_ids[-1]][0].sent_at) if person_ids else None
+                ),
+                "censor_window_hours": censor_hours,
+                "archive_bounded_note": (
+                    "Портрет отражает только наблюдаемое поведение в этом снимке архива. "
+                    f"Сообщений с неразрешённым отправителем ({unresolved_count}) не приписаны "
+                    "ни одному участнику."
+                ),
+                "available_conversations": available_conversations,
+                "available_threads": available_threads,
+                "available_partners": partners_list,
+            },
+            "outgoing_contributions": {
+                "messages_sent": len(person_ids),
+                "share_of_resolved_messages": _ratio(len(person_ids), len(resolved_ids)),
+                "questions_asked": len(p_questions),
+                "question_rate": _ratio(len(p_questions), len(person_ids)),
+                "explicit_replies_sent": replies_sent_to_others,
+                "unsolicited_or_opening_messages": len(p_opening),
+                "substantive_messages_count": len(p_substantive),
+                "substantive_rate": _ratio(len(p_substantive), len(person_ids)),
+                "median_message_chars": (
+                    round(float(statistics.median(p_lengths)), 1) if p_lengths else None
+                ),
+                "distinct_partners_addressed": sum(
+                    1 for st in partner_stats.values() if st["sent_to_partner"] > 0
+                ),
+                "conversations_active_in": len(conv_counts),
+                "group_baseline": {
+                    "available": len(other_resolved_ids) > 0,
+                    "other_resolved_messages": len(other_resolved_ids),
+                    "question_rate": _ratio(other_questions, len(other_resolved_ids)),
+                    "substantive_rate": _ratio(other_substantive, len(other_resolved_ids)),
+                    "median_message_chars": (
+                        round(float(statistics.median(other_lengths)), 1)
+                        if other_lengths
+                        else None
+                    ),
+                },
+                "representative_turns": representative_turns,
+                "atypical_or_exception_turns": atypical_turns,
+            },
+            "incoming_reception": {
+                "explicit_replies_received": replies_received_from_others,
+                "questions_received_from_others": questions_received_from_others,
+                "distinct_partners_replying": sum(
+                    1 for st in partner_stats.values() if st["received_from_partner"] > 0
+                ),
+                "messages_with_at_least_one_reply": confirmed_replied,
+                "eligible_messages_for_reply_rate": len(person_ids),
+                "right_censored_messages": right_censored_p,
+                "unresolved_outcome_messages": unresolved_outcome,
+                "unresolved_sender_replies_received": unresolved_replies_received,
+                "incoming_reply_rate_confirmed": _ratio(confirmed_replied, len(person_ids)),
+                "incoming_reply_rate_lower_bound": _ratio(confirmed_replied, len(person_ids)),
+                "incoming_reply_rate_upper_bound": _ratio(
+                    confirmed_replied + unresolved_outcome, len(person_ids)
+                ),
+                "group_baseline_reply_rate_confirmed": _ratio(
+                    other_confirmed_replied, len(other_resolved_ids)
+                ),
+                "group_baseline_reply_rate_upper_bound": _ratio(
+                    other_confirmed_replied + other_unresolved_replied,
+                    len(other_resolved_ids),
+                ),
+                "expressed_alignment_received": alignment_received,
+                "incoming_examples": incoming_examples,
+                "unacknowledged_examples": unacknowledged_examples,
+            },
+            "top_partners": partners_list[:8],
+            "top_threads": available_threads[:8],
+            "live_claims": live_claims,
+        }
+
+    # ------------------------------------------------------------------
+    # P1.2 · Within-Person Contextual Slice Comparison
+    # ------------------------------------------------------------------
+
+    def compare_participant_slices(
+        self,
+        corpus_id: str,
+        participant_id: str,
+        *,
+        dimension: str,
+        snapshot_id: str | None = None,
+        slice_a: str | None = None,
+        slice_b: str | None = None,
+        censor_window_hours: float = 24.0,
+    ) -> dict[str, Any]:
+        dim = dimension.strip().lower()
+        if dim not in VALID_COMPARE_DIMENSIONS:
+            raise InvestigationValidationError(
+                f"Unsupported comparison dimension '{dimension}'. "
+                f"Expected one of: {', '.join(sorted(VALID_COMPARE_DIMENSIONS))}."
+            )
+        censor_hours = _validate_censor_window(censor_window_hours)
+        if slice_a is not None and not slice_a.strip():
+            raise InvestigationValidationError("slice_a must not be empty or whitespace.")
+        if slice_b is not None and not slice_b.strip():
+            raise InvestigationValidationError("slice_b must not be empty or whitespace.")
+        slice_a_clean = slice_a.strip() if slice_a is not None else None
+        slice_b_clean = slice_b.strip() if slice_b is not None else None
+
+        snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
+        participant = self._require_participant(corpus_id, participant_id)
+        ctx = self._load_snapshot_context(
+            corpus_id, snapshot, censor_window_hours=censor_hours
+        )
+        msg_map = ctx["msg_map"]
+        ordered_ids = ctx["ordered_ids"]
+        conv_titles = ctx["conv_titles"]
+        outgoing_by_msg = ctx["outgoing_by_msg"]
+        incoming_by_msg = ctx["incoming_by_msg"]
+        outcomes = ctx["reply_outcome_by_msg"]
+        censor_cutoff_dt = ctx["censor_cutoff_dt"]
+
+        resolved_ids = [mid for mid in ordered_ids if msg_map[mid][2] is not None]
+        person_ids = [mid for mid in resolved_ids if msg_map[mid][2].id == participant.id]
+        other_resolved_set = {mid for mid in resolved_ids if msg_map[mid][2].id != participant.id}
+
+        slice_a_ids: list[str] = []
+        slice_b_ids: list[str] = []
+        label_a = ""
+        label_b = ""
+        split_at_used: str | None = None
+        selection_unavailable_reason: str | None = None
+        # Optional per-message partner responder map (for dimension == "partner") so both slice_a
+        # and slice_b (including default slice_b=None) check ONLY each turn's addressed partner(s)
+        responders_by_msg_a: dict[str, set[str]] | None = None
+        responders_by_msg_b: dict[str, set[str]] | None = None
+        outcome_definition = "received_explicit_reply_from_other_resolved_participant"
+
+        if dim == "period":
+            before_ids, after_ids, resolved_split, _strategy, reason = self._split_chronological(
+                person_ids, msg_map, split_at=slice_a_clean
+            )
+            split_at_used = resolved_split
+            slice_a_ids = before_ids
+            slice_b_ids = after_ids
+            label_a = (
+                f"Ранний период (до {resolved_split[:10]})" if resolved_split else "Ранний период"
+            )
+            label_b = (
+                f"Поздний период (с {resolved_split[:10]})" if resolved_split else "Поздний период"
+            )
+            selection_unavailable_reason = reason
+
+        elif dim == "partner":
+            if slice_a_clean is None:
+                raise InvestigationValidationError(
+                    "partner comparison requires slice_a (target partner participant_id)."
+                )
+            partner_a_id = slice_a_clean
+            if partner_a_id == participant.id:
+                raise InvestigationValidationError(
+                    "partner comparison slice_a must be a different participant."
+                )
+            partner_a = self._require_participant(corpus_id, partner_a_id)
+
+            partner_b: Participant | None = None
+            if slice_b_clean is not None:
+                partner_b_id = slice_b_clean
+                if partner_b_id in {participant.id, partner_a.id}:
+                    raise InvestigationValidationError(
+                        "partner comparison slice_b must differ from subject and slice_a."
+                    )
+                partner_b = self._require_participant(corpus_id, partner_b_id)
+
+            # Define partner slice strictly PRE-OUTCOME by whom the subject addressed (outgoing)!
+            # Never condition slice membership on `incoming_by_msg` (which would tautologically
+            # inflate reply rates for opening turns).
+            def _addressed_partners(mid: str) -> set[str]:
+                partners: set[str] = set()
+                for tgt_id in outgoing_by_msg.get(mid, set()):
+                    tp = msg_map[tgt_id][2]
+                    if tp is not None and tp.id != participant.id:
+                        partners.add(tp.id)
+                return partners
+
+            outcome_definition = "received_explicit_reply_from_addressed_slice_partner"
+            responders_by_msg_a = {}
+            responders_by_msg_b = {}
+            label_a = f"Адресовано собеседнику: {partner_a.display_name}"
+            if partner_b is not None:
+                label_b = f"Адресовано собеседнику: {partner_b.display_name}"
+                for mid in person_ids:
+                    ps = _addressed_partners(mid)
+                    in_a = partner_a.id in ps
+                    in_b = partner_b.id in ps
+                    if in_a and not in_b:
+                        slice_a_ids.append(mid)
+                        responders_by_msg_a[mid] = {partner_a.id}
+                    elif in_b and not in_a:
+                        slice_b_ids.append(mid)
+                        responders_by_msg_b[mid] = {partner_b.id}
+            else:
+                label_b = f"Адресовано остальным собеседникам (кроме {partner_a.display_name})"
+                for mid in person_ids:
+                    ps = _addressed_partners(mid)
+                    if partner_a.id in ps:
+                        slice_a_ids.append(mid)
+                        responders_by_msg_a[mid] = {partner_a.id}
+                    elif ps:
+                        slice_b_ids.append(mid)
+                        responders_by_msg_b[mid] = ps - {partner_a.id}
+
+        elif dim == "topic":
+            if slice_a_clean is None:
+                raise InvestigationValidationError(
+                    "topic comparison requires slice_a (continuing thread_key)."
+                )
+            key_a = slice_a_clean
+            thread_a = ctx["latest_threads_by_key"].get(key_a)
+            if thread_a is None:
+                raise InvestigationNotFoundError(
+                    f"Continuing thread '{key_a}' not found on snapshot '{snapshot.id}'."
+                )
+            members_a = ctx["thread_members_by_key"].get(key_a, set())
+            label_a = f"Тема: {thread_a.title}"
+
+            if slice_b_clean is not None:
+                key_b = slice_b_clean
+                if key_b == key_a:
+                    raise InvestigationValidationError(
+                        "topic comparison slice_b must differ from slice_a."
+                    )
+                thread_b = ctx["latest_threads_by_key"].get(key_b)
+                if thread_b is None:
+                    raise InvestigationNotFoundError(
+                        f"Continuing thread '{key_b}' not found on snapshot '{snapshot.id}'."
+                    )
+                members_b = ctx["thread_members_by_key"].get(key_b, set())
+                label_b = f"Тема: {thread_b.title}"
+                for mid in person_ids:
+                    in_a = mid in members_a
+                    in_b = mid in members_b
+                    if in_a and not in_b:
+                        slice_a_ids.append(mid)
+                    elif in_b and not in_a:
+                        slice_b_ids.append(mid)
+            else:
+                label_b = f"Вне темы «{thread_a.title}»"
+                for mid in person_ids:
+                    if mid in members_a:
+                        slice_a_ids.append(mid)
+                    else:
+                        slice_b_ids.append(mid)
+
+        else:  # purpose
+            label_a = "Вопросы (реплики с «?»)"
+            label_b = "Утверждения и объяснения (без «?»)"
+            for mid in person_ids:
+                if _is_question(msg_map[mid][1].text):
+                    slice_a_ids.append(mid)
+                else:
+                    slice_b_ids.append(mid)
+
+        def _slice_outcome(
+            mid: str, responders_by_msg: dict[str, set[str]] | None
+        ) -> tuple[str, str | None]:
+            if responders_by_msg is None:
+                return outcomes.get(mid, ("negative", None))
+            allowed_responders = responders_by_msg.get(mid, set())
+            repliers = incoming_by_msg.get(mid, set())
+            has_partner_reply = False
+            has_unresolved_reply = False
+            for r_id in repliers:
+                r_part = msg_map[r_id][2]
+                if r_part is None:
+                    has_unresolved_reply = True
+                elif r_part.id in allowed_responders:
+                    has_partner_reply = True
+            if has_partner_reply:
+                return ("confirmed", None)
+            if has_unresolved_reply:
+                return ("unresolved", "unresolved_sender_reply")
+            if censor_cutoff_dt is not None and _as_utc(msg_map[mid][0].sent_at) > censor_cutoff_dt:
+                return ("unresolved", "right_censored_end_of_archive")
+            return ("negative", None)
+
+        def _slice_reply_count(
+            mid: str, responders_by_msg: dict[str, set[str]] | None
+        ) -> int:
+            if responders_by_msg is None:
+                return self._resolved_other_reply_count(mid, participant.id, ctx)
+            allowed_responders = responders_by_msg.get(mid, set())
+            count = 0
+            for r_id in incoming_by_msg.get(mid, set()):
+                r_part = msg_map[r_id][2]
+                if r_part is not None and r_part.id in allowed_responders:
+                    count += 1
+            return count
+
+        def _build_slice_strata(
+            ids: list[str], responders_by_msg: dict[str, set[str]] | None
+        ) -> list[StratumInput]:
+            buckets: dict[str, dict[str, Any]] = {}
+            for mid in ids:
+                _, rev, part = msg_map[mid]
+                if part is None:
+                    continue
+                key, label = _length_stratum(rev.text)
+                slot = buckets.setdefault(
+                    key,
+                    {
+                        "label": label,
+                        "eligible": 0,
+                        "confirmed": 0,
+                        "unresolved": 0,
+                        "unresolved_ids": [],
+                    },
+                )
+                slot["eligible"] += 1
+                state, _ = _slice_outcome(mid, responders_by_msg)
+                if state == "confirmed":
+                    slot["confirmed"] += 1
+                elif state == "unresolved":
+                    slot["unresolved"] += 1
+                    if len(slot["unresolved_ids"]) < 10:
+                        slot["unresolved_ids"].append(mid)
+            return [
+                StratumInput(
+                    stratum_key=key,
+                    label=buckets[key]["label"],
+                    eligible=buckets[key]["eligible"],
+                    confirmed=buckets[key]["confirmed"],
+                    unresolved=buckets[key]["unresolved"],
+                    evidence_message_ids=tuple(buckets[key]["unresolved_ids"]),
+                )
+                for key, _lbl in LENGTH_STRATA
+                if key in buckets
+            ]
+
+        def _summarize_slice(
+            ids: list[str], label: str, responders_by_msg: dict[str, set[str]] | None
+        ) -> dict[str, Any]:
+            n = len(ids)
+            q_cnt = sum(1 for mid in ids if _is_question(msg_map[mid][1].text))
+            sub_cnt = sum(1 for mid in ids if _is_substantive(msg_map[mid][1].text))
+            lengths = [len(msg_map[mid][1].text.strip()) for mid in ids]
+            replies_sent_cnt = sum(
+                1
+                for mid in ids
+                if any(
+                    msg_map[t][2] is not None and msg_map[t][2].id != participant.id
+                    for t in outgoing_by_msg.get(mid, set())
+                )
+            )
+            confirmed_cnt = sum(
+                1 for mid in ids if _slice_outcome(mid, responders_by_msg)[0] == "confirmed"
+            )
+            unresolved_cnt = sum(
+                1 for mid in ids if _slice_outcome(mid, responders_by_msg)[0] == "unresolved"
+            )
+
+            # Up to 2 representative turns + up to 2 contrasting/complicating turns
+            rep_cards: list[dict[str, Any]] = []
+            comp_cards: list[dict[str, Any]] = []
+            if ids:
+                by_engagement = sorted(
+                    ids,
+                    key=lambda mid: (
+                        -_slice_reply_count(mid, responders_by_msg),
+                        -len(msg_map[mid][1].text.strip()),
+                        mid,
+                    ),
+                )
+                for mid in by_engagement[:2]:
+                    m, r, p = msg_map[mid]
+                    rep_cards.append(
+                        _make_turn_card(
+                            corpus_id=corpus_id,
+                            snapshot_id=snapshot.id,
+                            msg=m,
+                            rev=r,
+                            part=p,
+                            conversation_title=conv_titles.get(m.conversation_id, ""),
+                            role_note="Показательный пример в этом срезе",
+                            reply_count=_slice_reply_count(mid, responders_by_msg),
+                        )
+                    )
+                used = {c["message_id"] for c in rep_cards}
+                contrasting = [
+                    mid
+                    for mid in ids
+                    if mid not in used
+                    and _slice_outcome(mid, responders_by_msg)[0] == "negative"
+                ]
+                if not contrasting:
+                    contrasting = [mid for mid in reversed(by_engagement) if mid not in used]
+                for mid in contrasting[:2]:
+                    m, r, p = msg_map[mid]
+                    comp_cards.append(
+                        _make_turn_card(
+                            corpus_id=corpus_id,
+                            snapshot_id=snapshot.id,
+                            msg=m,
+                            rev=r,
+                            part=p,
+                            conversation_title=conv_titles.get(m.conversation_id, ""),
+                            role_note="Осложняющий / контрастный пример в этом срезе",
+                            reply_count=_slice_reply_count(mid, responders_by_msg),
+                        )
+                    )
+
+            alignment = self._compute_alignment_summary(
+                ctx,
+                target_msg_ids=set(ids),
+                source_msg_ids=other_resolved_set if responders_by_msg is None else None,
+                allowed_sender_ids_by_target=responders_by_msg,
+            )
+
+            return {
+                "label": label,
+                "eligible_messages": n,
+                "sparse_warning": n < SPARSE_SLICE_THRESHOLD,
+                "questions_count": q_cnt,
+                "question_rate": _ratio(q_cnt, n),
+                "substantive_count": sub_cnt,
+                "substantive_rate": _ratio(sub_cnt, n),
+                "median_chars": round(float(statistics.median(lengths)), 1) if lengths else None,
+                "replies_sent_count": replies_sent_cnt,
+                "confirmed_replied_to": confirmed_cnt,
+                "unresolved_replied_to": unresolved_cnt,
+                "reply_rate_confirmed": _ratio(confirmed_cnt, n),
+                "reply_rate_lower_bound": _ratio(confirmed_cnt, n),
+                "reply_rate_upper_bound": _ratio(confirmed_cnt + unresolved_cnt, n),
+                "expressed_alignment": alignment,
+                "representative_turns": rep_cards,
+                "complicating_turns": comp_cards,
+            }
+
+        summary_a = _summarize_slice(slice_a_ids, label_a, responders_by_msg_a)
+        summary_b = _summarize_slice(slice_b_ids, label_b, responders_by_msg_b)
+
+        caveats: list[str] = []
+        if summary_a["sparse_warning"] or summary_b["sparse_warning"]:
+            caveats.append(
+                f"Разреженный срез (< {SPARSE_SLICE_THRESHOLD} сообщений в одном из контекстов): "
+                "используйте результат как повод открыть исходные реплики, "
+                "а не как устойчивую закономерность."
+            )
+
+        if selection_unavailable_reason is not None:
+            comp_available = False
+            comp_unavailable_reason = selection_unavailable_reason
+            comp_payload = None
+        elif not slice_a_ids or not slice_b_ids:
+            comp_available = False
+            comp_unavailable_reason = (
+                "Один из сравниваемых срезов пуст (0 сообщений): "
+                "расчёт разницы и разложения Китагавы недоступен и не перенормируется."
+            )
+            comp_payload = None
+        else:
+            strata_a = _build_slice_strata(slice_a_ids, responders_by_msg_a)
+            strata_b = _build_slice_strata(slice_b_ids, responders_by_msg_b)
+            comp_res, comp_limits = compute_comparison_result(strata_a, strata_b)
+            comp_available = True
+            comp_unavailable_reason = None
+            comp_payload = {"result": comp_res, "limitations": comp_limits}
+            caveats.extend(comp_limits)
+
+        caveats.append(
+            "Сравнение ограничено этим снимком архива и не учитывает сообщения "
+            "с неразрешённым отправителем."
+        )
+
+        return {
+            "corpus_id": corpus_id,
+            "snapshot_id": snapshot.id,
+            "participant": {
+                "id": participant.id,
+                "display_name": participant.display_name,
+                "initials": _initials(participant.display_name),
+            },
+            "dimension": dim,
+            "slice_a_param": slice_a_clean,
+            "slice_b_param": slice_b_clean,
+            "split_at": split_at_used,
+            "outcome_definition": outcome_definition,
+            "slice_a": summary_a,
+            "slice_b": summary_b,
+            "comparison_available": comp_available,
+            "comparison_unavailable_reason": comp_unavailable_reason,
+            "reply_rate_comparison": comp_payload,
+            "caveats": caveats,
+        }

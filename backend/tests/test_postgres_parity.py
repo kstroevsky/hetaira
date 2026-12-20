@@ -728,3 +728,127 @@ def test_postgres_continuing_threads_relationship_atlas_and_p21_refresh(tmp_path
             )
     finally:
         engine.dispose()
+
+
+def test_postgres_group_and_bidirectional_participant_portraits(tmp_path: Path) -> None:
+    """Verify P1.1 Group Portrait and P1.2 Bidirectional Participant Portrait + Within-Person
+    Contextual Slice Comparison end-to-end against live PostgreSQL 18.
+    """
+    from prometheus_observatory.config import get_settings
+
+    url = _postgres_url()
+    _prepare_clean_postgres(url)
+    get_settings.cache_clear()
+    engine = create_configured_engine(url)
+    store = ContentAddressedStore(tmp_path / "pg_portraits_objects")
+    try:
+        with Session(engine, expire_on_commit=False) as db:
+            corpus = Corpus(name="PG18 Portraits Corpus", language="ru")
+            db.add(corpus)
+            db.commit()
+
+            payload = {
+                "id": "pg-portraits-chat",
+                "name": "PG Портреты",
+                "messages": [
+                    {
+                        "id": 1,
+                        "type": "message",
+                        "date": "2025-01-01T10:00:00+00:00",
+                        "from": "Анна",
+                        "from_id": "u1",
+                        "text": "Какие границы применимости у этого вывода?",
+                    },
+                    {
+                        "id": 2,
+                        "type": "message",
+                        "date": "2025-01-01T10:10:00+00:00",
+                        "from": "Борис",
+                        "from_id": "u2",
+                        "reply_to_message_id": 1,
+                        "text": "Уточню: критерий работает только в сопоставимой страте.",
+                    },
+                    {
+                        "id": 3,
+                        "type": "message",
+                        "date": "2025-01-01T10:20:00+00:00",
+                        "from": "Вера",
+                        "from_id": "u3",
+                        "reply_to_message_id": 2,
+                        "text": "Согласна с уточнением Бориса.",
+                    },
+                    {
+                        "id": 4,
+                        "type": "message",
+                        "date": "2025-01-05T11:00:00+00:00",
+                        "from": "Анна",
+                        "from_id": "u1",
+                        "text": "Возвращаемся к сравнению без вопроса.",
+                    },
+                    {
+                        "id": 5,
+                        "type": "message",
+                        "date": "2025-01-06T12:00:00+00:00",
+                        "from": None,
+                        "from_id": None,
+                        "reply_to_message_id": 4,
+                        "text": "Анонимная реплика для проверки исключения неразрешённых авторов.",
+                    },
+                    {
+                        "id": 6,
+                        "type": "message",
+                        "date": "2025-01-12T12:00:00+00:00",
+                        "from": "Борис",
+                        "from_id": "u2",
+                        "text": "Финальная реплика периода.",
+                    },
+                ],
+            }
+            obj = store.put_stream(
+                io.BytesIO(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+            )
+            ImportService(db).import_object(
+                corpus, obj, "portraits.json", "application/json", "telegram"
+            )
+            parts = {
+                p.display_name: p.id
+                for p in db.scalars(
+                    select(Participant).where(Participant.corpus_id == corpus.id)
+                ).all()
+            }
+
+            app = FastAPI()
+            app.include_router(router)
+            app.dependency_overrides[get_session] = lambda: db
+            client = TestClient(app)
+
+            gp = client.get(f"/api/corpora/{corpus.id}/group-portrait")
+            assert gp.status_code == 200, gp.text
+            gp_json = gp.json()
+            assert gp_json["coverage"]["total_messages"] == 6
+            assert gp_json["coverage"]["unresolved_sender_messages"] == 1
+            assert gp_json["period_comparison"]["available"] is True
+            assert len(gp_json["cultural_and_social_entries"]["joint_multi_person_exchanges"]) == 1
+
+            pp = client.get(
+                f"/api/corpora/{corpus.id}/participants/{parts['Анна']}/portrait"
+            )
+            assert pp.status_code == 200, pp.text
+            pp_json = pp.json()
+            assert pp_json["outgoing_contributions"]["messages_sent"] == 2
+            assert pp_json["incoming_reception"]["explicit_replies_received"] == 1
+            assert pp_json["incoming_reception"]["unresolved_sender_replies_received"] == 1
+            align_recv = pp_json["incoming_reception"]["expressed_alignment_received"]
+            assert align_recv["available"] is False
+
+            cmp_resp = client.get(
+                f"/api/corpora/{corpus.id}/participants/{parts['Анна']}/compare",
+                params={"dimension": "purpose"},
+            )
+            assert cmp_resp.status_code == 200, cmp_resp.text
+            cmp_json = cmp_resp.json()
+            assert cmp_json["comparison_available"] is True
+            assert cmp_json["slice_a"]["eligible_messages"] == 1
+            assert cmp_json["slice_b"]["eligible_messages"] == 1
+    finally:
+        engine.dispose()

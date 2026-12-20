@@ -69,6 +69,7 @@ from .ontology import PrivacyPolicy
 from .opportunities import OpportunityPolicy, OpportunityService
 from .outcomes import OutcomeService
 from .populations import PopulationManifestService
+from .portraits import PortraitService
 from .reasoning_graph import ReasoningGraphService
 from .recovery_lab import RecoveryLabService
 from .reference_acquisition import ReferenceAcquisitionService
@@ -3108,6 +3109,76 @@ def get_relationship_pair_atlas(
             snapshot_id=snapshot_id,
             topic_thread_key=topic_thread_key,
             lens=lens,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/group-portrait")
+def get_group_portrait(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    split_at: str | None = None,
+    lens: str | None = None,
+    censor_window_hours: float = 24.0,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return PortraitService(session).get_group_portrait(
+            corpus_id,
+            snapshot_id=snapshot_id,
+            split_at=split_at,
+            lens=lens,
+            censor_window_hours=censor_window_hours,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/participants/{participant_id}/portrait")
+def get_participant_portrait(
+    corpus_id: str,
+    participant_id: str,
+    snapshot_id: str | None = None,
+    lens: str | None = None,
+    censor_window_hours: float = 24.0,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return PortraitService(session).get_participant_portrait(
+            corpus_id,
+            participant_id,
+            snapshot_id=snapshot_id,
+            lens=lens,
+            censor_window_hours=censor_window_hours,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/participants/{participant_id}/compare")
+def compare_participant_slices(
+    corpus_id: str,
+    participant_id: str,
+    dimension: str,
+    snapshot_id: str | None = None,
+    slice_a: str | None = None,
+    slice_b: str | None = None,
+    censor_window_hours: float = 24.0,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return PortraitService(session).compare_participant_slices(
+            corpus_id,
+            participant_id,
+            dimension=dimension,
+            snapshot_id=snapshot_id,
+            slice_a=slice_a,
+            slice_b=slice_b,
+            censor_window_hours=censor_window_hours,
         )
     except Exception as error:
         _handle_investigation_error(error)
