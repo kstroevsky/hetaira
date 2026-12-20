@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from .analysis_resources import AnalysisResourceService
 from .analyzer import DeterministicAnalyzer
 from .annotation_workbench import AnnotationWorkbenchService
+from .archive_search import ArchiveSearchRestartRequired, ArchiveSearchService
 from .capabilities import CapabilityInventory, capability_inventory
 from .config import get_settings
 from .conversation_graph import ConversationGraphService
@@ -39,6 +40,7 @@ from .models import (
     ImportRun,
     ReferenceDriftProtocol,
     ReferencePromotionManifest,
+    RetrievalTrace,
     SplitUnitPolicy,
 )
 from .negative_controls import NegativeControlService
@@ -61,6 +63,14 @@ from .schemas import (
     AnnotationReviewCreate,
     AnnotationSetCreate,
     AnnotationSetRead,
+    ArchiveSearchBoundsRead,
+    ArchiveSearchFacetsResponse,
+    ArchiveSearchFiltersRead,
+    ArchiveSearchHitRead,
+    ArchiveSearchMatchSpanRead,
+    ArchiveSearchRequest,
+    ArchiveSearchResponse,
+    ArchiveSearchTraceSummaryRead,
     ChronologicalEvaluationManifestCreate,
     ChronologicalEvaluationManifestRead,
     ConversationGraphRunCreate,
@@ -1677,6 +1687,152 @@ def search_corpus(
         "coverage": trace.coverage,
         "hits": [hit.as_dict() for hit in hits],
     }
+
+
+@router.post(
+    "/corpora/{corpus_id}/archive-search",
+    response_model=ArchiveSearchResponse,
+)
+def search_corpus_archive(
+    corpus_id: str,
+    payload: ArchiveSearchRequest,
+    session: Session = Depends(get_session),
+) -> ArchiveSearchResponse:
+    if session.get(Corpus, corpus_id) is None:
+        raise HTTPException(404, "corpus not found")
+    try:
+        page = ArchiveSearchService(session).search_page(
+            corpus_id,
+            payload.query,
+            mode=payload.mode,
+            limit=payload.limit,
+            candidate_cap=payload.candidate_cap,
+            participant_id=payload.participant_id,
+            conversation_id=payload.conversation_id,
+            date_from=payload.date_from,
+            date_to_exclusive=payload.date_to_exclusive,
+            snapshot_id=payload.snapshot_id,
+            cursor=payload.cursor,
+        )
+    except ArchiveSearchRestartRequired as error:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "search_restart_required",
+                "message": str(error),
+            },
+        ) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return ArchiveSearchResponse(
+        trace_id=page.trace.id if page.trace is not None else None,
+        snapshot_id=page.snapshot_id,
+        snapshot_manifest_hash=page.snapshot_manifest_hash,
+        status=page.status,
+        status_message=page.status_message,
+        effective_mode=page.effective_mode,
+        strategy=page.strategy,
+        policy_version=page.policy_version,
+        normalization_policy=page.normalization_policy,
+        index_status=page.index_status,
+        scan_order=page.scan_order,
+        snapshot_message_count=page.snapshot_message_count,
+        indexed_revision_count=page.indexed_revision_count,
+        scanned_message_count=page.scanned_message_count,
+        scan_complete=page.scan_complete,
+        candidate_count=page.candidate_count,
+        lexical_candidate_count=page.lexical_candidate_count,
+        phrase_candidate_count=page.phrase_candidate_count,
+        candidate_set_complete=page.candidate_set_complete,
+        truncation_reasons=page.truncation_reasons,
+        warnings=page.warnings,
+        bounds=ArchiveSearchBoundsRead(
+            lexical_candidate_cap=page.candidate_cap,
+            phrase_candidate_cap=page.phrase_cap,
+            scan_cap=page.scan_cap,
+        ),
+        filters=ArchiveSearchFiltersRead(**page.filters),
+        has_more=page.has_more,
+        next_cursor=page.next_cursor,
+        page_size=page.page_size,
+        hits=[
+            ArchiveSearchHitRead(
+                message_id=hit.message_id,
+                revision_id=hit.revision_id,
+                conversation_id=hit.conversation_id,
+                sender_id=hit.sender_id,
+                sender_name=hit.sender_name,
+                sender_initials=hit.sender_initials,
+                sender_identity_status=hit.sender_identity_status,
+                sent_at=hit.sent_at,
+                text=hit.text,
+                score=hit.lexical_score,
+                exact_match=hit.exact_match,
+                match_spans=[
+                    ArchiveSearchMatchSpanRead(
+                        start_codepoint=span.start_codepoint,
+                        end_codepoint=span.end_codepoint,
+                        start_utf16=span.start_utf16,
+                        end_utf16=span.end_utf16,
+                        exact_text=span.exact_text,
+                        exact_text_hash=span.exact_text_hash,
+                    )
+                    for span in hit.match_spans
+                ],
+            )
+            for hit in page.hits
+        ],
+    )
+
+
+@router.get(
+    "/corpora/{corpus_id}/archive-search/facets",
+    response_model=ArchiveSearchFacetsResponse,
+)
+def get_archive_search_facets(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> ArchiveSearchFacetsResponse:
+    if session.get(Corpus, corpus_id) is None:
+        raise HTTPException(404, "corpus not found")
+    try:
+        facets = ArchiveSearchService(session).facets(corpus_id, snapshot_id=snapshot_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return ArchiveSearchFacetsResponse(**facets)
+
+
+@router.get(
+    "/corpora/{corpus_id}/archive-search/traces/{trace_id}",
+    response_model=ArchiveSearchTraceSummaryRead,
+)
+def get_archive_search_trace(
+    corpus_id: str,
+    trace_id: str,
+    session: Session = Depends(get_session),
+) -> ArchiveSearchTraceSummaryRead:
+    if session.get(Corpus, corpus_id) is None:
+        raise HTTPException(404, "corpus not found")
+    trace = session.get(RetrievalTrace, trace_id)
+    if trace is None or trace.corpus_id != corpus_id:
+        raise HTTPException(404, "retrieval trace not found")
+    return ArchiveSearchTraceSummaryRead(
+        trace_id=trace.id,
+        corpus_id=trace.corpus_id,
+        snapshot_id=trace.snapshot_id,
+        snapshot_identity_status=trace.snapshot_identity_status,
+        strategy=trace.strategy,
+        query=trace.query,
+        filters=trace.filters,
+        candidate_count=trace.candidate_count,
+        returned_count=trace.returned_count,
+        coverage=trace.coverage,
+        result_refs=trace.result_refs,
+        created_at=trace.created_at,
+    )
 
 
 @router.get("/messages/{message_id}/microscope", response_model=MicroscopeResponse)

@@ -899,3 +899,122 @@ class WorkspaceResponse(BaseModel):
     microscope: MicroscopeResponse
     run: RunRead | None
     overview: dict[str, Any]
+
+
+class ArchiveSearchRequest(BaseModel):
+    query: str = ""
+    mode: Literal["lexical", "phrase"] = "lexical"
+    limit: int = Field(default=20, ge=1, le=100)
+    candidate_cap: int = Field(default=2_000, ge=1, le=10_000)
+    participant_id: str | None = None
+    conversation_id: str | None = None
+    date_from: datetime | None = None
+    date_to_exclusive: datetime | None = None
+    snapshot_id: str | None = None
+    cursor: str | None = None
+
+
+class ArchiveSearchMatchSpanRead(BaseModel):
+    start_codepoint: int = Field(ge=0)
+    end_codepoint: int = Field(gt=0)
+    start_utf16: int = Field(ge=0)
+    end_utf16: int = Field(gt=0)
+    exact_text: str
+    exact_text_hash: str
+
+
+class ArchiveSearchHitRead(BaseModel):
+    message_id: str
+    revision_id: str
+    conversation_id: str
+    sender_id: str | None
+    sender_name: str
+    sender_initials: str
+    sender_identity_status: Literal["resolved", "unresolved", "service"]
+    sent_at: datetime
+    text: str
+    score: float
+    exact_match: bool
+    match_spans: list[ArchiveSearchMatchSpanRead] = Field(default_factory=list)
+
+
+class ArchiveSearchBoundsRead(BaseModel):
+    lexical_candidate_cap: int
+    phrase_candidate_cap: int
+    scan_cap: int | None
+
+
+class ArchiveSearchFiltersRead(BaseModel):
+    participant_id: str | None = None
+    conversation_id: str | None = None
+    date_from: str | None = None
+    date_to_exclusive: str | None = None
+
+
+class ArchiveSearchResponse(BaseModel):
+    trace_id: str | None
+    snapshot_id: str | None
+    snapshot_manifest_hash: str | None
+    status: Literal["empty_query", "complete", "partial", "unavailable"]
+    status_message: str | None
+    effective_mode: Literal["lexical", "phrase", "substring_fallback"]
+    strategy: str
+    policy_version: str
+    normalization_policy: str
+    index_status: str
+    scan_order: str
+    snapshot_message_count: int
+    indexed_revision_count: int | None
+    scanned_message_count: int | None
+    scan_complete: bool
+    candidate_count: int
+    lexical_candidate_count: int
+    phrase_candidate_count: int
+    candidate_set_complete: bool
+    truncation_reasons: list[str]
+    warnings: list[str]
+    bounds: ArchiveSearchBoundsRead
+    filters: ArchiveSearchFiltersRead
+    has_more: bool
+    next_cursor: str | None
+    page_size: int
+    hits: list[ArchiveSearchHitRead]
+
+
+class ArchiveSearchParticipantFacet(BaseModel):
+    id: str
+    display_name: str
+
+
+class ArchiveSearchConversationFacet(BaseModel):
+    id: str
+    title: str
+    message_count: int
+
+
+class ArchiveSearchDateBounds(BaseModel):
+    min_sent_at: str | None
+    max_sent_at: str | None
+
+
+class ArchiveSearchFacetsResponse(BaseModel):
+    snapshot_id: str
+    snapshot_manifest_hash: str
+    participants: list[ArchiveSearchParticipantFacet]
+    conversations: list[ArchiveSearchConversationFacet]
+    date_bounds: ArchiveSearchDateBounds
+
+
+class ArchiveSearchTraceSummaryRead(BaseModel):
+    trace_id: str
+    corpus_id: str
+    snapshot_id: str
+    snapshot_identity_status: str
+    strategy: str
+    query: str
+    filters: dict[str, Any]
+    candidate_count: int
+    returned_count: int
+    coverage: float
+    result_refs: list[dict[str, Any]]
+    created_at: datetime
