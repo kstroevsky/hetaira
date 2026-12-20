@@ -26,6 +26,12 @@ from .experimental_dynamics import ExperimentalDynamicsService
 from .identity import ParticipantIdentityService
 from .importers import ImportService
 from .interaction_dynamics import InteractionDynamicsService
+from .investigations import (
+    InvestigationConflictError,
+    InvestigationNotFoundError,
+    InvestigationService,
+    InvestigationValidationError,
+)
 from .knowledge_flow import KnowledgeFlowService
 from .linguistic_analysis import LinguisticAnalysisService
 from .models import (
@@ -73,13 +79,19 @@ from .schemas import (
     ArchiveSearchTraceSummaryRead,
     ChronologicalEvaluationManifestCreate,
     ChronologicalEvaluationManifestRead,
+    ComparisonCreate,
     ConversationGraphRunCreate,
     CorpusCreate,
     CorpusRead,
+    DependencyInvalidationCreate,
     EpisodeGoalCreate,
+    EvidenceSetCreate,
     ExecutionReplayComparisonCreate,
     ImportResult,
     ImportRunRead,
+    InterpretationChallengeCreate,
+    InterpretationCreate,
+    InterpretationSupersedeCreate,
     KnowledgeEventCreate,
     KnowledgeFlowRunCreate,
     LinguisticRunCreate,
@@ -115,6 +127,7 @@ from .schemas import (
     ReferencePromotionManifestRead,
     RiskSetPageRead,
     RunRead,
+    SavedInvestigationCreate,
     ScopedSourceResponse,
     SegmentationRunCreate,
     SegmentationRunRead,
@@ -2559,3 +2572,289 @@ def validate_research_plan(plan: AnalysisPlan) -> dict:
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return {"status": "valid", "plan": validated.model_dump(mode="json")}
+
+
+def _handle_investigation_error(error: Exception) -> None:
+    if isinstance(error, InvestigationNotFoundError):
+        raise HTTPException(404, str(error)) from error
+    if isinstance(error, InvestigationConflictError):
+        raise HTTPException(
+            409, {"code": error.code, "message": error.message}
+        ) from error
+    if isinstance(error, InvestigationValidationError):
+        raise HTTPException(422, str(error)) from error
+    raise error
+
+
+@router.post("/corpora/{corpus_id}/evidence-sets", status_code=201)
+def create_evidence_set(
+    corpus_id: str,
+    payload: EvidenceSetCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).create_evidence_set(
+            corpus_id,
+            snapshot_id=payload.snapshot_id,
+            title=payload.title,
+            items=[item.model_dump() for item in payload.items],
+            selection_provenance=payload.selection_provenance,
+            consumed_dependencies=[d.model_dump() for d in payload.consumed_dependencies],
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/evidence-sets")
+def list_evidence_sets(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    try:
+        return InvestigationService(session).list_evidence_sets(
+            corpus_id, snapshot_id=snapshot_id
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post("/corpora/{corpus_id}/comparisons", status_code=201)
+def create_comparison(
+    corpus_id: str,
+    payload: ComparisonCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).create_comparison(
+            corpus_id,
+            snapshot_id=payload.snapshot_id,
+            evidence_set_id=payload.evidence_set_id,
+            question=payload.question,
+            comparison_kind=payload.comparison_kind,
+            unit=payload.unit,
+            before_label=payload.before_label,
+            after_label=payload.after_label,
+            before_strata=[s.model_dump() for s in payload.before_strata],
+            after_strata=[s.model_dump() for s in payload.after_strata],
+            consumed_dependencies=[d.model_dump() for d in payload.consumed_dependencies],
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/comparisons")
+def list_comparisons(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    try:
+        return InvestigationService(session).list_comparisons(
+            corpus_id, snapshot_id=snapshot_id
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post("/corpora/{corpus_id}/interpretations", status_code=201)
+def create_interpretation(
+    corpus_id: str,
+    payload: InterpretationCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).create_interpretation(
+            corpus_id,
+            interpretation_key=payload.interpretation_key,
+            snapshot_id=payload.snapshot_id,
+            evidence_set_id=payload.evidence_set_id,
+            comparison_id=payload.comparison_id,
+            lens=payload.lens,
+            subject_type=payload.subject_type,
+            subject_id=payload.subject_id,
+            claim=payload.claim,
+            scope_statement=payload.scope_statement,
+            alternative_explanation=payload.alternative_explanation,
+            next_question=payload.next_question,
+            status=payload.status,
+            producer_kind=payload.producer_kind,
+            reviewer=payload.reviewer,
+            placements=(
+                [p.model_dump() for p in payload.placements]
+                if payload.placements is not None
+                else None
+            ),
+            consumed_dependencies=[d.model_dump() for d in payload.consumed_dependencies],
+            idempotency_key=payload.idempotency_key,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post(
+    "/corpora/{corpus_id}/interpretations/{interpretation_key}/supersede",
+    status_code=201,
+)
+def supersede_interpretation(
+    corpus_id: str,
+    interpretation_key: str,
+    payload: InterpretationSupersedeCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).supersede_interpretation(
+            corpus_id,
+            interpretation_key,
+            predecessor_revision_id=payload.predecessor_revision_id,
+            snapshot_id=payload.snapshot_id,
+            evidence_set_id=payload.evidence_set_id,
+            comparison_id=payload.comparison_id,
+            keep_comparison=payload.keep_comparison,
+            lens=payload.lens,
+            claim=payload.claim,
+            scope_statement=payload.scope_statement,
+            alternative_explanation=payload.alternative_explanation,
+            next_question=payload.next_question,
+            status=payload.status,
+            producer_kind=payload.producer_kind,
+            reviewer=payload.reviewer,
+            consumed_dependencies=[d.model_dump() for d in payload.consumed_dependencies],
+            idempotency_key=payload.idempotency_key,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post(
+    "/corpora/{corpus_id}/interpretations/{revision_id}/challenges",
+    status_code=201,
+)
+def create_interpretation_challenge(
+    corpus_id: str,
+    revision_id: str,
+    payload: InterpretationChallengeCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).create_challenge(
+            corpus_id,
+            revision_id,
+            outcome=payload.outcome,
+            rationale=payload.rationale,
+            next_question=payload.next_question,
+            contrary_evidence_set_id=payload.contrary_evidence_set_id,
+            reviewer=payload.reviewer,
+            create_superseding_revision=payload.create_superseding_revision,
+            updated_claim=payload.updated_claim,
+            updated_scope_statement=payload.updated_scope_statement,
+            updated_alternative_explanation=payload.updated_alternative_explanation,
+            updated_status=payload.updated_status,
+            updated_evidence_set_id=payload.updated_evidence_set_id,
+            updated_consumed_dependencies=[
+                d.model_dump() for d in payload.updated_consumed_dependencies
+            ],
+            idempotency_key=payload.idempotency_key,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post("/corpora/{corpus_id}/dependencies/invalidate", status_code=201)
+def invalidate_dependency(
+    corpus_id: str,
+    payload: DependencyInvalidationCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).invalidate_dependency(
+            corpus_id,
+            dependency_type=payload.dependency_type,
+            dependency_key=payload.dependency_key,
+            previous_version_hash=payload.previous_version_hash,
+            new_version_hash=payload.new_version_hash,
+            reason=payload.reason,
+            actor=payload.actor,
+            idempotency_key=payload.idempotency_key,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/live-claims")
+def list_live_claims(
+    corpus_id: str,
+    view_type: str | None = None,
+    subject_id: str | None = None,
+    lens: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).list_live_claims(
+            corpus_id,
+            view_type=view_type,
+            subject_id=subject_id,
+            lens=lens,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post("/corpora/{corpus_id}/saved-investigations", status_code=201)
+def create_saved_investigation(
+    corpus_id: str,
+    payload: SavedInvestigationCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).create_saved_investigation(
+            corpus_id,
+            title=payload.title,
+            question=payload.question,
+            pinned_snapshot_id=payload.pinned_snapshot_id,
+            pinned_interpretation_revision_ids=payload.pinned_interpretation_revision_ids,
+            pinned_evidence_set_ids=payload.pinned_evidence_set_ids,
+            pinned_comparison_ids=payload.pinned_comparison_ids,
+            scope=payload.scope,
+            notes=payload.notes,
+            idempotency_key=payload.idempotency_key,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/saved-investigations")
+def list_saved_investigations(
+    corpus_id: str,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    try:
+        return InvestigationService(session).list_saved_investigations(corpus_id)
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/saved-investigations/{investigation_id}")
+def get_saved_investigation(
+    corpus_id: str,
+    investigation_id: str,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).get_saved_investigation(
+            corpus_id, investigation_id
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise

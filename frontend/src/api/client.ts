@@ -24,7 +24,10 @@ import type {
   StatisticalSynthesisArtifact,
   ExperimentalDynamicsArtifact,
   InteractionDynamicsArtifact,
+  InterpretationChallengeRead,
+  InterpretationLens,
   KnowledgeFlowArtifact,
+  LiveClaimsResponse,
   Microscope,
   ObservatoryOverview,
   EpisodeMicroscope,
@@ -32,6 +35,7 @@ import type {
   RecoveryLabTemplate,
   RecoveryReport,
   RecoveryThresholdSpec,
+  SavedInvestigationRead,
   ScopedSource,
   SpecificationFamily,
   Workspace,
@@ -778,4 +782,186 @@ export function fetchInteractionDynamics(corpusId: string): Promise<InteractionD
 
 export function buildInteractionDynamics(corpusId: string): Promise<InteractionDynamicsArtifact> {
   return request(`/api/corpora/${corpusId}/interaction-dynamics`, { method: 'POST' })
+}
+
+export async function fetchLiveClaims(
+  corpusId: string,
+  params?: {
+    view_type?: 'group' | 'participant' | 'pair' | 'idea'
+    subject_id?: string
+    lens?: InterpretationLens
+  },
+  signal?: AbortSignal,
+): Promise<LiveClaimsResponse> {
+  const qs = new URLSearchParams()
+  if (params?.view_type) qs.set('view_type', params.view_type)
+  if (params?.subject_id) qs.set('subject_id', params.subject_id)
+  if (params?.lens) qs.set('lens', params.lens)
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/live-claims${suffix}`,
+    { signal },
+  )
+  if (!response.ok) {
+    const detail = await response.text()
+    throw new Error(detail || `HTTP ${response.status}`)
+  }
+  const parsed = (await response.json()) as unknown
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    !Array.isArray((parsed as LiveClaimsResponse).items)
+  ) {
+    return {
+      corpus_id: corpusId,
+      view_type: params?.view_type ?? null,
+      subject_id: params?.subject_id ?? null,
+      lens: params?.lens ?? null,
+      available_lenses: [],
+      all_lenses: [
+        'intellectual',
+        'social',
+        'relational',
+        'cultural',
+        'personal',
+        'historical',
+      ],
+      participants: [],
+      items: [],
+    }
+  }
+  return parsed as LiveClaimsResponse
+}
+
+async function parseJsonOrConflict<T>(response: Response): Promise<T> {
+  if (!response.ok) {
+    let message = `HTTP ${response.status}`
+    try {
+      const parsed = (await response.json()) as {
+        detail?: { code?: string; message?: string } | string
+      }
+      if (typeof parsed.detail === 'object' && parsed.detail?.message) {
+        message = parsed.detail.message
+      } else if (typeof parsed.detail === 'string') {
+        message = parsed.detail
+      }
+    } catch {
+      const text = await response.text().catch(() => '')
+      if (text) message = text
+    }
+    throw new Error(message)
+  }
+  return response.json() as Promise<T>
+}
+
+export async function supersedeInterpretation(
+  corpusId: string,
+  interpretationKey: string,
+  payload: {
+    predecessor_revision_id: string
+    claim: string
+    scope_statement: string
+    alternative_explanation?: string
+    next_question?: string
+    status?:
+      | 'accepted'
+      | 'pending_review'
+      | 'narrowed'
+      | 'superseded'
+      | 'rejected'
+      | 'insufficient_evidence'
+    reviewer?: string
+    idempotency_key?: string
+  },
+): Promise<Record<string, unknown>> {
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/interpretations/${encodeURIComponent(interpretationKey)}/supersede`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
+  return parseJsonOrConflict(response)
+}
+
+export async function createInterpretationChallenge(
+  corpusId: string,
+  revisionId: string,
+  payload: {
+    outcome: 'support' | 'narrower_wording' | 'changed_interpretation' | 'insufficient_evidence'
+    rationale: string
+    next_question?: string
+    reviewer?: string
+    create_superseding_revision?: boolean
+    updated_claim?: string
+    updated_scope_statement?: string
+    idempotency_key?: string
+  },
+): Promise<InterpretationChallengeRead> {
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/interpretations/${encodeURIComponent(revisionId)}/challenges`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
+  return parseJsonOrConflict(response)
+}
+
+export async function createSavedInvestigation(
+  corpusId: string,
+  payload: {
+    title: string
+    question: string
+    pinned_snapshot_id: string
+    pinned_interpretation_revision_ids: string[]
+    scope?: Record<string, unknown>
+    notes?: string
+    idempotency_key?: string
+  },
+): Promise<SavedInvestigationRead> {
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/saved-investigations`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
+  return parseJsonOrConflict(response)
+}
+
+export async function fetchSavedInvestigations(
+  corpusId: string,
+  signal?: AbortSignal,
+): Promise<SavedInvestigationRead[]> {
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/saved-investigations`,
+    { signal },
+  )
+  if (!response.ok) {
+    const detail = await response.text()
+    throw new Error(detail || `HTTP ${response.status}`)
+  }
+  const parsed = (await response.json()) as unknown
+  if (!Array.isArray(parsed)) return []
+  return parsed.filter(
+    (row): row is SavedInvestigationRead =>
+      Boolean(row) && typeof row === 'object' && 'pinned_snapshot_id' in row,
+  )
+}
+
+export async function fetchSavedInvestigation(
+  corpusId: string,
+  investigationId: string,
+  signal?: AbortSignal,
+): Promise<SavedInvestigationRead> {
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/saved-investigations/${encodeURIComponent(investigationId)}`,
+    { signal },
+  )
+  return parseJsonOrConflict(response)
 }

@@ -1857,6 +1857,223 @@ class SpecificationEvaluation(Base, Timestamped):
     )
 
 
+class EvidenceSet(Base, Timestamped):
+    __tablename__ = "evidence_sets"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(
+        ForeignKey("corpora.id", ondelete="RESTRICT"), index=True
+    )
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="RESTRICT"), index=True
+    )
+    snapshot_manifest_hash: Mapped[str] = mapped_column(String(64), index=True)
+    title: Mapped[str] = mapped_column(String(240))
+    selection_provenance: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    items: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    consumed_dependencies: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    content_hash: Mapped[str] = mapped_column(String(64), index=True)
+
+
+class ComparisonArtifact(Base, Timestamped):
+    __tablename__ = "comparison_artifacts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(
+        ForeignKey("corpora.id", ondelete="RESTRICT"), index=True
+    )
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="RESTRICT"), index=True
+    )
+    evidence_set_id: Mapped[str | None] = mapped_column(
+        ForeignKey("evidence_sets.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    question: Mapped[str] = mapped_column(String(500))
+    comparison_kind: Mapped[str] = mapped_column(String(32), index=True)
+    unit: Mapped[str] = mapped_column(String(80))
+    slices: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    computed_result: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    limitations: Mapped[list[str]] = mapped_column(JSON, default=list)
+    consumed_dependencies: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    content_hash: Mapped[str] = mapped_column(String(64), index=True)
+
+
+class InterpretationRevision(Base, Timestamped):
+    __tablename__ = "interpretation_revisions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(
+        ForeignKey("corpora.id", ondelete="RESTRICT"), index=True
+    )
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="RESTRICT"), index=True
+    )
+    interpretation_key: Mapped[str] = mapped_column(String(80), index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    predecessor_id: Mapped[str | None] = mapped_column(
+        ForeignKey("interpretation_revisions.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    evidence_set_id: Mapped[str] = mapped_column(
+        ForeignKey("evidence_sets.id", ondelete="RESTRICT"), index=True
+    )
+    comparison_id: Mapped[str | None] = mapped_column(
+        ForeignKey("comparison_artifacts.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    lens: Mapped[str] = mapped_column(String(32), index=True)
+    subject_type: Mapped[str] = mapped_column(String(32), index=True)
+    subject_id: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    claim: Mapped[str] = mapped_column(Text)
+    scope_statement: Mapped[str] = mapped_column(Text)
+    alternative_explanation: Mapped[str] = mapped_column(Text, default="")
+    next_question: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(32), default="accepted", index=True)
+    producer_kind: Mapped[str] = mapped_column(String(32), default="human")
+    reviewer: Mapped[str] = mapped_column(String(120), default="operator")
+    idempotency_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    consumed_dependencies: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    content_hash: Mapped[str] = mapped_column(String(64), index=True)
+    __table_args__ = (
+        UniqueConstraint(
+            "corpus_id",
+            "interpretation_key",
+            "version",
+            name="uq_interp_rev_corpus_key_version",
+        ),
+        UniqueConstraint(
+            "corpus_id",
+            "predecessor_id",
+            name="uq_interp_rev_single_successor",
+        ),
+        UniqueConstraint(
+            "corpus_id",
+            "idempotency_key",
+            name="uq_interp_rev_corpus_idempotency",
+        ),
+    )
+
+
+class InterpretationPlacement(Base, Timestamped):
+    """Mutable live view pointer for shared interpretations (NOT in IMMUTABLE_MODELS)."""
+
+    __tablename__ = "interpretation_placements"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(
+        ForeignKey("corpora.id", ondelete="RESTRICT"), index=True
+    )
+    interpretation_key: Mapped[str] = mapped_column(String(80), index=True)
+    view_type: Mapped[str] = mapped_column(String(32), index=True)
+    subject_key: Mapped[str] = mapped_column(String(80), default="", index=True)
+    subject_id: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    lens: Mapped[str] = mapped_column(String(32), index=True)
+    active_revision_id: Mapped[str] = mapped_column(
+        ForeignKey("interpretation_revisions.id", ondelete="RESTRICT"), index=True
+    )
+    live_status: Mapped[str] = mapped_column(String(32), default="current", index=True)
+    invalidation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    invalidated_by_event_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    __table_args__ = (
+        UniqueConstraint(
+            "corpus_id",
+            "interpretation_key",
+            "view_type",
+            "subject_key",
+            "lens",
+            name="uq_interp_placement_slot",
+        ),
+    )
+
+
+class InterpretationChallenge(Base, Timestamped):
+    __tablename__ = "interpretation_challenges"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(
+        ForeignKey("corpora.id", ondelete="RESTRICT"), index=True
+    )
+    interpretation_revision_id: Mapped[str] = mapped_column(
+        ForeignKey("interpretation_revisions.id", ondelete="RESTRICT"), index=True
+    )
+    outcome: Mapped[str] = mapped_column(String(32), index=True)
+    contrary_evidence_set_id: Mapped[str | None] = mapped_column(
+        ForeignKey("evidence_sets.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    rationale: Mapped[str] = mapped_column(Text)
+    next_question: Mapped[str] = mapped_column(Text, default="")
+    reviewer: Mapped[str] = mapped_column(String(120), default="operator")
+    resulting_revision_id: Mapped[str | None] = mapped_column(
+        ForeignKey("interpretation_revisions.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    idempotency_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    content_hash: Mapped[str] = mapped_column(String(64), index=True)
+    __table_args__ = (
+        UniqueConstraint(
+            "corpus_id",
+            "idempotency_key",
+            name="uq_interp_challenge_corpus_idempotency",
+        ),
+    )
+
+
+class DependencyInvalidation(Base, Timestamped):
+    __tablename__ = "dependency_invalidations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(
+        ForeignKey("corpora.id", ondelete="RESTRICT"), index=True
+    )
+    dependency_type: Mapped[str] = mapped_column(String(40), index=True)
+    dependency_key: Mapped[str] = mapped_column(String(160), index=True)
+    sequence: Mapped[int] = mapped_column(Integer, default=1)
+    previous_version_hash: Mapped[str] = mapped_column(String(64))
+    new_version_hash: Mapped[str] = mapped_column(String(64))
+    reason: Mapped[str] = mapped_column(Text)
+    affected_placement_count: Mapped[int] = mapped_column(Integer, default=0)
+    actor: Mapped[str] = mapped_column(String(120), default="operator")
+    idempotency_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    content_hash: Mapped[str] = mapped_column(String(64), index=True)
+    __table_args__ = (
+        UniqueConstraint(
+            "corpus_id",
+            "dependency_type",
+            "dependency_key",
+            "sequence",
+            name="uq_dep_invalidation_key_sequence",
+        ),
+        UniqueConstraint(
+            "corpus_id",
+            "idempotency_key",
+            name="uq_dep_invalidation_corpus_idempotency",
+        ),
+    )
+
+
+class SavedInvestigation(Base, Timestamped):
+    __tablename__ = "saved_investigations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(
+        ForeignKey("corpora.id", ondelete="RESTRICT"), index=True
+    )
+    title: Mapped[str] = mapped_column(String(240))
+    question: Mapped[str] = mapped_column(Text)
+    scope: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    pinned_snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="RESTRICT"), index=True
+    )
+    pinned_interpretation_revision_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    pinned_evidence_set_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    pinned_comparison_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    idempotency_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    content_hash: Mapped[str] = mapped_column(String(64), index=True)
+    __table_args__ = (
+        UniqueConstraint(
+            "corpus_id",
+            "idempotency_key",
+            name="uq_saved_inv_corpus_idempotency",
+        ),
+    )
+
+
 IMMUTABLE_MODELS = (
     SourceArtifact,
     Message,
@@ -1901,6 +2118,12 @@ IMMUTABLE_MODELS = (
     ChronologicalEvaluationResult,
     ReferencePromotionManifest,
     ReferencePromotionResult,
+    EvidenceSet,
+    ComparisonArtifact,
+    InterpretationRevision,
+    InterpretationChallenge,
+    DependencyInvalidation,
+    SavedInvestigation,
 )
 
 

@@ -1,6 +1,7 @@
 import {
   BarChart3,
   Beaker,
+  BookOpen,
   Database,
   FlaskConical,
   GitFork,
@@ -16,6 +17,7 @@ import {
   Play,
   Tags,
   Fingerprint,
+  Users,
   Waypoints,
   ListChecks,
   Share2,
@@ -24,6 +26,8 @@ import {
 const items = [
   { label: 'Обзор', icon: LayoutDashboard },
   { label: 'Корпусы', icon: Database },
+  { label: 'Участники', icon: Users },
+  { label: 'Исследования', icon: BookOpen },
   { label: 'Разметка', icon: Tags },
   { label: 'Граф диалога', icon: GitFork },
   { label: 'Лингвистика', icon: Braces },

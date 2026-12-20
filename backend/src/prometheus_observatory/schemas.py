@@ -1099,3 +1099,166 @@ class ScopedSourceResponse(BaseModel):
     neighbors_after: list[ScopedSourceTurnRead] = Field(default_factory=list)
     provenance: ScopedSourceProvenanceRead
     proposed_links: list[ScopedSourceProposedLinkRead] = Field(default_factory=list)
+
+
+# ----------------------------------------------------------------------
+# P1.5 Shared EvidenceSet, ComparisonArtifact, Interpretations & SavedInvestigations
+# ----------------------------------------------------------------------
+
+
+class ConsumedDependencyRef(BaseModel):
+    dependency_type: str = Field(min_length=1, max_length=40)
+    dependency_key: str = Field(min_length=1, max_length=160)
+    version_hash: str = Field(min_length=1, max_length=64)
+
+
+class EvidenceSetItemCreate(BaseModel):
+    role: Literal["support", "exception", "context", "absent_search"] = "support"
+    message_id: str | None = None
+    revision_id: str | None = None
+    start_codepoint: int | None = None
+    end_codepoint: int | None = None
+    exact_text_hash: str | None = None
+    note: str = ""
+
+
+class EvidenceSetCreate(BaseModel):
+    snapshot_id: str
+    title: str = Field(min_length=1, max_length=240)
+    items: list[EvidenceSetItemCreate] = Field(min_length=1)
+    selection_provenance: dict[str, Any] = Field(default_factory=dict)
+    consumed_dependencies: list[ConsumedDependencyRef] = Field(default_factory=list)
+
+
+class ComparisonStratumCreate(BaseModel):
+    stratum_key: str = Field(min_length=1, max_length=120)
+    label: str = Field(default="", max_length=240)
+    eligible: int = Field(ge=0)
+    confirmed: int = Field(ge=0)
+    unresolved: int = Field(default=0, ge=0)
+    evidence_message_ids: list[str] = Field(default_factory=list)
+
+
+class ComparisonCreate(BaseModel):
+    snapshot_id: str
+    evidence_set_id: str | None = None
+    question: str = Field(min_length=1, max_length=500)
+    comparison_kind: Literal["period_rates", "contextual_slices", "pair_baseline"] = (
+        "period_rates"
+    )
+    unit: str = Field(min_length=1, max_length=80)
+    before_label: str = Field(default="Ранний период", max_length=160)
+    after_label: str = Field(default="Поздний период", max_length=160)
+    before_strata: list[ComparisonStratumCreate] = Field(min_length=1)
+    after_strata: list[ComparisonStratumCreate] = Field(min_length=1)
+    consumed_dependencies: list[ConsumedDependencyRef] = Field(default_factory=list)
+
+
+class InterpretationPlacementSpec(BaseModel):
+    view_type: Literal["group", "participant", "pair", "idea"]
+    subject_id: str | None = None
+    lens: Literal["intellectual", "social", "relational", "cultural", "personal", "historical"]
+
+
+class InterpretationCreate(BaseModel):
+    interpretation_key: str = Field(min_length=1, max_length=80)
+    snapshot_id: str
+    evidence_set_id: str
+    comparison_id: str | None = None
+    lens: Literal["intellectual", "social", "relational", "cultural", "personal", "historical"]
+    subject_type: Literal["group", "participant", "pair", "idea"]
+    subject_id: str | None = None
+    claim: str = Field(min_length=1)
+    scope_statement: str = Field(min_length=1)
+    alternative_explanation: str = ""
+    next_question: str = ""
+    status: Literal[
+        "accepted",
+        "pending_review",
+        "narrowed",
+        "superseded",
+        "rejected",
+        "insufficient_evidence",
+    ] = "accepted"
+    producer_kind: str = "human"
+    reviewer: str = Field(default="operator", min_length=1, max_length=120)
+    placements: list[InterpretationPlacementSpec] | None = None
+    consumed_dependencies: list[ConsumedDependencyRef] = Field(default_factory=list)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class InterpretationSupersedeCreate(BaseModel):
+    predecessor_revision_id: str
+    snapshot_id: str | None = None
+    evidence_set_id: str | None = None
+    comparison_id: str | None = None
+    keep_comparison: bool = True
+    lens: (
+        Literal["intellectual", "social", "relational", "cultural", "personal", "historical"] | None
+    ) = None
+    claim: str = Field(min_length=1)
+    scope_statement: str = Field(min_length=1)
+    alternative_explanation: str = ""
+    next_question: str = ""
+    status: Literal[
+        "accepted",
+        "pending_review",
+        "narrowed",
+        "superseded",
+        "rejected",
+        "insufficient_evidence",
+    ] = "accepted"
+    producer_kind: str = "human"
+    reviewer: str = Field(default="operator", min_length=1, max_length=120)
+    consumed_dependencies: list[ConsumedDependencyRef] = Field(default_factory=list)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class InterpretationChallengeCreate(BaseModel):
+    outcome: Literal[
+        "support", "narrower_wording", "changed_interpretation", "insufficient_evidence"
+    ]
+    rationale: str = Field(min_length=1)
+    next_question: str = ""
+    contrary_evidence_set_id: str | None = None
+    reviewer: str = Field(default="operator", min_length=1, max_length=120)
+    create_superseding_revision: bool = False
+    updated_claim: str | None = None
+    updated_scope_statement: str | None = None
+    updated_alternative_explanation: str | None = None
+    updated_status: (
+        Literal[
+            "accepted",
+            "pending_review",
+            "narrowed",
+            "superseded",
+            "rejected",
+            "insufficient_evidence",
+        ]
+        | None
+    ) = None
+    updated_evidence_set_id: str | None = None
+    updated_consumed_dependencies: list[ConsumedDependencyRef] = Field(default_factory=list)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class DependencyInvalidationCreate(BaseModel):
+    dependency_type: str = Field(min_length=1, max_length=40)
+    dependency_key: str = Field(min_length=1, max_length=160)
+    previous_version_hash: str = Field(min_length=1, max_length=64)
+    new_version_hash: str = Field(min_length=1, max_length=64)
+    reason: str = Field(min_length=1)
+    actor: str = Field(default="operator", min_length=1, max_length=120)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class SavedInvestigationCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=240)
+    question: str = Field(min_length=1)
+    pinned_snapshot_id: str
+    pinned_interpretation_revision_ids: list[str] = Field(min_length=1)
+    pinned_evidence_set_ids: list[str] = Field(default_factory=list)
+    pinned_comparison_ids: list[str] = Field(default_factory=list)
+    scope: dict[str, Any] = Field(default_factory=dict)
+    notes: str = ""
+    idempotency_key: str | None = Field(default=None, max_length=120)

@@ -2804,3 +2804,289 @@ export type SpecificationFamily = {
     content_hash: string
   }
 }
+
+export type InterpretationLens =
+  | 'intellectual'
+  | 'social'
+  | 'relational'
+  | 'cultural'
+  | 'personal'
+  | 'historical'
+
+export type ConsumedDependencyRef = {
+  dependency_type: string
+  dependency_key: string
+  version_hash: string
+}
+
+export type EvidenceSetItem = {
+  role: 'support' | 'exception' | 'context' | 'absent_search'
+  message_id: string | null
+  revision_id: string | null
+  external_id: string | null
+  conversation_id: string | null
+  sender_id: string | null
+  sender_name: string | null
+  sent_at: string | null
+  start_codepoint: number | null
+  end_codepoint: number | null
+  start_utf16: number | null
+  end_utf16: number | null
+  exact_text: string
+  exact_text_hash: string
+  note: string
+}
+
+export type EvidenceSetRead = {
+  id: string
+  corpus_id: string
+  snapshot_id: string
+  snapshot_manifest_hash: string
+  title: string
+  selection_provenance: Record<string, unknown>
+  items: EvidenceSetItem[]
+  consumed_dependencies: ConsumedDependencyRef[]
+  content_hash: string
+  created_at: string
+}
+
+export type DecisiveStratum = {
+  period: 'before' | 'after'
+  stratum_key: string
+  label: string
+  unresolved: number
+  eligible: number
+  max_rate_swing_pp: number
+  evidence_message_ids: string[]
+}
+
+export type MissingnessBounds = {
+  before_lower: string
+  before_upper: string
+  after_lower: string
+  after_upper: string
+  before_lower_pp: number
+  before_upper_pp: number
+  after_lower_pp: number
+  after_upper_pp: number
+  diff_lower: string
+  diff_upper: string
+  diff_lower_pp: number
+  diff_upper_pp: number
+  crosses_zero: boolean
+  direction_ambiguous: boolean
+  decisive_unresolved_count: number
+  decisive_strata: DecisiveStratum[]
+}
+
+export type KitagawaStratumDetail = {
+  stratum_key: string
+  label: string
+  eligible_before: number
+  confirmed_before: number
+  unresolved_before: number
+  eligible_after: number
+  confirmed_after: number
+  unresolved_after: number
+  rate_before: string
+  rate_after: string
+  rate_before_pp: number
+  rate_after_pp: number
+  rate_diff_pp: number
+  weight_before_pp: number
+  weight_after_pp: number
+  within_contribution_pp: number
+  composition_contribution_pp: number
+}
+
+export type KitagawaDecomposition = {
+  status: 'available' | 'unavailable'
+  reason: string | null
+  common_strata: KitagawaStratumDetail[]
+  dropped_before_strata: string[]
+  dropped_after_strata: string[]
+  common_support_share_before?: string
+  common_support_share_after?: string
+  common_support_share_before_pp?: number
+  common_support_share_after_pp?: number
+  pooled_before_common?: string | null
+  pooled_after_common?: string | null
+  pooled_before_common_pp?: number | null
+  pooled_after_common_pp?: number | null
+  within_context_change: string | null
+  composition_change: string | null
+  total_common_change: string | null
+  within_context_change_pp: number | null
+  composition_change_pp: number | null
+  total_common_change_pp: number | null
+  direction_reversal?: boolean
+}
+
+export type ComparisonComputedResult = {
+  status: 'available' | 'unavailable'
+  reason: string | null
+  pooled_before: string | null
+  pooled_after: string | null
+  total_change: string | null
+  pooled_before_pp?: number | null
+  pooled_after_pp?: number | null
+  total_change_pp?: number | null
+  totals?: {
+    before: { eligible: number; confirmed: number; unresolved: number }
+    after: { eligible: number; confirmed: number; unresolved: number }
+  }
+  missingness_bounds: MissingnessBounds | null
+  kitagawa_decomposition: KitagawaDecomposition
+}
+
+export type ComparisonArtifactRead = {
+  id: string
+  corpus_id: string
+  snapshot_id: string
+  evidence_set_id: string | null
+  question: string
+  comparison_kind: 'period_rates' | 'contextual_slices' | 'pair_baseline'
+  unit: string
+  slices: {
+    before_label: string
+    after_label: string
+    before_strata: Array<Record<string, unknown>>
+    after_strata: Array<Record<string, unknown>>
+  }
+  computed_result: ComparisonComputedResult
+  limitations: string[]
+  consumed_dependencies: ConsumedDependencyRef[]
+  content_hash: string
+  created_at: string
+}
+
+export type InterpretationRevisionRead = {
+  id: string
+  corpus_id: string
+  snapshot_id: string
+  interpretation_key: string
+  version: number
+  predecessor_id: string | null
+  evidence_set_id: string
+  comparison_id: string | null
+  lens: InterpretationLens
+  subject_type: 'group' | 'participant' | 'pair' | 'idea'
+  subject_id: string | null
+  claim: string
+  scope_statement: string
+  alternative_explanation: string
+  next_question: string
+  status:
+    | 'accepted'
+    | 'pending_review'
+    | 'narrowed'
+    | 'superseded'
+    | 'rejected'
+    | 'insufficient_evidence'
+  producer_kind: 'human' | 'deterministic'
+  reviewer: string
+  consumed_dependencies: ConsumedDependencyRef[]
+  content_hash: string
+  created_at: string
+}
+
+export type InterpretationChallengeRead = {
+  id: string
+  corpus_id: string
+  interpretation_revision_id: string
+  outcome: 'support' | 'narrower_wording' | 'changed_interpretation' | 'insufficient_evidence'
+  contrary_evidence_set_id: string | null
+  rationale: string
+  next_question: string
+  reviewer: string
+  resulting_revision_id: string | null
+  content_hash: string
+  created_at: string
+}
+
+export type InterpretationHistoryEntry = {
+  id: string
+  version: number
+  status: string
+  claim: string
+  reviewer: string
+  created_at: string
+}
+
+export type SharedPlacementSummary = {
+  placement_id: string
+  view_type: 'group' | 'participant' | 'pair' | 'idea'
+  subject_id: string | null
+  lens: InterpretationLens
+  live_status: 'current' | 'pending_review'
+}
+
+export type LiveClaimItem = {
+  placement_id: string
+  interpretation_key: string
+  view_type: 'group' | 'participant' | 'pair' | 'idea'
+  subject_id: string | null
+  lens: InterpretationLens
+  live_status: 'current' | 'pending_review'
+  invalidation_reason: string | null
+  invalidated_by_event_id: string | null
+  updated_at: string
+  shared_placements: SharedPlacementSummary[]
+  revision: InterpretationRevisionRead
+  evidence_set: EvidenceSetRead | null
+  comparison: ComparisonArtifactRead | null
+  challenges: InterpretationChallengeRead[]
+  revision_history: InterpretationHistoryEntry[]
+}
+
+export type LiveClaimsResponse = {
+  corpus_id: string
+  view_type: string | null
+  subject_id: string | null
+  lens: InterpretationLens | null
+  available_lenses: InterpretationLens[]
+  all_lenses: InterpretationLens[]
+  participants: Array<{
+    id: string
+    display_name: string
+    initials: string
+  }>
+  items: LiveClaimItem[]
+}
+
+export type SavedInvestigationLiveState = {
+  latest_revision_id: string
+  latest_version: number
+  superseded_in_live: boolean
+  pending_review_in_live: boolean
+  live_statuses: Array<'current' | 'pending_review'>
+  live_invalidation_reasons: string[]
+}
+
+export type SavedInvestigationPinnedRevision = {
+  revision: InterpretationRevisionRead
+  evidence_set: EvidenceSetRead | null
+  comparison: ComparisonArtifactRead | null
+  challenges: InterpretationChallengeRead[]
+  revision_history: InterpretationHistoryEntry[]
+  live_state: SavedInvestigationLiveState
+}
+
+export type SavedInvestigationRead = {
+  id: string
+  corpus_id: string
+  title: string
+  question: string
+  scope: Record<string, unknown>
+  notes: string
+  pinned_snapshot_id: string
+  pinned_snapshot_manifest_hash: string
+  latest_snapshot_id: string | null
+  newer_snapshot_available: boolean
+  live_claim_status_changed: boolean
+  pinned_revisions: SavedInvestigationPinnedRevision[]
+  pinned_evidence_sets: EvidenceSetRead[]
+  pinned_comparisons: ComparisonArtifactRead[]
+  content_hash: string
+  created_at: string
+}

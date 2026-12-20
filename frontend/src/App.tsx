@@ -15,7 +15,9 @@ import {
 import type {
   ArchiveSearchHit,
   ArchiveSearchResponse,
+  InterpretationLens,
   Microscope,
+  SavedInvestigationRead,
   ScopedSourceTurn,
 } from './api/types'
 import {
@@ -42,6 +44,11 @@ import { ArchiveSearchPanel } from './components/ArchiveSearchPanel'
 import { ConversationGraphWorkbench } from './components/ConversationGraphWorkbench'
 import { EvidenceChain } from './components/EvidenceChain'
 import { ImportDialog } from './components/ImportDialog'
+import {
+  GroupLiveFindingsStrip,
+  PeopleInvestigationsView,
+  SavedInvestigationsView,
+} from './components/InvestigationsWorkspace'
 import { MessageTimeline } from './components/MessageTimeline'
 import { TooltipProvider } from './components/MetricTip'
 import { LinguisticWorkbench } from './components/LinguisticWorkbench'
@@ -63,6 +70,96 @@ import { Sidebar } from './components/Sidebar'
 import { Topbar } from './components/Topbar'
 import { selectDefaultCorpus } from './corpusSelection'
 
+const VALID_INVESTIGATION_LENSES = new Set<InterpretationLens>([
+  'intellectual',
+  'social',
+  'relational',
+  'cultural',
+  'personal',
+  'historical',
+])
+
+const INVESTIGATION_VIEW_PARAMS = ['view', 'corpus', 'subject', 'lens', 'investigation'] as const
+
+function readInvestigationViewFromLocation(): {
+  view: 'group' | 'people' | 'investigations' | ''
+  corpus: string
+  subject: string
+  lens: InterpretationLens | ''
+  investigation: string
+} {
+  const params = new URLSearchParams(window.location.search)
+  const rawView = params.get('view')
+  const view =
+    rawView === 'group' || rawView === 'people' || rawView === 'investigations' ? rawView : ''
+  const corpus = view ? (params.get('corpus') ?? '') : ''
+  const subject = params.get('subject') ?? ''
+  const rawLens = params.get('lens') ?? ''
+  const lens = VALID_INVESTIGATION_LENSES.has(rawLens as InterpretationLens)
+    ? (rawLens as InterpretationLens)
+    : ''
+  const investigation = params.get('investigation') ?? ''
+  return { view, corpus, subject, lens, investigation }
+}
+
+function stripInvestigationViewParamsInPlace(keepCorpus = false) {
+  const url = new URL(window.location.href)
+  const hasActiveSourceDeepLink =
+    url.searchParams.has('snapshot') && url.searchParams.has('message')
+  let changed = false
+  for (const key of INVESTIGATION_VIEW_PARAMS) {
+    if (key === 'corpus' && (keepCorpus || hasActiveSourceDeepLink)) continue
+    if (url.searchParams.has(key)) {
+      url.searchParams.delete(key)
+      changed = true
+    }
+  }
+  if (changed) {
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+  }
+}
+
+function writeInvestigationViewToHistory(
+  params: {
+    view: 'group' | 'people' | 'investigations'
+    corpus?: string
+    subject?: string
+    lens?: InterpretationLens | ''
+    investigation?: string
+  },
+  replace = false,
+) {
+  const url = new URL(window.location.href)
+  for (const key of [
+    'search_ref',
+    'corpus',
+    'snapshot',
+    'message',
+    'revision',
+    'start',
+    'end',
+    'span_hash',
+    ...INVESTIGATION_VIEW_PARAMS,
+  ]) {
+    url.searchParams.delete(key)
+  }
+  url.searchParams.set('view', params.view)
+  if (params.corpus) url.searchParams.set('corpus', params.corpus)
+  if (params.view === 'people' && params.subject) url.searchParams.set('subject', params.subject)
+  if ((params.view === 'people' || params.view === 'group') && params.lens) {
+    url.searchParams.set('lens', params.lens)
+  }
+  if (params.view === 'investigations' && params.investigation) {
+    url.searchParams.set('investigation', params.investigation)
+  }
+  const next = `${url.pathname}${url.search}${url.hash}`
+  if (replace) {
+    window.history.replaceState(window.history.state, '', next)
+  } else {
+    window.history.pushState({ hetairaView: params }, '', next)
+  }
+}
+
 export default function App() {
   return <TooltipProvider><AppWorkspace /></TooltipProvider>
 }
@@ -74,9 +171,28 @@ function AppWorkspace() {
     initialDeepLinkRef.current = readSourceDeepLinkFromLocation()
   }
   const initialDeepLink = initialDeepLinkRef.current
+  const initialInvViewRef = useRef<ReturnType<typeof readInvestigationViewFromLocation> | undefined>(
+    undefined,
+  )
+  if (initialInvViewRef.current === undefined) {
+    initialInvViewRef.current = readInvestigationViewFromLocation()
+  }
+  const initialInvView = initialInvViewRef.current
 
-  const [activeNav, setActiveNav] = useState(initialDeepLink ? 'Корпусы' : 'Обзор')
-  const [requestedCorpusId, setRequestedCorpusId] = useState(initialDeepLink?.corpusId ?? '')
+  const [activeNav, setActiveNav] = useState(() => {
+    if (initialDeepLink) return 'Корпусы'
+    if (initialInvView.view === 'people') return 'Участники'
+    if (initialInvView.view === 'investigations') return 'Исследования'
+    return 'Обзор'
+  })
+  const [selectedPeopleSubjectId, setSelectedPeopleSubjectId] = useState(initialInvView.subject)
+  const [selectedLens, setSelectedLens] = useState<InterpretationLens | ''>(initialInvView.lens)
+  const [selectedInvestigationId, setSelectedInvestigationId] = useState(
+    initialInvView.investigation,
+  )
+  const [requestedCorpusId, setRequestedCorpusId] = useState(
+    initialDeepLink?.corpusId || initialInvView.corpus || '',
+  )
   const [selectedMessageId, setSelectedMessageId] = useState(initialDeepLink?.messageId ?? '')
   const [selectedRevisionId, setSelectedRevisionId] = useState(initialDeepLink?.revisionId ?? '')
   const [activeSourceLink, setActiveSourceLink] = useState<SourceDeepLink | null>(initialDeepLink)
@@ -264,6 +380,31 @@ function AppWorkspace() {
 
       if (!refId && !deepLink) {
         resetSearchState(false)
+        const invView = readInvestigationViewFromLocation()
+        if (invView.corpus && invView.corpus !== activeCorpusRef.current) {
+          setRequestedCorpusId(invView.corpus)
+        }
+        if (invView.view === 'people') {
+          setActiveNav('Участники')
+          setSelectedPeopleSubjectId(invView.subject)
+          setSelectedLens(invView.lens)
+          setSelectedInvestigationId('')
+        } else if (invView.view === 'investigations') {
+          setActiveNav('Исследования')
+          setSelectedInvestigationId(invView.investigation)
+          setSelectedPeopleSubjectId('')
+          setSelectedLens('')
+        } else if (invView.view === 'group') {
+          setActiveNav('Обзор')
+          setSelectedLens(invView.lens)
+          setSelectedPeopleSubjectId('')
+          setSelectedInvestigationId('')
+        } else {
+          setActiveNav('Обзор')
+          setSelectedPeopleSubjectId('')
+          setSelectedLens('')
+          setSelectedInvestigationId('')
+        }
         return
       }
 
@@ -456,8 +597,9 @@ function AppWorkspace() {
         if (isAppend) {
           pushOpaqueSearchRef(refId, true)
         } else {
-          // Single atomic pushState preserves any prior deep-link entry in browser history.
+          // Single atomic pushState preserves any prior deep-link or view entry in browser history.
           pushSearchRefClearingDeepLink(refId, false)
+          stripInvestigationViewParamsInPlace()
         }
       } catch (err) {
         if (controller.signal.aborted) return
@@ -530,6 +672,39 @@ function AppWorkspace() {
     updateSelection(link.messageId, link.revisionId ?? '')
     setActiveNav('Корпусы')
     writeSourceDeepLinkToHistory(link, replace)
+    stripInvestigationViewParamsInPlace(true)
+  }
+
+  const handleNavigatePlacement = (
+    viewType: 'group' | 'participant',
+    subjectId: string | null,
+    lens: InterpretationLens,
+  ) => {
+    setActiveSourceLink(null)
+    if (viewType === 'participant') {
+      const nextSubject = subjectId ?? ''
+      setSelectedPeopleSubjectId(nextSubject)
+      setSelectedLens(lens)
+      setActiveNav('Участники')
+      writeInvestigationViewToHistory(
+        { view: 'people', corpus: corpus.id, subject: nextSubject, lens },
+        false,
+      )
+    } else {
+      setSelectedLens(lens)
+      setActiveNav('Обзор')
+      writeInvestigationViewToHistory({ view: 'group', corpus: corpus.id, lens }, false)
+    }
+  }
+
+  const handleOpenSavedInvestigation = (investigation: SavedInvestigationRead) => {
+    setActiveSourceLink(null)
+    setSelectedInvestigationId(investigation.id)
+    setActiveNav('Исследования')
+    writeInvestigationViewToHistory(
+      { view: 'investigations', corpus: corpus.id, investigation: investigation.id },
+      false,
+    )
   }
 
   const openEvidence = (messageId: string) => {
@@ -595,7 +770,42 @@ function AppWorkspace() {
 
   return (
     <div className="app-shell">
-      <Sidebar active={activeNav} onChange={setActiveNav} />
+      <Sidebar
+        active={activeNav}
+        onChange={(nextNav) => {
+          setActiveNav(nextNav)
+          if (nextNav === 'Участники') {
+            setActiveSourceLink(null)
+            writeInvestigationViewToHistory(
+              {
+                view: 'people',
+                corpus: corpus.id,
+                subject: selectedPeopleSubjectId,
+                lens: selectedLens,
+              },
+              false,
+            )
+          } else if (nextNav === 'Исследования') {
+            setActiveSourceLink(null)
+            writeInvestigationViewToHistory(
+              {
+                view: 'investigations',
+                corpus: corpus.id,
+                investigation: selectedInvestigationId,
+              },
+              false,
+            )
+          } else if (nextNav === 'Обзор') {
+            setActiveSourceLink(null)
+            writeInvestigationViewToHistory(
+              { view: 'group', corpus: corpus.id, lens: selectedLens },
+              false,
+            )
+          } else {
+            stripInvestigationViewParamsInPlace()
+          }
+        }}
+      />
       <div className="app-main">
         <Topbar
           corpora={corporaQuery.data ?? [corpus]}
@@ -603,6 +813,18 @@ function AppWorkspace() {
           query={query}
           onCorpusChange={(id) => {
             resetSearchState(true)
+            setSelectedPeopleSubjectId('')
+            setSelectedLens('')
+            setSelectedInvestigationId('')
+            if (activeNav === 'Участники') {
+              writeInvestigationViewToHistory({ view: 'people', corpus: id }, true)
+            } else if (activeNav === 'Исследования') {
+              writeInvestigationViewToHistory({ view: 'investigations', corpus: id }, true)
+            } else if (activeNav === 'Обзор') {
+              writeInvestigationViewToHistory({ view: 'group', corpus: id }, true)
+            } else {
+              stripInvestigationViewParamsInPlace()
+            }
             setRequestedCorpusId(id)
           }}
           onQueryChange={setQuery}
@@ -642,9 +864,67 @@ function AppWorkspace() {
           {workspaceQuery.data.overview.snapshot_manifest_hash.slice(0, 12)}…
         </div>
         {activeNav === 'Обзор' ? (
-          <ObservatoryOverview
+          <div className="overview-with-findings">
+            <ObservatoryOverview
+              corpusId={corpus.id}
+              onOpenEvidence={openEvidence}
+            />
+            <GroupLiveFindingsStrip
+              corpusId={corpus.id}
+              lens={selectedLens}
+              onLensChange={(nextLens) => {
+                setSelectedLens(nextLens)
+                writeInvestigationViewToHistory(
+                  { view: 'group', corpus: corpus.id, lens: nextLens },
+                  true,
+                )
+              }}
+              onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
+              onNavigatePlacement={handleNavigatePlacement}
+              onOpenSavedInvestigation={handleOpenSavedInvestigation}
+            />
+          </div>
+        ) : activeNav === 'Участники' ? (
+          <PeopleInvestigationsView
             corpusId={corpus.id}
-            onOpenEvidence={openEvidence}
+            selectedSubjectId={selectedPeopleSubjectId}
+            lens={selectedLens}
+            onSelectSubject={(subjectId) => {
+              setSelectedPeopleSubjectId(subjectId)
+              writeInvestigationViewToHistory(
+                { view: 'people', corpus: corpus.id, subject: subjectId, lens: selectedLens },
+                true,
+              )
+            }}
+            onLensChange={(nextLens) => {
+              setSelectedLens(nextLens)
+              writeInvestigationViewToHistory(
+                {
+                  view: 'people',
+                  corpus: corpus.id,
+                  subject: selectedPeopleSubjectId,
+                  lens: nextLens,
+                },
+                true,
+              )
+            }}
+            onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
+            onNavigatePlacement={handleNavigatePlacement}
+            onOpenSavedInvestigation={handleOpenSavedInvestigation}
+          />
+        ) : activeNav === 'Исследования' ? (
+          <SavedInvestigationsView
+            corpusId={corpus.id}
+            selectedInvestigationId={selectedInvestigationId}
+            onSelectInvestigation={(invId) => {
+              setSelectedInvestigationId(invId)
+              writeInvestigationViewToHistory(
+                { view: 'investigations', corpus: corpus.id, investigation: invId },
+                true,
+              )
+            }}
+            onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
+            onNavigatePlacement={handleNavigatePlacement}
           />
         ) : activeNav === 'Разметка' ? (
           <AnnotationWorkbench
