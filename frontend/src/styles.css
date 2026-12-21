@@ -917,7 +917,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   padding: 9px 14px;
   cursor: pointer;
 }
-.annotation-workbench-shell { min-height: 0; display: grid; grid-template-rows: auto auto minmax(0, 1fr); }
+.annotation-workbench-shell { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
+.annotation-workbench-shell > * { flex: 0 0 auto; }
 .annotation-set-actions { display: flex; justify-content: flex-end; padding: 5px 14px; border-bottom: 1px solid var(--slate-200); background: #fff; }
 .annotation-set-actions button { border: 1px solid var(--slate-300); background: #fff; padding: 6px 10px; cursor: pointer; }
 .reference-target-browser { display: grid; grid-template-columns: 270px minmax(0, 1fr); max-height: 142px; border-bottom: 1px solid var(--slate-200); background: #fff; }
@@ -928,7 +929,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .reference-target-browser > div button.selected { border-color: var(--violet); background: #faf8ff; }
 .reference-target-browser small { color: var(--slate-500); font-size: 8px; }
 .reference-target-browser span { overflow: hidden; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
-.annotation-workbench { min-height: 0; display: grid; grid-template-rows: 62px auto minmax(0, 1fr); }
+.annotation-workbench { flex: 0 0 auto; min-height: 540px; height: clamp(540px, 72vh, 760px); display: grid; grid-template-rows: 62px auto minmax(0, 1fr); }
 .annotation-toolbar {
   display: flex;
   align-items: center;
@@ -1559,7 +1560,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   .run-actions > span, .run-actions > strong { display: none; }
   .workspace-grid, .annotation-layout { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
   .workspace-grid > *, .annotation-layout > * { min-height: 360px; border-bottom: 1px solid var(--slate-200); }
-  .annotation-workbench { overflow-y: auto; display: block; }
+  .annotation-workbench { height: auto; min-height: 0; overflow-y: visible; display: block; }
   .annotation-toolbar { align-items: stretch; flex-direction: column; }
   .annotation-stats, .validation-cockpit, .reference-target-browser { display: none; }
   .observatory { padding: 9px; }

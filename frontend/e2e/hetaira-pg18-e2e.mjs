@@ -194,7 +194,7 @@ async function run() {
     await page.getByText(/Портрет сообщества/i).waitFor({ state: 'visible' })
     // Verify unresolved sender accounting is visible on Group Portrait
     await page.getByText(/Без установленного автора/i).waitFor({ state: 'visible' })
-    console.log('1..9')
+    console.log('1..10')
     console.log('ok 1 - E2E_FLOW_1_OK: pilot_surface_and_group_portrait')
 
     // ------------------------------------------------------------------
@@ -652,13 +652,86 @@ async function run() {
 
     console.log('ok 9 - E2E_FLOW_9_OK: domain_operator_split_decision_uptake_incorporation')
 
+    // ------------------------------------------------------------------
+    // Flow 10: CLOSE-01 CapabilitiesWorkbench & CLOSE-07 ReferenceReliabilityPanel
+    // ------------------------------------------------------------------
+    await page.getByRole('button', { name: 'Возможности', exact: true }).click()
+    await page.getByText('Реестр возможностей и научной зрелости').waitFor({ state: 'visible' })
+    await page.getByText('39 / 39').waitFor({ state: 'visible' })
+    await page.getByText('0 / 40 promoted').waitFor({ state: 'visible' })
+    await page.getByText('40 / 40').waitFor({ state: 'visible' })
+
+    await page.getByLabel('Фильтр по траншу').selectOption('F')
+    await page.getByText('DOM-04-D1', { exact: true }).waitFor({ state: 'visible' })
+    await page.getByRole('tab', { name: /Исторические стадии \(1\)/ }).click()
+    await page.getByText('FIX-03-A', { exact: true }).waitFor({ state: 'visible' })
+    await page.getByRole('tab', { name: /Отложенные \(25\)/ }).click()
+    await page.getByLabel('Поиск по реестру возможностей').fill('DEFER-LLM')
+    await page.getByText('DEFER-LLM', { exact: true }).waitFor({ state: 'visible' })
+
+    // Open Разметка (AnnotationWorkbench) with a live PG18 reference set and verify ReferenceReliabilityPanel
+    const domainSnapsResp = await fetch(`${apiOrigin}/api/corpora/${domainCorpus.id}/snapshots`)
+    assert.equal(domainSnapsResp.status, 200)
+    const domainSnaps = await domainSnapsResp.json()
+    assert.ok(domainSnaps.length > 0, 'Expected at least one snapshot on domainCorpus')
+    const createRefSetResp = await fetch(`${apiOrigin}/api/annotation-sets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        corpus_id: domainCorpus.id,
+        snapshot_id: domainSnaps[0].id,
+        name: 'e2e-pg18-ref-v1',
+        target_size: 2,
+      }),
+    })
+    assert.equal(
+      createRefSetResp.status,
+      201,
+      `Expected live PG18 annotation-set creation to succeed, got ${await createRefSetResp.text()}`,
+    )
+
+    await page.getByRole('button', { name: 'Разметка', exact: true }).click()
+    const reliabilityHeading = page.getByText(
+      'Протоколы разбиения, выборки, дрейфа и хронологической оценки',
+    )
+    await reliabilityHeading.waitFor({ state: 'visible' })
+    const deskLayoutBox = await page.locator('.annotation-layout').boundingBox()
+    const panelBox = await page.locator('.reference-reliability-panel').boundingBox()
+    assert.ok(
+      deskLayoutBox && deskLayoutBox.height >= 200,
+      `Expected AnnotationDesk .annotation-layout height >= 200px, got ${JSON.stringify(deskLayoutBox)}`,
+    )
+    assert.ok(
+      panelBox && panelBox.y >= deskLayoutBox.y + deskLayoutBox.height - 1,
+      `Expected ReferenceReliabilityPanel below AnnotationDesk without overlap: desk=${JSON.stringify(deskLayoutBox)}, panel=${JSON.stringify(panelBox)}`,
+    )
+
+    await page.getByRole('tab', { name: /Отбор и test/ }).click()
+    await page
+      .getByRole('button', { name: /Заморозить контрольную выборку test/ })
+      .waitFor({ state: 'visible' })
+    await page.getByRole('tab', { name: /Дрейф REF-03/ }).click()
+    await page
+      .getByRole('button', { name: 'Заморозить протокол дрейфа' })
+      .waitFor({ state: 'visible' })
+    await page.getByRole('tab', { name: /Хронология REF-05/ }).click()
+    await page
+      .getByRole('button', { name: /Заморозить срез \(REF-05\)/ })
+      .waitFor({ state: 'visible' })
+    await page.getByRole('tab', { name: /Разбиение/ }).click()
+    await page
+      .getByRole('button', { name: /Зафиксировать унаследованные политики \(REF-04\)/ })
+      .waitFor({ state: 'visible' })
+
+    console.log('ok 10 - E2E_FLOW_10_OK: capabilities_projection_and_reference_reliability_panel')
+
     assert.deepEqual(server5xx, [], `Unexpected HTTP 5xx responses: ${server5xx.join('; ')}`)
     assert.deepEqual(unexpected4xx, [], `Unexpected HTTP 4xx responses: ${unexpected4xx.join('; ')}`)
     assert.deepEqual(pageErrors, [], `Unexpected uncaught page errors: ${pageErrors.join('; ')}`)
     assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`)
 
     console.log(
-      `E2E_ALL_PASSED: 9/9 flows verified against live FastAPI + PG18 + Chromium (optional /observatory 404s: ${expectedOptional404s.length})`,
+      `E2E_ALL_PASSED: 10/10 flows verified against live FastAPI + PG18 + Chromium (optional /observatory 404s: ${expectedOptional404s.length})`,
     )
   } finally {
     if (browser) await browser.close()

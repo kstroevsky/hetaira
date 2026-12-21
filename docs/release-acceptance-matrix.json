@@ -1,0 +1,399 @@
+{
+  "schema": "hetaira.release-acceptance-matrix.v1",
+  "generated_at_utc": "2026-12-21T18:31:58.109237+00:00",
+  "repository": {
+    "git_head": "427dfb347f3b266eea4618019bc23a04dc576ec1",
+    "git_short": "427dfb3",
+    "dirty_working_tree": true,
+    "dirty_status_sha256": "8efa411030d16b3825b1e27b0025bb8bc7999397d309b686a038a082cacad6ac"
+  },
+  "environment": {
+    "python_version": "3.13.1",
+    "platform": "macOS-15.8.4-arm64-arm-64bit-Mach-O",
+    "architecture": "arm64",
+    "database_verified": [
+      "sqlite3",
+      "postgresql-18-pgvector"
+    ],
+    "browser_verified": "headless-chromium-playwright"
+  },
+  "historical_artifacts_preserved": {
+    "docs/algorithmic-nlp-verification.json": true,
+    "docs/algorithmic-nlp-verification.json:sha256": "b8fad49e7452adbb33eeb3b2e5ebcc6964c1ba2169b3732670e8fef481d0e576",
+    "ops-01-analysis-scale-1m-5dc6b99.json": true,
+    "ops-01-analysis-scale-1m-5dc6b99.json:sha256": "dbd6528a81de45e86833d3360b3658430cb11a6ad7a47261b302a5504773f595"
+  },
+  "capability_summary": {
+    "schema_version": "hetaira.capability-verification-summary.v1",
+    "projection_version": "hetaira.canonical-completion-projection.v1",
+    "historical_verification_preserved": true,
+    "consistency_status": "valid",
+    "consistency_errors": [],
+    "denominators": {
+      "source_area_breadth": {
+        "total_parent_areas": 22,
+        "areas_with_active_children": 11,
+        "note": "Breadth count only; not a completion denominator."
+      },
+      "active_continuation_obligations": {
+        "total": 39,
+        "represented": 39,
+        "implemented": 39
+      },
+      "active_capability_children": {
+        "total": 41,
+        "current_obligation_children": 40,
+        "historical_stage_records": 1
+      },
+      "scientific_maturity": {
+        "total_current_children": 40,
+        "unevaluated": 35,
+        "reference_evaluated": 5,
+        "validated": 0,
+        "provisional": 40,
+        "promoted": 0,
+        "retired": 0
+      },
+      "deferred_obligations": {
+        "total": 25,
+        "deferred_challengers": 22,
+        "deferred_guardrails": 3
+      },
+      "tranche_counts": {
+        "A": 7,
+        "B": 9,
+        "C": 8,
+        "D": 10,
+        "E": 2,
+        "F": 4
+      },
+      "audit_coverage": {
+        "total_canonical_audits": 40,
+        "mapped_audits": 40
+      }
+    },
+    "lifecycle_counts_active_all": {
+      "implementation_state": {
+        "IMPLEMENTED": 41
+      },
+      "method_role": {
+        "BASELINE": 11,
+        "CHALLENGER": 1,
+        "PRODUCTION": 29
+      },
+      "evaluation_state": {
+        "REFERENCE_EVALUATED": 5,
+        "UNEVALUATED": 36
+      },
+      "promotion_state": {
+        "PROVISIONAL": 41
+      },
+      "contract_state": {
+        "CONTRACT_DEFINED": 41
+      },
+      "disposition": {
+        "active": 40,
+        "superseded": 1
+      }
+    },
+    "note": "Generated from the canonical capability projection. Software delivery and regression checks remain distinct from scientific validation and promotion."
+  },
+  "gates": [
+    {
+      "gate_id": "canonical_capability_projection",
+      "category": "CLOSE-01",
+      "status": "PASSED",
+      "scope": "39/39 active continuation obligations, 25/25 deferred alternatives/guardrails, 40/40 canonical audit IDs, 41 active capability children with git-verified implementation commits, 0 promoted",
+      "command": "backend/.venv/bin/python -m pytest -v backend/tests/test_capabilities.py",
+      "evidence": {
+        "consistency_status": "valid",
+        "denominators": {
+          "source_area_breadth": {
+            "total_parent_areas": 22,
+            "areas_with_active_children": 11,
+            "note": "Breadth count only; not a completion denominator."
+          },
+          "active_continuation_obligations": {
+            "total": 39,
+            "represented": 39,
+            "implemented": 39
+          },
+          "active_capability_children": {
+            "total": 41,
+            "current_obligation_children": 40,
+            "historical_stage_records": 1
+          },
+          "scientific_maturity": {
+            "total_current_children": 40,
+            "unevaluated": 35,
+            "reference_evaluated": 5,
+            "validated": 0,
+            "provisional": 40,
+            "promoted": 0,
+            "retired": 0
+          },
+          "deferred_obligations": {
+            "total": 25,
+            "deferred_challengers": 22,
+            "deferred_guardrails": 3
+          },
+          "tranche_counts": {
+            "A": 7,
+            "B": 9,
+            "C": 8,
+            "D": 10,
+            "E": 2,
+            "F": 4
+          },
+          "audit_coverage": {
+            "total_canonical_audits": 40,
+            "mapped_audits": 40
+          }
+        }
+      }
+    },
+    {
+      "gate_id": "backend_full_pytest_sqlite",
+      "category": "CLOSE-08",
+      "status": "PASSED",
+      "scope": "Full backend unit/integration suite on SQLite; PostgreSQL URL-gated tests skipped here are executed separately in postgres18_* gates below",
+      "command": "backend/.venv/bin/python -m pytest -q backend/tests",
+      "evidence": {
+        "passed": 555,
+        "failed": 0,
+        "skipped_postgres_url_gated": 6
+      }
+    },
+    {
+      "gate_id": "backend_ruff_lint",
+      "category": "CLOSE-08",
+      "status": "PASSED",
+      "scope": "All Python files in backend/src, backend/tests, and scripts",
+      "command": "backend/.venv/bin/ruff check backend/src backend/tests scripts",
+      "evidence": {
+        "errors": 0
+      }
+    },
+    {
+      "gate_id": "postgres18_clean_alembic_replay",
+      "category": "CLOSE-08",
+      "status": "PASSED",
+      "scope": "SQLite + Live PostgreSQL 18 (pgvector:pg18) clean Alembic upgrade head -> downgrade base -> upgrade head including f1a2b3c4d5e6 and a1b2c3d4e5f7",
+      "command": "HETAIRA_POSTGRES_MIGRATION_TEST_URL=... backend/.venv/bin/python -m pytest -v backend/tests/test_migration_reliability.py",
+      "evidence": {
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "gate_id": "postgres18_parity_suite",
+      "category": "CLOSE-08",
+      "status": "PASSED",
+      "scope": "Live PostgreSQL 18 parity for migrations, Russian archive search, scoped source reader, investigations, and composite ownership",
+      "command": "HETAIRA_POSTGRES_TEST_URL=... backend/.venv/bin/python -m pytest -v backend/tests/test_postgres_parity.py",
+      "evidence": {
+        "passed": 5,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "gate_id": "frontend_vitest_types_lint_build",
+      "category": "CLOSE-07/08",
+      "status": "PASSED",
+      "scope": "Full React/TypeScript Vitest suite, tsc -b, ESLint, and Vite production build",
+      "command": "cd frontend && ./node_modules/.bin/vitest run && ./node_modules/.bin/tsc -b && ./node_modules/.bin/eslint src && ./node_modules/.bin/vite build",
+      "evidence": {
+        "test_files": 27,
+        "tests_passed": 128,
+        "tests_failed": 0,
+        "typecheck_eslint_build_passed": true
+      }
+    },
+    {
+      "gate_id": "postgres18_chromium_e2e_10_flows",
+      "category": "CLOSE-07/08",
+      "status": "PASSED",
+      "scope": "Live FastAPI + PostgreSQL 18 + Headless Chromium E2E across 10 flows: archive search, scoped reader, portraits, atlas, idea history, investigations, domain operator authoring/reversal/split, CapabilitiesWorkbench, and ReferenceReliabilityPanel",
+      "command": "backend/.venv/bin/python scripts/run_live_pg18_e2e.py",
+      "evidence": {
+        "flows_passed": 10,
+        "flows_total": 10
+      }
+    },
+    {
+      "gate_id": "current_version_recovery_lab_gate",
+      "category": "CLOSE-08",
+      "status": "PASSED",
+      "scope": "All 20 synthetic recovery-laboratory templates executed on current HEAD with RUN-04 execution environment provenance (synthetic DGPs only; not scientific validation)",
+      "command": "backend/.venv/bin/python scripts/run_recovery_gate.py --database /tmp/hetaira-close08/recovery.db --output /tmp/hetaira-close08/recovery-report.json",
+      "evidence": {
+        "templates_count": 20,
+        "passed": true,
+        "scientific_fit_gate_updated": false
+      }
+    },
+    {
+      "gate_id": "current_version_100k_analysis_scale_gate",
+      "category": "CLOSE-08",
+      "status": "PASSED",
+      "scope": "Current releasing STREAMING producers linguistic-features-ru@0.6.0 and conversation-graph-rules-ru@0.8.0 verified on 100,000-message frozen snapshot with forced cancellation at 34,000 and durable resume to 100,000",
+      "command": "backend/.venv/bin/python scripts/run_analysis_scale_gate.py --count 100000 --batch-size 2000 --workdir /tmp/hetaira-close08/scale-100k --output /tmp/hetaira-close08/scale-100k-report.json",
+      "evidence": {
+        "messages": 100000,
+        "seed": 20260927,
+        "runs": [
+          {
+            "analysis": "linguistic-analysis",
+            "analysis_version": "linguistic-features-ru@0.6.0",
+            "passed": true,
+            "elapsed_seconds": 75.422,
+            "process_max_rss_mib": 250.891,
+            "output_rows_total": 400000,
+            "result_bytes": 490339798,
+            "durability": {
+              "cancelled_after_processed": 34000,
+              "resumed_to_processed": 100000,
+              "execution_attempts": 2,
+              "attempt_statuses": [
+                "cancelled",
+                "completed"
+              ]
+            }
+          },
+          {
+            "analysis": "conversation-graph",
+            "analysis_version": "conversation-graph-rules-ru@0.8.0",
+            "passed": true,
+            "elapsed_seconds": 43.699,
+            "process_max_rss_mib": 297.609,
+            "output_rows_total": 234163,
+            "result_bytes": 1630519296,
+            "durability": {
+              "cancelled_after_processed": 34000,
+              "resumed_to_processed": 100000,
+              "execution_attempts": 2,
+              "attempt_statuses": [
+                "cancelled",
+                "completed"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "gate_id": "historical_1m_analysis_scale_gate",
+      "category": "CLOSE-08",
+      "status": "HISTORICAL",
+      "scope": "Historical 1,000,000-message clean-commit evidence at 5dc6b99 for prior producers linguistic-features-ru@0.5.0 and conversation-graph-rules-ru@0.7.0; preserved untouched as historical comparison only",
+      "command": "Recorded artifact: docs/plans/algorithmic-nlp-continuation/benchmarks/ops-01-analysis-scale-1m-5dc6b99.json",
+      "evidence": {
+        "artifact_sha256": "dbd6528a81de45e86833d3360b3658430cb11a6ad7a47261b302a5504773f595",
+        "producers": [
+          "linguistic-features-ru@0.5.0",
+          "conversation-graph-rules-ru@0.7.0"
+        ]
+      }
+    },
+    {
+      "gate_id": "current_version_1m_analysis_scale_gate",
+      "category": "CLOSE-08",
+      "status": "SCHEDULED_NIGHTLY_UNEXECUTED",
+      "scope": "Full 1,000,000-message STREAMING gate for current producers linguistic-features-ru@0.6.0 and conversation-graph-rules-ru@0.8.0 (~25 min runtime); scheduled via .github/workflows/reliability-gates.yml and not claimed passed until executed on current HEAD",
+      "command": "backend/.venv/bin/python scripts/run_analysis_scale_gate.py --count 1000000 --batch-size 2000",
+      "evidence": {
+        "executed_in_this_release_pass": false
+      }
+    },
+    {
+      "gate_id": "operator_local_model_and_private_corpus_gate",
+      "category": "CLOSE-08",
+      "status": "UNEXECUTED_OPERATOR_REQUIRED",
+      "scope": "Operator-provisioned local loopback model adapters (E5/parser/NLI) and private real-archive corpus runs via scripts/run_operator_corpus_gate.py; intentionally excluded from public-fixture CI and never auto-provisioned",
+      "command": "backend/.venv/bin/python scripts/run_operator_corpus_gate.py --corpus-id <OPERATOR_CORPUS_ID> --include-local-model",
+      "evidence": {
+        "executed_in_this_release_pass": false
+      }
+    },
+    {
+      "gate_id": "independent_human_scientific_promotion",
+      "category": "CLOSE-09",
+      "status": "UNEXECUTED_OPERATOR_REQUIRED",
+      "scope": "Real human blind A/B/FINAL pilot & sentinel annotation, independent domain holdout corpora, calibrated probabilistic classifiers (ECE/Brier + risk-coverage), and 300-query Russian retrieval recall@20 >= 0.90 gate",
+      "command": "Scheduled human annotation and independent evaluation workflow (REF-01..05)",
+      "evidence": {
+        "promoted_capabilities": 0,
+        "validated_capabilities": 0
+      }
+    }
+  ],
+  "close09_scientific_readiness": {
+    "software_delivery_summary": {
+      "active_continuation_obligations_implemented": "39 / 39",
+      "current_capability_children": 40,
+      "historical_stage_records_preserved": 1,
+      "deferred_alternatives_and_guardrails_preserved": 25
+    },
+    "scientific_maturity_summary": {
+      "total_current_children": 40,
+      "unevaluated": 35,
+      "reference_evaluated": 5,
+      "validated": 0,
+      "provisional": 40,
+      "promoted": 0,
+      "retired": 0
+    },
+    "reference_evaluated_narrow_evidence": [
+      {
+        "id": "FIX-03-C1",
+        "canonical_requirement_id": "FIX-03",
+        "producer": "interaction-dynamics@0.12.0",
+        "evaluation_state": "REFERENCE_EVALUATED",
+        "promotion_state": "PROVISIONAL",
+        "scope_note": "Narrow reference/oracle or engineering resource verification only; not general linguistic or causal validation."
+      },
+      {
+        "id": "STAT-01-C1",
+        "canonical_requirement_id": "STAT-01",
+        "producer": "opportunity-receiver-label-permutation-v1",
+        "evaluation_state": "REFERENCE_EVALUATED",
+        "promotion_state": "PROVISIONAL",
+        "scope_note": "Narrow reference/oracle or engineering resource verification only; not general linguistic or causal validation."
+      },
+      {
+        "id": "STAT-02-C1",
+        "canonical_requirement_id": "STAT-02",
+        "producer": "hetaira.hypothesis-family.v1",
+        "evaluation_state": "REFERENCE_EVALUATED",
+        "promotion_state": "PROVISIONAL",
+        "scope_note": "Narrow reference/oracle or engineering resource verification only; not general linguistic or causal validation."
+      },
+      {
+        "id": "OPS-01-D1",
+        "canonical_requirement_id": "OPS-01",
+        "producer": "hetaira.analysis-resource-preflight.v1",
+        "evaluation_state": "REFERENCE_EVALUATED",
+        "promotion_state": "PROVISIONAL",
+        "scope_note": "Narrow reference/oracle or engineering resource verification only; not general linguistic or causal validation."
+      },
+      {
+        "id": "OPS-02-D1",
+        "canonical_requirement_id": "OPS-02",
+        "producer": "hetaira.immutable-payload-chunk.v1",
+        "evaluation_state": "REFERENCE_EVALUATED",
+        "promotion_state": "PROVISIONAL",
+        "scope_note": "Narrow reference/oracle or engineering resource verification only; not general linguistic or causal validation."
+      }
+    ],
+    "provisional_awaiting_independent_evidence_count": 40,
+    "evidence_blockers_not_software_defects": [
+      "Real human annotators (distinct A/B/FINAL identities) for the Foundation 80/24 pilot, conversation-graph reference, and REF-03 recurring sentinels.",
+      "Independent whole-corpus domain holdouts spanning technical/social, dyadic/large/high-volume, Telegram/WhatsApp, and code-switched Russian.",
+      "Operator-provisioned literal loopback local encoders/parsers/NLI models (pinned revisions, zero remote API egress).",
+      "Calibrated probabilistic classifiers (ECE, Brier, frozen risk-coverage curves) and 300-query Russian retrieval evaluation (recall@20 >= 0.90).",
+      "Separate accepted product-scope decisions before activating any deferred NLP-*-LATER challenger, DEFER-LLM composite, DEFER-CAUSAL L4 claim, or DEFER-CALIBRATION feature."
+    ]
+  }
+}
