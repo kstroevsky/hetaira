@@ -321,6 +321,7 @@ test('allows manual QUESTION creation without proposition_id even when an outcom
   }))
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const invalidateSpy = vi.spyOn(client, 'invalidateQueries')
   const { rerender } = render(
     <QueryClientProvider client={client}>
       <OutcomeWorkbench corpusId="corpus-1" onOpenEvidence={() => undefined} />
@@ -342,6 +343,7 @@ test('allows manual QUESTION creation without proposition_id even when an outcom
       reviewer: 'solo-reviewer',
     })
     expect((req?.body as Record<string, unknown>).proposition_id).toBeUndefined()
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['knowledge-flow', 'corpus-1'] })
   })
 
   // Switch to corpus-2 whose latest snapshot has no run yet, and open historical snapshot-1 run
@@ -355,4 +357,79 @@ test('allows manual QUESTION creation without proposition_id even when an outcom
   expect(await screen.findByText('DOM-03 · outcome-events@0.1.0')).toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: 'К последнему снимку' }))
   expect(await screen.findByRole('button', { name: 'Построить outcome candidates' })).toBeVisible()
+})
+
+test('renders temporal_scope availability, unknown reasons, and consumption_manifest state hash', async () => {
+  const withScopeAndManifest = {
+    ...artifact,
+    temporal_scope: {
+      mode: 'RETROSPECTIVE_SNAPSHOT',
+      availability_status: 'UNKNOWN',
+      available_at: null,
+      predictive_eligible: false,
+      unknown_reasons: ['source_revision_availability_unknown'],
+    },
+    consumption_manifest: {
+      schema: 'hetaira.outcome-consumption.v1',
+      outcome_run_id: 'outcome-run',
+      snapshot_id: 'snapshot-1',
+      segmentation_run_id: 'segmentation-1234',
+      semantic_identity_run_id: 'identity-1',
+      semantic_identity_state_hash: '1234567890abcdef',
+      state_ordering_policy: 'occurred_at_then_sequence_conflict_on_distinct_status_tie',
+      episode_goal_ordering_policy: 'occurred_at_then_sequence',
+      object_count: 1,
+      participant_count: 1,
+      event_count: 2,
+      episode_goal_count: 1,
+      content_hash: 'abcdef1234567890abcdef1234567890',
+    },
+    objects: [
+      {
+        ...artifact.objects[0],
+        availability: {
+          availability_status: 'UNKNOWN',
+          available_at: null,
+          reason: 'object_source_revision_unknown',
+        },
+        events: [
+          {
+            ...artifact.objects[0].events[0],
+            availability: {
+              availability_status: 'UNKNOWN',
+              available_at: null,
+              reason: 'source_revision_availability_unknown',
+            },
+          },
+        ],
+      },
+    ],
+    episode_goals: [
+      {
+        ...artifact.episode_goals[0],
+        availability: {
+          availability_status: 'KNOWN',
+          available_at: '2026-01-01T10:00:00+00:00',
+          reason: null,
+        },
+      },
+    ],
+  }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith('/runs')) return new Response(JSON.stringify([]), { status: 200 })
+    return new Response(JSON.stringify(withScopeAndManifest), { status: 200 })
+  }))
+
+  renderWorkbench()
+  expect(
+    await screen.findByText(/availability: UNKNOWN · retrospective only \(source_revision_availability_unknown\)/),
+  ).toBeVisible()
+  expect(screen.getByText(/state hash: abcdef123456… \(2 events · 1 goals\)/)).toBeVisible()
+  expect(screen.getByText(/observation UNKNOWN · availability UNKNOWN/)).toBeVisible()
+  expect(
+    screen.getByText(/object availability UNKNOWN · object_source_revision_unknown/),
+  ).toBeVisible()
+  expect(screen.getByText(/availability UNKNOWN · source_revision_availability_unknown/)).toBeVisible()
+  expect(screen.getByText(/availability KNOWN ·/)).toBeVisible()
 })

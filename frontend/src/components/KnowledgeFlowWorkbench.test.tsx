@@ -501,3 +501,142 @@ test('allows inspecting historical knowledge-flow runs from empty latest snapsho
   fireEvent.click(screen.getByRole('button', { name: 'К последнему снимку' }))
   expect(await screen.findByRole('button', { name: 'Построить knowledge-flow run' })).toBeVisible()
 })
+
+test('renders temporal_scope, future-bracket proxy tags, consumption_manifest, and decision incorporation bindings', async () => {
+  const enriched: KnowledgeFlowArtifact = {
+    ...artifact,
+    temporal_scope: {
+      mode: 'RETROSPECTIVE_SNAPSHOT',
+      availability_status: 'KNOWN',
+      available_at: '2026-01-01T10:00:00+00:00',
+      predictive_eligible: false,
+      retrospective_future_bracket_proxies_present: true,
+      unknown_reasons: [],
+    },
+    consumption_manifest: {
+      schema: 'hetaira.knowledge-consumption.v1',
+      knowledge_run_id: 'knowledge-run',
+      snapshot_id: 'snapshot-1',
+      segmentation_run_id: 'segmentation-1',
+      semantic_identity_run_id: 'identity-1',
+      semantic_identity_state_hash: 'identity-hash-1234567890',
+      opportunity_set_id: 'opportunity-1',
+      opportunity_set_hash: 'opportunity-hash-1234567890',
+      outcome_run_id: 'outcome-1',
+      outcome_consumption_hash: 'out-hash-123456',
+      event_count: 2,
+      decision_incorporation_bindings: [
+        {
+          knowledge_event_id: 'inc-event-111111',
+          knowledge_event_content_hash: 'a'.repeat(64),
+          outcome_object_id: 'decision-111111',
+          supporting_uptake_event_id: 'uptake-111111',
+          supporting_uptake_content_hash: 'b'.repeat(64),
+          legacy_provenance_unknown: false,
+          interpretation_scope: 'event_time_incorporation_with_live_reversal_disclosure',
+          decision_at_incorporation: {
+            state: 'OBSERVED',
+            status: 'reached',
+            event_id: 'ev-reach',
+            event_content_hash: 'c'.repeat(64),
+            occurred_at: '2026-01-01T11:00:00+00:00',
+            tied_statuses: [],
+          },
+          decision_current_state: {
+            state: 'OBSERVED',
+            status: 'reversed',
+            event_id: 'ev-rev',
+            event_content_hash: 'd'.repeat(64),
+            occurred_at: '2026-01-01T13:00:00+00:00',
+            tied_statuses: [],
+            reversal_status: 'REVERSED',
+            decision_currently_reversed: true,
+            reversed_after_incorporation: true,
+          },
+        },
+        {
+          knowledge_event_id: 'inc-event-222222',
+          knowledge_event_content_hash: 'e'.repeat(64),
+          outcome_object_id: 'decision-222222',
+          supporting_uptake_event_id: null,
+          supporting_uptake_content_hash: null,
+          legacy_provenance_unknown: true,
+          interpretation_scope: 'event_time_incorporation_with_live_reversal_disclosure',
+          decision_at_incorporation: {
+            state: 'CONFLICTED',
+            status: null,
+            event_id: null,
+            event_content_hash: null,
+            occurred_at: '2026-01-01T11:00:00+00:00',
+            tied_statuses: ['reached', 'reversed'],
+          },
+          decision_current_state: {
+            state: 'CONFLICTED',
+            status: null,
+            event_id: null,
+            event_content_hash: null,
+            occurred_at: '2026-01-01T13:00:00+00:00',
+            tied_statuses: ['reached', 'reversed'],
+            reversal_status: 'CONFLICTED',
+            decision_currently_reversed: null,
+            reversed_after_incorporation: null,
+          },
+        },
+      ],
+      content_hash: 'fedcba9876543210fedcba9876543210',
+    },
+    traces: [
+      {
+        ...artifact.traces[0],
+        events: [
+          {
+            ...artifact.traces[0].events[0],
+            availability: {
+              availability_status: 'KNOWN',
+              available_at: '2026-01-01T09:00:00+00:00',
+              reason: null,
+            },
+          },
+          {
+            ...artifact.traces[0].events[1],
+            availability: {
+              availability_status: 'UNKNOWN',
+              available_at: null,
+              reason: 'event_source_availability_unknown',
+            },
+          },
+        ],
+        opportunities_and_exposure: [
+          artifact.traces[0].opportunities_and_exposure[0],
+          {
+            ...artifact.traces[0].opportunities_and_exposure[1],
+            retrospective_proxy_uses_future_bracket: true,
+            predictive_eligible: false,
+            temporal_scope_basis: 'FULL_EPISODE_RETROSPECTIVE_BRACKET',
+          },
+        ],
+      },
+    ],
+  }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith('/runs')) return new Response(JSON.stringify([]), { status: 200 })
+    return new Response(JSON.stringify(enriched), { status: 200 })
+  }))
+
+  renderWorkbench()
+  expect(
+    await screen.findByText(/availability: KNOWN · retrospective only · future-bracket proxies/),
+  ).toBeVisible()
+  expect(screen.getByText(/state hash: fedcba987654… \(2 events\)/)).toBeVisible()
+  expect(screen.getByText(/\[retrospective future-bracket\]/)).toBeVisible()
+  expect(screen.getByText(/availability KNOWN ·/)).toBeVisible()
+  expect(screen.getByText(/availability UNKNOWN · event_source_availability_unknown/)).toBeVisible()
+  expect(screen.getByText(/at incorporation: reached · current: REVERSED/)).toBeVisible()
+  expect(
+    screen.getByText(
+      /at incorporation: CONFLICTED \(reached \/ reversed\) · current: CONFLICTED \(reached \/ reversed\)/,
+    ),
+  ).toBeVisible()
+  expect(screen.getByText(/legacy provenance unknown/)).toBeVisible()
+})

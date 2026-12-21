@@ -41,16 +41,20 @@ E2E_SCRIPT = FRONTEND_DIR / "e2e" / "hetaira-pg18-e2e.mjs"
 if str(BACKEND_DIR / "src") not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR / "src"))
 
+from prometheus_observatory.analyzer import DeterministicAnalyzer
 from prometheus_observatory.atlas import AtlasService
 from prometheus_observatory.config import get_settings
 from prometheus_observatory.database import create_configured_engine
 from prometheus_observatory.importers import ImportService
+from prometheus_observatory.knowledge_flow import KnowledgeFlowService
 from prometheus_observatory.models import (
     Corpus,
     Message,
     SnapshotMessageRevision,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.outcomes import OutcomeService
+from prometheus_observatory.semantic_identity import SemanticIdentityService
 
 
 def _find_free_port() -> int:
@@ -290,6 +294,80 @@ def _seed_synthetic_russian_corpus(db_url: str, object_store_dir: Path) -> None:
                         "evidence_rationale": "Продолжение стандарта обработки пропусков.",
                     }
                 ],
+            )
+
+            # Seed second synthetic Russian corpus for Flow 9 (CLOSE-04..07 domain workbenches)
+            # Created AFTER corpus 1 so Flows 1-8 default workspace remains 100% unchanged!
+            domain_corpus = Corpus(
+                name="Доменный E2E Архив (PG18)",
+                language="ru",
+            )
+            db.add(domain_corpus)
+            db.commit()
+
+            domain_messages = [
+                {
+                    "id": 1,
+                    "type": "message",
+                    "date": "2026-01-01T09:00:00+00:00",
+                    "from": "Анна",
+                    "from_id": "d101",
+                    "text": "Нужно проверить красный план?",
+                },
+                {
+                    "id": 2,
+                    "type": "message",
+                    "date": "2026-01-01T09:02:00+00:00",
+                    "from": "Борис",
+                    "from_id": "d102",
+                    "reply_to_message_id": 1,
+                    "text": "Анна подготовит красный план.",
+                },
+                {
+                    "id": 3,
+                    "type": "message",
+                    "date": "2026-01-01T09:04:00+00:00",
+                    "from": "Анна",
+                    "from_id": "d101",
+                    "text": "Анна подготовит красный план.",
+                },
+                {
+                    "id": 4,
+                    "type": "message",
+                    "date": "2026-01-01T09:06:00+00:00",
+                    "from": "Борис",
+                    "from_id": "d102",
+                    "text": "Борис подготовит красный план.",
+                },
+            ]
+            domain_payload = {
+                "id": "e2e-domain-ru",
+                "name": "Доменный E2E чат",
+                "messages": domain_messages,
+            }
+            domain_obj = store.put_stream(
+                io.BytesIO(json.dumps(domain_payload, ensure_ascii=False).encode("utf-8"))
+            )
+            ImportService(db).import_object(
+                domain_corpus,
+                domain_obj,
+                "synthetic_domain_e2e.json",
+                "application/json",
+                "telegram",
+            )
+            foundation_run = DeterministicAnalyzer(db).analyze(domain_corpus.id)
+            identity_run = SemanticIdentityService(db).create(
+                domain_corpus.id, foundation_run_id=foundation_run.id
+            )
+            outcome_run = OutcomeService(db).create(
+                domain_corpus.id,
+                foundation_run_id=foundation_run.id,
+                semantic_identity_run_id=identity_run.id,
+            )
+            KnowledgeFlowService(db).create(
+                domain_corpus.id,
+                semantic_identity_run_id=identity_run.id,
+                outcome_run_id=outcome_run.id,
             )
     finally:
         engine.dispose()

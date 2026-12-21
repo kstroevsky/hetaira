@@ -437,12 +437,93 @@ export type TemporalScopeMetadata = {
   availability_status?: string
   available_at?: string | null
   max_input_available_at?: string | null
+  max_dependency_available_at?: string | null
+  max_object_available_at?: string | null
+  max_event_available_at?: string | null
+  max_goal_available_at?: string | null
+  semantic_identity_available_at?: string | null
+  outcome_available_at?: string | null
+  retrospective_future_bracket_proxies_present?: boolean
+  unknown_reasons?: string[]
   support_start_at?: string | null
   support_end_at?: string | null
   computed_at?: string | null
   predictive_eligible?: boolean
   predictive_reason?: string | null
   [key: string]: unknown
+}
+
+export type DomainRecordAvailability = {
+  availability_status: 'KNOWN' | 'UNKNOWN' | string
+  available_at: string | null
+  event_at?: string | null
+  observed_at?: string | null
+  review_available_at?: string | null
+  source_availability_status?: string
+  source_evidence_available_at?: string | null
+  reason?: string | null
+}
+
+export type OutcomeConsumptionManifest = {
+  schema: string
+  outcome_run_id: string
+  snapshot_id: string
+  segmentation_run_id: string | null
+  semantic_identity_run_id: string | null
+  semantic_identity_state_hash: string | null
+  state_ordering_policy: string
+  episode_goal_ordering_policy: string
+  object_count: number
+  participant_count: number
+  event_count: number
+  episode_goal_count: number
+  content_hash: string
+}
+
+export type DecisionIncorporationBinding = {
+  knowledge_event_id: string
+  knowledge_event_content_hash: string
+  outcome_object_id: string | null
+  outcome_object_content_hash?: string | null
+  supporting_uptake_event_id: string | null
+  supporting_uptake_content_hash: string | null
+  legacy_provenance_unknown: boolean
+  interpretation_scope: string
+  decision_at_incorporation: {
+    state: 'OBSERVED' | 'UNKNOWN' | 'CONFLICTED'
+    status: string | null
+    event_id: string | null
+    event_content_hash: string | null
+    occurred_at: string | null
+    tied_statuses: string[]
+  } | null
+  decision_current_state: {
+    state: 'OBSERVED' | 'UNKNOWN' | 'CONFLICTED'
+    status: string | null
+    event_id: string | null
+    event_content_hash: string | null
+    occurred_at: string | null
+    tied_statuses: string[]
+    reversal_status?: 'REVERSED' | 'NOT_REVERSED' | 'CONFLICTED' | 'UNKNOWN'
+    decision_currently_reversed: boolean | null
+    reversed_after_incorporation: boolean | null
+  } | null
+}
+
+export type KnowledgeConsumptionManifest = {
+  schema: string
+  knowledge_run_id: string
+  snapshot_id: string
+  segmentation_run_id: string | null
+  semantic_identity_run_id: string | null
+  semantic_identity_state_hash: string | null
+  opportunity_set_id: string | null
+  opportunity_set_hash: string | null
+  outcome_run_id: string | null
+  outcome_consumption_hash: string | null
+  event_count: number
+  decision_incorporation_bindings: DecisionIncorporationBinding[]
+  content_hash: string
 }
 
 export type DomainAnalysisRunSummary = {
@@ -817,6 +898,7 @@ export type OutcomeEvent = {
   review: { state?: string; reviewer?: string | null; [key: string]: unknown }
   evidence: Array<Record<string, unknown>>
   alternatives: Array<Record<string, unknown>>
+  availability?: DomainRecordAvailability
 }
 
 export type OutcomeObject = {
@@ -856,6 +938,7 @@ export type OutcomeObject = {
     missing_evidence_does_not_imply_status: true
   }
   disputed_event_ids: string[]
+  availability?: DomainRecordAvailability
   events: OutcomeEvent[]
 }
 
@@ -886,6 +969,7 @@ export type EpisodeGoalEvent = {
   review: Record<string, unknown>
   evidence: Array<Record<string, unknown>>
   alternatives: Array<Record<string, unknown>>
+  availability?: DomainRecordAvailability
 }
 
 export type OutcomeArtifact = {
@@ -893,6 +977,8 @@ export type OutcomeArtifact = {
   analysis_version: string
   run: ConversationGraphRun
   validity_report: ValidityReport
+  temporal_scope?: TemporalScopeMetadata
+  consumption_manifest?: OutcomeConsumptionManifest
   dependencies: {
     segmentation_run_id: string
     segmentation_fingerprint: string
@@ -944,6 +1030,7 @@ export type KnowledgeEvent = {
   review: Record<string, unknown>
   evidence: Array<Record<string, unknown>>
   alternatives: Array<Record<string, unknown>>
+  availability?: DomainRecordAvailability
 }
 
 export type KnowledgeExposureEvidence = {
@@ -958,6 +1045,9 @@ export type KnowledgeExposureEvidence = {
   creates_exposed_event: boolean
   read_receipt_claim: boolean
   endorsement_claim: boolean
+  retrospective_proxy_uses_future_bracket?: boolean
+  predictive_eligible?: boolean
+  temporal_scope_basis?: string
   reply_message_id?: string
   relation_id?: string
 }
@@ -1006,6 +1096,8 @@ export type KnowledgeFlowArtifact = {
   analysis_version: string
   run: Run & { snapshot_id: string }
   validity_report: ValidityReport
+  temporal_scope?: TemporalScopeMetadata
+  consumption_manifest?: KnowledgeConsumptionManifest
   dependencies: {
     segmentation_run_id: string
     segmentation_fingerprint: string

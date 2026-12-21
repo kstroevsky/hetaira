@@ -50,7 +50,10 @@ function exposureLabel(item: KnowledgeExposureEvidence) {
   if (item.basis === 'SOURCE_NATIVE_MESSAGE_INTERACTION_ONLY') {
     return 'OBSERVED message interaction · concept exposure UNKNOWN'
   }
-  return `${item.concept_exposure_level} concept-exposure proxy · ${item.basis}`
+  const bracketTag = item.retrospective_proxy_uses_future_bracket
+    ? ' [retrospective future-bracket]'
+    : ''
+  return `${item.concept_exposure_level} concept-exposure proxy · ${item.basis}${bracketTag}`
 }
 
 function TraceCard({
@@ -84,6 +87,16 @@ function TraceCard({
                 ? ` · decision ${short(event.decision_outcome_object_id, 8)}`
                 : ''}
             </small>
+            {event.availability ? (
+              <small>
+                availability {event.availability.availability_status}
+                {event.availability.available_at
+                  ? ` · ${new Date(event.availability.available_at).toLocaleString('ru-RU')}`
+                  : event.availability.reason
+                    ? ` · ${event.availability.reason}`
+                    : ''}
+              </small>
+            ) : null}
             {event.source_message_id ? (
               <SourceEvidenceButton
                 messageId={event.source_message_id}
@@ -572,6 +585,24 @@ function KnowledgeFlowWorkbenchInner({
         <span>identity: {short(artifact.dependencies.semantic_identity_state_hash)}</span>
         <span>opportunity: {short(artifact.dependencies.opportunity_set_hash)}</span>
         <span>outcomes: {artifact.dependencies.outcome_run_id ? short(artifact.dependencies.outcome_run_id) : 'not pinned'}</span>
+        {artifact.temporal_scope ? (
+          <span>
+            availability: {artifact.temporal_scope.availability_status ?? 'UNKNOWN'} ·{' '}
+            {artifact.temporal_scope.predictive_eligible ? 'predictive' : 'retrospective only'}
+            {artifact.temporal_scope.retrospective_future_bracket_proxies_present
+              ? ' · future-bracket proxies'
+              : ''}
+            {artifact.temporal_scope.unknown_reasons?.length
+              ? ` (${artifact.temporal_scope.unknown_reasons.join(', ')})`
+              : ''}
+          </span>
+        ) : null}
+        {artifact.consumption_manifest ? (
+          <span>
+            state hash: {short(artifact.consumption_manifest.content_hash)} (
+            {artifact.consumption_manifest.event_count} events)
+          </span>
+        ) : null}
         {runsQuery.error ? <p role="alert">{String(runsQuery.error)}</p> : null}
         {outcomeRunsQuery.error ? <p role="alert">{String(outcomeRunsQuery.error)}</p> : null}
         {showActiveRunSelector ? (
@@ -686,6 +717,55 @@ function KnowledgeFlowWorkbenchInner({
         </div>
         <CollectionPagination label="uptake summaries" pagination={uptakePage} />
       </section>
+
+      {artifact.consumption_manifest?.decision_incorporation_bindings?.length ? (
+        <section className="knowledge-section" aria-label="Decision incorporation bindings">
+          <div className="knowledge-section-title">
+            <div>
+              <span>DECISION INCORPORATION</span>
+              <h2>Привязка к решениям DOM-03</h2>
+            </div>
+            <small>
+              {artifact.consumption_manifest.decision_incorporation_bindings.length} bindings
+            </small>
+          </div>
+          <div className="knowledge-trace-list">
+            {artifact.consumption_manifest.decision_incorporation_bindings.map((binding) => (
+              <article key={binding.knowledge_event_id} className="knowledge-trace">
+                <strong>
+                  event {short(binding.knowledge_event_id, 8)} → decision{' '}
+                  {binding.outcome_object_id ? short(binding.outcome_object_id, 8) : 'unknown'}
+                </strong>
+                <span>
+                  at incorporation:{' '}
+                  {binding.decision_at_incorporation?.status ??
+                    binding.decision_at_incorporation?.state ??
+                    'UNKNOWN'}
+                  {binding.decision_at_incorporation?.state === 'CONFLICTED' &&
+                  binding.decision_at_incorporation.tied_statuses?.length
+                    ? ` (${binding.decision_at_incorporation.tied_statuses.join(' / ')})`
+                    : ''}
+                  {' · '}current:{' '}
+                  {binding.decision_current_state?.reversal_status ??
+                    binding.decision_current_state?.state ??
+                    'UNKNOWN'}
+                  {binding.decision_current_state?.state === 'CONFLICTED' &&
+                  binding.decision_current_state.tied_statuses?.length
+                    ? ` (${binding.decision_current_state.tied_statuses.join(' / ')})`
+                    : ''}
+                </span>
+                <small>
+                  supporting uptake:{' '}
+                  {binding.supporting_uptake_event_id
+                    ? short(binding.supporting_uptake_event_id, 8)
+                    : 'none'}
+                  {binding.legacy_provenance_unknown ? ' · legacy provenance unknown' : ''}
+                </small>
+              </article>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       <section className="knowledge-section" aria-label="Зафиксировать событие знания">
         <div className="knowledge-section-title">

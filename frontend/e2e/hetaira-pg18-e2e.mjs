@@ -194,7 +194,7 @@ async function run() {
     await page.getByText(/Портрет сообщества/i).waitFor({ state: 'visible' })
     // Verify unresolved sender accounting is visible on Group Portrait
     await page.getByText(/Без установленного автора/i).waitFor({ state: 'visible' })
-    console.log('1..8')
+    console.log('1..9')
     console.log('ok 1 - E2E_FLOW_1_OK: pilot_surface_and_group_portrait')
 
     // ------------------------------------------------------------------
@@ -489,13 +489,176 @@ async function run() {
     await page.getByText('E2E Ветка второго снимка').first().waitFor({ state: 'visible' })
     console.log('ok 8 - E2E_FLOW_8_OK: m1_lens_crosslink_reload_back_and_thread_composer')
 
+    // ------------------------------------------------------------------
+    // Flow 9: CLOSE-04..07 Domain Operator Workbenches Live on PG18:
+    //   OutcomeWorkbench (temporal_scope, state hash, manual DECISION) ->
+    //   KnowledgeFlowWorkbench (EXPOSED, INCORPORATED_INTO_DECISION) ->
+    //   Decision Reversal -> Live REVERSED binding disclosure ->
+    //   SemanticIdentity (Confirm -> Reject -> CONTESTED -> SPLIT)!
+    // ------------------------------------------------------------------
+    const corporaResp = await fetch(`${apiOrigin}/api/corpora`)
+    assert.equal(corporaResp.status, 200)
+    const corporaList = await corporaResp.json()
+    const domainCorpus = corporaList.find((c) => c.name === 'Доменный E2E Архив (PG18)')
+    assert.ok(domainCorpus, 'Expected seeded Доменный E2E Архив (PG18)')
+
+    await page.locator('.corpus-selector select').selectOption(domainCorpus.id)
+
+    // Fetch exact proposition & concept coordinates from live PG18 semantic-identity & knowledge-flow APIs
+    const siApiResp = await fetch(`${apiOrigin}/api/corpora/${domainCorpus.id}/semantic-identity`)
+    assert.equal(siApiResp.status, 200)
+    const siApiData = await siApiResp.json()
+    const propMention = siApiData.chronological_mentions[0]
+    assert.ok(propMention, 'Expected proposition mention on domain corpus')
+
+    const kfApiResp = await fetch(`${apiOrigin}/api/corpora/${domainCorpus.id}/knowledge-flow`)
+    assert.equal(kfApiResp.status, 200)
+    const kfApiData = await kfApiResp.json()
+    const reusedEvent = kfApiData.events.find((ev) => ev.event_type === 'REUSED')
+    assert.ok(reusedEvent, 'Expected deterministic REUSED event on domain corpus')
+
+    // 1) Open Исходы: verify temporal_scope & state hash, create manual DECISION via UI form
+    await page.getByRole('button', { name: 'Исходы', exact: true }).click()
+    await page.getByText(/availability: KNOWN · retrospective only/).waitFor({ state: 'visible' })
+    const outcomeHashBefore = await page
+      .locator('.outcome-contract')
+      .getByText(/state hash:/)
+      .textContent()
+    assert.ok(outcomeHashBefore, 'Expected consumption_manifest state hash on OutcomeWorkbench')
+
+    await page.getByLabel('Тип объекта исхода').selectOption('DECISION')
+    await page.getByLabel('Ревьюер объекта').fill('e2e-r1')
+    await page.getByLabel('ID исходной ревизии').fill(propMention.revision_id)
+    await page.getByLabel('Начало спана').fill(String(propMention.start_codepoint))
+    await page.getByLabel('Конец спана').fill(String(propMention.end_codepoint))
+    await page.getByLabel('ID пропозиции объекта').fill(propMention.id)
+    await page.getByLabel('Обоснование создания объекта').fill('E2E manual decision on PG18')
+    await page.getByRole('button', { name: 'Создать объект исхода' }).click()
+
+    const decisionBtn = page.locator('.outcome-list button').filter({ hasText: 'DECISION' }).first()
+    await decisionBtn.waitFor({ state: 'visible' })
+    const outcomeHashAfter = await page
+      .locator('.outcome-contract')
+      .getByText(/state hash:/)
+      .textContent()
+    assert.notEqual(
+      outcomeHashAfter,
+      outcomeHashBefore,
+      'Outcome consumption_manifest state hash MUST change after manual DECISION creation',
+    )
+
+    // Lookup the newly created Decision ID from live API
+    const outApiResp = await fetch(`${apiOrigin}/api/corpora/${domainCorpus.id}/outcomes`)
+    assert.equal(outApiResp.status, 200)
+    const outApiData = await outApiResp.json()
+    const createdDecision = outApiData.objects.find((obj) => obj.object_type === 'DECISION')
+    assert.ok(createdDecision, 'Expected newly created DECISION object in PG18 outcomes API')
+
+    // 2) Open Потоки знаний: verify temporal_scope & state hash, submit EXPOSED + INCORPORATED_INTO_DECISION
+    await page.getByRole('button', { name: 'Потоки знаний', exact: true }).click()
+    await page.getByText(/availability: KNOWN · retrospective only/).waitFor({ state: 'visible' })
+    await page.locator('.knowledge-contract').getByText(/state hash:/).waitFor({ state: 'visible' })
+
+    // Manual EXPOSED event
+    await page.getByLabel('Область объекта').selectOption(reusedEvent.subject_scope)
+    await page.getByLabel('ID упоминания').fill(reusedEvent.subject_id)
+    await page.getByLabel('Ревьюер события').fill('e2e-r1')
+    await page.getByLabel('ID участника события').fill(reusedEvent.actor_id)
+    await page.getByLabel('Обоснование события').fill('E2E concept-specific exposure on PG18')
+    await page.getByRole('button', { name: 'Сохранить событие знания' }).click()
+    await page.locator('.knowledge-event-chain').getByText('EXPOSED').first().waitFor({
+      state: 'visible',
+    })
+
+    // Switch to INCORPORATED_INTO_DECISION (verifying exposure auto-resets to UNKNOWN)
+    await page.getByLabel('Тип события знания').selectOption('INCORPORATED_INTO_DECISION')
+    assert.equal(
+      await page.getByLabel('Уровень exposure').inputValue(),
+      'UNKNOWN',
+      'Switching away from EXPOSED MUST auto-reset exposure_level to UNKNOWN',
+    )
+    await page.getByLabel('Область объекта').selectOption(reusedEvent.subject_scope)
+    await page.getByLabel('ID упоминания').fill(reusedEvent.subject_id)
+    await page.getByLabel('ID ревизии события').fill(reusedEvent.source_revision_id)
+    await page.getByLabel('Начало спана события').fill(String(reusedEvent.source_start_codepoint))
+    await page.getByLabel('Конец спана события').fill(String(reusedEvent.source_end_codepoint))
+    await page.getByLabel('ID решения DOM-03').fill(createdDecision.id)
+    await page.getByLabel('Время события знания').fill('2026-01-02T12:00')
+    await page.getByLabel('Обоснование события').fill('E2E decision incorporation on PG18')
+    await page.getByRole('button', { name: 'Сохранить событие знания' }).click()
+
+    const bindingsSection = page.getByLabel('Decision incorporation bindings')
+    await bindingsSection.waitFor({ state: 'visible' })
+    await bindingsSection.getByText(/at incorporation: reached · current: NOT_REVERSED/).waitFor({
+      state: 'visible',
+    })
+
+    // 3) Reverse the Decision in Исходы via UI -> verify Потоки знаний discloses REVERSED live!
+    await page.getByRole('button', { name: 'Исходы', exact: true }).click()
+    const decisionBtnAgain = page
+      .locator('.outcome-list button')
+      .filter({ hasText: 'DECISION' })
+      .first()
+    await decisionBtnAgain.waitFor({ state: 'visible' })
+    await decisionBtnAgain.click()
+    await page.getByLabel('Reviewer', { exact: true }).fill('e2e-r2')
+    await page
+      .getByRole('region', { name: 'Human outcome review' })
+      .locator('select')
+      .selectOption('reversed')
+    await page.getByLabel('Outcome event time').fill('2026-01-03T12:00')
+    await page.getByLabel('Outcome event evidence').fill('E2E explicit decision reversal')
+    await page.getByRole('button', { name: 'Append reviewed event' }).click()
+    await page.locator('.outcome-history').getByText(/reversed/).waitFor({ state: 'visible' })
+
+    await page.getByRole('button', { name: 'Потоки знаний', exact: true }).click()
+    await page
+      .getByLabel('Decision incorporation bindings')
+      .getByText(/at incorporation: reached · current: REVERSED/)
+      .waitFor({ state: 'visible' })
+
+    // 4) SemanticIdentityWorkbench: Confirm (r1) -> Reject (r2) -> CONTESTED -> inline SPLIT
+    await page.getByRole('button', { name: 'Идентичность', exact: true }).click()
+    await page.getByText(/availability: KNOWN · retrospective only/).waitFor({ state: 'visible' })
+    const nonExactCandidate = page
+      .locator('.semantic-identity-candidates button.identity-candidate')
+      .filter({ hasNotText: 'similarity 1.000' })
+      .first()
+    if ((await nonExactCandidate.count()) > 0) {
+      await nonExactCandidate.click()
+    }
+    await page.getByLabel('Reviewer', { exact: true }).fill('e2e-r1')
+    await page.getByLabel('Semantic relation', { exact: true }).selectOption('SEMANTICALLY_EQUIVALENT')
+    await page.getByRole('button', { name: 'Confirm typed relation' }).click()
+    await page.getByText(/e2e-r1/).waitFor({ state: 'visible' })
+
+    await page.getByLabel('Reviewer', { exact: true }).fill('e2e-r2')
+    await page.getByRole('button', { name: 'Reject', exact: true }).click()
+    await page.getByRole('status').filter({ hasText: /CONTESTED/ }).waitFor({ state: 'visible' })
+    await page.getByText(/status CONTESTED · требуется явное разделение \(SPLIT\)/).waitFor({
+      state: 'visible',
+    })
+
+    const contestedClusterCard = page
+      .locator('.identity-cluster-list article')
+      .filter({ hasText: /status CONTESTED/ })
+      .first()
+    await contestedClusterCard
+      .getByRole('button', { name: 'Разделить / отозвать кластер (SPLIT)' })
+      .click()
+    await page.getByLabel('Обоснование разделения').fill('E2E live PG18 cluster split retraction')
+    await page.getByRole('button', { name: 'Подтвердить SPLIT' }).click()
+    await page.getByText(/SPLIT · 1 members/).first().waitFor({ state: 'visible' })
+
+    console.log('ok 9 - E2E_FLOW_9_OK: domain_operator_split_decision_uptake_incorporation')
+
     assert.deepEqual(server5xx, [], `Unexpected HTTP 5xx responses: ${server5xx.join('; ')}`)
     assert.deepEqual(unexpected4xx, [], `Unexpected HTTP 4xx responses: ${unexpected4xx.join('; ')}`)
     assert.deepEqual(pageErrors, [], `Unexpected uncaught page errors: ${pageErrors.join('; ')}`)
     assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`)
 
     console.log(
-      `E2E_ALL_PASSED: 8/8 flows verified against live FastAPI + PG18 + Chromium (optional /observatory 404s: ${expectedOptional404s.length})`,
+      `E2E_ALL_PASSED: 9/9 flows verified against live FastAPI + PG18 + Chromium (optional /observatory 404s: ${expectedOptional404s.length})`,
     )
   } finally {
     if (browser) await browser.close()

@@ -135,6 +135,16 @@ def _assert_retrieval_identity_round_trip(database_url: str) -> None:
     _alembic(database_url, "upgrade", "head")
     assert _identity_rows(database_url) == first
 
+    engine = create_engine(database_url)
+    metadata = MetaData()
+    candidates = Table("semantic_identity_candidates", metadata, autoload_with=engine)
+    candidate_state_length = getattr(candidates.c.candidate_state.type, "length", None)
+    engine.dispose()
+    assert candidate_state_length is not None and candidate_state_length >= len(
+        "PROVISIONAL_SEMANTIC_NEIGHBORHOOD"
+    )
+    assert candidate_state_length == 48
+
 
 def test_retrieval_snapshot_identity_backfill_stays_honest_across_sqlite_replay(
     tmp_path: Path,

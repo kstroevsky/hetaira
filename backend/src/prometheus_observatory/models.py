@@ -924,7 +924,7 @@ class SemanticIdentityCandidate(Base, Timestamped):
     raw_similarity: Mapped[float | None] = mapped_column(Float)
     calibrated_probability: Mapped[float | None] = mapped_column(Float)
     score_semantics: Mapped[str] = mapped_column(String(120))
-    candidate_state: Mapped[str] = mapped_column(String(32), default="PROVISIONAL")
+    candidate_state: Mapped[str] = mapped_column(String(48), default="PROVISIONAL")
     alternatives: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     __table_args__ = (

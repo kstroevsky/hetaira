@@ -99,7 +99,10 @@ function OutcomeWorkbenchInner({
       if (mountedRef.current) {
         setSelectedRunId('')
       }
-      await queryClient.invalidateQueries({ queryKey: ['outcome-runs', vars.corpusId] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['outcome-runs', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['knowledge-flow', vars.corpusId] }),
+      ])
     },
   })
 
@@ -157,7 +160,10 @@ function OutcomeWorkbenchInner({
         setEventTime('')
         setEventEvidence('')
       }
-      await queryClient.invalidateQueries({ queryKey: ['outcomes', vars.corpusId] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['outcomes', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['knowledge-flow', vars.corpusId] }),
+      ])
     },
   })
 
@@ -182,7 +188,10 @@ function OutcomeWorkbenchInner({
       return vars
     },
     onSuccess: async (vars) => {
-      await queryClient.invalidateQueries({ queryKey: ['outcomes', vars.corpusId] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['outcomes', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['knowledge-flow', vars.corpusId] }),
+      ])
     },
   })
 
@@ -237,7 +246,10 @@ function OutcomeWorkbenchInner({
         setManualPropositionId('')
         setManualEvidence('')
       }
-      await queryClient.invalidateQueries({ queryKey: ['outcomes', vars.corpusId] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['outcomes', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['knowledge-flow', vars.corpusId] }),
+      ])
     },
   })
 
@@ -355,6 +367,22 @@ function OutcomeWorkbenchInner({
         {artifact.state_ordering_policy ? (
           <span>ordering: {artifact.state_ordering_policy}</span>
         ) : null}
+        {artifact.temporal_scope ? (
+          <span>
+            availability: {artifact.temporal_scope.availability_status ?? 'UNKNOWN'} ·{' '}
+            {artifact.temporal_scope.predictive_eligible ? 'predictive' : 'retrospective only'}
+            {artifact.temporal_scope.unknown_reasons?.length
+              ? ` (${artifact.temporal_scope.unknown_reasons.join(', ')})`
+              : ''}
+          </span>
+        ) : null}
+        {artifact.consumption_manifest ? (
+          <span>
+            state hash: {artifact.consumption_manifest.content_hash.slice(0, 12)}… (
+            {artifact.consumption_manifest.event_count} events ·{' '}
+            {artifact.consumption_manifest.episode_goal_count} goals)
+          </span>
+        ) : null}
         {runsQuery.error ? <p role="alert">{String(runsQuery.error)}</p> : null}
         {showActiveRunSelector ? (
           <>
@@ -425,6 +453,7 @@ function OutcomeWorkbenchInner({
                   item.reviewed_outcome_observation.tied_latest_confirmed_statuses?.length
                     ? ` (${item.reviewed_outcome_observation.tied_latest_confirmed_statuses.join(' / ')})`
                     : ''}
+                  {item.availability ? ` · availability ${item.availability.availability_status}` : ''}
                 </small>
               </button>
             ))}
@@ -443,6 +472,16 @@ function OutcomeWorkbenchInner({
                 <strong>{endpointLabel(selectedObject)}</strong>
                 <span>episode {selectedObject.episode_id.slice(0, 8)}…</span>
                 <small>{selectedObject.discovery_basis} · exact source hash {selectedObject.source.exact_text_hash.slice(0, 12)}…</small>
+                {selectedObject.availability ? (
+                  <small>
+                    object availability {selectedObject.availability.availability_status}
+                    {selectedObject.availability.available_at
+                      ? ` · ${formatTime(selectedObject.availability.available_at)}`
+                      : selectedObject.availability.reason
+                        ? ` · ${selectedObject.availability.reason}`
+                        : ''}
+                  </small>
+                ) : null}
                 {selectedObject.reviewed_outcome_observation.state === 'CONFLICTED' ? (
                   <p role="status">
                     CONFLICTED: совпадающая временная метка подтверждённых статусов (
@@ -468,6 +507,16 @@ function OutcomeWorkbenchInner({
                       observed {formatTime(event.observed_at)}
                     </span>
                     <small>{event.producer}</small>
+                    {event.availability ? (
+                      <small>
+                        availability {event.availability.availability_status}
+                        {event.availability.available_at
+                          ? ` · ${formatTime(event.availability.available_at)}`
+                          : event.availability.reason
+                            ? ` · ${event.availability.reason}`
+                            : ''}
+                      </small>
+                    ) : null}
                     <small>
                       {event.source_revision_id
                         ? `source revision ${event.source_revision_id.slice(0, 8)}…`
@@ -605,6 +654,16 @@ function OutcomeWorkbenchInner({
                   <strong>#{item.sequence} · {item.action} {item.goal}</strong>
                   <span>{item.basis}</span>
                   <small>{formatTime(item.occurred_at)}</small>
+                  {item.availability ? (
+                    <small>
+                      availability {item.availability.availability_status}
+                      {item.availability.available_at
+                        ? ` · ${formatTime(item.availability.available_at)}`
+                        : item.availability.reason
+                          ? ` · ${item.availability.reason}`
+                          : ''}
+                    </small>
+                  ) : null}
                 </article>
               ))}
           </div>
