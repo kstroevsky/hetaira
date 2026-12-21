@@ -459,6 +459,7 @@ class OutcomeService:
                 raise ValueError("provisionally inferred episode goal requires explicit evidence")
             review_state = "PROVISIONAL"
 
+        occurred_at = self._aware(occurred_at or self._episode_start(episode.id))
         existing = list(
             self.session.scalars(
                 select(EpisodeGoal)
@@ -466,7 +467,12 @@ class OutcomeService:
                 .order_by(EpisodeGoal.sequence)
             )
         )
-        active_before = self._active_goal_set(existing)
+        prior_by_time = [
+            row
+            for row in existing
+            if self._aware(row.occurred_at) <= occurred_at
+        ]
+        active_before = self._active_goal_set(prior_by_time)
         if action == "END" and goal not in active_before[review_state]:
             raise ValueError(
                 "cannot end an episode goal that is not active at the same review level"
@@ -479,7 +485,6 @@ class OutcomeService:
             "reviewed_at": observed_at.isoformat() if reviewer else None,
             "human_reviewed": basis == "HUMAN_DECLARED",
         }
-        occurred_at = occurred_at or self._episode_start(episode.id)
         payload = {
             "episode_id": episode.id,
             "sequence": sequence,
@@ -597,6 +602,10 @@ class OutcomeService:
             "outcome_vocabulary": {
                 key: list(values) for key, values in OUTCOME_VOCABULARY.items()
             },
+            "state_ordering_policy": (
+                "occurred_at_then_sequence_conflict_on_distinct_status_tie"
+            ),
+            "episode_goal_ordering_policy": "occurred_at_then_sequence",
             "participants": [
                 {"id": row.id, "display_name": row.display_name, "pseudonym": row.pseudonym}
                 for row in participant_rows
@@ -772,6 +781,8 @@ class OutcomeService:
         alternatives: list[dict[str, Any]],
     ) -> OutcomeEvent:
         self._validate_status(item.object_type, status)
+        occurred_at = self._aware(occurred_at)
+        observed_at = self._aware(observed_at)
         sequence = (
             self.session.scalar(
                 select(func.max(OutcomeEvent.sequence)).where(
@@ -962,8 +973,12 @@ class OutcomeService:
             for event in events
             if event.review.get("state") in {"PROVISIONAL", "DISPUTED"}
         ]
-        latest_confirmed = confirmed[-1] if confirmed else None
-        latest_candidate = candidate[-1] if candidate else None
+        latest_confirmed, tied_confirmed, confirmed_tie_conflict = (
+            self._chronological_latest_event(confirmed)
+        )
+        latest_candidate, _tied_candidate, candidate_tie_conflict = (
+            self._chronological_latest_event(candidate)
+        )
         uncertainty = domain_record_uncertainty_input(
             source_object_type="outcome_object",
             source_object_id=item.id,
@@ -1009,12 +1024,36 @@ class OutcomeService:
                 for participant in participants
             ],
             "accepted_status": latest_confirmed.status if latest_confirmed else None,
-            "candidate_status": latest_candidate.status if latest_candidate else None,
-            "reviewed_outcome_observation": {
-                "state": "OBSERVED" if latest_confirmed is not None else "UNKNOWN",
-                "latest_confirmed_event_id": latest_confirmed.id if latest_confirmed else None,
-                "missing_evidence_does_not_imply_status": True,
-            },
+            "candidate_status": (
+                latest_candidate.status
+                if latest_candidate and not candidate_tie_conflict
+                else None
+            ),
+            "reviewed_outcome_observation": (
+                {
+                    "state": "CONFLICTED",
+                    "latest_confirmed_event_id": None,
+                    "tied_latest_confirmed_event_ids": [event.id for event in tied_confirmed],
+                    "tied_latest_confirmed_statuses": sorted(
+                        {event.status for event in tied_confirmed}
+                    ),
+                    "state_ordering_policy": (
+                        "occurred_at_then_sequence_conflict_on_distinct_status_tie"
+                    ),
+                    "missing_evidence_does_not_imply_status": True,
+                }
+                if confirmed_tie_conflict
+                else {
+                    "state": "OBSERVED" if latest_confirmed is not None else "UNKNOWN",
+                    "latest_confirmed_event_id": (
+                        latest_confirmed.id if latest_confirmed else None
+                    ),
+                    "state_ordering_policy": (
+                        "occurred_at_then_sequence_conflict_on_distinct_status_tie"
+                    ),
+                    "missing_evidence_does_not_imply_status": True,
+                }
+            ),
             "disputed_event_ids": [event.id for event in disputed],
             "events": [
                 self._event_payload(event, analysis_run_id=item.discovery_run_id)
@@ -1141,9 +1180,34 @@ class OutcomeService:
         }
 
     @staticmethod
-    def _active_goal_set(rows: list[EpisodeGoal]) -> dict[str, set[str]]:
+    def _aware(value: datetime) -> datetime:
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+    @classmethod
+    def _chronological_latest_event(
+        cls,
+        events: list[OutcomeEvent],
+    ) -> tuple[OutcomeEvent | None, list[OutcomeEvent], bool]:
+        if not events:
+            return None, [], False
+        ordered = sorted(
+            events,
+            key=lambda event: (cls._aware(event.occurred_at), event.sequence, event.id),
+        )
+        latest_at = cls._aware(ordered[-1].occurred_at)
+        tied = [event for event in ordered if cls._aware(event.occurred_at) == latest_at]
+        if len({event.status for event in tied}) > 1:
+            return None, tied, True
+        return ordered[-1], tied, False
+
+    @classmethod
+    def _active_goal_set(cls, rows: list[EpisodeGoal]) -> dict[str, set[str]]:
         active = {"CONFIRMED": set(), "PROVISIONAL": set()}
-        for row in rows:
+        ordered = sorted(
+            rows,
+            key=lambda row: (cls._aware(row.occurred_at), row.sequence, row.id),
+        )
+        for row in ordered:
             state = str(row.review.get("state"))
             if state not in active:
                 continue

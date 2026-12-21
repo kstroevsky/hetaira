@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -498,3 +499,141 @@ def test_outcome_rows_are_immutable(db_session: Session, tmp_path: Path) -> None
 
     membership = db_session.scalar(select(SegmentationMembership))
     assert membership is not None
+
+
+def test_backfilled_outcomes_and_goals_follow_occurred_at_and_disclose_ties(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, service, run_id = _outcome_fixture(db_session, tmp_path)
+    revision = _revision_for_external_id(db_session, "3")
+    proposition = _proposition_for_revision(db_session, revision.id)
+
+    decision = service.create_manual_object(
+        corpus.id,
+        run_id=run_id,
+        object_type="DECISION",
+        source_revision_id=revision.id,
+        start_codepoint=0,
+        end_codepoint=len(revision.text),
+        initial_status="reached",
+        reviewer="reviewer-a",
+        proposition_id=proposition.id,
+    )
+    # Reversal occurs later at 09:05
+    rev_event = service.append_event(
+        decision.id,
+        status="reversed",
+        reviewer="reviewer-b",
+        occurred_at=datetime(2026, 1, 1, 9, 5, tzinfo=UTC),
+        evidence=[{"kind": "human_review_note", "text": "reversed at 09:05"}],
+    )
+    # Backfilled historical reached event at 09:04 (appended AFTER reversal!)
+    service.append_event(
+        decision.id,
+        status="reached",
+        reviewer="reviewer-c",
+        occurred_at=datetime(2026, 1, 1, 9, 4, tzinfo=UTC),
+        evidence=[{"kind": "human_review_note", "text": "backfilled earlier confirmation"}],
+    )
+
+    payload = service.payload(corpus.id, run_id=run_id)
+    dec_payload = next(item for item in payload["objects"] if item["id"] == decision.id)
+    # Append audit order is preserved, while chronological current status stays reversed!
+    assert [ev["sequence"] for ev in dec_payload["events"]] == [1, 2, 3]
+    assert dec_payload["accepted_status"] == "reversed"
+    assert dec_payload["reviewed_outcome_observation"]["state"] == "OBSERVED"
+    assert dec_payload["reviewed_outcome_observation"]["latest_confirmed_event_id"] == rev_event.id
+
+    # Now append a contradicting confirmed event at the EXACT SAME timestamp 09:05 -> tie conflict!
+    service.append_event(
+        decision.id,
+        status="reached",
+        reviewer="reviewer-d",
+        occurred_at=datetime(2026, 1, 1, 9, 5, tzinfo=UTC),
+        evidence=[{"kind": "human_review_note", "text": "contradicting same-timestamp status"}],
+    )
+    tied_payload = service.payload(corpus.id, run_id=run_id)
+    tied_dec = next(item for item in tied_payload["objects"] if item["id"] == decision.id)
+    assert tied_dec["accepted_status"] is None
+    assert tied_dec["reviewed_outcome_observation"]["state"] == "CONFLICTED"
+    assert tied_dec["reviewed_outcome_observation"]["tied_latest_confirmed_statuses"] == [
+        "reached",
+        "reversed",
+    ]
+
+    # Backfilled episode goal: ADD@09:00 -> END@09:05 -> backfilled ADD@09:02 MUST stay ENDED!
+    episode_id = payload["objects"][0]["episode_id"]
+    service.append_episode_goal(
+        episode_id,
+        goal="decision",
+        action="ADD",
+        basis="HUMAN_DECLARED",
+        reviewer="reviewer-a",
+        occurred_at=datetime(2026, 1, 1, 9, 0, tzinfo=UTC),
+    )
+    service.append_episode_goal(
+        episode_id,
+        goal="decision",
+        action="END",
+        basis="HUMAN_DECLARED",
+        reviewer="reviewer-b",
+        occurred_at=datetime(2026, 1, 1, 9, 5, tzinfo=UTC),
+    )
+    service.append_episode_goal(
+        episode_id,
+        goal="decision",
+        action="ADD",
+        basis="HUMAN_DECLARED",
+        reviewer="reviewer-c",
+        occurred_at=datetime(2026, 1, 1, 9, 2, tzinfo=UTC),
+    )
+    goal_payload = service.payload(corpus.id, run_id=run_id)
+    assert "decision" not in goal_payload["active_episode_goals"][episode_id]["human_declared"]
+
+    # Non-UTC offset timestamps normalize cleanly to UTC on SQLite & Postgres alike:
+    # 12:03+03:00 == 09:03+00:00 triggers CONFLICTED tie instead of shifting +3h!
+    tz_plus3 = timezone(timedelta(hours=3))
+    decision2 = service.create_manual_object(
+        corpus.id,
+        run_id=run_id,
+        object_type="DECISION",
+        source_revision_id=revision.id,
+        start_codepoint=0,
+        end_codepoint=len(revision.text),
+        initial_status="reached",
+        reviewer="reviewer-a",
+        occurred_at=datetime(2026, 1, 1, 9, 3, tzinfo=UTC),
+        proposition_id=proposition.id,
+    )
+    service.append_event(
+        decision2.id,
+        status="reversed",
+        reviewer="reviewer-b",
+        occurred_at=datetime(2026, 1, 1, 12, 3, tzinfo=tz_plus3),
+        evidence=[{"kind": "human_review_note", "text": "same UTC instant with +03:00 offset"}],
+    )
+    tz_payload = service.payload(corpus.id, run_id=run_id)
+    tz_dec = next(item for item in tz_payload["objects"] if item["id"] == decision2.id)
+    assert tz_dec["accepted_status"] is None
+    assert tz_dec["reviewed_outcome_observation"]["state"] == "CONFLICTED"
+
+    # Episode goal ADD at 12:00+03:00 (09:00Z) followed by END at 09:05Z succeeds on SQLite!
+    service.append_episode_goal(
+        episode_id,
+        goal="planning",
+        action="ADD",
+        basis="HUMAN_DECLARED",
+        reviewer="reviewer-a",
+        occurred_at=datetime(2026, 1, 1, 12, 0, tzinfo=tz_plus3),
+    )
+    service.append_episode_goal(
+        episode_id,
+        goal="planning",
+        action="END",
+        basis="HUMAN_DECLARED",
+        reviewer="reviewer-b",
+        occurred_at=datetime(2026, 1, 1, 9, 5, tzinfo=UTC),
+    )
+    tz_goal_payload = service.payload(corpus.id, run_id=run_id)
+    assert "planning" not in tz_goal_payload["active_episode_goals"][episode_id]["human_declared"]

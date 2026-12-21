@@ -8,7 +8,7 @@ import unicodedata
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import numpy as np
@@ -58,7 +58,7 @@ from .payload_storage import ImmutablePayloadStorage
 from .validity import provisional_validity_report
 
 ANALYSIS_VERSION = "semantic-identity@0.4.0"
-PROPOSITION_EXACT_KEY_VERSION = "proposition-exact-identity@0.1.0"
+PROPOSITION_EXACT_KEY_VERSION = "proposition-exact-identity@0.2.0"
 CONCEPT_EXACT_KEY_VERSION = "concept-exact-identity@0.1.0"
 CANDIDATE_POLICY_VERSION = "semantic-neighborhood-candidates@0.2.0"
 MAX_PRIOR_PROPOSITIONS = 50
@@ -83,6 +83,8 @@ TEMPORAL_LEMMAS = {
     "сегодня",
     "завтра",
     "вчера",
+    "позавчера",
+    "послезавтра",
     "сейчас",
     "позже",
     "раньше",
@@ -92,6 +94,67 @@ TEMPORAL_LEMMAS = {
     "неделя",
     "месяц",
     "год",
+}
+DEICTIC_DAY_OFFSETS: dict[str, int] = {
+    "позавчера": -2,
+    "позавчерашний": -2,
+    "вчера": -1,
+    "вчерашний": -1,
+    "сегодня": 0,
+    "сегодняшний": 0,
+    "завтра": 1,
+    "завтрашний": 1,
+    "послезавтра": 2,
+    "послезавтрашний": 2,
+}
+UNRESOLVABLE_DEICTIC_TOKENS = {
+    "сейчас",
+    "теперь",
+    "позже",
+    "попозже",
+    "раньше",
+    "пораньше",
+    "потом",
+    "скоро",
+    "вскоре",
+    "недавно",
+    "давеча",
+    "нынче",
+    "ныне",
+    "утром",
+    "днём",
+    "днем",
+    "вечером",
+    "ночью",
+}
+RELATIVE_TIME_MODIFIERS = {
+    "прошлый",
+    "прошлое",
+    "следующий",
+    "текущий",
+    "будущий",
+    "будущее",
+    "минувший",
+    "грядущий",
+    "этот",
+    "этом",
+    "этого",
+    "этим",
+    "этой",
+    "тот",
+    "назад",
+    "через",
+}
+RELATIVE_TIME_UNITS = {
+    "неделя",
+    "месяц",
+    "год",
+    "день",
+    "утро",
+    "вечер",
+    "ночь",
+    "квартал",
+    "сезон",
 }
 
 
@@ -274,21 +337,40 @@ class SemanticIdentityService:
             "resource_preflight": resource_preflight,
         }
         fingerprint = _canonical_hash({"snapshot_id": snapshot.id, **configuration})
-        existing = next(
-            (
-                run
-                for run in self.session.scalars(
-                    select(AnalysisRun).where(
-                        AnalysisRun.snapshot_id == snapshot.id,
-                        AnalysisRun.run_type == "semantic-identity",
-                    )
+        matching_runs = [
+            run
+            for run in self.session.scalars(
+                select(AnalysisRun)
+                .where(
+                    AnalysisRun.snapshot_id == snapshot.id,
+                    AnalysisRun.run_type == "semantic-identity",
                 )
-                if run.configuration.get("fingerprint") == fingerprint
-            ),
+                .order_by(
+                    AnalysisRun.completed_at.desc(),
+                    AnalysisRun.created_at.desc(),
+                    AnalysisRun.id.desc(),
+                )
+            )
+            if run.configuration.get("fingerprint") == fingerprint
+        ]
+        completed_existing = next(
+            (run for run in matching_runs if run.status == "completed"),
             None,
         )
-        if existing is not None:
-            return existing
+        if completed_existing is not None:
+            return completed_existing
+        running_existing = next(
+            (run for run in matching_runs if run.status == "running"),
+            None,
+        )
+        if running_existing is not None:
+            raise ValueError(
+                "semantic identity run is already in progress for this snapshot and configuration"
+            )
+        failed_attempts = sorted(
+            [run for run in matching_runs if run.status == "failed"],
+            key=lambda run: (utc(run.started_at or run.created_at), run.id),
+        )
         computed_at = datetime.now(UTC)
         temporal_scope = self._temporal_scope(
             source_availability,
@@ -305,6 +387,8 @@ class SemanticIdentityService:
                 **configuration,
                 "fingerprint": fingerprint,
                 "temporal_scope": temporal_scope,
+                "attempt_number": len(failed_attempts) + 1,
+                "recovered_from_failed_run_ids": [item.id for item in failed_attempts],
             },
             started_at=computed_at,
         )
@@ -1230,11 +1314,56 @@ class SemanticIdentityService:
             for modal in features.get("modals", [])
             if modal.get("token_id") in token_ids
         ]
-        temporal = [
-            self._token_signature(token)
-            for token in tokens
-            if token.get("lemma") in TEMPORAL_LEMMAS or TIME.fullmatch(str(token.get("text", "")))
-        ]
+        message: Message = item["message"]
+        local_date, date_resolution_status = self._resolve_message_local_date(message)
+        span_lemmas = {str(token.get("lemma") or "").casefold() for token in tokens}
+        span_surfaces = {str(token.get("text") or "").casefold() for token in tokens}
+        has_relative_modifier = bool(
+            (span_lemmas | span_surfaces) & RELATIVE_TIME_MODIFIERS
+        )
+        temporal: list[dict[str, Any]] = []
+        for token in tokens:
+            lemma = str(token.get("lemma") or "").casefold()
+            text_val = str(token.get("text") or "")
+            surface = text_val.casefold()
+            day_offset_key = (
+                lemma
+                if lemma in DEICTIC_DAY_OFFSETS
+                else (surface if surface in DEICTIC_DAY_OFFSETS else None)
+            )
+            is_unresolvable_deictic = (
+                lemma in UNRESOLVABLE_DEICTIC_TOKENS
+                or surface in UNRESOLVABLE_DEICTIC_TOKENS
+            )
+            is_relative_unit = has_relative_modifier and (
+                lemma in RELATIVE_TIME_UNITS or surface in RELATIVE_TIME_UNITS
+            )
+            if (
+                day_offset_key is None
+                and not is_unresolvable_deictic
+                and not is_relative_unit
+                and lemma not in TEMPORAL_LEMMAS
+                and not TIME.fullmatch(text_val)
+            ):
+                continue
+            sig = self._token_signature(token)
+            if sig is None:
+                continue
+            if day_offset_key is not None:
+                if local_date is not None:
+                    sig["resolved_reference_date"] = (
+                        local_date + timedelta(days=DEICTIC_DAY_OFFSETS[day_offset_key])
+                    ).isoformat()
+                    sig["deictic_resolution_status"] = date_resolution_status
+                else:
+                    sig["resolved_reference_date"] = None
+                    sig["deictic_resolution_status"] = "unresolved_unknown_timezone"
+                    unresolved.append("unresolved_deictic_time_unknown_timezone")
+            elif is_unresolvable_deictic or is_relative_unit:
+                sig["resolved_reference_date"] = None
+                sig["deictic_resolution_status"] = "unresolved_relative_time"
+                unresolved.append("unresolved_deictic_time")
+            temporal.append(sig)
         if parser:
             temporal.extend(
                 {
@@ -2694,6 +2823,21 @@ class SemanticIdentityService:
             return None
         value = float(np.dot(left, right) / denominator)
         return max(-1.0, min(1.0, value)) if math.isfinite(value) else None
+
+    @staticmethod
+    def _resolve_message_local_date(message: Message) -> tuple[date | None, str]:
+        if message.source_timezone_assumption is not None:
+            return None, "unknown_timezone"
+        raw_local = (message.source_local_timestamp or "").strip()
+        if not raw_local or float(message.resolution_confidence or 0.0) < 1.0:
+            return None, "unknown_timezone"
+        try:
+            parsed = datetime.fromisoformat(raw_local.replace("Z", "+00:00"))
+        except ValueError:
+            return None, "unknown_timezone"
+        if parsed.tzinfo is None:
+            return None, "unknown_timezone"
+        return parsed.date(), "resolved_from_source_local_date"
 
     @staticmethod
     def _token_signature(token: dict[str, Any] | None) -> dict[str, Any] | None:

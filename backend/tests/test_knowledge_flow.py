@@ -845,3 +845,217 @@ def test_old_knowledge_run_replays_pinned_identity_after_cluster_revision(
     assert first_payload["dependencies"]["semantic_identity_state_hash"] != refreshed[
         "dependencies"
     ]["semantic_identity_state_hash"]
+
+
+def test_later_snapshot_reply_does_not_leak_into_older_knowledge_run_exposure(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, _identity_service, service, _identity_run_id, run_id = _knowledge_fixture(
+        db_session, tmp_path
+    )
+    before = service.payload(corpus.id, run_id=run_id)
+    before_exposure_count = len(before["exposure_evidence"])
+    before_summary = next(
+        item
+        for item in before["uptake_summaries"]
+        if item["identity_reference"]["scope"] == "PROPOSITION"
+    )
+    before_unknown = next(
+        row for row in before_summary["strata"] if row["exposure_level"] == "UNKNOWN"
+    )
+
+    # Import a later snapshot S2 adding a brand-new participant's Jan 2 reply to old message #2
+    s2_messages = [
+        {
+            "id": 1,
+            "type": "message",
+            "date": "2026-01-01T08:59:00+00:00",
+            "from": "Карла",
+            "from_id": "carla",
+            "text": "Доброе утро.",
+        },
+        {
+            "id": 2,
+            "type": "message",
+            "date": "2026-01-01T09:00:00+00:00",
+            "from": "Анна",
+            "from_id": "anna",
+            "text": "Красный план нужен сегодня.",
+        },
+        {
+            "id": 3,
+            "type": "message",
+            "date": "2026-01-01T09:01:00+00:00",
+            "from": "Борис",
+            "from_id": "boris",
+            "reply_to_message_id": 2,
+            "text": "Понял.",
+        },
+        {
+            "id": 4,
+            "type": "message",
+            "date": "2026-01-01T09:02:00+00:00",
+            "from": "Борис",
+            "from_id": "boris",
+            "text": "Красный план нужен сегодня.",
+        },
+        {
+            "id": 5,
+            "type": "message",
+            "date": "2026-01-01T09:03:00+00:00",
+            "from": "Карла",
+            "from_id": "carla",
+            "text": "Продолжаем.",
+        },
+        {
+            "id": 6,
+            "type": "message",
+            "date": "2026-01-01T09:04:00+00:00",
+            "from": "Борис",
+            "from_id": "boris",
+            "text": "Красный план нужен сегодня.",
+        },
+        {
+            "id": 7,
+            "type": "message",
+            "date": "2026-01-01T09:05:00+00:00",
+            "from": "Карла",
+            "from_id": "carla",
+            "text": "Красный план нужен сегодня.",
+        },
+        {
+            "id": 8,
+            "type": "message",
+            "date": "2026-01-01T09:06:00+00:00",
+            "from": "Дмитрий",
+            "from_id": "dmitry",
+            "text": "Красный план нужен сегодня.",
+        },
+        {
+            "id": 9,
+            "type": "message",
+            "date": "2026-01-02T10:00:00+00:00",
+            "from": "Елена",
+            "from_id": "elena",
+            "reply_to_message_id": 2,
+            "text": "Увидела это сообщение на следующий день.",
+        },
+    ]
+    s2_path = tmp_path / "knowledge-flow-fixture-s2.json"
+    s2_path.write_text(
+        json.dumps(
+            {
+                "id": "knowledge-flow-fixture",
+                "name": "knowledge-flow-fixture",
+                "messages": s2_messages,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    with s2_path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus,
+        stored,
+        s2_path.name,
+        "application/json",
+        "telegram",
+    )
+
+    after = service.payload(corpus.id, run_id=run_id)
+    after_summary = next(
+        item
+        for item in after["uptake_summaries"]
+        if item["identity_reference"]["scope"] == "PROPOSITION"
+    )
+    after_unknown = next(
+        row for row in after_summary["strata"] if row["exposure_level"] == "UNKNOWN"
+    )
+    assert len(after["exposure_evidence"]) == before_exposure_count
+    assert after_unknown == before_unknown
+
+
+def test_manual_confirmation_on_existing_reused_span_does_not_inflate_repeat_uptake(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, _identity_service, service, _identity_run_id, run_id = _knowledge_fixture(
+        db_session, tmp_path
+    )
+    before = service.payload(corpus.id, run_id=run_id)
+    reused = next(
+        item
+        for item in before["events"]
+        if item["event_type"] == "REUSED"
+        and item["subject_scope"] == "PROPOSITION_MENTION"
+    )
+    before_summary = next(
+        item
+        for item in before["uptake_summaries"]
+        if item["identity_reference"]["scope"] == "PROPOSITION"
+    )
+    before_strata = {
+        row["exposure_level"]: (row["denominator"], row["first_uptake"], row["repeat_uptake"])
+        for row in before_summary["strata"]
+    }
+
+    service.create_manual_event(
+        corpus.id,
+        run_id=run_id,
+        event_type="REUSED",
+        subject_scope="PROPOSITION_MENTION",
+        subject_id=reused["subject_id"],
+        actor_id=reused["actor_id"],
+        source_revision_id=reused["source_revision_id"],
+        source_start_codepoint=reused["source_start_codepoint"],
+        source_end_codepoint=reused["source_end_codepoint"],
+        reviewer="reviewer-a",
+        review_state="CONFIRMED",
+        evidence=[{"kind": "human_review_note", "text": "confirmed existing reuse span"}],
+    )
+
+    after = service.payload(corpus.id, run_id=run_id)
+    after_summary = next(
+        item
+        for item in after["uptake_summaries"]
+        if item["identity_reference"]["scope"] == "PROPOSITION"
+    )
+    after_strata = {
+        row["exposure_level"]: (row["denominator"], row["first_uptake"], row["repeat_uptake"])
+        for row in after_summary["strata"]
+    }
+    assert after_strata == before_strata
+
+    # Rejecting an existing deterministic REUSED span suppresses that provisional uptake
+    service.create_manual_event(
+        corpus.id,
+        run_id=run_id,
+        event_type="REUSED",
+        subject_scope="PROPOSITION_MENTION",
+        subject_id=reused["subject_id"],
+        actor_id=reused["actor_id"],
+        source_revision_id=reused["source_revision_id"],
+        source_start_codepoint=reused["source_start_codepoint"],
+        source_end_codepoint=reused["source_end_codepoint"],
+        reviewer="reviewer-b",
+        review_state="REJECTED",
+        evidence=[{"kind": "human_review_note", "text": "false positive deterministic reuse"}],
+    )
+    rejected_after = service.payload(corpus.id, run_id=run_id)
+    rejected_summary = next(
+        item
+        for item in rejected_after["uptake_summaries"]
+        if item["identity_reference"]["scope"] == "PROPOSITION"
+    )
+    rejected_unknown = next(
+        row for row in rejected_summary["strata"] if row["exposure_level"] == "UNKNOWN"
+    )
+    before_unknown = next(
+        row for row in before_summary["strata"] if row["exposure_level"] == "UNKNOWN"
+    )
+    assert (
+        rejected_unknown["first_uptake"] + rejected_unknown["repeat_uptake"]
+        < before_unknown["first_uptake"] + before_unknown["repeat_uptake"]
+    )

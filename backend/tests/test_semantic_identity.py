@@ -11,11 +11,13 @@ from sqlalchemy.orm import Session
 from prometheus_observatory.config import get_settings
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.models import (
+    AnalysisRun,
     Annotation,
     ConceptCluster,
     ConceptClusterMembership,
     ConceptMention,
     Corpus,
+    Message,
     MessageRevision,
     PropositionCluster,
     PropositionClusterMembership,
@@ -608,3 +610,256 @@ def test_original_proposition_mentions_are_immutable(
 
     with pytest.raises(ValueError, match="PropositionMention is immutable"):
         db_session.flush()
+
+
+def test_failed_semantic_identity_build_recovers_on_retry_and_preserves_failed_attempt(
+    db_session: Session,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    corpus = _import_identity_fixture(db_session, tmp_path)
+    service = SemanticIdentityService(db_session)
+
+    def _boom(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("injected transient candidate stage failure")
+
+    monkeypatch.setattr(SemanticIdentityService, "_commit_candidate_neighborhoods", _boom)
+    with pytest.raises(RuntimeError, match="injected transient candidate stage failure"):
+        service.create(corpus.id)
+
+    failed_runs = list(
+        db_session.scalars(
+            select(AnalysisRun).where(
+                AnalysisRun.run_type == "semantic-identity",
+                AnalysisRun.status == "failed",
+            )
+        )
+    )
+    assert len(failed_runs) == 1
+    failed_run_id = failed_runs[0].id
+
+    monkeypatch.undo()
+    recovered = service.create(corpus.id)
+    assert recovered.status == "completed"
+    assert recovered.id != failed_run_id
+    assert recovered.configuration["attempt_number"] == 2
+    assert recovered.configuration["recovered_from_failed_run_ids"] == [failed_run_id]
+
+    # Failed-attempt provenance remains preserved intact in DB; subsequent call reuses completed run
+    failed_row = db_session.get(AnalysisRun, failed_run_id)
+    assert failed_row is not None
+    assert failed_row.status == "failed"
+    reused = service.create(corpus.id)
+    assert reused.id == recovered.id
+
+
+def test_relative_deictic_time_resolves_local_date_separates_days_and_abstains_on_unknown_tz(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    get_settings().object_store = tmp_path / "analysis-objects"
+    payload = {
+        "id": "deictic-time-chat",
+        "name": "Deictic time fixture",
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T09:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Красный план нужен сегодня.",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-01-01T15:00:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Красный план нужен сегодня.",
+            },
+            {
+                "id": 3,
+                "type": "message",
+                "date": "2026-01-02T09:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Красный план нужен сегодня.",
+            },
+            {
+                "id": 4,
+                "type": "message",
+                "date": "2026-01-01T09:30:00",
+                "from": "Вера",
+                "from_id": "vera",
+                "text": "Красный план нужен сегодня.",
+            },
+            {
+                "id": 5,
+                "type": "message",
+                "date": "2026-01-01T10:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Красный план нужен сейчас.",
+            },
+            {
+                "id": 6,
+                "type": "message",
+                "date": "2026-01-01T10:05:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Красный план нужен позже.",
+            },
+            {
+                "id": 7,
+                "type": "message",
+                "date": "2026-01-02T10:05:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Красный план нужен раньше.",
+            },
+            {
+                "id": 8,
+                "type": "message",
+                "date": "2026-01-01T10:10:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Красный план нужен на следующей неделе.",
+            },
+            {
+                "id": 9,
+                "type": "message",
+                "date": "2026-01-02T10:15:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Вчерашний красный план нужен.",
+            },
+            {
+                "id": 10,
+                "type": "message",
+                "date": "2026-01-03T10:15:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Вчерашний красный план нужен.",
+            },
+            {
+                "id": 11,
+                "type": "message",
+                "date": "2026-01-01T10:20:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Красный план нужен утром.",
+            },
+            {
+                "id": 12,
+                "type": "message",
+                "date": "2025-12-31T10:25:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Красный план нужен в будущем году.",
+            },
+            {
+                "id": 13,
+                "type": "message",
+                "date": "2026-01-01T10:25:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Красный план нужен с прошлого года.",
+            },
+            {
+                "id": 14,
+                "type": "message",
+                "date": "2026-01-01T10:30:00+00:00",
+                "from": "Вера",
+                "from_id": "vera",
+                "text": "Красный план нужен через неделю.",
+            },
+        ],
+    }
+    path = tmp_path / "deictic-time.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    corpus = Corpus(name="Deictic", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus,
+        stored,
+        path.name,
+        "application/json",
+        "telegram",
+    )
+
+    service = SemanticIdentityService(db_session)
+    run = service.create(corpus.id)
+    result = service.payload(corpus.id, run_id=run.id)
+
+    ext_by_msg_id = {
+        row.id: row.external_id
+        for row in db_session.scalars(select(MessageRevision.message_id))
+        for row in [db_session.get(Message, row)]
+        if row is not None
+    }
+    by_ext = {
+        ext_by_msg_id[item["message_id"]]: item
+        for item in result["proposition_mentions"]
+        if item["message_id"] in ext_by_msg_id
+    }
+
+    # Same-day Jan 1 repetition shares exact key and cluster with resolved_reference_date=2026-01-01
+    assert by_ext["1"]["exact_identity"]["status"] == "available"
+    assert by_ext["2"]["exact_identity"]["status"] == "available"
+    assert by_ext["1"]["exact_identity"]["identity_key"] == (
+        by_ext["2"]["exact_identity"]["identity_key"]
+    )
+    assert by_ext["1"]["identity_reference"]["cluster_id"] == (
+        by_ext["2"]["identity_reference"]["cluster_id"]
+    )
+
+    # Different-day Jan 2 utterance has resolved_reference_date=2026-01-02 -> distinct exact key!
+    assert by_ext["3"]["exact_identity"]["status"] == "available"
+    assert by_ext["3"]["exact_identity"]["identity_key"] != (
+        by_ext["1"]["exact_identity"]["identity_key"]
+    )
+    assert by_ext["3"]["identity_reference"]["cluster_id"] != (
+        by_ext["1"]["identity_reference"]["cluster_id"]
+    )
+
+    # Unknown-timezone naive timestamp -> abstains on deictic "сегодня"
+    assert by_ext["4"]["exact_identity"]["status"] == "unavailable"
+    assert by_ext["4"]["exact_identity"]["identity_key"] is None
+    assert "unresolved_deictic_time_unknown_timezone" in (
+        by_ext["4"]["exact_identity"]["unavailable_reasons"]
+    )
+
+    # Unresolvable relative temporal deictics ("сейчас", "позже", "раньше",
+    # "на следующей неделе", "утром", "в будущем году", "с прошлого года", "через неделю")
+    # abstain rather than collapsing across dates
+    for ext_id in ("5", "6", "7", "8", "11", "12", "13", "14"):
+        assert by_ext[ext_id]["exact_identity"]["status"] == "unavailable"
+        assert by_ext[ext_id]["exact_identity"]["identity_key"] is None
+        assert "unresolved_deictic_time" in by_ext[ext_id]["exact_identity"]["unavailable_reasons"]
+
+    # Deictic day adjectives ("вчерашний") bind resolved local reference date & separate days
+    assert by_ext["9"]["exact_identity"]["status"] == "available"
+    assert by_ext["10"]["exact_identity"]["status"] == "available"
+    assert by_ext["9"]["exact_identity"]["identity_key"] != (
+        by_ext["10"]["exact_identity"]["identity_key"]
+    )
+
+
+def test_running_semantic_identity_run_blocks_duplicate_concurrent_attempt(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus = _import_identity_fixture(db_session, tmp_path)
+    service = SemanticIdentityService(db_session)
+    completed = service.create(corpus.id)
+    # Mark the existing run as still running to verify active-task conflict protection
+    completed.status = "running"
+    completed.completed_at = None
+    db_session.commit()
+
+    with pytest.raises(ValueError, match="already in progress"):
+        service.create(corpus.id)

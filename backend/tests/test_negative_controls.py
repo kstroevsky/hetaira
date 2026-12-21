@@ -19,6 +19,7 @@ from prometheus_observatory.models import (
     Message,
     MessageRevision,
     Participant,
+    PropositionCluster,
     SegmentationRun,
     new_id,
     now_utc,
@@ -798,3 +799,697 @@ def test_missing_topic_and_timing_estimators_remain_explicitly_unavailable(
         "fitted_point_process_timing_model_not_available"
     )
     assert timing.payload["control_outcome"] == "unavailable"
+
+
+def test_stance_temporal_reversal_excludes_incompatible_revised_cluster_version(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, snapshot, population, store, knowledge_run, _concept_a, _concept_b = (
+        _knowledge_control_context(db_session, tmp_path)
+    )
+    boris = db_session.scalar(
+        select(Participant).where(
+            Participant.corpus_id == corpus.id,
+            Participant.display_name == "Борис",
+        )
+    )
+    assert boris is not None
+    message2, _revision2 = _message(db_session, "2")
+    message3, revision3 = _message(db_session, "3")
+    identity_run_id = knowledge_run.configuration["semantic_identity_run_id"]
+
+    cluster_v1 = PropositionCluster(
+        id=new_id(),
+        run_id=identity_run_id,
+        cluster_key="prop-key-rev-test",
+        version=1,
+        predecessor_ids=[],
+        decision_type="CREATE",
+        identity_level="EXACT_IDENTITY",
+        identity_key_version="proposition-exact-identity@0.2.0",
+        status="RECORDED",
+        content_hash=_event_hash("cluster-v1"),
+    )
+    db_session.add(cluster_v1)
+    db_session.flush()
+
+    stance_run = _completed_run(
+        db_session,
+        snapshot,
+        "stance-trajectories",
+        configuration={
+            "analysis_version": "stance-trajectories@0.3.0",
+            "semantic_identity_run_id": identity_run_id,
+        },
+    )
+    stance_artifact = AnalyticalArtifact(
+        id=new_id(),
+        corpus_id=corpus.id,
+        snapshot_id=snapshot.id,
+        run_id=stance_run.id,
+        artifact_type="stance-trajectories",
+        analysis_version="stance-trajectories@0.3.0",
+        fingerprint=_event_hash("stance-artifact-v1"),
+        content_hash=_event_hash("stance-content-v1"),
+        payload={
+            "stance_events": [
+                {
+                    "id": "stance:fixture:v1",
+                    "holder_id": boris.id,
+                    "occurred_at": message2.resolved_timestamp.isoformat(),
+                    "source_message_id": message2.id,
+                    "position": "SUPPORT",
+                    "speaker_position_eligible": True,
+                    "target": {
+                        "identity_reference": {
+                            "cluster_id": cluster_v1.id,
+                            "cluster_version": 1,
+                            "identity_level": "EXACT_IDENTITY",
+                        }
+                    },
+                }
+            ]
+        },
+        validity_report=None,
+    )
+    db_session.add(stance_artifact)
+    db_session.flush()
+
+    # Revise cluster_v1 -> cluster_v2 under the SAME semantic_identity_run_id
+    cluster_v2 = PropositionCluster(
+        id=new_id(),
+        run_id=identity_run_id,
+        cluster_key="prop-key-rev-test",
+        version=2,
+        predecessor_ids=[cluster_v1.id],
+        decision_type="REVISE",
+        identity_level="EXACT_IDENTITY",
+        identity_key_version="proposition-exact-identity@0.2.0",
+        status="RECORDED",
+        content_hash=_event_hash("cluster-v2"),
+    )
+    db_session.add(cluster_v2)
+    db_session.flush()
+
+    # Record exposure referencing revised cluster_v2 while stance artifact remains frozen on v1
+    exposure_v2 = KnowledgeEvent(
+        id=new_id(),
+        corpus_id=corpus.id,
+        snapshot_id=snapshot.id,
+        analysis_run_id=knowledge_run.id,
+        semantic_identity_run_id=identity_run_id,
+        segmentation_run_id=knowledge_run.configuration["segmentation_run_id"],
+        event_type="EXPOSED",
+        subject_scope="PROPOSITION_MENTION",
+        subject_id=new_id(),
+        identity_reference={
+            "scope": "PROPOSITION",
+            "cluster_id": cluster_v2.id,
+            "cluster_version": 2,
+            "identity_level": "EXACT_IDENTITY",
+        },
+        actor_id=boris.id,
+        source_participant_id=None,
+        recipient_id=None,
+        source_message_id=message3.id,
+        source_revision_id=revision3.id,
+        source_start_codepoint=0,
+        source_end_codepoint=7,
+        decision_outcome_object_id=None,
+        event_at=message3.resolved_timestamp,
+        observed_at=datetime(2026, 1, 2, tzinfo=UTC),
+        exposure_level="OBSERVED",
+        exposure_basis={"kind": "CONCEPT_SPECIFIC_EXPOSURE"},
+        uncertainty={},
+        producer="fixture",
+        review={"state": "CONFIRMED"},
+        evidence=[{"kind": "CONCEPT_SPECIFIC_EXPOSURE"}],
+        alternatives=[],
+        content_hash=_event_hash("proposition-exposure-v2"),
+    )
+    db_session.add(exposure_v2)
+    db_session.commit()
+
+    result = NegativeControlService(db_session, population_store=store).execute(
+        corpus.id,
+        baseline_run_id=stance_run.id,
+        population_manifest_id=population.id,
+        control_type="temporal_reversal",
+        parameters={"exposure_run_id": knowledge_run.id},
+    )
+    measurement = result.payload["measurement"]
+    assert measurement["status"] == "unavailable"
+    assert measurement["reason"] == "incompatible_identity_versions_between_stance_and_exposure"
+    assert measurement["denominator"] == 0
+    assert measurement["effect_value"] is None
+    assert measurement["unmatched_identity_version_count"] == 1
+    assert measurement["unmatched_identity_version_exclusions"][0]["reason"] == (
+        "stance_artifact_targets_different_cluster_version"
+    )
+
+
+def test_stance_temporal_reversal_preserves_legitimate_zero_effect_on_compatible_cluster(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, snapshot, population, store, knowledge_run, _concept_a, _concept_b = (
+        _knowledge_control_context(db_session, tmp_path)
+    )
+    anna = db_session.scalar(
+        select(Participant).where(
+            Participant.corpus_id == corpus.id,
+            Participant.display_name == "Анна",
+        )
+    )
+    boris = db_session.scalar(
+        select(Participant).where(
+            Participant.corpus_id == corpus.id,
+            Participant.display_name == "Борис",
+        )
+    )
+    assert anna is not None and boris is not None
+    message2, _revision2 = _message(db_session, "2")
+    message3, revision3 = _message(db_session, "3")
+    identity_run_id = knowledge_run.configuration["semantic_identity_run_id"]
+
+    cluster_v1 = PropositionCluster(
+        id=new_id(),
+        run_id=identity_run_id,
+        cluster_key="prop-key-compatible",
+        version=1,
+        predecessor_ids=[],
+        decision_type="CREATE",
+        identity_level="EXACT_IDENTITY",
+        identity_key_version="proposition-exact-identity@0.2.0",
+        status="RECORDED",
+        content_hash=_event_hash("cluster-compat-v1"),
+    )
+    db_session.add(cluster_v1)
+    db_session.flush()
+
+    stance_run = _completed_run(
+        db_session,
+        snapshot,
+        "stance-trajectories",
+        configuration={
+            "analysis_version": "stance-trajectories@0.3.0",
+            "semantic_identity_run_id": identity_run_id,
+        },
+    )
+    # Stance artifact targets cluster_v1 (for Anna only); Boris has no prior stance on cluster_v1
+    stance_artifact = AnalyticalArtifact(
+        id=new_id(),
+        corpus_id=corpus.id,
+        snapshot_id=snapshot.id,
+        run_id=stance_run.id,
+        artifact_type="stance-trajectories",
+        analysis_version="stance-trajectories@0.3.0",
+        fingerprint=_event_hash("stance-artifact-compat-v1"),
+        content_hash=_event_hash("stance-content-compat-v1"),
+        payload={
+            "stance_events": [
+                {
+                    "id": "stance:compat:anna",
+                    "holder_id": anna.id,
+                    "occurred_at": message2.resolved_timestamp.isoformat(),
+                    "source_message_id": message2.id,
+                    "position": "SUPPORT",
+                    "speaker_position_eligible": True,
+                    "target": {
+                        "identity_reference": {
+                            "cluster_id": cluster_v1.id,
+                            "cluster_version": 1,
+                            "identity_level": "EXACT_IDENTITY",
+                        }
+                    },
+                }
+            ]
+        },
+        validity_report=None,
+    )
+    db_session.add(stance_artifact)
+    exposure_boris = KnowledgeEvent(
+        id=new_id(),
+        corpus_id=corpus.id,
+        snapshot_id=snapshot.id,
+        analysis_run_id=knowledge_run.id,
+        semantic_identity_run_id=identity_run_id,
+        segmentation_run_id=knowledge_run.configuration["segmentation_run_id"],
+        event_type="EXPOSED",
+        subject_scope="PROPOSITION_MENTION",
+        subject_id=new_id(),
+        identity_reference={
+            "scope": "PROPOSITION",
+            "cluster_id": cluster_v1.id,
+            "cluster_version": 1,
+            "identity_level": "EXACT_IDENTITY",
+        },
+        actor_id=boris.id,
+        source_participant_id=None,
+        recipient_id=None,
+        source_message_id=message3.id,
+        source_revision_id=revision3.id,
+        source_start_codepoint=0,
+        source_end_codepoint=7,
+        decision_outcome_object_id=None,
+        event_at=message3.resolved_timestamp,
+        observed_at=datetime(2026, 1, 2, tzinfo=UTC),
+        exposure_level="OBSERVED",
+        exposure_basis={"kind": "CONCEPT_SPECIFIC_EXPOSURE"},
+        uncertainty={},
+        producer="fixture",
+        review={"state": "CONFIRMED"},
+        evidence=[{"kind": "CONCEPT_SPECIFIC_EXPOSURE"}],
+        alternatives=[],
+        content_hash=_event_hash("proposition-exposure-compat-boris"),
+    )
+    db_session.add(exposure_boris)
+    db_session.commit()
+
+    result = NegativeControlService(db_session, population_store=store).execute(
+        corpus.id,
+        baseline_run_id=stance_run.id,
+        population_manifest_id=population.id,
+        control_type="temporal_reversal",
+        parameters={"exposure_run_id": knowledge_run.id},
+    )
+    measurement = result.payload["measurement"]
+    assert measurement["status"] == "available"
+    assert measurement["denominator"] == 1
+    assert measurement["prior_stance_count"] == 0
+    assert measurement["effect_value"] == 0.0
+    assert measurement["unmatched_identity_version_count"] == 0
+
+
+def test_stance_temporal_reversal_ignores_epistemic_events_and_blocks_merge_and_multihop_split(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, snapshot, population, store, knowledge_run, _concept_a, _concept_b = (
+        _knowledge_control_context(db_session, tmp_path)
+    )
+    boris = db_session.scalar(
+        select(Participant).where(
+            Participant.corpus_id == corpus.id,
+            Participant.display_name == "Борис",
+        )
+    )
+    assert boris is not None
+    message2, _revision2 = _message(db_session, "2")
+    message3, revision3 = _message(db_session, "3")
+    identity_run_id = knowledge_run.configuration["semantic_identity_run_id"]
+
+    # 1. Epistemic-only artifact MUST NOT count epistemic_events as prior stances!
+    cluster_ep = PropositionCluster(
+        id=new_id(),
+        run_id=identity_run_id,
+        cluster_key="prop-key-epistemic-only",
+        version=1,
+        predecessor_ids=[],
+        decision_type="CREATE",
+        identity_level="EXACT_IDENTITY",
+        identity_key_version="proposition-exact-identity@0.2.0",
+        status="RECORDED",
+        content_hash=_event_hash("cluster-ep"),
+    )
+    db_session.add(cluster_ep)
+    db_session.flush()
+    stance_ep = _completed_run(
+        db_session,
+        snapshot,
+        "stance-trajectories",
+        configuration={
+            "analysis_version": "stance-trajectories@0.3.0",
+            "semantic_identity_run_id": identity_run_id,
+        },
+    )
+    db_session.add(
+        AnalyticalArtifact(
+            id=new_id(),
+            corpus_id=corpus.id,
+            snapshot_id=snapshot.id,
+            run_id=stance_ep.id,
+            artifact_type="stance-trajectories",
+            analysis_version="stance-trajectories@0.3.0",
+            fingerprint=_event_hash("stance-ep-only"),
+            content_hash=_event_hash("stance-ep-only-content"),
+            payload={
+                "stance_events": [],
+                "epistemic_events": [
+                    {
+                        "id": "epistemic:fixture:1",
+                        "holder_id": boris.id,
+                        "occurred_at": message2.resolved_timestamp.isoformat(),
+                        "source_message_id": message2.id,
+                        "speaker_position_eligible": True,
+                        "target": {
+                            "identity_reference": {
+                                "cluster_id": cluster_ep.id,
+                                "cluster_version": 1,
+                                "identity_level": "EXACT_IDENTITY",
+                            }
+                        },
+                    }
+                ],
+            },
+            validity_report=None,
+        )
+    )
+    db_session.add(
+        KnowledgeEvent(
+            id=new_id(),
+            corpus_id=corpus.id,
+            snapshot_id=snapshot.id,
+            analysis_run_id=knowledge_run.id,
+            semantic_identity_run_id=identity_run_id,
+            segmentation_run_id=knowledge_run.configuration["segmentation_run_id"],
+            event_type="EXPOSED",
+            subject_scope="PROPOSITION_MENTION",
+            subject_id=new_id(),
+            identity_reference={
+                "scope": "PROPOSITION",
+                "cluster_id": cluster_ep.id,
+                "cluster_version": 1,
+                "identity_level": "EXACT_IDENTITY",
+            },
+            actor_id=boris.id,
+            source_participant_id=None,
+            recipient_id=None,
+            source_message_id=message3.id,
+            source_revision_id=revision3.id,
+            source_start_codepoint=0,
+            source_end_codepoint=7,
+            decision_outcome_object_id=None,
+            event_at=message3.resolved_timestamp,
+            observed_at=datetime(2026, 1, 2, tzinfo=UTC),
+            exposure_level="OBSERVED",
+            exposure_basis={"kind": "CONCEPT_SPECIFIC_EXPOSURE"},
+            uncertainty={},
+            producer="fixture",
+            review={"state": "CONFIRMED"},
+            evidence=[{"kind": "CONCEPT_SPECIFIC_EXPOSURE"}],
+            alternatives=[],
+            content_hash=_event_hash("exp-ep-only"),
+        )
+    )
+    db_session.commit()
+
+    ep_res = NegativeControlService(db_session, population_store=store).execute(
+        corpus.id,
+        baseline_run_id=stance_ep.id,
+        population_manifest_id=population.id,
+        control_type="temporal_reversal",
+        parameters={"exposure_run_id": knowledge_run.id},
+    )
+    assert ep_res.payload["measurement"]["status"] == "available"
+    assert ep_res.payload["measurement"]["prior_stance_count"] == 0
+    assert ep_res.payload["measurement"]["effect_value"] == 0.0
+
+    # 2. Reverse MERGE (exposure on c_red, stance on c_merged) & 2-hop SPLIT->REVISE
+    c_red = PropositionCluster(
+        id=new_id(),
+        run_id=identity_run_id,
+        cluster_key="key-red",
+        version=1,
+        predecessor_ids=[],
+        decision_type="CREATE",
+        identity_level="EXACT_IDENTITY",
+        identity_key_version="proposition-exact-identity@0.2.0",
+        status="RECORDED",
+        content_hash=_event_hash("c-red"),
+    )
+    c_blue = PropositionCluster(
+        id=new_id(),
+        run_id=identity_run_id,
+        cluster_key="key-blue",
+        version=1,
+        predecessor_ids=[],
+        decision_type="CREATE",
+        identity_level="EXACT_IDENTITY",
+        identity_key_version="proposition-exact-identity@0.2.0",
+        status="RECORDED",
+        content_hash=_event_hash("c-blue"),
+    )
+    db_session.add_all([c_red, c_blue])
+    db_session.flush()
+    c_merged = PropositionCluster(
+        id=new_id(),
+        run_id=identity_run_id,
+        cluster_key="key-merged-new",
+        version=1,
+        predecessor_ids=[c_red.id, c_blue.id],
+        decision_type="MERGE",
+        identity_level="REVIEWED_SEMANTIC_IDENTITY",
+        identity_key_version="proposition-exact-identity@0.2.0",
+        status="RECORDED",
+        content_hash=_event_hash("c-merged"),
+    )
+    c_split = PropositionCluster(
+        id=new_id(),
+        run_id=identity_run_id,
+        cluster_key="key-split-new",
+        version=1,
+        predecessor_ids=[c_merged.id],
+        decision_type="SPLIT",
+        identity_level="REVIEWED_SEMANTIC_IDENTITY",
+        identity_key_version="proposition-exact-identity@0.2.0",
+        status="RECORDED",
+        content_hash=_event_hash("c-split"),
+    )
+    db_session.add_all([c_merged, c_split])
+    db_session.flush()
+    c_split_v2 = PropositionCluster(
+        id=new_id(),
+        run_id=identity_run_id,
+        cluster_key="key-split-new",
+        version=2,
+        predecessor_ids=[c_split.id],
+        decision_type="REVISE",
+        identity_level="REVIEWED_SEMANTIC_IDENTITY",
+        identity_key_version="proposition-exact-identity@0.2.0",
+        status="RECORDED",
+        content_hash=_event_hash("c-split-v2"),
+    )
+    db_session.add(c_split_v2)
+    db_session.flush()
+
+    kr_lineage = _completed_run(
+        db_session,
+        snapshot,
+        "knowledge-flow",
+        configuration={
+            "analysis_version": "knowledge-flow@0.3.0",
+            "semantic_identity_run_id": identity_run_id,
+            "segmentation_run_id": knowledge_run.configuration["segmentation_run_id"],
+        },
+    )
+    for tag, cl in (("rev-merge", c_red), ("two-hop", c_split_v2)):
+        db_session.add(
+            KnowledgeEvent(
+                id=new_id(),
+                corpus_id=corpus.id,
+                snapshot_id=snapshot.id,
+                analysis_run_id=kr_lineage.id,
+                semantic_identity_run_id=identity_run_id,
+                segmentation_run_id=knowledge_run.configuration["segmentation_run_id"],
+                event_type="EXPOSED",
+                subject_scope="PROPOSITION_MENTION",
+                subject_id=new_id(),
+                identity_reference={
+                    "scope": "PROPOSITION",
+                    "cluster_id": cl.id,
+                    "cluster_version": cl.version,
+                    "identity_level": cl.identity_level,
+                },
+                actor_id=boris.id,
+                source_participant_id=None,
+                recipient_id=None,
+                source_message_id=message3.id,
+                source_revision_id=revision3.id,
+                source_start_codepoint=0,
+                source_end_codepoint=7,
+                decision_outcome_object_id=None,
+                event_at=message3.resolved_timestamp,
+                observed_at=datetime(2026, 1, 2, tzinfo=UTC),
+                exposure_level="OBSERVED",
+                exposure_basis={"kind": "CONCEPT_SPECIFIC_EXPOSURE"},
+                uncertainty={},
+                producer="fixture",
+                review={"state": "CONFIRMED"},
+                evidence=[{"kind": "CONCEPT_SPECIFIC_EXPOSURE"}],
+                alternatives=[],
+                content_hash=_event_hash(f"exp-{tag}"),
+            )
+        )
+    stance_merged = _completed_run(
+        db_session,
+        snapshot,
+        "stance-trajectories",
+        configuration={
+            "analysis_version": "stance-trajectories@0.3.0",
+            "semantic_identity_run_id": identity_run_id,
+        },
+    )
+    db_session.add(
+        AnalyticalArtifact(
+            id=new_id(),
+            corpus_id=corpus.id,
+            snapshot_id=snapshot.id,
+            run_id=stance_merged.id,
+            artifact_type="stance-trajectories",
+            analysis_version="stance-trajectories@0.3.0",
+            fingerprint=_event_hash("stance-merged"),
+            content_hash=_event_hash("stance-merged-content"),
+            payload={
+                "stance_events": [
+                    {
+                        "id": "stance:merged:1",
+                        "holder_id": boris.id,
+                        "occurred_at": message2.resolved_timestamp.isoformat(),
+                        "source_message_id": message2.id,
+                        "position": "SUPPORT",
+                        "speaker_position_eligible": True,
+                        "target": {
+                            "identity_reference": {
+                                "cluster_id": c_merged.id,
+                                "cluster_version": 1,
+                                "identity_level": "REVIEWED_SEMANTIC_IDENTITY",
+                            }
+                        },
+                    }
+                ]
+            },
+            validity_report=None,
+        )
+    )
+    db_session.commit()
+
+    lineage_res = NegativeControlService(db_session, population_store=store).execute(
+        corpus.id,
+        baseline_run_id=stance_merged.id,
+        population_manifest_id=population.id,
+        control_type="temporal_reversal",
+        parameters={"exposure_run_id": kr_lineage.id},
+    )
+    lm = lineage_res.payload["measurement"]
+    assert lm["status"] == "unavailable"
+    assert lm["reason"] == "incompatible_identity_versions_between_stance_and_exposure"
+    assert lm["denominator"] == 0
+    assert lm["unmatched_identity_version_count"] == 2
+
+    # 3. Cluster superseded before stance_cutoff whose successor has zero stance/epistemic events
+    c_orig = PropositionCluster(
+        id=new_id(),
+        run_id=identity_run_id,
+        cluster_key="key-superseded-orig",
+        version=1,
+        predecessor_ids=[],
+        decision_type="CREATE",
+        identity_level="EXACT_IDENTITY",
+        identity_key_version="proposition-exact-identity@0.2.0",
+        status="RECORDED",
+        content_hash=_event_hash("c-superseded-orig"),
+    )
+    db_session.add(c_orig)
+    db_session.flush()
+    c_rev = PropositionCluster(
+        id=new_id(),
+        run_id=identity_run_id,
+        cluster_key="key-superseded-orig",
+        version=2,
+        predecessor_ids=[c_orig.id],
+        decision_type="REVISE",
+        identity_level="EXACT_IDENTITY",
+        identity_key_version="proposition-exact-identity@0.2.0",
+        status="RECORDED",
+        content_hash=_event_hash("c-superseded-rev"),
+    )
+    db_session.add(c_rev)
+    db_session.flush()
+    kr_sup = _completed_run(
+        db_session,
+        snapshot,
+        "knowledge-flow",
+        configuration={
+            "analysis_version": "knowledge-flow@0.3.0",
+            "semantic_identity_run_id": identity_run_id,
+            "segmentation_run_id": knowledge_run.configuration["segmentation_run_id"],
+        },
+    )
+    db_session.add(
+        KnowledgeEvent(
+            id=new_id(),
+            corpus_id=corpus.id,
+            snapshot_id=snapshot.id,
+            analysis_run_id=kr_sup.id,
+            semantic_identity_run_id=identity_run_id,
+            segmentation_run_id=knowledge_run.configuration["segmentation_run_id"],
+            event_type="EXPOSED",
+            subject_scope="PROPOSITION_MENTION",
+            subject_id=new_id(),
+            identity_reference={
+                "scope": "PROPOSITION",
+                "cluster_id": c_orig.id,
+                "cluster_version": 1,
+                "identity_level": "EXACT_IDENTITY",
+            },
+            actor_id=boris.id,
+            source_participant_id=None,
+            recipient_id=None,
+            source_message_id=message3.id,
+            source_revision_id=revision3.id,
+            source_start_codepoint=0,
+            source_end_codepoint=7,
+            decision_outcome_object_id=None,
+            event_at=message3.resolved_timestamp,
+            observed_at=datetime(2026, 1, 2, tzinfo=UTC),
+            exposure_level="OBSERVED",
+            exposure_basis={"kind": "CONCEPT_SPECIFIC_EXPOSURE"},
+            uncertainty={},
+            producer="fixture",
+            review={"state": "CONFIRMED"},
+            evidence=[{"kind": "CONCEPT_SPECIFIC_EXPOSURE"}],
+            alternatives=[],
+            content_hash=_event_hash("exp-superseded-orig"),
+        )
+    )
+    stance_empty = _completed_run(
+        db_session,
+        snapshot,
+        "stance-trajectories",
+        configuration={
+            "analysis_version": "stance-trajectories@0.3.0",
+            "semantic_identity_run_id": identity_run_id,
+        },
+    )
+    db_session.add(
+        AnalyticalArtifact(
+            id=new_id(),
+            corpus_id=corpus.id,
+            snapshot_id=snapshot.id,
+            run_id=stance_empty.id,
+            artifact_type="stance-trajectories",
+            analysis_version="stance-trajectories@0.3.0",
+            fingerprint=_event_hash("stance-empty"),
+            content_hash=_event_hash("stance-empty-content"),
+            payload={"stance_events": [], "epistemic_events": []},
+            validity_report=None,
+        )
+    )
+    db_session.commit()
+
+    sup_res = NegativeControlService(db_session, population_store=store).execute(
+        corpus.id,
+        baseline_run_id=stance_empty.id,
+        population_manifest_id=population.id,
+        control_type="temporal_reversal",
+        parameters={"exposure_run_id": kr_sup.id},
+    )
+    sm = sup_res.payload["measurement"]
+    assert sm["status"] == "unavailable"
+    assert sm["reason"] == "incompatible_identity_versions_between_stance_and_exposure"
+    assert sm["unmatched_identity_version_count"] == 1
+    assert sm["unmatched_identity_version_exclusions"][0]["reason"] == (
+        "exposure_cluster_version_superseded_before_stance_freeze"
+    )

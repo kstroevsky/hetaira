@@ -20,6 +20,7 @@ from .models import (
     DependencyFingerprint,
     KnowledgeEvent,
     PopulationManifest,
+    PropositionCluster,
     new_id,
 )
 from .object_store import ContentAddressedStore
@@ -544,23 +545,112 @@ class NegativeControlService:
                 first_exposure[key] = item
 
         eligible_stance: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        observed_stance_target_keys: set[str] = set()
+        observed_stance_cluster_ids: set[str] = set()
         for event in artifact.payload.get("stance_events", []):
-            if not isinstance(event, dict) or event.get("speaker_position_eligible") is not True:
-                continue
-            if str(event.get("source_message_id") or "") not in message_ids:
+            if not isinstance(event, dict):
                 continue
             target = event.get("target")
             reference = target.get("identity_reference") if isinstance(target, dict) else None
             if not isinstance(reference, dict) or reference.get("cluster_id") is None:
                 continue
-            stance_key = (
-                f"PROPOSITION:{reference['cluster_id']}:v{reference.get('cluster_version')}"
+            cluster_id = str(reference["cluster_id"])
+            stance_key = f"PROPOSITION:{cluster_id}:v{reference.get('cluster_version')}"
+            observed_stance_target_keys.add(stance_key)
+            observed_stance_cluster_ids.add(cluster_id)
+            if (
+                event.get("speaker_position_eligible") is True
+                and str(event.get("source_message_id") or "") in message_ids
+            ):
+                eligible_stance[(str(event.get("holder_id")), stance_key)].append(event)
+        for event in artifact.payload.get("epistemic_events", []):
+            if not isinstance(event, dict):
+                continue
+            target = event.get("target")
+            reference = target.get("identity_reference") if isinstance(target, dict) else None
+            if not isinstance(reference, dict) or reference.get("cluster_id") is None:
+                continue
+            cluster_id = str(reference["cluster_id"])
+            stance_key = f"PROPOSITION:{cluster_id}:v{reference.get('cluster_version')}"
+            observed_stance_target_keys.add(stance_key)
+            observed_stance_cluster_ids.add(cluster_id)
+
+        identity_run_id = baseline.configuration.get("semantic_identity_run_id")
+        clusters = (
+            list(
+                self.session.scalars(
+                    select(PropositionCluster).where(
+                        PropositionCluster.run_id == str(identity_run_id)
+                    )
+                )
             )
-            eligible_stance[(str(event.get("holder_id")), stance_key)].append(event)
+            if identity_run_id
+            else []
+        )
+        clusters_by_id_ver = {(cluster.id, cluster.version): cluster for cluster in clusters}
+        lineage_adj: dict[str, set[str]] = defaultdict(set)
+        clusters_by_key: dict[str, list[str]] = defaultdict(list)
+        for cluster in clusters:
+            clusters_by_key[cluster.cluster_key].append(cluster.id)
+            for pred_id in cluster.predecessor_ids or []:
+                pred_str = str(pred_id)
+                lineage_adj[cluster.id].add(pred_str)
+                lineage_adj[pred_str].add(cluster.id)
+        for key_ids in clusters_by_key.values():
+            if len(key_ids) > 1:
+                for left in key_ids:
+                    for right in key_ids:
+                        if left != right:
+                            lineage_adj[left].add(right)
+        observed_lineage_cluster_ids: set[str] = set(observed_stance_cluster_ids)
+        queue = list(observed_stance_cluster_ids)
+        while queue:
+            current_id = queue.pop()
+            for neighbor in lineage_adj.get(current_id, ()):
+                if neighbor not in observed_lineage_cluster_ids:
+                    observed_lineage_cluster_ids.add(neighbor)
+                    queue.append(neighbor)
+        stance_cutoff = _aware(baseline.completed_at or artifact.created_at)
+        superseded_before_cutoff = {
+            str(pred_id)
+            for cluster in clusters
+            if _aware(cluster.created_at) <= stance_cutoff
+            for pred_id in (cluster.predecessor_ids or [])
+        }
 
         prior_stance_count = 0
         rows: list[dict[str, Any]] = []
+        unmatched_exclusions: list[dict[str, Any]] = []
         for (actor_id, identity_key), exposure in sorted(first_exposure.items()):
+            exp_cluster_id = str(exposure.identity_reference.get("cluster_id") or "")
+            exp_cluster_version = exposure.identity_reference.get("cluster_version")
+            incompatibility_reason: str | None = None
+            if identity_key not in observed_stance_target_keys:
+                cluster = clusters_by_id_ver.get((exp_cluster_id, exp_cluster_version))
+                if cluster is not None:
+                    if exp_cluster_id in observed_lineage_cluster_ids:
+                        incompatibility_reason = "stance_artifact_targets_different_cluster_version"
+                    elif exp_cluster_id in superseded_before_cutoff:
+                        incompatibility_reason = (
+                            "exposure_cluster_version_superseded_before_stance_freeze"
+                        )
+                    elif _aware(cluster.created_at) > stance_cutoff:
+                        incompatibility_reason = (
+                            "exposure_cluster_version_created_after_stance_freeze"
+                        )
+                elif clusters_by_id_ver:
+                    incompatibility_reason = "exposure_cluster_version_not_in_stance_identity_run"
+            if incompatibility_reason is not None:
+                unmatched_exclusions.append(
+                    {
+                        "actor_id": actor_id,
+                        "identity_key": identity_key,
+                        "future_exposure_event_id": exposure.id,
+                        "reason": incompatibility_reason,
+                    }
+                )
+                continue
+
             prior = [
                 event
                 for event in eligible_stance.get((actor_id, identity_key), [])
@@ -584,11 +674,17 @@ class NegativeControlService:
         if denominator == 0:
             return {
                 "status": "unavailable",
-                "reason": "no_confirmed_proposition_exposure_pairs_for_stance_control",
+                "reason": (
+                    "incompatible_identity_versions_between_stance_and_exposure"
+                    if unmatched_exclusions
+                    else "no_confirmed_proposition_exposure_pairs_for_stance_control"
+                ),
                 "denominator": 0,
                 "effect_value": None,
                 "effect_scale": "rate",
                 "unit": "actor_proposition_identity_pair",
+                "unmatched_identity_version_count": len(unmatched_exclusions),
+                "unmatched_identity_version_exclusions": unmatched_exclusions,
             }
         return {
             "status": "available",
@@ -602,6 +698,8 @@ class NegativeControlService:
             "effect_value": prior_stance_count / denominator,
             "effect_scale": "rate",
             "exposure_run_id": exposure_run.id,
+            "unmatched_identity_version_count": len(unmatched_exclusions),
+            "unmatched_identity_version_exclusions": unmatched_exclusions,
             "rows": rows,
         }
 

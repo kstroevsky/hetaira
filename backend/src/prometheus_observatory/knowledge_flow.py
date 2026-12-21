@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from .analysis_resources import AnalysisResourceService
 from .measurement_uncertainty import (
@@ -18,6 +18,7 @@ from .models import (
     AnalysisRun,
     AnalysisTask,
     ConceptMention,
+    Conversation,
     Corpus,
     CorpusSnapshot,
     KnowledgeEvent,
@@ -707,6 +708,14 @@ class KnowledgeFlowService:
         run: AnalysisRun,
         events: list[KnowledgeEvent],
     ) -> list[dict[str, Any]]:
+        snapshot = self.session.get(CorpusSnapshot, run.snapshot_id)
+        if snapshot is None:
+            return []
+        observation_artifacts = self._pinned_observation_artifacts(run)
+        windows = {
+            conversation_id: window
+            for conversation_id, (_profile, window) in observation_artifacts.items()
+        }
         introductions = self._introduction_anchors(run, events)
         memberships = list(
             self.session.execute(
@@ -725,6 +734,13 @@ class KnowledgeFlowService:
             by_episode[membership.episode_id].append((membership, message))
             by_message_membership[message.id] = membership
 
+        src_smr = aliased(SnapshotMessageRevision)
+        tgt_smr = aliased(SnapshotMessageRevision)
+        src_msg = aliased(Message)
+        tgt_msg = aliased(Message)
+        src_conv = aliased(Conversation)
+        tgt_conv = aliased(Conversation)
+
         risk_rows = list(
             self.session.scalars(
                 select(RiskSet).where(
@@ -733,19 +749,36 @@ class KnowledgeFlowService:
             )
         )
         risk_by_message = {row.event_message_id: row for row in risk_rows}
-        replies = list(
-            self.session.scalars(
-                select(ResponseRelation).where(
+        reply_rows = list(
+            self.session.execute(
+                select(ResponseRelation, src_msg, tgt_msg)
+                .join(src_msg, src_msg.id == ResponseRelation.source_message_id)
+                .join(tgt_msg, tgt_msg.id == ResponseRelation.target_message_id)
+                .join(src_conv, src_conv.id == src_msg.conversation_id)
+                .join(tgt_conv, tgt_conv.id == tgt_msg.conversation_id)
+                .join(src_smr, src_smr.message_id == src_msg.id)
+                .join(tgt_smr, tgt_smr.message_id == tgt_msg.id)
+                .where(
                     ResponseRelation.explicit.is_(True),
                     ResponseRelation.relation_type == "REPLIES_TO",
                     ResponseRelation.run_id.is_(None),
                     ResponseRelation.snapshot_id.is_(None),
+                    src_smr.snapshot_id == run.snapshot_id,
+                    tgt_smr.snapshot_id == run.snapshot_id,
+                    src_conv.corpus_id == snapshot.corpus_id,
+                    tgt_conv.corpus_id == snapshot.corpus_id,
+                    src_msg.conversation_id == tgt_msg.conversation_id,
                 )
+                .order_by(src_msg.resolved_timestamp, ResponseRelation.id)
             )
         )
-        replies_by_target: dict[str, list[ResponseRelation]] = defaultdict(list)
-        for relation in replies:
-            replies_by_target[relation.target_message_id].append(relation)
+        replies_by_target: dict[str, list[tuple[ResponseRelation, Message, Message]]] = (
+            defaultdict(list)
+        )
+        for relation, reply_message, target_message in reply_rows:
+            replies_by_target[relation.target_message_id].append(
+                (relation, reply_message, target_message)
+            )
 
         evidence_rows: list[dict[str, Any]] = []
         for introduction in introductions:
@@ -808,9 +841,25 @@ class KnowledgeFlowService:
                     }
                 )
 
-            for relation in replies_by_target.get(str(introduction.source_message_id), []):
-                reply = self.session.get(Message, relation.source_message_id)
-                if reply is None or reply.sender_id is None or reply.sender_id == source_actor:
+            for relation, reply, target_message in replies_by_target.get(
+                str(introduction.source_message_id), []
+            ):
+                if (
+                    reply.id not in by_message_membership
+                    or reply.sender_id is None
+                    or reply.sender_id == source_actor
+                ):
+                    continue
+                target_window = windows.get(target_message.conversation_id)
+                target_censor_at = (
+                    self._aware(target_window.censor_at)
+                    if target_window is not None and target_window.censor_at is not None
+                    else None
+                )
+                reply_at = self._aware(reply.resolved_timestamp)
+                if reply_at < source_time or (
+                    target_censor_at is not None and reply_at > target_censor_at
+                ):
                     continue
                 evidence_rows.append(
                     {
@@ -847,7 +896,7 @@ class KnowledgeFlowService:
             row
             for row in events
             if row.event_type == "REUSED"
-            and row.review.get("state") in {"PROVISIONAL", "CONFIRMED"}
+            and row.review.get("state") in {"PROVISIONAL", "CONFIRMED", "REJECTED"}
         ]
         exposed = [
             row
@@ -902,9 +951,13 @@ class KnowledgeFlowService:
                 and self._aware(row.event_at) >= intro_at
                 and (censor_at is None or self._aware(row.event_at) <= censor_at)
             ]
-            identity_reuses = [
-                row for row in reuses if self._identity_key(row.identity_reference) == identity_key
-            ]
+            identity_reuses = self._deduplicate_reuse_occurrences(
+                [
+                    row
+                    for row in reuses
+                    if self._identity_key(row.identity_reference) == identity_key
+                ]
+            )
             prior_uptake_actors = {
                 str(row.actor_id)
                 for row in identity_reuses
@@ -1210,13 +1263,31 @@ class KnowledgeFlowService:
                 .order_by(OutcomeEvent.occurred_at, OutcomeEvent.sequence)
             )
         )
-        accepted_before = [
-            row
-            for row in history
-            if row.review.get("state") == "CONFIRMED"
-            and self._aware(row.occurred_at) <= self._aware(event_at)
-        ]
-        if not accepted_before or accepted_before[-1].status != "reached":
+        accepted_before = sorted(
+            [
+                row
+                for row in history
+                if row.review.get("state") == "CONFIRMED"
+                and self._aware(row.occurred_at) <= self._aware(event_at)
+            ],
+            key=lambda row: (self._aware(row.occurred_at), row.sequence, row.id),
+        )
+        if not accepted_before:
+            raise ValueError(
+                "decision must be confirmed reached and not reversed before incorporation"
+            )
+        latest_at = self._aware(accepted_before[-1].occurred_at)
+        tied_statuses = {
+            row.status
+            for row in accepted_before
+            if self._aware(row.occurred_at) == latest_at
+        }
+        if len(tied_statuses) > 1:
+            raise ValueError(
+                "decision has conflicting confirmed statuses at the latest timestamp "
+                "before incorporation"
+            )
+        if accepted_before[-1].status != "reached":
             raise ValueError(
                 "decision must be confirmed reached and not reversed before incorporation"
             )
@@ -1543,6 +1614,59 @@ class KnowledgeFlowService:
     @staticmethod
     def _exposure_rank(level: str) -> int:
         return {"UNKNOWN": 0, "POTENTIAL": 1, "LIKELY": 2, "OBSERVED": 3}.get(level, 0)
+
+    @staticmethod
+    def _reuse_occurrence_key(row: KnowledgeEvent) -> tuple[Any, ...]:
+        if row.source_revision_id is not None:
+            return (
+                "span",
+                str(row.actor_id),
+                str(row.source_revision_id),
+                row.source_start_codepoint,
+                row.source_end_codepoint,
+            )
+        if row.source_message_id is not None:
+            return (
+                "message",
+                str(row.actor_id),
+                str(row.source_message_id),
+                row.source_start_codepoint,
+                row.source_end_codepoint,
+            )
+        return ("event", row.id)
+
+    @classmethod
+    def _deduplicate_reuse_occurrences(
+        cls,
+        rows: list[KnowledgeEvent],
+    ) -> list[KnowledgeEvent]:
+        by_key: dict[tuple[Any, ...], KnowledgeEvent] = {}
+        for row in rows:
+            key = cls._reuse_occurrence_key(row)
+            existing = by_key.get(key)
+            if existing is None:
+                by_key[key] = row
+                continue
+            row_reviewed = row.review.get("state") in {"CONFIRMED", "REJECTED"}
+            existing_reviewed = existing.review.get("state") in {"CONFIRMED", "REJECTED"}
+            if row_reviewed and not existing_reviewed:
+                by_key[key] = row
+            elif row_reviewed and existing_reviewed:
+                if (cls._aware(row.observed_at), row.id) > (
+                    cls._aware(existing.observed_at),
+                    existing.id,
+                ):
+                    by_key[key] = row
+            elif not row_reviewed and not existing_reviewed and (
+                cls._aware(row.event_at),
+                row.id,
+            ) < (cls._aware(existing.event_at), existing.id):
+                by_key[key] = row
+        return [
+            row
+            for row in by_key.values()
+            if row.review.get("state") in {"PROVISIONAL", "CONFIRMED"}
+        ]
 
     @staticmethod
     def _aware(value: datetime) -> datetime:
