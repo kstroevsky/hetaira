@@ -5,12 +5,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.config import get_settings
+from prometheus_observatory.database import get_session
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.knowledge_flow import KnowledgeFlowService
+from prometheus_observatory.main import app
 from prometheus_observatory.models import (
     AnalysisRun,
     ConceptMention,
@@ -1059,3 +1062,103 @@ def test_manual_confirmation_on_existing_reused_span_does_not_inflate_repeat_upt
         rejected_unknown["first_uptake"] + rejected_unknown["repeat_uptake"]
         < before_unknown["first_uptake"] + before_unknown["repeat_uptake"]
     )
+
+
+def test_list_knowledge_flow_runs_enforces_corpus_isolation_and_404(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus_a, _id_svc, _kf_svc, _id_run, run_a_id = _knowledge_fixture(db_session, tmp_path)
+    corpus_b = _import_payload(
+        db_session,
+        tmp_path,
+        [
+            {
+                "id": 301,
+                "type": "message",
+                "date": "2026-01-04T09:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Синий план готов сегодня.",
+            },
+            {
+                "id": 302,
+                "type": "message",
+                "date": "2026-01-04T09:05:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Синий план готов сегодня.",
+            },
+        ],
+        name="knowledge-corpus-b",
+    )
+    id_b = SemanticIdentityService(db_session).create(corpus_b.id)
+    run_b = KnowledgeFlowService(db_session).create(
+        corpus_b.id,
+        semantic_identity_run_id=id_b.id,
+    )
+
+    app.dependency_overrides[get_session] = lambda: db_session
+    client = TestClient(app)
+    try:
+        resp_a = client.get(f"/api/corpora/{corpus_a.id}/knowledge-flow/runs")
+        assert resp_a.status_code == 200
+        assert [row["id"] for row in resp_a.json()] == [run_a_id]
+
+        resp_b = client.get(f"/api/corpora/{corpus_b.id}/knowledge-flow/runs")
+        assert resp_b.status_code == 200
+        assert [row["id"] for row in resp_b.json()] == [run_b.id]
+
+        assert client.get("/api/corpora/missing-corpus/knowledge-flow/runs").status_code == 404
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+
+
+def test_knowledge_flow_ignores_superseded_concept_cluster_after_split(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, identity_service, kf_service, identity_run_id, _run_id = _knowledge_fixture(
+        db_session, tmp_path
+    )
+    concept_payload = identity_service.payload(corpus.id, run_id=identity_run_id)
+    concept_cand = next(
+        (
+            c
+            for c in concept_payload["candidate_pairs"]
+            if c["source_scope"] == "CONCEPT_MENTION"
+            and c["target_scope"] == "CONCEPT_MENTION"
+        ),
+        None,
+    )
+    if concept_cand is None:
+        pytest.skip("fixture produced no concept candidate pairs")
+    identity_service.review_candidate(
+        concept_cand["id"],
+        reviewer="reviewer-a",
+        decision="CONFIRMED",
+        relation_type="SEMANTICALLY_EQUIVALENT",
+    )
+    merged_payload = identity_service.payload(corpus.id, run_id=identity_run_id)
+    merged_cluster = next(
+        c
+        for c in merged_payload["concept_clusters"]
+        if c["is_active"]
+        and {m["mention_id"] for m in c["members"]}
+        >= {concept_cand["source_id"], concept_cand["target_id"]}
+    )
+    identity_service.split_concept_cluster(
+        corpus.id,
+        merged_cluster["id"],
+        reviewer="reviewer-a",
+        rationale="split concept cluster before knowledge-flow run",
+    )
+
+    new_kf = kf_service.create(corpus.id, semantic_identity_run_id=identity_run_id)
+    refreshed = kf_service.payload(corpus.id, run_id=new_kf.id)
+    used_concept_cluster_ids = {
+        ev["identity_reference"].get("cluster_id")
+        for ev in refreshed["events"]
+        if ev["subject_scope"] == "CONCEPT_MENTION"
+    }
+    assert merged_cluster["id"] not in used_concept_cluster_ids

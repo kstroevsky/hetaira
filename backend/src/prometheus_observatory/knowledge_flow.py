@@ -404,6 +404,40 @@ class KnowledgeFlowService:
         self.session.commit()
         return item
 
+    def list_runs(self, corpus_id: str) -> list[dict[str, Any]]:
+        corpus = self.session.get(Corpus, corpus_id)
+        if corpus is None:
+            raise LookupError("corpus not found")
+        runs = list(
+            self.session.scalars(
+                select(AnalysisRun)
+                .join(CorpusSnapshot, CorpusSnapshot.id == AnalysisRun.snapshot_id)
+                .where(
+                    CorpusSnapshot.corpus_id == corpus_id,
+                    AnalysisRun.run_type == RUN_TYPE,
+                    AnalysisRun.status == "completed",
+                )
+                .order_by(
+                    AnalysisRun.completed_at.desc().nulls_last(),
+                    AnalysisRun.created_at.desc(),
+                    AnalysisRun.id.desc(),
+                )
+            )
+        )
+        return [
+            {
+                "id": run.id,
+                "snapshot_id": run.snapshot_id,
+                "run_type": run.run_type,
+                "status": run.status,
+                "analysis_version": run.configuration.get("analysis_version"),
+                "started_at": run.started_at,
+                "completed_at": run.completed_at,
+                "configuration": run.configuration,
+            }
+            for run in runs
+        ]
+
     def payload(self, corpus_id: str, *, run_id: str | None = None) -> dict[str, Any]:
         run = self._latest_knowledge_run(corpus_id, run_id)
         events = list(
@@ -630,6 +664,8 @@ class KnowledgeFlowService:
     def _accepted_concept_mentions(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         cluster_by_mention: dict[str, dict[str, Any]] = {}
         for cluster in payload.get("concept_clusters", []):
+            if not cluster.get("is_active", True):
+                continue
             if cluster.get("identity_level") not in ACCEPTED_IDENTITY_LEVELS:
                 continue
             reference = {

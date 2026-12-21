@@ -242,6 +242,24 @@ class SemanticIdentityReviewCreate(BaseModel):
         return self
 
 
+class SemanticClusterSplitCreate(BaseModel):
+    reviewer: str = Field(min_length=1, max_length=120)
+    rationale: str = Field(min_length=1, max_length=2000)
+    partitions: list[list[str]] | None = None
+    contesting_review_id: str | None = None
+
+
+class DomainAnalysisRunSummaryRead(BaseModel):
+    id: str
+    snapshot_id: str
+    run_type: str
+    status: str
+    analysis_version: str | None = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    configuration: dict[str, Any] = Field(default_factory=dict)
+
+
 class StanceTrajectoryRunCreate(BaseModel):
     snapshot_id: str | None = None
     foundation_run_id: str | None = None

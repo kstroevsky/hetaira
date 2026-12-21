@@ -99,6 +99,7 @@ from .schemas import (
     CorpusRead,
     CorpusSnapshotRead,
     DependencyInvalidationCreate,
+    DomainAnalysisRunSummaryRead,
     EpisodeGoalCreate,
     EvidenceSetCreate,
     ExecutionReplayComparisonCreate,
@@ -149,6 +150,7 @@ from .schemas import (
     ScopedSourceResponse,
     SegmentationRunCreate,
     SegmentationRunRead,
+    SemanticClusterSplitCreate,
     SemanticIdentityReviewCreate,
     SemanticIdentityRunCreate,
     SemanticStateRunCreate,
@@ -1242,6 +1244,20 @@ def create_semantic_identity_run(
 
 
 @router.get(
+    "/corpora/{corpus_id}/semantic-identity/runs",
+    response_model=list[DomainAnalysisRunSummaryRead],
+)
+def list_semantic_identity_runs(
+    corpus_id: str,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    try:
+        return SemanticIdentityService(session).list_runs(corpus_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+
+
+@router.get(
     "/corpora/{corpus_id}/semantic-identity",
     response_model=AnalysisPayloadResponse,
 )
@@ -1252,6 +1268,72 @@ def get_semantic_identity(
 ) -> dict:
     try:
         return SemanticIdentityService(session).payload(corpus_id, run_id=run_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/semantic-identity/proposition-clusters/{cluster_id}/split",
+    status_code=201,
+    response_model=AnalysisPayloadResponse,
+)
+def split_proposition_cluster(
+    corpus_id: str,
+    cluster_id: str,
+    payload: SemanticClusterSplitCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        service = SemanticIdentityService(session)
+        run, created = service.split_proposition_cluster(
+            corpus_id,
+            cluster_id,
+            reviewer=payload.reviewer,
+            rationale=payload.rationale,
+            partitions=payload.partitions,
+            contesting_review_id=payload.contesting_review_id,
+        )
+        result = service.payload(corpus_id, run_id=run.id)
+        result["split_result"] = {
+            "predecessor_cluster_id": cluster_id,
+            "created_cluster_ids": [item.id for item in created],
+        }
+        return result
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/semantic-identity/concept-clusters/{cluster_id}/split",
+    status_code=201,
+    response_model=AnalysisPayloadResponse,
+)
+def split_concept_cluster(
+    corpus_id: str,
+    cluster_id: str,
+    payload: SemanticClusterSplitCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        service = SemanticIdentityService(session)
+        run, created = service.split_concept_cluster(
+            corpus_id,
+            cluster_id,
+            reviewer=payload.reviewer,
+            rationale=payload.rationale,
+            partitions=payload.partitions,
+            contesting_review_id=payload.contesting_review_id,
+        )
+        result = service.payload(corpus_id, run_id=run.id)
+        result["split_result"] = {
+            "predecessor_cluster_id": cluster_id,
+            "created_cluster_ids": [item.id for item in created],
+        }
+        return result
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
@@ -1361,6 +1443,20 @@ def create_outcome_run(
 
 
 @router.get(
+    "/corpora/{corpus_id}/outcomes/runs",
+    response_model=list[DomainAnalysisRunSummaryRead],
+)
+def list_outcome_runs(
+    corpus_id: str,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    try:
+        return OutcomeService(session).list_runs(corpus_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+
+
+@router.get(
     "/corpora/{corpus_id}/outcomes",
     response_model=AnalysisPayloadResponse,
 )
@@ -1402,6 +1498,20 @@ def create_knowledge_flow_run(
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+
+
+@router.get(
+    "/corpora/{corpus_id}/knowledge-flow/runs",
+    response_model=list[DomainAnalysisRunSummaryRead],
+)
+def list_knowledge_flow_runs(
+    corpus_id: str,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    try:
+        return KnowledgeFlowService(session).list_runs(corpus_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
 
 
 @router.get(

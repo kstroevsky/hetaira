@@ -5,11 +5,14 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.config import get_settings
+from prometheus_observatory.database import get_session
 from prometheus_observatory.importers import ImportService
+from prometheus_observatory.main import app
 from prometheus_observatory.models import (
     AnalysisRun,
     Annotation,
@@ -863,3 +866,484 @@ def test_running_semantic_identity_run_blocks_duplicate_concurrent_attempt(
 
     with pytest.raises(ValueError, match="already in progress"):
         service.create(corpus.id)
+
+
+def _api_client(db_session: Session) -> TestClient:
+    app.dependency_overrides[get_session] = lambda: db_session
+    return TestClient(app)
+
+
+def test_confirmed_merge_then_rejected_marks_contested_and_atomic_split_resolves(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus = _import_identity_fixture(db_session, tmp_path)
+    service = SemanticIdentityService(db_session)
+    run = service.create(corpus.id)
+    candidate = db_session.scalar(
+        select(SemanticIdentityCandidate).where(
+            SemanticIdentityCandidate.run_id == run.id,
+            SemanticIdentityCandidate.source_scope == "PROPOSITION_MENTION",
+            SemanticIdentityCandidate.target_scope == "PROPOSITION_MENTION",
+        )
+    )
+    assert candidate is not None
+
+    # 1. Confirm equivalence -> merges endpoints into an UNCONTESTED REVIEWED cluster
+    confirmed = service.review_candidate(
+        candidate.id,
+        reviewer="reviewer-a",
+        decision="CONFIRMED",
+        relation_type="SEMANTICALLY_EQUIVALENT",
+        evidence=[{"kind": "human_note", "text": "initial merge"}],
+    )
+    after_merge = service.payload(corpus.id, run_id=run.id)
+    assert after_merge["identity_contract"]["automatic_global_split_on_pair_rejection"] is False
+    merged_cluster = next(
+        c
+        for c in after_merge["proposition_clusters"]
+        if c["is_active"]
+        and {m["proposition_id"] for m in c["members"]}
+        >= {candidate.source_id, candidate.target_id}
+    )
+    assert merged_cluster["support_status"] == "UNCONTESTED"
+
+    # 2. Same reviewer rejects the equivalence -> does NOT silently auto-split; surfaces CONTESTED!
+    rejected = service.review_candidate(
+        candidate.id,
+        reviewer="reviewer-a",
+        decision="REJECTED",
+        evidence=[{"kind": "human_note", "text": "actually different actors and page counts"}],
+    )
+    after_reject = service.payload(corpus.id, run_id=run.id)
+    cand_after = next(c for c in after_reject["candidate_pairs"] if c["id"] == candidate.id)
+    assert cand_after["review_conflict"]["status"] == "CONTESTED"
+    assert cand_after["review_conflict"]["same_reviewer_reversal"] is True
+    assert confirmed.id in cand_after["review_conflict"]["confirmed_equivalence_review_ids"]
+    assert rejected.id in cand_after["review_conflict"]["contesting_review_ids"]
+
+    contested_cluster = next(
+        c for c in after_reject["proposition_clusters"] if c["id"] == merged_cluster["id"]
+    )
+    assert contested_cluster["is_active"] is True
+    assert contested_cluster["support_status"] == "CONTESTED"
+    assert candidate.id in contested_cluster["contesting_candidate_ids"]
+    assert rejected.id in contested_cluster["contesting_review_ids"]
+    assert contested_cluster["remediation_action"] == "explicit_split_or_retract_required"
+
+    # 3. Explicit atomic split via REST -> appends SPLIT versions, keeps old predecessor intact!
+    client = _api_client(db_session)
+    # Non-contesting CONFIRMED review_id MUST fail with 422
+    bad_rev = client.post(
+        f"/api/corpora/{corpus.id}/semantic-identity/proposition-clusters/{merged_cluster['id']}/split",
+        json={
+            "reviewer": "reviewer-a",
+            "rationale": "retract erroneous merge",
+            "contesting_review_id": confirmed.id,
+        },
+    )
+    assert bad_rev.status_code == 422
+
+    split_resp = client.post(
+        f"/api/corpora/{corpus.id}/semantic-identity/proposition-clusters/{merged_cluster['id']}/split",
+        json={
+            "reviewer": "reviewer-a",
+            "rationale": "retract erroneous equivalence after rejection",
+            "contesting_review_id": rejected.id,
+        },
+    )
+    assert split_resp.status_code == 201
+    split_body = split_resp.json()
+    created_ids = split_body["split_result"]["created_cluster_ids"]
+    assert len(created_ids) == len(merged_cluster["members"])
+
+    old_cluster = next(
+        c for c in split_body["proposition_clusters"] if c["id"] == merged_cluster["id"]
+    )
+    assert old_cluster["is_active"] is False
+    assert old_cluster["support_status"] == "SUPERSEDED"
+    assert db_session.get(PropositionCluster, merged_cluster["id"]) is not None
+
+    new_clusters = [c for c in split_body["proposition_clusters"] if c["id"] in created_ids]
+    assert all(c["decision_type"] == "SPLIT" for c in new_clusters)
+    assert all(c["predecessor_ids"] == [merged_cluster["id"]] for c in new_clusters)
+    assert all(
+        c["is_active"] is True and c["support_status"] == "UNCONTESTED"
+        for c in new_clusters
+    )
+    assert all(
+        c["validation_evidence"]["split_provenance"]["contesting_review_id"] == rejected.id
+        for c in new_clusters
+    )
+    assert all(
+        c["availability"]["basis"] == "full_snapshot_identity_plus_human_cluster_split"
+        for c in new_clusters
+    )
+
+    # 4. Double-splitting an already superseded cluster MUST fail with 422
+    repeat_resp = client.post(
+        f"/api/corpora/{corpus.id}/semantic-identity/proposition-clusters/{merged_cluster['id']}/split",
+        json={"reviewer": "reviewer-a", "rationale": "duplicate split attempt"},
+    )
+    assert repeat_resp.status_code == 422
+    app.dependency_overrides.pop(get_session, None)
+
+
+def test_cluster_split_and_append_enforce_strict_member_and_corpus_ownership(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus_a = _import_identity_fixture(db_session, tmp_path)
+    corpus_b = _import_identity_fixture(db_session, tmp_path)
+    service = SemanticIdentityService(db_session)
+    run_a = service.create(corpus_a.id)
+    run_b = service.create(corpus_b.id)
+
+    prop_b = db_session.scalar(
+        select(PropositionMention.id)
+        .join(Annotation, Annotation.id == PropositionMention.annotation_id)
+        .where(Annotation.run_id == run_b.configuration["foundation_run_id"])
+    )
+    assert prop_b is not None
+
+    # Foreign-corpus proposition member MUST be rejected by append_proposition_cluster_version
+    with pytest.raises(ValueError, match="outside the pinned foundation or snapshot"):
+        service.append_proposition_cluster_version(
+            run_id=run_a.id,
+            predecessor_ids=[],
+            proposition_ids=[prop_b],
+            decision_type="CREATE",
+            identity_level=REVIEWED,
+        )
+
+    # Concept cluster split via REST + foreign corpus + malformed partitions validation
+    concept_cand = db_session.scalar(
+        select(SemanticIdentityCandidate).where(
+            SemanticIdentityCandidate.run_id == run_a.id,
+            SemanticIdentityCandidate.source_scope == "CONCEPT_MENTION",
+            SemanticIdentityCandidate.target_scope == "CONCEPT_MENTION",
+        )
+    )
+    assert concept_cand is not None
+    service.review_candidate(
+        concept_cand.id,
+        reviewer="reviewer-a",
+        decision="CONFIRMED",
+        relation_type="SEMANTICALLY_EQUIVALENT",
+    )
+    payload_a = service.payload(corpus_a.id, run_id=run_a.id)
+    merged_concept = next(
+        c
+        for c in payload_a["concept_clusters"]
+        if c["is_active"] and len(c["members"]) >= 2
+    )
+    members = [m["mention_id"] for m in merged_concept["members"]]
+
+    client = _api_client(db_session)
+    # Wrong corpus -> 422
+    wrong_corpus = client.post(
+        f"/api/corpora/{corpus_b.id}/semantic-identity/concept-clusters/{merged_concept['id']}/split",
+        json={"reviewer": "reviewer-a", "rationale": "cross corpus split"},
+    )
+    assert wrong_corpus.status_code == 422
+
+    # Overlapping / incomplete partition -> 422
+    bad_part = client.post(
+        f"/api/corpora/{corpus_a.id}/semantic-identity/concept-clusters/{merged_concept['id']}/split",
+        json={
+            "reviewer": "reviewer-a",
+            "rationale": "bad partition",
+            "partitions": [[members[0]], [members[0]]],
+        },
+    )
+    assert bad_part.status_code == 422
+
+    # Valid explicit split -> 201
+    ok_split = client.post(
+        f"/api/corpora/{corpus_a.id}/semantic-identity/concept-clusters/{merged_concept['id']}/split",
+        json={
+            "reviewer": "reviewer-a",
+            "rationale": "separate distinct concept mentions",
+            "partitions": [[members[0]], members[1:]],
+        },
+    )
+    assert ok_split.status_code == 201
+    assert len(ok_split.json()["split_result"]["created_cluster_ids"]) == 2
+
+    # Historical run listing is corpus-isolated and returns 404 on unknown corpus
+    runs_a = client.get(f"/api/corpora/{corpus_a.id}/semantic-identity/runs")
+    assert runs_a.status_code == 200
+    assert [row["id"] for row in runs_a.json()] == [run_a.id]
+    assert client.get("/api/corpora/does-not-exist/semantic-identity/runs").status_code == 404
+    app.dependency_overrides.pop(get_session, None)
+
+
+def test_partial_three_member_split_retains_contested_status_on_remaining_disputed_pair(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus = _import_identity_fixture(db_session, tmp_path)
+    service = SemanticIdentityService(db_session)
+    run = service.create(corpus.id)
+    proposition_ids = list(
+        db_session.scalars(
+            select(PropositionMention.id)
+            .join(Annotation, Annotation.id == PropositionMention.annotation_id)
+            .where(Annotation.run_id == run.configuration["foundation_run_id"])
+            .order_by(PropositionMention.id)
+        )
+    )
+    assert len(proposition_ids) >= 3
+    candidate = db_session.scalar(
+        select(SemanticIdentityCandidate).where(
+            SemanticIdentityCandidate.run_id == run.id,
+            SemanticIdentityCandidate.source_scope == "PROPOSITION_MENTION",
+            SemanticIdentityCandidate.target_scope == "PROPOSITION_MENTION",
+        )
+    )
+    assert candidate is not None
+    # Confirm then reject candidate (A, B), and construct an active 3-member cluster [A, B, C]
+    service.review_candidate(
+        candidate.id,
+        reviewer="reviewer-a",
+        decision="CONFIRMED",
+        relation_type="SEMANTICALLY_EQUIVALENT",
+    )
+    rej = service.review_candidate(
+        candidate.id,
+        reviewer="reviewer-b",
+        decision="DISPUTED",
+        evidence=[{"kind": "human_note", "text": "disagree on equivalence"}],
+    )
+    third = next(
+        pid for pid in proposition_ids if pid not in {candidate.source_id, candidate.target_id}
+    )
+    after_merge = service.payload(corpus.id, run_id=run.id)
+    base_cluster = next(
+        c
+        for c in after_merge["proposition_clusters"]
+        if c["is_active"]
+        and {m["proposition_id"] for m in c["members"]}
+        >= {candidate.source_id, candidate.target_id}
+    )
+    three_cluster = service.append_proposition_cluster_version(
+        run_id=run.id,
+        predecessor_ids=[base_cluster["id"]],
+        proposition_ids=[candidate.source_id, candidate.target_id, third],
+        decision_type="REVISE",
+        identity_level=REVIEWED,
+    )
+    db_session.commit()
+
+    # Partial split [[A, B], [C]]: [A, B] MUST stay CONTESTED while [C] becomes UNCONTESTED!
+    _run, created = service.split_proposition_cluster(
+        corpus.id,
+        three_cluster.id,
+        reviewer="reviewer-b",
+        rationale="isolate third member first",
+        partitions=[[candidate.source_id, candidate.target_id], [third]],
+        contesting_review_id=rej.id,
+    )
+    refreshed = service.payload(corpus.id, run_id=run.id)
+    by_id = {c["id"]: c for c in refreshed["proposition_clusters"]}
+    pair_child = next(c for c in created if len(by_id[c.id]["members"]) == 2)
+    single_child = next(c for c in created if len(by_id[c.id]["members"]) == 1)
+    assert by_id[pair_child.id]["support_status"] == "CONTESTED"
+    assert by_id[single_child.id]["support_status"] == "UNCONTESTED"
+
+    # Splitting a singleton cluster MUST fail with ValueError
+    with pytest.raises(ValueError, match="singleton"):
+        service.split_proposition_cluster(
+            corpus.id,
+            single_child.id,
+            reviewer="reviewer-b",
+            rationale="cannot split singleton",
+        )
+
+
+def test_split_rejects_cross_scope_and_unrelated_reviews_fixes_remerge_availability_and_exact_split(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    get_settings().object_store = tmp_path / "analysis-objects"
+    payload = {
+        "id": "exact-split-chat",
+        "name": "Exact split fixture",
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T10:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Красный план готов.",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-01-01T10:01:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Красный план готов.",
+            },
+            {
+                "id": 3,
+                "type": "message",
+                "date": "2026-01-01T10:02:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Синий план готов.",
+            },
+            {
+                "id": 4,
+                "type": "message",
+                "date": "2026-01-01T10:03:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Зелёный план готов.",
+            },
+        ],
+    }
+    path = tmp_path / "exact-split.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    corpus = Corpus(name="ExactSplit", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, path.name, "application/json", "telegram"
+    )
+
+    service = SemanticIdentityService(db_session)
+    run = service.create(corpus.id)
+    initial = service.payload(corpus.id, run_id=run.id)
+
+    exact_pair_cluster = next(
+        c
+        for c in initial["proposition_clusters"]
+        if c["identity_level"] == "EXACT_IDENTITY" and len(c["members"]) == 2
+    )
+    exact_member_ids = {m["proposition_id"] for m in exact_pair_cluster["members"]}
+
+    # Reject a concept candidate and an unrelated proposition candidate
+    concept_cand = db_session.scalar(
+        select(SemanticIdentityCandidate).where(
+            SemanticIdentityCandidate.run_id == run.id,
+            SemanticIdentityCandidate.source_scope == "CONCEPT_MENTION",
+        )
+    )
+    assert concept_cand is not None
+    concept_rej = service.review_candidate(
+        concept_cand.id, reviewer="reviewer-a", decision="REJECTED"
+    )
+    unrelated_prop_cand = next(
+        c
+        for c in db_session.scalars(
+            select(SemanticIdentityCandidate).where(
+                SemanticIdentityCandidate.run_id == run.id,
+                SemanticIdentityCandidate.source_scope == "PROPOSITION_MENTION",
+            )
+        )
+        if not ({c.source_id, c.target_id} <= exact_member_ids)
+    )
+    unrelated_rej = service.review_candidate(
+        unrelated_prop_cand.id, reviewer="reviewer-a", decision="REJECTED"
+    )
+
+    client = _api_client(db_session)
+    base_url = (
+        f"/api/corpora/{corpus.id}/semantic-identity/"
+        f"proposition-clusters/{exact_pair_cluster['id']}/split"
+    )
+    missing_corpus_url = (
+        "/api/corpora/no-such-corpus/semantic-identity/"
+        f"proposition-clusters/{exact_pair_cluster['id']}/split"
+    )
+    try:
+        # 1. Missing corpus -> 404; missing body contesting_review_id -> 422
+        assert (
+            client.post(
+                missing_corpus_url,
+                json={"reviewer": "reviewer-a", "rationale": "missing corpus"},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                base_url,
+                json={
+                    "reviewer": "reviewer-a",
+                    "rationale": "missing review",
+                    "contesting_review_id": "nonexistent-review-id",
+                },
+            ).status_code
+            == 422
+        )
+
+        # 2. Cross-scope CONCEPT review & unrelated PROPOSITION review MUST fail with 422
+        assert (
+            client.post(
+                base_url,
+                json={
+                    "reviewer": "reviewer-a",
+                    "rationale": "cross scope review",
+                    "contesting_review_id": concept_rej.id,
+                },
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                base_url,
+                json={
+                    "reviewer": "reviewer-a",
+                    "rationale": "unrelated candidate review",
+                    "contesting_review_id": unrelated_rej.id,
+                },
+            ).status_code
+            == 422
+        )
+
+        # 3. Splitting an EXACT_IDENTITY pair demotes both split children to REVIEWED
+        split_exact = client.post(
+            base_url,
+            json={"reviewer": "reviewer-a", "rationale": "different referent context"},
+        )
+        assert split_exact.status_code == 201
+        split_body = split_exact.json()
+        split_ids = set(split_body["split_result"]["created_cluster_ids"])
+        split_children = [c for c in split_body["proposition_clusters"] if c["id"] in split_ids]
+        assert len(split_children) == 2
+        assert all(c["identity_level"] == REVIEWED for c in split_children)
+        assert all(
+            m["membership_basis"] == REVIEWED for c in split_children for m in c["members"]
+        )
+
+        # 4. Same-reviewer REJECTED -> CONFIRMED on unrelated_prop_cand yields UNCONTESTED
+        #    AND re-merge binds the confirming review_id (never the old rejection review_id!)
+        confirm_after_rej = service.review_candidate(
+            unrelated_prop_cand.id,
+            reviewer="reviewer-a",
+            decision="CONFIRMED",
+            relation_type="SEMANTICALLY_EQUIVALENT",
+        )
+        after_remerge = service.payload(corpus.id, run_id=run.id)
+        remerged_cluster = next(
+            c
+            for c in after_remerge["proposition_clusters"]
+            if c["is_active"]
+            and {m["proposition_id"] for m in c["members"]}
+            >= {unrelated_prop_cand.source_id, unrelated_prop_cand.target_id}
+        )
+        assert remerged_cluster["support_status"] == "UNCONTESTED"
+        member_review_ids = {
+            m["proposition_id"]: m["review_id"] for m in remerged_cluster["members"]
+        }
+        assert member_review_ids[unrelated_prop_cand.source_id] == confirm_after_rej.id
+        assert member_review_ids[unrelated_prop_cand.target_id] == confirm_after_rej.id
+        assert remerged_cluster["availability"]["available_at"] >= (
+            confirm_after_rej.reviewed_at.isoformat()
+        )
+    finally:
+        app.dependency_overrides.pop(get_session, None)

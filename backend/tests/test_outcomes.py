@@ -5,12 +5,15 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.analyzer import DeterministicAnalyzer
 from prometheus_observatory.config import get_settings
+from prometheus_observatory.database import get_session
 from prometheus_observatory.importers import ImportService
+from prometheus_observatory.main import app
 from prometheus_observatory.models import (
     AnalysisRun,
     Annotation,
@@ -637,3 +640,47 @@ def test_backfilled_outcomes_and_goals_follow_occurred_at_and_disclose_ties(
     )
     tz_goal_payload = service.payload(corpus.id, run_id=run_id)
     assert "planning" not in tz_goal_payload["active_episode_goals"][episode_id]["human_declared"]
+
+
+def test_list_outcome_runs_enforces_corpus_isolation_and_404_on_unknown_corpus(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus_a, _service_a, run_a_id = _outcome_fixture(db_session, tmp_path)
+    corpus_b = _import_payload(
+        db_session,
+        tmp_path,
+        [
+            {
+                "id": 201,
+                "type": "message",
+                "date": "2026-01-03T09:00:00+00:00",
+                "from": "Вера",
+                "from_id": "vera",
+                "text": "Когда стартует второй проект?",
+            }
+        ],
+        name="outcome-corpus-b",
+    )
+    foundation_b = DeterministicAnalyzer(db_session).analyze(corpus_b.id)
+    identity_b = SemanticIdentityService(db_session).create(corpus_b.id)
+    run_b = OutcomeService(db_session).create(
+        corpus_b.id,
+        foundation_run_id=foundation_b.id,
+        semantic_identity_run_id=identity_b.id,
+    )
+
+    app.dependency_overrides[get_session] = lambda: db_session
+    client = TestClient(app)
+    try:
+        resp_a = client.get(f"/api/corpora/{corpus_a.id}/outcomes/runs")
+        assert resp_a.status_code == 200
+        assert [row["id"] for row in resp_a.json()] == [run_a_id]
+
+        resp_b = client.get(f"/api/corpora/{corpus_b.id}/outcomes/runs")
+        assert resp_b.status_code == 200
+        assert [row["id"] for row in resp_b.json()] == [run_b.id]
+
+        assert client.get("/api/corpora/missing-corpus/outcomes/runs").status_code == 404
+    finally:
+        app.dependency_overrides.pop(get_session, None)
