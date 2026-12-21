@@ -7,7 +7,12 @@ import {
   fetchIdeaHistory,
   reviewContinuingThreadLink,
 } from '../api/client'
-import type { DebateCategory, InterpretationLens, SavedInvestigationRead } from '../api/types'
+import type {
+  DebateCategory,
+  EvidenceBasketItem,
+  InterpretationLens,
+  SavedInvestigationRead,
+} from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
 import { SharedInterpretationCard } from './SharedInterpretationCard'
 
@@ -90,6 +95,11 @@ type IdeaHistoryViewProps = {
   onOpenSavedInvestigation: (investigation: SavedInvestigationRead) => void
   basketCount?: number
   onOpenThreadComposer?: () => void
+  basketItems?: EvidenceBasketItem[]
+  onRemoveBasketItems?: (
+    corpusId: string,
+    items: Array<{ snapshotId: string; messageId: string; revisionId: string }>,
+  ) => void
 }
 
 export function IdeaHistoryView({
@@ -107,6 +117,8 @@ export function IdeaHistoryView({
   onOpenSavedInvestigation,
   basketCount = 0,
   onOpenThreadComposer,
+  basketItems = [],
+  onRemoveBasketItems,
 }: IdeaHistoryViewProps) {
   const queryClient = useQueryClient()
   const activeCorpusRef = useRef(corpusId)
@@ -619,8 +631,12 @@ export function IdeaHistoryView({
                     revisionHistory={item.revision_history}
                     liveStatus={item.live_status}
                     invalidationReason={item.invalidation_reason}
+                    invalidatedByEventId={item.invalidated_by_event_id}
+                    pendingInvalidationEventIds={item.pending_invalidation_event_ids}
                     sharedPlacements={item.shared_placements}
                     participantNames={participantNames}
+                    basketItems={basketItems}
+                    onRemoveBasketItems={onRemoveBasketItems}
                     onOpenSourceAnchor={onOpenSourceAnchor}
                     onNavigatePlacement={onNavigatePlacement}
                     onOpenSavedInvestigation={onOpenSavedInvestigation}

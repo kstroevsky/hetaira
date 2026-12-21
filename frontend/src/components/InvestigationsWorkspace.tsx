@@ -47,6 +47,11 @@ type GroupLiveFindingsStripProps = {
     lens: InterpretationLens | '',
   ) => void
   onOpenSavedInvestigation: (investigation: SavedInvestigationRead) => void
+  basketItems?: EvidenceBasketItem[]
+  onRemoveBasketItems?: (
+    corpusId: string,
+    items: Array<{ snapshotId: string; messageId: string; revisionId: string }>,
+  ) => void
 }
 
 export function GroupLiveFindingsStrip({
@@ -56,6 +61,8 @@ export function GroupLiveFindingsStrip({
   onOpenSourceAnchor,
   onNavigatePlacement,
   onOpenSavedInvestigation,
+  basketItems = [],
+  onRemoveBasketItems,
 }: GroupLiveFindingsStripProps) {
   const claimsQuery = useQuery({
     queryKey: ['live-claims', corpusId, 'group', '', lens],
@@ -142,8 +149,12 @@ export function GroupLiveFindingsStrip({
             revisionHistory={item.revision_history}
             liveStatus={item.live_status}
             invalidationReason={item.invalidation_reason}
+            invalidatedByEventId={item.invalidated_by_event_id}
+            pendingInvalidationEventIds={item.pending_invalidation_event_ids}
             sharedPlacements={item.shared_placements}
             participantNames={participantNames}
+            basketItems={basketItems}
+            onRemoveBasketItems={onRemoveBasketItems}
             onOpenSourceAnchor={onOpenSourceAnchor}
             onNavigatePlacement={onNavigatePlacement}
             onOpenSavedInvestigation={onOpenSavedInvestigation}
@@ -169,6 +180,11 @@ type PeopleInvestigationsViewProps = {
   ) => void
   onOpenSavedInvestigation: (investigation: SavedInvestigationRead) => void
   onPinEvidence?: (item: EvidenceBasketItem) => void
+  basketItems?: EvidenceBasketItem[]
+  onRemoveBasketItems?: (
+    corpusId: string,
+    items: Array<{ snapshotId: string; messageId: string; revisionId: string }>,
+  ) => void
 }
 
 export function PeopleInvestigationsView({
@@ -182,6 +198,8 @@ export function PeopleInvestigationsView({
   onNavigatePlacement,
   onOpenSavedInvestigation,
   onPinEvidence,
+  basketItems = [],
+  onRemoveBasketItems,
 }: PeopleInvestigationsViewProps) {
   // Fetch participant roster first (or all participant placements)
   const rosterQuery = useQuery({
@@ -328,8 +346,12 @@ export function PeopleInvestigationsView({
               revisionHistory={item.revision_history}
               liveStatus={item.live_status}
               invalidationReason={item.invalidation_reason}
+              invalidatedByEventId={item.invalidated_by_event_id}
+              pendingInvalidationEventIds={item.pending_invalidation_event_ids}
               sharedPlacements={item.shared_placements}
               participantNames={participantNames}
+              basketItems={basketItems}
+              onRemoveBasketItems={onRemoveBasketItems}
               onOpenSourceAnchor={onOpenSourceAnchor}
               onNavigatePlacement={onNavigatePlacement}
               onOpenSavedInvestigation={onOpenSavedInvestigation}

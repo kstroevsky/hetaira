@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from fractions import Fraction
@@ -161,6 +162,46 @@ def _carry_forward_dependencies(
             continue
         carried.append(raw)
     return _merge_dependencies(carried, overrides)
+
+
+def _participant_identity_version_hash(
+    corpus_id: str,
+    participant_id: str,
+    display_name: str,
+    sequence: int = 0,
+) -> str:
+    return _canonical_hash(
+        {
+            "dependency_type": "participant_identity",
+            "corpus_id": corpus_id,
+            "participant_id": participant_id,
+            "display_name": display_name,
+            "sequence": sequence,
+        }
+    )
+
+
+def _collect_referenced_participant_ids(
+    subject_type: str | None,
+    subject_id: str | None,
+    placement_specs: list[tuple[str, str | None]],
+    evidence_items: list[dict[str, Any]] | None,
+) -> list[str]:
+    found: set[str] = set()
+    if subject_type == "participant" and subject_id:
+        found.add(subject_id)
+    elif subject_type == "pair" and subject_id:
+        found.update(p for p in subject_id.split(":") if p)
+    for vt, sid in placement_specs:
+        if vt == "participant" and sid:
+            found.add(sid)
+        elif vt == "pair" and sid:
+            found.update(p for p in sid.split(":") if p)
+    for item in evidence_items or []:
+        sid = item.get("sender_id")
+        if isinstance(sid, str) and sid.strip():
+            found.add(sid.strip())
+    return sorted(found)
 
 
 def _initials(name: str) -> str:
@@ -597,22 +638,181 @@ class InvestigationService:
         consumed_dependencies: list[dict[str, Any]],
         latest_events: dict[tuple[str, str], DependencyInvalidation] | None = None,
     ) -> tuple[str, str | None, str | None]:
+        status, reason, last_id, _pending_ids = self._evaluate_dependencies_detailed(
+            corpus_id, consumed_dependencies, latest_events
+        )
+        return status, reason, last_id
+
+    def _evaluate_dependencies_detailed(
+        self,
+        corpus_id: str,
+        consumed_dependencies: list[dict[str, Any]],
+        latest_events: dict[tuple[str, str], DependencyInvalidation] | None = None,
+    ) -> tuple[str, str | None, str | None, list[str]]:
         events = (
             latest_events
             if latest_events is not None
             else self._latest_invalidations_by_key(corpus_id)
         )
         stale_reasons: list[str] = []
+        pending_ids: list[str] = []
         last_event_id: str | None = None
         for dep in consumed_dependencies:
             key = (str(dep.get("dependency_type", "")), str(dep.get("dependency_key", "")))
             ev = events.get(key)
             if ev is not None and ev.new_version_hash != str(dep.get("version_hash", "")):
                 stale_reasons.append(ev.reason)
+                if ev.id not in pending_ids:
+                    pending_ids.append(ev.id)
                 last_event_id = ev.id
         if stale_reasons:
-            return "pending_review", "; ".join(dict.fromkeys(stale_reasons)), last_event_id
-        return "current", None, None
+            return (
+                "pending_review",
+                "; ".join(dict.fromkeys(stale_reasons)),
+                last_event_id,
+                pending_ids,
+            )
+        return "current", None, None, []
+
+    def _current_participant_identity_dep(
+        self,
+        corpus_id: str,
+        participant: Participant,
+    ) -> dict[str, str]:
+        dep_key = f"participant:{participant.id}"
+        latest = self.session.scalar(
+            select(DependencyInvalidation)
+            .where(
+                DependencyInvalidation.corpus_id == corpus_id,
+                DependencyInvalidation.dependency_type == "participant_identity",
+                DependencyInvalidation.dependency_key == dep_key,
+            )
+            .order_by(desc(DependencyInvalidation.sequence), desc(DependencyInvalidation.id))
+            .limit(1)
+        )
+        ver_hash = (
+            latest.new_version_hash
+            if latest is not None
+            else _participant_identity_version_hash(
+                corpus_id, participant.id, participant.display_name, 0
+            )
+        )
+        return {
+            "dependency_type": "participant_identity",
+            "dependency_key": dep_key,
+            "version_hash": ver_hash,
+        }
+
+    def _effective_dependencies_for_evaluation(
+        self,
+        *,
+        consumed_dependencies: list[dict[str, Any]],
+        subject_type: str,
+        subject_id: str | None,
+        placements: list[InterpretationPlacement],
+        evidence_items: list[dict[str, Any]],
+        latest_events: dict[tuple[str, str], DependencyInvalidation],
+    ) -> list[dict[str, Any]]:
+        """Augment explicit consumed_dependencies with implicit legacy participant_identity deps.
+
+        Pre-Slice-13 revisions did not record `participant_identity` inside
+        `consumed_dependencies`. When a referenced participant has an identity invalidation
+        event in `latest_events`, synthesizing a deterministic sentinel keeps ALL unacknowledged
+        participant invalidations visible (never shadowed by a single scalar column) while
+        keeping persisted `consumed_dependencies` / `content_hash` invariant for idempotency.
+        """
+        effective: list[dict[str, Any]] = list(consumed_dependencies or [])
+        present_pairs = {
+            (str(d.get("dependency_type", "")), str(d.get("dependency_key", "")))
+            for d in effective
+        }
+        implicit_pids = _collect_referenced_participant_ids(
+            subject_type,
+            subject_id,
+            [(p.view_type, p.subject_id) for p in placements],
+            evidence_items,
+        )
+        for pid in implicit_pids:
+            pair = ("participant_identity", f"participant:{pid}")
+            if pair not in present_pairs and pair in latest_events:
+                effective.append(
+                    {
+                        "dependency_type": "participant_identity",
+                        "dependency_key": f"participant:{pid}",
+                        "version_hash": "__legacy_untracked__",
+                    }
+                )
+        return effective
+
+    def _apply_acknowledged_invalidations(
+        self,
+        corpus_id: str,
+        deps: list[dict[str, str]],
+        *,
+        acknowledged_invalidation_ids: list[str] | None,
+        explicit_override_keys: set[tuple[str, str]],
+        implicit_participant_ids: list[str],
+    ) -> list[dict[str, str]]:
+        clean_ack_ids = sorted(
+            {str(eid).strip() for eid in (acknowledged_invalidation_ids or []) if str(eid).strip()}
+        )
+        ack_by_pair: dict[tuple[str, str], DependencyInvalidation] = {}
+        for eid in clean_ack_ids:
+            ev = self.session.scalar(
+                select(DependencyInvalidation).where(
+                    DependencyInvalidation.id == eid,
+                    DependencyInvalidation.corpus_id == corpus_id,
+                )
+            )
+            if ev is None:
+                raise InvestigationNotFoundError(
+                    f"DependencyInvalidation '{eid}' not found in corpus '{corpus_id}'."
+                )
+            pair = (ev.dependency_type, ev.dependency_key)
+            prev_ack = ack_by_pair.get(pair)
+            if prev_ack is None or ev.sequence > prev_ack.sequence:
+                ack_by_pair[pair] = ev
+
+        # Advance ONLY explicitly acknowledged (type, key) pairs to the EXACT acknowledged event's
+        # new_version_hash — never blindly fast-forwarding unseen concurrent or unrelated events,
+        # and never reading mutable placement state so content_hash stays replay-invariant!
+        updated: list[dict[str, str]] = []
+        seen_pairs: set[tuple[str, str]] = set()
+        for dep in deps:
+            pair = (dep["dependency_type"], dep["dependency_key"])
+            if pair not in explicit_override_keys and pair in ack_by_pair:
+                if pair in seen_pairs:
+                    continue
+                seen_pairs.add(pair)
+                updated.append(
+                    {
+                        "dependency_type": pair[0],
+                        "dependency_key": pair[1],
+                        "version_hash": ack_by_pair[pair].new_version_hash,
+                    }
+                )
+            else:
+                updated.append(dep)
+                seen_pairs.add(pair)
+
+        # Backfill implicit participant_identity dependencies ONLY when explicitly acknowledged;
+        # unacknowledged legacy participants stay omitted from persisted deps and are caught
+        # deterministically by _effective_dependencies_for_evaluation.
+        for pid in implicit_participant_ids:
+            pair = ("participant_identity", f"participant:{pid}")
+            if pair in seen_pairs or pair in explicit_override_keys:
+                continue
+            if pair in ack_by_pair:
+                updated.append(
+                    {
+                        "dependency_type": pair[0],
+                        "dependency_key": pair[1],
+                        "version_hash": ack_by_pair[pair].new_version_hash,
+                    }
+                )
+                seen_pairs.add(pair)
+
+        return _normalize_dependencies(updated)
 
     # ------------------------------------------------------------------
     # EvidenceSet
@@ -637,6 +837,7 @@ class InvestigationService:
             raise InvestigationValidationError("EvidenceSet must contain at least one item.")
 
         validated_items: list[dict[str, Any]] = []
+        sender_participants: dict[str, Participant] = {}
         for idx, raw in enumerate(items):
             role = str(raw.get("role", "support")).strip()
             if role not in VALID_EVIDENCE_ROLES:
@@ -717,6 +918,8 @@ class InvestigationService:
                 )
 
             sender_name = sender_display_name(message, participant)
+            if participant is not None:
+                sender_participants[participant.id] = participant
             validated_items.append(
                 {
                     "role": role,
@@ -737,8 +940,16 @@ class InvestigationService:
                 }
             )
 
+        explicit_norm = _normalize_dependencies(consumed_dependencies)
+        explicit_keys = {(d["dependency_type"], d["dependency_key"]) for d in explicit_norm}
+        auto_identity_deps = [
+            self._current_participant_identity_dep(corpus_id, p)
+            for pid, p in sorted(sender_participants.items())
+            if ("participant_identity", f"participant:{pid}") not in explicit_keys
+        ]
         deps = _merge_dependencies(
-            consumed_dependencies,
+            explicit_norm,
+            auto_identity_deps,
             [
                 {
                     "dependency_type": "corpus_snapshot",
@@ -1155,8 +1366,9 @@ class InvestigationService:
         ]
         validated_placements = self._validate_placements(corpus_id, default_placements)
 
-        deps = _merge_dependencies(
-            consumed_dependencies,
+        explicit_norm = _normalize_dependencies(consumed_dependencies)
+        explicit_keys = {(d["dependency_type"], d["dependency_key"]) for d in explicit_norm}
+        inherited_raw = _merge_dependencies(
             evidence_set.consumed_dependencies,
             comparison.consumed_dependencies if comparison is not None else None,
             [
@@ -1167,6 +1379,27 @@ class InvestigationService:
                 }
             ],
         )
+        inherited_filtered = [
+            d
+            for d in inherited_raw
+            if (d["dependency_type"], d["dependency_key"]) not in explicit_keys
+        ]
+        base_deps = _merge_dependencies(explicit_norm, inherited_filtered)
+        existing_dep_keys = {(d["dependency_type"], d["dependency_key"]) for d in base_deps}
+        referenced_participant_ids = _collect_referenced_participant_ids(
+            subject_type,
+            clean_subject_id,
+            [(vt, sid) for vt, _sk, sid, _ln in validated_placements],
+            evidence_set.items,
+        )
+        subject_identity_deps: list[dict[str, str]] = []
+        for pid in referenced_participant_ids:
+            if ("participant_identity", f"participant:{pid}") not in existing_dep_keys:
+                participant = self._require_participant(corpus_id, pid)
+                subject_identity_deps.append(
+                    self._current_participant_identity_dep(corpus_id, participant)
+                )
+        deps = _merge_dependencies(base_deps, subject_identity_deps)
         content_hash = _canonical_hash(
             {
                 "corpus_id": corpus_id,
@@ -1293,6 +1526,7 @@ class InvestigationService:
         producer_kind: str = "human",
         reviewer: str = "operator",
         consumed_dependencies: list[dict[str, Any]] | None = None,
+        acknowledged_invalidation_ids: list[str] | None = None,
         idempotency_key: str | None = None,
     ) -> InterpretationRevision:
         clean_key = interpretation_key.strip()
@@ -1331,18 +1565,50 @@ class InvestigationService:
             status=status,
             producer_kind=producer_kind,
         )
+        placements = self.session.scalars(
+            select(InterpretationPlacement).where(
+                InterpretationPlacement.corpus_id == corpus_id,
+                InterpretationPlacement.interpretation_key == clean_key,
+            )
+        ).all()
+
         deps = _carry_forward_dependencies(
             predecessor.consumed_dependencies,
             predecessor_snapshot_id=predecessor.snapshot_id,
             target_snapshot_id=snapshot.id,
             explicit_deps=consumed_dependencies,
-            evidence_deps=evidence_set.consumed_dependencies,
-            comparison_deps=comparison.consumed_dependencies if comparison is not None else None,
+            evidence_deps=(
+                evidence_set.consumed_dependencies
+                if evidence_set.id != predecessor.evidence_set_id
+                else None
+            ),
+            comparison_deps=(
+                comparison.consumed_dependencies
+                if comparison is not None and comparison.id != predecessor.comparison_id
+                else None
+            ),
             snapshot_dep={
                 "dependency_type": "corpus_snapshot",
                 "dependency_key": snapshot.id,
                 "version_hash": snapshot.manifest_hash,
             },
+        )
+        explicit_keys = {
+            (d["dependency_type"], d["dependency_key"])
+            for d in _normalize_dependencies(consumed_dependencies)
+        }
+        implicit_pids = _collect_referenced_participant_ids(
+            predecessor.subject_type,
+            predecessor.subject_id,
+            [(p.view_type, p.subject_id) for p in placements],
+            evidence_set.items,
+        )
+        deps = self._apply_acknowledged_invalidations(
+            corpus_id,
+            deps,
+            acknowledged_invalidation_ids=acknowledged_invalidation_ids,
+            explicit_override_keys=explicit_keys,
+            implicit_participant_ids=implicit_pids,
         )
         new_version = predecessor.version + 1
         content_hash = _canonical_hash(
@@ -1397,12 +1663,6 @@ class InvestigationService:
                 f"'{existing_successor}'. Reload the latest revision before revising.",
             )
 
-        placements = self.session.scalars(
-            select(InterpretationPlacement).where(
-                InterpretationPlacement.corpus_id == corpus_id,
-                InterpretationPlacement.interpretation_key == clean_key,
-            )
-        ).all()
         # Check placement lens collisions BEFORE adding/flushing revision to keep sessions clean.
         if target_lens != predecessor.lens:
             existing_slots = {(p.view_type, p.subject_key, p.lens) for p in placements}
@@ -1447,8 +1707,22 @@ class InvestigationService:
                 "Concurrent revision conflict detected; reload the latest revision and retry.",
             ) from exc
 
-        # Atomically update EVERY live placement pointing to this interpretation_key.
-        live_status, inv_reason, inv_event_id = self._evaluate_dependencies(corpus_id, deps)
+        # Atomically update EVERY live placement pointing to this interpretation_key using
+        # effective dependencies (explicit consumed_dependencies + implicit legacy participants).
+        # Dropped dependencies (e.g., migrating from an invalidated S1 onto a fresh S2) are no
+        # longer carried forward and cleanly resolve to 'current' when all new deps are valid.
+        latest_events = self._latest_invalidations_by_key(corpus_id)
+        effective_deps = self._effective_dependencies_for_evaluation(
+            consumed_dependencies=deps,
+            subject_type=predecessor.subject_type,
+            subject_id=predecessor.subject_id,
+            placements=list(placements),
+            evidence_items=evidence_set.items or [],
+            latest_events=latest_events,
+        )
+        live_status, inv_reason, inv_event_id = self._evaluate_dependencies(
+            corpus_id, effective_deps, latest_events
+        )
         now = now_utc()
         for placement in placements:
             placement.active_revision_id = revision.id
@@ -1479,6 +1753,7 @@ class InvestigationService:
         producer_kind: str = "human",
         reviewer: str = "operator",
         consumed_dependencies: list[dict[str, Any]] | None = None,
+        acknowledged_invalidation_ids: list[str] | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         self._require_corpus(corpus_id)
@@ -1499,6 +1774,7 @@ class InvestigationService:
             producer_kind=producer_kind,
             reviewer=reviewer,
             consumed_dependencies=consumed_dependencies,
+            acknowledged_invalidation_ids=acknowledged_invalidation_ids,
             idempotency_key=idempotency_key,
         )
         try:
@@ -1529,6 +1805,7 @@ class InvestigationService:
         updated_status: str | None = None,
         updated_evidence_set_id: str | None = None,
         updated_consumed_dependencies: list[dict[str, Any]] | None = None,
+        acknowledged_invalidation_ids: list[str] | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         self._require_corpus(corpus_id)
@@ -1567,6 +1844,14 @@ class InvestigationService:
                 "create_superseding_revision requires a non-empty updated_claim."
             )
 
+        clean_ack_ids = sorted(
+            {str(eid).strip() for eid in (acknowledged_invalidation_ids or []) if str(eid).strip()}
+        )
+        if clean_ack_ids and not create_superseding_revision:
+            raise InvestigationValidationError(
+                "acknowledged_invalidation_ids requires create_superseding_revision=True."
+            )
+
         normalized_updated_deps = _normalize_dependencies(updated_consumed_dependencies)
         content_hash = _canonical_hash(
             {
@@ -1588,6 +1873,7 @@ class InvestigationService:
                 "updated_status": updated_status or "",
                 "updated_evidence_set_id": updated_evidence_set_id,
                 "updated_consumed_dependencies": normalized_updated_deps,
+                "acknowledged_invalidation_ids": clean_ack_ids,
             }
         )
 
@@ -1636,6 +1922,7 @@ class InvestigationService:
                 producer_kind="human",
                 reviewer=reviewer,
                 consumed_dependencies=normalized_updated_deps,
+                acknowledged_invalidation_ids=clean_ack_ids,
                 idempotency_key=None,
             )
 
@@ -1804,6 +2091,195 @@ class InvestigationService:
         self.session.refresh(event)
         return self._serialize_invalidation(event)
 
+    def correct_participant_identity(
+        self,
+        corpus_id: str,
+        participant_id: str,
+        *,
+        display_name: str,
+        reason: str,
+        actor: str = "operator",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """P0.2/P1.5 identity correction with atomic cross-view placement invalidation.
+
+        Updates Participant.display_name, appends an immutable DependencyInvalidation
+        for ('participant_identity', f'participant:{participant_id}'), and marks every
+        dependent live placement (Group, People, Pair, Idea) pending_review while
+        preserving historical EvidenceSet items and SavedInvestigation snapshots.
+        """
+        self._require_corpus(corpus_id)
+        participant = self._require_participant(corpus_id, participant_id)
+        clean_name = unicodedata.normalize("NFC", display_name).strip()
+        clean_reason = unicodedata.normalize("NFC", reason).strip()
+        clean_actor = unicodedata.normalize("NFC", actor).strip() or "operator"
+        if not clean_name or len(clean_name) > 240:
+            raise InvestigationValidationError(
+                "display_name must be between 1 and 240 non-whitespace characters."
+            )
+        if not clean_reason:
+            raise InvestigationValidationError("Correction reason must not be empty.")
+
+        dep_type = "participant_identity"
+        dep_key = f"participant:{participant.id}"
+        content_hash = _canonical_hash(
+            {
+                "kind": "participant_identity_correction",
+                "corpus_id": corpus_id,
+                "participant_id": participant.id,
+                "display_name": clean_name,
+                "reason": clean_reason,
+                "actor": clean_actor,
+            }
+        )
+        clean_idem = idempotency_key.strip() if idempotency_key else None
+        if clean_idem:
+            existing = self.session.scalar(
+                select(DependencyInvalidation).where(
+                    DependencyInvalidation.corpus_id == corpus_id,
+                    DependencyInvalidation.idempotency_key == clean_idem,
+                )
+            )
+            if existing is not None:
+                if existing.content_hash != content_hash:
+                    raise InvestigationConflictError(
+                        "idempotency_key_conflict",
+                        f"idempotency_key '{clean_idem}' was already used with different payload.",
+                    )
+                return {
+                    "participant": {
+                        "id": participant.id,
+                        "corpus_id": participant.corpus_id,
+                        "display_name": clean_name,
+                        "initials": _initials(clean_name),
+                    },
+                    "invalidation": self._serialize_invalidation(existing),
+                    "affected_placement_count": existing.affected_placement_count,
+                }
+
+        if clean_name == unicodedata.normalize("NFC", participant.display_name).strip():
+            raise InvestigationValidationError(
+                "New display_name must differ from the current display_name."
+            )
+
+        prev_ev = self.session.scalar(
+            select(DependencyInvalidation)
+            .where(
+                DependencyInvalidation.corpus_id == corpus_id,
+                DependencyInvalidation.dependency_type == dep_type,
+                DependencyInvalidation.dependency_key == dep_key,
+            )
+            .order_by(desc(DependencyInvalidation.sequence), desc(DependencyInvalidation.id))
+            .limit(1)
+        )
+        next_seq = (prev_ev.sequence if prev_ev is not None else 0) + 1
+        prev_hash = (
+            prev_ev.new_version_hash
+            if prev_ev is not None
+            else _participant_identity_version_hash(
+                corpus_id, participant.id, participant.display_name, 0
+            )
+        )
+        new_hash = _participant_identity_version_hash(
+            corpus_id, participant.id, clean_name, next_seq
+        )
+
+        # Group all live placements by interpretation_key so ANY claim referencing this
+        # participant (via consumed_dependencies, subject_id, any placement, or EvidenceSet)
+        # invalidates ALL shared placements of that interpretation atomically (no split-brain!).
+        rows = self.session.execute(
+            select(InterpretationPlacement, InterpretationRevision, EvidenceSet)
+            .join(
+                InterpretationRevision,
+                InterpretationRevision.id == InterpretationPlacement.active_revision_id,
+            )
+            .outerjoin(EvidenceSet, EvidenceSet.id == InterpretationRevision.evidence_set_id)
+            .where(InterpretationPlacement.corpus_id == corpus_id)
+        ).all()
+
+        placements_by_key: dict[str, list[InterpretationPlacement]] = {}
+        affected_keys: set[str] = set()
+        for placement, revision, ev_set in rows:
+            placements_by_key.setdefault(placement.interpretation_key, []).append(placement)
+            consumes_dep = any(
+                dep.get("dependency_type") == dep_type
+                and dep.get("dependency_key") == dep_key
+                and dep.get("version_hash") != new_hash
+                for dep in (revision.consumed_dependencies or [])
+            )
+            matches_placement_subject = (
+                placement.view_type == "participant" and placement.subject_id == participant.id
+            ) or (
+                placement.view_type == "pair"
+                and participant.id in (placement.subject_id or "").split(":")
+            )
+            matches_revision_subject = (
+                revision.subject_type == "participant" and revision.subject_id == participant.id
+            ) or (
+                revision.subject_type == "pair"
+                and participant.id in (revision.subject_id or "").split(":")
+            )
+            matches_evidence_sender = bool(
+                ev_set is not None
+                and any(item.get("sender_id") == participant.id for item in (ev_set.items or []))
+            )
+            if (
+                consumes_dep
+                or matches_placement_subject
+                or matches_revision_subject
+                or matches_evidence_sender
+            ):
+                affected_keys.add(placement.interpretation_key)
+
+        stale_placements: list[InterpretationPlacement] = [
+            pl for key in sorted(affected_keys) for pl in placements_by_key.get(key, [])
+        ]
+
+        event_id = new_id()
+        event = DependencyInvalidation(
+            id=event_id,
+            corpus_id=corpus_id,
+            dependency_type=dep_type,
+            dependency_key=dep_key,
+            sequence=next_seq,
+            previous_version_hash=prev_hash,
+            new_version_hash=new_hash,
+            reason=clean_reason,
+            affected_placement_count=len(stale_placements),
+            actor=clean_actor,
+            idempotency_key=clean_idem,
+            content_hash=content_hash,
+        )
+        self.session.add(event)
+        participant.display_name = clean_name
+        now = now_utc()
+        for placement in stale_placements:
+            placement.live_status = "pending_review"
+            placement.invalidation_reason = clean_reason
+            placement.invalidated_by_event_id = event_id
+            placement.updated_at = now
+
+        try:
+            self.session.commit()
+        except IntegrityError as exc:
+            self.session.rollback()
+            raise InvestigationConflictError(
+                "concurrent_write_conflict",
+                "Concurrent identity correction sequence or idempotency conflict detected.",
+            ) from exc
+        self.session.refresh(participant)
+        self.session.refresh(event)
+        return {
+            "participant": {
+                "id": participant.id,
+                "corpus_id": participant.corpus_id,
+                "display_name": participant.display_name,
+                "initials": _initials(participant.display_name),
+            },
+            "invalidation": self._serialize_invalidation(event),
+            "affected_placement_count": len(stale_placements),
+        }
+
     def _serialize_invalidation(self, record: DependencyInvalidation) -> dict[str, Any]:
         return {
             "id": record.id,
@@ -1908,19 +2384,6 @@ class InvestigationService:
             raise InvestigationNotFoundError(
                 f"Active revision '{placement.active_revision_id}' missing."
             )
-        # Revalidate on read so stale claims can NEVER be served as current!
-        live_status, eval_reason, eval_event_id = self._evaluate_dependencies(
-            placement.corpus_id,
-            revision.consumed_dependencies or [],
-            latest_events,
-        )
-        effective_status = (
-            "pending_review"
-            if live_status == "pending_review" or placement.live_status == "pending_review"
-            else "current"
-        )
-        effective_reason = eval_reason or placement.invalidation_reason
-
         all_placements = self.session.scalars(
             select(InterpretationPlacement)
             .where(
@@ -1933,6 +2396,35 @@ class InvestigationService:
                 InterpretationPlacement.lens.asc(),
             )
         ).all()
+        ev_set = self.session.get(EvidenceSet, revision.evidence_set_id)
+        effective_deps = self._effective_dependencies_for_evaluation(
+            consumed_dependencies=revision.consumed_dependencies or [],
+            subject_type=revision.subject_type,
+            subject_id=revision.subject_id,
+            placements=list(all_placements),
+            evidence_items=ev_set.items if ev_set is not None else [],
+            latest_events=latest_events,
+        )
+        # Revalidate on read so stale claims can NEVER be served as current!
+        live_status, eval_reason, eval_event_id, pending_event_ids = (
+            self._evaluate_dependencies_detailed(
+                placement.corpus_id,
+                effective_deps,
+                latest_events,
+            )
+        )
+        effective_status = (
+            "pending_review"
+            if live_status == "pending_review" or placement.live_status == "pending_review"
+            else "current"
+        )
+        effective_reason = eval_reason or placement.invalidation_reason
+        if (
+            placement.live_status == "pending_review"
+            and placement.invalidated_by_event_id
+            and placement.invalidated_by_event_id not in pending_event_ids
+        ):
+            pending_event_ids.append(placement.invalidated_by_event_id)
 
         bundle = self._serialize_revision_bundle(revision)
         return {
@@ -1944,6 +2436,7 @@ class InvestigationService:
             "live_status": effective_status,
             "invalidation_reason": effective_reason,
             "invalidated_by_event_id": eval_event_id or placement.invalidated_by_event_id,
+            "pending_invalidation_event_ids": pending_event_ids,
             "updated_at": _format_dt(placement.updated_at),
             "shared_placements": [
                 {
@@ -2250,9 +2743,26 @@ class InvestigationService:
             live_reasons: list[str] = []
             for pl in placements:
                 active_rev = self.session.get(InterpretationRevision, pl.active_revision_id)
+                active_ev = (
+                    self.session.get(EvidenceSet, active_rev.evidence_set_id)
+                    if active_rev is not None
+                    else None
+                )
+                eff_deps = (
+                    self._effective_dependencies_for_evaluation(
+                        consumed_dependencies=active_rev.consumed_dependencies or [],
+                        subject_type=active_rev.subject_type,
+                        subject_id=active_rev.subject_id,
+                        placements=list(placements),
+                        evidence_items=active_ev.items if active_ev is not None else [],
+                        latest_events=latest_events,
+                    )
+                    if active_rev is not None
+                    else []
+                )
                 eval_status, eval_reason, _ = self._evaluate_dependencies(
                     saved.corpus_id,
-                    active_rev.consumed_dependencies if active_rev else [],
+                    eff_deps,
                     latest_events,
                 )
                 eff = (
@@ -2424,17 +2934,26 @@ class InvestigationService:
                 if _as_utc(c.created_at) > saved_cutoff
             ]
 
-            eval_status, eval_reason, eval_event_id = self._evaluate_dependencies(
-                corpus_id,
-                latest_rev.consumed_dependencies or [],
-                latest_events,
-            )
             placements = self.session.scalars(
                 select(InterpretationPlacement).where(
                     InterpretationPlacement.corpus_id == corpus_id,
                     InterpretationPlacement.interpretation_key == pinned_rev.interpretation_key,
                 )
             ).all()
+            latest_ev_set = self.session.get(EvidenceSet, latest_rev.evidence_set_id)
+            latest_eff_deps = self._effective_dependencies_for_evaluation(
+                consumed_dependencies=latest_rev.consumed_dependencies or [],
+                subject_type=latest_rev.subject_type,
+                subject_id=latest_rev.subject_id,
+                placements=list(placements),
+                evidence_items=latest_ev_set.items if latest_ev_set is not None else [],
+                latest_events=latest_events,
+            )
+            eval_status, eval_reason, eval_event_id = self._evaluate_dependencies(
+                corpus_id,
+                latest_eff_deps,
+                latest_events,
+            )
             pending_review = eval_status == "pending_review" or any(
                 p.live_status == "pending_review" for p in placements
             )

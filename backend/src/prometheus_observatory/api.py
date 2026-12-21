@@ -123,6 +123,7 @@ from .schemas import (
     OutcomeEventCreate,
     OutcomeObjectCreate,
     OutcomeRunCreate,
+    ParticipantIdentityCorrectionCreate,
     PopulationManifestCreate,
     PopulationManifestRead,
     PopulationPageRead,
@@ -2807,6 +2808,7 @@ def supersede_interpretation(
             producer_kind=payload.producer_kind,
             reviewer=payload.reviewer,
             consumed_dependencies=[d.model_dump() for d in payload.consumed_dependencies],
+            acknowledged_invalidation_ids=payload.acknowledged_invalidation_ids,
             idempotency_key=payload.idempotency_key,
         )
     except Exception as error:
@@ -2842,6 +2844,7 @@ def create_interpretation_challenge(
             updated_consumed_dependencies=[
                 d.model_dump() for d in payload.updated_consumed_dependencies
             ],
+            acknowledged_invalidation_ids=payload.acknowledged_invalidation_ids,
             idempotency_key=payload.idempotency_key,
         )
     except Exception as error:
@@ -2862,6 +2865,30 @@ def invalidate_dependency(
             dependency_key=payload.dependency_key,
             previous_version_hash=payload.previous_version_hash,
             new_version_hash=payload.new_version_hash,
+            reason=payload.reason,
+            actor=payload.actor,
+            idempotency_key=payload.idempotency_key,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post(
+    "/corpora/{corpus_id}/participants/{participant_id}/identity-correction",
+    status_code=201,
+)
+def correct_participant_identity(
+    corpus_id: str,
+    participant_id: str,
+    payload: ParticipantIdentityCorrectionCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).correct_participant_identity(
+            corpus_id,
+            participant_id,
+            display_name=payload.display_name,
             reason=payload.reason,
             actor=payload.actor,
             idempotency_key=payload.idempotency_key,

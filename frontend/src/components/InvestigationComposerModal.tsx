@@ -1,17 +1,28 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, BookmarkCheck, Trash2, X } from 'lucide-react'
+import { AlertTriangle, BookmarkCheck, Plus, Scale, Trash2, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import {
+  createComparison,
   createEvidenceSet,
   createInterpretation,
   createSavedInvestigation,
 } from '../api/client'
 import type {
+  ComparisonStratumInput,
   EvidenceBasketItem,
   InterpretationLens,
   SavedInvestigationRead,
 } from '../api/types'
+
+type StratumDraftRow = {
+  id: string
+  stratum_key: string
+  label: string
+  eligible: number
+  confirmed: number
+  unresolved: number
+}
 
 const LENS_OPTIONS: Array<{ value: InterpretationLens; label: string }> = [
   { value: 'intellectual', label: 'Интеллектуальная' },
@@ -43,6 +54,14 @@ type InvestigationComposerModalProps = {
     subjectId: string | null,
     lens: InterpretationLens,
   ) => void
+}
+
+function defaultBeforeStrata(): StratumDraftRow[] {
+  return [{ id: 'b-1', stratum_key: 'main', label: '', eligible: 10, confirmed: 5, unresolved: 1 }]
+}
+
+function defaultAfterStrata(): StratumDraftRow[] {
+  return [{ id: 'a-1', stratum_key: 'main', label: '', eligible: 10, confirmed: 6, unresolved: 1 }]
 }
 
 function slugKey(title: string): string {
@@ -99,16 +118,27 @@ export function InvestigationComposerModal({
   const [alternativeExplanation, setAlternativeExplanation] = useState('')
   const [nextQuestion, setNextQuestion] = useState('')
   const [savePinned, setSavePinned] = useState(true)
+  const [includeComparison, setIncludeComparison] = useState(false)
+  const [comparisonKind, setComparisonKind] = useState<
+    'period_rates' | 'contextual_slices' | 'pair_baseline'
+  >('period_rates')
+  const [comparisonUnit, setComparisonUnit] = useState('вопросы')
+  const [beforeLabel, setBeforeLabel] = useState('Ранний период')
+  const [afterLabel, setAfterLabel] = useState('Поздний период')
+  const [beforeStrata, setBeforeStrata] = useState<StratumDraftRow[]>(defaultBeforeStrata)
+  const [afterStrata, setAfterStrata] = useState<StratumDraftRow[]>(defaultAfterStrata)
   const [submitErrorState, setSubmitErrorState] = useState<{
     corpusId: string
     message: string
   } | null>(null)
 
   // Resumable publish state so retrying after a partial failure never creates duplicate
-  // EvidenceSets or duplicate live InterpretationRevisions.
+  // EvidenceSets, Comparisons, or live InterpretationRevisions.
   const publishResumeRef = useRef<{
     evidenceSig: string
     evidenceSetId: string | null
+    comparisonSig: string
+    comparisonId: string | null
     interpSig: string
     interpretationKey: string | null
     interpretationIdempotencyKey: string | null
@@ -117,6 +147,8 @@ export function InvestigationComposerModal({
   }>({
     evidenceSig: '',
     evidenceSetId: null,
+    comparisonSig: '',
+    comparisonId: null,
     interpSig: '',
     interpretationKey: null,
     interpretationIdempotencyKey: null,
@@ -169,6 +201,14 @@ export function InvestigationComposerModal({
       nextQuestion: string
       savePinned: boolean
       items: EvidenceBasketItem[]
+      comparison: {
+        kind: 'period_rates' | 'contextual_slices' | 'pair_baseline'
+        unit: string
+        beforeLabel: string
+        afterLabel: string
+        beforeStrata: ComparisonStratumInput[]
+        afterStrata: ComparisonStratumInput[]
+      } | null
     }) => {
       const evidencePayload = {
         snapshot_id: vars.snapshotId,
@@ -198,11 +238,48 @@ export function InvestigationComposerModal({
         publishResumeRef.current = {
           evidenceSig,
           evidenceSetId,
+          comparisonSig: '',
+          comparisonId: null,
           interpSig: '',
           interpretationKey: null,
           interpretationIdempotencyKey: null,
           interpretationRevisionId: null,
           saveIdempotencyKey: null,
+        }
+      }
+
+      // Step 1b: Optionally create or reuse Comparison artifact (Kitagawa + missingness bounds)
+      let comparisonId: string | null = null
+      if (vars.comparison) {
+        const compPayload = {
+          snapshot_id: vars.snapshotId,
+          evidence_set_id: evidenceSetId,
+          question: vars.question,
+          comparison_kind: vars.comparison.kind,
+          unit: vars.comparison.unit,
+          before_label: vars.comparison.beforeLabel,
+          after_label: vars.comparison.afterLabel,
+          before_strata: vars.comparison.beforeStrata,
+          after_strata: vars.comparison.afterStrata,
+        }
+        const comparisonSig = JSON.stringify({ corpusId: vars.corpusId, ...compPayload })
+        comparisonId =
+          publishResumeRef.current.comparisonSig === comparisonSig
+            ? publishResumeRef.current.comparisonId
+            : null
+        if (!comparisonId) {
+          const cmp = await createComparison(vars.corpusId, compPayload)
+          comparisonId = cmp.id
+          publishResumeRef.current = {
+            ...publishResumeRef.current,
+            comparisonSig,
+            comparisonId,
+            interpSig: '',
+            interpretationKey: null,
+            interpretationIdempotencyKey: null,
+            interpretationRevisionId: null,
+            saveIdempotencyKey: null,
+          }
         }
       }
 
@@ -225,6 +302,7 @@ export function InvestigationComposerModal({
         corpusId: vars.corpusId,
         snapshotId: vars.snapshotId,
         evidenceSetId,
+        comparisonId,
         lens: vars.lens,
         subjectType: vars.subjectType,
         subjectId: vars.subjectType === 'group' ? null : vars.subjectId,
@@ -251,7 +329,7 @@ export function InvestigationComposerModal({
           publishResumeRef.current.interpSig === interpSig &&
           publishResumeRef.current.interpretationIdempotencyKey
             ? publishResumeRef.current.interpretationIdempotencyKey
-            : `composer-interp-${interpretationKey}`
+            : `composer-interp-${interpretationKey}`.slice(0, 120)
 
         publishResumeRef.current = {
           ...publishResumeRef.current,
@@ -266,6 +344,7 @@ export function InvestigationComposerModal({
           interpretation_key: interpretationKey,
           snapshot_id: vars.snapshotId,
           evidence_set_id: evidenceSetId,
+          comparison_id: comparisonId,
           lens: vars.lens,
           subject_type: vars.subjectType,
           subject_id: vars.subjectType === 'group' ? null : vars.subjectId,
@@ -283,7 +362,7 @@ export function InvestigationComposerModal({
         publishResumeRef.current = {
           ...publishResumeRef.current,
           interpretationRevisionId,
-          saveIdempotencyKey: `composer-save-${interpretationKey}`,
+          saveIdempotencyKey: `composer-save-${interpretationKey}`.slice(0, 120),
         }
       }
 
@@ -297,6 +376,7 @@ export function InvestigationComposerModal({
             question: vars.question,
             pinned_snapshot_id: vars.snapshotId,
             pinned_interpretation_revision_ids: [interpretationRevisionId],
+            ...(comparisonId ? { pinned_comparison_ids: [comparisonId] } : {}),
             scope: {
               lens: vars.lens,
               subject_type: vars.subjectType,
@@ -316,6 +396,8 @@ export function InvestigationComposerModal({
       publishResumeRef.current = {
         evidenceSig: '',
         evidenceSetId: null,
+        comparisonSig: '',
+        comparisonId: null,
         interpSig: '',
         interpretationKey: null,
         interpretationIdempotencyKey: null,
@@ -333,6 +415,13 @@ export function InvestigationComposerModal({
       setScopeStatement('')
       setAlternativeExplanation('')
       setNextQuestion('')
+      setIncludeComparison(false)
+      setComparisonKind('period_rates')
+      setComparisonUnit('вопросы')
+      setBeforeLabel('Ранний период')
+      setAfterLabel('Поздний период')
+      setBeforeStrata(defaultBeforeStrata())
+      setAfterStrata(defaultAfterStrata())
       onClearBasket()
       onClose()
       onCreatedInvestigation(saved, vars.subjectType, vars.subjectId, vars.lens)
@@ -395,10 +484,52 @@ export function InvestigationComposerModal({
               })()
           : subjectId.trim()
 
+  const comparisonValidationError = (() => {
+    if (!includeComparison) return null
+    if (question.trim().length > 500) {
+      return 'Вопрос сравнения не должен превышать 500 символов.'
+    }
+    if (!comparisonUnit.trim()) return 'Укажите единицу анализа для сравнения.'
+    if (comparisonUnit.trim().length > 80) {
+      return 'Единица анализа не должна превышать 80 символов.'
+    }
+    if (beforeLabel.trim().length > 160 || afterLabel.trim().length > 160) {
+      return 'Подписи периодов не должны превышать 160 символов.'
+    }
+    if (beforeStrata.length === 0 || afterStrata.length === 0) {
+      return 'Нужна хотя бы одна страта в каждом периоде сравнения.'
+    }
+    const validateList = (rows: StratumDraftRow[], side: string): string | null => {
+      const seen = new Set<string>()
+      for (const row of rows) {
+        const key = row.stratum_key.trim()
+        if (!key) return `Пустой ключ страты (${side}).`
+        if (key.length > 120) return `Ключ страты «${key.slice(0, 24)}…» превышает 120 символов.`
+        if (row.label.trim().length > 240) {
+          return `Подпись страты «${key}» превышает 240 символов.`
+        }
+        if (seen.has(key)) return `Дублирующийся ключ страты «${key}» (${side}).`
+        seen.add(key)
+        if (row.eligible < 0 || row.confirmed < 0 || row.unresolved < 0) {
+          return `Отрицательные значения в страте «${key}» недопустимы.`
+        }
+        if (row.confirmed + row.unresolved > row.eligible) {
+          return `В страте «${key}» (${side}) сумма confirmed + unresolved превышает eligible.`
+        }
+      }
+      return null
+    }
+    return (
+      validateList(beforeStrata, beforeLabel || 'До') ||
+      validateList(afterStrata, afterLabel || 'После')
+    )
+  })()
+
   const canSubmit =
     !publishMutation.isPending &&
     scopedItems.length > 0 &&
     !hasSnapshotConflict &&
+    !comparisonValidationError &&
     Boolean(targetSnapshotId) &&
     Boolean(title.trim()) &&
     Boolean(question.trim()) &&
@@ -425,6 +556,28 @@ export function InvestigationComposerModal({
       nextQuestion,
       savePinned,
       items: scopedItems,
+      comparison: includeComparison
+        ? {
+            kind: comparisonKind,
+            unit: comparisonUnit.trim(),
+            beforeLabel: beforeLabel.trim() || 'Ранний период',
+            afterLabel: afterLabel.trim() || 'Поздний период',
+            beforeStrata: beforeStrata.map((s) => ({
+              stratum_key: s.stratum_key.trim(),
+              label: s.label.trim() || s.stratum_key.trim(),
+              eligible: s.eligible,
+              confirmed: s.confirmed,
+              unresolved: s.unresolved,
+            })),
+            afterStrata: afterStrata.map((s) => ({
+              stratum_key: s.stratum_key.trim(),
+              label: s.label.trim() || s.stratum_key.trim(),
+              eligible: s.eligible,
+              confirmed: s.confirmed,
+              unresolved: s.unresolved,
+            })),
+          }
+        : null,
     })
   }
 
@@ -576,6 +729,7 @@ export function InvestigationComposerModal({
             <input
               type="text"
               required
+              maxLength={500}
               placeholder="Какой конкретный вопрос проверяется этими репликами?"
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
@@ -716,6 +870,228 @@ export function InvestigationComposerModal({
               />
             </label>
           </div>
+
+          <label className="composer-checkbox">
+            <input
+              type="checkbox"
+              disabled={publishMutation.isPending}
+              checked={includeComparison}
+              onChange={(e) => setIncludeComparison(e.target.checked)}
+            />
+            <Scale aria-hidden="true" size={14} /> Прикрепить количественное сравнение (разложение
+            Китагавы и границы при неразрешённых случаях)
+          </label>
+
+          {includeComparison ? (
+            <div className="comparison-builder-box" aria-label="Конструктор сравнения Китагавы">
+              <div className="composer-form-row">
+                <label>
+                  Тип сравнения
+                  <select
+                    aria-label="Тип сравнения"
+                    disabled={publishMutation.isPending}
+                    value={comparisonKind}
+                    onChange={(e) =>
+                      setComparisonKind(
+                        e.target.value as 'period_rates' | 'contextual_slices' | 'pair_baseline',
+                      )
+                    }
+                  >
+                    <option value="period_rates">Сравнение периодов</option>
+                    <option value="contextual_slices">Контекстные срезы</option>
+                    <option value="pair_baseline">База пары</option>
+                  </select>
+                </label>
+                <label>
+                  Единица знаменателя
+                  <input
+                    type="text"
+                    maxLength={80}
+                    disabled={publishMutation.isPending}
+                    value={comparisonUnit}
+                    onChange={(e) => setComparisonUnit(e.target.value)}
+                  />
+                </label>
+              </div>
+              <div className="composer-form-row">
+                <label>
+                  Подпись периода / среза «До»
+                  <input
+                    type="text"
+                    maxLength={160}
+                    disabled={publishMutation.isPending}
+                    value={beforeLabel}
+                    onChange={(e) => setBeforeLabel(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Подпись периода / среза «После»
+                  <input
+                    type="text"
+                    maxLength={160}
+                    disabled={publishMutation.isPending}
+                    value={afterLabel}
+                    onChange={(e) => setAfterLabel(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              {(
+                [
+                  {
+                    sideKey: 'before',
+                    heading: `Страты «${beforeLabel || 'До'}»`,
+                    rows: beforeStrata,
+                    setter: setBeforeStrata,
+                  },
+                  {
+                    sideKey: 'after',
+                    heading: `Страты «${afterLabel || 'После'}»`,
+                    rows: afterStrata,
+                    setter: setAfterStrata,
+                  },
+                ] as const
+              ).map((group) => (
+                <div key={group.sideKey} className="strata-group-block">
+                  <div className="composer-basket-header">
+                    <strong>{group.heading}</strong>
+                    <button
+                      type="button"
+                      className="link-inline"
+                      disabled={publishMutation.isPending}
+                      onClick={() =>
+                        group.setter((prev) => [
+                          ...prev,
+                          {
+                            id: `${group.sideKey}-${Date.now()}-${prev.length + 1}`,
+                            stratum_key: `s${prev.length + 1}`,
+                            label: '',
+                            eligible: 10,
+                            confirmed: 5,
+                            unresolved: 0,
+                          },
+                        ])
+                      }
+                    >
+                      <Plus aria-hidden="true" size={13} /> Добавить страту
+                    </button>
+                  </div>
+                  {group.rows.map((row, idx) => (
+                    <div key={row.id} className="stratum-row-grid">
+                      <label>
+                        Ключ
+                        <input
+                          type="text"
+                          maxLength={120}
+                          aria-label={`${group.sideKey} ключ страты ${idx + 1}`}
+                          disabled={publishMutation.isPending}
+                          value={row.stratum_key}
+                          onChange={(e) =>
+                            group.setter((prev) =>
+                              prev.map((r) =>
+                                r.id === row.id ? { ...r, stratum_key: e.target.value } : r,
+                              ),
+                            )
+                          }
+                        />
+                      </label>
+                      <label>
+                        Подпись
+                        <input
+                          type="text"
+                          maxLength={240}
+                          aria-label={`${group.sideKey} подпись страты ${idx + 1}`}
+                          placeholder={row.stratum_key || 'Подпись контекста'}
+                          disabled={publishMutation.isPending}
+                          value={row.label}
+                          onChange={(e) =>
+                            group.setter((prev) =>
+                              prev.map((r) =>
+                                r.id === row.id ? { ...r, label: e.target.value } : r,
+                              ),
+                            )
+                          }
+                        />
+                      </label>
+                      <label>
+                        Всего (eligible)
+                        <input
+                          type="number"
+                          min={0}
+                          aria-label={`${group.sideKey} eligible страты ${idx + 1}`}
+                          disabled={publishMutation.isPending}
+                          value={row.eligible}
+                          onChange={(e) =>
+                            group.setter((prev) =>
+                              prev.map((r) =>
+                                r.id === row.id
+                                  ? { ...r, eligible: Math.max(0, Number.parseInt(e.target.value, 10) || 0) }
+                                  : r,
+                              ),
+                            )
+                          }
+                        />
+                      </label>
+                      <label>
+                        Подтв. (confirmed)
+                        <input
+                          type="number"
+                          min={0}
+                          aria-label={`${group.sideKey} confirmed страты ${idx + 1}`}
+                          disabled={publishMutation.isPending}
+                          value={row.confirmed}
+                          onChange={(e) =>
+                            group.setter((prev) =>
+                              prev.map((r) =>
+                                r.id === row.id
+                                  ? { ...r, confirmed: Math.max(0, Number.parseInt(e.target.value, 10) || 0) }
+                                  : r,
+                              ),
+                            )
+                          }
+                        />
+                      </label>
+                      <label>
+                        Неразр. (unresolved)
+                        <input
+                          type="number"
+                          min={0}
+                          aria-label={`${group.sideKey} unresolved страты ${idx + 1}`}
+                          disabled={publishMutation.isPending}
+                          value={row.unresolved}
+                          onChange={(e) =>
+                            group.setter((prev) =>
+                              prev.map((r) =>
+                                r.id === row.id
+                                  ? { ...r, unresolved: Math.max(0, Number.parseInt(e.target.value, 10) || 0) }
+                                  : r,
+                              ),
+                            )
+                          }
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="link-inline"
+                        disabled={publishMutation.isPending || group.rows.length <= 1}
+                        aria-label={`Удалить страту ${idx + 1} (${group.sideKey})`}
+                        onClick={() =>
+                          group.setter((prev) => prev.filter((r) => r.id !== row.id))
+                        }
+                      >
+                        <Trash2 aria-hidden="true" size={13} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ))}
+              {comparisonValidationError ? (
+                <div className="search-banner error" role="alert">
+                  {comparisonValidationError}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           <label className="composer-checkbox">
             <input

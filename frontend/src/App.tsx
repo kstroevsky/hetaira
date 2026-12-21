@@ -75,9 +75,28 @@ import { ExperimentalDynamicsWorkbench } from './components/ExperimentalDynamics
 import { InteractionDynamicsWorkbench } from './components/InteractionDynamicsWorkbench'
 import { ObservatoryOverview } from './components/ObservatoryOverview'
 import { RunStrip } from './components/RunStrip'
-import { Sidebar } from './components/Sidebar'
+import { type NavigationMode, Sidebar } from './components/Sidebar'
 import { Topbar } from './components/Topbar'
 import { selectDefaultCorpus } from './corpusSelection'
+
+const NAV_MODE_STORAGE_KEY = 'hetaira.navMode'
+const PILOT_ONLY_NAVS = new Set(['Обзор', 'Участники', 'Отношения', 'Идеи и споры'])
+
+function readSavedNavMode(): NavigationMode {
+  try {
+    return window.localStorage.getItem(NAV_MODE_STORAGE_KEY) === 'legacy' ? 'legacy' : 'pilot'
+  } catch {
+    return 'pilot'
+  }
+}
+
+function writeSavedNavMode(mode: NavigationMode) {
+  try {
+    window.localStorage.setItem(NAV_MODE_STORAGE_KEY, mode)
+  } catch {
+    // Ignore storage failures in restricted browser environments.
+  }
+}
 
 const VALID_INVESTIGATION_LENSES = new Set<InterpretationLens>([
   'intellectual',
@@ -239,13 +258,28 @@ function AppWorkspace() {
   }
   const initialInvView = initialInvViewRef.current
 
+  const [navMode, setNavMode] = useState<NavigationMode>(() => {
+    if (
+      initialInvView.view === 'group' ||
+      initialInvView.view === 'people' ||
+      initialInvView.view === 'relationships' ||
+      initialInvView.view === 'ideas'
+    ) {
+      return 'pilot'
+    }
+    return readSavedNavMode()
+  })
+  const navModeRef = useRef<NavigationMode>(navMode)
+  navModeRef.current = navMode
+
   const [activeNav, setActiveNav] = useState(() => {
     if (initialDeepLink) return 'Корпусы'
     if (initialInvView.view === 'people') return 'Участники'
     if (initialInvView.view === 'relationships') return 'Отношения'
     if (initialInvView.view === 'ideas') return 'Идеи и споры'
     if (initialInvView.view === 'investigations') return 'Исследования'
-    return 'Обзор'
+    if (initialInvView.view === 'group') return 'Обзор'
+    return readSavedNavMode() === 'legacy' ? 'Корпусы' : 'Обзор'
   })
   const [selectedPeopleSubjectId, setSelectedPeopleSubjectId] = useState(initialInvView.subject)
   const [selectedPairKey, setSelectedPairKey] = useState(initialInvView.pair)
@@ -511,6 +545,7 @@ function AppWorkspace() {
           setRequestedCorpusId(invView.corpus)
         }
         if (invView.view === 'people') {
+          setNavMode('pilot')
           setActiveNav('Участники')
           setSelectedPeopleSubjectId(invView.subject)
           setSelectedLens(invView.lens)
@@ -521,6 +556,7 @@ function AppWorkspace() {
           setSelectedIdeaSnapshotId('')
           setSelectedInvestigationId('')
         } else if (invView.view === 'relationships') {
+          setNavMode('pilot')
           setActiveNav('Отношения')
           setSelectedPairKey(invView.pair)
           setSelectedPairTopic(invView.topic)
@@ -531,6 +567,7 @@ function AppWorkspace() {
           setSelectedIdeaSnapshotId('')
           setSelectedInvestigationId('')
         } else if (invView.view === 'ideas') {
+          setNavMode('pilot')
           setActiveNav('Идеи и споры')
           setSelectedIdeaKey(invView.idea)
           setSelectedIdeaVersion(invView.version)
@@ -551,6 +588,7 @@ function AppWorkspace() {
           setSelectedIdeaSnapshotId('')
           setSelectedLens('')
         } else if (invView.view === 'group') {
+          setNavMode('pilot')
           setActiveNav('Обзор')
           setSelectedLens(invView.lens)
           setSelectedPeopleSubjectId('')
@@ -561,7 +599,7 @@ function AppWorkspace() {
           setSelectedIdeaSnapshotId('')
           setSelectedInvestigationId('')
         } else {
-          setActiveNav('Обзор')
+          setActiveNav(navModeRef.current === 'legacy' ? 'Корпусы' : 'Обзор')
           setSelectedPeopleSubjectId('')
           setSelectedPairKey('')
           setSelectedPairTopic('')
@@ -775,6 +813,28 @@ function AppWorkspace() {
     [],
   )
 
+  const handleRemoveBasketItems = useCallback(
+    (
+      targetCorpusId: string,
+      itemsToRemove: Array<{ snapshotId: string; messageId: string; revisionId: string }>,
+    ) => {
+      if (itemsToRemove.length === 0) return
+      const keys = new Set(
+        itemsToRemove.map((it) => `${it.snapshotId}\0${it.messageId}\0${it.revisionId}`),
+      )
+      setEvidenceBasket((prev) =>
+        prev.filter(
+          (item) =>
+            !(
+              item.corpus_id === targetCorpusId &&
+              keys.has(`${item.snapshot_id}\0${item.message_id}\0${item.revision_id}`)
+            ),
+        ),
+      )
+    },
+    [],
+  )
+
   const executeArchiveSearch = useCallback(
     async (options: {
       queryText: string
@@ -969,6 +1029,10 @@ function AppWorkspace() {
     lens: InterpretationLens | '',
   ) => {
     setActiveSourceLink(null)
+    if (navModeRef.current !== 'pilot') {
+      setNavMode('pilot')
+      writeSavedNavMode('pilot')
+    }
     if (viewType === 'participant') {
       const nextSubject = subjectId ?? ''
       setSelectedPeopleSubjectId(nextSubject)
@@ -1081,6 +1145,24 @@ function AppWorkspace() {
     <div className="app-shell">
       <Sidebar
         active={activeNav}
+        navMode={navMode}
+        onToggleNavMode={() => {
+          const nextMode: NavigationMode = navMode === 'pilot' ? 'legacy' : 'pilot'
+          setNavMode(nextMode)
+          writeSavedNavMode(nextMode)
+          if (nextMode === 'legacy' && PILOT_ONLY_NAVS.has(activeNav)) {
+            setActiveNav('Корпусы')
+            stripInvestigationViewParamsInPlace()
+          } else if (
+            nextMode === 'pilot' &&
+            activeNav === 'Корпусы' &&
+            !searchActive &&
+            !activeSourceLink
+          ) {
+            setActiveNav('Обзор')
+            writeInvestigationViewToHistory({ view: 'group', corpus: corpus.id, lens: selectedLens }, true)
+          }
+        }}
         onChange={(nextNav) => {
           setActiveNav(nextNav)
           if (nextNav === 'Участники') {
@@ -1258,6 +1340,8 @@ function AppWorkspace() {
               onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
               onNavigatePlacement={handleNavigatePlacement}
               onOpenSavedInvestigation={handleOpenSavedInvestigation}
+              basketItems={evidenceBasket}
+              onRemoveBasketItems={handleRemoveBasketItems}
             />
             <ObservatoryOverview
               corpusId={corpus.id}
@@ -1293,6 +1377,8 @@ function AppWorkspace() {
             onNavigatePlacement={handleNavigatePlacement}
             onOpenSavedInvestigation={handleOpenSavedInvestigation}
             onPinEvidence={handlePinEvidence}
+            basketItems={evidenceBasket}
+            onRemoveBasketItems={handleRemoveBasketItems}
           />
         ) : activeNav === 'Отношения' ? (
           <RelationshipAtlasView
@@ -1342,6 +1428,8 @@ function AppWorkspace() {
             onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
             onNavigatePlacement={handleNavigatePlacement}
             onOpenSavedInvestigation={handleOpenSavedInvestigation}
+            basketItems={evidenceBasket}
+            onRemoveBasketItems={handleRemoveBasketItems}
           />
         ) : activeNav === 'Идеи и споры' ? (
           <IdeaHistoryView
@@ -1396,6 +1484,8 @@ function AppWorkspace() {
             onOpenSavedInvestigation={handleOpenSavedInvestigation}
             basketCount={evidenceBasket.filter((item) => item.corpus_id === corpus.id).length}
             onOpenThreadComposer={() => setThreadComposerOpen(true)}
+            basketItems={evidenceBasket}
+            onRemoveBasketItems={handleRemoveBasketItems}
           />
         ) : activeNav === 'Исследования' ? (
           <SavedInvestigationsView
@@ -1714,6 +1804,10 @@ function AppWorkspace() {
             created.snapshot_id && created.snapshot_id !== activeSnapshotId
               ? created.snapshot_id
               : ''
+          if (navModeRef.current !== 'pilot') {
+            setNavMode('pilot')
+            writeSavedNavMode('pilot')
+          }
           setActiveSourceLink(null)
           setSelectedIdeaSnapshotId(nextIdeaSnap)
           setSelectedIdeaKey(created.thread_key)

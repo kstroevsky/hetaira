@@ -321,6 +321,8 @@ def test_postgres_archive_search_source_reader_and_investigations_parity(
             )
             assert saved.status_code == 201, saved.text
 
+            # Both pg-k1 (2 placements) and pg-k2 (1 placement citing anna's evidence turn)
+            # depend on participant_identity for anna -> all 3 placements invalidate atomically!
             inv = client.post(
                 f"/api/corpora/{corpus.id}/dependencies/invalidate",
                 json={
@@ -331,7 +333,20 @@ def test_postgres_archive_search_source_reader_and_investigations_parity(
                     "reason": "PG swap",
                 },
             )
-            assert inv.status_code == 201 and inv.json()["affected_placement_count"] == 2
+            assert inv.status_code == 201 and inv.json()["affected_placement_count"] == 3
+
+            # P0.2 Participant Identity Correction on PostgreSQL 18 + TOCTOU-safe ack recovery.
+            id_corr = client.post(
+                f"/api/corpora/{corpus.id}/participants/{anna.id}/identity-correction",
+                json={
+                    "display_name": "Анна PG18",
+                    "reason": "PG18 identity verification",
+                    "idempotency_key": "pg18-id-corr-1",
+                },
+            )
+            assert id_corr.status_code == 201, id_corr.text
+            assert id_corr.json()["affected_placement_count"] == 3
+            id_corr_ev_id = id_corr.json()["invalidation"]["id"]
 
             v2 = client.post(
                 f"/api/corpora/{corpus.id}/interpretations/pg-k1/supersede",
@@ -339,16 +354,18 @@ def test_postgres_archive_search_source_reader_and_investigations_parity(
                     "predecessor_revision_id": v1.json()["revision"]["id"],
                     "claim": "PG v2",
                     "scope_statement": "S1",
-                    "consumed_dependencies": [
-                        {
-                            "dependency_type": "participant_identity",
-                            "dependency_key": f"participant:{anna.id}",
-                            "version_hash": "2" * 64,
-                        }
-                    ],
+                    "acknowledged_invalidation_ids": [id_corr_ev_id],
                 },
             )
             assert v2.status_code == 201, v2.text
+            pg_k1_live = [
+                it
+                for it in client.get(
+                    f"/api/corpora/{corpus.id}/live-claims?view_type=group"
+                ).json()["items"]
+                if it["interpretation_key"] == "pg-k1"
+            ][0]
+            assert pg_k1_live["live_status"] == "current"
             # Duplicate successor against v1 -> HTTP 409 on PostgreSQL unique constraint.
             conflict = client.post(
                 f"/api/corpora/{corpus.id}/interpretations/pg-k1/supersede",

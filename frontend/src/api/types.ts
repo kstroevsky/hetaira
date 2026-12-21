@@ -3030,6 +3030,7 @@ export type LiveClaimItem = {
   live_status: 'current' | 'pending_review'
   invalidation_reason: string | null
   invalidated_by_event_id: string | null
+  pending_invalidation_event_ids?: string[]
   updated_at: string
   shared_placements: SharedPlacementSummary[]
   revision: InterpretationRevisionRead
@@ -3802,4 +3803,48 @@ export type ContinuingThreadCreatePayload = {
   }>
   reviewer?: string
   idempotency_key?: string
+}
+
+export type ComparisonStratumInput = {
+  stratum_key: string
+  label?: string
+  eligible: number
+  confirmed: number
+  unresolved?: number
+  evidence_message_ids?: string[]
+}
+
+export type ComparisonCreatePayload = {
+  snapshot_id: string
+  evidence_set_id?: string | null
+  question: string
+  comparison_kind: 'period_rates' | 'contextual_slices' | 'pair_baseline'
+  unit: string
+  before_label?: string
+  after_label?: string
+  before_strata: ComparisonStratumInput[]
+  after_strata: ComparisonStratumInput[]
+}
+
+export type ParticipantIdentityCorrectionResult = {
+  participant: {
+    id: string
+    corpus_id: string
+    display_name: string
+    initials: string
+  }
+  invalidation: {
+    id: string
+    corpus_id: string
+    dependency_type: string
+    dependency_key: string
+    previous_version_hash: string
+    new_version_hash: string
+    reason: string
+    affected_placement_count: number
+    actor: string
+    content_hash: string
+    created_at: string
+  }
+  affected_placement_count: number
 }

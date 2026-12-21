@@ -1215,6 +1215,7 @@ class InterpretationSupersedeCreate(BaseModel):
     producer_kind: str = "human"
     reviewer: str = Field(default="operator", min_length=1, max_length=120)
     consumed_dependencies: list[ConsumedDependencyRef] = Field(default_factory=list)
+    acknowledged_invalidation_ids: list[str] = Field(default_factory=list)
     idempotency_key: str | None = Field(default=None, max_length=120)
 
 
@@ -1243,6 +1244,7 @@ class InterpretationChallengeCreate(BaseModel):
     ) = None
     updated_evidence_set_id: str | None = None
     updated_consumed_dependencies: list[ConsumedDependencyRef] = Field(default_factory=list)
+    acknowledged_invalidation_ids: list[str] = Field(default_factory=list)
     idempotency_key: str | None = Field(default=None, max_length=120)
 
 
@@ -1252,6 +1254,13 @@ class DependencyInvalidationCreate(BaseModel):
     previous_version_hash: str = Field(min_length=1, max_length=64)
     new_version_hash: str = Field(min_length=1, max_length=64)
     reason: str = Field(min_length=1)
+    actor: str = Field(default="operator", min_length=1, max_length=120)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class ParticipantIdentityCorrectionCreate(BaseModel):
+    display_name: str = Field(min_length=1, max_length=240)
+    reason: str = Field(min_length=1, max_length=1000)
     actor: str = Field(default="operator", min_length=1, max_length=120)
     idempotency_key: str | None = Field(default=None, max_length=120)
 

@@ -1408,3 +1408,508 @@ def test_placement_lens_conflict_leaves_session_clean_for_valid_retry(
     )
     assert retry.status_code == 201
     assert retry.json()["revision"]["version"] == 2
+
+
+def test_participant_identity_correction_propagates_and_recovers_on_acknowledged_supersede(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, other, s1, l1, anna, _store = _build_fixture(db_session, tmp_path)
+    client = _make_client(db_session)
+    _ev, _cmp, v1 = _create_shared_finding(client, corpus.id, s1, l1, anna)
+
+    # Pin v1 as a SavedInvestigation before identity correction
+    saved = client.post(
+        f"/api/corpora/{corpus.id}/saved-investigations",
+        json={
+            "title": "Закреплено до правки имени",
+            "question": "Сохраняет ли снимок исходное имя?",
+            "pinned_snapshot_id": s1,
+            "pinned_interpretation_revision_ids": [v1["revision"]["id"]],
+        },
+    ).json()
+    original_name = anna.display_name
+
+    # Cross-corpus correction MUST fail with 404
+    cross = client.post(
+        f"/api/corpora/{other.id}/participants/{anna.id}/identity-correction",
+        json={"display_name": "Чужая правка", "reason": "Попытка из другого корпуса"},
+    )
+    assert cross.status_code == 404
+
+    # Same-name no-op MUST fail with 422
+    noop = client.post(
+        f"/api/corpora/{corpus.id}/participants/{anna.id}/identity-correction",
+        json={"display_name": original_name, "reason": "Без изменений"},
+    )
+    assert noop.status_code == 422
+
+    # Valid correction updates Participant.display_name & marks Group + People pending_review!
+    corr_payload = {
+        "display_name": "Анна Петрова",
+        "reason": "Уточнение полного имени из реестра участников",
+        "idempotency_key": "id-corr-anna-1",
+    }
+    res1 = client.post(
+        f"/api/corpora/{corpus.id}/participants/{anna.id}/identity-correction",
+        json=corr_payload,
+    )
+    assert res1.status_code == 201
+    body1 = res1.json()
+    assert body1["participant"]["display_name"] == "Анна Петрова"
+    assert body1["affected_placement_count"] == 2
+
+    # Idempotent retry returns identical invalidation id; conflicting payload returns 409
+    res_replay = client.post(
+        f"/api/corpora/{corpus.id}/participants/{anna.id}/identity-correction",
+        json=corr_payload,
+    )
+    assert res_replay.status_code == 201
+    assert res_replay.json()["invalidation"]["id"] == body1["invalidation"]["id"]
+
+    res_conflict = client.post(
+        f"/api/corpora/{corpus.id}/participants/{anna.id}/identity-correction",
+        json={**corr_payload, "display_name": "Другое имя"},
+    )
+    assert res_conflict.status_code == 409
+    assert res_conflict.json()["detail"]["code"] == "idempotency_key_conflict"
+
+    # Both Group and People live views show updated name in roster AND pending_review on the claim!
+    g_live = client.get(f"/api/corpora/{corpus.id}/live-claims?view_type=group").json()
+    p_live = client.get(
+        f"/api/corpora/{corpus.id}/live-claims?view_type=participant&subject_id={anna.id}"
+    ).json()
+    assert g_live["items"][0]["live_status"] == "pending_review"
+    assert p_live["items"][0]["live_status"] == "pending_review"
+    assert any(
+        p["id"] == anna.id and p["display_name"] == "Анна Петрова"
+        for p in g_live["participants"]
+    )
+
+    # Pinned SavedInvestigation preserves immutable historical evidence & flags live pending_review
+    reopened = client.get(
+        f"/api/corpora/{corpus.id}/saved-investigations/{saved['id']}"
+    ).json()
+    assert reopened["pinned_revisions"][0]["live_state"]["pending_review_in_live"] is True
+    pinned_sender = reopened["pinned_revisions"][0]["evidence_set"]["items"][0]["sender_name"]
+    assert pinned_sender == original_name
+
+    # Revert A -> B -> A MUST succeed with a distinct sequence-salted version hash!
+    revert = client.post(
+        f"/api/corpora/{corpus.id}/participants/{anna.id}/identity-correction",
+        json={
+            "display_name": original_name,
+            "reason": "Возврат к исходному имени после проверки",
+        },
+    )
+    assert revert.status_code == 201
+    rev_inv = revert.json()["invalidation"]
+    assert rev_inv["previous_version_hash"] != rev_inv["new_version_hash"]
+
+    # Replay of k1 AFTER revert k2 MUST return k1's historical display_name & invalidation!
+    late_replay = client.post(
+        f"/api/corpora/{corpus.id}/participants/{anna.id}/identity-correction",
+        json=corr_payload,
+    )
+    assert late_replay.status_code == 201
+    assert late_replay.json()["participant"]["display_name"] == "Анна Петрова"
+    assert late_replay.json()["invalidation"]["id"] == body1["invalidation"]["id"]
+
+    # Wording-only supersede without acknowledged_invalidation_ids stays pending_review
+    v2 = client.post(
+        f"/api/corpora/{corpus.id}/interpretations/resp-shift-1/supersede",
+        json={
+            "predecessor_revision_id": v1["revision"]["id"],
+            "claim": "Правка текста без подтверждения зависимостей",
+            "scope_statement": "Снимок S1",
+        },
+    )
+    assert v2.status_code == 201
+    assert (
+        client.get(f"/api/corpora/{corpus.id}/live-claims?view_type=group").json()["items"][0][
+            "live_status"
+        ]
+        == "pending_review"
+    )
+
+    # TOCTOU check: acknowledging ONLY stale event #1 while event #2 is latest MUST stay
+    # pending_review!
+    v2b = client.post(
+        f"/api/corpora/{corpus.id}/interpretations/resp-shift-1/supersede",
+        json={
+            "predecessor_revision_id": v2.json()["revision"]["id"],
+            "claim": "Подтверждено только событие 1",
+            "scope_statement": "Снимок S1",
+            "acknowledged_invalidation_ids": [body1["invalidation"]["id"]],
+        },
+    )
+    assert v2b.status_code == 201
+    assert (
+        client.get(f"/api/corpora/{corpus.id}/live-claims?view_type=group").json()["items"][0][
+            "live_status"
+        ]
+        == "pending_review"
+    )
+
+    # Acknowledging the exact latest event id restores 'current' across both views!
+    v3 = client.post(
+        f"/api/corpora/{corpus.id}/interpretations/resp-shift-1/supersede",
+        json={
+            "predecessor_revision_id": v2b.json()["revision"]["id"],
+            "claim": "Перепроверено после уточнения идентичности",
+            "scope_statement": "Снимок S1",
+            "acknowledged_invalidation_ids": [revert.json()["invalidation"]["id"]],
+        },
+    )
+    assert v3.status_code == 201
+    g_ok = client.get(f"/api/corpora/{corpus.id}/live-claims?view_type=group").json()
+    p_ok = client.get(
+        f"/api/corpora/{corpus.id}/live-claims?view_type=participant&subject_id={anna.id}"
+    ).json()
+    assert g_ok["items"][0]["live_status"] == "current"
+    assert p_ok["items"][0]["live_status"] == "current"
+
+    # Challenge with acknowledged_invalidation_ids but create_superseding_revision=False -> 422!
+    bad_ch = client.post(
+        f"/api/corpora/{corpus.id}/interpretations/{v3.json()['revision']['id']}/challenges",
+        json={
+            "outcome": "support",
+            "rationale": "Без новой ревизии нельзя подтверждать зависимости",
+            "create_superseding_revision": False,
+            "acknowledged_invalidation_ids": [revert.json()["invalidation"]["id"]],
+        },
+    )
+    assert bad_ch.status_code == 422
+
+
+def test_identity_correction_prevents_split_brain_and_protects_legacy_revisions(
+    db_session: Session, tmp_path: Path
+) -> None:
+    from prometheus_observatory.models import InterpretationRevision
+
+    corpus, _other, s1, _l1, anna, _store = _build_fixture(db_session, tmp_path)
+    client = _make_client(db_session)
+
+    # 1. Placement-only participant reference with absent_search evidence MUST bind
+    #    participant_identity AND invalidate BOTH Group and Participant placements (no split-brain).
+    ev_abs = client.post(
+        f"/api/corpora/{corpus.id}/evidence-sets",
+        json={
+            "snapshot_id": s1,
+            "title": "Отсутствие в поиске",
+            "items": [{"role": "absent_search", "note": "Нет прямых упоминаний"}],
+        },
+    ).json()
+    v1 = client.post(
+        f"/api/corpora/{corpus.id}/interpretations",
+        json={
+            "interpretation_key": "placement-only-anna",
+            "snapshot_id": s1,
+            "evidence_set_id": ev_abs["id"],
+            "lens": "social",
+            "subject_type": "group",
+            "claim": "Групповой вывод с размещением у участника",
+            "scope_statement": "Снимок S1",
+            "placements": [
+                {"view_type": "group", "lens": "social"},
+                {"view_type": "participant", "subject_id": anna.id, "lens": "social"},
+            ],
+        },
+    ).json()
+
+    # Simulate a legacy pre-Slice-13 revision in DB (predating auto-bound participant_identity)
+    # via Core SQL update so ORM immutability enforcement remains intact.
+    from sqlalchemy import update
+
+    rev_row = db_session.get(InterpretationRevision, v1["revision"]["id"])
+    assert rev_row is not None
+    legacy_deps = [
+        d for d in rev_row.consumed_dependencies if d["dependency_type"] != "participant_identity"
+    ]
+    db_session.execute(
+        update(InterpretationRevision)
+        .where(InterpretationRevision.id == v1["revision"]["id"])
+        .values(consumed_dependencies=legacy_deps)
+    )
+    db_session.commit()
+    db_session.expire_all()
+
+    # Identity correction MUST invalidate BOTH placements (no split-brain) even for legacy rows!
+    corr = client.post(
+        f"/api/corpora/{corpus.id}/participants/{anna.id}/identity-correction",
+        json={"display_name": "Анна Новая", "reason": "Проверка legacy и split-brain"},
+    )
+    assert corr.status_code == 201
+    assert corr.json()["affected_placement_count"] == 2
+    ev_id = corr.json()["invalidation"]["id"]
+
+    g_live = client.get(f"/api/corpora/{corpus.id}/live-claims?view_type=group").json()
+    p_live = client.get(
+        f"/api/corpora/{corpus.id}/live-claims?view_type=participant&subject_id={anna.id}"
+    ).json()
+    assert g_live["items"][0]["live_status"] == "pending_review"
+    assert p_live["items"][0]["live_status"] == "pending_review"
+    assert ev_id in g_live["items"][0]["pending_invalidation_event_ids"]
+
+    # Wording-only supersede on legacy revision MUST NOT silently clear pending_review!
+    v2 = client.post(
+        f"/api/corpora/{corpus.id}/interpretations/placement-only-anna/supersede",
+        json={
+            "predecessor_revision_id": v1["revision"]["id"],
+            "claim": "Редакционная правка legacy без подтверждения",
+            "scope_statement": "Снимок S1",
+        },
+    )
+    assert v2.status_code == 201
+    assert (
+        client.get(f"/api/corpora/{corpus.id}/live-claims?view_type=group").json()["items"][0][
+            "live_status"
+        ]
+        == "pending_review"
+    )
+
+    # Acknowledging the exact event id restores 'current' and backfills participant_identity!
+    v3 = client.post(
+        f"/api/corpora/{corpus.id}/interpretations/placement-only-anna/supersede",
+        json={
+            "predecessor_revision_id": v2.json()["revision"]["id"],
+            "claim": "Перепроверено с подтверждением события",
+            "scope_statement": "Снимок S1",
+            "acknowledged_invalidation_ids": [ev_id],
+        },
+    )
+    assert v3.status_code == 201
+    assert any(
+        d["dependency_type"] == "participant_identity"
+        and d["dependency_key"] == f"participant:{anna.id}"
+        for d in v3.json()["revision"]["consumed_dependencies"]
+    )
+    assert (
+        client.get(f"/api/corpora/{corpus.id}/live-claims?view_type=group").json()["items"][0][
+            "live_status"
+        ]
+        == "current"
+    )
+
+
+def test_supersede_snapshot_migration_and_legacy_multi_participant_and_replay_invariance(
+    db_session: Session, tmp_path: Path
+) -> None:
+    from sqlalchemy import update
+
+    from prometheus_observatory.models import InterpretationRevision, Participant
+
+    corpus, _other, s1, l1, anna, store = _build_fixture(db_session, tmp_path)
+    client = _make_client(db_session)
+
+    # Second participant for pair claim
+    boris = (
+        db_session.query(Participant)
+        .filter(Participant.corpus_id == corpus.id, Participant.id != anna.id)
+        .first()
+    )
+    assert boris is not None
+    pair_key = ":".join(sorted([anna.id, boris.id]))
+
+    # R2-02: Invalidating snapshot S1 and superseding onto fresh S2 MUST restore 'current'!
+    s2 = _ingest(
+        db_session,
+        corpus,
+        store,
+        [
+            dict(
+                BASE_MESSAGE,
+                id=1,
+                from_id="user101",
+                **{"from": "Анна"},
+                date="2025-01-01T09:00:00+00:00",
+                text="📗 Редкая цитата. Ёлка помогает проверить границы.",
+            ),
+            dict(
+                BASE_MESSAGE,
+                id=3,
+                from_id="user102",
+                **{"from": "Борис"},
+                date="2025-01-02T09:00:00+00:00",
+                text="Новая реплика во втором снимке S2.",
+            ),
+        ],
+        filename="chat_s2.json",
+    )
+    l2 = _lookup(db_session, s2)
+    ev1 = client.post(
+        f"/api/corpora/{corpus.id}/evidence-sets",
+        json={
+            "snapshot_id": s1,
+            "title": "Опора S1",
+            "items": [{"role": "support", "message_id": l1[1][0], "revision_id": l1[1][1]}],
+        },
+    ).json()
+    snap_v1 = client.post(
+        f"/api/corpora/{corpus.id}/interpretations",
+        json={
+            "interpretation_key": "snap-migrate",
+            "snapshot_id": s1,
+            "evidence_set_id": ev1["id"],
+            "lens": "historical",
+            "subject_type": "group",
+            "claim": "Вывод по снимку S1",
+            "scope_statement": "Снимок S1",
+        },
+    ).json()
+    inv_s1 = client.post(
+        f"/api/corpora/{corpus.id}/dependencies/invalidate",
+        json={
+            "dependency_type": "corpus_snapshot",
+            "dependency_key": s1,
+            "previous_version_hash": "a" * 64,
+            "new_version_hash": "b" * 64,
+            "reason": "S1 superseded by S2",
+            "actor": "curator",
+        },
+    )
+    assert inv_s1.status_code == 201
+    ev2 = client.post(
+        f"/api/corpora/{corpus.id}/evidence-sets",
+        json={
+            "snapshot_id": s2,
+            "title": "Опора S2",
+            "items": [{"role": "support", "message_id": l2[3][0], "revision_id": l2[3][1]}],
+        },
+    ).json()
+    snap_v2 = client.post(
+        f"/api/corpora/{corpus.id}/interpretations/snap-migrate/supersede",
+        json={
+            "predecessor_revision_id": snap_v1["revision"]["id"],
+            "snapshot_id": s2,
+            "evidence_set_id": ev2["id"],
+            "claim": "Обновлено по снимку S2",
+            "scope_statement": "Снимок S2",
+        },
+    )
+    assert snap_v2.status_code == 201
+    migrated_live = [
+        it
+        for it in client.get(f"/api/corpora/{corpus.id}/live-claims?view_type=group").json()[
+            "items"
+        ]
+        if it["interpretation_key"] == "snap-migrate"
+    ][0]
+    assert migrated_live["live_status"] == "current"
+    assert migrated_live["pending_invalidation_event_ids"] == []
+
+    # R2-03a + R2-03b: Legacy 2-participant pair revision invalidated by BOTH anna and boris
+    # MUST expose BOTH event IDs, keep pending_review if only boris is acknowledged, AND keep
+    # wording-only supersede idempotency replay invariant across later renames!
+    ev_abs = client.post(
+        f"/api/corpora/{corpus.id}/evidence-sets",
+        json={
+            "snapshot_id": s2,
+            "title": "Отсутствие для пары",
+            "items": [{"role": "absent_search", "note": "Нулевые ответы пары"}],
+        },
+    ).json()
+    pair_v1 = client.post(
+        f"/api/corpora/{corpus.id}/interpretations",
+        json={
+            "interpretation_key": "legacy-pair-claim",
+            "snapshot_id": s2,
+            "evidence_set_id": ev_abs["id"],
+            "lens": "relational",
+            "subject_type": "pair",
+            "subject_id": pair_key,
+            "claim": "Парный вывод legacy",
+            "scope_statement": "Снимок S2",
+            "placements": [
+                {"view_type": "pair", "subject_id": pair_key, "lens": "relational"},
+                {"view_type": "group", "lens": "relational"},
+            ],
+        },
+    ).json()
+    pair_rev_row = db_session.get(InterpretationRevision, pair_v1["revision"]["id"])
+    assert pair_rev_row is not None
+    db_session.execute(
+        update(InterpretationRevision)
+        .where(InterpretationRevision.id == pair_v1["revision"]["id"])
+        .values(
+            consumed_dependencies=[
+                d
+                for d in pair_rev_row.consumed_dependencies
+                if d["dependency_type"] != "participant_identity"
+            ]
+        )
+    )
+    db_session.commit()
+    db_session.expire_all()
+
+    ev_anna = client.post(
+        f"/api/corpora/{corpus.id}/participants/{anna.id}/identity-correction",
+        json={"display_name": "Анна v2", "reason": "Уточнение Анны"},
+    ).json()["invalidation"]["id"]
+    ev_boris = client.post(
+        f"/api/corpora/{corpus.id}/participants/{boris.id}/identity-correction",
+        json={"display_name": "Борис v2", "reason": "Уточнение Бориса"},
+    ).json()["invalidation"]["id"]
+
+    # Both events MUST appear in pending_invalidation_event_ids!
+    pair_live = client.get(
+        f"/api/corpora/{corpus.id}/live-claims?view_type=pair&subject_id={pair_key}"
+    ).json()["items"][0]
+    assert pair_live["live_status"] == "pending_review"
+    assert set(pair_live["pending_invalidation_event_ids"]) == {ev_anna, ev_boris}
+
+    # R2-03b: Wording-only supersede with idempotency_key replays cleanly after a 2nd rename
+    wording_payload = {
+        "predecessor_revision_id": pair_v1["revision"]["id"],
+        "claim": "Уточнена редакция legacy пары",
+        "scope_statement": "Снимок S1",
+        "idempotency_key": "idem-legacy-wording-1",
+    }
+    w1 = client.post(
+        f"/api/corpora/{corpus.id}/interpretations/legacy-pair-claim/supersede",
+        json=wording_payload,
+    )
+    assert w1.status_code == 201
+    ev_anna_2 = client.post(
+        f"/api/corpora/{corpus.id}/participants/{anna.id}/identity-correction",
+        json={"display_name": "Анна v3", "reason": "Второе уточнение Анны"},
+    ).json()["invalidation"]["id"]
+    w1_replay = client.post(
+        f"/api/corpora/{corpus.id}/interpretations/legacy-pair-claim/supersede",
+        json=wording_payload,
+    )
+    assert w1_replay.status_code == 201
+    assert w1_replay.json()["revision"]["id"] == w1.json()["revision"]["id"]
+
+    # R2-03a: Acknowledging ONLY ev_boris MUST stay pending_review for ev_anna_2!
+    partial_ack = client.post(
+        f"/api/corpora/{corpus.id}/interpretations/legacy-pair-claim/supersede",
+        json={
+            "predecessor_revision_id": w1.json()["revision"]["id"],
+            "claim": "Подтверждён только Борис",
+            "scope_statement": "Снимок S1",
+            "acknowledged_invalidation_ids": [ev_boris],
+        },
+    )
+    assert partial_ack.status_code == 201
+    after_partial = client.get(
+        f"/api/corpora/{corpus.id}/live-claims?view_type=pair&subject_id={pair_key}"
+    ).json()["items"][0]
+    assert after_partial["live_status"] == "pending_review"
+    assert after_partial["pending_invalidation_event_ids"] == [ev_anna_2]
+
+    # Acknowledging ev_anna_2 finally resolves to 'current'!
+    full_ack = client.post(
+        f"/api/corpora/{corpus.id}/interpretations/legacy-pair-claim/supersede",
+        json={
+            "predecessor_revision_id": partial_ack.json()["revision"]["id"],
+            "claim": "Подтверждены оба участника",
+            "scope_statement": "Снимок S1",
+            "acknowledged_invalidation_ids": [ev_anna_2],
+        },
+    )
+    assert full_ack.status_code == 201
+    after_full = client.get(
+        f"/api/corpora/{corpus.id}/live-claims?view_type=pair&subject_id={pair_key}"
+    ).json()["items"][0]
+    assert after_full["live_status"] == "current"
+    assert after_full["pending_invalidation_event_ids"] == []

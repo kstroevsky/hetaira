@@ -23,13 +23,19 @@ import {
   Share2,
   Handshake,
   Lightbulb,
+  Compass,
 } from 'lucide-react'
 
-const primaryItems = [
+const pilotPrimaryItems = [
   { label: 'Обзор', icon: LayoutDashboard },
   { label: 'Участники', icon: Users },
   { label: 'Отношения', icon: Handshake },
   { label: 'Идеи и споры', icon: Lightbulb },
+  { label: 'Корпусы', icon: Database },
+  { label: 'Исследования', icon: BookOpen },
+]
+
+const legacyPrimaryItems = [
   { label: 'Корпусы', icon: Database },
   { label: 'Исследования', icon: BookOpen },
 ]
@@ -54,12 +60,23 @@ const methodItems = [
   { label: 'Запуски', icon: Play },
 ]
 
+export type NavigationMode = 'pilot' | 'legacy'
+
 type SidebarProps = {
   active: string
   onChange: (value: string) => void
+  navMode?: NavigationMode
+  onToggleNavMode?: () => void
 }
 
-export function Sidebar({ active, onChange }: SidebarProps) {
+export function Sidebar({
+  active,
+  onChange,
+  navMode = 'pilot',
+  onToggleNavMode,
+}: SidebarProps) {
+  const primaryItems = navMode === 'legacy' ? legacyPrimaryItems : pilotPrimaryItems
+
   return (
     <aside className="sidebar" aria-label="Основная навигация">
       <div className="brand">
@@ -94,6 +111,17 @@ export function Sidebar({ active, onChange }: SidebarProps) {
         ))}
       </nav>
       <div className="sidebar-bottom">
+        {onToggleNavMode ? (
+          <button
+            className="nav-item sidebar-mode-toggle"
+            type="button"
+            aria-pressed={navMode === 'legacy'}
+            onClick={onToggleNavMode}
+          >
+            <Compass aria-hidden="true" />
+            <span>{navMode === 'pilot' ? 'Классический режим' : 'Режим Hetaira (пилот)'}</span>
+          </button>
+        ) : null}
         <button className="nav-item" type="button">
           <HelpCircle aria-hidden="true" />
           <span>Справка</span>

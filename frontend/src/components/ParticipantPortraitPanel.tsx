@@ -1,19 +1,26 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
   BookmarkPlus,
+  CheckCircle2,
+  Fingerprint,
   GitBranch,
   Scale,
   Users,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
-import { fetchParticipantPortrait, fetchParticipantSliceCompare } from '../api/client'
+import {
+  correctParticipantIdentity,
+  fetchParticipantPortrait,
+  fetchParticipantSliceCompare,
+} from '../api/client'
 import type {
   EvidenceBasketItem,
   InterpretationLens,
+  ParticipantIdentityCorrectionResult,
   ParticipantSliceDimension,
   ParticipantSliceSummary,
   PortraitTurnCard,
@@ -194,7 +201,93 @@ export function ParticipantPortraitPanel({
   onNavigatePlacement,
   onPinEvidence,
 }: ParticipantPortraitPanelProps) {
+  const queryClient = useQueryClient()
   const scopeKey = `${corpusId}:${participantId}`
+  const mountedRef = useRef(true)
+  const activeScopeRef = useRef(scopeKey)
+  activeScopeRef.current = scopeKey
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const [identityOpen, setIdentityOpen] = useState(false)
+  const [newDisplayName, setNewDisplayName] = useState('')
+  const [correctionReason, setCorrectionReason] = useState('')
+  const [correctionError, setCorrectionError] = useState<string | null>(null)
+  const [correctionNotice, setCorrectionNotice] =
+    useState<ParticipantIdentityCorrectionResult | null>(null)
+  const correctionIdemRef = useRef<{ sig: string; key: string }>({ sig: '', key: '' })
+
+  useEffect(() => {
+    setIdentityOpen(false)
+    setNewDisplayName('')
+    setCorrectionReason('')
+    setCorrectionError(null)
+    setCorrectionNotice(null)
+    correctionIdemRef.current = { sig: '', key: '' }
+  }, [scopeKey])
+
+  const identityCorrectionMutation = useMutation({
+    mutationFn: (vars: {
+      corpusId: string
+      participantId: string
+      displayName: string
+      reason: string
+      scope: string
+    }) => {
+      const sig = JSON.stringify(vars)
+      const key =
+        correctionIdemRef.current.sig === sig && correctionIdemRef.current.key
+          ? correctionIdemRef.current.key
+          : `idcorr-${vars.participantId.slice(0, 32)}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`.slice(
+              0,
+              120,
+            )
+      correctionIdemRef.current = { sig, key }
+      return correctParticipantIdentity(vars.corpusId, vars.participantId, {
+        display_name: vars.displayName,
+        reason: vars.reason,
+        actor: 'operator',
+        idempotency_key: key,
+      })
+    },
+    onSuccess: async (result, vars) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['participant-portrait', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['participant-slice-compare', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['group-portrait', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['live-claims', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['relationship-pairs', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['idea-history', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['workspace', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['archive-search-facets', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['saved-investigations', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['saved-investigation', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['saved-investigation-diff', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['participant-identity', vars.participantId] }),
+      ])
+      if (!mountedRef.current || activeScopeRef.current !== vars.scope) {
+        return
+      }
+      correctionIdemRef.current = { sig: '', key: '' }
+      setCorrectionError(null)
+      setCorrectionNotice(result)
+      setIdentityOpen(false)
+      setCorrectionReason('')
+    },
+    onError: (err, vars) => {
+      if (!mountedRef.current || activeScopeRef.current !== vars.scope) {
+        return
+      }
+      setCorrectionError(err instanceof Error ? err.message : String(err))
+    },
+  })
+
   const [compareState, setCompareState] = useState<{
     scopeKey: string
     dimension: ParticipantSliceDimension
@@ -352,8 +445,117 @@ export function ParticipantPortraitPanel({
             {data.coverage.snapshot_unresolved_sender_messages} (исключены)
           </span>
         ) : null}
+        <button
+          type="button"
+          className="secondary-small"
+          disabled={identityCorrectionMutation.isPending}
+          onClick={() => {
+            setCorrectionError(null)
+            if (!identityOpen) {
+              setNewDisplayName(data.participant.display_name)
+            }
+            setIdentityOpen((prev) => !prev)
+          }}
+        >
+          <Fingerprint aria-hidden="true" size={13} /> Уточнить имя / идентичность
+        </button>
       </div>
       <p className="muted-note portrait-archive-note">{data.coverage.archive_bounded_note}</p>
+
+      {correctionNotice ? (
+        <div className="merge-result-summary" role="status">
+          <div className="merge-result-head">
+            <CheckCircle2 aria-hidden="true" size={15} />
+            <strong>
+              Имя обновлено → «{correctionNotice.participant.display_name}». Затронутых живых
+              выводов переведено в «Требует пересмотра»:{' '}
+              {correctionNotice.affected_placement_count}.
+            </strong>
+          </div>
+          <span className="muted-note">
+            Закреплённые сохранённые расследования и исторические цитаты остались неизменными.
+          </span>
+        </div>
+      ) : null}
+
+      {identityOpen ? (
+        <form
+          className="identity-correction-form"
+          aria-label="Коррекция имени участника (P0.2)"
+          onSubmit={(event) => {
+            event.preventDefault()
+            const trimmedName = newDisplayName.trim()
+            const trimmedReason = correctionReason.trim()
+            if (!trimmedName || !trimmedReason) return
+            setCorrectionError(null)
+            identityCorrectionMutation.mutate({
+              corpusId,
+              participantId,
+              displayName: trimmedName,
+              reason: trimmedReason,
+              scope: scopeKey,
+            })
+          }}
+        >
+          <strong>Коррекция отображаемого имени и проверка зависимостей (P0.2)</strong>
+          <p className="muted-note">
+            Новое имя применится к участнику, а все живые карточки (Обзор, Участники, Пары, Идеи),
+            опирающиеся на этого автора, будут атомарно помечены «Требует пересмотра».
+          </p>
+          <div className="composer-form-row">
+            <label>
+              Новое отображаемое имя
+              <input
+                type="text"
+                required
+                maxLength={240}
+                disabled={identityCorrectionMutation.isPending}
+                value={newDisplayName}
+                onChange={(e) => setNewDisplayName(e.target.value)}
+              />
+            </label>
+            <label>
+              Основание правки
+              <input
+                type="text"
+                required
+                maxLength={1000}
+                disabled={identityCorrectionMutation.isPending}
+                placeholder="Например: Сопоставлено по source roster / уточнён псевдоним"
+                value={correctionReason}
+                onChange={(e) => setCorrectionReason(e.target.value)}
+              />
+            </label>
+          </div>
+          {correctionError ? (
+            <div className="search-banner error" role="alert">
+              {correctionError}
+            </div>
+          ) : null}
+          <div className="inline-form-actions">
+            <button
+              type="submit"
+              className="primary-small"
+              disabled={
+                identityCorrectionMutation.isPending ||
+                !newDisplayName.trim() ||
+                newDisplayName.trim() === data.participant.display_name ||
+                !correctionReason.trim()
+              }
+            >
+              {identityCorrectionMutation.isPending ? 'Применяем…' : 'Сохранить правку идентичности'}
+            </button>
+            <button
+              type="button"
+              className="secondary-small"
+              disabled={identityCorrectionMutation.isPending}
+              onClick={() => setIdentityOpen(false)}
+            >
+              Отмена
+            </button>
+          </div>
+        </form>
+      ) : null}
 
       {/* Two-Direction Profile */}
       <div className="portrait-two-col">

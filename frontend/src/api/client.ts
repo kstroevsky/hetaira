@@ -8,6 +8,8 @@ import type {
   ArchiveSearchRequest,
   ArchiveSearchResponse,
   ArchiveSearchTraceSummary,
+  ComparisonArtifactRead,
+  ComparisonCreatePayload,
   ContinuingThreadCreatePayload,
   ContinuingThreadDetail,
   ContinuingThreadSummary,
@@ -21,6 +23,7 @@ import type {
   ImportResult,
   LinguisticAnalysis,
   MergeImportResult,
+  ParticipantIdentityCorrectionResult,
   ReasoningGraph,
   SemanticIdentityArtifact,
   SemanticIdentityRelationType,
@@ -936,6 +939,7 @@ export async function supersedeInterpretation(
       | 'rejected'
       | 'insufficient_evidence'
     reviewer?: string
+    acknowledged_invalidation_ids?: string[]
     idempotency_key?: string
   },
 ): Promise<Record<string, unknown>> {
@@ -957,15 +961,61 @@ export async function createInterpretationChallenge(
     outcome: 'support' | 'narrower_wording' | 'changed_interpretation' | 'insufficient_evidence'
     rationale: string
     next_question?: string
+    contrary_evidence_set_id?: string | null
     reviewer?: string
     create_superseding_revision?: boolean
     updated_claim?: string
     updated_scope_statement?: string
+    updated_alternative_explanation?: string
+    updated_status?:
+      | 'accepted'
+      | 'pending_review'
+      | 'narrowed'
+      | 'superseded'
+      | 'rejected'
+      | 'insufficient_evidence'
+    acknowledged_invalidation_ids?: string[]
     idempotency_key?: string
   },
 ): Promise<InterpretationChallengeRead> {
   const response = await fetch(
     `/api/corpora/${encodeURIComponent(corpusId)}/interpretations/${encodeURIComponent(revisionId)}/challenges`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
+  return parseJsonOrConflict(response)
+}
+
+export async function createComparison(
+  corpusId: string,
+  payload: ComparisonCreatePayload,
+): Promise<ComparisonArtifactRead> {
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/comparisons`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
+  return parseJsonOrConflict(response)
+}
+
+export async function correctParticipantIdentity(
+  corpusId: string,
+  participantId: string,
+  payload: {
+    display_name: string
+    reason: string
+    actor?: string
+    idempotency_key?: string
+  },
+): Promise<ParticipantIdentityCorrectionResult> {
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/participants/${encodeURIComponent(participantId)}/identity-correction`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -982,6 +1032,8 @@ export async function createSavedInvestigation(
     question: string
     pinned_snapshot_id: string
     pinned_interpretation_revision_ids: string[]
+    pinned_evidence_set_ids?: string[]
+    pinned_comparison_ids?: string[]
     scope?: Record<string, unknown>
     notes?: string
     idempotency_key?: string
@@ -1297,6 +1349,7 @@ export async function createInterpretation(
     interpretation_key: string
     snapshot_id: string
     evidence_set_id: string
+    comparison_id?: string | null
     lens: InterpretationLens
     subject_type: 'group' | 'participant' | 'pair' | 'idea'
     subject_id?: string | null
