@@ -431,9 +431,52 @@ export type SemanticIdentityRelationType =
   | 'CONTRADICTS'
   | 'RELATED'
 
+export type TemporalScopeMetadata = {
+  mode?: string
+  prediction_time?: string | null
+  availability_status?: string
+  available_at?: string | null
+  max_input_available_at?: string | null
+  support_start_at?: string | null
+  support_end_at?: string | null
+  computed_at?: string | null
+  predictive_eligible?: boolean
+  predictive_reason?: string | null
+  [key: string]: unknown
+}
+
+export type DomainAnalysisRunSummary = {
+  id: string
+  snapshot_id: string
+  run_type: string
+  status: string
+  analysis_version?: string | null
+  started_at?: string | null
+  completed_at?: string | null
+  configuration: Record<string, unknown>
+}
+
+export type SemanticIdentityReviewConflict = {
+  status: 'CLEAR' | 'DISPUTED' | 'CONTESTED'
+  policy: string
+  confirmed_equivalence_review_ids: string[]
+  active_confirmed_equivalence_review_ids?: string[]
+  contesting_review_ids: string[]
+  has_non_union_confirmation_only?: boolean
+  same_reviewer_reversal: boolean
+}
+
+export type SemanticClusterSplitPayload = {
+  reviewer: string
+  rationale: string
+  partitions?: string[][]
+  contesting_review_id?: string
+}
+
 export type SemanticIdentityArtifact = {
   run: ConversationGraphRun
   validity_report: ValidityReport
+  temporal_scope?: TemporalScopeMetadata
   identity_contract: {
     levels: SemanticIdentityLevel[]
     accepted_grouping_levels: SemanticIdentityLevel[]
@@ -442,6 +485,8 @@ export type SemanticIdentityArtifact = {
     identity_union_relations: SemanticIdentityRelationType[]
     non_union_relations: SemanticIdentityRelationType[]
     human_confirmation_is_scientific_validation: false
+    review_conflict_policy?: string
+    automatic_global_split_on_pair_rejection?: boolean
   }
   proposition_mentions: SemanticIdentityPropositionMention[]
   concept_mentions: SemanticIdentityConceptMention[]
@@ -477,6 +522,7 @@ export type SemanticIdentityArtifact = {
       evidence: Array<Record<string, unknown>>
       reviewed_at: string
     }>
+    review_conflict?: SemanticIdentityReviewConflict
   }>
   proposition_clusters: SemanticIdentityCluster[]
   concept_clusters: SemanticIdentityCluster[]
@@ -493,6 +539,10 @@ export type SemanticIdentityArtifact = {
   }>
   chronological_mentions: SemanticIdentityPropositionMention[]
   chronological_concept_mentions: SemanticIdentityConceptMention[]
+  split_result?: {
+    predecessor_cluster_id: string
+    created_cluster_ids: string[]
+  }
   guardrails: string[]
 }
 
@@ -568,6 +618,12 @@ export type SemanticIdentityCluster = {
   identity_key_version: string
   validation_status: string
   validation_evidence?: Record<string, unknown>
+  is_active?: boolean
+  support_status?: 'UNCONTESTED' | 'CONTESTED' | 'SUPERSEDED'
+  contesting_candidate_ids?: string[]
+  contesting_review_ids?: string[]
+  remediation_action?: string | null
+  availability?: TemporalScopeMetadata
   members: Array<Record<string, unknown>>
 }
 
@@ -584,6 +640,7 @@ export type StanceTrajectoryArtifact = {
   content_hash: string
   run: ConversationGraphRun
   validity_report: ValidityReport
+  temporal_scope?: TemporalScopeMetadata
   analysis_version: string
   corpus_id: string
   snapshot_id: string
@@ -791,12 +848,29 @@ export type OutcomeObject = {
   accepted_status: string | null
   candidate_status: string | null
   reviewed_outcome_observation: {
-    state: 'OBSERVED' | 'UNKNOWN'
+    state: 'OBSERVED' | 'UNKNOWN' | 'CONFLICTED'
     latest_confirmed_event_id: string | null
+    tied_latest_confirmed_event_ids?: string[]
+    tied_latest_confirmed_statuses?: string[]
+    state_ordering_policy?: string
     missing_evidence_does_not_imply_status: true
   }
   disputed_event_ids: string[]
   events: OutcomeEvent[]
+}
+
+export type OutcomeObjectCreatePayload = {
+  run_id: string
+  object_type: 'QUESTION' | 'PROPOSAL' | 'DECISION' | 'COMMITMENT' | 'DISAGREEMENT'
+  source_revision_id: string
+  start_codepoint: number
+  end_codepoint: number
+  initial_status: string
+  reviewer: string
+  proposition_id?: string
+  occurred_at?: string
+  evidence?: Array<Record<string, unknown>>
+  alternatives?: Array<Record<string, unknown>>
 }
 
 export type EpisodeGoalEvent = {
@@ -827,6 +901,8 @@ export type OutcomeArtifact = {
     semantic_identity_state_hash: string
   }
   outcome_vocabulary: Record<string, string[]>
+  state_ordering_policy?: string
+  episode_goal_ordering_policy?: string
   participants: Array<{ id: string; display_name: string; pseudonym: string }>
   objects: OutcomeObject[]
   episode_goal_vocabulary: string[]

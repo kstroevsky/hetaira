@@ -166,3 +166,193 @@ test('appends a reviewed transition only with explicit time and evidence', async
     { kind: 'human_review_note', text: 'Reviewer observed explicit rejection.' },
   ])
 })
+
+test('discloses CONFLICTED tied status, creates manual DECISION object, and switches historical runs', async () => {
+  const conflictedArtifact = {
+    ...artifact,
+    run: { ...artifact.run, id: 'outcome-run-2', snapshot_id: 'snapshot-2' },
+    state_ordering_policy: 'chronological_utc_occurred_at_tie_conflicted',
+    objects: [
+      {
+        ...artifact.objects[0],
+        id: 'proposal-conflicted',
+        reviewed_outcome_observation: {
+          state: 'CONFLICTED',
+          latest_confirmed_event_id: null,
+          tied_latest_confirmed_event_ids: ['e-acc', 'e-rej'],
+          tied_latest_confirmed_statuses: ['accepted', 'rejected'],
+          state_ordering_policy: 'occurred_at_then_sequence_conflict_on_distinct_status_tie',
+          missing_evidence_does_not_imply_status: true,
+        },
+      },
+    ],
+  }
+  const withDecisionArtifact = {
+    ...conflictedArtifact,
+    objects: [
+      ...conflictedArtifact.objects,
+      {
+        ...artifact.objects[0],
+        id: 'decision-new',
+        object_type: 'DECISION',
+        accepted_status: 'reached',
+        candidate_status: 'reached',
+        source: { ...artifact.objects[0].source, exact_text: 'Утверждаем план.' },
+        endpoint: { status: 'AVAILABLE', kind: 'DECISION', text: 'Утверждаем план.' },
+        reviewed_outcome_observation: {
+          state: 'OBSERVED',
+          latest_confirmed_event_id: 'e-dec',
+          missing_evidence_does_not_imply_status: true,
+        },
+      },
+    ],
+  }
+  const historicalArtifact = {
+    ...artifact,
+    analysis_version: 'outcome-events@0.1.0',
+    run: { ...artifact.run, id: 'outcome-run-1', snapshot_id: 'snapshot-1' },
+  }
+
+  let currentLatest: Record<string, unknown> = conflictedArtifact
+  const requests: Array<{ url: string; method: string; body: unknown }> = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const method = init?.method ?? 'GET'
+    const body = init?.body ? JSON.parse(String(init.body)) : null
+    requests.push({ url, method, body })
+
+    if (url.endsWith('/api/corpora/corpus-1/outcomes/runs')) {
+      return new Response(JSON.stringify([
+        { id: 'outcome-run-2', snapshot_id: 'snapshot-2', run_type: 'outcome-events', status: 'completed', started_at: null, completed_at: '2026-01-02T10:00:00Z' },
+        { id: 'outcome-run-1', snapshot_id: 'snapshot-1', run_type: 'outcome-events', status: 'completed', started_at: null, completed_at: '2026-01-01T10:00:00Z' },
+      ]), { status: 200 })
+    }
+    if (url.endsWith('/api/corpora/corpus-1/outcomes?run_id=outcome-run-1')) {
+      return new Response(JSON.stringify(historicalArtifact), { status: 200 })
+    }
+    if (url.endsWith('/api/corpora/corpus-1/outcomes/objects') && method === 'POST') {
+      currentLatest = withDecisionArtifact
+      return new Response(JSON.stringify(withDecisionArtifact), { status: 201 })
+    }
+    if (url.endsWith('/api/corpora/corpus-1/outcomes')) {
+      return new Response(JSON.stringify(currentLatest), { status: 200 })
+    }
+    return new Response('not found', { status: 404 })
+  }))
+
+  renderWorkbench()
+
+  expect(await screen.findByText(/ordering: chronological_utc_occurred_at_tie_conflicted/)).toBeVisible()
+  expect(screen.getByText(/observation CONFLICTED \(accepted \/ rejected\)/)).toBeVisible()
+  expect(screen.getByRole('status')).toHaveTextContent(/CONFLICTED:.*accepted \/ rejected/)
+
+  // Non-QUESTION (DECISION) requires proposition_id client-side
+  fireEvent.change(screen.getByLabelText('Ревьюер объекта'), { target: { value: 'reviewer-d' } })
+  fireEvent.change(screen.getByLabelText('ID исходной ревизии'), { target: { value: 'rev-decision-1' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Создать объект исхода' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/требуется proposition_id/)
+  expect(requests.some((item) => item.url.endsWith('/outcomes/objects'))).toBe(false)
+
+  // Invalid codepoint range rejected client-side
+  fireEvent.change(screen.getByLabelText('ID пропозиции объекта'), { target: { value: 'prop-decision-1' } })
+  fireEvent.change(screen.getByLabelText('Начало спана'), { target: { value: '12' } })
+  fireEvent.change(screen.getByLabelText('Конец спана'), { target: { value: '5' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Создать объект исхода' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/диапазон кодовых точек/)
+  expect(requests.some((item) => item.url.endsWith('/outcomes/objects'))).toBe(false)
+
+  // Valid manual DECISION creation with required proposition_id
+  fireEvent.change(screen.getByLabelText('Начало спана'), { target: { value: '0' } })
+  fireEvent.change(screen.getByLabelText('Конец спана'), { target: { value: '18' } })
+  fireEvent.change(screen.getByLabelText('Обоснование создания объекта'), {
+    target: { value: 'Explicit team decision.' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Создать объект исхода' }))
+
+  await waitFor(() => {
+    const req = requests.find((item) => item.url.endsWith('/outcomes/objects'))
+    expect(req?.body).toEqual({
+      run_id: 'outcome-run-2',
+      object_type: 'DECISION',
+      source_revision_id: 'rev-decision-1',
+      start_codepoint: 0,
+      end_codepoint: 18,
+      initial_status: 'reached',
+      reviewer: 'reviewer-d',
+      proposition_id: 'prop-decision-1',
+      evidence: [{ kind: 'human_review_note', text: 'Explicit team decision.' }],
+    })
+  })
+  expect(await screen.findByText('Утверждаем план.')).toBeVisible()
+
+  // Switch historical run
+  const runSelect = await screen.findByLabelText('Запуск outcome-events')
+  fireEvent.change(runSelect, { target: { value: 'outcome-run-1' } })
+  expect(await screen.findByText('DOM-03 · outcome-events@0.1.0')).toBeVisible()
+  expect(requests.some((item) => item.url.endsWith('/outcomes?run_id=outcome-run-1'))).toBe(true)
+})
+
+test('allows manual QUESTION creation without proposition_id even when an outcome run has zero deterministic objects, and supports empty-state historical access', async () => {
+  const emptyObjectsArtifact = { ...artifact, objects: [] }
+  const requests: Array<{ url: string; method: string; body: unknown }> = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const method = init?.method ?? 'GET'
+    const body = init?.body ? JSON.parse(String(init.body)) : null
+    requests.push({ url, method, body })
+    if (url.endsWith('/api/corpora/corpus-1/outcomes/runs')) {
+      return new Response(JSON.stringify([]), { status: 200 })
+    }
+    if (url.endsWith('/api/corpora/corpus-1/outcomes/objects') && method === 'POST') {
+      return new Response(JSON.stringify(artifact), { status: 201 })
+    }
+    if (url.endsWith('/api/corpora/corpus-1/outcomes')) {
+      return new Response(JSON.stringify(emptyObjectsArtifact), { status: 200 })
+    }
+    if (url.endsWith('/api/corpora/corpus-2/outcomes/runs')) {
+      return new Response(JSON.stringify([
+        { id: 'outcome-hist-1', snapshot_id: 'snap-1', run_type: 'outcome-events', status: 'completed', started_at: null, completed_at: '2026-01-01T10:00:00Z' },
+      ]), { status: 200 })
+    }
+    if (url.endsWith('/api/corpora/corpus-2/outcomes?run_id=outcome-hist-1')) {
+      return new Response(JSON.stringify({ ...artifact, analysis_version: 'outcome-events@0.1.0', run: { ...artifact.run, id: 'outcome-hist-1' } }), { status: 200 })
+    }
+    return new Response('not found', { status: 404 })
+  }))
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const { rerender } = render(
+    <QueryClientProvider client={client}>
+      <OutcomeWorkbench corpusId="corpus-1" onOpenEvidence={() => undefined} />
+    </QueryClientProvider>,
+  )
+  expect(await screen.findByText(/0 objects/)).toBeVisible()
+  fireEvent.change(screen.getByLabelText('Тип объекта исхода'), { target: { value: 'QUESTION' } })
+  fireEvent.change(screen.getByLabelText('Ревьюер объекта'), { target: { value: 'solo-reviewer' } })
+  fireEvent.change(screen.getByLabelText('ID исходной ревизии'), { target: { value: 'rev-solo' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Создать объект исхода' }))
+
+  await waitFor(() => {
+    const req = requests.find((item) => item.url.endsWith('/outcomes/objects'))
+    expect(req?.body).toMatchObject({
+      run_id: 'outcome-run',
+      object_type: 'QUESTION',
+      initial_status: 'open',
+      source_revision_id: 'rev-solo',
+      reviewer: 'solo-reviewer',
+    })
+    expect((req?.body as Record<string, unknown>).proposition_id).toBeUndefined()
+  })
+
+  // Switch to corpus-2 whose latest snapshot has no run yet, and open historical snapshot-1 run
+  rerender(
+    <QueryClientProvider client={client}>
+      <OutcomeWorkbench corpusId="corpus-2" onOpenEvidence={() => undefined} />
+    </QueryClientProvider>,
+  )
+  const emptyRunSelect = await screen.findByLabelText('Запуск outcome-events')
+  fireEvent.change(emptyRunSelect, { target: { value: 'outcome-hist-1' } })
+  expect(await screen.findByText('DOM-03 · outcome-events@0.1.0')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'К последнему снимку' }))
+  expect(await screen.findByRole('button', { name: 'Построить outcome candidates' })).toBeVisible()
+})

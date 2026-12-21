@@ -268,3 +268,236 @@ test('creates a knowledge-flow run when the current snapshot has none', async ()
   })
   expect(await screen.findByText(/OBSERVED message interaction/i)).toBeVisible()
 })
+
+test('supports outcome_run_id pinning/unpinning with idempotent run pinning, backend-valid manual events, and historical run switching', async () => {
+  const kfRun2: KnowledgeFlowArtifact = {
+    ...artifact,
+    run: { ...artifact.run, id: 'kf-run-2', snapshot_id: 'snapshot-2' },
+    dependencies: { ...artifact.dependencies, outcome_run_id: 'outcome-2' },
+  }
+  const kfRun1: KnowledgeFlowArtifact = {
+    ...artifact,
+    analysis_version: 'knowledge-flow@0.1.0',
+    run: { ...artifact.run, id: 'kf-run-1', snapshot_id: 'snapshot-2' },
+    dependencies: { ...artifact.dependencies, outcome_run_id: null },
+  }
+
+  const runsById: Record<string, KnowledgeFlowArtifact> = {
+    'kf-run-2': kfRun2,
+    'kf-run-1': kfRun1,
+  }
+  const requests: Array<{ url: string; method: string; body: unknown }> = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const method = init?.method ?? 'GET'
+    const body = init?.body ? JSON.parse(String(init.body)) : null
+    requests.push({ url, method, body })
+
+    if (url.endsWith('/api/corpora/corpus-1/knowledge-flow/runs')) {
+      return new Response(JSON.stringify([
+        { id: 'kf-run-2', snapshot_id: 'snapshot-2', run_type: 'knowledge-flow', status: 'completed', started_at: null, completed_at: '2026-01-02T10:05:00Z' },
+        { id: 'kf-run-1', snapshot_id: 'snapshot-2', run_type: 'knowledge-flow', status: 'completed', started_at: null, completed_at: '2026-01-02T10:00:00Z' },
+      ]), { status: 200 })
+    }
+    if (url.endsWith('/api/corpora/corpus-1/outcomes/runs')) {
+      return new Response(JSON.stringify([
+        { id: 'outcome-2', snapshot_id: 'snapshot-2', run_type: 'outcome-events', status: 'completed', started_at: null, completed_at: '2026-01-02T09:00:00Z' },
+        { id: 'outcome-1', snapshot_id: 'snapshot-1', run_type: 'outcome-events', status: 'completed', started_at: null, completed_at: '2026-01-01T09:00:00Z' },
+      ]), { status: 200 })
+    }
+    if (url.includes('/api/corpora/corpus-1/knowledge-flow?run_id=')) {
+      const requestedId = new URL(url, 'http://localhost').searchParams.get('run_id') ?? ''
+      const found = runsById[requestedId]
+      return found
+        ? new Response(JSON.stringify(found), { status: 200 })
+        : new Response('not found', { status: 404 })
+    }
+    if (url.endsWith('/api/corpora/corpus-1/knowledge-flow-runs') && method === 'POST') {
+      const nextOutcomeId = (body as { outcome_run_id?: string } | null)?.outcome_run_id ?? null
+      // Unpinning idempotently returns older kf-run-1 (matching backend behavior)
+      const returned = nextOutcomeId === null ? kfRun1 : kfRun2
+      return new Response(JSON.stringify(returned), { status: 201 })
+    }
+    if (url.endsWith('/api/corpora/corpus-1/knowledge-events') && method === 'POST') {
+      const runId = String((body as { run_id?: string } | null)?.run_id ?? 'kf-run-2')
+      return new Response(JSON.stringify(runsById[runId] ?? kfRun2), { status: 201 })
+    }
+    if (url.endsWith('/api/corpora/corpus-1/knowledge-flow')) {
+      return new Response(JSON.stringify(kfRun2), { status: 200 })
+    }
+    return new Response('not found', { status: 404 })
+  }))
+
+  renderWorkbench()
+
+  const outcomeSelect = await screen.findByLabelText('Связанный outcome run')
+  expect(outcomeSelect).toHaveValue('outcome-2')
+
+  // 1. Default EXPOSED event emits CONCEPT_SPECIFIC_EXPOSURE + actor_id
+  fireEvent.change(screen.getByLabelText('ID упоминания'), { target: { value: 'prop-1' } })
+  fireEvent.change(screen.getByLabelText('Ревьюер события'), { target: { value: 'reviewer-k' } })
+  fireEvent.change(screen.getByLabelText('ID участника события'), { target: { value: 'boris' } })
+  fireEvent.change(screen.getByLabelText('Обоснование события'), {
+    target: { value: 'Boris quoted concept explicitly.' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить событие знания' }))
+
+  await waitFor(() => {
+    const req = requests.find((item) => item.url.endsWith('/knowledge-events'))
+    expect(req?.body).toEqual({
+      run_id: 'kf-run-2',
+      event_type: 'EXPOSED',
+      subject_scope: 'PROPOSITION_MENTION',
+      subject_id: 'prop-1',
+      reviewer: 'reviewer-k',
+      review_state: 'CONFIRMED',
+      exposure_level: 'OBSERVED',
+      actor_id: 'boris',
+      evidence: [
+        {
+          kind: 'CONCEPT_SPECIFIC_EXPOSURE',
+          concept_specific: true,
+          text: 'Boris quoted concept explicitly.',
+        },
+      ],
+    })
+  })
+
+  // 2. TRANSMITTED event resets exposure_level to UNKNOWN and does not leak prior actor_id
+  fireEvent.change(screen.getByLabelText('Тип события знания'), { target: { value: 'TRANSMITTED' } })
+  fireEvent.change(screen.getByLabelText('ID упоминания'), { target: { value: 'prop-2' } })
+  fireEvent.change(screen.getByLabelText('Источник передачи'), { target: { value: 'anna' } })
+  fireEvent.change(screen.getByLabelText('Получатель передачи'), { target: { value: 'boris' } })
+  fireEvent.change(screen.getByLabelText('Обоснование события'), {
+    target: { value: 'Direct attributed transfer.' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить событие знания' }))
+
+  await waitFor(() => {
+    const posts = requests.filter((item) => item.url.endsWith('/knowledge-events'))
+    const body = posts[1]?.body as Record<string, unknown>
+    expect(body).toMatchObject({
+      run_id: 'kf-run-2',
+      event_type: 'TRANSMITTED',
+      exposure_level: 'UNKNOWN',
+      source_participant_id: 'anna',
+      recipient_id: 'boris',
+      evidence: [
+        {
+          kind: 'TRANSMISSION_ATTRIBUTION',
+          source_participant_id: 'anna',
+          recipient_id: 'boris',
+          text: 'Direct attributed transfer.',
+        },
+      ],
+    })
+    expect(body.actor_id).toBeUndefined()
+    expect(body.source_revision_id).toBeUndefined()
+  })
+
+  // 3. INCORPORATED_INTO_DECISION rejects missing event_at, then submits exact backend-valid payload
+  fireEvent.change(screen.getByLabelText('Тип события знания'), {
+    target: { value: 'INCORPORATED_INTO_DECISION' },
+  })
+  fireEvent.change(screen.getByLabelText('ID упоминания'), { target: { value: 'prop-3' } })
+  fireEvent.change(screen.getByLabelText('ID ревизии события'), { target: { value: 'rev-1' } })
+  fireEvent.change(screen.getByLabelText('Начало спана события'), { target: { value: '0' } })
+  fireEvent.change(screen.getByLabelText('Конец спана события'), { target: { value: '15' } })
+  fireEvent.change(screen.getByLabelText('ID решения DOM-03'), { target: { value: 'decision-1' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить событие знания' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/event_at/)
+  expect(requests.filter((item) => item.url.endsWith('/knowledge-events'))).toHaveLength(2)
+
+  fireEvent.change(screen.getByLabelText('Время события знания'), {
+    target: { value: '2026-01-01T12:30' },
+  })
+  fireEvent.change(screen.getByLabelText('Обоснование события'), {
+    target: { value: 'Adopted in decision.' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить событие знания' }))
+
+  await waitFor(() => {
+    const posts = requests.filter((item) => item.url.endsWith('/knowledge-events'))
+    expect(posts).toHaveLength(3)
+    const payload = posts[2]?.body as Record<string, unknown>
+    expect(payload).toMatchObject({
+      run_id: 'kf-run-2',
+      event_type: 'INCORPORATED_INTO_DECISION',
+      exposure_level: 'UNKNOWN',
+      subject_scope: 'PROPOSITION_MENTION',
+      subject_id: 'prop-3',
+      reviewer: 'reviewer-k',
+      source_revision_id: 'rev-1',
+      source_start_codepoint: 0,
+      source_end_codepoint: 15,
+      decision_outcome_object_id: 'decision-1',
+      evidence: [{ kind: 'human_review_note', text: 'Adopted in decision.' }],
+    })
+    expect(payload.actor_id).toBeUndefined()
+    expect(String(payload.event_at)).toMatch(/^2026-01-01T.*Z$/)
+  })
+
+  // 4. Unpinning outcome run idempotently returns older kf-run-1 and keeps selectedRunId pinned to kf-run-1
+  fireEvent.change(outcomeSelect, { target: { value: '' } })
+  expect(outcomeSelect).toHaveValue('')
+  fireEvent.click(screen.getByRole('button', { name: 'Пересобрать с outcome run' }))
+
+  expect(await screen.findByText('DOM-04 · knowledge-flow@0.1.0')).toBeVisible()
+  const runSelect = await screen.findByLabelText('Запуск knowledge-flow')
+  expect(runSelect).toHaveValue('kf-run-1')
+  expect(requests.some((item) => item.url.endsWith('/knowledge-flow-runs') && JSON.stringify(item.body) === '{}')).toBe(true)
+
+  // Subsequent REUSED event saved on pinned kf-run-1 defaults to UNKNOWN exposure and does NOT leak prior source_revision_id/span
+  fireEvent.change(screen.getByLabelText('Тип события знания'), { target: { value: 'REUSED' } })
+  fireEvent.change(screen.getByLabelText('ID упоминания'), { target: { value: 'prop-4' } })
+  fireEvent.change(screen.getByLabelText('ID участника события'), { target: { value: 'boris' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить событие знания' }))
+
+  await waitFor(() => {
+    const posts = requests.filter((item) => item.url.endsWith('/knowledge-events'))
+    expect(posts).toHaveLength(4)
+    const body = posts[3]?.body as Record<string, unknown>
+    expect(body).toEqual({
+      run_id: 'kf-run-1',
+      event_type: 'REUSED',
+      subject_scope: 'PROPOSITION_MENTION',
+      subject_id: 'prop-4',
+      reviewer: 'reviewer-k',
+      review_state: 'CONFIRMED',
+      exposure_level: 'UNKNOWN',
+      actor_id: 'boris',
+    })
+  })
+  expect(screen.getByText('DOM-04 · knowledge-flow@0.1.0')).toBeVisible()
+  expect(screen.getByLabelText('Запуск knowledge-flow')).toHaveValue('kf-run-1')
+})
+
+test('allows inspecting historical knowledge-flow runs from empty latest snapshot', async () => {
+  const historicalArtifact: KnowledgeFlowArtifact = {
+    ...artifact,
+    analysis_version: 'knowledge-flow@0.1.0',
+    run: { ...artifact.run, id: 'kf-snap1', snapshot_id: 'snap-1' },
+  }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith('/api/corpora/corpus-1/knowledge-flow/runs')) {
+      return new Response(JSON.stringify([
+        { id: 'kf-snap1', snapshot_id: 'snap-1', run_type: 'knowledge-flow', status: 'completed', started_at: null, completed_at: '2026-01-01T10:00:00Z' },
+      ]), { status: 200 })
+    }
+    if (url.endsWith('/api/corpora/corpus-1/outcomes/runs')) {
+      return new Response(JSON.stringify([]), { status: 200 })
+    }
+    if (url.endsWith('/api/corpora/corpus-1/knowledge-flow?run_id=kf-snap1')) {
+      return new Response(JSON.stringify(historicalArtifact), { status: 200 })
+    }
+    return new Response('not found', { status: 404 })
+  }))
+
+  renderWorkbench()
+  const runSelect = await screen.findByLabelText('Запуск knowledge-flow')
+  fireEvent.change(runSelect, { target: { value: 'kf-snap1' } })
+  expect(await screen.findByText('DOM-04 · knowledge-flow@0.1.0')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'К последнему снимку' }))
+  expect(await screen.findByRole('button', { name: 'Построить knowledge-flow run' })).toBeVisible()
+})

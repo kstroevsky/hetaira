@@ -18,6 +18,7 @@ import type {
   ConversationGraph,
   ConversationGraphRun,
   ConversationGraphEvaluation,
+  DomainAnalysisRunSummary,
   EvidenceSetRead,
   GroupPortraitResponse,
   ImportPlatform,
@@ -28,11 +29,13 @@ import type {
   ReasoningGraph,
   SemanticIdentityArtifact,
   SemanticIdentityRelationType,
+  SemanticClusterSplitPayload,
   StanceTrajectoryArtifact,
   SemanticStateBuildRequest,
   SemanticStateArtifact,
   NetworkSequenceArtifact,
   OutcomeArtifact,
+  OutcomeObjectCreatePayload,
   StatisticalSynthesisArtifact,
   ExperimentalDynamicsArtifact,
   InteractionDynamicsArtifact,
@@ -632,8 +635,70 @@ export function createSemanticIdentityRun(
   })
 }
 
-export function fetchSemanticIdentity(corpusId: string): Promise<SemanticIdentityArtifact> {
-  return request(`/api/corpora/${corpusId}/semantic-identity`)
+async function requestRunSummaries(
+  url: string,
+  signal?: AbortSignal,
+): Promise<DomainAnalysisRunSummary[]> {
+  const response = await fetch(url, { signal })
+  if (!response.ok) {
+    if (response.status === 404) return []
+    const detail = await response.text()
+    throw new Error(detail || `HTTP ${response.status}`)
+  }
+  const parsed = (await response.json()) as unknown
+  if (!Array.isArray(parsed)) return []
+  return parsed.filter(
+    (row): row is DomainAnalysisRunSummary =>
+      Boolean(row) && typeof row === 'object' && 'id' in row && 'snapshot_id' in row,
+  )
+}
+
+export function fetchSemanticIdentityRuns(
+  corpusId: string,
+  signal?: AbortSignal,
+): Promise<DomainAnalysisRunSummary[]> {
+  return requestRunSummaries(
+    `/api/corpora/${encodeURIComponent(corpusId)}/semantic-identity/runs`,
+    signal,
+  )
+}
+
+export function fetchSemanticIdentity(
+  corpusId: string,
+  runId?: string,
+): Promise<SemanticIdentityArtifact> {
+  const query = runId ? `?run_id=${encodeURIComponent(runId)}` : ''
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/semantic-identity${query}`)
+}
+
+export function splitPropositionCluster(
+  corpusId: string,
+  clusterId: string,
+  payload: SemanticClusterSplitPayload,
+): Promise<SemanticIdentityArtifact> {
+  return request(
+    `/api/corpora/${encodeURIComponent(corpusId)}/semantic-identity/proposition-clusters/${encodeURIComponent(clusterId)}/split`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export function splitConceptCluster(
+  corpusId: string,
+  clusterId: string,
+  payload: SemanticClusterSplitPayload,
+): Promise<SemanticIdentityArtifact> {
+  return request(
+    `/api/corpora/${encodeURIComponent(corpusId)}/semantic-identity/concept-clusters/${encodeURIComponent(clusterId)}/split`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
 }
 
 export function reviewSemanticIdentityCandidate(
@@ -689,8 +754,30 @@ export function createOutcomeRun(
   })
 }
 
-export function fetchOutcomes(corpusId: string): Promise<OutcomeArtifact> {
-  return request(`/api/corpora/${corpusId}/outcomes`)
+export function fetchOutcomeRuns(
+  corpusId: string,
+  signal?: AbortSignal,
+): Promise<DomainAnalysisRunSummary[]> {
+  return requestRunSummaries(
+    `/api/corpora/${encodeURIComponent(corpusId)}/outcomes/runs`,
+    signal,
+  )
+}
+
+export function fetchOutcomes(corpusId: string, runId?: string): Promise<OutcomeArtifact> {
+  const query = runId ? `?run_id=${encodeURIComponent(runId)}` : ''
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/outcomes${query}`)
+}
+
+export function createOutcomeObject(
+  corpusId: string,
+  payload: OutcomeObjectCreatePayload,
+): Promise<OutcomeArtifact> {
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/outcomes/objects`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
 }
 
 export function createKnowledgeFlowRun(
@@ -709,8 +796,22 @@ export function createKnowledgeFlowRun(
   })
 }
 
-export function fetchKnowledgeFlow(corpusId: string): Promise<KnowledgeFlowArtifact> {
-  return request(`/api/corpora/${corpusId}/knowledge-flow`)
+export function fetchKnowledgeFlowRuns(
+  corpusId: string,
+  signal?: AbortSignal,
+): Promise<DomainAnalysisRunSummary[]> {
+  return requestRunSummaries(
+    `/api/corpora/${encodeURIComponent(corpusId)}/knowledge-flow/runs`,
+    signal,
+  )
+}
+
+export function fetchKnowledgeFlow(
+  corpusId: string,
+  runId?: string,
+): Promise<KnowledgeFlowArtifact> {
+  const query = runId ? `?run_id=${encodeURIComponent(runId)}` : ''
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/knowledge-flow${query}`)
 }
 
 export function createKnowledgeEvent(
