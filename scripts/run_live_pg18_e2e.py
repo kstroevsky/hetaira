@@ -1,10 +1,11 @@
 """Run live FastAPI + PostgreSQL 18 + Headless Chromium Playwright E2E suite.
 
 Creates an isolated disposable PostgreSQL 18 database, replays Alembic migrations
-cleanly to head, seeds a 100% synthetic Russian fixture, launches real
-Uvicorn against PG18, runs `frontend/e2e/hetaira-pg18-e2e.mjs` against the built
-`frontend/dist` bundle, and guarantees `DROP DATABASE ... WITH (FORCE)` + temp
-directory cleanup in `finally` (including on SIGTERM).
+cleanly to head, seeds a 100% synthetic Russian 2-snapshot fixture (S1 -> S2),
+launches real Uvicorn against PG18, runs `frontend/e2e/hetaira-pg18-e2e.mjs`
+against the built `frontend/dist` bundle, and guarantees
+`DROP DATABASE ... WITH (FORCE)` + temp directory cleanup in `finally`
+(including on SIGTERM).
 """
 
 from __future__ import annotations
@@ -184,10 +185,59 @@ def _seed_synthetic_russian_corpus(db_url: str, object_store_dir: Path) -> None:
             obj1 = store.put_stream(
                 io.BytesIO(json.dumps(payload_s1, ensure_ascii=False).encode("utf-8"))
             )
-            res1 = ImportService(db).import_object(
-                corpus, obj1, "synthetic_e2e.json", "application/json", "telegram"
+            ImportService(db).import_object(
+                corpus, obj1, "synthetic_e2e_s1.json", "application/json", "telegram"
             )
-            snap_id = res1.snapshot_id
+
+            # Import Snapshot S2: edits msg #1 and adds msgs #7 & #8 so S1 (6 msgs) vs
+            # S2 (8 msgs) exercises historical snapshot switching & edit preservation!
+            messages_s2 = [
+                {
+                    **messages_s1[0],
+                    "edited": "2025-01-13T09:00:00+00:00",
+                    "text": (
+                        "Коллеги, обновлённая методология и стандарт доказательств "
+                        "для оценки сдвигов во втором снимке (S2)."
+                    ),
+                },
+                *messages_s1[1:],
+                {
+                    "id": 7,
+                    "type": "message",
+                    "date": "2025-01-14T10:00:00+00:00",
+                    "from": "Вера",
+                    "from_id": "u103",
+                    "reply_to_message_id": 6,
+                    "text": (
+                        "Добавим проверку устойчивости на втором снимке, "
+                        "чтобы видеть влияние новых реплик на выводы."
+                    ),
+                },
+                {
+                    "id": 8,
+                    "type": "message",
+                    "date": "2025-01-15T11:30:00+00:00",
+                    "from": "Анна",
+                    "from_id": "u101",
+                    "reply_to_message_id": 7,
+                    "text": (
+                        "Согласна, фиксируем сквозную ветку на снимке S2 "
+                        "и сохраняем сравнение с историческим S1."
+                    ),
+                },
+            ]
+            payload_s2 = {
+                "id": "e2e-synthetic-ru",
+                "name": "Синтетический E2E чат",
+                "messages": messages_s2,
+            }
+            obj2 = store.put_stream(
+                io.BytesIO(json.dumps(payload_s2, ensure_ascii=False).encode("utf-8"))
+            )
+            res2 = ImportService(db).import_object(
+                corpus, obj2, "synthetic_e2e_s2.json", "application/json", "telegram"
+            )
+            snap_id = res2.snapshot_id
 
             lookup = {
                 int(ext): (mid, rid)

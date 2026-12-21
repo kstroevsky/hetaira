@@ -81,6 +81,7 @@ type IdeaHistoryViewProps = {
   snapshotId?: string
   activeWorkspaceSnapshotId?: string
   onResetToActiveSnapshot?: () => void
+  hideLocalHistoricalBanner?: boolean
   selectedIdeaKey: string
   selectedVersion: number | null
   lens: InterpretationLens | ''
@@ -107,6 +108,7 @@ export function IdeaHistoryView({
   snapshotId,
   activeWorkspaceSnapshotId,
   onResetToActiveSnapshot,
+  hideLocalHistoricalBanner = false,
   selectedIdeaKey,
   selectedVersion,
   lens,
@@ -221,7 +223,8 @@ export function IdeaHistoryView({
           <Lightbulb aria-hidden="true" size={16} />
           <h2>Идеи и споры ({threads.length})</h2>
         </div>
-        {snapshotId &&
+        {!hideLocalHistoricalBanner &&
+        snapshotId &&
         activeWorkspaceSnapshotId &&
         snapshotId !== activeWorkspaceSnapshotId ? (
           <div className="search-banner info" role="status">

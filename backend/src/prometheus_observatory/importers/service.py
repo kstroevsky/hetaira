@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
@@ -349,6 +349,7 @@ class ImportService:
                 snapshot.id, gap_hours=self.settings.default_session_gap_hours
             )
             self.session.commit()
+            self._refresh_postgres_planner_stats(import_run.processed_messages)
             return self._result(import_run)
         except ImportInterrupted:
             raise
@@ -1072,6 +1073,7 @@ class ImportService:
                 snapshot.id, gap_hours=self.settings.default_session_gap_hours
             )
             self.session.commit()
+            self._refresh_postgres_planner_stats(import_run.processed_messages)
             base_res = self._result(import_run)
             return MergeImportResult(
                 **base_res.model_dump(),
@@ -1693,6 +1695,26 @@ class ImportService:
             if pending >= self.settings.import_batch_size:
                 self.session.flush()
                 pending = 0
+
+    def _refresh_postgres_planner_stats(self, imported_messages: int) -> None:
+        """Run lightweight ANALYZE on PostgreSQL after bulk imports (>= 500 messages)
+        so initial queries avoid 0-row reltuples nested-loop plans.
+        """
+        if imported_messages < 500:
+            return
+        bind = self.session.get_bind()
+        if bind is None or bind.dialect.name != "postgresql":
+            return
+        try:
+            self.session.execute(
+                text(
+                    "ANALYZE messages, message_revisions, snapshot_message_revisions, "
+                    "response_relations, participants"
+                )
+            )
+            self.session.commit()
+        except Exception:
+            self.session.rollback()
 
     def _result(self, import_run: ImportRun) -> ImportResult:
         if not import_run.snapshot_id:

@@ -17,6 +17,10 @@
  *      ContinuingThread view
  *   6. Pilot <-> Legacy navigation toggle (persisted across reload, Legacy
  *      Back to `/` stays on Корпусы) + narrow viewport (640x900 <= 700px) usability
+ *   7. Shared Snapshot Selector (S2 -> historical S1 -> reload -> S2) + Scope
+ *      Breadcrumbs across views
+ *   8. M1 Walkthrough: lens switch + cross-link + reload + Back + P0.4 Continuing
+ *      Thread Composer live against PG18
  */
 
 import assert from 'node:assert/strict'
@@ -190,7 +194,7 @@ async function run() {
     await page.getByText(/Портрет сообщества/i).waitFor({ state: 'visible' })
     // Verify unresolved sender accounting is visible on Group Portrait
     await page.getByText(/Без установленного автора/i).waitFor({ state: 'visible' })
-    console.log('1..6')
+    console.log('1..8')
     console.log('ok 1 - E2E_FLOW_1_OK: pilot_surface_and_group_portrait')
 
     // ------------------------------------------------------------------
@@ -198,7 +202,7 @@ async function run() {
     //         Reload Deep Link -> Browser Back Restoration
     // ------------------------------------------------------------------
     const searchInput = page.getByPlaceholder(/Поиск по всему снимку архива/i)
-    await searchInput.fill('методологию')
+    await searchInput.fill('методология')
     await searchInput.press('Enter')
 
     // Wait for hits returned by live PG18 FTS/trigram
@@ -385,13 +389,113 @@ async function run() {
     await page.getByRole('button', { name: 'Фильтры', exact: true }).waitFor({ state: 'visible' })
     console.log('ok 6 - E2E_FLOW_6_OK: pilot_legacy_toggle_and_narrow_viewport')
 
+    // Restore desktop viewport for Flows 7 & 8
+    await page.setViewportSize({ width: 1366, height: 900 })
+
+    // ------------------------------------------------------------------
+    // Flow 7: Shared Snapshot Selector (S2 8 msgs -> Historical S1 6 msgs
+    //         -> reload persistence -> reset back to S2)
+    // ------------------------------------------------------------------
+    await page.getByRole('button', { name: 'Обзор', exact: true }).click()
+    await page.getByText(/Сообщений:\s*8/).waitFor({ state: 'visible' })
+    const snapSelect = page.getByLabel('Снимок корпуса', { exact: true })
+    await snapSelect.waitFor({ state: 'visible' })
+    const snapOptions = await snapSelect.locator('option').evaluateAll((opts) =>
+      opts.map((o) => ({ value: o.value, text: o.textContent || '' })),
+    )
+    assert.equal(snapOptions.length, 2, 'Expected exactly 2 snapshots (S2 latest, S1 historical)')
+    const historicalSnap = snapOptions.find((o) => o.text.includes('Исторический'))
+    assert.ok(historicalSnap, 'Expected historical snapshot S1 option')
+
+    await snapSelect.selectOption(historicalSnap.value)
+    await page.getByText('Исторический снимок').waitFor({ state: 'visible' })
+    await page.getByText(/Сообщений:\s*6/).waitFor({ state: 'visible' })
+    assert.equal(
+      new URL(page.url()).searchParams.get('scope_snapshot'),
+      historicalSnap.value,
+      'URL MUST carry historical scope_snapshot',
+    )
+
+    // Full reload MUST preserve historical S1 scope!
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.getByText('Исторический снимок').waitFor({ state: 'visible' })
+    await page.getByText(/Сообщений:\s*6/).waitFor({ state: 'visible' })
+
+    // Reset back to latest snapshot S2
+    await page.getByRole('button', { name: 'К текущему снимку' }).click()
+    await page.getByText(/Сообщений:\s*8/).waitFor({ state: 'visible' })
+    assert.equal(new URL(page.url()).searchParams.get('scope_snapshot'), null)
+    console.log('ok 7 - E2E_FLOW_7_OK: shared_snapshot_selector_and_historical_replay')
+
+    // ------------------------------------------------------------------
+    // Flow 8: M1 Cross-View Lens + Cross-Link + Reload + Back +
+    //         P0.4 Continuing Thread Composer
+    // ------------------------------------------------------------------
+    await page.getByRole('button', { name: 'Отношения', exact: true }).click()
+    await page.getByLabel(/Атлас отношений/i).waitFor({ state: 'visible' })
+    // Switch lens to Интеллектуальная -> breadcrumb displays lens pill
+    await page
+      .getByRole('tablist', { name: /Линзы пары/i })
+      .getByRole('button', { name: 'Интеллектуальная' })
+      .click()
+    await page.getByText('Линза: Интеллектуальная').waitFor({ state: 'visible' })
+    const relUrlWithLens = page.url()
+    assert.equal(new URL(relUrlWithLens).searchParams.get('lens'), 'intellectual')
+
+    // Follow cross-link to participant portrait -> origin return button appears & lens carries over!
+    await page.locator('.atlas-quick-links .placement-jump-btn').first().click()
+    await page.getByLabel('Двусторонний портрет участника').waitFor({ state: 'visible' })
+    await page.getByRole('button', { name: /Вернуться: Отношения/i }).waitFor({ state: 'visible' })
+    const destUrl = page.url()
+    assert.equal(new URL(destUrl).searchParams.get('view'), 'people')
+    assert.equal(new URL(destUrl).searchParams.get('lens'), 'intellectual')
+
+    // Direct Browser Back (without reloading first) MUST clear origin return button and restore Отношения!
+    await page.goBack({ waitUntil: 'networkidle' })
+    assert.equal(page.url(), relUrlWithLens)
+    await page.getByLabel(/Атлас отношений/i).waitFor({ state: 'visible' })
+    assert.equal(
+      await page.getByRole('button', { name: /Вернуться: Отношения/i }).count(),
+      0,
+      'Direct Back MUST clear stale origin return button',
+    )
+
+    // Re-enter cross-link, reload destination -> preserves lens & subject, then Back restores Отношения!
+    await page.locator('.atlas-quick-links .placement-jump-btn').first().click()
+    await page.getByLabel('Двусторонний портрет участника').waitFor({ state: 'visible' })
+    await page.reload({ waitUntil: 'networkidle' })
+    assert.equal(page.url(), destUrl)
+    await page.getByText('Линза: Интеллектуальная').waitFor({ state: 'visible' })
+
+    await page.goBack({ waitUntil: 'networkidle' })
+    assert.equal(page.url(), relUrlWithLens)
+    await page.getByLabel(/Атлас отношений/i).waitFor({ state: 'visible' })
+    await page.getByText('Линза: Интеллектуальная').waitFor({ state: 'visible' })
+
+    // Pin a search hit and create a brand-new P0.4 Continuing Thread via ThreadComposerModal!
+    const sInput2 = page.getByPlaceholder(/Поиск по всему снимку архива/i)
+    await sInput2.fill('методология')
+    await sInput2.press('Enter')
+    const pinBtn = page.locator('.search-hit-pin-btn').first()
+    await pinBtn.waitFor({ state: 'visible' })
+    await pinBtn.click()
+    await page.getByRole('button', { name: 'Собрать ветку спора' }).click()
+    const threadModal = page.getByRole('dialog', { name: /Собрать сквозную ветку/i })
+    await threadModal.waitFor({ state: 'visible' })
+    await threadModal.getByLabel('Название ветки / идеи').fill('E2E Ветка второго снимка')
+    await threadModal.getByRole('button', { name: 'Создать сквозную ветку' }).click()
+    await threadModal.waitFor({ state: 'hidden' })
+    await page.getByLabel(/История идей, дискуссий и сквозных веток/i).waitFor({ state: 'visible' })
+    await page.getByText('E2E Ветка второго снимка').first().waitFor({ state: 'visible' })
+    console.log('ok 8 - E2E_FLOW_8_OK: m1_lens_crosslink_reload_back_and_thread_composer')
+
     assert.deepEqual(server5xx, [], `Unexpected HTTP 5xx responses: ${server5xx.join('; ')}`)
     assert.deepEqual(unexpected4xx, [], `Unexpected HTTP 4xx responses: ${unexpected4xx.join('; ')}`)
     assert.deepEqual(pageErrors, [], `Unexpected uncaught page errors: ${pageErrors.join('; ')}`)
     assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`)
 
     console.log(
-      `E2E_ALL_PASSED: 6/6 flows verified against live FastAPI + PG18 + Chromium (optional /observatory 404s: ${expectedOptional404s.length})`,
+      `E2E_ALL_PASSED: 8/8 flows verified against live FastAPI + PG18 + Chromium (optional /observatory 404s: ${expectedOptional404s.length})`,
     )
   } finally {
     if (browser) await browser.close()

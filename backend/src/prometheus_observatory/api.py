@@ -97,6 +97,7 @@ from .schemas import (
     ConversationGraphRunCreate,
     CorpusCreate,
     CorpusRead,
+    CorpusSnapshotRead,
     DependencyInvalidationCreate,
     EpisodeGoalCreate,
     EvidenceSetCreate,
@@ -865,6 +866,36 @@ def create_corpus(payload: CorpusCreate, session: Session = Depends(get_session)
     session.add(corpus)
     session.commit()
     return corpus
+
+
+@router.get("/corpora/{corpus_id}/snapshots", response_model=list[CorpusSnapshotRead])
+def list_corpus_snapshots(
+    corpus_id: str,
+    session: Session = Depends(get_session),
+) -> list[CorpusSnapshotRead]:
+    corpus = session.get(Corpus, corpus_id)
+    if corpus is None:
+        raise HTTPException(404, "corpus not found")
+    rows = list(
+        session.scalars(
+            select(CorpusSnapshot)
+            .where(CorpusSnapshot.corpus_id == corpus_id)
+            .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+        )
+    )
+    return [
+        CorpusSnapshotRead(
+            id=row.id,
+            corpus_id=row.corpus_id,
+            parent_snapshot_id=row.parent_snapshot_id,
+            manifest_hash=row.manifest_hash,
+            message_count=row.message_count,
+            label=row.label,
+            is_latest=(idx == 0),
+            created_at=row.created_at,
+        )
+        for idx, row in enumerate(rows)
+    ]
 
 
 def _safe_upload_suffix(filename: str) -> str:

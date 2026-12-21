@@ -14,6 +14,7 @@ import type {
   ContinuingThreadDetail,
   ContinuingThreadSummary,
   Corpus,
+  CorpusSnapshotSummary,
   ConversationGraph,
   ConversationGraphRun,
   ConversationGraphEvaluation,
@@ -71,6 +72,26 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
 export function fetchCorpora(): Promise<Corpus[]> {
   return request('/api/corpora')
+}
+
+export async function fetchCorpusSnapshots(
+  corpusId: string,
+  signal?: AbortSignal,
+): Promise<CorpusSnapshotSummary[]> {
+  const response = await fetch(`/api/corpora/${encodeURIComponent(corpusId)}/snapshots`, {
+    signal,
+  })
+  if (!response.ok) {
+    if (response.status === 404) return []
+    const detail = await response.text()
+    throw new Error(detail || `HTTP ${response.status}`)
+  }
+  const parsed = (await response.json()) as unknown
+  if (!Array.isArray(parsed)) return []
+  return parsed.filter(
+    (row): row is CorpusSnapshotSummary =>
+      Boolean(row) && typeof row === 'object' && 'manifest_hash' in row && 'id' in row,
+  )
 }
 
 export function fetchWorkspace(corpusId?: string): Promise<Workspace> {

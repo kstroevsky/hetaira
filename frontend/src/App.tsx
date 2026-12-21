@@ -6,6 +6,7 @@ import {
   fetchArchiveSearchFacets,
   fetchContinuingThreads,
   fetchCorpora,
+  fetchCorpusSnapshots,
   fetchMicroscope,
   fetchScopedMicroscope,
   fetchScopedSource,
@@ -75,6 +76,7 @@ import { ExperimentalDynamicsWorkbench } from './components/ExperimentalDynamics
 import { InteractionDynamicsWorkbench } from './components/InteractionDynamicsWorkbench'
 import { ObservatoryOverview } from './components/ObservatoryOverview'
 import { RunStrip } from './components/RunStrip'
+import { ScopeBar } from './components/ScopeBar'
 import { type NavigationMode, Sidebar } from './components/Sidebar'
 import { Topbar } from './components/Topbar'
 import { selectDefaultCorpus } from './corpusSelection'
@@ -110,6 +112,7 @@ const VALID_INVESTIGATION_LENSES = new Set<InterpretationLens>([
 const INVESTIGATION_VIEW_PARAMS = [
   'view',
   'corpus',
+  'scope_snapshot',
   'subject',
   'lens',
   'investigation',
@@ -125,6 +128,7 @@ type InvestigationViewName = 'group' | 'people' | 'relationships' | 'ideas' | 'i
 function readInvestigationViewFromLocation(): {
   view: InvestigationViewName
   corpus: string
+  scopeSnapshot: string
   subject: string
   lens: InterpretationLens | ''
   investigation: string
@@ -145,6 +149,8 @@ function readInvestigationViewFromLocation(): {
       ? rawView
       : ''
   const corpus = view ? (params.get('corpus') ?? '') : ''
+  const ideaSnapshot = params.get('idea_snapshot') ?? ''
+  const scopeSnapshot = params.get('scope_snapshot') ?? ideaSnapshot
   const subject = params.get('subject') ?? ''
   const rawLens = params.get('lens') ?? ''
   const lens = VALID_INVESTIGATION_LENSES.has(rawLens as InterpretationLens)
@@ -157,8 +163,19 @@ function readInvestigationViewFromLocation(): {
   const rawVersion = params.get('version')
   const parsedVersion = rawVersion && /^\d+$/.test(rawVersion) ? Number.parseInt(rawVersion, 10) : null
   const version = parsedVersion && parsedVersion >= 1 ? parsedVersion : null
-  const ideaSnapshot = params.get('idea_snapshot') ?? ''
-  return { view, corpus, subject, lens, investigation, pair, topic, idea, version, ideaSnapshot }
+  return {
+    view,
+    corpus,
+    scopeSnapshot,
+    subject,
+    lens,
+    investigation,
+    pair,
+    topic,
+    idea,
+    version,
+    ideaSnapshot,
+  }
 }
 
 function stripInvestigationViewParamsInPlace(keepCorpus = false) {
@@ -182,6 +199,7 @@ function writeInvestigationViewToHistory(
   params: {
     view: Exclude<InvestigationViewName, ''>
     corpus?: string
+    scopeSnapshot?: string
     subject?: string
     lens?: InterpretationLens | ''
     investigation?: string
@@ -209,6 +227,10 @@ function writeInvestigationViewToHistory(
   }
   url.searchParams.set('view', params.view)
   if (params.corpus) url.searchParams.set('corpus', params.corpus)
+  const resolvedScopeSnap = params.scopeSnapshot || params.ideaSnapshot || ''
+  if (resolvedScopeSnap && params.view !== 'investigations') {
+    url.searchParams.set('scope_snapshot', resolvedScopeSnap)
+  }
   if (params.view === 'people' && params.subject) url.searchParams.set('subject', params.subject)
   if (params.view === 'relationships') {
     if (params.pair) url.searchParams.set('pair', params.pair)
@@ -217,7 +239,7 @@ function writeInvestigationViewToHistory(
   if (params.view === 'ideas') {
     if (params.idea) url.searchParams.set('idea', params.idea)
     if (params.version && params.version >= 1) url.searchParams.set('version', String(params.version))
-    if (params.ideaSnapshot) url.searchParams.set('idea_snapshot', params.ideaSnapshot)
+    if (resolvedScopeSnap) url.searchParams.set('idea_snapshot', resolvedScopeSnap)
   }
   if (
     (params.view === 'people' ||
@@ -288,9 +310,14 @@ function AppWorkspace() {
   const [selectedIdeaVersion, setSelectedIdeaVersion] = useState<number | null>(
     initialInvView.version,
   )
-  const [selectedIdeaSnapshotId, setSelectedIdeaSnapshotId] = useState(
-    initialInvView.ideaSnapshot,
+  const [selectedScopeSnapshotId, setSelectedScopeSnapshotId] = useState(
+    initialInvView.scopeSnapshot,
   )
+  const [originScope, setOriginScope] = useState<{
+    corpusId: string
+    label: string
+    href: string
+  } | null>(null)
   const [selectedLens, setSelectedLens] = useState<InterpretationLens | ''>(initialInvView.lens)
   const [selectedInvestigationId, setSelectedInvestigationId] = useState(
     initialInvView.investigation,
@@ -332,6 +359,7 @@ function AppWorkspace() {
   const searchRequestSeqRef = useRef(0)
   const searchAbortRef = useRef<AbortController | null>(null)
   const activeCorpusRef = useRef('')
+  const activeSnapshotIdRef = useRef('')
   const selectedMessageIdRef = useRef(initialDeepLink?.messageId ?? '')
   const selectedRevisionIdRef = useRef(initialDeepLink?.revisionId ?? '')
   const searchHitsRef = useRef<ArchiveSearchHit[]>([])
@@ -354,8 +382,46 @@ function AppWorkspace() {
     queryFn: () => fetchWorkspace(corpusId),
     enabled: Boolean(corpusId),
   })
+  const snapshotsQuery = useQuery({
+    queryKey: ['corpus-snapshots', corpusId],
+    queryFn: ({ signal }) => fetchCorpusSnapshots(corpusId, signal),
+    enabled: Boolean(corpusId),
+  })
+  const corpusSnapshots = snapshotsQuery.data ?? []
   const activeSnapshotId = workspaceQuery.data?.overview.snapshot_id ?? ''
-  const searchSnapshotId = committedSnapshotId || searchResponse?.snapshot_id || activeSnapshotId
+  activeSnapshotIdRef.current = activeSnapshotId
+  const scopeSnapshotPendingValidation = Boolean(
+    selectedScopeSnapshotId && snapshotsQuery.isPending,
+  )
+  const isInvalidScopeSnapshot = Boolean(
+    selectedScopeSnapshotId &&
+      snapshotsQuery.isSuccess &&
+      corpusSnapshots.length > 0 &&
+      !corpusSnapshots.some((s) => s.id === selectedScopeSnapshotId),
+  )
+  const validatedScopeSnapshotId =
+    selectedScopeSnapshotId && !isInvalidScopeSnapshot && !scopeSnapshotPendingValidation
+      ? selectedScopeSnapshotId
+      : ''
+  const effectiveScopeSnapshotId = isInvalidScopeSnapshot
+    ? ''
+    : validatedScopeSnapshotId || activeSnapshotId
+  const searchSnapshotId = searchActive
+    ? committedSnapshotId || searchResponse?.snapshot_id || effectiveScopeSnapshotId
+    : effectiveScopeSnapshotId
+  const isSnapshotSwitchableInvestigationNav =
+    activeNav === 'Обзор' ||
+    activeNav === 'Участники' ||
+    activeNav === 'Отношения' ||
+    activeNav === 'Идеи и споры'
+  const scopeBarSnapshotId =
+    activeNav === 'Корпусы' && activeSourceLink && !searchActive
+      ? activeSourceLink.snapshotId
+      : activeNav === 'Корпусы' && searchActive
+        ? searchSnapshotId || activeSnapshotId
+        : isSnapshotSwitchableInvestigationNav
+          ? effectiveScopeSnapshotId
+          : activeSnapshotId
 
   const facetsQuery = useQuery({
     queryKey: ['archive-search-facets', corpusId, searchSnapshotId],
@@ -442,6 +508,7 @@ function AppWorkspace() {
     async (targetCorpusId: string) => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['workspace', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['corpus-snapshots', targetCorpusId] }),
         queryClient.invalidateQueries({ queryKey: ['corpora'] }),
         queryClient.invalidateQueries({ queryKey: ['archive-search-facets', targetCorpusId] }),
         queryClient.invalidateQueries({ queryKey: ['group-portrait', targetCorpusId] }),
@@ -534,6 +601,7 @@ function AppWorkspace() {
       setSearchLoadingMore(false)
       setSearchError(null)
       setRestartRequiredMessage(null)
+      setOriginScope(null)
 
       const refId = readSearchRefFromLocation()
       const deepLink = readSourceDeepLinkFromLocation()
@@ -547,31 +615,31 @@ function AppWorkspace() {
         if (invView.view === 'people') {
           setNavMode('pilot')
           setActiveNav('Участники')
+          setSelectedScopeSnapshotId(invView.scopeSnapshot)
           setSelectedPeopleSubjectId(invView.subject)
           setSelectedLens(invView.lens)
           setSelectedPairKey('')
           setSelectedPairTopic('')
           setSelectedIdeaKey('')
           setSelectedIdeaVersion(null)
-          setSelectedIdeaSnapshotId('')
           setSelectedInvestigationId('')
         } else if (invView.view === 'relationships') {
           setNavMode('pilot')
           setActiveNav('Отношения')
+          setSelectedScopeSnapshotId(invView.scopeSnapshot)
           setSelectedPairKey(invView.pair)
           setSelectedPairTopic(invView.topic)
           setSelectedLens(invView.lens)
           setSelectedPeopleSubjectId('')
           setSelectedIdeaKey('')
           setSelectedIdeaVersion(null)
-          setSelectedIdeaSnapshotId('')
           setSelectedInvestigationId('')
         } else if (invView.view === 'ideas') {
           setNavMode('pilot')
           setActiveNav('Идеи и споры')
+          setSelectedScopeSnapshotId(invView.scopeSnapshot)
           setSelectedIdeaKey(invView.idea)
           setSelectedIdeaVersion(invView.version)
-          setSelectedIdeaSnapshotId(invView.ideaSnapshot)
           setSelectedLens(invView.lens)
           setSelectedPeopleSubjectId('')
           setSelectedPairKey('')
@@ -579,33 +647,33 @@ function AppWorkspace() {
           setSelectedInvestigationId('')
         } else if (invView.view === 'investigations') {
           setActiveNav('Исследования')
+          setSelectedScopeSnapshotId('')
           setSelectedInvestigationId(invView.investigation)
           setSelectedPeopleSubjectId('')
           setSelectedPairKey('')
           setSelectedPairTopic('')
           setSelectedIdeaKey('')
           setSelectedIdeaVersion(null)
-          setSelectedIdeaSnapshotId('')
           setSelectedLens('')
         } else if (invView.view === 'group') {
           setNavMode('pilot')
           setActiveNav('Обзор')
+          setSelectedScopeSnapshotId(invView.scopeSnapshot)
           setSelectedLens(invView.lens)
           setSelectedPeopleSubjectId('')
           setSelectedPairKey('')
           setSelectedPairTopic('')
           setSelectedIdeaKey('')
           setSelectedIdeaVersion(null)
-          setSelectedIdeaSnapshotId('')
           setSelectedInvestigationId('')
         } else {
           setActiveNav(navModeRef.current === 'legacy' ? 'Корпусы' : 'Обзор')
+          setSelectedScopeSnapshotId('')
           setSelectedPeopleSubjectId('')
           setSelectedPairKey('')
           setSelectedPairTopic('')
           setSelectedIdeaKey('')
           setSelectedIdeaVersion(null)
-          setSelectedIdeaSnapshotId('')
           setSelectedLens('')
           setSelectedInvestigationId('')
         }
@@ -616,12 +684,12 @@ function AppWorkspace() {
         const record = loadSearchSessionRecord(refId)
         if (!record) {
           if (deepLink?.corpusId && deepLink.corpusId !== activeCorpusRef.current) {
+            setSelectedScopeSnapshotId('')
             setSelectedPeopleSubjectId('')
             setSelectedPairKey('')
             setSelectedPairTopic('')
             setSelectedIdeaKey('')
             setSelectedIdeaVersion(null)
-            setSelectedIdeaSnapshotId('')
             setSelectedLens('')
             setSelectedInvestigationId('')
             setRequestedCorpusId(deepLink.corpusId)
@@ -640,6 +708,7 @@ function AppWorkspace() {
           setSearchActive(true)
           setActiveNav('Корпусы')
           setExpiredRefNotice('Сохранённая страница поиска устарела — выполните поиск повторно.')
+          setSelectedLens('')
           setActiveSourceLink(deepLink)
           updateSelection(deepLink?.messageId ?? '', deepLink?.revisionId ?? '')
           return
@@ -648,12 +717,12 @@ function AppWorkspace() {
           // Cross-corpus history URL conflict: prefer the explicit deep link on a single corpus
           // and drop the incompatible search record so search/workspace/source/microscope agree.
           if (deepLink.corpusId !== activeCorpusRef.current) {
+            setSelectedScopeSnapshotId('')
             setSelectedPeopleSubjectId('')
             setSelectedPairKey('')
             setSelectedPairTopic('')
             setSelectedIdeaKey('')
             setSelectedIdeaVersion(null)
-            setSelectedIdeaSnapshotId('')
             setSelectedLens('')
             setSelectedInvestigationId('')
             setRequestedCorpusId(deepLink.corpusId)
@@ -672,23 +741,29 @@ function AppWorkspace() {
           setSearchActive(false)
           setActiveSearchRefId(null)
           setCommittedSnapshotId(deepLink.snapshotId)
+          setSelectedLens('')
           setActiveSourceLink(deepLink)
           setActiveNav('Корпусы')
           updateSelection(deepLink.messageId, deepLink.revisionId ?? '')
           return
         }
         if (record.corpusId && record.corpusId !== activeCorpusRef.current) {
+          setSelectedScopeSnapshotId('')
           setSelectedPeopleSubjectId('')
           setSelectedPairKey('')
           setSelectedPairTopic('')
           setSelectedIdeaKey('')
           setSelectedIdeaVersion(null)
-          setSelectedIdeaSnapshotId('')
           setSelectedLens('')
           setSelectedInvestigationId('')
           setRequestedCorpusId(record.corpusId)
         }
         const restoredSnapshot = record.snapshotId ?? record.response?.snapshot_id ?? ''
+        const restoredCorpus = record.corpusId || activeCorpusRef.current
+        const matchesActiveLatest =
+          restoredCorpus === activeCorpusRef.current &&
+          Boolean(activeSnapshotIdRef.current) &&
+          restoredSnapshot === activeSnapshotIdRef.current
         searchHitsRef.current = record.hits
         searchPageCountRef.current = record.pageCount
         setQuery(record.query)
@@ -696,6 +771,10 @@ function AppWorkspace() {
         setCommittedQuery(record.query)
         setCommittedFilters(record.filters)
         setCommittedSnapshotId(restoredSnapshot)
+        setSelectedScopeSnapshotId(
+          restoredSnapshot && !matchesActiveLatest ? restoredSnapshot : '',
+        )
+        setSelectedLens('')
         setSearchHits(record.hits)
         setSearchResponse(record.response)
         setSearchPageCount(record.pageCount)
@@ -715,12 +794,12 @@ function AppWorkspace() {
 
       if (deepLink) {
         if (deepLink.corpusId !== activeCorpusRef.current) {
+          setSelectedScopeSnapshotId('')
           setSelectedPeopleSubjectId('')
           setSelectedPairKey('')
           setSelectedPairTopic('')
           setSelectedIdeaKey('')
           setSelectedIdeaVersion(null)
-          setSelectedIdeaSnapshotId('')
           setSelectedLens('')
           setSelectedInvestigationId('')
           setRequestedCorpusId(deepLink.corpusId)
@@ -739,6 +818,7 @@ function AppWorkspace() {
         setSearchActive(false)
         setActiveSearchRefId(null)
         setCommittedSnapshotId(deepLink.snapshotId)
+        setSelectedLens('')
         setActiveSourceLink(deepLink)
         setActiveNav('Корпусы')
         updateSelection(deepLink.messageId, deepLink.revisionId ?? '')
@@ -755,11 +835,12 @@ function AppWorkspace() {
     }
   }, [])
 
-  // Close modals and drop cross-corpus basket items whenever active corpus changes.
+  // Close modals, clear origin return banner, and drop cross-corpus basket items on corpus switch.
   useEffect(() => {
     setImportOpen(false)
     setComposerOpen(false)
     setThreadComposerOpen(false)
+    setOriginScope((prev) => (prev && prev.corpusId === corpusId ? prev : null))
     setEvidenceBasket((prev) => prev.filter((item) => item.corpus_id === corpusId))
   }, [corpusId])
 
@@ -860,6 +941,7 @@ function AppWorkspace() {
       const seq = searchRequestSeqRef.current + 1
       searchRequestSeqRef.current = seq
 
+      setOriginScope(null)
       setActiveNav('Корпусы')
       setSearchActive(true)
       setSearchError(null)
@@ -915,6 +997,9 @@ function AppWorkspace() {
         setCommittedQuery(options.queryText)
         setCommittedFilters(options.filterDraft)
         setCommittedSnapshotId(nextSnapshotId)
+        setSelectedScopeSnapshotId(
+          nextSnapshotId && nextSnapshotId !== activeSnapshotId ? nextSnapshotId : '',
+        )
         if (!isAppend) {
           setActiveSourceLink(null)
           updateSelection('', '')
@@ -1015,7 +1100,20 @@ function AppWorkspace() {
       microscope.revision_id !== selectedRevisionId,
   )
 
+  const captureOriginIfChanged = (targetNav: string) => {
+    if (activeNav && activeNav !== targetNav) {
+      setOriginScope({
+        corpusId: corpus.id,
+        label: activeNav,
+        href: `${window.location.pathname}${window.location.search}${window.location.hash}`,
+      })
+    }
+  }
+
   const openScopedSourceLink = (link: SourceDeepLink, replace = false) => {
+    if (!replace && activeNav !== 'Корпусы') {
+      captureOriginIfChanged('Корпусы')
+    }
     setActiveSourceLink(link)
     updateSelection(link.messageId, link.revisionId ?? '')
     setActiveNav('Корпусы')
@@ -1028,7 +1126,18 @@ function AppWorkspace() {
     subjectId: string | null,
     lens: InterpretationLens | '',
   ) => {
+    const targetNav =
+      viewType === 'participant'
+        ? 'Участники'
+        : viewType === 'pair'
+          ? 'Отношения'
+          : viewType === 'idea'
+            ? 'Идеи и споры'
+            : 'Обзор'
+    captureOriginIfChanged(targetNav)
     setActiveSourceLink(null)
+    setSearchActive(false)
+    setFiltersOpen(false)
     if (navModeRef.current !== 'pilot') {
       setNavMode('pilot')
       writeSavedNavMode('pilot')
@@ -1039,7 +1148,13 @@ function AppWorkspace() {
       setSelectedLens(lens)
       setActiveNav('Участники')
       writeInvestigationViewToHistory(
-        { view: 'people', corpus: corpus.id, subject: nextSubject, lens },
+        {
+          view: 'people',
+          corpus: corpus.id,
+          scopeSnapshot: validatedScopeSnapshotId,
+          subject: nextSubject,
+          lens,
+        },
         false,
       )
     } else if (viewType === 'pair') {
@@ -1049,29 +1164,114 @@ function AppWorkspace() {
       setSelectedLens(lens)
       setActiveNav('Отношения')
       writeInvestigationViewToHistory(
-        { view: 'relationships', corpus: corpus.id, pair: nextPair, lens },
+        {
+          view: 'relationships',
+          corpus: corpus.id,
+          scopeSnapshot: validatedScopeSnapshotId,
+          pair: nextPair,
+          lens,
+        },
         false,
       )
     } else if (viewType === 'idea') {
       const nextIdea = subjectId ?? ''
       setSelectedIdeaKey(nextIdea)
       setSelectedIdeaVersion(null)
-      setSelectedIdeaSnapshotId('')
       setSelectedLens(lens)
       setActiveNav('Идеи и споры')
       writeInvestigationViewToHistory(
-        { view: 'ideas', corpus: corpus.id, idea: nextIdea, lens },
+        {
+          view: 'ideas',
+          corpus: corpus.id,
+          scopeSnapshot: validatedScopeSnapshotId,
+          idea: nextIdea,
+          lens,
+        },
         false,
       )
     } else {
       setSelectedLens(lens)
       setActiveNav('Обзор')
-      writeInvestigationViewToHistory({ view: 'group', corpus: corpus.id, lens }, false)
+      writeInvestigationViewToHistory(
+        { view: 'group', corpus: corpus.id, scopeSnapshot: validatedScopeSnapshotId, lens },
+        false,
+      )
     }
   }
 
+  const handleSelectScopeSnapshot = (nextSnapId: string) => {
+    const normalized = !nextSnapId || nextSnapId === activeSnapshotId ? '' : nextSnapId
+    setSelectedScopeSnapshotId(normalized)
+    if (!searchActive) {
+      searchHitsRef.current = []
+      searchPageCountRef.current = 0
+      setCommittedSnapshotId('')
+      setSearchResponse(null)
+      setSearchHits([])
+      setSearchPageCount(0)
+      setActiveSearchRefId(null)
+    }
+    if (activeNav === 'Идеи и споры') {
+      setSelectedIdeaKey('')
+      setSelectedIdeaVersion(null)
+      writeInvestigationViewToHistory(
+        { view: 'ideas', corpus: corpus.id, scopeSnapshot: normalized, lens: selectedLens },
+        false,
+      )
+    } else if (activeNav === 'Участники') {
+      writeInvestigationViewToHistory(
+        {
+          view: 'people',
+          corpus: corpus.id,
+          scopeSnapshot: normalized,
+          subject: selectedPeopleSubjectId,
+          lens: selectedLens,
+        },
+        false,
+      )
+    } else if (activeNav === 'Отношения') {
+      writeInvestigationViewToHistory(
+        {
+          view: 'relationships',
+          corpus: corpus.id,
+          scopeSnapshot: normalized,
+          pair: selectedPairKey,
+          topic: selectedPairTopic,
+          lens: selectedLens,
+        },
+        false,
+      )
+    } else if (activeNav === 'Обзор') {
+      writeInvestigationViewToHistory(
+        { view: 'group', corpus: corpus.id, scopeSnapshot: normalized, lens: selectedLens },
+        false,
+      )
+    } else if (searchActive) {
+      if (query.trim() || committedQuery.trim()) {
+        void executeArchiveSearch({
+          queryText: query || committedQuery,
+          filterDraft: filters,
+          pinnedSnapshotId: normalized || activeSnapshotId,
+        })
+      } else {
+        setCommittedSnapshotId(normalized || activeSnapshotId)
+      }
+    }
+  }
+
+  const handleReturnToOrigin = () => {
+    if (!originScope || originScope.corpusId !== corpus.id) return
+    const targetHref = originScope.href
+    setOriginScope(null)
+    window.history.pushState({ hetairaReturn: true }, '', targetHref)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  }
+
   const handleOpenSavedInvestigation = (investigation: SavedInvestigationRead) => {
+    setOriginScope(null)
     setActiveSourceLink(null)
+    setSearchActive(false)
+    setFiltersOpen(false)
     setSelectedInvestigationId(investigation.id)
     setActiveNav('Исследования')
     writeInvestigationViewToHistory(
@@ -1081,6 +1281,7 @@ function AppWorkspace() {
   }
 
   const openEvidence = (messageId: string) => {
+    setOriginScope(null)
     setCommittedSnapshotId('')
     updateSelection(messageId, '')
     setActiveSourceLink(null)
@@ -1147,6 +1348,7 @@ function AppWorkspace() {
         active={activeNav}
         navMode={navMode}
         onToggleNavMode={() => {
+          setOriginScope(null)
           const nextMode: NavigationMode = navMode === 'pilot' ? 'legacy' : 'pilot'
           setNavMode(nextMode)
           writeSavedNavMode(nextMode)
@@ -1160,17 +1362,31 @@ function AppWorkspace() {
             !activeSourceLink
           ) {
             setActiveNav('Обзор')
-            writeInvestigationViewToHistory({ view: 'group', corpus: corpus.id, lens: selectedLens }, true)
+            writeInvestigationViewToHistory(
+              {
+                view: 'group',
+                corpus: corpus.id,
+                scopeSnapshot: validatedScopeSnapshotId,
+                lens: selectedLens,
+              },
+              true,
+            )
           }
         }}
         onChange={(nextNav) => {
+          setOriginScope(null)
           setActiveNav(nextNav)
+          if (nextNav !== 'Корпусы') {
+            setSearchActive(false)
+            setFiltersOpen(false)
+          }
           if (nextNav === 'Участники') {
             setActiveSourceLink(null)
             writeInvestigationViewToHistory(
               {
                 view: 'people',
                 corpus: corpus.id,
+                scopeSnapshot: validatedScopeSnapshotId,
                 subject: selectedPeopleSubjectId,
                 lens: selectedLens,
               },
@@ -1182,6 +1398,7 @@ function AppWorkspace() {
               {
                 view: 'relationships',
                 corpus: corpus.id,
+                scopeSnapshot: validatedScopeSnapshotId,
                 pair: selectedPairKey,
                 topic: selectedPairTopic,
                 lens: selectedLens,
@@ -1194,9 +1411,9 @@ function AppWorkspace() {
               {
                 view: 'ideas',
                 corpus: corpus.id,
+                scopeSnapshot: validatedScopeSnapshotId,
                 idea: selectedIdeaKey,
                 version: selectedIdeaVersion,
-                ideaSnapshot: selectedIdeaSnapshotId,
                 lens: selectedLens,
               },
               false,
@@ -1214,7 +1431,12 @@ function AppWorkspace() {
           } else if (nextNav === 'Обзор') {
             setActiveSourceLink(null)
             writeInvestigationViewToHistory(
-              { view: 'group', corpus: corpus.id, lens: selectedLens },
+              {
+                view: 'group',
+                corpus: corpus.id,
+                scopeSnapshot: validatedScopeSnapshotId,
+                lens: selectedLens,
+              },
               false,
             )
           } else {
@@ -1229,12 +1451,13 @@ function AppWorkspace() {
           query={query}
           onCorpusChange={(id) => {
             resetSearchState(true)
+            setOriginScope(null)
+            setSelectedScopeSnapshotId('')
             setSelectedPeopleSubjectId('')
             setSelectedPairKey('')
             setSelectedPairTopic('')
             setSelectedIdeaKey('')
             setSelectedIdeaVersion(null)
-            setSelectedIdeaSnapshotId('')
             setSelectedLens('')
             setSelectedInvestigationId('')
             if (activeNav === 'Участники') {
@@ -1257,7 +1480,7 @@ function AppWorkspace() {
             void executeArchiveSearch({
               queryText: query,
               filterDraft: filters,
-              pinnedSnapshotId: searchSnapshotId || activeSnapshotId,
+              pinnedSnapshotId: scopeBarSnapshotId || activeSnapshotId,
             })
           }}
           onSearchClear={() => {
@@ -1278,48 +1501,176 @@ function AppWorkspace() {
           searching={searchLoading}
           onImport={() => setImportOpen(true)}
         />
-        {!corpus.is_validated_language ? (
-          <div className="english-warning">
-            UNVALIDATED ENGLISH DEMO · результаты исключены из научных выводов и
-            продвижения моделей
-          </div>
-        ) : null}
-        <div className="snapshot-strip" aria-label="Активный снимок корпуса">
-          <span>
-            Снимок {workspaceQuery.data.overview.snapshot_id.slice(0, 8)} · manifest{' '}
-            {workspaceQuery.data.overview.snapshot_manifest_hash.slice(0, 12)}…
-          </span>
-          {evidenceBasket.filter((item) => item.corpus_id === corpus.id).length > 0 ? (
-            <div className="basket-strip-actions">
-              <button
-                type="button"
-                className="basket-strip-btn"
-                onClick={() => setComposerOpen(true)}
-              >
-                Корзина доказательств (
-                {evidenceBasket.filter((item) => item.corpus_id === corpus.id).length}) · Собрать
-                исследование
-              </button>
-              <button
-                type="button"
-                className="basket-strip-btn"
-                onClick={() => setThreadComposerOpen(true)}
-              >
-                Собрать ветку спора
-              </button>
+        <div className="scope-strip-stack">
+          {!corpus.is_validated_language ? (
+            <div className="english-warning">
+              UNVALIDATED ENGLISH DEMO · результаты исключены из научных выводов и
+              продвижения моделей
             </div>
           ) : null}
+          <ScopeBar
+            corpusName={corpus.name}
+            snapshots={corpusSnapshots}
+            activeWorkspaceSnapshotId={activeSnapshotId}
+            activeWorkspaceManifestHash={workspaceQuery.data.overview.snapshot_manifest_hash}
+            effectiveSnapshotId={scopeBarSnapshotId}
+            snapshotEditable={
+              isSnapshotSwitchableInvestigationNav ||
+              (activeNav === 'Корпусы' && searchActive)
+            }
+            invalidSnapshotId={
+              isSnapshotSwitchableInvestigationNav && isInvalidScopeSnapshot
+                ? selectedScopeSnapshotId
+                : null
+            }
+            onSelectSnapshot={handleSelectScopeSnapshot}
+            activeNav={activeNav}
+            subjectLabel={
+              activeNav === 'Участники' && selectedPeopleSubjectId
+                ? `Участник ${selectedPeopleSubjectId.slice(0, 8)}`
+                : activeNav === 'Отношения' && selectedPairKey
+                  ? `Пара ${selectedPairKey.split(':').map((s) => s.slice(0, 6)).join(' ↔ ')}`
+                  : activeNav === 'Идеи и споры' && selectedIdeaKey
+                    ? `Ветка: ${selectedIdeaKey}`
+                    : activeNav === 'Корпусы' && activeSourceLink
+                      ? `Точный источник (${activeSourceLink.snapshotId.slice(0, 8)})`
+                      : null
+            }
+            lens={
+              !searchActive &&
+              !activeSourceLink &&
+              (activeNav === 'Обзор' ||
+                activeNav === 'Участники' ||
+                activeNav === 'Отношения' ||
+                activeNav === 'Идеи и споры')
+                ? selectedLens
+                : ''
+            }
+            onClearLens={
+              !searchActive &&
+              !activeSourceLink &&
+              selectedLens &&
+              (activeNav === 'Обзор' ||
+                activeNav === 'Участники' ||
+                activeNav === 'Отношения' ||
+                activeNav === 'Идеи и споры')
+                ? () => {
+                    setSelectedLens('')
+                    if (activeNav === 'Обзор') {
+                      writeInvestigationViewToHistory(
+                        { view: 'group', corpus: corpus.id, scopeSnapshot: validatedScopeSnapshotId },
+                        true,
+                      )
+                    } else if (activeNav === 'Участники') {
+                      writeInvestigationViewToHistory(
+                        {
+                          view: 'people',
+                          corpus: corpus.id,
+                          scopeSnapshot: validatedScopeSnapshotId,
+                          subject: selectedPeopleSubjectId,
+                        },
+                        true,
+                      )
+                    } else if (activeNav === 'Отношения') {
+                      writeInvestigationViewToHistory(
+                        {
+                          view: 'relationships',
+                          corpus: corpus.id,
+                          scopeSnapshot: validatedScopeSnapshotId,
+                          pair: selectedPairKey,
+                          topic: selectedPairTopic,
+                        },
+                        true,
+                      )
+                    } else if (activeNav === 'Идеи и споры') {
+                      writeInvestigationViewToHistory(
+                        {
+                          view: 'ideas',
+                          corpus: corpus.id,
+                          scopeSnapshot: validatedScopeSnapshotId,
+                          idea: selectedIdeaKey,
+                          version: selectedIdeaVersion,
+                        },
+                        true,
+                      )
+                    }
+                  }
+                : undefined
+            }
+            onJumpHome={
+              navMode === 'pilot' && activeNav !== 'Обзор'
+                ? () => {
+                    setOriginScope(null)
+                    setActiveSourceLink(null)
+                    setSearchActive(false)
+                    setFiltersOpen(false)
+                    setActiveNav('Обзор')
+                    writeInvestigationViewToHistory(
+                      {
+                        view: 'group',
+                        corpus: corpus.id,
+                        scopeSnapshot: validatedScopeSnapshotId,
+                        lens: selectedLens,
+                      },
+                      false,
+                    )
+                  }
+                : undefined
+            }
+            originNotice={
+              originScope && originScope.corpusId === corpus.id
+                ? { label: originScope.label, onReturn: handleReturnToOrigin }
+                : null
+            }
+            basketCount={evidenceBasket.filter((item) => item.corpus_id === corpus.id).length}
+            onOpenComposer={() => setComposerOpen(true)}
+            onOpenThreadComposer={() => setThreadComposerOpen(true)}
+          />
         </div>
-        {activeNav === 'Обзор' ? (
+        {(activeNav === 'Обзор' ||
+          activeNav === 'Участники' ||
+          activeNav === 'Отношения' ||
+          activeNav === 'Идеи и споры') &&
+        scopeSnapshotPendingValidation ? (
+          <div className="overview-with-findings" role="status">
+            <p className="muted-note">Проверяем выбранный снимок корпуса…</p>
+          </div>
+        ) : (activeNav === 'Обзор' ||
+            activeNav === 'Участники' ||
+            activeNav === 'Отношения' ||
+            activeNav === 'Идеи и споры') &&
+          isInvalidScopeSnapshot ? (
+          <div className="overview-with-findings">
+            <div className="search-banner error" role="alert">
+              <p>
+                Выбранный снимок <code>{selectedScopeSnapshotId}</code> не найден в корпусе «
+                {corpus.name}». Автоматический переход к более новому снимку запрещён, чтобы не
+                подменять историческую область анализа.
+              </p>
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={() => handleSelectScopeSnapshot('')}
+              >
+                Перейти к текущему снимку
+              </button>
+            </div>
+          </div>
+        ) : activeNav === 'Обзор' ? (
           <div className="overview-with-findings">
             <GroupPortraitPanel
               corpusId={corpus.id}
-              snapshotId={activeSnapshotId || undefined}
+              snapshotId={effectiveScopeSnapshotId || undefined}
               lens={selectedLens}
               onLensChange={(nextLens) => {
                 setSelectedLens(nextLens)
                 writeInvestigationViewToHistory(
-                  { view: 'group', corpus: corpus.id, lens: nextLens },
+                  {
+                    view: 'group',
+                    corpus: corpus.id,
+                    scopeSnapshot: validatedScopeSnapshotId,
+                    lens: nextLens,
+                  },
                   true,
                 )
               }}
@@ -1333,7 +1684,12 @@ function AppWorkspace() {
               onLensChange={(nextLens) => {
                 setSelectedLens(nextLens)
                 writeInvestigationViewToHistory(
-                  { view: 'group', corpus: corpus.id, lens: nextLens },
+                  {
+                    view: 'group',
+                    corpus: corpus.id,
+                    scopeSnapshot: validatedScopeSnapshotId,
+                    lens: nextLens,
+                  },
                   true,
                 )
               }}
@@ -1351,13 +1707,19 @@ function AppWorkspace() {
         ) : activeNav === 'Участники' ? (
           <PeopleInvestigationsView
             corpusId={corpus.id}
-            snapshotId={activeSnapshotId || undefined}
+            snapshotId={effectiveScopeSnapshotId || undefined}
             selectedSubjectId={selectedPeopleSubjectId}
             lens={selectedLens}
             onSelectSubject={(subjectId) => {
               setSelectedPeopleSubjectId(subjectId)
               writeInvestigationViewToHistory(
-                { view: 'people', corpus: corpus.id, subject: subjectId, lens: selectedLens },
+                {
+                  view: 'people',
+                  corpus: corpus.id,
+                  scopeSnapshot: validatedScopeSnapshotId,
+                  subject: subjectId,
+                  lens: selectedLens,
+                },
                 true,
               )
             }}
@@ -1367,6 +1729,7 @@ function AppWorkspace() {
                 {
                   view: 'people',
                   corpus: corpus.id,
+                  scopeSnapshot: validatedScopeSnapshotId,
                   subject: selectedPeopleSubjectId,
                   lens: nextLens,
                 },
@@ -1383,7 +1746,7 @@ function AppWorkspace() {
         ) : activeNav === 'Отношения' ? (
           <RelationshipAtlasView
             corpusId={corpus.id}
-            snapshotId={activeSnapshotId || undefined}
+            snapshotId={effectiveScopeSnapshotId || undefined}
             selectedPairKey={selectedPairKey}
             topicThreadKey={selectedPairTopic}
             lens={selectedLens}
@@ -1391,7 +1754,13 @@ function AppWorkspace() {
               setSelectedPairKey(pairKey)
               setSelectedPairTopic('')
               writeInvestigationViewToHistory(
-                { view: 'relationships', corpus: corpus.id, pair: pairKey, lens: selectedLens },
+                {
+                  view: 'relationships',
+                  corpus: corpus.id,
+                  scopeSnapshot: validatedScopeSnapshotId,
+                  pair: pairKey,
+                  lens: selectedLens,
+                },
                 false,
               )
             }}
@@ -1403,6 +1772,7 @@ function AppWorkspace() {
                 {
                   view: 'relationships',
                   corpus: corpus.id,
+                  scopeSnapshot: validatedScopeSnapshotId,
                   pair: pairForUrl,
                   topic: nextTopic,
                   lens: selectedLens,
@@ -1418,6 +1788,7 @@ function AppWorkspace() {
                 {
                   view: 'relationships',
                   corpus: corpus.id,
+                  scopeSnapshot: validatedScopeSnapshotId,
                   pair: pairForUrl,
                   topic: selectedPairTopic,
                   lens: nextLens,
@@ -1434,17 +1805,10 @@ function AppWorkspace() {
         ) : activeNav === 'Идеи и споры' ? (
           <IdeaHistoryView
             corpusId={corpus.id}
-            snapshotId={selectedIdeaSnapshotId || activeSnapshotId || undefined}
+            snapshotId={effectiveScopeSnapshotId || undefined}
             activeWorkspaceSnapshotId={activeSnapshotId || undefined}
-            onResetToActiveSnapshot={() => {
-              setSelectedIdeaSnapshotId('')
-              setSelectedIdeaKey('')
-              setSelectedIdeaVersion(null)
-              writeInvestigationViewToHistory(
-                { view: 'ideas', corpus: corpus.id, lens: selectedLens },
-                false,
-              )
-            }}
+            onResetToActiveSnapshot={() => handleSelectScopeSnapshot('')}
+            hideLocalHistoricalBanner={true}
             selectedIdeaKey={selectedIdeaKey}
             selectedVersion={selectedIdeaVersion}
             lens={selectedLens}
@@ -1455,9 +1819,9 @@ function AppWorkspace() {
                 {
                   view: 'ideas',
                   corpus: corpus.id,
+                  scopeSnapshot: validatedScopeSnapshotId,
                   idea: threadKey,
                   version: nextVersion ?? null,
-                  ideaSnapshot: selectedIdeaSnapshotId,
                   lens: selectedLens,
                 },
                 false,
@@ -1471,9 +1835,9 @@ function AppWorkspace() {
                 {
                   view: 'ideas',
                   corpus: corpus.id,
+                  scopeSnapshot: validatedScopeSnapshotId,
                   idea: ideaForUrl,
                   version: selectedIdeaVersion,
-                  ideaSnapshot: selectedIdeaSnapshotId,
                   lens: nextLens,
                 },
                 true,
@@ -1615,10 +1979,17 @@ function AppWorkspace() {
                   searchAbortRef.current?.abort()
                   searchAbortRef.current = null
                   searchRequestSeqRef.current += 1
+                  searchHitsRef.current = []
+                  searchPageCountRef.current = 0
                   setSearchLoading(false)
                   setSearchLoadingMore(false)
                   setSearchActive(false)
                   setFiltersOpen(false)
+                  setCommittedSnapshotId('')
+                  setSearchResponse(null)
+                  setSearchHits([])
+                  setSearchPageCount(0)
+                  setActiveSearchRefId(null)
                 }}
               />
             ) : (
@@ -1628,6 +1999,7 @@ function AppWorkspace() {
                 onSelect={(id) => {
                   setActiveSourceLink(null)
                   setCommittedSnapshotId('')
+                  setSelectedScopeSnapshotId('')
                   writeSourceDeepLinkToHistory(null, true)
                   updateSelection(id, '')
                 }}
@@ -1800,7 +2172,10 @@ function AppWorkspace() {
         }}
         onCreatedThread={(created) => {
           if (activeCorpusRef.current !== corpus.id) return
-          const nextIdeaSnap =
+          setOriginScope(null)
+          setSearchActive(false)
+          setFiltersOpen(false)
+          const nextScopeSnap =
             created.snapshot_id && created.snapshot_id !== activeSnapshotId
               ? created.snapshot_id
               : ''
@@ -1809,7 +2184,7 @@ function AppWorkspace() {
             writeSavedNavMode('pilot')
           }
           setActiveSourceLink(null)
-          setSelectedIdeaSnapshotId(nextIdeaSnap)
+          setSelectedScopeSnapshotId(nextScopeSnap)
           setSelectedIdeaKey(created.thread_key)
           setSelectedIdeaVersion(created.version)
           setActiveNav('Идеи и споры')
@@ -1817,9 +2192,9 @@ function AppWorkspace() {
             {
               view: 'ideas',
               corpus: corpus.id,
+              scopeSnapshot: nextScopeSnap,
               idea: created.thread_key,
               version: created.version,
-              ideaSnapshot: nextIdeaSnap,
               lens: selectedLens,
             },
             false,

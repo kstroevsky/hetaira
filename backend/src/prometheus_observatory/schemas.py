@@ -597,6 +597,17 @@ class CorpusRead(ORMModel):
     created_at: datetime
 
 
+class CorpusSnapshotRead(BaseModel):
+    id: str
+    corpus_id: str
+    parent_snapshot_id: str | None = None
+    manifest_hash: str
+    message_count: int
+    label: str
+    is_latest: bool
+    created_at: datetime
+
+
 class ImportResult(BaseModel):
     import_run_id: str
     corpus_id: str

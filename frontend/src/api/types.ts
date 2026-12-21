@@ -8,6 +8,17 @@ export type Corpus = {
   created_at: string
 }
 
+export type CorpusSnapshotSummary = {
+  id: string
+  corpus_id: string
+  parent_snapshot_id: string | null
+  manifest_hash: string
+  message_count: number
+  label: string
+  is_latest: boolean
+  created_at: string
+}
+
 export type MessageItem = {
   id: string
   external_id: string
