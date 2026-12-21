@@ -138,12 +138,20 @@ def _assert_retrieval_identity_round_trip(database_url: str) -> None:
     engine = create_engine(database_url)
     metadata = MetaData()
     candidates = Table("semantic_identity_candidates", metadata, autoload_with=engine)
+    attempts = Table("analysis_execution_attempts", metadata, autoload_with=engine)
     candidate_state_length = getattr(candidates.c.candidate_state.type, "length", None)
+    attempt_columns = set(attempts.c.keys())
     engine.dispose()
     assert candidate_state_length is not None and candidate_state_length >= len(
         "PROVISIONAL_SEMANTIC_NEIGHBORHOOD"
     )
     assert candidate_state_length == 48
+    assert {
+        "logical_specification_hash",
+        "output_content_hash",
+        "output_object_path",
+        "replay_comparison",
+    } <= attempt_columns
 
 
 def test_retrieval_snapshot_identity_backfill_stays_honest_across_sqlite_replay(

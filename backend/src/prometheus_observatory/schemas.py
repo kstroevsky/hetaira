@@ -41,6 +41,37 @@ class ExecutionReplayComparisonCreate(BaseModel):
     numerical_comparisons: dict[str, ExecutionNumericalComparison] = Field(default_factory=dict)
 
 
+class ExecutionReplayCreate(BaseModel):
+    force_replay: bool = False
+    baseline_attempt_id: str | None = None
+
+
+class FoundationRunCreate(BaseModel):
+    snapshot_id: str | None = None
+
+
+class InteractionDynamicsRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    segmentation_run_id: str | None = None
+    opportunity_set_id: str | None = None
+    foundation_run_id: str | None = None
+    conversation_graph_run_id: str | None = None
+
+
+class StatisticalSynthesisRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    opportunity_set_id: str | None = None
+
+
+class ExperimentalDynamicsRunCreate(BaseModel):
+    snapshot_id: str | None = None
+
+
+class ObservatoryRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    force: bool = False
+
+
 class RecoveryThresholdSpec(BaseModel):
     operator: Literal["<=", ">="]
     value: float
@@ -901,6 +932,7 @@ class MicroscopeResponse(BaseModel):
 
 class RunRead(ORMModel):
     id: str
+    snapshot_id: str | None = None
     run_type: str
     status: str
     progress: float
@@ -911,6 +943,9 @@ class RunRead(ORMModel):
 
 
 class ConversationGraphRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    linguistic_run_id: str | None = None
+    foundation_run_id: str | None = None
     include_encoder: bool = True
     execute: bool = True
     candidate_limit: int = Field(default=40, ge=1, le=200)
@@ -918,11 +953,15 @@ class ConversationGraphRunCreate(BaseModel):
 
 
 class LinguisticRunCreate(BaseModel):
+    snapshot_id: str | None = None
     include_local_parser: bool = True
     execute: bool = True
 
 
 class ReasoningRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    foundation_run_id: str | None = None
+    conversation_graph_run_id: str | None = None
     include_nli: bool = True
 
 

@@ -39,6 +39,7 @@ from .models import (
 )
 from .ontology import PrivacyPolicy
 from .payload_storage import ImmutablePayloadStorage
+from .selectors import resolve_corpus_snapshot
 from .snapshot_scan import (
     SnapshotCursor,
     restore_snapshot_scan,
@@ -180,13 +181,11 @@ class LinguisticAnalysisService:
         self,
         corpus_id: str,
         *,
+        snapshot_id: str | None = None,
         include_local_parser: bool = True,
         execute: bool = True,
     ) -> AnalysisRun:
-        corpus = self.session.get(Corpus, corpus_id)
-        if corpus is None:
-            raise LookupError("corpus not found")
-        snapshot = self._latest_snapshot(corpus_id)
+        _corpus, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
         codebook_release, codebook_hash = release_identity(
             self.session, "linguistic-features-ru", "0.1.0"
         )

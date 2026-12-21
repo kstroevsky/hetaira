@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session, aliased
 from .analysis_resources import AnalysisResourceService
 from .availability import retrospective_fit_scope, snapshot_availability
 from .config import get_settings
+from .execution_provenance import DEFAULT_COMPATIBILITY_FIELDS, ExecutionProvenanceService
 from .fit_eligibility import (
     computational_guard,
     eligibility_check,
@@ -32,7 +33,6 @@ from .models import (
     AnalysisRun,
     AnalysisTask,
     AnalyticalArtifact,
-    Corpus,
     CorpusSnapshot,
     DependencyFingerprint,
     DerivationEdge,
@@ -48,6 +48,11 @@ from .null_models import RECEIVER_NULL_VERSION, NullModelEngine
 from .object_store import ContentAddressedStore
 from .opportunities import OpportunityService
 from .populations import PopulationManifestService, PopulationMember
+from .selectors import (
+    resolve_corpus_snapshot,
+    resolve_opportunity_set,
+    select_analytical_artifact,
+)
 from .validity import provisional_validity_report
 
 ANALYSIS_VERSION = "statistical-synthesis@0.9.0"
@@ -69,23 +74,22 @@ class StatisticalSynthesisService:
             self.population_store = ContentAddressedStore(get_settings().object_store)
         return PopulationManifestService(self.session, self.population_store)
 
-    def build(self, corpus_id: str) -> AnalyticalArtifact:
-        corpus = self.session.get(Corpus, corpus_id)
-        if corpus is None:
-            raise LookupError("corpus not found")
-        snapshot = self.session.scalar(
-            select(CorpusSnapshot)
-            .where(CorpusSnapshot.corpus_id == corpus_id)
-            .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
-        )
-        if snapshot is None:
-            raise LookupError("corpus snapshot not found")
+    def build(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        opportunity_set_id: str | None = None,
+    ) -> AnalyticalArtifact:
+        _corpus, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
         resource_preflight = AnalysisResourceService(self.session).require_allowed(
             snapshot, "statistical-synthesis"
         )
         source_availability = snapshot_availability(self.session, snapshot.id)
         opportunity_service = OpportunityService(self.session)
-        opportunity_set = opportunity_service.build(snapshot.id)
+        opportunity_set = resolve_opportunity_set(
+            self.session, snapshot.id, opportunity_set_id
+        )
         messages = self._messages(snapshot.id)
         population_service = self._population_service()
         population_manifest = population_service.commit(
@@ -120,6 +124,17 @@ class StatisticalSynthesisService:
         )
         if existing:
             return existing
+        compatibility_policy = {
+            "version": "statistical-synthesis-compatibility@1",
+            "required_equal_fields": list(DEFAULT_COMPATIBILITY_FIELDS),
+            "allowed_difference_fields": [],
+            "numerical_tolerances": {
+                "reply_event_count": {"absolute": 0.0},
+                "null_valid_draws": {"absolute": 0.0},
+                "mean_dyad_z_score": {"absolute": 1e-6, "relative": 1e-6},
+                "group_effects_intercept": {"absolute": 1e-5, "relative": 1e-5},
+            },
+        }
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot.id,
@@ -140,6 +155,11 @@ class StatisticalSynthesisService:
                 "population_manifest": population_dependency,
                 "opportunity_policy": opportunity_set.configuration,
                 "hypothesis_family": dyad_family.model_dump(mode="json"),
+                "deterministic_expected": True,
+                "determinism_notes": (
+                    "seeded constrained null permutations and deterministic MAP reply fit"
+                ),
+                "environment_compatibility_policy": compatibility_policy,
                 "resource_preflight": resource_preflight,
             },
         )
@@ -266,17 +286,82 @@ class StatisticalSynthesisService:
         run.status = "completed"
         run.progress = 1
         run.completed_at = datetime.now(UTC)
+        ExecutionProvenanceService(self.session).record_completed_run_output(
+            run,
+            logical_specification_hash=fingerprint,
+            canonical_output=payload,
+        )
         self.session.commit()
         return artifact
 
-    def latest(self, corpus_id: str) -> AnalyticalArtifact | None:
-        return self.session.scalar(
-            select(AnalyticalArtifact)
-            .where(
-                AnalyticalArtifact.corpus_id == corpus_id,
-                AnalyticalArtifact.artifact_type == "statistical-synthesis",
-            )
-            .order_by(AnalyticalArtifact.created_at.desc())
+    def replay_compute(self, run: AnalysisRun) -> dict[str, Any]:
+        snapshot = self.session.get(CorpusSnapshot, run.snapshot_id)
+        if snapshot is None:
+            raise LookupError("corpus snapshot not found")
+        opportunity_set_id = run.configuration.get("opportunity_set_id")
+        if not isinstance(opportunity_set_id, str):
+            raise ValueError("statistical synthesis run lacks pinned opportunity_set_id")
+        opportunity_service = OpportunityService(self.session)
+        opportunity_set = resolve_opportunity_set(
+            self.session, snapshot.id, opportunity_set_id
+        )
+        source_availability = snapshot_availability(self.session, snapshot.id)
+        messages = self._messages(snapshot.id)
+        events = self._events(snapshot.id, messages)
+        risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
+        dyad_family = self._dyad_family(events, risk_sets, opportunity_set)
+        null_models = self._dyad_nulls(events, risk_sets, opportunity_set, dyad_family)
+        group_effects = self._regularized_group_effects_reply_model(
+            messages, events, risk_sets, opportunity_set
+        )
+        computed_at = datetime.now(UTC)
+        aggregate_scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+            fit_applicable=False,
+        )
+        fitted_scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+        )
+        null_models["temporal_scope"] = aggregate_scope
+        group_effects["temporal_scope"] = fitted_scope
+        return {
+            "schema": "hetaira.statistical-synthesis.v1",
+            "analysis_version": ANALYSIS_VERSION,
+            "corpus_id": snapshot.corpus_id,
+            "snapshot_id": snapshot.id,
+            "opportunity_set_id": opportunity_set.id,
+            "opportunity_set_hash": opportunity_set.content_hash,
+            "population_manifest": run.configuration.get("population_manifest"),
+            "temporal_scope": aggregate_scope,
+            "snapshot_fit_temporal_scope": fitted_scope,
+            "null_models": null_models,
+            "regularized_group_effects_reply_model": group_effects,
+            "epistemic_status": "associational_provisional",
+            "guardrail": (
+                "Permutation departures and regularized group-effects coefficients are "
+                "conditional associations. "
+                "They are not influence, persuasion, power, or causal effects."
+            ),
+            "generated_at": datetime.now(UTC).isoformat(),
+        }
+
+    def latest(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        artifact_id: str | None = None,
+        run_id: str | None = None,
+    ) -> AnalyticalArtifact | None:
+        return select_analytical_artifact(
+            self.session,
+            corpus_id=corpus_id,
+            artifact_type="statistical-synthesis",
+            snapshot_id=snapshot_id,
+            artifact_id=artifact_id,
+            run_id=run_id,
         )
 
     def _messages(self, snapshot_id: str) -> dict[str, dict[str, Any]]:

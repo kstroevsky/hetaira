@@ -502,6 +502,14 @@ class AnalysisExecutionAttempt(Base, Timestamped):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     environment_policy: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    logical_specification_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, index=True
+    )
+    output_content_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, index=True
+    )
+    output_object_path: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    replay_comparison: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     run: Mapped[AnalysisRun] = relationship()
     environment_manifest: Mapped[ExecutionEnvironmentManifest] = relationship()
     __table_args__ = (

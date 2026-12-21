@@ -56,6 +56,7 @@ from .models import (
 )
 from .ontology import PrivacyPolicy
 from .payload_storage import ImmutablePayloadStorage
+from .selectors import resolve_completed_dependency_run, resolve_corpus_snapshot
 from .snapshot_scan import (
     SnapshotCursor,
     restore_snapshot_scan,
@@ -159,26 +160,36 @@ class ConversationGraphService:
         self,
         corpus_id: str,
         *,
+        snapshot_id: str | None = None,
+        linguistic_run_id: str | None = None,
+        foundation_run_id: str | None = None,
         include_encoder: bool = True,
         candidate_limit: int | None = None,
         result_limit: int | None = None,
         execute: bool = True,
     ) -> AnalysisRun:
-        corpus = self.session.get(Corpus, corpus_id)
-        if corpus is None:
-            raise LookupError("corpus not found")
-        snapshot = self._latest_snapshot(corpus_id)
+        _corpus, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
         candidate_limit = candidate_limit or self.settings.conversation_graph_candidate_limit
         result_limit = result_limit or self.settings.conversation_graph_result_limit
         if not 1 <= result_limit <= candidate_limit <= 200:
             raise ValueError(
                 "result_limit must be positive and no greater than candidate_limit <= 200"
             )
-        linguistic_dependency = self._completed_dependency_run(
-            snapshot.id, "linguistic-analysis"
+        linguistic_dependency = resolve_completed_dependency_run(
+            self.session,
+            snapshot_id=snapshot.id,
+            run_type="linguistic-analysis",
+            run_id=linguistic_run_id,
+            allow_missing=True,
+            require_unambiguous=True,
         )
-        dialogue_act_dependency = self._completed_dependency_run(
-            snapshot.id, "deterministic-foundation"
+        dialogue_act_dependency = resolve_completed_dependency_run(
+            self.session,
+            snapshot_id=snapshot.id,
+            run_type="deterministic-foundation",
+            run_id=foundation_run_id,
+            allow_missing=True,
+            require_unambiguous=True,
         )
         codebook_release, codebook_hash = release_identity(
             self.session, "conversation-graph-ru", "0.2.0"

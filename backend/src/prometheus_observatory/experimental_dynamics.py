@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from .analysis_resources import AnalysisResourceService
 from .availability import retrospective_fit_scope, snapshot_availability
 from .config import get_settings
+from .execution_provenance import DEFAULT_COMPATIBILITY_FIELDS, ExecutionProvenanceService
 from .hypothesis_families import (
     HypothesisFamily,
     HypothesisMember,
@@ -30,7 +31,6 @@ from .models import (
     AnalysisTask,
     AnalyticalArtifact,
     Annotation,
-    Corpus,
     CorpusSnapshot,
     DependencyFingerprint,
     DerivationEdge,
@@ -41,6 +41,7 @@ from .models import (
 )
 from .object_store import ContentAddressedStore
 from .populations import PopulationManifestService, PopulationMember
+from .selectors import resolve_corpus_snapshot, select_analytical_artifact
 from .validity import provisional_validity_report
 
 ANALYSIS_VERSION = "experimental-information-affect@0.4.0"
@@ -77,17 +78,13 @@ class ExperimentalDynamicsService:
             self.population_store = ContentAddressedStore(get_settings().object_store)
         return PopulationManifestService(self.session, self.population_store)
 
-    def build(self, corpus_id: str) -> AnalyticalArtifact:
-        corpus = self.session.get(Corpus, corpus_id)
-        if corpus is None:
-            raise LookupError("corpus not found")
-        snapshot = self.session.scalar(
-            select(CorpusSnapshot)
-            .where(CorpusSnapshot.corpus_id == corpus_id)
-            .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
-        )
-        if snapshot is None:
-            raise LookupError("corpus snapshot not found")
+    def build(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+    ) -> AnalyticalArtifact:
+        _corpus, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
         source_availability = snapshot_availability(self.session, snapshot.id)
         resource_preflight = AnalysisResourceService(self.session).require_allowed(
             snapshot, "experimental-information-affect"
@@ -142,6 +139,16 @@ class ExperimentalDynamicsService:
             if isinstance(information_family, HypothesisFamily)
             else {}
         )
+        compatibility_policy = {
+            "version": "experimental-dynamics-compatibility@1",
+            "required_equal_fields": list(DEFAULT_COMPATIBILITY_FIELDS),
+            "allowed_difference_fields": [],
+            "numerical_tolerances": {
+                "message_count": {"absolute": 0.0},
+                "messages_with_affect_signal": {"absolute": 0.0},
+                "mean_affect_valence": {"absolute": 1e-6, "relative": 1e-6},
+            },
+        }
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot.id,
@@ -169,6 +176,11 @@ class ExperimentalDynamicsService:
                         "reason": information_preparation["reason"],
                     }
                 ),
+                "deterministic_expected": True,
+                "determinism_notes": (
+                    "fixed-seed KMeans discretization, circular-shift TE null, and lexicon affect"
+                ),
+                "environment_compatibility_policy": compatibility_policy,
                 "resource_preflight": resource_preflight,
             },
         )
@@ -270,20 +282,91 @@ class ExperimentalDynamicsService:
         run.status = "completed"
         run.progress = 1
         run.completed_at = datetime.now(UTC)
+        ExecutionProvenanceService(self.session).record_completed_run_output(
+            run,
+            logical_specification_hash=fingerprint,
+            canonical_output=payload,
+        )
         self.session.commit()
         return artifact
 
-    def latest(self, corpus_id: str) -> AnalyticalArtifact | None:
-        return self.session.scalar(
-            select(AnalyticalArtifact)
-            .where(
-                AnalyticalArtifact.corpus_id == corpus_id,
-                AnalyticalArtifact.artifact_type == "experimental-information-affect",
+    def replay_compute(self, run: AnalysisRun) -> dict[str, Any]:
+        snapshot = self.session.get(CorpusSnapshot, run.snapshot_id)
+        if snapshot is None:
+            raise LookupError("corpus snapshot not found")
+        source_availability = snapshot_availability(self.session, snapshot.id)
+        rows = list(
+            self.session.execute(
+                select(Message, MessageRevision)
+                .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
+                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+                .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
+                .order_by(Message.resolved_timestamp, Message.id)
             )
-            .order_by(AnalyticalArtifact.created_at.desc())
+        )
+        information_preparation = self._prepare_information(rows)
+        information_family = information_preparation.get("hypothesis_family")
+        member_seed_schedule = (
+            self._member_seed_schedule(information_family)
+            if isinstance(information_family, HypothesisFamily)
+            else {}
+        )
+        affect = self._affect(run, rows, persist_annotations=False)
+        information = self._information(information_preparation, member_seed_schedule)
+        computed_at = datetime.now(UTC)
+        aggregate_scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+            fit_applicable=False,
+        )
+        fitted_scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+        )
+        affect["temporal_scope"] = aggregate_scope
+        information["temporal_scope"] = fitted_scope
+        return {
+            "schema": "hetaira.experimental-information-affect.v1",
+            "analysis_version": ANALYSIS_VERSION,
+            "corpus_id": snapshot.corpus_id,
+            "snapshot_id": snapshot.id,
+            "population_manifest": run.configuration.get("population_manifest"),
+            "temporal_scope": aggregate_scope,
+            "snapshot_fit_temporal_scope": fitted_scope,
+            "semantic_information_dynamics": information,
+            "linguistic_affect_dynamics": affect,
+            "epistemic_status": "experimental_provisional",
+            "guardrail": (
+                "Transfer entropy is predictive information flow over discretized text states, "
+                "not causal influence. Affect outputs describe linguistic signals, not feelings."
+            ),
+            "generated_at": datetime.now(UTC).isoformat(),
+        }
+
+    def latest(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        artifact_id: str | None = None,
+        run_id: str | None = None,
+    ) -> AnalyticalArtifact | None:
+        return select_analytical_artifact(
+            self.session,
+            corpus_id=corpus_id,
+            artifact_type="experimental-information-affect",
+            snapshot_id=snapshot_id,
+            artifact_id=artifact_id,
+            run_id=run_id,
         )
 
-    def _affect(self, run: AnalysisRun, rows: list[Any]) -> dict[str, Any]:
+    def _affect(
+        self,
+        run: AnalysisRun,
+        rows: list[Any],
+        *,
+        persist_annotations: bool = True,
+    ) -> dict[str, Any]:
         monthly: dict[str, list[dict[str, float]]] = defaultdict(list)
         messages_with_signal = 0
         for message, revision in rows:
@@ -306,55 +389,56 @@ class ExperimentalDynamicsService:
             }
             messages_with_signal += int(any(value != 0 for value in signal.values()))
             monthly[message.resolved_timestamp.strftime("%Y-%m")].append(signal)
-            annotation = Annotation(
-                id=new_id(),
-                snapshot_id=run.snapshot_id,
-                run_id=run.id,
-                object_type="message",
-                object_id=message.id,
-                kind="affect_signal",
-                value={
-                    **signal,
-                    "observation_type": "linguistic_affect_signal",
-                    "denominator_tokens": len(tokens),
-                    "lexicon_version": "transparent-russian-affect-v0.1.0",
-                },
-                evidence=[
-                    {
-                        "object_type": "message",
-                        "object_id": message.id,
-                        "revision_id": revision.id,
-                        "start_codepoint": 0,
-                        "end_codepoint": len(revision.text),
-                        "exact_text_hash": revision.text_hash,
-                    }
-                ],
-                status="provisional",
-                raw_confidence=None,
-                calibrated_confidence=None,
-                alternatives=[],
-                provenance={
-                    "corpus_snapshot_id": run.snapshot_id,
-                    "pipeline_version": ANALYSIS_VERSION,
-                    "model_provider": "deterministic",
-                    "model": "transparent-russian-affect-lexicon",
-                    "analysis_run_id": run.id,
-                    "created_at": datetime.now(UTC).isoformat(),
-                },
-            )
-            self.session.add(annotation)
-            self.session.flush()
-            self.session.add(
-                DerivationEdge(
+            if persist_annotations:
+                annotation = Annotation(
                     id=new_id(),
-                    source_type="message_revision",
-                    source_id=revision.id,
-                    target_type="annotation",
-                    target_id=annotation.id,
-                    relation="DERIVES_LINGUISTIC_AFFECT_SIGNAL",
+                    snapshot_id=run.snapshot_id,
                     run_id=run.id,
+                    object_type="message",
+                    object_id=message.id,
+                    kind="affect_signal",
+                    value={
+                        **signal,
+                        "observation_type": "linguistic_affect_signal",
+                        "denominator_tokens": len(tokens),
+                        "lexicon_version": "transparent-russian-affect-v0.1.0",
+                    },
+                    evidence=[
+                        {
+                            "object_type": "message",
+                            "object_id": message.id,
+                            "revision_id": revision.id,
+                            "start_codepoint": 0,
+                            "end_codepoint": len(revision.text),
+                            "exact_text_hash": revision.text_hash,
+                        }
+                    ],
+                    status="provisional",
+                    raw_confidence=None,
+                    calibrated_confidence=None,
+                    alternatives=[],
+                    provenance={
+                        "corpus_snapshot_id": run.snapshot_id,
+                        "pipeline_version": ANALYSIS_VERSION,
+                        "model_provider": "deterministic",
+                        "model": "transparent-russian-affect-lexicon",
+                        "analysis_run_id": run.id,
+                        "created_at": datetime.now(UTC).isoformat(),
+                    },
                 )
-            )
+                self.session.add(annotation)
+                self.session.flush()
+                self.session.add(
+                    DerivationEdge(
+                        id=new_id(),
+                        source_type="message_revision",
+                        source_id=revision.id,
+                        target_type="annotation",
+                        target_id=annotation.id,
+                        relation="DERIVES_LINGUISTIC_AFFECT_SIGNAL",
+                        run_id=run.id,
+                    )
+                )
         dimensions = [
             "valence",
             "arousal",

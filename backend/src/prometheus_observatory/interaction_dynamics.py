@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session, aliased
 from .analysis_resources import AnalysisResourceService
 from .availability import retrospective_fit_scope, snapshot_availability
 from .config import get_settings
-from .execution_provenance import ExecutionProvenanceService
+from .execution_provenance import DEFAULT_COMPATIBILITY_FIELDS, ExecutionProvenanceService
 from .fit_eligibility import (
     computational_guard,
     eligibility_check,
@@ -34,7 +34,6 @@ from .measurement_uncertainty import (
 from .models import (
     AnalysisRun,
     Annotation,
-    Corpus,
     CorpusSnapshot,
     DerivationEdge,
     MeasurementDefinition,
@@ -55,7 +54,12 @@ from .models import (
 from .object_store import ContentAddressedStore
 from .opportunities import OpportunityService
 from .populations import PopulationExclusion, PopulationManifestService, PopulationMember
-from .segmentation import SnapshotSegmentationService
+from .selectors import (
+    resolve_completed_dependency_run,
+    resolve_corpus_snapshot,
+    resolve_opportunity_set,
+    resolve_segmentation_run,
+)
 from .validity import provisional_validity_report, resolved_validity_report
 
 ANALYSIS_VERSION = "interaction-dynamics@0.12.0"
@@ -103,27 +107,57 @@ class InteractionDynamicsService:
             self.population_store = ContentAddressedStore(get_settings().object_store)
         return PopulationManifestService(self.session, self.population_store)
 
-    def create(self, corpus_id: str) -> AnalysisRun:
-        corpus = self.session.get(Corpus, corpus_id)
-        if corpus is None:
-            raise LookupError("corpus not found")
-        snapshot = self.session.scalar(
-            select(CorpusSnapshot)
-            .where(CorpusSnapshot.corpus_id == corpus_id)
-            .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
-        )
-        if snapshot is None:
-            raise LookupError("corpus snapshot not found")
+    def create(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        segmentation_run_id: str | None = None,
+        opportunity_set_id: str | None = None,
+        foundation_run_id: str | None = None,
+        conversation_graph_run_id: str | None = None,
+    ) -> AnalysisRun:
+        _corpus, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
         resource_preflight = AnalysisResourceService(self.session).require_allowed(
             snapshot, "interaction-dynamics"
         )
         source_availability = snapshot_availability(self.session, snapshot.id)
         opportunity_service = OpportunityService(self.session)
-        opportunity_set = opportunity_service.build(snapshot.id)
-        segmentation_run = SnapshotSegmentationService(self.session).build(snapshot.id)
-        coordination_dependencies = self._coordination_dependencies(snapshot.id, segmentation_run)
-        survival_population_dependencies = self._survival_population_dependencies(snapshot.id)
-        reply_uncertainty_dependency = self._reply_uncertainty_dependency(snapshot.id)
+        opportunity_set = resolve_opportunity_set(
+            self.session, snapshot.id, opportunity_set_id
+        )
+        segmentation_run = resolve_segmentation_run(
+            self.session, snapshot.id, segmentation_run_id
+        )
+        foundation_run = (
+            resolve_completed_dependency_run(
+                self.session,
+                snapshot_id=snapshot.id,
+                run_type="deterministic-foundation",
+                run_id=foundation_run_id,
+            )
+            if foundation_run_id is not None
+            else None
+        )
+        conversation_run = (
+            resolve_completed_dependency_run(
+                self.session,
+                snapshot_id=snapshot.id,
+                run_type="conversation-graph",
+                run_id=conversation_graph_run_id,
+            )
+            if conversation_graph_run_id is not None
+            else None
+        )
+        coordination_dependencies = self._coordination_dependencies(
+            snapshot.id, segmentation_run, foundation_run=foundation_run
+        )
+        survival_population_dependencies = self._survival_population_dependencies(
+            snapshot.id, foundation_run=foundation_run
+        )
+        reply_uncertainty_dependency = self._reply_uncertainty_dependency(
+            snapshot.id, conversation_run=conversation_run
+        )
         messages = self._messages(snapshot.id)
         events = self._events(snapshot.id, messages)
         population_service = self._population_service()
@@ -177,6 +211,7 @@ class InteractionDynamicsService:
                     select(AnalysisRun).where(
                         AnalysisRun.snapshot_id == snapshot.id,
                         AnalysisRun.run_type == "interaction-dynamics",
+                        AnalysisRun.status == "completed",
                     )
                 )
                 if run.configuration.get("fingerprint") == fingerprint
@@ -185,6 +220,17 @@ class InteractionDynamicsService:
         )
         if existing:
             return existing
+        compatibility_policy = {
+            "version": "interaction-dynamics-compatibility@1",
+            "required_equal_fields": list(DEFAULT_COMPATIBILITY_FIELDS),
+            "allowed_difference_fields": [],
+            "numerical_tolerances": {
+                "explicit_reply_events": {"absolute": 0.0},
+                "survival_event_count": {"absolute": 0.0},
+                "coordination_dyad_count": {"absolute": 0.0},
+                "receiver_choice_mean_coefficient": {"absolute": 1e-5, "relative": 1e-5},
+            },
+        }
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot.id,
@@ -206,6 +252,11 @@ class InteractionDynamicsService:
                 "survival_configuration": SURVIVAL_CONFIGURATION,
                 "survival_population_dependencies": survival_population_dependencies,
                 "reply_uncertainty_dependency": reply_uncertainty_dependency,
+                "deterministic_expected": True,
+                "determinism_notes": (
+                    "fixed-seed deterministic survival, episode bootstrap, and receiver-choice fit"
+                ),
+                "environment_compatibility_policy": compatibility_policy,
                 "fingerprint": fingerprint,
                 "resource_preflight": resource_preflight,
             },
@@ -277,18 +328,117 @@ class InteractionDynamicsService:
         run.status = "completed"
         run.progress = 1
         run.completed_at = datetime.now(UTC)
+        ExecutionProvenanceService(self.session).record_completed_run_output(
+            run,
+            logical_specification_hash=fingerprint,
+            canonical_output={"measurements": outputs},
+        )
         self.session.commit()
         return run
 
-    def result(self, corpus_id: str, run_id: str | None = None) -> dict[str, Any]:
-        snapshot_ids = select(CorpusSnapshot.id).where(CorpusSnapshot.corpus_id == corpus_id)
-        statement = select(AnalysisRun).where(
-            AnalysisRun.snapshot_id.in_(snapshot_ids),
-            AnalysisRun.run_type == "interaction-dynamics",
+    def replay_compute(self, run: AnalysisRun) -> dict[str, Any]:
+        snapshot_id = run.snapshot_id
+        opportunity_set_id = run.configuration.get("opportunity_set_id")
+        segmentation_run_id = run.configuration.get("survival_segmentation_run_id")
+        if not isinstance(opportunity_set_id, str) or not isinstance(segmentation_run_id, str):
+            raise ValueError(
+                "interaction dynamics run lacks pinned dependency selectors for replay"
+            )
+        opportunity_service = OpportunityService(self.session)
+        opportunity_set = resolve_opportunity_set(self.session, snapshot_id, opportunity_set_id)
+        segmentation_run = resolve_segmentation_run(self.session, snapshot_id, segmentation_run_id)
+        coordination_dependencies = run.configuration.get("coordination_dependencies")
+        survival_population_dependencies = run.configuration.get(
+            "survival_population_dependencies"
         )
+        reply_uncertainty_dependency = run.configuration.get("reply_uncertainty_dependency")
+        if (
+            not isinstance(coordination_dependencies, dict)
+            or not isinstance(survival_population_dependencies, dict)
+            or not isinstance(reply_uncertainty_dependency, dict)
+        ):
+            raise ValueError(
+                "interaction dynamics run lacks pinned dependency manifests for replay"
+            )
+        source_availability = snapshot_availability(self.session, snapshot_id)
+        messages = self._messages(snapshot_id)
+        events = self._events(snapshot_id, messages)
+        risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
+        outputs = {
+            RETROSPECTIVE_COORDINATION_DEFINITION: self._retrospective_coordination(
+                messages,
+                events,
+            ),
+            "directional-coordination@0.3.0": self._coordination(
+                messages,
+                events,
+                segmentation_run,
+                coordination_dependencies,
+            ),
+            SURVIVAL_DEFINITION: self._survival(
+                messages,
+                events,
+                opportunity_set,
+                risk_sets,
+                survival_population_dependencies,
+                segmentation_run,
+            ),
+            "relational-event-choice@0.3.0": self._relational_event(
+                messages, events, opportunity_set, risk_sets
+            ),
+        }
+        outputs["relational-event-choice@0.3.0"]["measurement_sensitivity"] = (
+            self._receiver_choice_measurement_sensitivity(
+                snapshot_id,
+                messages,
+                events,
+                outputs["relational-event-choice@0.3.0"],
+                opportunity_set,
+                risk_sets,
+                reply_uncertainty_dependency,
+            )
+        )
+        computed_at = datetime.now(UTC)
+        aggregate_scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+            fit_applicable=False,
+        )
+        fitted_scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+        )
+        outputs[RETROSPECTIVE_COORDINATION_DEFINITION]["temporal_scope"] = aggregate_scope
+        outputs["directional-coordination@0.3.0"]["temporal_scope"] = aggregate_scope
+        outputs[SURVIVAL_DEFINITION]["temporal_scope"] = aggregate_scope
+        outputs["relational-event-choice@0.3.0"]["temporal_scope"] = fitted_scope
+        return {"measurements": outputs}
+
+    def result(
+        self,
+        corpus_id: str,
+        run_id: str | None = None,
+        snapshot_id: str | None = None,
+    ) -> dict[str, Any]:
+        if snapshot_id is not None:
+            _corpus, resolved_snapshot = resolve_corpus_snapshot(
+                self.session, corpus_id, snapshot_id
+            )
+            statement = select(AnalysisRun).where(
+                AnalysisRun.snapshot_id == resolved_snapshot.id,
+                AnalysisRun.run_type == "interaction-dynamics",
+            )
+        else:
+            snapshot_ids = select(CorpusSnapshot.id).where(CorpusSnapshot.corpus_id == corpus_id)
+            statement = select(AnalysisRun).where(
+                AnalysisRun.snapshot_id.in_(snapshot_ids),
+                AnalysisRun.run_type == "interaction-dynamics",
+            )
         if run_id:
             statement = statement.where(AnalysisRun.id == run_id)
-        run = self.session.scalar(statement.order_by(AnalysisRun.created_at.desc()))
+        run = self.session.scalar(
+            statement.order_by(AnalysisRun.created_at.desc(), AnalysisRun.id.desc())
+        )
         if run is None:
             raise LookupError("interaction dynamics run not found")
         results = list(
@@ -343,18 +493,26 @@ class InteractionDynamicsService:
             )
         }
 
-    def _reply_uncertainty_dependency(self, snapshot_id: str) -> dict[str, Any]:
-        runs = list(
-            self.session.scalars(
-                select(AnalysisRun)
-                .where(
-                    AnalysisRun.snapshot_id == snapshot_id,
-                    AnalysisRun.run_type == "conversation-graph",
-                    AnalysisRun.status == "completed",
+    def _reply_uncertainty_dependency(
+        self,
+        snapshot_id: str,
+        *,
+        conversation_run: AnalysisRun | None = None,
+    ) -> dict[str, Any]:
+        if conversation_run is not None:
+            runs = [conversation_run]
+        else:
+            runs = list(
+                self.session.scalars(
+                    select(AnalysisRun)
+                    .where(
+                        AnalysisRun.snapshot_id == snapshot_id,
+                        AnalysisRun.run_type == "conversation-graph",
+                        AnalysisRun.status == "completed",
+                    )
+                    .order_by(AnalysisRun.id)
                 )
-                .order_by(AnalysisRun.id)
             )
-        )
         if not runs:
             return {
                 "status": "unavailable",
@@ -613,18 +771,23 @@ class InteractionDynamicsService:
         self,
         snapshot_id: str,
         segmentation_run: SegmentationRun,
+        *,
+        foundation_run: AnalysisRun | None = None,
     ) -> dict[str, Any]:
-        foundation_runs = list(
-            self.session.scalars(
-                select(AnalysisRun)
-                .where(
-                    AnalysisRun.snapshot_id == snapshot_id,
-                    AnalysisRun.run_type == "deterministic-foundation",
-                    AnalysisRun.status == "completed",
+        if foundation_run is not None:
+            foundation_runs = [foundation_run]
+        else:
+            foundation_runs = list(
+                self.session.scalars(
+                    select(AnalysisRun)
+                    .where(
+                        AnalysisRun.snapshot_id == snapshot_id,
+                        AnalysisRun.run_type == "deterministic-foundation",
+                        AnalysisRun.status == "completed",
+                    )
+                    .order_by(AnalysisRun.id)
                 )
-                .order_by(AnalysisRun.id)
             )
-        )
         if len(foundation_runs) == 1 and foundation_runs[0].configuration.get("codebook"):
             foundation = foundation_runs[0]
             dialogue_act: dict[str, Any] = {
@@ -1124,18 +1287,26 @@ class InteractionDynamicsService:
                 index = end
         return baselines
 
-    def _survival_population_dependencies(self, snapshot_id: str) -> dict[str, Any]:
-        foundation_runs = list(
-            self.session.scalars(
-                select(AnalysisRun)
-                .where(
-                    AnalysisRun.snapshot_id == snapshot_id,
-                    AnalysisRun.run_type == "deterministic-foundation",
-                    AnalysisRun.status == "completed",
+    def _survival_population_dependencies(
+        self,
+        snapshot_id: str,
+        *,
+        foundation_run: AnalysisRun | None = None,
+    ) -> dict[str, Any]:
+        if foundation_run is not None:
+            foundation_runs = [foundation_run]
+        else:
+            foundation_runs = list(
+                self.session.scalars(
+                    select(AnalysisRun)
+                    .where(
+                        AnalysisRun.snapshot_id == snapshot_id,
+                        AnalysisRun.run_type == "deterministic-foundation",
+                        AnalysisRun.status == "completed",
+                    )
+                    .order_by(AnalysisRun.id)
                 )
-                .order_by(AnalysisRun.id)
             )
-        )
         if len(foundation_runs) == 1 and foundation_runs[0].configuration.get("codebook"):
             foundation = foundation_runs[0]
             proposal: dict[str, Any] = {

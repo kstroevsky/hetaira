@@ -74,6 +74,7 @@ from .reasoning_graph import ReasoningGraphService
 from .recovery_lab import RecoveryLabService
 from .reference_acquisition import ReferenceAcquisitionService
 from .reference_validity import ReferenceValidityService
+from .replay import ExecutionReplayService
 from .research_planner import AnalysisPlan, BoundedPlannerRuntime
 from .retrieval import HybridRetriever
 from .schemas import (
@@ -103,8 +104,12 @@ from .schemas import (
     EpisodeGoalCreate,
     EvidenceSetCreate,
     ExecutionReplayComparisonCreate,
+    ExecutionReplayCreate,
+    ExperimentalDynamicsRunCreate,
+    FoundationRunCreate,
     ImportResult,
     ImportRunRead,
+    InteractionDynamicsRunCreate,
     InterpretationChallengeCreate,
     InterpretationCreate,
     InterpretationSupersedeCreate,
@@ -120,6 +125,7 @@ from .schemas import (
     NetworkSequenceRunCreate,
     ObservationArtifactsRead,
     ObservationProfilesCreate,
+    ObservatoryRunCreate,
     OpportunitySetCreate,
     OpportunitySetRead,
     OutcomeEventCreate,
@@ -160,6 +166,7 @@ from .schemas import (
     SplitUnitPolicyFreezeCreate,
     SplitUnitPolicyRead,
     StanceTrajectoryRunCreate,
+    StatisticalSynthesisRunCreate,
     TaskJudgmentSubmit,
     WorkspaceResponse,
 )
@@ -507,6 +514,41 @@ def compare_analysis_run_executions(
         )
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+
+
+@router.post("/analysis-runs/{run_id}/replay")
+def replay_analysis_run(
+    run_id: str,
+    request: ExecutionReplayCreate | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    specification = request or ExecutionReplayCreate()
+    try:
+        return ExecutionReplayService(session).replay(
+            run_id,
+            force_replay=specification.force_replay,
+            baseline_attempt_id=specification.baseline_attempt_id,
+        )
+    except LookupError as error:
+        session.rollback()
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        session.rollback()
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get("/analysis-runs/{run_id}/executions/{attempt_id}/output")
+def get_analysis_execution_output(
+    run_id: str,
+    attempt_id: str,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return ExecutionProvenanceService(session).read_attempt_output(run_id, attempt_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.post(
@@ -1017,9 +1059,16 @@ def resume_import(import_run_id: str, session: Session = Depends(get_session)) -
 
 
 @router.post("/corpora/{corpus_id}/analyze", response_model=RunRead)
-def analyze_corpus(corpus_id: str, session: Session = Depends(get_session)) -> AnalysisRun:
+def analyze_corpus(
+    corpus_id: str,
+    payload: FoundationRunCreate | None = None,
+    session: Session = Depends(get_session),
+) -> AnalysisRun:
     try:
-        return DeterministicAnalyzer(session).analyze(corpus_id)
+        return DeterministicAnalyzer(session).analyze(
+            corpus_id,
+            snapshot_id=payload.snapshot_id if payload is not None else None,
+        )
     except (LookupError, ValueError) as error:
         session.rollback()
         raise HTTPException(404 if isinstance(error, LookupError) else 422, str(error)) from error
@@ -1035,6 +1084,9 @@ def create_conversation_graph_run(
         service = ConversationGraphService(session)
         run = service.create(
             corpus_id,
+            snapshot_id=payload.snapshot_id,
+            linguistic_run_id=payload.linguistic_run_id,
+            foundation_run_id=payload.foundation_run_id,
             include_encoder=payload.include_encoder,
             candidate_limit=payload.candidate_limit,
             result_limit=payload.result_limit,
@@ -1130,6 +1182,7 @@ def create_linguistic_run(
         service = LinguisticAnalysisService(session)
         run = service.create(
             corpus_id,
+            snapshot_id=payload.snapshot_id,
             include_local_parser=payload.include_local_parser,
             execute=payload.execute,
         )
@@ -1196,7 +1249,13 @@ def create_reasoning_run(
 ) -> dict:
     try:
         service = ReasoningGraphService(session)
-        run = service.create(corpus_id, include_nli=payload.include_nli)
+        run = service.create(
+            corpus_id,
+            snapshot_id=payload.snapshot_id,
+            foundation_run_id=payload.foundation_run_id,
+            conversation_graph_run_id=payload.conversation_graph_run_id,
+            include_nli=payload.include_nli,
+        )
         return service.run_payload(run.id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
@@ -1687,10 +1746,22 @@ def append_episode_goal(
     status_code=201,
     response_model=MeasurementAnalysisPayloadResponse,
 )
-def build_interaction_dynamics(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def build_interaction_dynamics(
+    corpus_id: str,
+    payload: InteractionDynamicsRunCreate | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     try:
         service = InteractionDynamicsService(session)
-        run = service.create(corpus_id)
+        specification = payload or InteractionDynamicsRunCreate()
+        run = service.create(
+            corpus_id,
+            snapshot_id=specification.snapshot_id,
+            segmentation_run_id=specification.segmentation_run_id,
+            opportunity_set_id=specification.opportunity_set_id,
+            foundation_run_id=specification.foundation_run_id,
+            conversation_graph_run_id=specification.conversation_graph_run_id,
+        )
         return service.result(corpus_id, run_id=run.id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
@@ -1705,12 +1776,17 @@ def build_interaction_dynamics(corpus_id: str, session: Session = Depends(get_se
 def get_interaction_dynamics(
     corpus_id: str,
     run_id: str | None = None,
+    snapshot_id: str | None = None,
     session: Session = Depends(get_session),
 ) -> dict:
     try:
-        return InteractionDynamicsService(session).result(corpus_id, run_id=run_id)
+        return InteractionDynamicsService(session).result(
+            corpus_id, run_id=run_id, snapshot_id=snapshot_id
+        )
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.post(
@@ -1784,10 +1860,23 @@ def build_network_sequence(
 
 
 @router.get("/corpora/{corpus_id}/network-sequence", response_model=AnalysisPayloadResponse)
-def get_network_sequence(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def get_network_sequence(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    artifact_id: str | None = None,
+    run_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     if session.get(Corpus, corpus_id) is None:
         raise HTTPException(404, "corpus not found")
-    artifact = NetworkSequenceService(session).latest(corpus_id)
+    try:
+        artifact = NetworkSequenceService(session).latest(
+            corpus_id, snapshot_id=snapshot_id, artifact_id=artifact_id, run_id=run_id
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     if artifact is None:
         raise HTTPException(404, "network and sequence dynamics have not been built")
     return _artifact_response(artifact, session)
@@ -1798,9 +1887,18 @@ def get_network_sequence(corpus_id: str, session: Session = Depends(get_session)
     status_code=201,
     response_model=AnalysisPayloadResponse,
 )
-def build_statistical_synthesis(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def build_statistical_synthesis(
+    corpus_id: str,
+    payload: StatisticalSynthesisRunCreate | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     try:
-        artifact = StatisticalSynthesisService(session).build(corpus_id)
+        specification = payload or StatisticalSynthesisRunCreate()
+        artifact = StatisticalSynthesisService(session).build(
+            corpus_id,
+            snapshot_id=specification.snapshot_id,
+            opportunity_set_id=specification.opportunity_set_id,
+        )
         return _artifact_response(artifact, session)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
@@ -1809,10 +1907,23 @@ def build_statistical_synthesis(corpus_id: str, session: Session = Depends(get_s
 
 
 @router.get("/corpora/{corpus_id}/statistical-synthesis", response_model=AnalysisPayloadResponse)
-def get_statistical_synthesis(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def get_statistical_synthesis(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    artifact_id: str | None = None,
+    run_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     if session.get(Corpus, corpus_id) is None:
         raise HTTPException(404, "corpus not found")
-    artifact = StatisticalSynthesisService(session).latest(corpus_id)
+    try:
+        artifact = StatisticalSynthesisService(session).latest(
+            corpus_id, snapshot_id=snapshot_id, artifact_id=artifact_id, run_id=run_id
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     if artifact is None:
         raise HTTPException(404, "statistical synthesis has not been built")
     return _artifact_response(artifact, session)
@@ -1823,9 +1934,17 @@ def get_statistical_synthesis(corpus_id: str, session: Session = Depends(get_ses
     status_code=201,
     response_model=AnalysisPayloadResponse,
 )
-def build_experimental_dynamics(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def build_experimental_dynamics(
+    corpus_id: str,
+    payload: ExperimentalDynamicsRunCreate | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     try:
-        artifact = ExperimentalDynamicsService(session).build(corpus_id)
+        specification = payload or ExperimentalDynamicsRunCreate()
+        artifact = ExperimentalDynamicsService(session).build(
+            corpus_id,
+            snapshot_id=specification.snapshot_id,
+        )
         return _artifact_response(artifact, session)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
@@ -1834,20 +1953,46 @@ def build_experimental_dynamics(corpus_id: str, session: Session = Depends(get_s
 
 
 @router.get("/corpora/{corpus_id}/experimental-dynamics", response_model=AnalysisPayloadResponse)
-def get_experimental_dynamics(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def get_experimental_dynamics(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    artifact_id: str | None = None,
+    run_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     if session.get(Corpus, corpus_id) is None:
         raise HTTPException(404, "corpus not found")
-    artifact = ExperimentalDynamicsService(session).latest(corpus_id)
+    try:
+        artifact = ExperimentalDynamicsService(session).latest(
+            corpus_id, snapshot_id=snapshot_id, artifact_id=artifact_id, run_id=run_id
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     if artifact is None:
         raise HTTPException(404, "experimental information and affect dynamics have not been built")
     return _artifact_response(artifact, session)
 
 
 @router.get("/corpora/{corpus_id}/observatory", response_model=AnalysisPayloadResponse)
-def get_observatory(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def get_observatory(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    artifact_id: str | None = None,
+    run_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     if session.get(Corpus, corpus_id) is None:
         raise HTTPException(404, "corpus not found")
-    artifact = ObservatoryBuilder(session).latest(corpus_id)
+    try:
+        artifact = ObservatoryBuilder(session).latest(
+            corpus_id, snapshot_id=snapshot_id, artifact_id=artifact_id, run_id=run_id
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     if artifact is None:
         raise HTTPException(404, "observatory overview has not been built")
     return {
@@ -1859,9 +2004,18 @@ def get_observatory(corpus_id: str, session: Session = Depends(get_session)) -> 
 @router.post(
     "/corpora/{corpus_id}/observatory", status_code=201, response_model=AnalysisPayloadResponse
 )
-def build_observatory(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def build_observatory(
+    corpus_id: str,
+    payload: ObservatoryRunCreate | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     try:
-        artifact = ObservatoryBuilder(session).build(corpus_id)
+        specification = payload or ObservatoryRunCreate()
+        artifact = ObservatoryBuilder(session).build(
+            corpus_id,
+            snapshot_id=specification.snapshot_id,
+            force=specification.force,
+        )
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:

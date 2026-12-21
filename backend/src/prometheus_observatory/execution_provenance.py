@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import func, inspect, select
 from sqlalchemy.orm import Session
 
+from .config import get_settings
 from .models import (
     AnalysisExecutionAttempt,
     AnalysisRun,
@@ -21,6 +22,9 @@ from .models import (
     new_id,
     now_utc,
 )
+from .object_store import ContentAddressedStore
+
+VOLATILE_OUTPUT_KEYS = frozenset({"generated_at", "computed_at", "measurement_result_ids"})
 
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 MODEL_RUNTIME_PACKAGES = (
@@ -166,9 +170,19 @@ class ExecutionProvenanceService:
             .where(
                 AnalysisExecutionAttempt.run_id == run_id,
                 AnalysisExecutionAttempt.status == "completed",
+                AnalysisExecutionAttempt.replay_comparison.is_(None),
             )
             .order_by(AnalysisExecutionAttempt.attempt_number.desc())
         )
+        if attempt is None:
+            attempt = self.session.scalar(
+                select(AnalysisExecutionAttempt)
+                .where(
+                    AnalysisExecutionAttempt.run_id == run_id,
+                    AnalysisExecutionAttempt.status == "completed",
+                )
+                .order_by(AnalysisExecutionAttempt.attempt_number.asc())
+            )
         if attempt is None:
             attempt = self.session.scalar(
                 select(AnalysisExecutionAttempt)
@@ -222,10 +236,20 @@ class ExecutionProvenanceService:
             candidate_manifest,
             baseline_policy,
         )
+        resolved_baseline_hash = (
+            baseline_output_hash
+            if baseline_output_hash is not None
+            else baseline.output_content_hash
+        )
+        resolved_candidate_hash = (
+            candidate_output_hash
+            if candidate_output_hash is not None
+            else candidate.output_content_hash
+        )
         bitwise = _bitwise_comparison(
             baseline_manifest,
-            baseline_output_hash,
-            candidate_output_hash,
+            resolved_baseline_hash,
+            resolved_candidate_hash,
         )
         numerical = _numerical_comparison(
             baseline_policy,
@@ -244,6 +268,170 @@ class ExecutionProvenanceService:
             "numerical": numerical,
         }
 
+    def record_attempt_output(
+        self,
+        attempt: AnalysisExecutionAttempt,
+        *,
+        logical_specification_hash: str,
+        canonical_output: dict[str, Any],
+        store: ContentAddressedStore | None = None,
+    ) -> str:
+        sanitized = canonicalize_replay_output(canonical_output)
+        encoded = json.dumps(
+            sanitized, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        content_hash = hashlib.sha256(encoded).hexdigest()
+        if (
+            attempt.output_content_hash is not None
+            and attempt.output_content_hash != content_hash
+        ):
+            raise ValueError(
+                "cannot overwrite immutable execution attempt output with a different hash"
+            )
+        object_store = store or ContentAddressedStore(get_settings().object_store)
+        stored = object_store.put_bytes(encoded)
+        attempt.logical_specification_hash = logical_specification_hash
+        attempt.output_content_hash = content_hash
+        attempt.output_object_path = str(stored.path.relative_to(object_store.root))
+        return content_hash
+
+    def record_completed_run_output(
+        self,
+        run: AnalysisRun,
+        *,
+        logical_specification_hash: str,
+        canonical_output: dict[str, Any],
+        store: ContentAddressedStore | None = None,
+    ) -> str | None:
+        self.session.flush()
+        attempt = self.session.scalar(
+            select(AnalysisExecutionAttempt)
+            .where(
+                AnalysisExecutionAttempt.run_id == run.id,
+                AnalysisExecutionAttempt.status == "completed",
+            )
+            .order_by(AnalysisExecutionAttempt.attempt_number.desc())
+        )
+        if attempt is None:
+            return None
+        return self.record_attempt_output(
+            attempt,
+            logical_specification_hash=logical_specification_hash,
+            canonical_output=canonical_output,
+            store=store,
+        )
+
+    def read_attempt_output(
+        self,
+        run_id: str,
+        attempt_id: str,
+        *,
+        store: ContentAddressedStore | None = None,
+    ) -> dict[str, Any]:
+        run = self.session.get(AnalysisRun, run_id)
+        if run is None:
+            raise LookupError("analysis run not found")
+        attempt = self._attempt_for_run(run_id, attempt_id)
+        if not attempt.output_object_path or not attempt.output_content_hash:
+            raise ValueError(
+                "retained execution output is unavailable for this execution attempt"
+            )
+        object_store = store or ContentAddressedStore(get_settings().object_store)
+        root_resolved = object_store.root.resolve()
+        path = (object_store.root / attempt.output_object_path).resolve()
+        if root_resolved not in path.parents:
+            raise ValueError("retained execution output path escapes local object store")
+        if not path.is_file():
+            raise ValueError(
+                "retained execution output object is missing from local storage"
+            )
+        raw = path.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest != attempt.output_content_hash:
+            raise ValueError(
+                "retained execution output checksum does not match recorded content hash"
+            )
+        return {
+            "run_id": run.id,
+            "attempt_id": attempt.id,
+            "attempt_number": attempt.attempt_number,
+            "logical_specification_hash": attempt.logical_specification_hash,
+            "output_content_hash": attempt.output_content_hash,
+            "output": json.loads(raw.decode("utf-8")),
+        }
+
+    def evaluate_environment_compatibility(
+        self,
+        run_id: str,
+        *,
+        baseline_attempt_id: str | None = None,
+        environment_override: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        run = self.session.get(AnalysisRun, run_id)
+        if run is None:
+            raise LookupError("analysis run not found")
+        if baseline_attempt_id is not None:
+            baseline = self._attempt_for_run(run_id, baseline_attempt_id)
+            if baseline.status != "completed":
+                raise ValueError("selected baseline execution attempt is not completed")
+        else:
+            baseline = self.session.scalar(
+                select(AnalysisExecutionAttempt)
+                .where(
+                    AnalysisExecutionAttempt.run_id == run_id,
+                    AnalysisExecutionAttempt.status == "completed",
+                    AnalysisExecutionAttempt.replay_comparison.is_(None),
+                )
+                .order_by(AnalysisExecutionAttempt.attempt_number.desc())
+            )
+            if baseline is None:
+                baseline = self.session.scalar(
+                    select(AnalysisExecutionAttempt)
+                    .where(
+                        AnalysisExecutionAttempt.run_id == run_id,
+                        AnalysisExecutionAttempt.status == "completed",
+                    )
+                    .order_by(AnalysisExecutionAttempt.attempt_number.asc())
+                )
+        if baseline is None:
+            return {
+                "status": "unavailable",
+                "reason": "legacy_execution_environment_unrecoverable",
+                "requires_separate_execution": True,
+                "baseline_attempt": None,
+                "candidate_manifest": None,
+                "environment": None,
+            }
+        policy = baseline.environment_policy.get("compatibility_contract")
+        if not isinstance(policy, dict):
+            return {
+                "status": "unavailable",
+                "reason": "execution_attempt_lacks_frozen_compatibility_contract",
+                "requires_separate_execution": True,
+                "baseline_attempt": baseline,
+                "candidate_manifest": None,
+                "environment": None,
+            }
+        baseline_manifest = self._manifest_for_attempt(baseline)
+        candidate_manifest = self.capture_manifest(
+            deterministic_expected=baseline_manifest.deterministic_expected,
+            determinism_notes=baseline_manifest.determinism_notes,
+            environment_override=environment_override,
+        )
+        comparison = _compare_environment_manifests(
+            baseline_manifest,
+            candidate_manifest,
+            policy,
+        )
+        return {
+            "status": "compatible" if comparison["compatible"] else "incompatible",
+            "reason": None if comparison["compatible"] else "environment_differs_from_contract",
+            "requires_separate_execution": not comparison["compatible"],
+            "baseline_attempt": baseline,
+            "candidate_manifest": candidate_manifest,
+            "environment": comparison,
+        }
+
     def _attempt_payload(self, attempt: AnalysisExecutionAttempt) -> dict[str, Any]:
         manifest = self.session.get(
             ExecutionEnvironmentManifest, attempt.environment_manifest_id
@@ -256,6 +444,10 @@ class ExecutionProvenanceService:
             "status": attempt.status,
             "started_at": attempt.started_at,
             "completed_at": attempt.completed_at,
+            "logical_specification_hash": attempt.logical_specification_hash,
+            "output_content_hash": attempt.output_content_hash,
+            "output_object_path": attempt.output_object_path,
+            "replay_comparison": attempt.replay_comparison,
             "environment_policy": attempt.environment_policy,
             "environment": {
                 "id": manifest.id,
@@ -305,6 +497,10 @@ class ExecutionProvenanceService:
             "status": "unknown",
             "started_at": run.started_at,
             "completed_at": run.completed_at,
+            "logical_specification_hash": run.configuration.get("fingerprint"),
+            "output_content_hash": None,
+            "output_object_path": None,
+            "replay_comparison": None,
             "reason": reason,
             "environment_policy": {
                 "status": "unknown",
@@ -810,6 +1006,18 @@ def _command_bytes(command: list[str], *, cwd: Path | None = None) -> bytes | No
     except (OSError, subprocess.SubprocessError):
         return None
     return result.stdout
+
+
+def canonicalize_replay_output(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: canonicalize_replay_output(item)
+            for key, item in sorted(value.items())
+            if key not in VOLATILE_OUTPUT_KEYS
+        }
+    if isinstance(value, list):
+        return [canonicalize_replay_output(item) for item in value]
+    return value
 
 
 def _hash(value: object) -> str:
