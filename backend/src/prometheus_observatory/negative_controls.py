@@ -10,6 +10,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .analysis_resources import AnalysisResourceService
+from .availability import (
+    KNOWN,
+    UNKNOWN,
+    retrospective_fit_scope,
+    revision_availability,
+    snapshot_availability,
+    utc,
+)
 from .config import get_settings
 from .models import (
     AnalysisRun,
@@ -67,6 +75,17 @@ NULL_HYPOTHESES = {
         "a fitted directional timing process should not retain its claimed direction after event "
         "time reversal"
     ),
+}
+
+DIAGNOSTIC_TRANSFORMATIONS = {
+    "temporal_reversal": "future_exposure_tested_against_prior_state",
+    "unrelated_concept_uptake": (
+        "source_exposure_tested_against_unrelated_control_concept_uptake"
+    ),
+    "dyad_shuffle": "within_block_receiver_label_permutation_null",
+    "topic_shuffle": "within_block_topic_label_permutation_null",
+    "pseudo_reply_target": "production_pseudo_reply_target_null",
+    "time_reversed_point_process": "event_time_reversed_directional_timing_null",
 }
 
 
@@ -271,6 +290,27 @@ class NegativeControlService:
                 )
             )
 
+        consumption_manifest_body = {
+            "schema": "hetaira.negative-control-consumption.v1",
+            "baseline_run_id": baseline.id,
+            "baseline_identity_hash": baseline_identity["content_hash"],
+            "population_manifest_id": population.id,
+            "population_content_hash": population.content_hash,
+            "source_run_identities": source_run_identities,
+            "source_bindings": source_bindings,
+        }
+        consumption_manifest = {
+            **consumption_manifest_body,
+            "content_hash": _canonical_hash(consumption_manifest_body),
+        }
+        temporal_scope = self._temporal_scope(
+            snapshot,
+            baseline,
+            control_type,
+            source_runs,
+            computed_at=datetime.now(UTC),
+        )
+
         payload = {
             "schema": "hetaira.negative-control.v1",
             "analysis_version": ANALYSIS_VERSION,
@@ -279,6 +319,8 @@ class NegativeControlService:
             "baseline_run_id": baseline.id,
             "population_manifest_id": population.id,
             "population_hash": population.population_hash,
+            "temporal_scope": temporal_scope,
+            "consumption_manifest": consumption_manifest,
             "negative_control": {
                 key: value for key, value in application.items() if key != "source_population_hash"
             },
@@ -308,6 +350,21 @@ class NegativeControlService:
             default=str,
         ).encode("utf-8")
         effective_sample_size = measurement.get("denominator")
+        validity_unavailable_reasons = [
+            "negative_control_is_diagnostic_not_scientific_validation",
+            "control_pass_fail_rule_not_frozen",
+            *(
+                [str(measurement["reason"])]
+                if measurement.get("status") == "unavailable"
+                and measurement.get("reason")
+                else []
+            ),
+            *(
+                temporal_scope["unknown_reasons"]
+                if temporal_scope["availability_status"] != KNOWN
+                else []
+            ),
+        ]
         artifact = AnalyticalArtifact(
             id=new_id(),
             corpus_id=corpus_id,
@@ -327,16 +384,7 @@ class NegativeControlService:
                     and effective_sample_size >= 0
                     else None
                 ),
-                unavailable_reasons=[
-                    "negative_control_is_diagnostic_not_scientific_validation",
-                    "control_pass_fail_rule_not_frozen",
-                    *(
-                        [str(measurement["reason"])]
-                        if measurement.get("status") == "unavailable"
-                        and measurement.get("reason")
-                        else []
-                    ),
-                ],
+                unavailable_reasons=list(dict.fromkeys(validity_unavailable_reasons)),
             ),
         )
         self.session.add(artifact)
@@ -874,21 +922,29 @@ class NegativeControlService:
     ) -> list[dict[str, Any]]:
         if control_type == "temporal_reversal":
             if baseline.run_type == "knowledge-flow":
-                return [self._knowledge_event_binding(baseline)]
+                return self._knowledge_run_bindings(baseline)
             if baseline.run_type == "stance-trajectories":
                 if len(source_runs) != 1:
                     raise ValueError(
                         "stance temporal reversal requires one pinned knowledge-flow exposure run"
                     )
                 stance_artifact = self._baseline_artifact(baseline, "stance-trajectories")
-                return [
+                bindings = [
                     self._artifact_binding(stance_artifact),
-                    self._knowledge_event_binding(source_runs[0]),
+                    *self._knowledge_run_bindings(source_runs[0]),
                 ]
+                identity_run_id = baseline.configuration.get("semantic_identity_run_id")
+                if identity_run_id:
+                    bindings.append(
+                        self._proposition_cluster_lineage_binding(
+                            baseline, str(identity_run_id)
+                        )
+                    )
+                return bindings
             self._require_baseline_type(baseline, "knowledge-flow")
         if control_type == "unrelated_concept_uptake":
             self._require_baseline_type(baseline, "knowledge-flow")
-            return [self._knowledge_event_binding(baseline)]
+            return self._knowledge_run_bindings(baseline)
         if control_type == "dyad_shuffle":
             return [
                 self._artifact_binding(
@@ -903,6 +959,364 @@ class NegativeControlService:
             ]
         return []
 
+    def _knowledge_run_bindings(self, run: AnalysisRun) -> list[dict[str, Any]]:
+        bindings = [self._knowledge_event_binding(run)]
+        outcome_run_id = run.configuration.get("outcome_run_id")
+        if outcome_run_id:
+            outcome_run = self.session.get(AnalysisRun, str(outcome_run_id))
+            if (
+                outcome_run is None
+                or outcome_run.run_type != "outcome-events"
+                or outcome_run.snapshot_id != run.snapshot_id
+            ):
+                raise ValueError(
+                    "pinned outcome run does not belong to the knowledge-flow snapshot"
+                )
+            bindings.append(self._outcome_state_binding(outcome_run))
+        return bindings
+
+    def _proposition_cluster_lineage_binding(
+        self,
+        baseline: AnalysisRun,
+        semantic_identity_run_id: str,
+    ) -> dict[str, Any]:
+        identity_run = self.session.get(AnalysisRun, semantic_identity_run_id)
+        if (
+            identity_run is None
+            or identity_run.run_type != "semantic-identity"
+            or identity_run.snapshot_id != baseline.snapshot_id
+        ):
+            raise ValueError(
+                "semantic identity run does not belong to the stance/exposure snapshot"
+            )
+        clusters = list(
+            self.session.scalars(
+                select(PropositionCluster)
+                .where(PropositionCluster.run_id == identity_run.id)
+                .order_by(PropositionCluster.id)
+            )
+        )
+        lineage_identity = [
+            {
+                "id": item.id,
+                "cluster_key": item.cluster_key,
+                "version": item.version,
+                "predecessor_ids": list(item.predecessor_ids or []),
+                "decision_type": item.decision_type,
+                "status": item.status,
+                "content_hash": item.content_hash,
+            }
+            for item in clusters
+        ]
+        return {
+            "dependency_type": "proposition_cluster_lineage",
+            "dependency_key": semantic_identity_run_id,
+            "fingerprint": _canonical_hash(lineage_identity),
+            "cluster_count": len(lineage_identity),
+        }
+
+    def _outcome_state_binding(self, outcome_run: AnalysisRun) -> dict[str, Any]:
+        from .outcomes import OutcomeService
+
+        manifest = OutcomeService(self.session).consumption_manifest_for_run(outcome_run)
+        return {
+            "dependency_type": "outcome_state_set",
+            "dependency_key": outcome_run.id,
+            "fingerprint": manifest["content_hash"],
+            "object_count": manifest["object_count"],
+            "event_count": manifest["event_count"],
+            "episode_goal_count": manifest["episode_goal_count"],
+        }
+
+    @staticmethod
+    def _optional_datetime(value: Any) -> datetime | None:
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            return utc(value)
+        try:
+            return utc(datetime.fromisoformat(str(value)))
+        except ValueError:
+            return None
+
+    def _temporal_scope(
+        self,
+        snapshot: CorpusSnapshot,
+        baseline: AnalysisRun,
+        control_type: str,
+        source_runs: list[AnalysisRun],
+        *,
+        computed_at: datetime,
+    ) -> dict[str, Any]:
+        from .knowledge_flow import KnowledgeFlowService
+        from .outcomes import OutcomeService
+
+        source_avail = snapshot_availability(self.session, snapshot.id)
+        scope = retrospective_fit_scope(
+            source_avail,
+            computed_at=computed_at,
+            fit_applicable=False,
+        )
+        unknown_reasons: list[str] = []
+        dependency_times: list[datetime] = []
+        source_time = self._optional_datetime(scope.get("max_input_available_at"))
+        snapshot_inputs_known = (
+            scope.get("input_availability_status") == KNOWN and source_time is not None
+        )
+        dependencies_known = snapshot_inputs_known
+        if snapshot_inputs_known and source_time is not None:
+            dependency_times.append(source_time)
+        elif scope.get("input_availability_status") != KNOWN:
+            unknown_reasons.append("source_revision_availability_unknown")
+        else:
+            unknown_reasons.append("empty_snapshot_no_event_availability")
+
+        checked_runs = [baseline, *source_runs]
+        source_run_availability: list[dict[str, Any]] = []
+        kf_service = KnowledgeFlowService(self.session)
+        outcome_service = OutcomeService(self.session)
+
+        for run in checked_runs:
+            if run.run_type == "knowledge-flow":
+                events = list(
+                    self.session.scalars(
+                        select(KnowledgeEvent)
+                        .where(
+                            KnowledgeEvent.analysis_run_id == run.id,
+                            KnowledgeEvent.snapshot_id == snapshot.id,
+                            KnowledgeEvent.corpus_id == snapshot.corpus_id,
+                        )
+                        .order_by(KnowledgeEvent.id)
+                    )
+                )
+                run_known = snapshot_inputs_known
+                run_times: list[datetime] = (
+                    [source_time] if (snapshot_inputs_known and source_time) else []
+                )
+                run_reasons: list[str] = []
+                if not snapshot_inputs_known:
+                    run_reasons.append(
+                        "source_revision_availability_unknown"
+                        if scope.get("input_availability_status") != KNOWN
+                        else "empty_snapshot_no_event_availability"
+                    )
+                for event in events:
+                    observed = utc(event.observed_at)
+                    reviewed = (
+                        self._optional_datetime(event.review.get("reviewed_at"))
+                        if isinstance(event.review, dict)
+                        else None
+                    )
+                    for stamp in (observed, reviewed):
+                        if stamp is not None:
+                            run_times.append(stamp)
+                    if event.source_revision_id is not None:
+                        try:
+                            rev_avail = revision_availability(
+                                self.session, event.source_revision_id
+                            )
+                        except (LookupError, ValueError):
+                            run_known = False
+                            run_reasons.append("source_revision_availability_unknown")
+                            continue
+                        if rev_avail.status != KNOWN or rev_avail.evidence_available_at is None:
+                            run_known = False
+                            run_reasons.append("source_revision_availability_unknown")
+                        else:
+                            run_times.append(rev_avail.evidence_available_at)
+
+                # Propagate consumed semantic-identity availability (when pinned)
+                if run.configuration.get("semantic_identity_run_id"):
+                    id_scope = kf_service._semantic_identity_scope(
+                        run, source_avail, events=events
+                    )
+                    id_time = self._optional_datetime(id_scope.get("available_at"))
+                    if id_scope.get("availability_status") == KNOWN and id_time is not None:
+                        run_times.append(id_time)
+                    else:
+                        run_known = False
+                        run_reasons.append(
+                            str(id_scope.get("reason") or "semantic_identity_availability_unknown")
+                        )
+
+                # Propagate pinned outcome_run_id availability (when pinned)
+                pinned_outcome_id = run.configuration.get("outcome_run_id")
+                if pinned_outcome_id:
+                    outcome_run = self.session.get(AnalysisRun, str(pinned_outcome_id))
+                    if (
+                        outcome_run is None
+                        or outcome_run.run_type != "outcome-events"
+                        or outcome_run.snapshot_id != snapshot.id
+                    ):
+                        run_known = False
+                        run_reasons.append("pinned_outcome_run_scope_mismatch")
+                    else:
+                        out_scope = outcome_service.availability_summary_for_run(outcome_run)
+                        out_time = self._optional_datetime(out_scope.get("available_at"))
+                        if (
+                            out_scope.get("availability_status") == KNOWN
+                            and out_time is not None
+                        ):
+                            run_times.append(out_time)
+                        else:
+                            run_known = False
+                            run_reasons.extend(
+                                out_scope.get("unknown_reasons")
+                                or ["outcome_availability_unknown"]
+                            )
+
+                max_run_time = max(run_times) if run_known and run_times else None
+                if run_known and max_run_time is not None:
+                    dependency_times.append(max_run_time)
+                else:
+                    dependencies_known = False
+                    unknown_reasons.extend(run_reasons or ["knowledge_flow_availability_unknown"])
+                source_run_availability.append(
+                    {
+                        "run_id": run.id,
+                        "run_type": run.run_type,
+                        "availability_status": KNOWN if max_run_time is not None else UNKNOWN,
+                        "available_at": max_run_time.isoformat() if max_run_time else None,
+                    }
+                )
+            elif run.run_type == "stance-trajectories":
+                artifact = self.session.scalar(
+                    select(AnalyticalArtifact).where(
+                        AnalyticalArtifact.run_id == run.id,
+                        AnalyticalArtifact.artifact_type == "stance-trajectories",
+                    )
+                )
+                stance_scope = (
+                    artifact.payload.get("temporal_scope")
+                    if artifact is not None and isinstance(artifact.payload, dict)
+                    else None
+                )
+                if isinstance(stance_scope, dict):
+                    stance_status = stance_scope.get("availability_status")
+                    stance_time = self._optional_datetime(stance_scope.get("available_at"))
+                    if (
+                        stance_status == KNOWN
+                        and stance_time is not None
+                        and snapshot_inputs_known
+                    ):
+                        dependency_times.append(stance_time)
+                        source_run_availability.append(
+                            {
+                                "run_id": run.id,
+                                "run_type": run.run_type,
+                                "availability_status": KNOWN,
+                                "available_at": stance_time.isoformat(),
+                            }
+                        )
+                    else:
+                        dependencies_known = False
+                        unknown_reasons.append("stance_trajectory_availability_unknown")
+                        extra = stance_scope.get("unknown_reasons")
+                        if isinstance(extra, list):
+                            unknown_reasons.extend(str(item) for item in extra)
+                        source_run_availability.append(
+                            {
+                                "run_id": run.id,
+                                "run_type": run.run_type,
+                                "availability_status": UNKNOWN,
+                                "available_at": None,
+                            }
+                        )
+                else:
+                    dependencies_known = False
+                    unknown_reasons.append("legacy_stance_availability_unknown")
+                    source_run_availability.append(
+                        {
+                            "run_id": run.id,
+                            "run_type": run.run_type,
+                            "availability_status": UNKNOWN,
+                            "available_at": None,
+                        }
+                    )
+            else:
+                # Never substitute wall-clock run.completed_at for evidence availability:
+                # inspect baseline artifact's temporal_scope when present, else snapshot input time.
+                artifact = self.session.scalar(
+                    select(AnalyticalArtifact)
+                    .where(AnalyticalArtifact.run_id == run.id)
+                    .order_by(AnalyticalArtifact.created_at.desc(), AnalyticalArtifact.id.desc())
+                )
+                artifact_scope = (
+                    artifact.payload.get("temporal_scope")
+                    if artifact is not None and isinstance(artifact.payload, dict)
+                    else None
+                )
+                if isinstance(artifact_scope, dict):
+                    art_status = artifact_scope.get("availability_status")
+                    if art_status is None:
+                        art_status = artifact_scope.get("input_availability_status")
+                    art_time = self._optional_datetime(
+                        artifact_scope.get("available_at")
+                        or artifact_scope.get("max_dependency_available_at")
+                        or artifact_scope.get("max_input_available_at")
+                    )
+                    if art_status == KNOWN and art_time is not None and snapshot_inputs_known:
+                        dependency_times.append(art_time)
+                        source_run_availability.append(
+                            {
+                                "run_id": run.id,
+                                "run_type": run.run_type,
+                                "availability_status": KNOWN,
+                                "available_at": art_time.isoformat(),
+                            }
+                        )
+                    else:
+                        dependencies_known = False
+                        unknown_reasons.append(f"{run.run_type}_availability_unknown")
+                        extra = artifact_scope.get("unknown_reasons")
+                        if isinstance(extra, list):
+                            unknown_reasons.extend(str(item) for item in extra)
+                        source_run_availability.append(
+                            {
+                                "run_id": run.id,
+                                "run_type": run.run_type,
+                                "availability_status": UNKNOWN,
+                                "available_at": None,
+                            }
+                        )
+                elif snapshot_inputs_known and source_time is not None:
+                    source_run_availability.append(
+                        {
+                            "run_id": run.id,
+                            "run_type": run.run_type,
+                            "availability_status": KNOWN,
+                            "available_at": source_time.isoformat(),
+                        }
+                    )
+                else:
+                    dependencies_known = False
+                    source_run_availability.append(
+                        {
+                            "run_id": run.id,
+                            "run_type": run.run_type,
+                            "availability_status": UNKNOWN,
+                            "available_at": None,
+                        }
+                    )
+
+        available_at = max(dependency_times) if dependencies_known and dependency_times else None
+        dedup_reasons = sorted(set(unknown_reasons))
+        return {
+            **scope,
+            "mode": "DIAGNOSTIC_NEGATIVE_CONTROL",
+            "control_type": control_type,
+            "diagnostic_transformation": DIAGNOSTIC_TRANSFORMATIONS[control_type],
+            "availability_status": KNOWN if available_at is not None else UNKNOWN,
+            "available_at": available_at.isoformat() if available_at else None,
+            "max_dependency_available_at": available_at.isoformat() if available_at else None,
+            "source_availability": source_run_availability,
+            "unknown_reasons": dedup_reasons,
+            "predictive_eligible": False,
+            "predictive_reason": (
+                "negative_control_diagnostic_transformation_is_not_an_eligible_predictor"
+            ),
+        }
+
     @staticmethod
     def _artifact_binding(artifact: AnalyticalArtifact) -> dict[str, Any]:
         return {
@@ -914,10 +1328,17 @@ class NegativeControlService:
         }
 
     def _knowledge_event_binding(self, run: AnalysisRun) -> dict[str, Any]:
+        snapshot = self.session.get(CorpusSnapshot, run.snapshot_id)
+        if snapshot is None:
+            raise LookupError("knowledge-flow snapshot not found")
         events = list(
             self.session.scalars(
                 select(KnowledgeEvent)
-                .where(KnowledgeEvent.analysis_run_id == run.id)
+                .where(
+                    KnowledgeEvent.analysis_run_id == run.id,
+                    KnowledgeEvent.snapshot_id == run.snapshot_id,
+                    KnowledgeEvent.corpus_id == snapshot.corpus_id,
+                )
                 .order_by(KnowledgeEvent.id)
             )
         )
@@ -962,6 +1383,15 @@ class NegativeControlService:
         if not stance_identity_run or stance_identity_run != exposure_identity_run:
             raise ValueError(
                 "stance and exposure runs must share the same semantic identity dependency"
+            )
+        identity_run = self.session.get(AnalysisRun, str(stance_identity_run))
+        if (
+            identity_run is None
+            or identity_run.run_type != "semantic-identity"
+            or identity_run.snapshot_id != baseline.snapshot_id
+        ):
+            raise ValueError(
+                "semantic identity run does not belong to the stance/exposure snapshot"
             )
         return [exposure_run]
 

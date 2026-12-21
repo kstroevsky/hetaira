@@ -1493,3 +1493,459 @@ def test_stance_temporal_reversal_ignores_epistemic_events_and_blocks_merge_and_
     assert sm["unmatched_identity_version_exclusions"][0]["reason"] == (
         "exposure_cluster_version_superseded_before_stance_freeze"
     )
+
+
+def test_negative_control_freezes_outcome_state_and_exposes_diagnostic_temporal_scope(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    from prometheus_observatory.models import (
+        OutcomeEvent,
+        OutcomeObject,
+        SegmentationEpisode,
+    )
+    from prometheus_observatory.segmentation import SnapshotSegmentationService
+
+    corpus, snapshot, population, store, knowledge_run, _boris_id, _concept_a_id = (
+        _knowledge_control_context(db_session, tmp_path)
+    )
+    real_seg = SnapshotSegmentationService(db_session).build(snapshot.id)
+    seg_episode = db_session.scalar(
+        select(SegmentationEpisode).where(SegmentationEpisode.segmentation_run_id == real_seg.id)
+    )
+    assert seg_episode is not None
+    seg_run_id = real_seg.id
+    sem_run_id = knowledge_run.configuration["semantic_identity_run_id"]
+    msg2, rev2 = _message(db_session, "2")
+    outcome_run = _completed_run(
+        db_session,
+        snapshot,
+        "outcome-events",
+        configuration={
+            "analysis_version": "outcome-events@0.2.0",
+            "segmentation_run_id": seg_run_id,
+            "semantic_identity_run_id": sem_run_id,
+        },
+    )
+    obj = OutcomeObject(
+        id=new_id(),
+        corpus_id=corpus.id,
+        snapshot_id=snapshot.id,
+        discovery_run_id=outcome_run.id,
+        semantic_identity_run_id=sem_run_id,
+        segmentation_run_id=seg_run_id,
+        episode_id=seg_episode.id,
+        object_type="DECISION",
+        source_message_id=msg2.id,
+        source_revision_id=rev2.id,
+        source_annotation_id=None,
+        source_start_codepoint=0,
+        source_end_codepoint=len(rev2.text),
+        exact_text=rev2.text,
+        exact_text_hash=_event_hash(rev2.text),
+        endpoint={"status": "AVAILABLE", "kind": "PROPOSITION"},
+        producer="fixture",
+        discovery_basis="HUMAN_DECLARED_OUTCOME",
+        record_status="HUMAN_DECLARED",
+        review={"state": "CONFIRMED", "reviewer": "r1"},
+        evidence=[],
+        alternatives=[],
+        content_hash=_event_hash("decision-obj-1"),
+    )
+    db_session.add(obj)
+    db_session.flush()
+    db_session.add(
+        OutcomeEvent(
+            id=new_id(),
+            outcome_object_id=obj.id,
+            episode_id=seg_episode.id,
+            sequence=1,
+            status="reached",
+            observation_state="OBSERVED",
+            occurred_at=datetime(2026, 1, 1, 9, 5, tzinfo=UTC),
+            observed_at=datetime(2026, 1, 2, 10, 0, tzinfo=UTC),
+            source_message_id=msg2.id,
+            source_revision_id=rev2.id,
+            actor_id=None,
+            endpoint={"status": "AVAILABLE"},
+            producer="fixture",
+            review={"state": "CONFIRMED", "reviewer": "r1"},
+            evidence=[],
+            alternatives=[],
+            content_hash=_event_hash("decision-ev-1"),
+        )
+    )
+    # Pin outcome_run_id onto a knowledge-flow run sharing the same events
+    pinned_kf = _completed_run(
+        db_session,
+        snapshot,
+        "knowledge-flow",
+        configuration={
+            **knowledge_run.configuration,
+            "outcome_run_id": outcome_run.id,
+        },
+    )
+    for ev in db_session.scalars(
+        select(KnowledgeEvent).where(KnowledgeEvent.analysis_run_id == knowledge_run.id)
+    ).all():
+        db_session.add(
+            KnowledgeEvent(
+                id=new_id(),
+                corpus_id=ev.corpus_id,
+                snapshot_id=ev.snapshot_id,
+                analysis_run_id=pinned_kf.id,
+                semantic_identity_run_id=ev.semantic_identity_run_id,
+                segmentation_run_id=ev.segmentation_run_id,
+                event_type=ev.event_type,
+                subject_scope=ev.subject_scope,
+                subject_id=ev.subject_id,
+                identity_reference=ev.identity_reference,
+                actor_id=ev.actor_id,
+                source_participant_id=ev.source_participant_id,
+                recipient_id=ev.recipient_id,
+                source_message_id=ev.source_message_id,
+                source_revision_id=ev.source_revision_id,
+                source_start_codepoint=ev.source_start_codepoint,
+                source_end_codepoint=ev.source_end_codepoint,
+                decision_outcome_object_id=ev.decision_outcome_object_id,
+                event_at=ev.event_at,
+                observed_at=ev.observed_at,
+                exposure_level=ev.exposure_level,
+                exposure_basis=ev.exposure_basis,
+                uncertainty=ev.uncertainty,
+                producer=ev.producer,
+                review=ev.review,
+                evidence=ev.evidence,
+                alternatives=ev.alternatives,
+                content_hash=_event_hash(f"pinned-{ev.id}"),
+            )
+        )
+    db_session.commit()
+
+    service = NegativeControlService(db_session, population_store=store)
+    first = service.execute(
+        corpus.id,
+        baseline_run_id=pinned_kf.id,
+        population_manifest_id=population.id,
+        control_type="temporal_reversal",
+    )
+    assert first.payload["consumption_manifest"]["schema"] == (
+        "hetaira.negative-control-consumption.v1"
+    )
+    dep_types = {
+        b["dependency_type"] for b in first.payload["consumption_manifest"]["source_bindings"]
+    }
+    assert {"knowledge_event_set", "outcome_state_set"} <= dep_types
+    scope = first.payload["temporal_scope"]
+    assert scope["mode"] == "DIAGNOSTIC_NEGATIVE_CONTROL"
+    assert scope["control_type"] == "temporal_reversal"
+    assert scope["diagnostic_transformation"] == "future_exposure_tested_against_prior_state"
+    assert scope["availability_status"] == "KNOWN"
+    assert scope["predictive_eligible"] is False
+
+    # Mutating pinned outcome state yields a new artifact while preserving the original frozen one
+    # and propagates the newer OutcomeEvent observed_at into temporal_scope.available_at
+    original_hash = first.content_hash
+    db_session.add(
+        OutcomeEvent(
+            id=new_id(),
+            outcome_object_id=obj.id,
+            episode_id=seg_episode.id,
+            sequence=2,
+            status="reversed",
+            observation_state="OBSERVED",
+            occurred_at=datetime(2026, 1, 1, 10, 0, tzinfo=UTC),
+            observed_at=datetime(2029, 1, 1, 11, 0, tzinfo=UTC),
+            source_message_id=None,
+            source_revision_id=None,
+            actor_id=None,
+            endpoint={"status": "AVAILABLE"},
+            producer="fixture",
+            review={"state": "CONFIRMED", "reviewer": "r2"},
+            evidence=[{"kind": "human_review_note", "text": "reversed"}],
+            alternatives=[],
+            content_hash=_event_hash("decision-ev-2"),
+        )
+    )
+    db_session.commit()
+
+    second = service.execute(
+        corpus.id,
+        baseline_run_id=pinned_kf.id,
+        population_manifest_id=population.id,
+        control_type="temporal_reversal",
+    )
+    assert second.id != first.id
+    assert second.fingerprint != first.fingerprint
+    assert second.payload["consumption_manifest"]["content_hash"] != (
+        first.payload["consumption_manifest"]["content_hash"]
+    )
+    assert second.payload["temporal_scope"]["available_at"] == "2029-01-01T11:00:00+00:00"
+    reloaded_first = db_session.get(AnalyticalArtifact, first.id)
+    assert reloaded_first is not None
+    assert reloaded_first.content_hash == original_hash
+
+    # Stance temporal reversal binds PropositionCluster lineage so later cluster merges bust cache
+    c1 = PropositionCluster(
+        id=new_id(),
+        run_id=sem_run_id,
+        cluster_key="lineage-key-1",
+        version=1,
+        predecessor_ids=[],
+        decision_type="CREATE",
+        identity_level="EXACT_IDENTITY",
+        identity_key_version="proposition-exact-identity@0.2.0",
+        status="ACTIVE",
+        content_hash=_event_hash("nc-c1"),
+    )
+    db_session.add(c1)
+    db_session.flush()
+    stance_run = _completed_run(
+        db_session,
+        snapshot,
+        "stance-trajectories",
+        configuration={
+            "analysis_version": "stance-trajectories@0.3.0",
+            "semantic_identity_run_id": sem_run_id,
+        },
+    )
+    db_session.add(
+        AnalyticalArtifact(
+            id=new_id(),
+            corpus_id=corpus.id,
+            snapshot_id=snapshot.id,
+            run_id=stance_run.id,
+            artifact_type="stance-trajectories",
+            analysis_version="stance-trajectories@0.3.0",
+            fingerprint=_event_hash("nc-stance-lineage"),
+            content_hash=_event_hash("nc-stance-lineage-content"),
+            payload={
+                "stance_events": [],
+                "epistemic_events": [],
+                "temporal_scope": {
+                    "availability_status": "KNOWN",
+                    "available_at": "2026-01-01T10:00:00+00:00",
+                },
+            },
+            validity_report=None,
+        )
+    )
+    db_session.commit()
+    st_first = service.execute(
+        corpus.id,
+        baseline_run_id=stance_run.id,
+        population_manifest_id=population.id,
+        control_type="temporal_reversal",
+        parameters={"exposure_run_id": knowledge_run.id},
+    )
+    st_dep_types = {
+        b["dependency_type"] for b in st_first.payload["consumption_manifest"]["source_bindings"]
+    }
+    assert "proposition_cluster_lineage" in st_dep_types
+    db_session.add(
+        PropositionCluster(
+            id=new_id(),
+            run_id=sem_run_id,
+            cluster_key="lineage-key-1",
+            version=2,
+            predecessor_ids=[c1.id],
+            decision_type="MERGE",
+            identity_level="REVIEWED_SEMANTIC_IDENTITY",
+            identity_key_version="proposition-exact-identity@0.2.0",
+            status="ACTIVE",
+            content_hash=_event_hash("nc-c1-v2"),
+        )
+    )
+    db_session.commit()
+    st_second = service.execute(
+        corpus.id,
+        baseline_run_id=stance_run.id,
+        population_manifest_id=population.id,
+        control_type="temporal_reversal",
+        parameters={"exposure_run_id": knowledge_run.id},
+    )
+    assert st_second.id != st_first.id
+    assert st_second.fingerprint != st_first.fingerprint
+
+    # Baseline artifact with UNKNOWN temporal_scope must NOT get false KNOWN from run.completed_at
+    stat_run = _completed_run(
+        db_session,
+        snapshot,
+        "statistical-synthesis",
+        configuration={"analysis_version": "statistical-synthesis@0.2.0"},
+    )
+    db_session.add(
+        AnalyticalArtifact(
+            id=new_id(),
+            corpus_id=corpus.id,
+            snapshot_id=snapshot.id,
+            run_id=stat_run.id,
+            artifact_type="statistical-synthesis",
+            analysis_version="statistical-synthesis@0.2.0",
+            fingerprint=_event_hash("nc-stat-unknown"),
+            content_hash=_event_hash("nc-stat-unknown-content"),
+            payload={
+                "temporal_scope": {
+                    "availability_status": "UNKNOWN",
+                    "available_at": None,
+                    "unknown_reasons": ["upstream_model_availability_unknown"],
+                },
+                "null_models": {
+                    "status": "unavailable",
+                    "reason": "fixture_unknown_scope",
+                },
+            },
+            validity_report=None,
+        )
+    )
+    db_session.commit()
+    stat_control = service.execute(
+        corpus.id,
+        baseline_run_id=stat_run.id,
+        population_manifest_id=population.id,
+        control_type="dyad_shuffle",
+        parameters={"legal_block_keys": ["conversation_id", "sender_id"]},
+    )
+    assert stat_control.payload["temporal_scope"]["availability_status"] == "UNKNOWN"
+    assert stat_control.payload["temporal_scope"]["available_at"] is None
+    assert (
+        stat_control.payload["temporal_scope"]["source_availability"][0]["availability_status"]
+        == "UNKNOWN"
+    )
+
+    # Unknown source edit availability propagates UNKNOWN into diagnostic scope & source list
+    wa_corpus = Corpus(name="WhatsApp nc", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(wa_corpus)
+    db_session.commit()
+    wa_path = tmp_path / "whatsapp-nc.txt"
+    wa_path.write_text("[01/01/2026, 09:00] Anna: Красный план.\n", encoding="utf-8")
+    with wa_path.open("rb") as source:
+        wa_stored = ContentAddressedStore(tmp_path / "wa-nc-import").put_stream(source)
+    ImportService(db_session).import_object(
+        wa_corpus, wa_stored, wa_path.name, "text/plain", "whatsapp"
+    )
+    wa_snap = db_session.scalar(
+        select(CorpusSnapshot).where(CorpusSnapshot.corpus_id == wa_corpus.id)
+    )
+    assert wa_snap is not None
+    wa_pop = PopulationManifestService(db_session, store).build_snapshot_messages(
+        wa_corpus.id, snapshot_id=wa_snap.id
+    )
+    wa_kf = _completed_run(db_session, wa_snap, "knowledge-flow")
+    wa_artifact = service.execute(
+        wa_corpus.id,
+        baseline_run_id=wa_kf.id,
+        population_manifest_id=wa_pop.id,
+        control_type="temporal_reversal",
+    )
+    assert wa_artifact.payload["temporal_scope"]["availability_status"] == "UNKNOWN"
+    assert (
+        wa_artifact.payload["temporal_scope"]["source_availability"][0]["availability_status"]
+        == "UNKNOWN"
+    )
+    assert wa_artifact.payload["temporal_scope"]["predictive_eligible"] is False
+    assert (
+        "source_revision_availability_unknown"
+        in wa_artifact.validity_report["unavailable_reasons"]
+    )
+
+    # Foreign-corpus outcome_run_id on knowledge-flow must be rejected cleanly
+    wa_kf_foreign = _completed_run(
+        db_session,
+        wa_snap,
+        "knowledge-flow",
+        configuration={"outcome_run_id": outcome_run.id},
+    )
+    with pytest.raises(ValueError, match="does not belong to the knowledge-flow snapshot"):
+        service.execute(
+            wa_corpus.id,
+            baseline_run_id=wa_kf_foreign.id,
+            population_manifest_id=wa_pop.id,
+            control_type="temporal_reversal",
+        )
+
+    # Foreign-corpus semantic_identity_run_id shared by stance + knowledge runs must be rejected
+    wa_kf_foreign_id = _completed_run(
+        db_session,
+        wa_snap,
+        "knowledge-flow",
+        configuration={"semantic_identity_run_id": sem_run_id},
+    )
+    wa_stance_foreign_id = _completed_run(
+        db_session,
+        wa_snap,
+        "stance-trajectories",
+        configuration={"semantic_identity_run_id": sem_run_id},
+    )
+    db_session.add(
+        AnalyticalArtifact(
+            id=new_id(),
+            corpus_id=wa_corpus.id,
+            snapshot_id=wa_snap.id,
+            run_id=wa_stance_foreign_id.id,
+            artifact_type="stance-trajectories",
+            analysis_version="stance-trajectories@0.3.0",
+            fingerprint=_event_hash("wa-stance-foreign-id"),
+            content_hash=_event_hash("wa-stance-foreign-id-content"),
+            payload={"stance_events": [], "epistemic_events": []},
+            validity_report=None,
+        )
+    )
+    db_session.commit()
+    with pytest.raises(ValueError, match="does not belong to the stance/exposure snapshot"):
+        service.execute(
+            wa_corpus.id,
+            baseline_run_id=wa_stance_foreign_id.id,
+            population_manifest_id=wa_pop.id,
+            control_type="temporal_reversal",
+            parameters={"exposure_run_id": wa_kf_foreign_id.id},
+        )
+
+    # Stale KNOWN stance artifact on UNKNOWN WhatsApp snapshot must report UNKNOWN in source list
+    wa_sem_run = _completed_run(db_session, wa_snap, "semantic-identity")
+    wa_kf_local = _completed_run(
+        db_session,
+        wa_snap,
+        "knowledge-flow",
+        configuration={"semantic_identity_run_id": wa_sem_run.id},
+    )
+    wa_stance_local = _completed_run(
+        db_session,
+        wa_snap,
+        "stance-trajectories",
+        configuration={"semantic_identity_run_id": wa_sem_run.id},
+    )
+    db_session.add(
+        AnalyticalArtifact(
+            id=new_id(),
+            corpus_id=wa_corpus.id,
+            snapshot_id=wa_snap.id,
+            run_id=wa_stance_local.id,
+            artifact_type="stance-trajectories",
+            analysis_version="stance-trajectories@0.3.0",
+            fingerprint=_event_hash("wa-stance-stale-known"),
+            content_hash=_event_hash("wa-stance-stale-known-content"),
+            payload={
+                "stance_events": [],
+                "epistemic_events": [],
+                "temporal_scope": {
+                    "availability_status": "KNOWN",
+                    "available_at": "2026-01-01T10:00:00+00:00",
+                },
+            },
+            validity_report=None,
+        )
+    )
+    db_session.commit()
+    wa_stance_ctrl = service.execute(
+        wa_corpus.id,
+        baseline_run_id=wa_stance_local.id,
+        population_manifest_id=wa_pop.id,
+        control_type="temporal_reversal",
+        parameters={"exposure_run_id": wa_kf_local.id},
+    )
+    assert wa_stance_ctrl.payload["temporal_scope"]["availability_status"] == "UNKNOWN"
+    assert (
+        wa_stance_ctrl.payload["temporal_scope"]["source_availability"][0]["availability_status"]
+        == "UNKNOWN"
+    )

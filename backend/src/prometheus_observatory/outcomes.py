@@ -10,6 +10,15 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from .analysis_resources import AnalysisResourceService
+from .availability import (
+    KNOWN,
+    UNKNOWN,
+    RevisionAvailability,
+    retrospective_fit_scope,
+    revision_availability,
+    snapshot_availability,
+    utc,
+)
 from .measurement_uncertainty import (
     domain_record_uncertainty_input,
     uncertainty_contract_payload,
@@ -27,10 +36,13 @@ from .models import (
     OutcomeObject,
     OutcomeParticipant,
     Participant,
+    PropositionCluster,
+    PropositionClusterMembership,
     PropositionMention,
     SegmentationEpisode,
     SegmentationMembership,
     SegmentationRun,
+    SemanticIdentityReview,
     SnapshotMessageRevision,
     Span,
     new_id,
@@ -554,6 +566,119 @@ class OutcomeService:
             for run in runs
         ]
 
+    def consumption_manifest(
+        self, corpus_id: str, *, run_id: str | None = None
+    ) -> dict[str, Any]:
+        corpus = self.session.get(Corpus, corpus_id)
+        if corpus is None:
+            raise LookupError("corpus not found")
+        run = self._latest_outcome_run(corpus_id, run_id)
+        return self.consumption_manifest_for_run(run)
+
+    def consumption_manifest_for_run(self, run: AnalysisRun) -> dict[str, Any]:
+        snapshot = self.session.get(CorpusSnapshot, run.snapshot_id)
+        if snapshot is None:
+            raise LookupError("outcome run snapshot not found")
+        objects = list(
+            self.session.scalars(
+                select(OutcomeObject)
+                .where(
+                    OutcomeObject.discovery_run_id == run.id,
+                    OutcomeObject.snapshot_id == run.snapshot_id,
+                    OutcomeObject.corpus_id == snapshot.corpus_id,
+                )
+                .order_by(OutcomeObject.id)
+            )
+        )
+        object_ids = [item.id for item in objects]
+        participants = (
+            list(
+                self.session.scalars(
+                    select(OutcomeParticipant)
+                    .where(OutcomeParticipant.outcome_object_id.in_(object_ids))
+                    .order_by(OutcomeParticipant.id)
+                )
+            )
+            if object_ids
+            else []
+        )
+        events = (
+            list(
+                self.session.scalars(
+                    select(OutcomeEvent)
+                    .where(OutcomeEvent.outcome_object_id.in_(object_ids))
+                    .order_by(
+                        OutcomeEvent.outcome_object_id,
+                        OutcomeEvent.sequence,
+                        OutcomeEvent.id,
+                    )
+                )
+            )
+            if object_ids
+            else []
+        )
+        segmentation_run_id = run.configuration.get("segmentation_run_id")
+        goals: list[EpisodeGoal] = []
+        if segmentation_run_id:
+            seg_run = self.session.get(SegmentationRun, str(segmentation_run_id))
+            if seg_run is not None and seg_run.snapshot_id == run.snapshot_id:
+                goals = list(
+                    self.session.scalars(
+                        select(EpisodeGoal)
+                        .where(
+                            EpisodeGoal.segmentation_run_id == seg_run.id,
+                            EpisodeGoal.snapshot_id == run.snapshot_id,
+                            EpisodeGoal.corpus_id == snapshot.corpus_id,
+                        )
+                        .order_by(
+                            EpisodeGoal.episode_id,
+                            EpisodeGoal.sequence,
+                            EpisodeGoal.id,
+                        )
+                    )
+                )
+        body = {
+            "schema": "hetaira.outcome-consumption.v1",
+            "outcome_run_id": run.id,
+            "snapshot_id": run.snapshot_id,
+            "segmentation_run_id": str(segmentation_run_id) if segmentation_run_id else None,
+            "semantic_identity_run_id": run.configuration.get("semantic_identity_run_id"),
+            "semantic_identity_state_hash": run.configuration.get("semantic_identity_state_hash"),
+            "state_ordering_policy": (
+                "occurred_at_then_sequence_conflict_on_distinct_status_tie"
+            ),
+            "episode_goal_ordering_policy": "occurred_at_then_sequence",
+            "object_count": len(objects),
+            "participant_count": len(participants),
+            "event_count": len(events),
+            "episode_goal_count": len(goals),
+            "objects": [
+                {"id": item.id, "content_hash": item.content_hash} for item in objects
+            ],
+            "participants": [
+                {"id": item.id, "content_hash": item.content_hash} for item in participants
+            ],
+            "events": [
+                {
+                    "id": item.id,
+                    "outcome_object_id": item.outcome_object_id,
+                    "sequence": item.sequence,
+                    "content_hash": item.content_hash,
+                }
+                for item in events
+            ],
+            "episode_goals": [
+                {
+                    "id": item.id,
+                    "episode_id": item.episode_id,
+                    "sequence": item.sequence,
+                    "content_hash": item.content_hash,
+                }
+                for item in goals
+            ],
+        }
+        return {**body, "content_hash": _canonical_hash(body)}
+
     def payload(self, corpus_id: str, *, run_id: str | None = None) -> dict[str, Any]:
         corpus = self.session.get(Corpus, corpus_id)
         if corpus is None:
@@ -562,7 +687,11 @@ class OutcomeService:
         objects = list(
             self.session.scalars(
                 select(OutcomeObject)
-                .where(OutcomeObject.discovery_run_id == run.id)
+                .where(
+                    OutcomeObject.discovery_run_id == run.id,
+                    OutcomeObject.snapshot_id == run.snapshot_id,
+                    OutcomeObject.corpus_id == corpus_id,
+                )
                 .order_by(OutcomeObject.created_at, OutcomeObject.id)
             )
         )
@@ -588,14 +717,22 @@ class OutcomeService:
         for event in events:
             events_by_object[event.outcome_object_id].append(event)
 
-        segmentation_run_id = str(run.configuration["segmentation_run_id"])
-        goals = list(
-            self.session.scalars(
-                select(EpisodeGoal)
-                .where(EpisodeGoal.segmentation_run_id == segmentation_run_id)
-                .order_by(EpisodeGoal.episode_id, EpisodeGoal.sequence)
-            )
-        )
+        segmentation_run_id = str(run.configuration.get("segmentation_run_id") or "")
+        goals: list[EpisodeGoal] = []
+        if segmentation_run_id:
+            seg_run = self.session.get(SegmentationRun, segmentation_run_id)
+            if seg_run is not None and seg_run.snapshot_id == run.snapshot_id:
+                goals = list(
+                    self.session.scalars(
+                        select(EpisodeGoal)
+                        .where(
+                            EpisodeGoal.segmentation_run_id == seg_run.id,
+                            EpisodeGoal.snapshot_id == run.snapshot_id,
+                            EpisodeGoal.corpus_id == corpus_id,
+                        )
+                        .order_by(EpisodeGoal.episode_id, EpisodeGoal.sequence)
+                    )
+                )
         goals_by_episode: dict[str, list[EpisodeGoal]] = defaultdict(list)
         for goal in goals:
             goals_by_episode[goal.episode_id].append(goal)
@@ -610,6 +747,49 @@ class OutcomeService:
                 .order_by(Participant.display_name, Participant.id)
             )
         )
+
+        source_avail = snapshot_availability(self.session, run.snapshot_id)
+        revision_cache: dict[str, RevisionAvailability | None] = {}
+        event_availabilities = {
+            event.id: self._event_availability(event, revision_cache)
+            for event in events
+        }
+        goal_availabilities = {
+            goal.id: self._goal_availability(goal, source_avail)
+            for goal in goals
+        }
+        object_availabilities = {
+            item.id: self._object_availability(
+                item,
+                events_by_object[item.id],
+                event_availabilities,
+                revision_cache,
+            )
+            for item in objects
+        }
+        identity_scope = self._semantic_identity_scope(
+            run,
+            source_avail,
+            objects=objects,
+            events=events,
+        )
+        temporal_scope = self._temporal_scope(
+            run,
+            source_avail,
+            identity_scope,
+            object_availabilities,
+            event_availabilities,
+            goal_availabilities,
+        )
+        consumption_manifest = self.consumption_manifest_for_run(run)
+        unavailable_reasons = [
+            "outcome_endpoints_and_state_judgments_are_not_independently_validated",
+            "deterministic_candidates_are_not_definitive_outcome_labels",
+            "health_and_forecasting_consumers_remain_deferred",
+        ]
+        if temporal_scope["availability_status"] != KNOWN:
+            unavailable_reasons.extend(temporal_scope["unknown_reasons"])
+
         return {
             "schema": "hetaira.outcome-events.v1",
             "analysis_version": ANALYSIS_VERSION,
@@ -618,12 +798,10 @@ class OutcomeService:
                 run_id=run.id,
                 execution_status=run.status,
                 sample_size=len(objects),
-                unavailable_reasons=[
-                    "outcome_endpoints_and_state_judgments_are_not_independently_validated",
-                    "deterministic_candidates_are_not_definitive_outcome_labels",
-                    "health_and_forecasting_consumers_remain_deferred",
-                ],
+                unavailable_reasons=list(dict.fromkeys(unavailable_reasons)),
             ),
+            "temporal_scope": temporal_scope,
+            "consumption_manifest": consumption_manifest,
             "dependencies": {
                 "segmentation_run_id": segmentation_run_id,
                 "segmentation_fingerprint": run.configuration["segmentation_fingerprint"],
@@ -649,11 +827,16 @@ class OutcomeService:
                     item,
                     participants_by_object[item.id],
                     events_by_object[item.id],
+                    object_availability=object_availabilities[item.id],
+                    event_availabilities=event_availabilities,
                 )
                 for item in objects
             ],
             "episode_goal_vocabulary": sorted(EPISODE_GOALS),
-            "episode_goals": [self._goal_payload(row) for row in goals],
+            "episode_goals": [
+                self._goal_payload(row, availability=goal_availabilities[row.id])
+                for row in goals
+            ],
             "active_episode_goals": active_goals,
             "guardrails": [
                 "a reply edge does not answer or resolve a question by itself",
@@ -999,6 +1182,9 @@ class OutcomeService:
         item: OutcomeObject,
         participants: list[OutcomeParticipant],
         events: list[OutcomeEvent],
+        *,
+        object_availability: dict[str, Any] | None = None,
+        event_availabilities: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         confirmed = [event for event in events if event.review.get("state") == "CONFIRMED"]
         disputed = [event for event in events if event.review.get("state") == "DISPUTED"]
@@ -1089,8 +1275,17 @@ class OutcomeService:
                 }
             ),
             "disputed_event_ids": [event.id for event in disputed],
+            **({"availability": object_availability} if object_availability is not None else {}),
             "events": [
-                self._event_payload(event, analysis_run_id=item.discovery_run_id)
+                self._event_payload(
+                    event,
+                    analysis_run_id=item.discovery_run_id,
+                    availability=(
+                        event_availabilities.get(event.id)
+                        if event_availabilities is not None
+                        else None
+                    ),
+                )
                 for event in events
             ],
         }
@@ -1100,6 +1295,7 @@ class OutcomeService:
         event: OutcomeEvent,
         *,
         analysis_run_id: str,
+        availability: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         uncertainty = domain_record_uncertainty_input(
             source_object_type="outcome_event",
@@ -1135,11 +1331,16 @@ class OutcomeService:
             "review": event.review,
             "evidence": event.evidence,
             "alternatives": event.alternatives,
+            **({"availability": availability} if availability is not None else {}),
             **uncertainty_contract_payload(uncertainty),
         }
 
     @staticmethod
-    def _goal_payload(row: EpisodeGoal) -> dict[str, Any]:
+    def _goal_payload(
+        row: EpisodeGoal,
+        *,
+        availability: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         uncertainty = domain_record_uncertainty_input(
             source_object_type="episode_goal",
             source_object_id=row.id,
@@ -1166,7 +1367,530 @@ class OutcomeService:
             "review": row.review,
             "evidence": row.evidence,
             "alternatives": row.alternatives,
+            **({"availability": availability} if availability is not None else {}),
             **uncertainty_contract_payload(uncertainty),
+        }
+
+    def _revision_availability_cached(
+        self,
+        revision_id: str,
+        cache: dict[str, RevisionAvailability | None],
+    ) -> RevisionAvailability | None:
+        if revision_id not in cache:
+            try:
+                cache[revision_id] = revision_availability(self.session, revision_id)
+            except (LookupError, ValueError):
+                cache[revision_id] = None
+        return cache[revision_id]
+
+    @staticmethod
+    def _optional_datetime(value: Any) -> datetime | None:
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            return utc(value)
+        try:
+            return utc(datetime.fromisoformat(str(value)))
+        except ValueError:
+            return None
+
+    def _event_availability(
+        self,
+        event: OutcomeEvent,
+        revision_cache: dict[str, RevisionAvailability | None],
+    ) -> dict[str, Any]:
+        observed_at = utc(event.observed_at)
+        reviewed_at = (
+            self._optional_datetime(event.review.get("reviewed_at"))
+            if isinstance(event.review, dict)
+            else None
+        )
+        review_candidates = [t for t in (observed_at, reviewed_at) if t is not None]
+        review_available_at = max(review_candidates) if review_candidates else None
+        event_at = utc(event.occurred_at)
+
+        if event.source_revision_id is not None:
+            source = self._revision_availability_cached(event.source_revision_id, revision_cache)
+            if source is None:
+                return {
+                    "availability_status": UNKNOWN,
+                    "available_at": None,
+                    "event_at": event_at.isoformat() if event_at else None,
+                    "observed_at": observed_at.isoformat() if observed_at else None,
+                    "review_available_at": (
+                        review_available_at.isoformat() if review_available_at else None
+                    ),
+                    "source_availability_status": UNKNOWN,
+                    "source_evidence_available_at": None,
+                    "reason": "source_revision_not_found",
+                }
+            source_known = source.status == KNOWN and source.evidence_available_at is not None
+            if not source_known:
+                return {
+                    "availability_status": UNKNOWN,
+                    "available_at": None,
+                    "event_at": event_at.isoformat() if event_at else None,
+                    "observed_at": observed_at.isoformat() if observed_at else None,
+                    "review_available_at": (
+                        review_available_at.isoformat() if review_available_at else None
+                    ),
+                    "source_availability_status": UNKNOWN,
+                    "source_evidence_available_at": None,
+                    "reason": "source_revision_availability_unknown",
+                }
+            assert source.evidence_available_at is not None
+            dependency_times = [source.evidence_available_at]
+            if review_available_at is not None:
+                dependency_times.append(review_available_at)
+            available_at = max(dependency_times)
+            return {
+                "availability_status": KNOWN,
+                "available_at": available_at.isoformat(),
+                "event_at": event_at.isoformat() if event_at else None,
+                "observed_at": observed_at.isoformat() if observed_at else None,
+                "review_available_at": (
+                    review_available_at.isoformat() if review_available_at else None
+                ),
+                "source_availability_status": KNOWN,
+                "source_evidence_available_at": source.evidence_available_at.isoformat(),
+                "reason": None,
+            }
+
+        if review_available_at is None:
+            return {
+                "availability_status": UNKNOWN,
+                "available_at": None,
+                "event_at": event_at.isoformat() if event_at else None,
+                "observed_at": None,
+                "review_available_at": None,
+                "source_availability_status": "NOT_APPLICABLE",
+                "source_evidence_available_at": None,
+                "reason": "review_observation_time_unknown",
+            }
+        return {
+            "availability_status": KNOWN,
+            "available_at": review_available_at.isoformat(),
+            "event_at": event_at.isoformat() if event_at else None,
+            "observed_at": observed_at.isoformat() if observed_at else None,
+            "review_available_at": review_available_at.isoformat(),
+            "source_availability_status": "NOT_APPLICABLE",
+            "source_evidence_available_at": None,
+            "reason": None,
+        }
+
+    def _object_availability(
+        self,
+        item: OutcomeObject,
+        events: list[OutcomeEvent],
+        event_availabilities: dict[str, dict[str, Any]],
+        revision_cache: dict[str, RevisionAvailability | None],
+    ) -> dict[str, Any]:
+        source = self._revision_availability_cached(item.source_revision_id, revision_cache)
+        reasons: list[str] = []
+        dependency_times: list[datetime] = []
+        known = True
+        if source is None or source.status != KNOWN or source.evidence_available_at is None:
+            known = False
+            reasons.append("source_revision_availability_unknown")
+        else:
+            dependency_times.append(source.evidence_available_at)
+        reviewed_at = (
+            self._optional_datetime(item.review.get("reviewed_at"))
+            if isinstance(item.review, dict)
+            else None
+        )
+        if reviewed_at is not None:
+            dependency_times.append(reviewed_at)
+        for event in events:
+            ev_avail = event_availabilities.get(event.id)
+            if ev_avail is None or ev_avail.get("availability_status") != KNOWN:
+                known = False
+                if ev_avail and ev_avail.get("reason"):
+                    reasons.append(str(ev_avail["reason"]))
+                else:
+                    reasons.append("outcome_event_availability_unknown")
+            else:
+                ev_time = self._optional_datetime(ev_avail.get("available_at"))
+                if ev_time is not None:
+                    dependency_times.append(ev_time)
+        available_at = max(dependency_times) if known and dependency_times else None
+        return {
+            "availability_status": KNOWN if available_at is not None else UNKNOWN,
+            "available_at": available_at.isoformat() if available_at else None,
+            "source_availability_status": (
+                KNOWN
+                if source is not None
+                and source.status == KNOWN
+                and source.evidence_available_at is not None
+                else UNKNOWN
+            ),
+            "source_evidence_available_at": (
+                source.evidence_available_at.isoformat()
+                if source is not None and source.evidence_available_at is not None
+                else None
+            ),
+            "reason": ",".join(sorted(set(reasons))) if reasons else None,
+        }
+
+    def _goal_availability(
+        self,
+        goal: EpisodeGoal,
+        source_avail: Any,
+    ) -> dict[str, Any]:
+        observed_at = utc(goal.observed_at)
+        reviewed_at = (
+            self._optional_datetime(goal.review.get("reviewed_at"))
+            if isinstance(goal.review, dict)
+            else None
+        )
+        review_candidates = [t for t in (observed_at, reviewed_at) if t is not None]
+        review_available_at = max(review_candidates) if review_candidates else None
+        event_at = utc(goal.occurred_at)
+
+        if goal.basis == "HUMAN_DECLARED":
+            if review_available_at is None:
+                return {
+                    "availability_status": UNKNOWN,
+                    "available_at": None,
+                    "event_at": event_at.isoformat() if event_at else None,
+                    "observed_at": None,
+                    "review_available_at": None,
+                    "source_availability_status": "NOT_APPLICABLE",
+                    "reason": "review_observation_time_unknown",
+                }
+            return {
+                "availability_status": KNOWN,
+                "available_at": review_available_at.isoformat(),
+                "event_at": event_at.isoformat() if event_at else None,
+                "observed_at": observed_at.isoformat() if observed_at else None,
+                "review_available_at": review_available_at.isoformat(),
+                "source_availability_status": "NOT_APPLICABLE",
+                "reason": None,
+            }
+
+        if (
+            source_avail.input_availability_status != KNOWN
+            or source_avail.max_input_available_at is None
+        ):
+            return {
+                "availability_status": UNKNOWN,
+                "available_at": None,
+                "event_at": event_at.isoformat() if event_at else None,
+                "observed_at": observed_at.isoformat() if observed_at else None,
+                "review_available_at": (
+                    review_available_at.isoformat() if review_available_at else None
+                ),
+                "source_availability_status": UNKNOWN,
+                "reason": "source_revision_availability_unknown",
+            }
+        dependency_times = [source_avail.max_input_available_at]
+        if review_available_at is not None:
+            dependency_times.append(review_available_at)
+        return {
+            "availability_status": KNOWN,
+            "available_at": max(dependency_times).isoformat(),
+            "event_at": event_at.isoformat() if event_at else None,
+            "observed_at": observed_at.isoformat() if observed_at else None,
+            "review_available_at": (
+                review_available_at.isoformat() if review_available_at else None
+            ),
+            "source_availability_status": KNOWN,
+            "reason": None,
+        }
+
+    def availability_summary_for_run(self, run: AnalysisRun) -> dict[str, Any]:
+        snapshot = self.session.get(CorpusSnapshot, run.snapshot_id)
+        if snapshot is None:
+            return {
+                "availability_status": UNKNOWN,
+                "available_at": None,
+                "unknown_reasons": ["outcome_snapshot_not_found"],
+            }
+        objects = list(
+            self.session.scalars(
+                select(OutcomeObject)
+                .where(
+                    OutcomeObject.discovery_run_id == run.id,
+                    OutcomeObject.snapshot_id == run.snapshot_id,
+                    OutcomeObject.corpus_id == snapshot.corpus_id,
+                )
+                .order_by(OutcomeObject.id)
+            )
+        )
+        object_ids = [item.id for item in objects]
+        events = (
+            list(
+                self.session.scalars(
+                    select(OutcomeEvent)
+                    .where(OutcomeEvent.outcome_object_id.in_(object_ids))
+                    .order_by(
+                        OutcomeEvent.outcome_object_id,
+                        OutcomeEvent.sequence,
+                        OutcomeEvent.id,
+                    )
+                )
+            )
+            if object_ids
+            else []
+        )
+        events_by_object: dict[str, list[OutcomeEvent]] = defaultdict(list)
+        for ev in events:
+            events_by_object[ev.outcome_object_id].append(ev)
+        segmentation_run_id = run.configuration.get("segmentation_run_id")
+        goals: list[EpisodeGoal] = []
+        if segmentation_run_id:
+            seg_run = self.session.get(SegmentationRun, str(segmentation_run_id))
+            if seg_run is not None and seg_run.snapshot_id == run.snapshot_id:
+                goals = list(
+                    self.session.scalars(
+                        select(EpisodeGoal)
+                        .where(
+                            EpisodeGoal.segmentation_run_id == seg_run.id,
+                            EpisodeGoal.snapshot_id == run.snapshot_id,
+                            EpisodeGoal.corpus_id == snapshot.corpus_id,
+                        )
+                        .order_by(
+                            EpisodeGoal.episode_id,
+                            EpisodeGoal.sequence,
+                            EpisodeGoal.id,
+                        )
+                    )
+                )
+        source_avail = snapshot_availability(self.session, run.snapshot_id)
+        revision_cache: dict[str, RevisionAvailability | None] = {}
+        event_availabilities = {
+            event.id: self._event_availability(event, revision_cache)
+            for event in events
+        }
+        goal_availabilities = {
+            goal.id: self._goal_availability(goal, source_avail)
+            for goal in goals
+        }
+        object_availabilities = {
+            item.id: self._object_availability(
+                item,
+                events_by_object[item.id],
+                event_availabilities,
+                revision_cache,
+            )
+            for item in objects
+        }
+        identity_scope = self._semantic_identity_scope(
+            run,
+            source_avail,
+            objects=objects,
+            events=events,
+        )
+        return self._temporal_scope(
+            run,
+            source_avail,
+            identity_scope,
+            object_availabilities,
+            event_availabilities,
+            goal_availabilities,
+        )
+
+    def _semantic_identity_scope(
+        self,
+        run: AnalysisRun,
+        source_avail: Any,
+        *,
+        objects: list[OutcomeObject],
+        events: list[OutcomeEvent],
+    ) -> dict[str, Any]:
+        identity_run_id = run.configuration.get("semantic_identity_run_id")
+        if not identity_run_id:
+            return {
+                "availability_status": UNKNOWN,
+                "available_at": None,
+                "reason": "semantic_identity_run_missing",
+            }
+        identity_run = self.session.get(AnalysisRun, str(identity_run_id))
+        if (
+            identity_run is None
+            or identity_run.run_type != "semantic-identity"
+            or identity_run.snapshot_id != run.snapshot_id
+        ):
+            return {
+                "availability_status": UNKNOWN,
+                "available_at": None,
+                "reason": "semantic_identity_scope_mismatch",
+            }
+        base_scope = identity_run.configuration.get("temporal_scope")
+        if isinstance(base_scope, dict):
+            base_status = base_scope.get("availability_status")
+            base_available = self._optional_datetime(
+                base_scope.get("available_at") or base_scope.get("max_input_available_at")
+            )
+            if base_status != KNOWN or base_available is None:
+                return {
+                    "availability_status": UNKNOWN,
+                    "available_at": None,
+                    "reason": "semantic_identity_base_availability_unknown",
+                }
+        else:
+            if (
+                source_avail.input_availability_status != KNOWN
+                or source_avail.max_input_available_at is None
+            ):
+                return {
+                    "availability_status": UNKNOWN,
+                    "available_at": None,
+                    "reason": "source_revision_availability_unknown",
+                }
+            base_available = source_avail.max_input_available_at
+
+        # Bound consumed semantic-identity availability to the clusters actually referenced by
+        # this outcome run so unconsumed post-run semantic-identity reviews never drift its scope.
+        consumed_cluster_ids: set[str] = set()
+        for record in (*objects, *events):
+            endpoint = record.endpoint if isinstance(record.endpoint, dict) else {}
+            identity_ref = endpoint.get("identity_reference")
+            if isinstance(identity_ref, dict) and identity_ref.get("cluster_id"):
+                consumed_cluster_ids.add(str(identity_ref["cluster_id"]))
+
+        dependency_times: list[datetime] = [base_available]
+        if consumed_cluster_ids:
+            clusters = list(
+                self.session.scalars(
+                    select(PropositionCluster).where(
+                        PropositionCluster.run_id == identity_run.id,
+                        PropositionCluster.id.in_(sorted(consumed_cluster_ids)),
+                    )
+                )
+            )
+            cluster_ids_in_run = [c.id for c in clusters]
+            if cluster_ids_in_run:
+                memberships = list(
+                    self.session.scalars(
+                        select(PropositionClusterMembership).where(
+                            PropositionClusterMembership.cluster_id.in_(cluster_ids_in_run)
+                        )
+                    )
+                )
+                review_ids = sorted(
+                    {m.review_id for m in memberships if m.review_id is not None}
+                )
+                if review_ids:
+                    for review in self.session.scalars(
+                        select(SemanticIdentityReview).where(
+                            SemanticIdentityReview.id.in_(review_ids)
+                        )
+                    ):
+                        stamps = [
+                            t
+                            for t in (utc(review.reviewed_at), utc(review.created_at))
+                            if t is not None
+                        ]
+                        if stamps:
+                            dependency_times.append(max(stamps))
+        return {
+            "availability_status": KNOWN,
+            "available_at": max(dependency_times).isoformat(),
+            "consumed_cluster_count": len(consumed_cluster_ids),
+            "reason": None,
+        }
+
+    def _temporal_scope(
+        self,
+        run: AnalysisRun,
+        source_avail: Any,
+        identity_scope: dict[str, Any],
+        object_availabilities: dict[str, dict[str, Any]],
+        event_availabilities: dict[str, dict[str, Any]],
+        goal_availabilities: dict[str, dict[str, Any]],
+    ) -> dict[str, Any]:
+        computed_at = utc(run.completed_at or run.started_at or datetime.now(UTC))
+        assert computed_at is not None
+        scope = retrospective_fit_scope(
+            source_avail,
+            computed_at=computed_at,
+            fit_applicable=False,
+        )
+        unknown_reasons: list[str] = []
+        dependency_times: list[datetime] = []
+        dependencies_known = scope.get("input_availability_status") == KNOWN
+        source_time = self._optional_datetime(scope.get("max_input_available_at"))
+        if dependencies_known and source_time is not None:
+            dependency_times.append(source_time)
+        elif not dependencies_known:
+            unknown_reasons.append("source_revision_availability_unknown")
+
+        identity_available_at = self._optional_datetime(identity_scope.get("available_at"))
+        if identity_scope.get("availability_status") == KNOWN and identity_available_at is not None:
+            dependency_times.append(identity_available_at)
+        else:
+            dependencies_known = False
+            unknown_reasons.append(
+                str(identity_scope.get("reason") or "semantic_identity_availability_unknown")
+            )
+
+        max_event_at: datetime | None = None
+        for item in event_availabilities.values():
+            if item.get("availability_status") != KNOWN:
+                dependencies_known = False
+                unknown_reasons.append(
+                    str(item.get("reason") or "outcome_event_availability_unknown")
+                )
+            else:
+                ev_time = self._optional_datetime(item.get("available_at"))
+                if ev_time is not None:
+                    dependency_times.append(ev_time)
+                    if max_event_at is None or ev_time > max_event_at:
+                        max_event_at = ev_time
+
+        max_goal_at: datetime | None = None
+        for item in goal_availabilities.values():
+            if item.get("availability_status") != KNOWN:
+                dependencies_known = False
+                unknown_reasons.append(
+                    str(item.get("reason") or "episode_goal_availability_unknown")
+                )
+            else:
+                goal_time = self._optional_datetime(item.get("available_at"))
+                if goal_time is not None:
+                    dependency_times.append(goal_time)
+                    if max_goal_at is None or goal_time > max_goal_at:
+                        max_goal_at = goal_time
+
+        max_object_at: datetime | None = None
+        for item in object_availabilities.values():
+            if item.get("availability_status") != KNOWN:
+                dependencies_known = False
+                unknown_reasons.append(
+                    str(item.get("reason") or "outcome_object_availability_unknown")
+                )
+            else:
+                obj_time = self._optional_datetime(item.get("available_at"))
+                if obj_time is not None:
+                    dependency_times.append(obj_time)
+                    if max_object_at is None or obj_time > max_object_at:
+                        max_object_at = obj_time
+
+        available_at = max(dependency_times) if dependencies_known and dependency_times else None
+        dedup_reasons = sorted(set(unknown_reasons))
+        return {
+            **scope,
+            "availability_status": KNOWN if available_at is not None else UNKNOWN,
+            "available_at": available_at.isoformat() if available_at else None,
+            "max_dependency_available_at": available_at.isoformat() if available_at else None,
+            "max_object_available_at": max_object_at.isoformat() if max_object_at else None,
+            "max_event_available_at": max_event_at.isoformat() if max_event_at else None,
+            "max_goal_available_at": max_goal_at.isoformat() if max_goal_at else None,
+            "semantic_identity_available_at": (
+                identity_available_at.isoformat() if identity_available_at else None
+            ),
+            "unknown_reasons": dedup_reasons,
+            "dependency_availability": {
+                "outcome_objects": len(object_availabilities),
+                "outcome_events": len(event_availabilities),
+                "episode_goals": len(goal_availabilities),
+                "all_known": dependencies_known and available_at is not None,
+            },
+            "predictive_eligible": False,
+            "predictive_reason": (
+                "outcome_history_materialized_from_retrospective_snapshot_and_live_reviews"
+            ),
         }
 
     @staticmethod

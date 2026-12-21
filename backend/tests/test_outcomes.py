@@ -684,3 +684,170 @@ def test_list_outcome_runs_enforces_corpus_isolation_and_404_on_unknown_corpus(
         assert client.get("/api/corpora/missing-corpus/outcomes/runs").status_code == 404
     finally:
         app.dependency_overrides.pop(get_session, None)
+
+
+def test_outcome_consumption_manifest_and_availability_propagation(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, service, run_id = _outcome_fixture(db_session, tmp_path)
+    initial = service.payload(corpus.id, run_id=run_id)
+
+    manifest_before = initial["consumption_manifest"]
+    assert manifest_before["schema"] == "hetaira.outcome-consumption.v1"
+    assert manifest_before["outcome_run_id"] == run_id
+    assert manifest_before["object_count"] == len(initial["objects"])
+    assert manifest_before["content_hash"]
+
+    scope_before = initial["temporal_scope"]
+    assert scope_before["mode"] == "RETROSPECTIVE_SNAPSHOT"
+    assert scope_before["availability_status"] == "KNOWN"
+    assert scope_before["available_at"] is not None
+    assert scope_before["predictive_eligible"] is False
+
+    target_obj = initial["objects"][0]
+    assert target_obj["availability"]["availability_status"] == "KNOWN"
+    assert target_obj["events"][0]["availability"]["availability_status"] == "KNOWN"
+
+    # Later human review for a past occurred_at must use review/observed time for available_at
+    service.append_event(
+        target_obj["id"],
+        status=initial["outcome_vocabulary"][target_obj["object_type"]][1],
+        reviewer="reviewer-close05",
+        occurred_at=datetime(2026, 1, 1, 9, 5, tzinfo=UTC),
+        evidence=[{"kind": "human_review_note", "text": "confirmed later"}],
+    )
+    after_event = service.payload(corpus.id, run_id=run_id)
+    assert after_event["consumption_manifest"]["content_hash"] != manifest_before["content_hash"]
+    assert after_event["consumption_manifest"]["event_count"] == manifest_before["event_count"] + 1
+
+    updated_obj = next(item for item in after_event["objects"] if item["id"] == target_obj["id"])
+    added_event = updated_obj["events"][-1]
+    assert added_event["availability"]["availability_status"] == "KNOWN"
+    assert datetime.fromisoformat(added_event["availability"]["available_at"]) >= (
+        datetime.fromisoformat(added_event["observed_at"]).replace(tzinfo=UTC)
+        if datetime.fromisoformat(added_event["observed_at"]).tzinfo is None
+        else datetime.fromisoformat(added_event["observed_at"])
+    )
+    assert datetime.fromisoformat(added_event["availability"]["available_at"]) > (
+        datetime.fromisoformat(added_event["occurred_at"]).replace(tzinfo=UTC)
+        if datetime.fromisoformat(added_event["occurred_at"]).tzinfo is None
+        else datetime.fromisoformat(added_event["occurred_at"])
+    )
+
+    # Unconsumed post-run semantic-identity DISPUTED review must NOT drift completed outcome scope
+    id_run_id = after_event["dependencies"]["semantic_identity_run_id"]
+    id_service = SemanticIdentityService(db_session)
+    id_payload = id_service.payload(corpus.id, run_id=id_run_id)
+    if id_payload["candidate_pairs"]:
+        scope_at_before = after_event["temporal_scope"]["available_at"]
+        id_service.review_candidate(
+            id_payload["candidate_pairs"][0]["id"],
+            reviewer="post-run-reviewer",
+            decision="DISPUTED",
+        )
+        after_unconsumed_review = service.payload(corpus.id, run_id=run_id)
+        assert after_unconsumed_review["temporal_scope"]["available_at"] == scope_at_before
+
+    # Object-level review.reviewed_at newer than events advances top-level temporal_scope
+    from prometheus_observatory.models import AnalysisRun, OutcomeObject, new_id
+
+    existing_obj = db_session.get(OutcomeObject, target_obj["id"])
+    assert existing_obj is not None
+    future_review = "2030-01-01T00:00:00+00:00"
+    db_session.add(
+        OutcomeObject(
+            id=new_id(),
+            corpus_id=existing_obj.corpus_id,
+            snapshot_id=existing_obj.snapshot_id,
+            discovery_run_id=existing_obj.discovery_run_id,
+            semantic_identity_run_id=existing_obj.semantic_identity_run_id,
+            segmentation_run_id=existing_obj.segmentation_run_id,
+            episode_id=existing_obj.episode_id,
+            object_type="QUESTION",
+            source_message_id=existing_obj.source_message_id,
+            source_revision_id=existing_obj.source_revision_id,
+            source_annotation_id=None,
+            source_start_codepoint=existing_obj.source_start_codepoint,
+            source_end_codepoint=existing_obj.source_end_codepoint,
+            exact_text=existing_obj.exact_text,
+            exact_text_hash=existing_obj.exact_text_hash,
+            endpoint=existing_obj.endpoint,
+            producer="fixture",
+            discovery_basis="HUMAN_DECLARED_OUTCOME",
+            record_status="HUMAN_DECLARED",
+            review={"state": "CONFIRMED", "reviewer": "r-future", "reviewed_at": future_review},
+            evidence=[],
+            alternatives=[],
+            content_hash="f" * 64,
+        )
+    )
+    db_session.commit()
+    after_obj_review = service.payload(corpus.id, run_id=run_id)
+    assert after_obj_review["temporal_scope"]["available_at"] == future_review
+    assert after_obj_review["temporal_scope"]["max_object_available_at"] == future_review
+
+    # Append an episode goal and confirm consumption manifest hash changes again
+    service.append_episode_goal(
+        target_obj["episode_id"],
+        goal="planning",
+        action="ADD",
+        basis="HUMAN_DECLARED",
+        reviewer="reviewer-close05",
+        occurred_at=datetime(2026, 1, 1, 9, 1, tzinfo=UTC),
+    )
+    after_goal = service.payload(corpus.id, run_id=run_id)
+    assert (
+        after_goal["consumption_manifest"]["content_hash"]
+        != after_event["consumption_manifest"]["content_hash"]
+    )
+    assert after_goal["consumption_manifest"]["episode_goal_count"] == (
+        after_event["consumption_manifest"]["episode_goal_count"] + 1
+    )
+    assert after_goal["episode_goals"][-1]["availability"]["availability_status"] == "KNOWN"
+
+    # Unknown source edit availability (WhatsApp export) must propagate UNKNOWN honestly
+    wa_corpus = Corpus(name="WhatsApp outcomes", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(wa_corpus)
+    db_session.commit()
+    wa_path = tmp_path / "whatsapp-outcomes.txt"
+    wa_path.write_text(
+        "[01/01/2026, 09:00] Anna: Нужен план на завтра?\n"
+        "[01/01/2026, 09:02] Boris: Предлагаю утвердить план.\n",
+        encoding="utf-8",
+    )
+    with wa_path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "wa-objects").put_stream(source)
+    ImportService(db_session).import_object(
+        wa_corpus, stored, wa_path.name, "text/plain", "whatsapp"
+    )
+    wa_foundation = DeterministicAnalyzer(db_session).analyze(wa_corpus.id)
+    wa_identity = SemanticIdentityService(db_session).create(wa_corpus.id)
+    wa_outcome_run = OutcomeService(db_session).create(
+        wa_corpus.id,
+        foundation_run_id=wa_foundation.id,
+        semantic_identity_run_id=wa_identity.id,
+    )
+    wa_payload = OutcomeService(db_session).payload(wa_corpus.id, run_id=wa_outcome_run.id)
+    assert wa_payload["temporal_scope"]["availability_status"] == "UNKNOWN"
+    assert wa_payload["temporal_scope"]["available_at"] is None
+    assert "source_revision_availability_unknown" in wa_payload["temporal_scope"]["unknown_reasons"]
+    assert (
+        "source_revision_availability_unknown"
+        in wa_payload["validity_report"]["unavailable_reasons"]
+    )
+    assert wa_payload["objects"]
+    assert wa_payload["objects"][0]["availability"]["availability_status"] == "UNKNOWN"
+
+    # Foreign segmentation_run_id must never leak EpisodeGoal rows into manifest OR payload
+    wa_run = db_session.get(AnalysisRun, wa_outcome_run.id)
+    assert wa_run is not None
+    foreign_seg = after_goal["dependencies"]["segmentation_run_id"]
+    wa_run.configuration = {**wa_run.configuration, "segmentation_run_id": foreign_seg}
+    db_session.commit()
+    isolated_manifest = OutcomeService(db_session).consumption_manifest_for_run(wa_run)
+    assert isolated_manifest["episode_goal_count"] == 0
+    isolated_payload = OutcomeService(db_session).payload(wa_corpus.id, run_id=wa_run.id)
+    assert isolated_payload["episode_goals"] == []
+    assert isolated_payload["active_episode_goals"] == {}
+    assert isolated_payload["temporal_scope"]["dependency_availability"]["episode_goals"] == 0
