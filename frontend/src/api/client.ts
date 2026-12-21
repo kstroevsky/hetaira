@@ -8,6 +8,9 @@ import type {
   ArchiveSearchRequest,
   ArchiveSearchResponse,
   ArchiveSearchTraceSummary,
+  BlindReferenceQueueItem,
+  CapabilityInventory,
+  ChronologicalEvaluationManifestItem,
   ComparisonArtifactRead,
   ComparisonCreatePayload,
   ContinuingThreadCreatePayload,
@@ -54,13 +57,17 @@ import type {
   RecoveryLabTemplate,
   RecoveryReport,
   RecoveryThresholdSpec,
+  ReferenceAcquisitionManifest,
+  ReferenceDriftProtocolItem,
   RelationshipPairAtlas,
   RelationshipPairsResponse,
+  Run,
   SavedInvestigationDiff,
   SavedInvestigationRead,
   SavedInvestigationRefreshResponse,
   ScopedSource,
   SpecificationFamily,
+  SplitUnitPolicy,
   Workspace,
 } from './types'
 
@@ -1497,4 +1504,148 @@ export async function createInterpretation(
     },
   )
   return parseJsonOrConflict(response)
+}
+
+export function fetchCapabilities(): Promise<CapabilityInventory> {
+  return request('/api/capabilities')
+}
+
+export function fetchSnapshotRuns(snapshotId: string): Promise<Run[]> {
+  return request(`/api/runs?snapshot_id=${encodeURIComponent(snapshotId)}`)
+}
+
+export function fetchSplitUnitPolicies(annotationSetId: string): Promise<SplitUnitPolicy[]> {
+  return request(`/api/annotation-sets/${encodeURIComponent(annotationSetId)}/split-unit-policies`)
+}
+
+export function snapshotInheritedSplitUnitPolicies(
+  annotationSetId: string,
+): Promise<SplitUnitPolicy[]> {
+  return request(
+    `/api/annotation-sets/${encodeURIComponent(annotationSetId)}/split-unit-policies/inherited-snapshot`,
+    { method: 'POST' },
+  )
+}
+
+export function fetchReferenceAcquisitionManifests(
+  annotationSetId: string,
+): Promise<ReferenceAcquisitionManifest[]> {
+  return request(
+    `/api/annotation-sets/${encodeURIComponent(annotationSetId)}/acquisition-manifests`,
+  )
+}
+
+export function createFrozenTestManifest(
+  annotationSetId: string,
+): Promise<ReferenceAcquisitionManifest> {
+  return request(
+    `/api/annotation-sets/${encodeURIComponent(annotationSetId)}/frozen-test-manifest`,
+    { method: 'POST' },
+  )
+}
+
+export function fetchNextAcquisitionBlindItem(
+  manifestId: string,
+  annotator: string,
+): Promise<BlindReferenceQueueItem | null> {
+  return request(
+    `/api/reference-acquisition-manifests/${encodeURIComponent(manifestId)}/blind-queue/next?annotator=${encodeURIComponent(annotator)}`,
+  )
+}
+
+export function fetchReferenceDriftProtocols(
+  annotationSetId: string,
+): Promise<ReferenceDriftProtocolItem[]> {
+  return request(
+    `/api/annotation-sets/${encodeURIComponent(annotationSetId)}/reference-drift-protocols`,
+  )
+}
+
+export function createReferenceDriftProtocol(
+  annotationSetId: string,
+  payload: {
+    original_slot: 'A' | 'B' | 'FINAL'
+    sample_size: number
+    seed: string
+    washout_period_seconds: number
+    cadence_seconds: number
+    first_repeat_after: string
+    repeated_codebook_key?: string | null
+    repeated_codebook_version?: string | null
+  },
+): Promise<ReferenceDriftProtocolItem> {
+  return request(
+    `/api/annotation-sets/${encodeURIComponent(annotationSetId)}/reference-drift-protocols`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export function advanceReferenceDriftProtocol(
+  protocolId: string,
+): Promise<Record<string, unknown>> {
+  return request(
+    `/api/reference-drift-protocols/${encodeURIComponent(protocolId)}/advance`,
+    { method: 'POST' },
+  )
+}
+
+export function recordMissedReferenceDriftChecks(
+  protocolId: string,
+): Promise<{ created: number; check_ids: string[]; eligibility_status: string | null }> {
+  return request(
+    `/api/reference-drift-protocols/${encodeURIComponent(protocolId)}/missed-checks`,
+    { method: 'POST' },
+  )
+}
+
+export function fetchNextBlindReferenceItem(
+  annotationSetId: string,
+  annotator: string,
+): Promise<BlindReferenceQueueItem | null> {
+  return request(
+    `/api/annotation-sets/${encodeURIComponent(annotationSetId)}/blind-queue/next?annotator=${encodeURIComponent(annotator)}`,
+  )
+}
+
+export function fetchChronologicalManifests(
+  annotationSetId: string,
+): Promise<ChronologicalEvaluationManifestItem[]> {
+  return request(
+    `/api/annotation-sets/${encodeURIComponent(annotationSetId)}/chronological-manifests`,
+  )
+}
+
+export function createChronologicalManifest(
+  annotationSetId: string,
+  analysisRunId: string,
+  payload: {
+    split_policy_ids: string[]
+    slices: Array<{ key: string; start_at: string; end_at: string }>
+    minimum_support: Record<string, unknown>
+    evaluation_splits: Array<'train' | 'development' | 'test'>
+    uncertainty_procedure: Record<string, unknown>
+    operating_policy?: Record<string, unknown>
+  },
+): Promise<ChronologicalEvaluationManifestItem> {
+  return request(
+    `/api/annotation-sets/${encodeURIComponent(annotationSetId)}/evaluations/${encodeURIComponent(analysisRunId)}/chronological-manifests`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export function evaluateChronologicalManifest(
+  manifestId: string,
+): Promise<Record<string, unknown>> {
+  return request(
+    `/api/chronological-evaluation-manifests/${encodeURIComponent(manifestId)}/evaluate`,
+    { method: 'POST' },
+  )
 }

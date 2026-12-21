@@ -20,7 +20,11 @@ from .analyzer import DeterministicAnalyzer
 from .annotation_workbench import AnnotationWorkbenchService
 from .archive_search import ArchiveSearchRestartRequired, ArchiveSearchService
 from .atlas import AtlasService
-from .capabilities import CapabilityInventory, capability_inventory
+from .capabilities import (
+    CapabilityInventory,
+    capability_inventory,
+    capability_verification_summary,
+)
 from .config import get_settings
 from .conversation_graph import ConversationGraphService
 from .database import get_session
@@ -50,11 +54,13 @@ from .models import (
     AnalyticalArtifact,
     AnnotationSet,
     ChronologicalEvaluationManifest,
+    ChronologicalEvaluationResult,
     CodebookArtifact,
     CodebookRelease,
     Corpus,
     CorpusSnapshot,
     ImportRun,
+    PopulationManifest,
     ReferenceDriftProtocol,
     ReferencePromotionManifest,
     RetrievalTrace,
@@ -72,7 +78,11 @@ from .populations import PopulationManifestService
 from .portraits import PortraitService
 from .reasoning_graph import ReasoningGraphService
 from .recovery_lab import RecoveryLabService
-from .reference_acquisition import ReferenceAcquisitionService
+from .reference_acquisition import (
+    ACTIVE_LEARNING_SELECTOR,
+    FROZEN_TEST_SELECTOR,
+    ReferenceAcquisitionService,
+)
 from .reference_validity import ReferenceValidityService
 from .replay import ExecutionReplayService
 from .research_planner import AnalysisPlan, BoundedPlannerRuntime
@@ -229,6 +239,11 @@ def health() -> dict:
 @router.get("/capabilities", response_model=CapabilityInventory)
 def get_capabilities() -> CapabilityInventory:
     return capability_inventory()
+
+
+@router.get("/capabilities/summary")
+def get_capabilities_summary() -> dict:
+    return capability_verification_summary(capability_inventory())
 
 
 @router.get("/recovery-lab/templates")
@@ -678,6 +693,50 @@ def get_population_exclusions(
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+
+
+def _visible_annotation_set_or_404(
+    session: Session, annotation_set_id: str
+) -> AnnotationSet:
+    annotation_set = session.get(AnnotationSet, annotation_set_id)
+    if annotation_set is None:
+        raise HTTPException(404, "annotation set not found")
+    raw_sampling = annotation_set.sampling_spec
+    sampling = raw_sampling if isinstance(raw_sampling, dict) else {}
+    if sampling.get("hidden_from_reference_listing"):
+        raise HTTPException(404, "annotation set not found")
+    return annotation_set
+
+
+@router.get("/annotation-sets/{annotation_set_id}/acquisition-manifests")
+def list_reference_acquisition_manifests(
+    annotation_set_id: str,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    annotation_set = _visible_annotation_set_or_404(session, annotation_set_id)
+    service = ReferenceAcquisitionService(
+        session, ContentAddressedStore(get_settings().object_store)
+    )
+    manifests = list(
+        session.scalars(
+            select(PopulationManifest)
+            .where(
+                PopulationManifest.snapshot_id == annotation_set.snapshot_id,
+                PopulationManifest.selector.in_(
+                    (ACTIVE_LEARNING_SELECTOR, FROZEN_TEST_SELECTOR)
+                ),
+            )
+            .order_by(PopulationManifest.created_at.desc(), PopulationManifest.id.desc())
+        )
+    )
+    results: list[dict] = []
+    for manifest in manifests:
+        lineage = manifest.source_lineage if isinstance(manifest.source_lineage, dict) else {}
+        raw_metadata = lineage.get("selector_metadata")
+        metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+        if metadata.get("source_annotation_set_id") == annotation_set.id:
+            results.append(service.payload(manifest.id))
+    return results
 
 
 @router.post(
@@ -2323,8 +2382,18 @@ def get_workspace(
 
 
 @router.get("/runs", response_model=list[RunRead])
-def list_runs(session: Session = Depends(get_session)) -> list[AnalysisRun]:
-    return list(session.scalars(select(AnalysisRun).order_by(AnalysisRun.created_at.desc())))
+def list_runs(
+    snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> list[AnalysisRun]:
+    statement = (
+        select(AnalysisRun)
+        .where(AnalysisRun.run_type != "reference-drift-repeat")
+        .order_by(AnalysisRun.created_at.desc())
+    )
+    if snapshot_id is not None:
+        statement = statement.where(AnalysisRun.snapshot_id == snapshot_id)
+    return list(session.scalars(statement))
 
 
 @router.get("/codebooks")
@@ -2545,6 +2614,32 @@ def annotation_set_statistics(
         return AnnotationWorkbenchService(session).statistics(annotation_set_id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+
+
+@router.get("/annotation-sets/{annotation_set_id}/reference-drift-protocols")
+def list_reference_drift_protocols(
+    annotation_set_id: str,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    _visible_annotation_set_or_404(session, annotation_set_id)
+    workbench = AnnotationWorkbenchService(session)
+    protocols = list(
+        session.scalars(
+            select(ReferenceDriftProtocol)
+            .where(ReferenceDriftProtocol.source_annotation_set_id == annotation_set_id)
+            .order_by(
+                ReferenceDriftProtocol.created_at.desc(),
+                ReferenceDriftProtocol.id.desc(),
+            )
+        )
+    )
+    return [
+        {
+            **_reference_drift_protocol_response(protocol).model_dump(mode="json"),
+            "summary": workbench.reference_drift_summary(protocol.id),
+        }
+        for protocol in protocols
+    ]
 
 
 @router.post(
@@ -2834,6 +2929,53 @@ def evaluate_analysis_run(
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+
+
+@router.get("/annotation-sets/{annotation_set_id}/chronological-manifests")
+def list_chronological_manifests(
+    annotation_set_id: str,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    _visible_annotation_set_or_404(session, annotation_set_id)
+    manifests = list(
+        session.scalars(
+            select(ChronologicalEvaluationManifest)
+            .where(ChronologicalEvaluationManifest.annotation_set_id == annotation_set_id)
+            .order_by(
+                ChronologicalEvaluationManifest.created_at.desc(),
+                ChronologicalEvaluationManifest.id.desc(),
+            )
+        )
+    )
+    manifest_ids = [manifest.id for manifest in manifests]
+    results_by_manifest: dict[str, ChronologicalEvaluationResult] = {}
+    if manifest_ids:
+        for result in session.scalars(
+            select(ChronologicalEvaluationResult).where(
+                ChronologicalEvaluationResult.manifest_id.in_(manifest_ids)
+            )
+        ):
+            results_by_manifest[result.manifest_id] = result
+    payloads: list[dict] = []
+    for manifest in manifests:
+        evaluated = results_by_manifest.get(manifest.id)
+        payloads.append(
+            {
+                **ChronologicalEvaluationManifestRead.model_validate(manifest).model_dump(
+                    mode="json"
+                ),
+                "latest_result": (
+                    {
+                        "id": evaluated.id,
+                        "content_hash": evaluated.content_hash,
+                        "report": evaluated.report,
+                    }
+                    if evaluated is not None
+                    else None
+                ),
+            }
+        )
+    return payloads
 
 
 @router.post(

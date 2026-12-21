@@ -19,6 +19,7 @@ import type { JudgmentAnnotationDraft } from '../api/types'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { AnnotationDesk } from './AnnotationDesk'
 import { MethodTip } from './MethodTip'
+import { ReferenceReliabilityPanel } from './ReferenceReliabilityPanel'
 type AnnotationWorkbenchProps = {
   corpusId: string
 }
@@ -399,6 +400,13 @@ export function AnnotationWorkbench({ corpusId }: AnnotationWorkbenchProps) {
       onReview={(annotationId, decision) => review.mutate({ annotationId, decision })}
       onFreeze={() => freeze.mutate()}
       />
+      {activeSet ? (
+        <ReferenceReliabilityPanel
+          key={activeSet.id}
+          annotationSet={activeSet}
+          annotator={annotator}
+        />
+      ) : null}
     </div>
   )
 }

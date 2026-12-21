@@ -54,6 +54,7 @@ const methodItems = [
   { label: 'Сети', icon: Network },
   { label: 'Статистика', icon: Calculator },
   { label: 'Надёжность', icon: ShieldCheck },
+  { label: 'Возможности', icon: ListChecks },
   { label: 'Эксперименты', icon: TestTubeDiagonal },
   { label: 'Измерения', icon: BarChart3 },
   { label: 'Гипотезы', icon: FlaskConical },

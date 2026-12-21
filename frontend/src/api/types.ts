@@ -73,6 +73,7 @@ export type Microscope = {
 
 export type Run = {
   id: string
+  snapshot_id?: string | null
   run_type: string
   status: string
   progress: number
@@ -4026,4 +4027,252 @@ export type ParticipantIdentityCorrectionResult = {
     created_at: string
   }
   affected_placement_count: number
+}
+
+export type CapabilityRecord = {
+  id: string
+  parent_id: string | null
+  canonical_requirement_id: string
+  ledger_role: string
+  source_reference: string
+  audit_ids: string[]
+  intended_behavior: string
+  implementation_evidence: string[]
+  implementation_commit: string | null
+  uncommitted_evidence_digest?: string | null
+  tests: string[]
+  producer: string
+  configuration: string
+  dependencies: string[]
+  tranche: string
+  implementation_chronology: string | null
+  counts_as_current_obligation: boolean
+  superseded_by: string | null
+  disposition: 'active' | 'deferred' | 'superseded'
+  deferral_reason: string | null
+  unlock_condition: string | null
+  implementation_state: 'PLANNED' | 'PARTIAL' | 'IMPLEMENTED'
+  method_role: 'BASELINE' | 'CHALLENGER' | 'PRODUCTION'
+  evaluation_state: 'UNEVALUATED' | 'REFERENCE_EVALUATED' | 'VALIDATED'
+  promotion_state: 'PROVISIONAL' | 'PROMOTED' | 'RETIRED'
+  contract_state: 'UNSPECIFIED' | 'CONTRACT_DEFINED'
+}
+
+export type CapabilityDenominators = {
+  source_area_breadth: {
+    total_parent_areas: number
+    areas_with_active_children: number
+    note: string
+  }
+  active_continuation_obligations: {
+    total: number
+    represented: number
+    implemented: number
+  }
+  active_capability_children: {
+    total: number
+    current_obligation_children: number
+    historical_stage_records: number
+  }
+  scientific_maturity: {
+    total_current_children: number
+    unevaluated: number
+    reference_evaluated: number
+    validated: number
+    provisional: number
+    promoted: number
+    retired: number
+  }
+  deferred_obligations: {
+    total: number
+    deferred_challengers: number
+    deferred_guardrails: number
+  }
+  tranche_counts: Record<string, number>
+  audit_coverage: {
+    total_canonical_audits: number
+    mapped_audits: number
+  }
+}
+
+export type CapabilityInventory = {
+  schema_version: string
+  projection_version: string
+  parent_ids: string[]
+  children: CapabilityRecord[]
+  deferred_children: CapabilityRecord[]
+  counts: Record<string, Record<string, number>>
+  denominators: CapabilityDenominators
+}
+
+export type SplitUnitPolicy = {
+  id: string
+  annotation_set_id: string
+  task: string
+  policy_version: string
+  generalization_target: string
+  independence_unit: string
+  grouping_keys: string[]
+  connected_groups: Array<Record<string, unknown>>
+  group_to_split: Record<string, string>
+  source_versions: Record<string, unknown>
+  identity_versions: Record<string, unknown>
+  claim_scope: string
+  limitation: string | null
+  manifest_hash: string
+  frozen_at: string
+}
+
+export type ReferenceAcquisitionManifest = {
+  id: string
+  snapshot_id: string
+  selector: string
+  selector_version: string
+  population_count: number
+  exclusion_count: number
+  population_hash: string
+  source_lineage: {
+    selector_metadata?: {
+      artifact_kind?: string
+      manifest_role?: string
+      selection_mode?: string
+      source_annotation_set_id?: string
+      selection_independence?: string
+      annotator_payload_policy?: string
+      signal_names?: string[]
+    }
+    [key: string]: unknown
+  }
+  created_at?: string
+}
+
+export type BlindReferenceQueueItem = {
+  unit_id: string
+  slot?: string
+  blind?: boolean
+  anchor_message_id?: string
+  anchor_revision_id?: string
+  anchor_conversation_id?: string
+  episode_id?: string | null
+  episode_size?: number
+  messages?: Array<{
+    message_id: string
+    revision_id?: string
+    sender_name?: string
+    text: string
+    labelable?: boolean
+    context_role?: string
+  }>
+  judgments?: Array<{
+    task: string
+    slot?: string
+    status: string
+  }>
+  [key: string]: unknown
+}
+
+export type ReferenceDriftStability = {
+  eligible_repeated_units: number
+  eligible_repeated_judgments: number
+  exact_matches: number
+  exact_stability: number | null
+  endpoint_comparable: number
+  endpoint_matches: number
+  endpoint_stability: number | null
+}
+
+export type ReferenceDriftSummary = {
+  schema?: string
+  protocol_id?: string
+  source_annotation_set_id?: string
+  sentinel_units?: number
+  eligible_repeated_units?: number
+  eligible_checks?: number
+  ineligible_checks?: number
+  incomplete_checks?: number
+  within_annotator_within_codebook?: ReferenceDriftStability
+  within_annotator_before_after_codebook_revision?: ReferenceDriftStability
+  reviewer_changed?: {
+    count: number
+    pooled_with_intra_rater_stability: boolean
+  }
+  counts_as_second_independent_human?: boolean
+  counts_as_extra_gold?: boolean
+  counts_as_scientific_validation?: boolean
+  [key: string]: unknown
+}
+
+export type ReferenceDriftProtocolItem = {
+  id: string
+  source_annotation_set_id: string
+  original_codebook: string
+  repeated_codebook: string
+  washout_period_seconds: number
+  cadence_seconds: number
+  first_repeat_after: string
+  sentinel_unit_count: number
+  manifest_hash: string
+  frozen_at: string
+  summary?: ReferenceDriftSummary
+}
+
+export type ChronologicalSupportFailure = {
+  dimension: string
+  observed: number
+  minimum: number
+  task?: string
+  class?: string
+}
+
+export type ChronologicalSliceReport = {
+  slice: {
+    key: string
+    start_at?: string
+    end_at?: string
+  }
+  evidence_status: string
+  support?: {
+    sufficient: boolean
+    failures: ChronologicalSupportFailure[]
+    rules?: Record<string, unknown>
+    unsupported_results_remain_visible?: boolean
+  }
+  metrics?: {
+    sample_units?: number
+    task_macro_f1?: number | null
+    micro_f1?: number | null
+    span_exact_match?: number | null
+    span_overlap_f1?: number | null
+    [key: string]: unknown
+  }
+  composition?: Record<string, unknown>
+  composition_change_from_previous_slice?: Record<string, unknown>
+  [key: string]: unknown
+}
+
+export type ChronologicalEvaluationManifestItem = {
+  id: string
+  annotation_set_id: string
+  analysis_run_id: string
+  evaluation_version: string
+  split_policy_ids: string[]
+  producer_identity: Record<string, unknown>
+  producer_hash: string
+  codebook_identity: Record<string, unknown>
+  slice_spec: Array<{ key: string; start_at: string; end_at: string }>
+  minimum_support: Record<string, unknown>
+  operating_policy: Record<string, unknown>
+  manifest_hash: string
+  frozen_at: string
+  latest_result?: null | {
+    id: string
+    content_hash: string
+    report: {
+      aggregate_holdout?: Record<string, unknown>
+      chronological_slices?: ChronologicalSliceReport[]
+      reference_and_codebook_drift?: Record<string, unknown>
+      interpretation?: Record<string, unknown>
+      [key: string]: unknown
+    }
+  }
 }

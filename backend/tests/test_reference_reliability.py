@@ -1135,3 +1135,191 @@ def test_reference_reliability_api_contract_exposes_typed_frozen_inputs() -> Non
         "chronological-manifests"
     ) in paths
     assert "/api/chronological-evaluation-manifests/{manifest_id}/evaluate" in paths
+    assert "/api/annotation-sets/{annotation_set_id}/acquisition-manifests" in paths
+    assert "/api/annotation-sets/{annotation_set_id}/reference-drift-protocols" in paths
+    assert "/api/annotation-sets/{annotation_set_id}/chronological-manifests" in paths
+
+
+def test_reference_list_endpoints_enforce_annotation_set_isolation_and_blind_safety(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from prometheus_observatory.config import get_settings
+    from prometheus_observatory.database import get_session
+    from prometheus_observatory.main import app
+    from prometheus_observatory.reference_acquisition import ReferenceAcquisitionService
+
+    get_settings().object_store = tmp_path / "ref-list-objects"
+    service = AnnotationWorkbenchService(db_session)
+    set_a = _reference_set(
+        db_session,
+        tmp_path,
+        name="ref-list-a",
+        target_size=2,
+    )
+    set_b = _reference_set(
+        db_session,
+        tmp_path,
+        name="ref-list-b",
+        target_size=2,
+    )
+    units_a = list(
+        db_session.scalars(
+            select(AnnotationUnit)
+            .where(AnnotationUnit.annotation_set_id == set_a.id)
+            .order_by(AnnotationUnit.ordinal)
+        )
+    )
+    units_a[0].group_id = "grp-train"
+    units_a[0].split = "train"
+    units_a[-1].group_id = "grp-test"
+    units_a[-1].split = "test"
+    db_session.commit()
+    _complete_and_freeze(service, set_a.id, independent_annotator="annotator-a")
+    _complete_and_freeze(service, set_b.id, independent_annotator="annotator-b")
+
+    policies_a = service.snapshot_inherited_split_unit_policies(set_a.id)
+    service.snapshot_inherited_split_unit_policies(set_b.id)
+
+    # Create acquisition frozen-test manifest on set_a
+    acq = ReferenceAcquisitionService(
+        db_session, ContentAddressedStore(get_settings().object_store)
+    )
+    frozen_test_a = acq.create_frozen_test_manifest(set_a.id)
+
+    # Create drift protocol on set_a
+    protocol_a = service.create_reference_drift_protocol(
+        set_a.id,
+        original_slot="A",
+        sample_size=1,
+        seed="list-endpoint-seed",
+        washout_period_seconds=3600,
+        cadence_seconds=7200,
+        first_repeat_after=datetime.now(UTC) + timedelta(hours=2),
+    )
+
+    # Create & evaluate chronological manifest on set_a
+    run_a = AnalysisRun(
+        snapshot_id=set_a.snapshot_id,
+        run_type="deterministic-foundation",
+        status="completed",
+        progress=1.0,
+        configuration={"producer": "foundation-test@0.1.0"},
+        started_at=datetime.now(UTC),
+        completed_at=datetime.now(UTC),
+    )
+    db_session.add(run_a)
+    db_session.commit()
+    chrono_a = create_chronological_evaluation_manifest(
+        db_session,
+        set_a.id,
+        run_a.id,
+        split_policy_ids=[policy.id for policy in policies_a],
+        slices=[
+            {
+                "key": "2024-all",
+                "start_at": datetime(2020, 1, 1, tzinfo=UTC),
+                "end_at": datetime(2030, 1, 1, tzinfo=UTC),
+            }
+        ],
+        minimum_support={"sample_units": 1},
+        evaluation_splits=["test"],
+        uncertainty_procedure=CHRONOLOGICAL_UNCERTAINTY,
+        operating_policy={"fixed_threshold": True},
+    )
+    evaluate_chronological_manifest(db_session, chrono_a.id)
+
+    def _override_session():
+        yield db_session
+
+    app.dependency_overrides[get_session] = _override_session
+    try:
+        client = TestClient(app)
+        # 404 on unknown annotation set
+        assert (
+            client.get("/api/annotation-sets/missing-set/acquisition-manifests").status_code == 404
+        )
+        assert (
+            client.get("/api/annotation-sets/missing-set/reference-drift-protocols").status_code
+            == 404
+        )
+        assert (
+            client.get("/api/annotation-sets/missing-set/chronological-manifests").status_code
+            == 404
+        )
+
+        # Set A sees its own artifacts; Set B sees ZERO of Set A's artifacts
+        acq_a = client.get(f"/api/annotation-sets/{set_a.id}/acquisition-manifests")
+        assert acq_a.status_code == 200
+        assert [item["id"] for item in acq_a.json()] == [frozen_test_a.id]
+        assert client.get(f"/api/annotation-sets/{set_b.id}/acquisition-manifests").json() == []
+
+        drift_a = client.get(f"/api/annotation-sets/{set_a.id}/reference-drift-protocols")
+        assert drift_a.status_code == 200
+        drift_items = drift_a.json()
+        assert len(drift_items) == 1
+        assert drift_items[0]["id"] == protocol_a.id
+        assert "summary" in drift_items[0]
+        assert (
+            client.get(f"/api/annotation-sets/{set_b.id}/reference-drift-protocols").json() == []
+        )
+
+        chrono_resp_a = client.get(f"/api/annotation-sets/{set_a.id}/chronological-manifests")
+        assert chrono_resp_a.status_code == 200
+        chrono_items = chrono_resp_a.json()
+        assert len(chrono_items) == 1
+        assert chrono_items[0]["id"] == chrono_a.id
+        assert chrono_items[0]["latest_result"] is not None
+        assert "chronological_slices" in chrono_items[0]["latest_result"]["report"]
+        assert client.get(f"/api/annotation-sets/{set_b.id}/chronological-manifests").json() == []
+
+        # Snapshot-filtered /api/runs isolates set_a's snapshot and conceals blind repeat runs
+        runs_a = client.get(f"/api/runs?snapshot_id={set_a.snapshot_id}")
+        assert runs_a.status_code == 200
+        runs_payload = runs_a.json()
+        assert all(item["snapshot_id"] == set_a.snapshot_id for item in runs_payload)
+        assert all(item["run_type"] != "reference-drift-repeat" for item in runs_payload)
+        assert any(item["id"] == run_a.id for item in runs_payload)
+
+        # Hidden repeat annotation set IDs return 404 across all three list endpoints
+        repeat_set_id = protocol_a.repeat_annotation_set_id
+        assert (
+            client.get(f"/api/annotation-sets/{repeat_set_id}/acquisition-manifests").status_code
+            == 404
+        )
+        assert (
+            client.get(
+                f"/api/annotation-sets/{repeat_set_id}/reference-drift-protocols"
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get(f"/api/annotation-sets/{repeat_set_id}/chronological-manifests").status_code
+            == 404
+        )
+
+        # Nullable selector_metadata in PopulationManifest.source_lineage never causes HTTP 500
+        from prometheus_observatory.models import PopulationManifest
+
+        malformed_manifest = PopulationManifest(
+            snapshot_id=set_a.snapshot_id,
+            selector="reference_frozen_test",
+            selector_version="reference-acquisition-v1",
+            population_count=0,
+            exclusion_count=0,
+            population_hash="0" * 64,
+            membership_object_hash="1" * 64,
+            exclusion_object_hash="2" * 64,
+            resolved_dependency_runs={},
+            source_lineage={"selector_metadata": None},
+            content_hash="3" * 64,
+        )
+        db_session.add(malformed_manifest)
+        db_session.commit()
+        resilient_acq = client.get(f"/api/annotation-sets/{set_a.id}/acquisition-manifests")
+        assert resilient_acq.status_code == 200
+        assert [item["id"] for item in resilient_acq.json()] == [frozen_test_a.id]
+    finally:
+        app.dependency_overrides.clear()

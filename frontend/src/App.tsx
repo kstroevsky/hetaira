@@ -46,6 +46,7 @@ import {
 import { AnalysisMicroscope } from './components/AnalysisMicroscope'
 import { AnnotationWorkbench } from './components/AnnotationWorkbench'
 import { ArchiveSearchPanel } from './components/ArchiveSearchPanel'
+import { CapabilitiesWorkbench } from './components/CapabilitiesWorkbench'
 import { ConversationGraphWorkbench } from './components/ConversationGraphWorkbench'
 import { EvidenceChain } from './components/EvidenceChain'
 import { GroupPortraitPanel } from './components/GroupPortraitPanel'
@@ -1903,6 +1904,8 @@ function AppWorkspace() {
           <StatisticalSynthesisWorkbench corpusId={corpus.id} />
         ) : activeNav === 'Надёжность' ? (
           <RecoveryLabWorkbench corpusId={corpus.id} />
+        ) : activeNav === 'Возможности' ? (
+          <CapabilitiesWorkbench />
         ) : activeNav === 'Эксперименты' ? (
           <ExperimentalDynamicsWorkbench corpusId={corpus.id} />
         ) : (
