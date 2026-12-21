@@ -858,6 +858,29 @@ def test_postgres_group_and_bidirectional_participant_portraits(tmp_path: Path) 
             align_recv = pp_json["incoming_reception"]["expressed_alignment_received"]
             assert align_recv["available"] is False
 
+            # Slice 14 PG18 parity: SQL UNION list_pairs + lightweight get_pair_atlas +
+            # single-pass group portrait active_pairs_preview all agree identically!
+            rel_list = client.get(f"/api/corpora/{corpus.id}/relationships")
+            assert rel_list.status_code == 200, rel_list.text
+            rel_pairs = rel_list.json()["pairs"]
+            assert len(rel_pairs) == 2
+            assert len(gp_json["active_pairs_preview"]) == 2
+            assert {p["pair_key"] for p in gp_json["active_pairs_preview"]} == {
+                p["pair_key"] for p in rel_pairs
+            }
+
+            ab = client.get(
+                f"/api/corpora/{corpus.id}/relationships/{parts['Анна']}/{parts['Борис']}"
+            )
+            assert ab.status_code == 200, ab.text
+            ab_json = ab.json()
+            assert ab_json["engagement"]["total_directed_replies"] == 1
+            assert ab_json["engagement"]["episodes"][0]["excerpt"].startswith(
+                "Какие границы применимости"
+            )
+            assert len(ab_json["triad_episodes"]) == 1
+            assert ab_json["triad_episodes"][0]["third_participant_name"] == "Вера"
+
             cmp_resp = client.get(
                 f"/api/corpora/{corpus.id}/participants/{parts['Анна']}/compare",
                 params={"dimension": "purpose"},

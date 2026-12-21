@@ -1219,15 +1219,68 @@ class PortraitService:
             if item.get("subject_id"):
                 scoped_pair_claim_counts[item["subject_id"]] += 1
 
-        pairs_payload = atlas.list_pairs(corpus_id, snapshot_id=snapshot.id, limit=50)
-        pairs_preview = []
-        for pair in pairs_payload["pairs"]:
-            pkey = pair["pair_key"]
-            scoped_claims_cnt = scoped_pair_claim_counts.get(pkey, 0)
-            if pair["total_directed_replies"] == 0 and scoped_claims_cnt == 0:
+        # Compute snapshot-scoped pairs preview directly from already-loaded ctx["edges"]
+        # (eliminating a duplicate full-snapshot scan through AtlasService.list_pairs!).
+        part_by_id = ctx["part_by_id"]
+        pair_counts: dict[str, dict[str, int]] = defaultdict(
+            lambda: {"a_to_b": 0, "b_to_a": 0, "total": 0}
+        )
+        for src_id, tgt_id in ctx["edges"]:
+            src_part = msg_map[src_id][2]
+            tgt_part = msg_map[tgt_id][2]
+            if src_part is None or tgt_part is None or src_part.id == tgt_part.id:
                 continue
-            pairs_preview.append({**pair, "live_claim_count": scoped_claims_cnt})
-        pairs_preview = pairs_preview[:5]
+            pkey = canonical_pair_key(src_part.id, tgt_part.id)
+            a_id, _ = pkey.split(":")
+            if src_part.id == a_id:
+                pair_counts[pkey]["a_to_b"] += 1
+            else:
+                pair_counts[pkey]["b_to_a"] += 1
+            pair_counts[pkey]["total"] += 1
+
+        for pkey, cnt in scoped_pair_claim_counts.items():
+            if cnt > 0:
+                pair_counts.setdefault(pkey, {"a_to_b": 0, "b_to_a": 0, "total": 0})
+
+        ordered_pair_keys = sorted(
+            pair_counts.keys(),
+            key=lambda k: (-pair_counts[k]["total"], -scoped_pair_claim_counts.get(k, 0), k),
+        )
+        pairs_preview: list[dict[str, Any]] = []
+        for pkey in ordered_pair_keys:
+            counts = pair_counts[pkey]
+            scoped_claims_cnt = scoped_pair_claim_counts.get(pkey, 0)
+            if counts["total"] == 0 and scoped_claims_cnt == 0:
+                continue
+            parts = pkey.split(":")
+            if len(parts) != 2:
+                continue
+            a_id, b_id = parts
+            pa = part_by_id.get(a_id)
+            pb = part_by_id.get(b_id)
+            if pa is None or pb is None:
+                continue
+            pairs_preview.append(
+                {
+                    "pair_key": pkey,
+                    "participant_a": {
+                        "id": pa.id,
+                        "display_name": pa.display_name,
+                        "initials": _initials(pa.display_name),
+                    },
+                    "participant_b": {
+                        "id": pb.id,
+                        "display_name": pb.display_name,
+                        "initials": _initials(pb.display_name),
+                    },
+                    "a_to_b_replies": counts["a_to_b"],
+                    "b_to_a_replies": counts["b_to_a"],
+                    "total_directed_replies": counts["total"],
+                    "live_claim_count": scoped_claims_cnt,
+                }
+            )
+            if len(pairs_preview) >= 5:
+                break
 
         # 5. Deterministic Archive-Grounded Discovery Leads (never invented!)
         discovery_leads: list[dict[str, Any]] = []

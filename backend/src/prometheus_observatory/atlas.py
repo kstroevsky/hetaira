@@ -10,10 +10,11 @@ import hashlib
 import json
 import statistics
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, desc, func, select
+from sqlalchemy import and_, desc, func, select, union
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
@@ -34,6 +35,7 @@ from .models import (
     Corpus,
     CorpusSnapshot,
     DiscourseRelation,
+    InterpretationPlacement,
     Message,
     MessageRevision,
     Participant,
@@ -162,6 +164,23 @@ def _sender_identity_status(message: Message, participant: Participant | None) -
     if participant is not None and message.sender_id is not None:
         return "resolved"
     return "unresolved"
+
+
+@dataclass(frozen=True, slots=True)
+class _AtlasPart:
+    id: str
+    display_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class _AtlasTurnMeta:
+    id: str
+    conversation_id: str
+    external_id: str
+    sent_at: datetime
+    reply_to_external_id: str | None
+    sender_id: str | None
+    revision_id: str
 
 
 class AtlasService:
@@ -1183,49 +1202,65 @@ class AtlasService:
     # P1.3 Relationship Atlas (Pair View)
     # ------------------------------------------------------------------
 
-    def _snapshot_messages_by_id(
+    def _snapshot_turn_meta(
         self,
         corpus_id: str,
         snapshot_id: str,
-        *,
-        allowed_message_ids: set[str] | None = None,
-    ) -> dict[str, tuple[Message, MessageRevision, Participant | None]]:
-        stmt = (
-            select(Message, MessageRevision, Participant)
+    ) -> tuple[dict[str, _AtlasTurnMeta], dict[str, _AtlasPart]]:
+        """Load lightweight snapshot turn metadata & corpus participants via scalar tuples.
+
+        Avoids hydrating full ORM Message/MessageRevision entities, raw_metadata JSON blobs,
+        and full-snapshot MessageRevision.text strings on large archives (100k+ messages).
+        """
+        part_rows = self.session.execute(
+            select(Participant.id, Participant.display_name)
+            .where(Participant.corpus_id == corpus_id)
+            .order_by(Participant.display_name.asc(), Participant.id.asc())
+        ).all()
+        part_by_id = {pid: _AtlasPart(id=pid, display_name=name) for pid, name in part_rows}
+
+        rows = self.session.execute(
+            select(
+                Message.id,
+                Message.conversation_id,
+                Message.external_id,
+                Message.sent_at,
+                Message.reply_to_external_id,
+                Message.sender_id,
+                MessageRevision.id,
+            )
             .select_from(SnapshotMessageRevision)
             .join(Message, Message.id == SnapshotMessageRevision.message_id)
             .join(Conversation, Conversation.id == Message.conversation_id)
             .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-            .outerjoin(
-                Participant,
-                and_(
-                    Participant.id == Message.sender_id,
-                    Participant.corpus_id == corpus_id,
-                ),
-            )
             .where(
                 SnapshotMessageRevision.snapshot_id == snapshot_id,
                 Conversation.corpus_id == corpus_id,
                 MessageRevision.message_id == Message.id,
             )
-        )
-        if allowed_message_ids is not None:
-            if not allowed_message_ids:
-                return {}
-            stmt = stmt.where(Message.id.in_(allowed_message_ids))
-        rows = self.session.execute(stmt).all()
-        return {msg.id: (msg, rev, part) for msg, rev, part in rows}
+        ).all()
+        turn_meta = {
+            msg_id: _AtlasTurnMeta(
+                id=msg_id,
+                conversation_id=conv_id,
+                external_id=ext_id,
+                sent_at=sent_at,
+                reply_to_external_id=reply_to_ext,
+                sender_id=sender_id if sender_id in part_by_id else None,
+                revision_id=rev_id,
+            )
+            for msg_id, conv_id, ext_id, sent_at, reply_to_ext, sender_id, rev_id in rows
+        }
+        return turn_meta, part_by_id
 
-    def _snapshot_explicit_replies(
+    def _snapshot_explicit_replies_meta(
         self,
-        corpus_id: str,
         snapshot_id: str,
-        msg_map: dict[str, tuple[Message, MessageRevision, Participant | None]],
+        turn_meta: dict[str, _AtlasTurnMeta],
     ) -> list[tuple[str, str]]:
         """Return (source_message_id, target_message_id) explicit replies strictly in snapshot."""
-        if not msg_map:
+        if not turn_meta:
             return []
-        msg_ids = set(msg_map.keys())
         edges: set[tuple[str, str]] = set()
         src_smr = aliased(SnapshotMessageRevision)
         tgt_smr = aliased(SnapshotMessageRevision)
@@ -1248,20 +1283,37 @@ class AtlasService:
             .where(ResponseRelation.explicit.is_(True))
         ).all()
         for src_id, tgt_id in rows:
-            if src_id != tgt_id and src_id in msg_ids and tgt_id in msg_ids:
+            if src_id != tgt_id and src_id in turn_meta and tgt_id in turn_meta:
                 edges.add((src_id, tgt_id))
 
         # Also resolve native reply_to_external_id inside the same conversation & snapshot
         by_conv_ext: dict[tuple[str, str], str] = {
-            (msg.conversation_id, msg.external_id): msg.id
-            for msg, _, _ in msg_map.values()
+            (meta.conversation_id, meta.external_id): meta.id for meta in turn_meta.values()
         }
-        for msg, _, _ in msg_map.values():
-            if msg.reply_to_external_id:
-                tgt_id = by_conv_ext.get((msg.conversation_id, msg.reply_to_external_id))
-                if tgt_id and tgt_id != msg.id:
-                    edges.add((msg.id, tgt_id))
+        for meta in turn_meta.values():
+            if meta.reply_to_external_id:
+                tgt_id = by_conv_ext.get((meta.conversation_id, meta.reply_to_external_id))
+                if tgt_id and tgt_id != meta.id:
+                    edges.add((meta.id, tgt_id))
         return sorted(edges)
+
+    def _load_revision_texts(self, revision_ids: set[str]) -> dict[str, str]:
+        """Fetch MessageRevision.text ONLY for targeted revision IDs in safe SQL chunks."""
+        if not revision_ids:
+            return {}
+        ordered = sorted(revision_ids)
+        texts: dict[str, str] = {}
+        chunk_size = 500
+        for idx in range(0, len(ordered), chunk_size):
+            chunk = ordered[idx : idx + chunk_size]
+            rows = self.session.execute(
+                select(MessageRevision.id, MessageRevision.text).where(
+                    MessageRevision.id.in_(chunk)
+                )
+            ).all()
+            for rev_id, text in rows:
+                texts[rev_id] = text
+        return texts
 
     def list_pairs(
         self,
@@ -1271,51 +1323,180 @@ class AtlasService:
         limit: int = 50,
     ) -> dict[str, Any]:
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
-        participants = list(
-            self.session.scalars(
-                select(Participant)
-                .where(Participant.corpus_id == corpus_id)
-                .order_by(Participant.display_name.asc(), Participant.id.asc())
-            )
-        )
+        part_rows = self.session.execute(
+            select(Participant.id, Participant.display_name)
+            .where(Participant.corpus_id == corpus_id)
+            .order_by(Participant.display_name.asc(), Participant.id.asc())
+        ).all()
+        participants = [_AtlasPart(id=pid, display_name=name) for pid, name in part_rows]
         part_by_id = {p.id: p for p in participants}
 
-        msg_map = self._snapshot_messages_by_id(corpus_id, snapshot.id)
-        edges = self._snapshot_explicit_replies(corpus_id, snapshot.id, msg_map)
+        # Aggregate directed explicit reply pairs directly in SQL using DISTINCT UNION across
+        # explicit ResponseRelation edges and native reply_to_external_id edges, enforcing
+        # composite (corpus_id, snapshot_id, MessageRevision.message_id == Message.id) and
+        # corpus-scoped resolved Participant joins without hydrating message rows in Python!
+        src_smr = aliased(SnapshotMessageRevision)
+        tgt_smr = aliased(SnapshotMessageRevision)
+        src_msg = aliased(Message)
+        tgt_msg = aliased(Message)
+        src_conv = aliased(Conversation)
+        tgt_conv = aliased(Conversation)
+        src_rev = aliased(MessageRevision)
+        tgt_rev = aliased(MessageRevision)
+        src_part = aliased(Participant)
+        tgt_part = aliased(Participant)
+
+        q_rr = (
+            select(
+                src_msg.id.label("src_id"),
+                tgt_msg.id.label("tgt_id"),
+                src_part.id.label("src_pid"),
+                tgt_part.id.label("tgt_pid"),
+            )
+            .select_from(ResponseRelation)
+            .join(
+                src_smr,
+                and_(
+                    src_smr.snapshot_id == snapshot.id,
+                    src_smr.message_id == ResponseRelation.source_message_id,
+                ),
+            )
+            .join(
+                tgt_smr,
+                and_(
+                    tgt_smr.snapshot_id == snapshot.id,
+                    tgt_smr.message_id == ResponseRelation.target_message_id,
+                ),
+            )
+            .join(src_msg, src_msg.id == src_smr.message_id)
+            .join(tgt_msg, tgt_msg.id == tgt_smr.message_id)
+            .join(
+                src_conv,
+                and_(src_conv.id == src_msg.conversation_id, src_conv.corpus_id == corpus_id),
+            )
+            .join(
+                tgt_conv,
+                and_(tgt_conv.id == tgt_msg.conversation_id, tgt_conv.corpus_id == corpus_id),
+            )
+            .join(
+                src_rev,
+                and_(src_rev.id == src_smr.revision_id, src_rev.message_id == src_msg.id),
+            )
+            .join(
+                tgt_rev,
+                and_(tgt_rev.id == tgt_smr.revision_id, tgt_rev.message_id == tgt_msg.id),
+            )
+            .join(
+                src_part,
+                and_(src_part.id == src_msg.sender_id, src_part.corpus_id == corpus_id),
+            )
+            .join(
+                tgt_part,
+                and_(tgt_part.id == tgt_msg.sender_id, tgt_part.corpus_id == corpus_id),
+            )
+            .where(
+                ResponseRelation.explicit.is_(True),
+                src_msg.id != tgt_msg.id,
+                src_part.id != tgt_part.id,
+            )
+        )
+
+        src_smr2 = aliased(SnapshotMessageRevision)
+        tgt_smr2 = aliased(SnapshotMessageRevision)
+        src_msg2 = aliased(Message)
+        tgt_msg2 = aliased(Message)
+        src_conv2 = aliased(Conversation)
+        src_rev2 = aliased(MessageRevision)
+        tgt_rev2 = aliased(MessageRevision)
+        src_part2 = aliased(Participant)
+        tgt_part2 = aliased(Participant)
+
+        q_native = (
+            select(
+                src_msg2.id.label("src_id"),
+                tgt_msg2.id.label("tgt_id"),
+                src_part2.id.label("src_pid"),
+                tgt_part2.id.label("tgt_pid"),
+            )
+            .select_from(src_smr2)
+            .join(src_msg2, src_msg2.id == src_smr2.message_id)
+            .join(
+                src_conv2,
+                and_(src_conv2.id == src_msg2.conversation_id, src_conv2.corpus_id == corpus_id),
+            )
+            .join(
+                src_rev2,
+                and_(src_rev2.id == src_smr2.revision_id, src_rev2.message_id == src_msg2.id),
+            )
+            .join(
+                src_part2,
+                and_(src_part2.id == src_msg2.sender_id, src_part2.corpus_id == corpus_id),
+            )
+            .join(
+                tgt_msg2,
+                and_(
+                    tgt_msg2.conversation_id == src_msg2.conversation_id,
+                    tgt_msg2.external_id == src_msg2.reply_to_external_id,
+                    tgt_msg2.id != src_msg2.id,
+                ),
+            )
+            .join(
+                tgt_smr2,
+                and_(tgt_smr2.snapshot_id == snapshot.id, tgt_smr2.message_id == tgt_msg2.id),
+            )
+            .join(
+                tgt_rev2,
+                and_(tgt_rev2.id == tgt_smr2.revision_id, tgt_rev2.message_id == tgt_msg2.id),
+            )
+            .join(
+                tgt_part2,
+                and_(tgt_part2.id == tgt_msg2.sender_id, tgt_part2.corpus_id == corpus_id),
+            )
+            .where(
+                src_smr2.snapshot_id == snapshot.id,
+                src_msg2.reply_to_external_id.is_not(None),
+                src_msg2.reply_to_external_id != "",
+                src_part2.id != tgt_part2.id,
+            )
+        )
+
+        dedup_edges = union(q_rr, q_native).subquery()
+        directed_rows = self.session.execute(
+            select(
+                dedup_edges.c.src_pid,
+                dedup_edges.c.tgt_pid,
+                func.count().label("cnt"),
+            ).group_by(dedup_edges.c.src_pid, dedup_edges.c.tgt_pid)
+        ).all()
 
         pair_counts: dict[str, dict[str, int]] = defaultdict(
             lambda: {"a_to_b": 0, "b_to_a": 0, "total": 0}
         )
-        for src_id, tgt_id in edges:
-            src_msg, _, src_part = msg_map[src_id]
-            tgt_msg, _, tgt_part = msg_map[tgt_id]
-            if (
-                _sender_identity_status(src_msg, src_part) != "resolved"
-                or _sender_identity_status(tgt_msg, tgt_part) != "resolved"
-                or src_part is None
-                or tgt_part is None
-                or src_part.id == tgt_part.id
-            ):
-                continue
-            pkey = canonical_pair_key(src_part.id, tgt_part.id)
+        for src_pid, tgt_pid, cnt in directed_rows:
+            pkey = canonical_pair_key(src_pid, tgt_pid)
             a_id, _ = pkey.split(":")
-            if src_part.id == a_id:
-                pair_counts[pkey]["a_to_b"] += 1
+            count_int = int(cnt)
+            if src_pid == a_id:
+                pair_counts[pkey]["a_to_b"] += count_int
             else:
-                pair_counts[pkey]["b_to_a"] += 1
-            pair_counts[pkey]["total"] += 1
+                pair_counts[pkey]["b_to_a"] += count_int
+            pair_counts[pkey]["total"] += count_int
 
         # Include pairs with live interpretations even if explicit reply count is 0
-        live_pair_claims = InvestigationService(self.session).list_live_claims(
-            corpus_id, view_type="pair"
-        )
+        claim_rows = self.session.execute(
+            select(InterpretationPlacement.subject_id, func.count())
+            .where(
+                InterpretationPlacement.corpus_id == corpus_id,
+                InterpretationPlacement.view_type == "pair",
+                InterpretationPlacement.subject_id.is_not(None),
+            )
+            .group_by(InterpretationPlacement.subject_id)
+        ).all()
         claim_counts: dict[str, int] = defaultdict(int)
-        for item in live_pair_claims["items"]:
-            if item.get("subject_id"):
-                claim_counts[item["subject_id"]] += 1
-                pair_counts.setdefault(
-                    item["subject_id"], {"a_to_b": 0, "b_to_a": 0, "total": 0}
-                )
+        for subj_id, cnt in claim_rows:
+            if subj_id:
+                claim_counts[subj_id] = int(cnt)
+                pair_counts.setdefault(subj_id, {"a_to_b": 0, "b_to_a": 0, "total": 0})
 
         ordered_keys = sorted(
             pair_counts.keys(),
@@ -1324,7 +1505,10 @@ class AtlasService:
 
         pairs: list[dict[str, Any]] = []
         for pkey in ordered_keys:
-            a_id, b_id = pkey.split(":")
+            parts = pkey.split(":")
+            if len(parts) != 2:
+                continue
+            a_id, b_id = parts
             pa = part_by_id.get(a_id)
             pb = part_by_id.get(b_id)
             if pa is None or pb is None:
@@ -1382,88 +1566,66 @@ class AtlasService:
         pa = self._require_participant(corpus_id, a_id)
         pb = self._require_participant(corpus_id, b_id)
 
-        # Full snapshot map (for broader baseline) + optional topic-thread filter
-        full_msg_map = self._snapshot_messages_by_id(corpus_id, snapshot.id)
-        full_edges = self._snapshot_explicit_replies(corpus_id, snapshot.id, full_msg_map)
+        # Lightweight metadata scan (no raw_metadata, no full-snapshot text hydration!)
+        full_meta, part_by_id = self._snapshot_turn_meta(corpus_id, snapshot.id)
+        full_edges = self._snapshot_explicit_replies_meta(snapshot.id, full_meta)
 
+        latest_threads = self._latest_threads_map(corpus_id, snapshot.id)
         active_thread: ContinuingThread | None = None
         topic_member_ids: set[str] | None = None
-        if topic_thread_key:
-            active_thread = self.session.scalar(
-                select(ContinuingThread)
-                .where(
-                    ContinuingThread.corpus_id == corpus_id,
-                    ContinuingThread.snapshot_id == snapshot.id,
-                    ContinuingThread.thread_key == topic_thread_key.strip(),
+
+        # Batch-load memberships for ALL latest snapshot threads in one query (no N+1)
+        members_by_thread: dict[str, list[ContinuingThreadMembership]] = defaultdict(list)
+        if latest_threads:
+            all_thread_ids = [t.id for t in latest_threads.values()]
+            for mem in self.session.scalars(
+                select(ContinuingThreadMembership).where(
+                    ContinuingThreadMembership.thread_id.in_(all_thread_ids)
                 )
-                .order_by(desc(ContinuingThread.version))
-                .limit(1)
-            )
+            ).all():
+                members_by_thread[mem.thread_id].append(mem)
+
+        if topic_thread_key:
+            active_thread = latest_threads.get(topic_thread_key.strip())
             if active_thread is None:
                 raise InvestigationNotFoundError(
                     f"ContinuingThread '{topic_thread_key}' not found in snapshot '{snapshot.id}'."
                 )
-            topic_member_ids = set(
-                self.session.scalars(
-                    select(ContinuingThreadMembership.message_id).where(
-                        ContinuingThreadMembership.thread_id == active_thread.id
-                    )
-                ).all()
-            )
-            scoped_msg_map = {
-                mid: val for mid, val in full_msg_map.items() if mid in topic_member_ids
-            }
+            topic_member_ids = {m.message_id for m in members_by_thread.get(active_thread.id, [])}
+            scoped_meta = {mid: val for mid, val in full_meta.items() if mid in topic_member_ids}
             scoped_edges = [
                 (s, t)
                 for s, t in full_edges
                 if s in topic_member_ids and t in topic_member_ids
             ]
         else:
-            scoped_msg_map = full_msg_map
+            scoped_meta = full_meta
             scoped_edges = full_edges
 
         # Broader interaction baseline across the FULL snapshot (excluding unresolved senders)
-        a_total_msgs = sum(
-            1
-            for msg, _, part in full_msg_map.values()
-            if _sender_identity_status(msg, part) == "resolved"
-            and part is not None
-            and part.id == a_id
-        )
-        b_total_msgs = sum(
-            1
-            for msg, _, part in full_msg_map.values()
-            if _sender_identity_status(msg, part) == "resolved"
-            and part is not None
-            and part.id == b_id
-        )
-        a_total_replies = sum(
-            1
-            for src_id, _ in full_edges
-            if full_msg_map[src_id][2] is not None and full_msg_map[src_id][2].id == a_id
-        )
-        b_total_replies = sum(
-            1
-            for src_id, _ in full_edges
-            if full_msg_map[src_id][2] is not None and full_msg_map[src_id][2].id == b_id
-        )
+        a_total_msgs = 0
+        b_total_msgs = 0
+        for meta in full_meta.values():
+            if meta.sender_id == a_id:
+                a_total_msgs += 1
+            elif meta.sender_id == b_id:
+                b_total_msgs += 1
 
-        a_full_to_b = sum(
-            1
-            for src_id, tgt_id in full_edges
-            if full_msg_map[src_id][2] is not None
-            and full_msg_map[tgt_id][2] is not None
-            and full_msg_map[src_id][2].id == a_id
-            and full_msg_map[tgt_id][2].id == b_id
-        )
-        b_full_to_a = sum(
-            1
-            for src_id, tgt_id in full_edges
-            if full_msg_map[src_id][2] is not None
-            and full_msg_map[tgt_id][2] is not None
-            and full_msg_map[src_id][2].id == b_id
-            and full_msg_map[tgt_id][2].id == a_id
-        )
+        a_total_replies = 0
+        b_total_replies = 0
+        a_full_to_b = 0
+        b_full_to_a = 0
+        for src_id, tgt_id in full_edges:
+            src_sid = full_meta[src_id].sender_id
+            tgt_sid = full_meta[tgt_id].sender_id
+            if src_sid == a_id:
+                a_total_replies += 1
+                if tgt_sid == b_id:
+                    a_full_to_b += 1
+            elif src_sid == b_id:
+                b_total_replies += 1
+                if tgt_sid == a_id:
+                    b_full_to_a += 1
 
         # Directed engagement inside the active scope (full snapshot or topic_thread_key)
         a_to_b_edges: list[tuple[str, str]] = []
@@ -1471,31 +1633,29 @@ class AtlasService:
         pair_msg_ids: set[str] = set()
         latencies_a_to_b: list[float] = []
         latencies_b_to_a: list[float] = []
-        substantive_turns = 0
-        total_pair_reply_turns = 0
+        pair_reply_rev_ids: list[str] = []
 
         for src_id, tgt_id in scoped_edges:
-            src_msg, src_rev, src_part = scoped_msg_map[src_id]
-            tgt_msg, _, tgt_part = scoped_msg_map[tgt_id]
-            if src_part is None or tgt_part is None:
+            src_meta = scoped_meta[src_id]
+            tgt_meta = scoped_meta[tgt_id]
+            if src_meta.sender_id is None or tgt_meta.sender_id is None:
                 continue
-            delta_s = max(
-                0.0, (_as_utc(src_msg.sent_at) - _as_utc(tgt_msg.sent_at)).total_seconds()
-            )
-            if src_part.id == a_id and tgt_part.id == b_id:
+            if src_meta.sender_id == a_id and tgt_meta.sender_id == b_id:
+                delta_s = max(
+                    0.0, (_as_utc(src_meta.sent_at) - _as_utc(tgt_meta.sent_at)).total_seconds()
+                )
                 a_to_b_edges.append((src_id, tgt_id))
                 pair_msg_ids.update((src_id, tgt_id))
                 latencies_a_to_b.append(delta_s)
-                total_pair_reply_turns += 1
-                if len(src_rev.text.strip()) >= SUBSTANTIVE_MIN_CHARS:
-                    substantive_turns += 1
-            elif src_part.id == b_id and tgt_part.id == a_id:
+                pair_reply_rev_ids.append(src_meta.revision_id)
+            elif src_meta.sender_id == b_id and tgt_meta.sender_id == a_id:
+                delta_s = max(
+                    0.0, (_as_utc(src_meta.sent_at) - _as_utc(tgt_meta.sent_at)).total_seconds()
+                )
                 b_to_a_edges.append((src_id, tgt_id))
                 pair_msg_ids.update((src_id, tgt_id))
                 latencies_b_to_a.append(delta_s)
-                total_pair_reply_turns += 1
-                if len(src_rev.text.strip()) >= SUBSTANTIVE_MIN_CHARS:
-                    substantive_turns += 1
+                pair_reply_rev_ids.append(src_meta.revision_id)
 
         # Build connected exchange chains among pair edges for initiations & sustained exchanges
         adj: dict[str, set[str]] = defaultdict(set)
@@ -1507,10 +1667,10 @@ class AtlasService:
         a_initiations = 0
         b_initiations = 0
         sustained_exchanges = 0
-        engagement_episodes: list[dict[str, Any]] = []
+        raw_episodes: list[tuple[_AtlasTurnMeta, _AtlasTurnMeta, int]] = []
 
         for mid in sorted(
-            pair_msg_ids, key=lambda x: (_as_utc(scoped_msg_map[x][0].sent_at), x)
+            pair_msg_ids, key=lambda x: (_as_utc(scoped_meta[x].sent_at), x)
         ):
             if mid in visited:
                 continue
@@ -1523,101 +1683,43 @@ class AtlasService:
                 visited.add(cur)
                 comp.append(cur)
                 stack.extend(adj[cur] - visited)
-            comp.sort(key=lambda x: (_as_utc(scoped_msg_map[x][0].sent_at), x))
-            first_msg, first_rev, first_part = scoped_msg_map[comp[0]]
-            if first_part is not None and first_part.id == a_id:
+            comp.sort(key=lambda x: (_as_utc(scoped_meta[x].sent_at), x))
+            first_meta = scoped_meta[comp[0]]
+            last_meta = scoped_meta[comp[-1]]
+            if first_meta.sender_id == a_id:
                 a_initiations += 1
-            elif first_part is not None and first_part.id == b_id:
+            elif first_meta.sender_id == b_id:
                 b_initiations += 1
             if len(comp) >= 3:
                 sustained_exchanges += 1
-            engagement_episodes.append(
-                {
-                    "anchor_message_id": first_msg.id,
-                    "anchor_revision_id": first_rev.id,
-                    "started_at": _format_dt(first_msg.sent_at),
-                    "ended_at": _format_dt(scoped_msg_map[comp[-1]][0].sent_at),
-                    "initiator_id": first_part.id if first_part else None,
-                    "initiator_name": sender_display_name(first_msg, first_part),
-                    "turn_count": len(comp),
-                    "is_sustained": len(comp) >= 3,
-                    "excerpt": first_rev.text[:220],
-                    "source_anchor": {
-                        "corpus_id": corpus_id,
-                        "snapshot_id": snapshot.id,
-                        "message_id": first_msg.id,
-                        "revision_id": first_rev.id,
-                    },
-                }
-            )
+            raw_episodes.append((first_meta, last_meta, len(comp)))
 
         # Triad / third-party context: resolved third participant replying to or replied-to by
         # a message inside the pair's exchange chains within the same snapshot!
-        triad_episodes: list[dict[str, Any]] = []
+        raw_triads: list[tuple[str, _AtlasTurnMeta, _AtlasTurnMeta]] = []
         seen_triad_msgs: set[str] = set()
         for src_id, tgt_id in scoped_edges:
-            src_msg, src_rev, src_part = scoped_msg_map[src_id]
-            tgt_msg, tgt_rev, tgt_part = scoped_msg_map[tgt_id]
-            if src_part is None or tgt_part is None:
+            src_meta = scoped_meta[src_id]
+            tgt_meta = scoped_meta[tgt_id]
+            if src_meta.sender_id is None or tgt_meta.sender_id is None:
                 continue
-            if tgt_id in pair_msg_ids and src_part.id not in {a_id, b_id}:
+            if tgt_id in pair_msg_ids and src_meta.sender_id not in {a_id, b_id}:
                 if src_id not in seen_triad_msgs:
                     seen_triad_msgs.add(src_id)
-                    triad_episodes.append(
-                        {
-                            "third_participant_id": src_part.id,
-                            "third_participant_name": src_part.display_name,
-                            "direction": "third_replied_to_pair",
-                            "message_id": src_msg.id,
-                            "revision_id": src_rev.id,
-                            "target_message_id": tgt_msg.id,
-                            "target_sender_name": tgt_part.display_name,
-                            "sent_at": _format_dt(src_msg.sent_at),
-                            "excerpt": src_rev.text[:220],
-                            "source_anchor": {
-                                "corpus_id": corpus_id,
-                                "snapshot_id": snapshot.id,
-                                "message_id": src_msg.id,
-                                "revision_id": src_rev.id,
-                            },
-                        }
-                    )
+                    raw_triads.append(("third_replied_to_pair", src_meta, tgt_meta))
             elif (
                 src_id in pair_msg_ids
-                and tgt_part.id not in {a_id, b_id}
+                and tgt_meta.sender_id not in {a_id, b_id}
                 and tgt_id not in seen_triad_msgs
             ):
                 seen_triad_msgs.add(tgt_id)
-                triad_episodes.append(
-                    {
-                        "third_participant_id": tgt_part.id,
-                        "third_participant_name": tgt_part.display_name,
-                        "direction": "pair_replied_to_third",
-                        "message_id": tgt_msg.id,
-                        "revision_id": tgt_rev.id,
-                        "target_message_id": src_msg.id,
-                        "target_sender_name": src_part.display_name,
-                        "sent_at": _format_dt(tgt_msg.sent_at),
-                        "excerpt": tgt_rev.text[:220],
-                        "source_anchor": {
-                            "corpus_id": corpus_id,
-                            "snapshot_id": snapshot.id,
-                            "message_id": tgt_msg.id,
-                            "revision_id": tgt_rev.id,
-                        },
-                    }
-                )
-
-        triad_episodes.sort(key=lambda ep: (ep["sent_at"], ep["message_id"]))
+                raw_triads.append(("pair_replied_to_third", tgt_meta, src_meta))
 
         # SEPARATE DIMENSION: Expressed agreement / disagreement / uncertainty
-        agreeing_episodes: list[dict[str, Any]] = []
-        disagreeing_episodes: list[dict[str, Any]] = []
-        uncertain_episodes: list[dict[str, Any]] = []
+        raw_alignment: list[tuple[str, dict[str, Any], str]] = []
         seen_alignment: set[tuple[str, str, str]] = set()
 
         # 1) Latest completed conversation-graph DiscourseRelation rows between A and B
-        #    (excluding rejected rows and neutral non-alignment labels such as ANSWERS/ELABORATES)
         latest_cg_run_id = self.session.scalar(
             select(AnalysisRun.id)
             .where(
@@ -1633,7 +1735,7 @@ class AtlasService:
             .limit(1)
         )
         discourse_rows: list[DiscourseRelation] = []
-        if latest_cg_run_id is not None and scoped_msg_map:
+        if latest_cg_run_id is not None and scoped_meta:
             src_smr = aliased(SnapshotMessageRevision)
             tgt_smr = aliased(SnapshotMessageRevision)
             discourse_rows = list(
@@ -1664,19 +1766,16 @@ class AtlasService:
                 ).all()
             )
         for rel in discourse_rows:
+            src_meta = scoped_meta.get(rel.source_message_id)
+            tgt_meta = scoped_meta.get(rel.target_message_id)
             if (
-                rel.source_message_id not in scoped_msg_map
-                or rel.target_message_id not in scoped_msg_map
-            ):
-                continue
-            src_msg, src_rev, src_part = scoped_msg_map[rel.source_message_id]
-            tgt_msg, tgt_rev, tgt_part = scoped_msg_map[rel.target_message_id]
-            if (
-                src_rev.id != rel.source_revision_id
-                or tgt_rev.id != rel.target_revision_id
-                or src_part is None
-                or tgt_part is None
-                or {src_part.id, tgt_part.id} != {a_id, b_id}
+                src_meta is None
+                or tgt_meta is None
+                or src_meta.revision_id != rel.source_revision_id
+                or tgt_meta.revision_id != rel.target_revision_id
+                or src_meta.sender_id is None
+                or tgt_meta.sender_id is None
+                or {src_meta.sender_id, tgt_meta.sender_id} != {a_id, b_id}
             ):
                 continue
             if rel.relation_type in AGREEING_DISCOURSE:
@@ -1686,57 +1785,46 @@ class AtlasService:
             elif rel.relation_type in UNCERTAIN_OR_REPAIR_DISCOURSE:
                 bucket = "uncertain"
             else:
-                # Non-alignment discourse moves (e.g. ANSWERS, ELABORATES) stay out of alignment!
                 continue
-            dedup_key = (bucket, src_part.id, src_msg.id)
+            dedup_key = (bucket, src_meta.sender_id, src_meta.id)
             if dedup_key in seen_alignment:
                 continue
             seen_alignment.add(dedup_key)
-            ep = {
-                "origin": "discourse_relation",
-                "relation_type": rel.relation_type,
-                "status": rel.status,
-                "speaker_id": src_part.id,
-                "speaker_name": src_part.display_name,
-                "target_speaker_id": tgt_part.id,
-                "target_speaker_name": tgt_part.display_name,
-                "message_id": src_msg.id,
-                "revision_id": src_rev.id,
-                "sent_at": _format_dt(src_msg.sent_at),
-                "excerpt": src_rev.text[:220],
-                "source_anchor": {
-                    "corpus_id": corpus_id,
-                    "snapshot_id": snapshot.id,
-                    "message_id": src_msg.id,
-                    "revision_id": src_rev.id,
-                },
-            }
-            if bucket == "agreeing":
-                agreeing_episodes.append(ep)
-            elif bucket == "disagreeing":
-                disagreeing_episodes.append(ep)
-            else:
-                uncertain_episodes.append(ep)
-
-        # 2) Reviewed ContinuingThread transitions between A and B inside this snapshot
-        threads_to_scan = (
-            [active_thread]
-            if active_thread is not None
-            else list(self._latest_threads_map(corpus_id, snapshot.id).values())
-        )
-        available_topics: list[dict[str, Any]] = []
-        for th in self._latest_threads_map(corpus_id, snapshot.id).values():
-            th_members = list(
-                self.session.scalars(
-                    select(ContinuingThreadMembership).where(
-                        ContinuingThreadMembership.thread_id == th.id
-                    )
+            src_part = part_by_id[src_meta.sender_id]
+            tgt_part = part_by_id[tgt_meta.sender_id]
+            raw_alignment.append(
+                (
+                    bucket,
+                    {
+                        "origin": "discourse_relation",
+                        "relation_type": rel.relation_type,
+                        "status": rel.status,
+                        "speaker_id": src_part.id,
+                        "speaker_name": src_part.display_name,
+                        "target_speaker_id": tgt_part.id,
+                        "target_speaker_name": tgt_part.display_name,
+                        "message_id": src_meta.id,
+                        "revision_id": src_meta.revision_id,
+                        "sent_at": _format_dt(src_meta.sent_at),
+                        "source_anchor": {
+                            "corpus_id": corpus_id,
+                            "snapshot_id": snapshot.id,
+                            "message_id": src_meta.id,
+                            "revision_id": src_meta.revision_id,
+                        },
+                    },
+                    src_meta.revision_id,
                 )
             )
+
+        # 2) Reviewed ContinuingThread transitions between A and B inside this snapshot
+        available_topics: list[dict[str, Any]] = []
+        for th in latest_threads.values():
+            th_mems = members_by_thread.get(th.id, [])
             senders = {
-                full_msg_map[m.message_id][2].id
-                for m in th_members
-                if m.message_id in full_msg_map and full_msg_map[m.message_id][2] is not None
+                full_meta[m.message_id].sender_id
+                for m in th_mems
+                if m.message_id in full_meta and full_meta[m.message_id].sender_id is not None
             }
             if a_id in senders and b_id in senders:
                 available_topics.append(
@@ -1748,32 +1836,31 @@ class AtlasService:
                     }
                 )
 
-        for th in threads_to_scan:
-            th_members = {
-                m.message_id: m
-                for m in self.session.scalars(
-                    select(ContinuingThreadMembership).where(
-                        ContinuingThreadMembership.thread_id == th.id
-                    )
-                )
-            }
-            th_links = self.session.scalars(
+        threads_to_scan = (
+            [active_thread] if active_thread is not None else list(latest_threads.values())
+        )
+        links_by_thread: dict[str, list[ContinuingThreadLink]] = defaultdict(list)
+        if threads_to_scan:
+            for lk in self.session.scalars(
                 select(ContinuingThreadLink).where(
-                    ContinuingThreadLink.thread_id == th.id,
+                    ContinuingThreadLink.thread_id.in_([t.id for t in threads_to_scan]),
                     ContinuingThreadLink.review_status != "rejected",
                 )
-            ).all()
-            for lk in th_links:
+            ).all():
+                links_by_thread[lk.thread_id].append(lk)
+
+        for th in threads_to_scan:
+            th_members = {m.message_id: m for m in members_by_thread.get(th.id, [])}
+            for lk in links_by_thread.get(th.id, []):
+                src_meta = scoped_meta.get(lk.source_message_id)
+                tgt_meta = scoped_meta.get(lk.target_message_id)
                 if (
-                    lk.source_message_id not in scoped_msg_map
-                    or lk.target_message_id not in scoped_msg_map
+                    src_meta is None
+                    or tgt_meta is None
+                    or src_meta.sender_id is None
+                    or tgt_meta.sender_id is None
+                    or {src_meta.sender_id, tgt_meta.sender_id} != {a_id, b_id}
                 ):
-                    continue
-                src_msg, src_rev, src_part = scoped_msg_map[lk.source_message_id]
-                _, _, tgt_part = scoped_msg_map[lk.target_message_id]
-                if src_part is None or tgt_part is None:
-                    continue
-                if {src_part.id, tgt_part.id} != {a_id, b_id}:
                     continue
                 mem = th_members.get(lk.source_message_id)
                 if mem is None:
@@ -1791,37 +1878,120 @@ class AtlasService:
                     bucket = "uncertain"
                 else:
                     continue
-                dedup_key = (bucket, src_part.id, src_msg.id)
+                dedup_key = (bucket, src_meta.sender_id, src_meta.id)
                 if dedup_key in seen_alignment:
                     continue
                 seen_alignment.add(dedup_key)
-                ep = {
-                    "origin": "continuing_thread",
-                    "thread_key": th.thread_key,
-                    "thread_title": th.title,
-                    "relation_type": mem.transition_kind,
-                    "status": lk.review_status,
-                    "speaker_id": src_part.id,
-                    "speaker_name": src_part.display_name,
-                    "target_speaker_id": tgt_part.id,
-                    "target_speaker_name": tgt_part.display_name,
-                    "message_id": src_msg.id,
-                    "revision_id": src_rev.id,
-                    "sent_at": _format_dt(src_msg.sent_at),
-                    "excerpt": src_rev.text[:220],
+                src_part = part_by_id[src_meta.sender_id]
+                tgt_part = part_by_id[tgt_meta.sender_id]
+                raw_alignment.append(
+                    (
+                        bucket,
+                        {
+                            "origin": "continuing_thread",
+                            "thread_key": th.thread_key,
+                            "thread_title": th.title,
+                            "relation_type": mem.transition_kind,
+                            "status": lk.review_status,
+                            "speaker_id": src_part.id,
+                            "speaker_name": src_part.display_name,
+                            "target_speaker_id": tgt_part.id,
+                            "target_speaker_name": tgt_part.display_name,
+                            "message_id": src_meta.id,
+                            "revision_id": src_meta.revision_id,
+                            "sent_at": _format_dt(src_meta.sent_at),
+                            "source_anchor": {
+                                "corpus_id": corpus_id,
+                                "snapshot_id": snapshot.id,
+                                "message_id": src_meta.id,
+                                "revision_id": src_meta.revision_id,
+                            },
+                        },
+                        src_meta.revision_id,
+                    )
+                )
+
+        # Hydrate MessageRevision.text ONLY for revisions referenced by this pair!
+        needed_rev_ids: set[str] = set(pair_reply_rev_ids)
+        for first_meta, _last_meta, _cnt in raw_episodes[:25]:
+            needed_rev_ids.add(first_meta.revision_id)
+        for _direction, third_meta, _pair_meta in raw_triads:
+            needed_rev_ids.add(third_meta.revision_id)
+        for _bucket, _ep, rev_id in raw_alignment:
+            needed_rev_ids.add(rev_id)
+        rev_texts = self._load_revision_texts(needed_rev_ids)
+
+        total_pair_reply_turns = len(pair_reply_rev_ids)
+        substantive_turns = sum(
+            1
+            for rev_id in pair_reply_rev_ids
+            if len(rev_texts.get(rev_id, "").strip()) >= SUBSTANTIVE_MIN_CHARS
+        )
+
+        engagement_episodes: list[dict[str, Any]] = []
+        for first_meta, last_meta, turn_count in raw_episodes[:25]:
+            first_part = (
+                part_by_id.get(first_meta.sender_id) if first_meta.sender_id is not None else None
+            )
+            engagement_episodes.append(
+                {
+                    "anchor_message_id": first_meta.id,
+                    "anchor_revision_id": first_meta.revision_id,
+                    "started_at": _format_dt(first_meta.sent_at),
+                    "ended_at": _format_dt(last_meta.sent_at),
+                    "initiator_id": first_part.id if first_part else None,
+                    "initiator_name": (
+                        first_part.display_name if first_part else "Неизвестный отправитель"
+                    ),
+                    "turn_count": turn_count,
+                    "is_sustained": turn_count >= 3,
+                    "excerpt": rev_texts.get(first_meta.revision_id, "")[:220],
                     "source_anchor": {
                         "corpus_id": corpus_id,
                         "snapshot_id": snapshot.id,
-                        "message_id": src_msg.id,
-                        "revision_id": src_rev.id,
+                        "message_id": first_meta.id,
+                        "revision_id": first_meta.revision_id,
                     },
                 }
-                if bucket == "agreeing":
-                    agreeing_episodes.append(ep)
-                elif bucket == "disagreeing":
-                    disagreeing_episodes.append(ep)
-                else:
-                    uncertain_episodes.append(ep)
+            )
+
+        triad_episodes: list[dict[str, Any]] = []
+        for direction, third_meta, pair_meta in raw_triads:
+            assert third_meta.sender_id is not None and pair_meta.sender_id is not None
+            third_part = part_by_id[third_meta.sender_id]
+            pair_part = part_by_id[pair_meta.sender_id]
+            triad_episodes.append(
+                {
+                    "third_participant_id": third_part.id,
+                    "third_participant_name": third_part.display_name,
+                    "direction": direction,
+                    "message_id": third_meta.id,
+                    "revision_id": third_meta.revision_id,
+                    "target_message_id": pair_meta.id,
+                    "target_sender_name": pair_part.display_name,
+                    "sent_at": _format_dt(third_meta.sent_at),
+                    "excerpt": rev_texts.get(third_meta.revision_id, "")[:220],
+                    "source_anchor": {
+                        "corpus_id": corpus_id,
+                        "snapshot_id": snapshot.id,
+                        "message_id": third_meta.id,
+                        "revision_id": third_meta.revision_id,
+                    },
+                }
+            )
+        triad_episodes.sort(key=lambda ep: (ep["sent_at"], ep["message_id"]))
+
+        agreeing_episodes: list[dict[str, Any]] = []
+        disagreeing_episodes: list[dict[str, Any]] = []
+        uncertain_episodes: list[dict[str, Any]] = []
+        for bucket, ep, rev_id in raw_alignment:
+            ep["excerpt"] = rev_texts.get(rev_id, "")[:220]
+            if bucket == "agreeing":
+                agreeing_episodes.append(ep)
+            elif bucket == "disagreeing":
+                disagreeing_episodes.append(ep)
+            else:
+                uncertain_episodes.append(ep)
 
         total_directed = len(a_to_b_edges) + len(b_to_a_edges)
         total_alignment = (

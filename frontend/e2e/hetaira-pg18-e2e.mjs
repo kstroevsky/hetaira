@@ -1,0 +1,405 @@
+/**
+ * Live Headless Chromium Playwright E2E Suite for Hetaira Observatory (Slice 14).
+ *
+ * Runs against a live FastAPI + PostgreSQL 18 backend and the built production
+ * `frontend/dist` bundle (served locally with `/api` proxied to FastAPI).
+ *
+ * Exercises ONLY synthetic Russian fixtures (zero private chat exports):
+ *   1. Clean 6-entry Russian Pilot release surface + Group Portrait rendering
+ *   2. P0.1 Russian archive search on live PG18 -> P0.2 Scoped Exact-Source Reader
+ *      -> full page.reload() deep-link reproducibility -> browser Back restoration
+ *   3. Evidence Basket -> P1.5 Investigation + Kitagawa Comparison Composer
+ *      -> shared live cards on Обзор & Участники + pinned Исследования
+ *   4. P0.2 Participant Identity Correction -> atomic cross-view pending_review
+ *      -> pinned SavedInvestigation preserves historical quote -> Supersede with
+ *      explicit opt-in dependency ack restores live card to current
+ *   5. Отношения Pair Atlas (engagement vs alignment) + Идеи и споры
+ *      ContinuingThread view
+ *   6. Pilot <-> Legacy navigation toggle (persisted across reload, Legacy
+ *      Back to `/` stays on Корпусы) + narrow viewport (640x900 <= 700px) usability
+ */
+
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import http from 'node:http'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+
+const require = createRequire(import.meta.url)
+
+function loadPlaywright() {
+  const candidates = [
+    process.env.PLAYWRIGHT_MODULE,
+    'playwright',
+    'playwright-core',
+    path.join(
+      path.dirname(process.execPath),
+      '..',
+      'lib',
+      'node_modules',
+      '@playwright',
+      'cli',
+      'node_modules',
+      'playwright',
+    ),
+  ].filter(Boolean)
+
+  for (const modPath of candidates) {
+    try {
+      const loaded = require(modPath)
+      if (loaded?.chromium?.launch) return loaded
+    } catch {
+      // Try next candidate
+    }
+  }
+  throw new Error(
+    `Playwright runtime not found. Set PLAYWRIGHT_MODULE or install playwright. Tried: ${candidates.join(', ')}`,
+  )
+}
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.json': 'application/json; charset=utf-8',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+}
+
+function startStaticAndApiProxyServer(distDir, apiOrigin) {
+  const target = new URL(apiOrigin)
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      const reqUrl = req.url || '/'
+      if (reqUrl.startsWith('/api/') || reqUrl === '/api' || reqUrl === '/health') {
+        const proxyReq = http.request(
+          {
+            hostname: target.hostname,
+            port: target.port,
+            path: reqUrl,
+            method: req.method,
+            headers: {
+              ...req.headers,
+              host: target.host,
+            },
+          },
+          (proxyRes) => {
+            res.writeHead(proxyRes.statusCode || 502, proxyRes.headers)
+            proxyRes.pipe(res)
+          },
+        )
+        proxyReq.on('error', (err) => {
+          if (!res.headersSent) {
+            res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' })
+            res.end(`API proxy error: ${err.message}`)
+          } else {
+            res.destroy(err)
+          }
+        })
+        req.pipe(proxyReq)
+        return
+      }
+
+      const urlPath = reqUrl.split('?')[0]
+      const cleanRel = path.normalize(urlPath).replace(/^(\.\.(\/|\\|$))+/, '')
+      let filePath = path.join(distDir, cleanRel === '/' ? 'index.html' : cleanRel)
+      if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        filePath = path.join(distDir, 'index.html')
+      }
+      const ext = path.extname(filePath)
+      res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' })
+      fs.createReadStream(filePath).pipe(res)
+    })
+    server.on('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      resolve({
+        server,
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+      })
+    })
+  })
+}
+
+async function run() {
+  const apiOrigin = process.env.HETAIRA_E2E_API_ORIGIN
+  const distDir = process.env.HETAIRA_E2E_DIST_DIR
+  assert.ok(apiOrigin, 'HETAIRA_E2E_API_ORIGIN must be set')
+  assert.ok(distDir && fs.existsSync(path.join(distDir, 'index.html')), 'frontend/dist missing')
+
+  const playwright = loadPlaywright()
+  const { server, baseUrl } = await startStaticAndApiProxyServer(distDir, apiOrigin)
+  let browser
+
+  const consoleErrors = []
+  const pageErrors = []
+  const server5xx = []
+  const unexpected4xx = []
+  const expectedOptional404s = []
+
+  try {
+    browser = await playwright.chromium.launch({ headless: true })
+    const context = await browser.newContext({ viewport: { width: 1366, height: 900 } })
+    const page = await context.newPage()
+
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        const text = msg.text()
+        // Chromium emits a generic network console.error for HTTP 404 responses;
+        // verify every 404 URL explicitly via `response` handler below so real JS errors
+        // AND unexpected 404s both fail the E2E suite strictly!
+        if (!text.startsWith('Failed to load resource: the server responded with a status of 404')) {
+          consoleErrors.push(text)
+        }
+      }
+    })
+    page.on('pageerror', (err) => {
+      pageErrors.push(String(err))
+    })
+    page.on('response', (res) => {
+      const status = res.status()
+      const url = res.url()
+      if (status >= 500) {
+        server5xx.push(`${status} ${url}`)
+      } else if (
+        status === 404 &&
+        /^\/api\/corpora\/[^/]+\/observatory$/.test(new URL(url).pathname)
+      ) {
+        expectedOptional404s.push(`${status} ${url}`)
+      } else if (status >= 400) {
+        unexpected4xx.push(`${status} ${url}`)
+      }
+    })
+
+    // ------------------------------------------------------------------
+    // Flow 1: 6-entry Russian Pilot Release Surface + Group Portrait
+    // ------------------------------------------------------------------
+    await page.goto(baseUrl, { waitUntil: 'networkidle' })
+    for (const navLabel of [
+      'Обзор',
+      'Участники',
+      'Отношения',
+      'Идеи и споры',
+      'Исследования',
+      'Корпусы',
+    ]) {
+      await page.getByRole('button', { name: navLabel, exact: true }).waitFor({ state: 'visible' })
+    }
+    await page.getByText(/Портрет сообщества/i).waitFor({ state: 'visible' })
+    // Verify unresolved sender accounting is visible on Group Portrait
+    await page.getByText(/Без установленного автора/i).waitFor({ state: 'visible' })
+    console.log('1..6')
+    console.log('ok 1 - E2E_FLOW_1_OK: pilot_surface_and_group_portrait')
+
+    // ------------------------------------------------------------------
+    // Flow 2: P0.1 PG18 Archive Search -> P0.2 Exact Source Reader ->
+    //         Reload Deep Link -> Browser Back Restoration
+    // ------------------------------------------------------------------
+    const searchInput = page.getByPlaceholder(/Поиск по всему снимку архива/i)
+    await searchInput.fill('методологию')
+    await searchInput.press('Enter')
+
+    // Wait for hits returned by live PG18 FTS/trigram
+    const firstHitBtn = page.locator('.search-hit-row-wrap .message-row').first()
+    await firstHitBtn.waitFor({ state: 'visible' })
+    await firstHitBtn.click()
+
+    // P0.2 Scoped Source Context Reader opens with exact deep-link query params & highlight
+    await page.getByLabel('Точный источник и контекст').waitFor({ state: 'visible' })
+    await page.locator('.source-span-mark').first().waitFor({ state: 'visible' })
+    await page.waitForFunction(() => {
+      const params = new URLSearchParams(window.location.search)
+      return params.has('snapshot') && params.has('message') && params.has('revision')
+    })
+    const deepLinkUrl = page.url()
+
+    // Full browser reload MUST reproduce exact scoped source reader & highlight identically!
+    await page.reload({ waitUntil: 'networkidle' })
+    assert.equal(page.url(), deepLinkUrl)
+    await page.getByLabel('Точный источник и контекст').waitFor({ state: 'visible' })
+    await page.locator('.source-span-mark').first().waitFor({ state: 'visible' })
+
+    // Pin anchor turn into the Evidence Basket directly from Scoped Source Context Reader
+    await page
+      .locator('.source-turn-row.anchor')
+      .getByRole('button', { name: /В доказательства/i })
+      .click()
+    await page.getByRole('button', { name: /Корзина доказательств \(1\)/i }).waitFor({ state: 'visible' })
+
+    // Navigate to Обзор then press browser Back -> MUST restore exact deep-link URL & Source Reader!
+    await page.getByRole('button', { name: 'Обзор', exact: true }).click()
+    await page.getByText(/Портрет сообщества/i).waitFor({ state: 'visible' })
+    await page.goBack({ waitUntil: 'networkidle' })
+    assert.equal(page.url(), deepLinkUrl, 'Back MUST restore exact scoped source deep-link URL')
+    await page.getByLabel('Точный источник и контекст').waitFor({ state: 'visible' })
+    await page.locator('.source-span-mark').first().waitFor({ state: 'visible' })
+    console.log('ok 2 - E2E_FLOW_2_OK: pg18_search_source_reload_back')
+
+    // ------------------------------------------------------------------
+    // Flow 3: P1.5 Investigation + Kitagawa Comparison Composer
+    // ------------------------------------------------------------------
+    await page.getByRole('button', { name: /Корзина доказательств/i }).click()
+    const modal = page.getByRole('dialog', { name: /Собрать исследование из доказательств/i })
+    await modal.waitFor({ state: 'visible' })
+
+    await modal.getByLabel('Название исследования').fill('E2E Сдвиг откликов с разложением Китагавы')
+    await modal.getByLabel('Исследовательский вопрос').fill('Меняется ли доля ответов внутри сопоставимых страт?')
+    await modal.getByLabel('Раздел размещения').selectOption('participant')
+    await modal.getByLabel('Вывод (интерпретация)').fill('Общий спад объясняется сдвигом состава страт, а не падением отклика.')
+    await modal.getByLabel('Границы применимости и ограничения').fill('Синтетический снимок PG18 E2E.')
+
+    // Enable Kitagawa Comparison Builder inside InvestigationComposerModal
+    await modal.getByLabel(/Прикрепить количественное сравнение/i).check()
+    await modal.getByLabel('before ключ страты 1').fill('direct')
+    await modal.getByLabel('before подпись страты 1').fill('Прямые вопросы')
+    await modal.getByLabel('before eligible страты 1').fill('20')
+    await modal.getByLabel('before confirmed страты 1').fill('14')
+    await modal.getByLabel('before unresolved страты 1').fill('1')
+    await modal.getByLabel('after ключ страты 1').fill('direct')
+    await modal.getByLabel('after подпись страты 1').fill('Прямые вопросы')
+    await modal.getByLabel('after eligible страты 1').fill('20')
+    await modal.getByLabel('after confirmed страты 1').fill('16')
+    await modal.getByLabel('after unresolved страты 1').fill('1')
+
+    await modal.getByRole('button', { name: 'Опубликовать исследование' }).click()
+    await modal.waitFor({ state: 'hidden' })
+
+    // Redirects to Исследования (pinned SavedInvestigation) with Kitagawa block rendered!
+    await page.getByLabel('Сохранённые расследования').waitFor({ state: 'visible' })
+    await page.getByText('E2E Сдвиг откликов с разложением Китагавы').first().waitFor({ state: 'visible' })
+    await page.getByText(/Разложение Китагавы/i).waitFor({ state: 'visible' })
+
+    // Verify the SAME shared claim card is live on Обзор!
+    await page.getByRole('button', { name: 'Обзор', exact: true }).click()
+    await page.getByText('Общий спад объясняется сдвигом состава страт, а не падением отклика.').waitFor({ state: 'visible' })
+    console.log('ok 3 - E2E_FLOW_3_OK: comparison_composer_and_shared_live_cards')
+
+    // ------------------------------------------------------------------
+    // Flow 4: P0.2 Participant Identity Correction -> Atomic pending_review
+    //         -> Opt-in Ack Supersede Recovery -> Pinned History Preserved
+    // ------------------------------------------------------------------
+    await page.getByRole('button', { name: 'Участники', exact: true }).click()
+    await page.getByLabel('Двусторонний портрет участника').waitFor({ state: 'visible' })
+
+    // Ensure the participant attached to the shared claim is selected (Анна is first alphabetically)
+    await page.getByRole('button', { name: /Уточнить имя \/ идентичность/i }).click()
+    const idForm = page.getByLabel(/Коррекция имени участника/i)
+    await idForm.waitFor({ state: 'visible' })
+    await idForm.getByLabel('Новое отображаемое имя').fill('Анна Соколова')
+    await idForm.getByLabel('Основание правки').fill('E2E проверка сопоставления имени')
+    await idForm.getByRole('button', { name: 'Сохранить правку идентичности' }).click()
+
+    await page.getByText(/Имя обновлено → «Анна Соколова»/i).waitFor({ state: 'visible' })
+
+    // Check Обзор: shared claim MUST show "Требует пересмотра" atomically!
+    await page.getByRole('button', { name: 'Обзор', exact: true }).click()
+    await page.getByText(/Требует пересмотра: изменилась зависимость/i).waitFor({ state: 'visible' })
+
+    // Supersede with explicit opt-in acknowledgment (starts unchecked!)
+    const claimCard = page.locator('.shared-claim-card').first()
+    await claimCard.getByRole('button', { name: /Новая ревизия/i }).click()
+    const ackBox = claimCard.getByLabel(/Подтвердить актуальные зависимости/i)
+    assert.equal(await ackBox.isChecked(), false, 'Opt-in ack box MUST start unchecked')
+    await ackBox.check()
+    await claimCard.getByLabel(/Обновлённый вывод/i).fill('Перепроверено после уточнения имени Анны Соколовой.')
+    await claimCard.getByRole('button', { name: 'Принять новую ревизию' }).click()
+
+    await page.getByText('Перепроверено после уточнения имени Анны Соколовой.').waitFor({ state: 'visible' })
+    await page.waitForFunction(
+      () => !document.body.textContent?.includes('Требует пересмотра: изменилась зависимость'),
+    )
+
+    // Verify pinned SavedInvestigation still reproduces historical v1 & flags live change!
+    await page.getByRole('button', { name: 'Исследования', exact: true }).click()
+    await page.getByText(/Живые выводы обновились после сохранения/i).waitFor({ state: 'visible' })
+    await page.getByText('Общий спад объясняется сдвигом состава страт, а не падением отклика.').waitFor({ state: 'visible' })
+    console.log('ok 4 - E2E_FLOW_4_OK: identity_correction_pending_review_and_ack_recovery')
+
+    // ------------------------------------------------------------------
+    // Flow 5: Отношения Pair Atlas + Идеи и споры (ContinuingThread)
+    // ------------------------------------------------------------------
+    await page.getByRole('button', { name: 'Отношения', exact: true }).click()
+    await page.getByLabel(/Атлас отношений/i).waitFor({ state: 'visible' })
+    await page.getByText(/Вовлечённость \(отдельно от согласия\)/i).waitFor({ state: 'visible' })
+    await page.getByText(/Выраженное согласие и расхождения/i).waitFor({ state: 'visible' })
+
+    await page.getByRole('button', { name: 'Идеи и споры', exact: true }).click()
+    await page.getByLabel(/История идей, дискуссий и сквозных веток/i).waitFor({ state: 'visible' })
+    await page.getByText('Спор о стандарте доказательств').first().waitFor({ state: 'visible' })
+    console.log('ok 5 - E2E_FLOW_5_OK: relationships_atlas_and_idea_history')
+
+    // ------------------------------------------------------------------
+    // Flow 6: Pilot <-> Legacy Nav Toggle (persisted across reload) +
+    //         Narrow Viewport (<= 700px) Usability
+    // ------------------------------------------------------------------
+    await page.getByRole('button', { name: /Классический режим/i }).click()
+    assert.equal(
+      await page.evaluate(() => window.localStorage.getItem('hetaira.navMode')),
+      'legacy',
+    )
+    assert.equal(await page.getByRole('button', { name: 'Отношения', exact: true }).count(), 0)
+
+    await page.goto(baseUrl, { waitUntil: 'networkidle' })
+    assert.equal(
+      await page.evaluate(() => window.localStorage.getItem('hetaira.navMode')),
+      'legacy',
+    )
+    assert.equal(
+      await page.getByRole('button', { name: 'Отношения', exact: true }).count(),
+      0,
+      'Pilot-only entries MUST stay hidden after reload in Legacy mode',
+    )
+    const legacyCorpusBtn = page.getByRole('button', { name: 'Корпусы', exact: true })
+    await legacyCorpusBtn.waitFor({ state: 'visible' })
+    assert.match(
+      (await legacyCorpusBtn.getAttribute('class')) || '',
+      /\bactive\b/,
+      'Legacy reload landing MUST activate Корпусы',
+    )
+
+    // Navigate to Исследования in Legacy mode, then Back to '/' -> MUST remain on Корпусы!
+    await page.getByRole('button', { name: 'Исследования', exact: true }).click()
+    await page.getByLabel('Сохранённые расследования').waitFor({ state: 'visible' })
+    await page.goBack({ waitUntil: 'networkidle' })
+    assert.equal(
+      await page.getByRole('button', { name: 'Отношения', exact: true }).count(),
+      0,
+      'Legacy Back to / MUST keep Pilot-only entries hidden',
+    )
+    assert.match(
+      (await page.getByRole('button', { name: 'Корпусы', exact: true }).getAttribute('class')) || '',
+      /\bactive\b/,
+      'Legacy Back to / MUST land on Корпусы (not Pilot Обзор)',
+    )
+
+    // Switch back to Pilot mode
+    await page.getByRole('button', { name: /Режим Hetaira \(пилот\)/i }).click()
+    await page.getByRole('button', { name: 'Отношения', exact: true }).waitFor({ state: 'visible' })
+
+    // Narrow viewport (640x900 <= 700px): Search & Filters MUST remain visible & usable!
+    await page.setViewportSize({ width: 640, height: 900 })
+    const narrowSearch = page.getByPlaceholder(/Поиск по всему снимку архива/i)
+    await narrowSearch.waitFor({ state: 'visible' })
+    await page.getByRole('button', { name: 'Фильтры', exact: true }).waitFor({ state: 'visible' })
+    console.log('ok 6 - E2E_FLOW_6_OK: pilot_legacy_toggle_and_narrow_viewport')
+
+    assert.deepEqual(server5xx, [], `Unexpected HTTP 5xx responses: ${server5xx.join('; ')}`)
+    assert.deepEqual(unexpected4xx, [], `Unexpected HTTP 4xx responses: ${unexpected4xx.join('; ')}`)
+    assert.deepEqual(pageErrors, [], `Unexpected uncaught page errors: ${pageErrors.join('; ')}`)
+    assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`)
+
+    console.log(
+      `E2E_ALL_PASSED: 6/6 flows verified against live FastAPI + PG18 + Chromium (optional /observatory 404s: ${expectedOptional404s.length})`,
+    )
+  } finally {
+    if (browser) await browser.close()
+    await new Promise((resolve) => server.close(resolve))
+  }
+}
+
+run().catch((err) => {
+  console.error('E2E_FAILED:', err)
+  process.exit(1)
+})

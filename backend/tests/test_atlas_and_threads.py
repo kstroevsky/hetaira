@@ -1584,3 +1584,145 @@ def test_p21_absent_search_target_snapshot_scoping_title_bound_and_challenge_pre
     assert (
         new_inv["scope"]["refresh_claim_statuses"][0]["to_revision_id"] == rev2["revision"]["id"]
     )
+
+
+def test_atlas_sql_union_deduplication_and_cross_corpus_isolation(
+    db_session: Session, tmp_path: Path
+) -> None:
+    """Verify Slice 14 SQL UNION list_pairs and lightweight get_pair_atlas preserve exact
+    deduplication across ResponseRelation + native reply_to_external_id, exclude unresolved
+    senders and foreign-corpus participants, and enforce revision ownership.
+    """
+    from prometheus_observatory.models import Message, ResponseRelation
+
+    corpus, other, _store, s1, l1, _so, lo = _build_atlas_fixture(db_session, tmp_path)
+    parts = _participants_by_name(db_session, corpus.id)
+    other_parts = _participants_by_name(db_session, other.id)
+    anna, boris = parts["Анна"], parts["Борис"]
+    foreign_part = other_parts["Чужой"]
+    client = _make_client(db_session)
+
+    # Duplicate an existing native reply (msg2 -> msg1) as an explicit ResponseRelation
+    # AND add a cross-corpus ResponseRelation (msg1 -> foreign msg) that MUST be ignored!
+    m1_id, _ = l1[1]
+    m2_id, _ = l1[2]
+    foreign_msg_id, _ = next(iter(lo.values()))
+    db_session.add_all(
+        [
+            ResponseRelation(
+                source_message_id=m2_id,
+                target_message_id=m1_id,
+                explicit=True,
+                confidence=1.0,
+            ),
+            ResponseRelation(
+                source_message_id=m1_id,
+                target_message_id=foreign_msg_id,
+                explicit=True,
+                confidence=1.0,
+            ),
+        ]
+    )
+    db_session.commit()
+
+    # Corrupt a non-pair message's sender_id to a foreign-corpus participant via Core SQL
+    # (preserving ORM immutability enforcement) to ensure list_pairs & get_pair_atlas both
+    # treat foreign senders as unresolved (excluded!).
+    from sqlalchemy import update
+
+    m4_id, _ = l1[4]
+    db_session.execute(
+        update(Message).where(Message.id == m4_id).values(sender_id=foreign_part.id)
+    )
+    db_session.commit()
+    db_session.expire_all()
+
+    pairs_res = client.get(f"/api/corpora/{corpus.id}/relationships?snapshot_id={s1}")
+    assert pairs_res.status_code == 200, pairs_res.text
+    pairs_body = pairs_res.json()
+
+    # Foreign participant must NEVER appear in pairs or participant roster
+    assert all(p["id"] != foreign_part.id for p in pairs_body["participants"])
+    assert all(
+        foreign_part.id not in p["pair_key"] for p in pairs_body["pairs"]
+    )
+
+    # Anna <-> Boris counts in list_pairs MUST match get_pair_atlas identically (no double count!)
+    pkey = canonical_pair_key(anna.id, boris.id)
+    ab_summary = next(p for p in pairs_body["pairs"] if p["pair_key"] == pkey)
+    ab_detail = client.get(
+        f"/api/corpora/{corpus.id}/relationships/{anna.id}/{boris.id}?snapshot_id={s1}"
+    ).json()
+    assert ab_summary["total_directed_replies"] == ab_detail["engagement"]["total_directed_replies"]
+    assert ab_summary["a_to_b_replies"] == ab_detail["engagement"]["a_to_b_replies"]
+    assert ab_summary["b_to_a_replies"] == ab_detail["engagement"]["b_to_a_replies"]
+    assert ab_detail["engagement"]["episodes"][0]["excerpt"]
+    assert ab_detail["engagement"]["substantive_turn_share"] is not None
+
+    # Regression (Slice 14 Finding #1): Empty-string external_id="" and reply_to_external_id=""
+    # MUST NOT synthesize a spurious reply edge in SQL list_pairs (must match get_pair_atlas &
+    # get_group_portrait = 0!).
+    from prometheus_observatory.models import MessageRevision, SnapshotMessageRevision
+
+    vera = parts["Вера"]
+    m1_row = db_session.get(Message, m1_id)
+    m2_row = db_session.get(Message, m2_id)
+    assert m1_row is not None and m2_row is not None
+    empty_tgt = Message(
+        conversation_id=m1_row.conversation_id,
+        external_id="",
+        sender_id=anna.id,
+        sent_at=m1_row.sent_at,
+        source_local_timestamp=m1_row.source_local_timestamp,
+        source_timezone_assumption=m1_row.source_timezone_assumption,
+        resolved_timestamp=m1_row.resolved_timestamp,
+        reply_to_external_id=None,
+        message_type="message",
+    )
+    empty_src = Message(
+        conversation_id=m1_row.conversation_id,
+        external_id="empty-reply-src",
+        sender_id=vera.id,
+        sent_at=m2_row.sent_at,
+        source_local_timestamp=m2_row.source_local_timestamp,
+        source_timezone_assumption=m2_row.source_timezone_assumption,
+        resolved_timestamp=m2_row.resolved_timestamp,
+        reply_to_external_id="",
+        message_type="message",
+    )
+    db_session.add_all([empty_tgt, empty_src])
+    db_session.flush()
+    rev_t = MessageRevision(
+        message_id=empty_tgt.id,
+        revision_number=1,
+        text="Пустой external_id",
+        text_hash="h-empty-t",
+    )
+    rev_s = MessageRevision(
+        message_id=empty_src.id,
+        revision_number=1,
+        text="Пустой reply_to_external_id",
+        text_hash="h-empty-s",
+    )
+    db_session.add_all([rev_t, rev_s])
+    db_session.flush()
+    db_session.add_all(
+        [
+            SnapshotMessageRevision(
+                snapshot_id=s1, message_id=empty_tgt.id, revision_id=rev_t.id
+            ),
+            SnapshotMessageRevision(
+                snapshot_id=s1, message_id=empty_src.id, revision_id=rev_s.id
+            ),
+        ]
+    )
+    db_session.commit()
+
+    av_key = canonical_pair_key(anna.id, vera.id)
+    pairs_after = client.get(f"/api/corpora/{corpus.id}/relationships?snapshot_id={s1}").json()
+    av_summary = next((p for p in pairs_after["pairs"] if p["pair_key"] == av_key), None)
+    av_detail = client.get(
+        f"/api/corpora/{corpus.id}/relationships/{anna.id}/{vera.id}?snapshot_id={s1}"
+    ).json()
+    assert av_detail["engagement"]["total_directed_replies"] == 0
+    assert av_summary is None or av_summary["total_directed_replies"] == 0
