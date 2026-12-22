@@ -1797,6 +1797,7 @@ function AppWorkspace() {
               onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
               onNavigatePlacement={handleNavigatePlacement}
               onPinEvidence={handlePinEvidence}
+              onOpenGuide={handleOpenGuide}
             />
             <GroupLiveFindingsStrip
               corpusId={corpus.id}

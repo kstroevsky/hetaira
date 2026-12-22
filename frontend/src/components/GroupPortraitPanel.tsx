@@ -9,6 +9,9 @@ import type {
   PortraitTurnCard,
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
+import type { GuideChapterId } from './guide/HowToReadView'
+import { RangeBar } from './ui/EpistemicMarks'
+import { WhyComparisonList, type WhyComparisonRow } from './ui/InfographicCharts'
 import { UnresolvedSendersReviewer } from './UnresolvedSendersReviewer'
 
 const LENS_LABELS: Record<InterpretationLens, string> = {
@@ -41,6 +44,7 @@ type GroupPortraitPanelProps = {
     lens: InterpretationLens | '',
   ) => void
   onPinEvidence?: (item: EvidenceBasketItem) => void
+  onOpenGuide?: (chapter: GuideChapterId) => void
 }
 
 function fmtInt(value: number | null | undefined): string {
@@ -88,6 +92,7 @@ export function GroupPortraitPanel({
   onOpenSourceAnchor,
   onNavigatePlacement,
   onPinEvidence,
+  onOpenGuide,
 }: GroupPortraitPanelProps) {
   const [splitDateState, setSplitDateState] = useState<{ corpusId: string; date: string }>({
     corpusId,
@@ -270,9 +275,20 @@ export function GroupPortraitPanel({
           <article className="portrait-card" aria-label="Сравнение периодов и состав группы">
             <div className="portrait-card-head">
               <h3>Сравнение раннего и позднего периодов (Китагава и границы неопределённости)</h3>
-              {pc.split_at ? (
-                <span className="atlas-pill">Граница: {pc.split_at.slice(0, 10)}</span>
-              ) : null}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                {pc.split_at ? (
+                  <span className="atlas-pill">Граница: {pc.split_at.slice(0, 10)}</span>
+                ) : null}
+                {onOpenGuide ? (
+                  <button
+                    type="button"
+                    className="link-inline"
+                    onClick={() => onOpenGuide('kitagawa')}
+                  >
+                    Как читать Китагаву →
+                  </button>
+                ) : null}
+              </div>
             </div>
 
             {!pc.available ? (
@@ -281,51 +297,53 @@ export function GroupPortraitPanel({
               </div>
             ) : (
               <>
-                <div className="portrait-metrics-grid">
-                  <div className="portrait-stat">
-                    <span>Общий сдвиг откликов</span>
-                    <strong>{fmtPp(allResult?.total_change_pp)}</strong>
-                    <small>
-                      До: {fmtRatePct(allResult?.pooled_before_pp)} → После:{' '}
-                      {fmtRatePct(allResult?.pooled_after_pp)}
-                    </small>
-                  </div>
-              <div className="portrait-stat">
-                <span>Внутри сопоставимых контекстов</span>
-                <strong>
-                  {kit?.status === 'available' ? fmtPp(kit.within_context_change_pp) : 'недоступно'}
-                </strong>
-                <small>
-                  Вклад состава:{' '}
-                  {kit?.status === 'available' ? fmtPp(kit.composition_change_pp) : '—'}
-                </small>
-              </div>
-              <div className="portrait-stat">
-                <span>Границы с учётом пропусков</span>
-                <strong>
-                  {bounds
-                    ? `${fmtPp(bounds.diff_lower_pp)} .. ${fmtPp(bounds.diff_upper_pp)}`
-                    : '—'}
-                </strong>
-                <small>
-                  {bounds?.direction_ambiguous
-                    ? `Пересекает 0 (неразрешённых: ${bounds.decisive_unresolved_count})`
-                    : `Неразрешённых случаев: ${bounds?.decisive_unresolved_count ?? 0}`}
-                </small>
-              </div>
-              <div className="portrait-stat">
-                <span>Постоянная когорта ({pc.continuing_participants_count})</span>
-                <strong>
-                  {pc.continuing_participants?.available
-                    ? fmtPp(contResult?.total_change_pp)
-                    : 'нет пересечения'}
-                </strong>
-                <small>
-                  Только рано: {pc.before_only_participants_count} · Только поздно:{' '}
-                  {pc.after_only_participants_count}
-                </small>
-              </div>
-            </div>
+                <WhyComparisonList
+                  rows={([
+                    {
+                      id: 'total',
+                      question: 'Общий сдвиг откликов',
+                      subtitle: `До: ${fmtRatePct(allResult?.pooled_before_pp)} → После: ${fmtRatePct(allResult?.pooled_after_pp)}`,
+                      answer: fmtPp(allResult?.total_change_pp),
+                      kind: typeof allResult?.total_change_pp === 'number' ? 'solid' : 'neutral',
+                      value: allResult?.total_change_pp ?? undefined,
+                    },
+                    {
+                      id: 'within',
+                      question: 'Внутри сопоставимых контекстов',
+                      subtitle: `Вклад состава: ${kit?.status === 'available' ? fmtPp(kit.composition_change_pp) : '—'}`,
+                      answer: kit?.status === 'available' ? fmtPp(kit.within_context_change_pp) : 'недоступно',
+                      kind: kit?.status === 'available' ? 'solid' : 'neutral',
+                      value: kit?.status === 'available' ? (kit.within_context_change_pp ?? undefined) : undefined,
+                    },
+                    {
+                      id: 'bounds',
+                      question: 'Границы с учётом пропусков',
+                      subtitle: bounds?.direction_ambiguous
+                        ? `Пересекает 0 (неразрешённых: ${bounds.decisive_unresolved_count})`
+                        : `Неразрешённых случаев: ${bounds?.decisive_unresolved_count ?? 0}`,
+                      answer: bounds
+                        ? `${fmtPp(bounds.diff_lower_pp)} .. ${fmtPp(bounds.diff_upper_pp)}`
+                        : '—',
+                      kind: bounds ? 'bounds' : 'neutral',
+                      low: bounds?.diff_lower_pp,
+                      high: bounds?.diff_upper_pp,
+                    },
+                    {
+                      id: 'continuing',
+                      question: `Постоянная когорта (${pc.continuing_participants_count})`,
+                      subtitle: `Только рано: ${pc.before_only_participants_count} · Только поздно: ${pc.after_only_participants_count}`,
+                      answer: pc.continuing_participants?.available
+                        ? fmtPp(contResult?.total_change_pp)
+                        : 'нет пересечения',
+                      kind:
+                        pc.continuing_participants?.available &&
+                        typeof contResult?.total_change_pp === 'number'
+                          ? 'solid'
+                          : 'neutral',
+                      value: contResult?.total_change_pp ?? undefined,
+                    },
+                  ] satisfies WhyComparisonRow[])}
+                />
 
             {kit?.direction_reversal ? (
               <div className="search-banner warning" role="status">
@@ -558,10 +576,23 @@ export function GroupPortraitPanel({
                         {fmtInt(row.replies_sent)} / {fmtInt(row.replies_received)}
                       </td>
                       <td className="num-cell">
-                        {fmtPct(row.incoming_reply_rate_confirmed)}
-                        {row.unresolved_outcome_messages > 0
-                          ? ` .. ${fmtPct(row.incoming_reply_rate_upper_bound)}`
-                          : ''}
+                        <div style={{ display: 'grid', gap: '4px', minWidth: '104px' }}>
+                          <span>
+                            {fmtPct(row.incoming_reply_rate_confirmed)}
+                            {row.unresolved_outcome_messages > 0
+                              ? ` .. ${fmtPct(row.incoming_reply_rate_upper_bound)}`
+                              : ''}
+                          </span>
+                          <RangeBar
+                            value={row.incoming_reply_rate_confirmed ?? 0}
+                            upperBound={
+                              row.unresolved_outcome_messages > 0
+                                ? (row.incoming_reply_rate_upper_bound ?? undefined)
+                                : undefined
+                            }
+                            label={`Доля отклика ${row.display_name}`}
+                          />
+                        </div>
                       </td>
                     </tr>
                   ))}

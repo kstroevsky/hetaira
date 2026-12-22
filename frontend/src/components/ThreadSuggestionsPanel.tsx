@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { createContinuingThread, fetchThreadSuggestions } from '../api/client'
 import type { ThreadSuggestion, ThreadSuggestionsResponse } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
+import { EpistemicMark } from './ui/EpistemicMarks'
 
 type ThreadSuggestionsPanelProps = {
   corpusId: string
@@ -67,15 +68,18 @@ export function ThreadSuggestionsPanel({
 
   return (
     <section
-      className="thread-suggestions-card"
+      className="thread-suggestions-card hx-fig hx-dashed"
       aria-label="Кандидаты сквозных веток (локальный NLP)"
     >
       <div className="thread-suggestions-head">
         <div>
-          <strong>
-            <Sparkles aria-hidden="true" size={14} /> Предложенные ветки (локальный NLP · на
-            проверку)
-          </strong>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '4px' }}>
+            <strong>
+              <Sparkles aria-hidden="true" size={14} /> Предложенные ветки (локальный NLP · на
+              проверку)
+            </strong>
+            <EpistemicMark kind="dashed" showLabel={true} label="Не подтверждено" />
+          </div>
           <p className="muted-note">
             Поиск многосторонних цепочек ответов по русским леммам (LOCAL ONLY). Ветки не создаются
             автоматически — подтвердите нужные вручную.

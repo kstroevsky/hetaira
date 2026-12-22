@@ -14,6 +14,7 @@ import type {
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
 import { SharedInterpretationCard } from './SharedInterpretationCard'
+import { BilateralWings, ExchangeLadderSvg } from './ui/InfographicCharts'
 
 const LENS_LABELS: Record<InterpretationLens, string> = {
   intellectual: 'Интеллектуальная',
@@ -459,6 +460,58 @@ export function RelationshipAtlasView({
               </strong>{' '}
               {atlas.availability_note}
             </div>
+
+            <ExchangeLadderSvg
+              nameA={atlas.participant_a.display_name}
+              nameB={atlas.participant_b.display_name}
+              aToB={atlas.engagement.a_to_b_replies}
+              bToA={atlas.engagement.b_to_a_replies}
+              agreeCount={
+                atlas.expressed_alignment.status === 'unavailable'
+                  ? null
+                  : atlas.expressed_alignment.agreeing_count
+              }
+              disagreeCount={
+                atlas.expressed_alignment.status === 'unavailable'
+                  ? null
+                  : atlas.expressed_alignment.disagreeing_count
+              }
+              repairCount={
+                atlas.expressed_alignment.status === 'unavailable'
+                  ? null
+                  : atlas.expressed_alignment.uncertain_or_repair_count
+              }
+            />
+
+            <BilateralWings
+              leftHeading={`${atlas.participant_a.display_name} → ${atlas.participant_b.display_name}`}
+              rightHeading={`${atlas.participant_b.display_name} → ${atlas.participant_a.display_name}`}
+              ariaLabel="Симметрия направленного взаимодействия пары"
+              rows={[
+                {
+                  label: 'Ответы',
+                  leftValue: atlas.engagement.a_to_b_replies,
+                  leftText: String(atlas.engagement.a_to_b_replies),
+                  rightValue: atlas.engagement.b_to_a_replies,
+                  rightText: String(atlas.engagement.b_to_a_replies),
+                },
+                {
+                  label: 'Инициации',
+                  leftValue: atlas.engagement.a_initiations,
+                  leftText: String(atlas.engagement.a_initiations),
+                  rightValue: atlas.engagement.b_initiations,
+                  rightText: String(atlas.engagement.b_initiations),
+                },
+                {
+                  label: 'Доля всех ответов',
+                  leftValue: atlas.baseline.a_share_directed_to_b ?? 0,
+                  leftText: formatShare(atlas.baseline.a_share_directed_to_b),
+                  rightValue: atlas.baseline.b_share_directed_to_a ?? 0,
+                  rightText: formatShare(atlas.baseline.b_share_directed_to_a),
+                  maxValue: 1,
+                },
+              ]}
+            />
 
             <div className="atlas-dimensions-grid">
               <section className="atlas-card" aria-label="Вовлечённость и направленность">

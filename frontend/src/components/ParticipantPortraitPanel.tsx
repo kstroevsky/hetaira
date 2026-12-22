@@ -27,6 +27,7 @@ import type {
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
 import { ParticipantAccountLinksCard } from './ParticipantAccountLinksCard'
+import { BilateralWings } from './ui/InfographicCharts'
 
 type ParticipantPortraitPanelProps = {
   corpusId: string
@@ -602,6 +603,43 @@ export function ParticipantPortraitPanel({
           </div>
         </form>
       ) : null}
+
+      {/* Visual Comparison vs Group Baseline */}
+      <BilateralWings
+        leftHeading={data.participant.display_name}
+        rightHeading="База остальных"
+        ariaLabel="Сравнение профиля участника с остальной группой"
+        rows={[
+          {
+            label: 'Вопросы',
+            leftValue: out.question_rate ?? 0,
+            leftText: fmtPct(out.question_rate),
+            rightValue: out.group_baseline.available ? (out.group_baseline.question_rate ?? 0) : 0,
+            rightText: out.group_baseline.available ? fmtPct(out.group_baseline.question_rate) : '—',
+            maxValue: 1,
+          },
+          {
+            label: 'Развёрнутые (≥60)',
+            leftValue: out.substantive_rate ?? 0,
+            leftText: fmtPct(out.substantive_rate),
+            rightValue: out.group_baseline.available ? (out.group_baseline.substantive_rate ?? 0) : 0,
+            rightText: out.group_baseline.available ? fmtPct(out.group_baseline.substantive_rate) : '—',
+            maxValue: 1,
+          },
+          {
+            label: 'Доля с откликом',
+            leftValue: inc.incoming_reply_rate_confirmed ?? 0,
+            leftUpperValue:
+              inc.unresolved_outcome_messages > 0
+                ? (inc.incoming_reply_rate_upper_bound ?? undefined)
+                : undefined,
+            leftText: fmtPct(inc.incoming_reply_rate_confirmed),
+            rightValue: inc.group_baseline_reply_rate_confirmed ?? 0,
+            rightText: fmtPct(inc.group_baseline_reply_rate_confirmed),
+            maxValue: 1,
+          },
+        ]}
+      />
 
       {/* Two-Direction Profile */}
       <div className="portrait-two-col">

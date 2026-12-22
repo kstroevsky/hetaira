@@ -16,6 +16,7 @@ import type {
 import type { SourceDeepLink } from '../sourceLinkState'
 import { SharedInterpretationCard } from './SharedInterpretationCard'
 import { ThreadSuggestionsPanel } from './ThreadSuggestionsPanel'
+import { IdeaRiverSvg } from './ui/InfographicCharts'
 
 const LENS_LABELS: Record<InterpretationLens, string> = {
   intellectual: 'Интеллектуальная',
@@ -555,6 +556,19 @@ export function IdeaHistoryView({
 
             <section className="atlas-card" aria-label="Хронология эпизодов и переходов">
               <h3>Хронология эпизодов ({detail.episodes.length})</h3>
+              <IdeaRiverSvg
+                episodes={detail.episodes.map((ep) => ({
+                  episodeIndex: ep.episode_index,
+                  startedAt: ep.started_at,
+                  turnCount: ep.turn_count,
+                  gapHours: ep.gap_hours_since_previous,
+                  isLongGap: ep.is_long_gap,
+                  hasObjection: ep.turns.some((t) => t.transition_kind === 'objection'),
+                  hasEndorsement: ep.turns.some((t) => t.transition_kind === 'endorsement'),
+                  hasUnresolvedBranch: ep.turns.some((t) => t.transition_kind === 'unresolved_branch'),
+                  branchLabels: Array.from(new Set(ep.turns.map((t) => t.branch_label))),
+                }))}
+              />
               <div className="idea-timeline-stack">
                 {detail.episodes.map((ep) => (
                   <div key={ep.episode_index} className="idea-episode-block">

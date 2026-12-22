@@ -20,6 +20,8 @@ import { AnalysisPreflight } from './AnalysisPreflight'
 import { MetricTip } from './MetricTip'
 import { ParticipantIdentityPopover } from './ParticipantIdentityPopover'
 import { SemanticThemeExplorer } from './SemanticThemeExplorer'
+import { MarkLegend } from './ui/EpistemicMarks'
+import { ConversationHealthStrip } from './ui/InfographicCharts'
 
 type ObservatoryOverviewProps = {
   corpusId: string
@@ -366,13 +368,26 @@ function OverviewContent({
 
       <section className="observatory-panel health-panel">
         <header><PanelTitle kicker="Не агрегируется в один score" title="Примитивы здоровья разговора" tip="Показатели отображаются раздельно, потому что «здоровье» зависит от цели разговора. Семантическая отзывчивость, grounding, repair, конструктивность и прогресс пока не валидированы." /></header>
-        <div>
-          <Metric label="Баланс участия" value={percent.format(numeric(health.participation_balance))} tip="Нормированная энтропия распределения сообщений. Высокое значение означает более равномерный объём, но не равенство власти или качества вклада." />
-          <Metric label="Разрешение reply-целей" value={percent.format(numeric(health.reply_target_resolution))} tip="Доля reply-маркеров, для которых сообщение-цель присутствует в экспорте. Это прежде всего показатель полноты структуры данных." />
-          <Metric label="Диадическая взаимность" value={reciprocityValue} tip="Доля направленных ответов с обратным потоком в той же паре. В квадратных скобках — строгие границы с учётом пропусков (если отсутствующие цели ответов не взаимны vs. максимально взаимны)." />
-          <Metric label="Медиана ответа" value={`${Math.round(numeric(health.median_response_minutes))} мин`} tip="Медианное время явного ответа по валидным временным парам. Быстрый ответ сам по себе не означает понимание или согласие." />
-        </div>
-        <p>Пока отсутствуют: {Array.isArray(health.missing_dimensions) ? health.missing_dimensions.map((item) => missingDimensionTranslations[String(item)] ?? String(item)).join(' · ') : 'семантические измерения'}</p>
+        <ConversationHealthStrip
+          measured={[
+            { label: 'Баланс участия', value: percent.format(numeric(health.participation_balance)) },
+            { label: 'Разрешение reply-целей', value: percent.format(numeric(health.reply_target_resolution)) },
+            { label: 'Диадическая взаимность', value: reciprocityValue },
+            { label: 'Медиана ответа', value: `${Math.round(numeric(health.median_response_minutes))} мин` },
+          ]}
+          unmeasured={
+            Array.isArray(health.missing_dimensions)
+              ? health.missing_dimensions.map((item) => missingDimensionTranslations[String(item)] ?? String(item))
+              : ['семантическая отзывчивость', 'общее понимание', 'исправление непонимания', 'конструктивность', 'прогресс к цели разговора']
+          }
+        />
+        <MarkLegend
+          items={[
+            { kind: 'solid', label: 'Измерено по структуре архива (4 из 9)' },
+            { kind: 'hatched', label: 'Семантические измерения не рассчитаны (5 из 9)' },
+          ]}
+        />
+        <p className="sr-only">Пока отсутствуют: {Array.isArray(health.missing_dimensions) ? health.missing_dimensions.map((item) => missingDimensionTranslations[String(item)] ?? String(item)).join(' · ') : 'семантические измерения'}</p>
       </section>
       <footer className="observatory-provenance">
         <span>artifact {overview.artifact_id.slice(0, 8)}</span>
@@ -382,8 +397,4 @@ function OverviewContent({
       </footer>
     </main>
   )
-}
-
-function Metric({ label, value, tip }: { label: string; value: string; tip: string }) {
-  return <div className="health-metric"><span>{label}<MetricTip title={label}>{tip}</MetricTip></span><strong>{value}</strong></div>
 }
