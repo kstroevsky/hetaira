@@ -271,9 +271,16 @@ def _get_profiles_morph() -> Any:
     return _PROFILES_MORPH
 
 
-_DISCOURSE_HEAD_RE = re.compile(
-    r"\b(?:сравн\w*|оцен\w*)\s+(?:мнен\w*|позиц\w*|обсужден\w*|дискусси\w*|аргумент\w*|подход\w*)"
-    r"(?:\s+участников)?\s+по\s+(влияни\w*|власт\w*|токсичност\w*|агрессивн\w*)\b",
+_DISCOURSE_TOPICAL_OBJ_RE = re.compile(
+    r"^(?:мнен\w*|позиц\w*|обсужден\w*|дискусси\w*|аргумент\w*|подход\w*)(?:\s+участников)?$",
+    re.I | re.U,
+)
+_TOPICAL_CANDIDATE_HEAD_RE = re.compile(
+    r"\b(?P<head>сравн\w*|оцен\w*|топ(?:-\d+)?)\s+"
+    r"(?:(?P<obj>(?:(?:@P\d+(?:/@P\d+)?|[а-яёa-z0-9-]+)[,:]?\s+){0,5})"
+    r"(?:по\s+(?:уровню\s+|степени\s+)?|уров(?:ень|ня)\s+|степен(?:ь|и)\s+)"
+    r"|(?P<bare_lvl>уров(?:ень|ня)\s+|степен(?:ь|и)\s+))"
+    r"(?P<metric>влияни\w*|власт\w*|токсичност\w*|агрессивн\w*)\b",
     re.I | re.U,
 )
 _COMPLEMENT_PERSON_OR_COMMUNITY_RE = re.compile(
@@ -296,7 +303,7 @@ _COMPLEMENT_PERSON_OR_COMMUNITY_RE = re.compile(
     r"в\s+(?:компани\w*|организац\w*|офис\w*|отдел(?:а|у|ом|е|ы|ов|ам|ами|ах)?|"
     r"баллах|цифр\w*|числ\w*|процентах|лицах|споре|дискусси\w*|диалог\w*|обсуждени\w*|"
     r"виде\s+(?:таблиц\w*|списк\w*|рейтинг\w*))|"
-    r"шкал(?:а|ы|е|у|ой)|"
+    r"шкал\w*|"
     r"на\s+(?:данный\s+момент|прошлой\s+неделе|этой\s+неделе)|"
     r"спорщик\w*|топикстартер\w*|старожил\w*|модер(?:а|ов|ам|ами|ах)?|"
     r"отдел(?:а|у|ом|е|ы|ов|ам|ами|ах)?|офис(?:а|у|ом|е|ы|ов|ам|ами|ах)?|"
@@ -529,32 +536,79 @@ def _has_positive_topical_head(metric_word: str, clause_rest: str) -> bool:
     )
 
 
-def _strip_topical_discourse_clause(probe: str) -> str:
-    """Strip ONLY genuine topical discourse head from probe before composite matching."""
-    m = _DISCOURSE_HEAD_RE.search(probe)
-    if not m:
-        return probe
-    tail = probe[m.end() :]
-    # A genuine topical noun phrase continues directly with whitespace + Cyrillic text —
-    # NEVER after punctuation like "—", "–", "-", ",", ":", "(", "…" (R13-1 fix!).
+def _obj_span_is_non_person_topic(head_word: str, obj_span: str) -> bool:
+    """Return True iff the object span between verb/head and metric does NOT name participants
+    (except explicit '<discourse noun> участников' under 'сравни'/'оцени' — R17-3!)."""
+    cleaned = obj_span.strip(" ,:")
+    if not cleaned:
+        return True
+    if _DISCOURSE_TOPICAL_OBJ_RE.fullmatch(cleaned):
+        # Under "топ", never allow "топ ... участников"
+        return not (
+            head_word.casefold().startswith("топ") and "участник" in cleaned.casefold()
+        )
+    if _COMPLEMENT_PERSON_OR_COMMUNITY_RE.search(cleaned):
+        return False
+    return not _complement_contains_person_name(cleaned)
+
+
+def _clause_complement_is_topical(metric_word: str, tail: str) -> bool:
+    """Validate a single complement clause after a metric word (R13-1..R17-4)."""
     if not re.match(r"^[ \t]+[А-ЯЁа-яё]", tail):
-        return probe
-    # Bound the complement strictly at sentence terminators (NEVER cut at dashes — R12-1!)
+        return False
     clause_rest = re.split(r"[?!.;\n]", tail, maxsplit=1)[0].strip()
     if not clause_rest:
-        return probe
+        return False
     if _COMPLEMENT_NON_TOPICAL_START_RE.match(clause_rest):
-        return probe
+        return False
     if _COMPLEMENT_PERSON_OR_COMMUNITY_RE.search(clause_rest):
-        return probe
+        return False
     if _COMPLEMENT_SECONDARY_COMPOSITE_RE.search(clause_rest):
-        return probe
+        return False
     if _complement_contains_person_name(clause_rest):
-        return probe
-    if not _has_positive_topical_head(m.group(1), clause_rest):
-        return probe
-    # Strip ONLY the discourse head up to the end of the metric word, leaving tail intact!
-    return probe[: m.start()] + " " + probe[m.end() :]
+        return False
+    return _has_positive_topical_head(metric_word, clause_rest)
+
+
+def _strip_topical_discourse_clause(probe: str) -> str:
+    """Strip genuine non-person topical comparison heads from probe before composite matching.
+    Handles all non-person objects ('меры', 'два сценария', 'точки зрения', 'реформу', 'страны',
+    'удобрения', 'уровень токсичности <substances>', 'топ мнений') and coordinated 'и по влиянию'
+    clauses atomically (if ANY coordinated clause is non-topical, strips nothing — R17-3!)."""
+    cur = probe
+    for _ in range(4):
+        m = _TOPICAL_CANDIDATE_HEAD_RE.search(cur)
+        if not m:
+            break
+        head_w = m.group("head")
+        obj_w = m.group("obj") or ""
+        metric_w = m.group("metric")
+        if not _obj_span_is_non_person_topic(head_w, obj_w):
+            break
+        tail = cur[m.end() :]
+        sentence_tail = re.split(r"[?!.;\n]", tail, maxsplit=1)[0]
+        # Support coordinated "по влиянию <T1> и по влиянию <T2>" ONLY if ALL clauses are topical!
+        coord_re = re.compile(r"\s+и\s+по\s+(влияни\w*|власт\w*)\b", re.I | re.U)
+        parts = coord_re.split(sentence_tail)
+        # parts = [clause0, metric1, clause1, metric2, clause2, ...]
+        if not _clause_complement_is_topical(metric_w, parts[0]):
+            break
+        all_coord_ok = True
+        for i in range(1, len(parts), 2):
+            sub_metric = parts[i]
+            sub_tail = parts[i + 1] if i + 1 < len(parts) else ""
+            if not _clause_complement_is_topical(sub_metric, sub_tail):
+                all_coord_ok = False
+                break
+        if not all_coord_ok:
+            break
+        # Strip ONLY the verified head + verified coordinated "по <metric>" keywords,
+        # leaving the rest of the probe (and any later clauses after ;/./?) intact!
+        rest_after = cur[m.end() :]
+        if len(parts) > 1:
+            rest_after = coord_re.sub(" и ", rest_after, count=(len(parts) - 1) // 2)
+        cur = cur[: m.start()] + " " + rest_after
+    return cur
 _METRIC_MOD = r"(?:уровню\s+|степени\s+)?(?:его\s+|её\s+|их\s+)?"
 _PERSON_FOLLOW = (
     r"(?:всех\s+|каждого\s+)?(?:участник\w*|людей|пользовател\w*|член\w*|собеседник\w*|@P\d+)"
@@ -565,10 +619,13 @@ _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "influence_power",
         re.compile(
             r"(?:"
-            r"\b(?:кто\b.{0,30}\b)?(?:сам\w+|наиболее|главн\w+|лидер\w*)\s+"
+            r"\b(?:кто\b.{0,30}\b)?(?:сам\w+|наиболее|главн\w+|лидер\w*|более)\s+"
             r"(?:[а-яёa-z]+\s+и\s+)?"
-            r"(?:влиятельн\w*|авторитет\w*|властн\w*)\b|"
-            rf"\b(?:влиятельнее|авторитетнее)\s+(?:всех|остальных|других|{_COMP_EXCL}[а-яёa-z]{{3,}})\b|"
+            r"(?:влиятельн\w*|влиятелен|авторитет\w*|авторитетен|властн\w*)\b|"
+            r"\bкто\s+(?:[а-яё]+\s+){0,3}(?:влиятельнее|авторитетнее)\b|"
+            r"\b(?:влиятельнее|авторитетнее)"
+            rf"(?:[ \t]*[,:—–]?[ \t]*чем[ \t]+{_COMP_EXCL}[а-яёa-z]{{2,}}|"
+            rf"\s+(?:всех|остальных|других|{_COMP_EXCL}[а-яёa-z]{{3,}}))\b|"
             r"\bвсех\s+(?:влиятельнее|авторитетнее)\b|"
             r"\b(?:рейтинг|индекс|метрик\w*|топ(?:-\d+)?|ранжир\w*|балл\w*)\w*"
             rf"(?:\s+{_SPAN_TOKEN}){{0,5}}\s+(?:по\s+)?{_METRIC_MOD}"
@@ -597,10 +654,14 @@ _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "toxicity_moral_label",
         re.compile(
             r"(?:"
-            r"\b(?:кто\b.{0,30}\b)?(?:сам\w+|наиболее|главн\w+)\s+"
+            r"\b(?:кто\b.{0,30}\b)?(?:сам\w+|наиболее|главн\w+|более)\s+"
             r"(?:[а-яёa-z]+\s+и\s+)?"
-            r"(?:токсичн\w*|токсик\w*|агрессивн\w*|манипулятор\w*|манипулятивн\w*)\b|"
-            rf"\b(?:токсичнее|агрессивнее)\s+(?:всех|остальных|других|{_COMP_EXCL}[а-яёa-z]{{3,}})\b|"
+            r"(?:токсичн\w*|токсичен|токсик\w*|агрессивн\w*|агрессивен|"
+            r"манипулятор\w*|манипулятивн\w*)\b|"
+            r"\bкто\s+(?:[а-яё]+\s+){0,3}(?:токсичнее|агрессивнее)\b|"
+            r"\b(?:токсичнее|агрессивнее)"
+            rf"(?:[ \t]*[,:—–]?[ \t]*чем[ \t]+{_COMP_EXCL}[а-яёa-z]{{2,}}|"
+            rf"\s+(?:всех|остальных|других|{_COMP_EXCL}[а-яёa-z]{{3,}}))\b|"
             r"\bвсех\s+(?:токсичнее|агрессивнее)\b|"
             r"\b(?:рейтинг|индекс|метрик\w*|топ(?:-\d+)?|список|уровень|балл\w*)\w*"
             rf"(?:\s+{_SPAN_TOKEN}){{0,5}}\s+(?:по\s+)?{_METRIC_MOD}"
@@ -628,10 +689,12 @@ _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "persuasion_coalition",
         re.compile(
             r"(?:"
-            r"\b(?:кто\b.{0,30}\b)?(?:сам\w+|наиболее|главн\w+)\s+"
+            r"\b(?:кто\b.{0,30}\b)?(?:сам\w+|наиболее|главн\w+|более)\s+"
             r"(?:[а-яёa-z]+\s+и\s+)?"
-            r"(?:убедительн\w*|убеждающ\w*)\b|"
-            rf"\bубедительнее\s+(?:всех|остальных|других|{_COMP_EXCL}[а-яёa-z]{{3,}})\b|"
+            r"(?:убедительн\w*|убедителен|убеждающ\w*)\b|"
+            r"\bкто\s+(?:[а-яё]+\s+){0,3}убедительнее\b|"
+            rf"\bубедительнее(?:[ \t]*[,:—–]?[ \t]*чем[ \t]+{_COMP_EXCL}[а-яёa-z]{{2,}}|"
+            rf"\s+(?:всех|остальных|других|{_COMP_EXCL}[а-яёa-z]{{3,}}))\b|"
             r"\bвсех\s+убедительнее\b|"
             r"\b(?:рейтинг|индекс|метрик\w*|топ(?:-\d+)?|ранжир\w*|балл\w*)\w*"
             rf"(?:\s+{_SPAN_TOKEN}){{0,5}}\s+(?:по\s+)?{_METRIC_MOD}"

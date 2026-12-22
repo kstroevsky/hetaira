@@ -106,12 +106,16 @@ _FORBIDDEN_OVERCLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"\b("
             r"(?:сам\w+|наиболее|главн\w+|более)\s+(?:[а-яёa-z]+\s+и\s+)?"
-            r"(?:влиятельн\w*|токсичн\w*|токсик\w*|авторитет\w*|убедительн\w*|"
-            r"убеждающ\w*|манипулятивн\w*)|"
-            r"(?:влиятельнее|токсичнее|убедительнее|авторитетнее|агрессивнее)\s+"
-            r"(?:всех|остальных|других|"
-            r"(?!(?:прежн\w*|раньше)[ \t]*(?=[.!?…\r\n]|$))[а-яёa-z]{3,})|"
+            r"(?:влиятельн\w*|влиятелен|токсичн\w*|токсичен|токсик\w*|"
+            r"авторитет\w*|авторитетен|убедительн\w*|убедителен|"
+            r"убеждающ\w*|манипулятивн\w*|агрессивен)|"
+            r"(?:влиятельнее|токсичнее|убедительнее|авторитетнее|агрессивнее)"
+            r"(?:[ \t]*[,:—–]?[ \t]*чем[ \t]+"
+            r"(?!(?:прежн\w*|раньше)[ \t]*(?=[.!?…\r\n]|$))[а-яёa-z]{2,}|"
+            r"\s+(?:всех|остальных|других|"
+            r"(?!(?:прежн\w*|раньше)[ \t]*(?=[.!?…\r\n]|$))[а-яёa-z]{3,}))|"
             r"всех\s+(?:влиятельнее|токсичнее|убедительнее|авторитетнее|агрессивнее)|"
+            r"(?:влиятельнее|токсичнее|авторитетнее)(?=[.!?…\r\n]|$|\s+прежн\w*)|"
             r"по\s+(?:убывани\w*|возрастани\w*)\s+"
             r"(?:влиян\w*|токсичност\w*|токсик\w*|власт\w*|убедительност\w*|агрессивност\w*)|"
             r"лидер\w*\s+мнений|"
@@ -231,12 +235,24 @@ _STANCE_SUBJ_CAP = (
     r"[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]*(?:\s+[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]*)?)"
 )
 _POST_QUOTE_OWNER_LEAD_RE = re.compile(
-    r"^(?:(?:а|но|однако|и)\s+)?(?:(?:это|вот|эт(?:у|а|от|и))\s+)?(?:[а-яё]+\s+)?"
+    r"^(?:(?:а|но|однако|и)\s+)?(?:(?:это|вот|эт(?:у|а|от|и))\s+)?(?:[а-яё]+\s+){0,2}"
     r"(?:"
     r"мысл(?:ь|и)|слова|слово|тезис(?:ы)?|реплик(?:а|у|и)|цитат(?:а|у|ы)|"
     r"мнени(?:е|я)|позици(?:я|ю|и)|иде(?:я|ю|и)|высказывани(?:е|я)|"
     r"пост(?:ы)?|сообщени(?:е|я)|фраз(?:а|у|ы)|комментари(?:й|и)|ответ(?:ы)?"
-    r")\s+(@P\d+|[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]+)",
+    r")\s+(?:(?:сам(?:ого|ой|их)|наш(?:его|ей|их)|ваш(?:его|ей|их)|"
+    r"мо(?:его|ей)|тво(?:его|ей)|именно)\s+)?"
+    r"(@P\d+|[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]+)",
+    re.I | re.U,
+)
+_PRE_QUOTE_SPEECH_ATTR_RE = re.compile(
+    r"\b(?:написал\w*|писал\w*|пишет|сказал\w*|ответил\w*|отвеча\w*|спросил\w*|"
+    r"заявил\w*|отметил\w*|подчеркнул\w*|подчёркива\w*|сообщил\w*|добавил\w*|"
+    r"уточнил\w*|заметил\w*|указал\w*|пояснил\w*)\s*:\s*$",
+    re.I | re.U,
+)
+_EXPLICIT_FROM_IMMEDIATE_RE = re.compile(
+    r"^от[ \t]+(@P\d+|[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]+(?:[ \t]+[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]+)?)",
     re.I | re.U,
 )
 # Closed set of truthful same-line continuation predicates after a quote that is ALREADY
@@ -859,10 +875,10 @@ def verify_draft_against_skeleton(
                 elif len(q_pids) > 1 and post_quote_dash_body:
                     pm_own = _POST_QUOTE_OWNER_LEAD_RE.match(post_quote_dash_body)
                     if pm_own is not None and _is_genitive_owner_token(pm_own.group(1)):
-                        after_owner = post_quote_dash_body[pm_own.end() :]
+                        after_owner = post_quote_dash_body[pm_own.end() :].lstrip()
+                        m_from = _EXPLICIT_FROM_IMMEDIATE_RE.match(after_owner)
                         has_explicit_true_from = bool(
-                            re.match(r"^[ \t]+от[ \t]+", after_owner, re.I)
-                            and (_extract_mentioned_pids(after_owner) & matched_sids)
+                            m_from and (_extract_mentioned_pids(m_from.group(1)) & matched_sids)
                         )
                         owner_pids = _extract_mentioned_pids(pm_own.group(1))
                         if (
@@ -887,33 +903,34 @@ def verify_draft_against_skeleton(
                                     witness=win_text.strip()[:120],
                                 )
                             )
-            # Fail-closed same-line dash owner attribution check (R16-1 + R16-8!):
-            # Uses the full _POST_QUOTE_OWNER_LEAD_RE (optional это|вот, optional adj,
-            # no terminal punctuation requirement) after "[.,]? [—–-]". Exempts ONLY closed
-            # truthful continuations when pre-quote text already names the true sender.
+            # Fail-closed same-line dash owner attribution check (R16-1 + R16-8 + R17-2!):
+            # Uses _POST_QUOTE_OWNER_LEAD_RE after "[.,]? (?:[—–]|-{1,2})". Exempts ONLY closed
+            # truthful continuations when pre-quote text explicitly attributes via a speech verb
+            # ("Анна написала: Q — ..."), NEVER recipient/stance clauses ("Анна получила ответ:").
             if (
                 not quote_flagged_mismatch
                 and matched_sids != {None}
                 and not post_quote_dash_body
             ):
                 m_same_dash = re.match(
-                    r"^[ \t]*[.,]?[ \t]*(?:[—–]|-)[ \t]*([^\r\n]+)", right_raw
+                    r"^[ \t]*[.,]?[ \t]*(?:[—–]|-{1,2})[ \t]*([^\r\n]+)", right_raw
                 )
                 if m_same_dash is not None:
                     same_body = m_same_dash.group(1).strip()
                     pm_same = _POST_QUOTE_OWNER_LEAD_RE.match(same_body)
                     if pm_same is not None and _is_genitive_owner_token(pm_same.group(1)):
                         after_owner = same_body[pm_same.end() :].lstrip()
-                        pre_quote_pids = _extract_mentioned_pids(
-                            clean_draft[s_start + 1 : qm.start()]
-                        )
+                        pre_quote_str = clean_draft[s_start + 1 : qm.start()]
+                        pre_quote_pids = _extract_mentioned_pids(pre_quote_str)
                         is_truthful_cont = bool(
                             (pre_quote_pids & matched_sids)
+                            and _PRE_QUOTE_SPEECH_ATTR_RE.search(pre_quote_str)
                             and _SAME_LINE_TRUTHFUL_CONTINUATION_RE.match(after_owner)
                         )
+                        m_from_same = _EXPLICIT_FROM_IMMEDIATE_RE.match(after_owner)
                         has_explicit_true_from = bool(
-                            re.match(r"^от[ \t]+", after_owner, re.I)
-                            and (_extract_mentioned_pids(after_owner) & matched_sids)
+                            m_from_same
+                            and (_extract_mentioned_pids(m_from_same.group(1)) & matched_sids)
                         )
                         owner_pids = _extract_mentioned_pids(pm_same.group(1))
                         if (
