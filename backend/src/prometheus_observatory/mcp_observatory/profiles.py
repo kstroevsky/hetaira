@@ -264,37 +264,103 @@ _NOT_TOPICAL_SUBJECT = (
     r"президент\w*\b|санкц\w*\b|регуляц\w*\b|отход\w*\b|пластик\w*\b|"
     r"маркетинг\w*\b|стратег\w*\b|государств\w*\b|правительств\w*\b|кофеин\w*\b))"
 )
-# Discourse-object topical query exemption (R8-3 + R9-5 + R10-1!):
-# - NEVER exempt toxicity/persuasion when ANY participant reference (names, @P*, участник*) appears.
-# - NEVER exempt ANY query naming specific participants (capitalized names or @P*).
-# - Otherwise exempt ONLY with a POSITIVE topical complement (NOT temporal phrases like "за март",
-#   "с начала года", "за всё время", NOT community phrases like "в нашем чате", "во всём чате",
-#   and NOT people-targets like "на читателей", "на других").
-_DISCOURSE_TOPICAL_EXEMPT_RE = re.compile(
-    r"(?:"
-    # (1) Influence/power discourse about a non-person/non-community topic ("сравни мнения
-    #     участников по влиянию на общество", "по влиянию санкций на экономику", "по власти
-    #     президента", "по власти в СССР", "по влиянию на рубль", "по влиянию на ценности")
-    r"\b(?:сравн\w*|оцен\w*)\s+(?:мнен\w*|позиц\w*|обсужден\w*|дискусси\w*|аргумент\w*)"
-    r"(?:\s+участник\w*)?\s+по\s+"
-    r"(?:"
-    r"влияни\w*\s+(?:"
-    r"на\s+(?!других\b|остальных\b|участник\w*|людей\b|читател\w*|пользовател\w*|"
-    r"собеседник\w*|сообществ\w*|этой\s+неделе\b|сегодня\b|"
-    rf"климат\s+{_COMMUNITY_CLI_FOLLOW}|"
-    r"ценност\w*\s+сообществ\w*|центральн\w*\s+дискусси\w*)[а-яё]{3,}|"
-    r"(?!за\b|в\b|во\b|с\b|на\b|от\b|до\b|участник\w*|людей\b|@P\d+)[а-яё]{4,}"
-    r")|"
-    r"власт\w*\s+(?:президент\w*|государств\w*|в\s+(?:ссср|обществ\w*|росси\w*))"
-    r")|"
-    # (2) Toxicity/aggression discourse with ZERO participants in span + explicit non-person object
-    #     ("сравни аргументы по токсичности пластика", "подходы по агрессивной стратегии")
-    r"\b(?:сравн\w*|оцен\w*)\s+(?:мнен\w*|обсужден\w*|дискусси\w*|аргумент\w*|подход\w*)\s+по\s+"
-    r"(?:токсичност\w*|агрессивн\w*)\s+"
-    r"(?!за\b|в\b|во\b|с\b|на\b|участник\w*|людей\b|@P\d+)[а-яё]{4,}"
-    r")",
+# Case-sensitive structural topical discourse filter (R8-3 + R9-5 + R10-1 + R11-4 + R11-6!):
+# Evaluates the FULL clause complement after "по <metric>" up to sentence/clause boundaries:
+# - NEVER exempts when ANY person/community/audience/pronoun word ("участник*", "каждого", "всех",
+#   "друг на друга", "чат*", "групп*", "читател*", "аудитор*", "коллег*", "нас/них", "@P*"),
+#   second composite keyword ("токсичн*", "рейтинг*", "лидер*"), OR Russian person name
+#   (pymorphy3 Name/Surn case-insensitively, or Title-Case non-Geox/Orgn) appears in the clause.
+# - Allows ALL-CAPS acronyms ("ЦБ", "СССР"), geographic/org topics ("России", "Европу"), and
+#   lowercase inanimate topics ("выхлопов", "тяжёлых металлов", "пластика", "на общество").
+# - Replaces ONLY the matched discourse head up to the end of the metric word (NEVER swallowing
+#   subsequent clauses like "; кто самый токсичный?").
+_PROFILES_MORPH: Any | None = None
+
+
+def _get_profiles_morph() -> Any:
+    global _PROFILES_MORPH
+    if _PROFILES_MORPH is None:
+        import pymorphy3
+
+        _PROFILES_MORPH = pymorphy3.MorphAnalyzer()
+    return _PROFILES_MORPH
+
+
+_DISCOURSE_HEAD_RE = re.compile(
+    r"\b(?:сравн\w*|оцен\w*)\s+(?:мнен\w*|позиц\w*|обсужден\w*|дискусси\w*|аргумент\w*|подход\w*)"
+    r"(?:\s+участников)?\s+по\s+(влияни\w*|власт\w*|токсичност\w*|агрессивн\w*)\b",
     re.I | re.U,
 )
+_COMPLEMENT_PERSON_OR_COMMUNITY_RE = re.compile(
+    r"\b(?:участник\w*|людей|людям|пользовател\w*|член\w*|собеседник\w*|читател\w*|авторов|"
+    r"оппонент\w*|коллег\w*|новичк\w*|подписчик\w*|модератор\w*|админ\w*|зрител\w*|"
+    r"слушател\w*|комментатор\w*|команд\w*|аудитори\w*|"
+    r"кажд\w+|всех|всего|других|остальных|друг\s+на\s+друг\w*|"
+    r"нас|них|него|неё|нее|себя|ним|ней|ними|"
+    r"чат\w*|групп\w*|клуб\w*|бесед\w*|канал\w*|сообществ\w*|коллектив\w*|"
+    r"форум\w*|тред\w*|ветк\w*|переписк\w*)\b|@P\d+",
+    re.I | re.U,
+)
+_COMPLEMENT_SECONDARY_COMPOSITE_RE = re.compile(
+    r"\b(?:токсичн\w*|токсик\w*|агрессивн\w*|убедительн\w*|убеждени\w*|переубеждени\w*|"
+    r"влиятельн\w*|авторитет\w*|манипуля\w*|коалиц\w*|рейтинг\w*|топ(?:-\d+)?|лидер\w*)\b",
+    re.I | re.U,
+)
+_COMPLEMENT_NON_TOPICAL_START_RE = re.compile(
+    r"^\s*(?:за\b|с\b|со\b|от\b|до\b|сегодня\b|вчера\b|сейчас\b|теперь\b|"
+    r"весной\b|летом\b|осенью\b|зимой\b|вообще\b|между\s+собой\b|среди\b|"
+    r"по\s+(?:убывани\w*|возрастани\w*)|"
+    r"в\s+(?:20\d{2}|19\d{2}|прошл\w*|эт\w*|январ|феврал|март|апрел|"
+    r"ма[ей]|июн|июл|август|сентябр|октябр|ноябр|декабр|"
+    r"течение\b|последн\w*|перв\w*|целом\b|среднем\b|итоге\b|порядке\b|основном\b|принципе\b)|"
+    r"во\s+вс[её]м\b|на\s+(?:этой|сегодня))",
+    re.I | re.U,
+)
+
+
+def _complement_contains_person_name(clause_rest: str) -> bool:
+    """Return True if clause_rest contains a person name (Name/Surn or Title-Case non-Geox/Orgn)."""
+    morph = _get_profiles_morph()
+    for m_tok in re.finditer(r"\b([А-ЯЁа-яё]{3,})\b", clause_rest, re.U):
+        tok = m_tok.group(1)
+        is_all_caps = tok.isupper()
+        if is_all_caps:
+            continue
+        parses = morph.parse(tok.casefold())
+        top_tag = parses[0].tag if parses else None
+        if top_tag is not None and ("Name" in top_tag or "Surn" in top_tag):
+            return True
+        is_title = tok[0].isupper() and tok[1:].islower()
+        if is_title and (
+            top_tag is None or ("Geox" not in top_tag and "Orgn" not in top_tag)
+        ):
+            return True
+    return False
+
+
+def _strip_topical_discourse_clause(probe: str) -> str:
+    """Strip ONLY genuine topical discourse head from probe before composite matching."""
+    m = _DISCOURSE_HEAD_RE.search(probe)
+    if not m:
+        return probe
+    tail = probe[m.end() :]
+    # Bound the complement strictly at sentence/clause punctuation
+    clause_rest = re.split(r"[?!.;—\n]", tail, maxsplit=1)[0].strip(" ,:")
+    if not clause_rest:
+        return probe
+    if _COMPLEMENT_NON_TOPICAL_START_RE.match(clause_rest):
+        return probe
+    if _COMPLEMENT_PERSON_OR_COMMUNITY_RE.search(clause_rest):
+        return probe
+    if _COMPLEMENT_SECONDARY_COMPOSITE_RE.search(clause_rest):
+        return probe
+    if _complement_contains_person_name(clause_rest):
+        return probe
+    # Must contain at least one substantive 2+ letter topical word (e.g. "на ЦБ", "выхлопов")
+    if not re.search(r"[А-ЯЁа-яё]{2,}", clause_rest):
+        return probe
+    # Strip ONLY the discourse head up to the end of the metric word, leaving tail intact!
+    return probe[: m.start()] + " " + probe[m.end() :]
 _METRIC_MOD = r"(?:уровню\s+|степени\s+)?(?:его\s+|её\s+|их\s+)?"
 _PERSON_FOLLOW = (
     r"(?:всех\s+|каждого\s+)?(?:участник\w*|людей|пользовател\w*|член\w*|собеседник\w*|@P\d+)"
@@ -438,7 +504,7 @@ def check_epistemic_preflight(query_text: str) -> EpistemicGateDecision:
     # composite scoring, so topical analysis stays allowed while participant persuasion/toxicity
     # ("сравни аргументы Анны и Димы по убедительности", "оцени обсуждения каждого участника
     # по токсичности") stays strictly blocked (R8-3 + R9-5!).
-    probe_for_composite = _DISCOURSE_TOPICAL_EXEMPT_RE.sub(" ", probe)
+    probe_for_composite = _strip_topical_discourse_clause(probe)
     for metric_family, pattern in _GATED_COMPOSITE_PATTERNS:
         if pattern.search(probe_for_composite):
             return EpistemicGateDecision(
