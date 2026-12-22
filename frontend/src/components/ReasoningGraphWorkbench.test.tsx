@@ -66,3 +66,75 @@ it('does not present fragments without a marker as detected claims', async () =>
   expect(container.querySelectorAll('.hx-units .hx-u-pro')).toHaveLength(1)
   expect(container.querySelectorAll('.hx-units .hx-u-ink')).toHaveLength(2)
 })
+
+it('shows the words of an abstained pair and why there is no link', async () => {
+  const span = (revision_id: string, start_codepoint: number, end_codepoint: number) => ({
+    object_type: 'span',
+    object_id: `s-${revision_id}`,
+    revision_id,
+    start_codepoint,
+    end_codepoint,
+  })
+  const component = (id: string, revision: string, start: number, end: number) => ({
+    id: `c-${id}`,
+    proposition_id: id,
+    component_type: 'CLAIM',
+    status: 'provisional',
+    evidence: [span(revision, start, end)],
+  })
+  const graph = {
+    validity_report: makeValidityReport(),
+    run: { id: 'run-1', status: 'completed', completed_at: '2026-09-27T06:01:00Z', tasks: [] },
+    propositions: [],
+    relations: [],
+    argument_components: [component('a', 'r1', 2, 14), component('b', 'r2', 0, 5), component('z', 'r9', 0, 5)],
+    relation_candidates: [
+      {
+        id: 'k1',
+        source_proposition_id: 'a',
+        target_proposition_id: 'b',
+        accepted_relation: null,
+        proposal_eligible: false,
+        eligibility_reasons: [],
+        abstention_reasons: ['no_target_bound_argument_cue'],
+        status: 'provisional',
+        evidence: [],
+      },
+    ],
+    nli_challengers: [],
+    guardrail: 'structure_only',
+  }
+  const message = (revision_id: string, external_id: string, text: string) => ({
+    id: `m-${external_id}`, revision_id, external_id, text, sender_name: 'Аня', sent_at: '2026-01-01T10:00:00',
+  })
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/reasoning-graph'))
+        return new Response(JSON.stringify(graph), { status: 200 })
+      if (String(input).includes('/conversation-graph?'))
+        return new Response(
+          // The emoji is one code point but two UTF-16 units.
+          JSON.stringify({ messages: [message('r1', '7', '😀 Первый кусок, второй'), message('r2', '6', 'Вопрос')] }),
+          { status: 200 },
+        )
+      return new Response('not found', { status: 404 })
+    }),
+  )
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <TooltipProvider>
+        <ReasoningGraphWorkbench corpusId="c1" />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  )
+
+  expect(await screen.findByText('Первый кусок', { selector: 'p' })).toBeVisible()
+  expect(
+    screen.getByText(/№ 7 отвечает на № 6\. Почему нет связи: нет слов, которые прямо связывают/),
+  ).toBeVisible()
+  expect(screen.getByText('Связей программа не предложила')).toBeVisible()
+  expect(screen.getByText('Завершён 27.09.2026')).toBeVisible()
+  // A revision that did not come with the first messages is said to be missing.
+  expect(screen.getByText('Текст этой реплики не загружен')).toBeInTheDocument()
+})

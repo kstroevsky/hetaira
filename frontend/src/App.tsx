@@ -88,6 +88,7 @@ import { ScopeBar } from './components/ScopeBar'
 import { type NavigationMode, Sidebar } from './components/Sidebar'
 import { Topbar } from './components/Topbar'
 import { HetairaLogo } from './components/ui/HetairaLogo'
+import { OpenGuideContext } from './components/ui/openGuide'
 import { selectDefaultCorpus } from './corpusSelection'
 import { useIsMobile } from './hooks/useIsMobile'
 import { useTheme } from './hooks/useTheme'
@@ -1540,7 +1541,7 @@ function AppWorkspace() {
     )
   }
 
-  return (
+  const shell = (
     <div className="app-shell">
       <Sidebar
         active={activeNav}
@@ -2400,4 +2401,5 @@ function AppWorkspace() {
       />
     </div>
   )
+  return <OpenGuideContext value={() => handleOpenGuide()}>{shell}</OpenGuideContext>
 }

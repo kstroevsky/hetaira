@@ -3,6 +3,8 @@ import { scaleLinear, scalePoint } from 'd3-scale'
 import { area, curveStepAfter, line } from 'd3-shape'
 import { useMemo, useState } from 'react'
 
+import { numRu } from '../ui/methodLabels'
+
 export type DotCiRow = {
   id: string
   label: string
@@ -32,7 +34,8 @@ export function DotCiForestChart({
   minValue?: number
   maxValue?: number
   zeroValue?: number
-  axisTicks?: Array<{ value: number; label: string }>
+  /** `short` replaces the label on a phone, where long words would overlap. */
+  axisTicks?: Array<{ value: number; label: string; short?: string }>
   solidWithoutCi?: boolean
   ariaLabel: string
 }) {
@@ -52,7 +55,7 @@ export function DotCiForestChart({
     const lo = rawMin - pad
     const hi = rawMax + pad
     const sc = scaleLinear().domain([lo, hi]).range([0, 100]).clamp(true)
-    const resolvedTicks =
+    const resolvedTicks: Array<{ value: number; label: string; short?: string }> =
       axisTicks ??
       sc.ticks(4).map((t) => ({
         value: t,
@@ -127,7 +130,14 @@ export function DotCiForestChart({
             .filter((t) => t.value >= loBound - 1e-6 && t.value <= hiBound + 1e-6)
             .map((t, idx) => (
               <span key={`${t.value}-${idx}`} style={{ left: `${scale(t.value)}%` }}>
-                {t.label}
+                {t.short ? (
+                  <>
+                    <span className="hx-tick-long">{t.label}</span>
+                    <span className="hx-tick-short">{t.short}</span>
+                  </>
+                ) : (
+                  t.label
+                )}
               </span>
             ))}
         </span>
@@ -138,7 +148,7 @@ export function DotCiForestChart({
         <div className="hx-chart-hover-strip" role="status">
           <b>{activeRow.label}</b>: <span className="hx-num">{activeRow.valueText}</span>
           {typeof activeRow.low === 'number' && typeof activeRow.high === 'number'
-            ? ` · интервал [${activeRow.low.toFixed(3)}, ${activeRow.high.toFixed(3)}]`
+            ? ` · интервал от ${numRu(activeRow.low, 3)} до ${numRu(activeRow.high, 3)}`
             : ' · точечная диагностика без доверительного интервала'}
           {activeRow.detail ? ` · ${activeRow.detail}` : ''}
         </div>
@@ -360,6 +370,7 @@ export function InteractiveHeatmapGrid({
   formatCell,
   ariaLabel,
   onCellClick,
+  minColumnWidth = 40,
 }: {
   rows: string[]
   cols: string[]
@@ -368,6 +379,8 @@ export function InteractiveHeatmapGrid({
   formatCell?: (v: number) => string
   ariaLabel: string
   onCellClick?: (rowIdx: number, colIdx: number, value: number | null) => void
+  /** Wide enough for the column names. */
+  minColumnWidth?: number
 }) {
   const [hoverCell, setHoverCell] = useState<{ r: number; c: number; v: number | null } | null>(null)
   const maxVal = Math.max(
@@ -379,7 +392,7 @@ export function InteractiveHeatmapGrid({
     <div className="hx-hmat-wrap">
       <div
         className="hx-hmat"
-        style={{ gridTemplateColumns: `minmax(120px, 1.4fr) repeat(${cols.length}, minmax(40px, 1fr))` }}
+        style={{ gridTemplateColumns: `minmax(120px, 1.4fr) repeat(${cols.length}, minmax(${minColumnWidth}px, 1fr))` }}
         role="grid"
         aria-label={ariaLabel}
       >

@@ -1,0 +1,85 @@
+/** Plain Russian for the codes the methods return. An unlisted code is shown as it came. */
+const DIALOGUE_ACTS: Record<string, string> = {
+  ASSERT: 'Утверждение',
+  AGREE: 'Согласие',
+  DISAGREE: 'Несогласие',
+  QUESTION: 'Вопрос',
+  PROPOSE: 'Предложение',
+  COMMIT: 'Обязательство',
+  ACKNOWLEDGE: 'Принято к сведению',
+}
+
+const REASONS: Record<string, string> = {
+  required_valid_null_draws_not_obtained_before_proposal_cap:
+    'не набралось допустимых случайных перестановок',
+  no_meaningful_counterfactual_variability: 'случайные варианты почти не отличаются друг от друга',
+  no_eligible_explicit_reply_events: 'нет подходящих явных ответов',
+  fewer_than_20_complete_transitions: 'меньше 20 полных переходов',
+  fewer_than_20_message_events: 'меньше 20 сообщений',
+  calendar_gap_between_observed_months: 'между месяцами есть пустой',
+  no_monthly_communities_available: 'месячных групп нет',
+  fewer_than_two_observed_actors_after_churn: 'меньше двух общих участников',
+  no_edges_after_actor_churn: 'у общих участников нет связей',
+  validated_concept_uptake_edges_not_available: 'нет проверенных повторений мысли',
+  participant_target_stance_layer_not_yet_materialized: 'позиции участников ещё не посчитаны',
+  relationship_state_history_not_yet_materialized: 'история отношений ещё не посчитана',
+  'LAB-01_recovery_contract_not_evaluated': 'метод не проверен на синтетике',
+  ambiguous_multi_proposition_endpoints: 'в реплике несколько утверждений, непонятно, какое с каким связано',
+  no_target_bound_argument_cue: 'нет слов, которые прямо связывают ответ с этой репликой',
+  argument_cue_not_target_bound: 'похожее слово есть, но к этой реплике оно не относится',
+  conflicting_support_and_attack_cues: 'есть и слова поддержки, и слова возражения',
+  discourse_features_insufficient_for_argument_edge: 'по типу ответа аргумент не определить',
+  outcome_dependent_pattern_discovery_requires_registered_evaluation_family:
+    'проверка последовательностей не объявлена заранее',
+  interval_or_calibrated_uncertainty_unavailable: 'нет интервалов и калиброванной уверенности',
+}
+
+export const actRu = (code: string) => DIALOGUE_ACTS[code] ?? code
+
+export const reasonRu = (code: string | null | undefined) =>
+  code ? (REASONS[code] ?? code) : 'причина не указана'
+
+const MONTHS = ['янв.', 'февр.', 'март', 'апр.', 'май', 'июнь', 'июль', 'авг.', 'сент.', 'окт.', 'нояб.', 'дек.']
+const MONTHS_FULL = [
+  'январь', 'февраль', 'март', 'апрель', 'май', 'июнь',
+  'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь',
+]
+
+/** «2024-11» → «нояб.» */
+export const monthShortRu = (key: string) => MONTHS[Number(key.slice(5, 7)) - 1] ?? key
+
+/** «2024-11» → «Ноябрь 2024» */
+export function monthRu(key: string) {
+  const name = MONTHS_FULL[Number(key.slice(5, 7)) - 1]
+  return name ? `${name[0].toUpperCase()}${name.slice(1)} ${key.slice(0, 4)}` : key
+}
+
+/** Every calendar month between the first and the last one, so that empty months stay visible. */
+export function calendarMonths(keys: string[]): string[] {
+  const sorted = keys.filter((key) => /^\d{4}-\d{2}$/.test(key)).sort()
+  if (!sorted.length) return []
+  const [year, month] = sorted[0].split('-').map(Number)
+  const [lastYear, lastMonth] = sorted[sorted.length - 1].split('-').map(Number)
+  const count = (lastYear - year) * 12 + lastMonth - month + 1
+  return Array.from({ length: count }, (_, i) => {
+    const at = month - 1 + i
+    return `${year + Math.floor(at / 12)}-${String((at % 12) + 1).padStart(2, '0')}`
+  })
+}
+
+/** «0,167»; a dash when nothing was measured. */
+export function numRu(value: number | null | undefined, digits = 2): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return '—'
+  return new Intl.NumberFormat('ru-RU', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  })
+    .format(value)
+    .replace('-', '−')
+}
+
+/** «+2,46», «−1,67» */
+export function signedRu(value: number | null | undefined, digits = 2): string {
+  const text = numRu(value, digits)
+  return typeof value === 'number' && value > 0 ? `+${text}` : text
+}

@@ -1,199 +1,538 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Play } from 'lucide-react'
 import { useState } from 'react'
 
 import { buildNetworkSequence, fetchNetworkSequence } from '../api/client'
+import type { NetworkSequenceArtifact } from '../api/types'
 import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
 import { AnalysisPreflight } from './AnalysisPreflight'
-import { ArtifactDetails } from './ArtifactDetails'
 import { DotCiForestChart, InteractiveHeatmapGrid } from './charts/D3ScientificCharts'
-import { GhostPreviewSvg, MethodPageHeader } from './charts/MethodChrome'
 import { MethodTip } from './MethodTip'
+import { countRu, shareRu } from './ui/formatRu'
+import {
+  Fold,
+  MethodEmpty,
+  MethodError,
+  MethodFigure,
+  MethodLoading,
+  MethodPage,
+  MethodSection,
+  MethodTable,
+  MethodTrust,
+  MoreButton,
+  NotAvailable,
+  RunButton,
+} from './ui/MethodFrame'
+import {
+  actRu,
+  calendarMonths,
+  monthRu,
+  monthShortRu,
+  numRu,
+  reasonRu,
+  signedRu,
+} from './ui/methodLabels'
+import { useMore } from './ui/useMore'
+
+const LABEL = 'Сети и последовательности'
+/** The backend returns only this many most frequent transitions. */
+const TRANSITION_LIMIT = 30
+const SIGNIFICANT = 0.05
+const GROUPS_DRAWN = 3
+
+const METRICS: Record<string, string> = {
+  total_degree_variance: 'Неравномерность связей',
+  receiver_hhi: 'Сосредоточенность адресатов',
+  transitive_triads: 'Замкнутые тройки',
+  reciprocal_dyads: 'Взаимные пары',
+}
+const LAYERS: Record<string, string> = {
+  interaction: 'Ответы',
+  semantic_similarity: 'Сходство текста',
+  support: 'Поддержка',
+  attack: 'Возражения',
+  knowledge_flow: 'Потоки знаний',
+  stance: 'Позиции',
+  relationship_states: 'История отношений',
+}
+
+function sequenceRu(sequence: string[]) {
+  return sequence.length > 2 && new Set(sequence).size === 1
+    ? `${actRu(sequence[0])} × ${sequence.length}`
+    : sequence.map(actRu).join(' → ')
+}
+
+type Motifs = NetworkSequenceArtifact['network_motifs']
+
+function MotifSection({ motifs }: { motifs: Motifs }) {
+  const measured = Object.entries(motifs.motifs).filter(([, item]) => item.status !== 'unavailable')
+  return (
+    <MethodSection
+      rule={false}
+      title={
+        <>
+          Взаимность и тройки против случайной сети <MethodTip tip="motifs" />
+        </>
+      }
+    >
+      {motifs.status === 'unavailable' || !measured.length ? (
+        <NotAvailable title="Сравнения нет">Причина: {reasonRu(motifs.reason)}.</NotAvailable>
+      ) : (
+        <MethodTable
+          head={['Что считали', 'Есть', 'Случайно', 'p с поправкой']}
+          numeric={[1, 2, 3]}
+          minWidth={380}
+          rows={measured.map(([name, item]) => ({
+            key: name,
+            cells: [
+              METRICS[name] ?? name,
+              numRu(item.observed, 0),
+              `${numRu(item.null_mean, 1)} ± ${numRu(item.null_sd, 1)}`,
+              numRu(item.adjusted_p, 3),
+            ],
+          }))}
+        />
+      )}
+    </MethodSection>
+  )
+}
 
 export function NetworkSequenceWorkbench({ corpusId }: { corpusId: string }) {
   const client = useQueryClient()
   const [snapshotId, setSnapshotId] = useState('')
   const [segmentationRunId, setSegmentationRunId] = useState('')
-  const query = useQuery({ queryKey: ['network-sequence', corpusId], queryFn: () => fetchNetworkSequence(corpusId), retry: false })
+  const query = useQuery({
+    queryKey: ['network-sequence', corpusId],
+    queryFn: () => fetchNetworkSequence(corpusId),
+    retry: false,
+  })
   const preflight = useAnalysisPreflight({ corpusId, runType: 'network-sequence-dynamics' })
-  const blockedByPreflight = preflight.data ? !preflight.data.allowed : false
+  const blocked = preflight.data ? !preflight.data.allowed : false
   const build = useMutation({
-    mutationFn: () => buildNetworkSequence(corpusId, {
-      ...(snapshotId.trim() ? { snapshot_id: snapshotId.trim() } : {}),
-      ...(segmentationRunId.trim() ? { segmentation_run_id: segmentationRunId.trim() } : {}),
-    }),
+    mutationFn: () =>
+      buildNetworkSequence(corpusId, {
+        ...(snapshotId.trim() ? { snapshot_id: snapshotId.trim() } : {}),
+        ...(segmentationRunId.trim() ? { segmentation_run_id: segmentationRunId.trim() } : {}),
+      }),
     onSuccess: () => client.invalidateQueries({ queryKey: ['network-sequence', corpusId] }),
   })
-  const buildControls = <div className="semantic-build-controls">
-    <label>ID снимка
-      <input value={snapshotId} onChange={(event) => setSnapshotId(event.target.value)} placeholder="опционально: точный CorpusSnapshot" />
-    </label>
-    <label>ID segmentation run
-      <input value={segmentationRunId} onChange={(event) => setSegmentationRunId(event.target.value)} placeholder="опционально: точная версия сегментации" />
-    </label>
-    <AnalysisPreflight corpusId={corpusId} runType="network-sequence-dynamics" />
-    <button type="button" onClick={() => build.mutate()} disabled={build.isPending || blockedByPreflight}><Play />{build.isPending ? 'Строим…' : 'Построить модели'}</button>
-  </div>
-  if (query.error && !query.data)
-    return (
-      <main className="network-empty hx-method-page" aria-label="Сети и последовательности">
-        <div className="hx-ghost-empty">
-          <div className="hx-ghost-empty-copy">
-            <h1>Сетевые модели ещё не рассчитаны</h1>
-            <p>
-              Построит многослойные сообщества, матрицу переходов диалоговых актов и проверку
-              мотивов против случайного выбора.
-            </p>
-            {buildControls}
-          </div>
-          <figure className="hx-ghost-empty-preview">
-            <GhostPreviewSvg kind="networks" />
-            <figcaption>Слои общения, переходы речевых актов и мотивы против случайного выбора.</figcaption>
-          </figure>
-        </div>
-      </main>
-    )
-  if (!query.data) return <main className="network-empty">Загружаем сетевые модели…</main>
-  const data = query.data
-  const currentExcitation = data.excitation_moment_baseline
-  const excitation = currentExcitation ?? data.hawkes
-  const lineage = data.multilayer_communities.community_lineage
-  const receiverGof = data.receiver_choice_gof
-  const sequenceTests = Object.values(data.dialogue_sequences.held_out_tests ?? {})
-  if (!excitation)
-    return (
-      <main className="network-empty">Версия сетевого результата не поддерживается интерфейсом.</main>
-    )
+  const patterns = useMore(query.data?.dialogue_sequences.frequent_patterns ?? [], 8)
 
-  // Build Dialogue Act Transition Matrix from dialogue_sequences.transitions
-  const actNames = Array.from(
-    new Set(data.dialogue_sequences.transitions.flatMap((tr) => [tr.from, tr.to])),
-  ).slice(0, 7)
-  const actMatrix = actNames.map((r) =>
-    actNames.map((c) => {
-      const found = data.dialogue_sequences.transitions.find((tr) => tr.from === r && tr.to === c)
-      return found ? found.count : 0
-    }),
+  const parameters = (
+    <div className="vw-form">
+      <label>
+        Снимок
+        <input
+          className="vw-in"
+          value={snapshotId}
+          onChange={(event) => setSnapshotId(event.target.value)}
+          placeholder="Текущий"
+        />
+        <small>Номер снимка архива, если нужен не последний.</small>
+      </label>
+      <label>
+        Сегментация
+        <input
+          className="vw-in"
+          value={segmentationRunId}
+          onChange={(event) => setSegmentationRunId(event.target.value)}
+          placeholder="Последняя"
+        />
+        <small>Номер расчёта, который разделил переписку на сессии.</small>
+      </label>
+    </div>
   )
 
-  const gofRows = receiverGof
-    ? Object.entries(receiverGof.metrics)
-        .filter(([, item]) => item.status !== 'unavailable' && typeof item.standardized_departure === 'number')
-        .map(([name, item]) => ({
-          id: name,
-          label: name,
-          sublabel: `${item.observed ?? '—'} vs ${typeof item.null_mean === 'number' ? item.null_mean.toFixed(1) : '—'}`,
-          value: item.standardized_departure ?? 0,
-          valueText: `${(item.standardized_departure ?? 0) >= 0 ? '+' : ''}${(item.standardized_departure ?? 0).toFixed(2)}`,
-          tone: 'ink' as const,
-          detail: typeof item.adjusted_p === 'number' ? `adj p = ${item.adjusted_p.toFixed(3)}` : undefined,
-        }))
-    : []
+  if (query.error && !query.data)
+    return (
+      <MethodEmpty
+        label={LABEL}
+        title="Сети ещё не построены"
+        text="Найдёт группы общения и частые последовательности реплик и сравнит их со случайностью."
+        kind="networks"
+        caption="Кружок — участник, линия — ответы."
+        action={
+          <RunButton primary pending={build.isPending} blocked={blocked} onRun={() => build.mutate()}>
+            Построить сети
+          </RunButton>
+        }
+      >
+        <MethodError error={build.error} />
+        <AnalysisPreflight corpusId={corpusId} runType="network-sequence-dynamics" />
+        <Fold title="Параметры">{parameters}</Fold>
+      </MethodEmpty>
+    )
+  if (!query.data) return <MethodLoading label={LABEL}>Загружаем сети…</MethodLoading>
+  const { data } = query
+  const excitation = data.excitation_moment_baseline ?? data.hawkes
+  if (!excitation)
+    return (
+      <MethodLoading label={LABEL}>
+        Эта версия расчёта не поддерживается. Постройте сети заново.
+      </MethodLoading>
+    )
+  const sequences = data.dialogue_sequences
+  const layers = data.multilayer_communities
+  const lineage = layers.community_lineage
+  const receiver = data.receiver_choice_gof
+
+  /* What follows what */
+  const weight = new Map<string, number>()
+  for (const { from, to, count } of sequences.transitions) {
+    weight.set(from, (weight.get(from) ?? 0) + count)
+    weight.set(to, (weight.get(to) ?? 0) + count)
+  }
+  const acts = [...weight.keys()].sort((a, b) => weight.get(b)! - weight.get(a)!)
+  const transitionsCut = sequences.transitions.length >= TRANSITION_LIMIT
+  const matrix = acts.map((from) =>
+    acts.map(
+      (to) =>
+        sequences.transitions.find((item) => item.from === from && item.to === to)?.count ??
+        (transitionsCut ? null : 0),
+    ),
+  )
+  const tests = Object.values(sequences.held_out_tests ?? {}).filter(
+    (item) => item.status === 'available',
+  )
+  const confirmed = tests.filter((item) => item.adjusted_p < SIGNIFICANT)
+  const testOf = new Map(tests.map((item) => [item.sequence.join(':'), item]))
+  const episodes = sequences.episode_eligibility
+
+  /* Against a random choice of addressee */
+  const metrics = Object.entries(receiver?.metrics ?? {}).filter(
+    ([, item]) => item.status !== 'unavailable' && typeof item.standardized_departure === 'number',
+  )
+  const departed = metrics.filter(([, item]) => (item.adjusted_p ?? 1) < SIGNIFICANT)
+  const nearest = [...metrics]
+    .filter(([, item]) => typeof item.adjusted_p === 'number')
+    .sort(([, a], [, b]) => a.adjusted_p! - b.adjusted_p!)[0]
+  const reach = Math.max(
+    3.5,
+    ...metrics.map(([, item]) => Math.ceil(Math.abs(item.standardized_departure ?? 0))),
+  )
+
+  /* Groups by month */
+  const groupsByMonth = new Map(layers.dynamic_interaction.map((item) => [item.month, item]))
+  const months = calendarMonths([...groupsByMonth.keys()])
+  const calibrated = lineage?.threshold_calibration?.status === 'bound'
+  const comparable = (lineage?.transitions ?? []).filter((item) => item.status !== 'unavailable')
 
   return (
-    <main className="network-workbench hx-method-page" aria-label="Сети и последовательности">
-      <MethodPageHeader
-        title="Сети и последовательности"
-        lead="Кто с кем чаще общается и что обычно идёт за чем. Структура не означает влияния или коалиции."
-        statusBadge={
-          <span className="hx-chip">
-            PROVISIONAL · ASSOCIATIONAL
-            {data.segmentation_dependency ? ` · seg ${data.segmentation_dependency.run_id.slice(0, 8)}…` : ''}
-          </span>
-        }
-      />
+    <MethodPage
+      label={LABEL}
+      title="Сети и последовательности"
+      lead="Кто с кем чаще общается и что обычно идёт за чем. Структура не означает влияния или коалиции."
+      action={
+        <RunButton pending={build.isPending} blocked={blocked} onRun={() => build.mutate()}>
+          Построить заново
+        </RunButton>
+      }
+    >
+      <MethodError error={build.error} />
+      {acts.length ? (
+        <MethodFigure
+          title={
+            <>
+              {!tests.length
+                ? 'Что обычно идёт за чем'
+                : confirmed.length
+                  ? `Последовательностей чаще случайного: ${confirmed.length} из ${tests.length}`
+                  : 'Особого порядка в репликах не нашли'}{' '}
+              <MethodTip tip="sequences" />
+            </>
+          }
+          sub="Что сказали сначала (строка) и что следом (столбец). Число — сколько раз."
+          cap={
+            <>
+              {tests.length
+                ? `Отложенных для проверки сессий: ${episodes?.held_out_episode_count ?? '—'}. Проверено последовательностей: ${tests.length}, наименьшее p с поправкой ${numRu(Math.min(...tests.map((item) => item.adjusted_p)), 3)}. `
+                : `Со случайным порядком не сравнивали: ${reasonRu(sequences.inference_reason)}. `}
+              {transitionsCut
+                ? `Посчитаны только ${TRANSITION_LIMIT} самых частых переходов; остальные клетки заштрихованы.`
+                : null}
+            </>
+          }
+        >
+          <InteractiveHeatmapGrid
+            rows={acts.map(actRu)}
+            cols={acts.map(actRu)}
+            values={matrix}
+            ariaLabel="Переходы между типами реплик"
+            minColumnWidth={100}
+          />
+        </MethodFigure>
+      ) : null}
 
-      <div className="hx-method-body">
-        {data.segmentation_dependency ? (
-          <p className="hx-cap" style={{ margin: 0 }}>
-            segmentation {data.segmentation_dependency.run_id.slice(0, 8)}… ·{' '}
-            {data.segmentation_dependency.algorithm}
-          </p>
-        ) : null}
-
-        {actNames.length >= 2 ? (
-          <section className="hx-fig" aria-label="Матрица переходов диалоговых актов">
-            <header className="hx-fig-head">
-              <h3>Матрица переходов речевых актов (строка → столбец)</h3>
-              <p className="hx-fig-sub">
-                Что сказали сначала (строка) и какой акт пришёл в ответ (столбец).
-              </p>
-            </header>
-            <InteractiveHeatmapGrid
-              rows={actNames}
-              cols={actNames}
-              values={actMatrix}
-              ariaLabel="Переходы между типами диалоговых актов"
-            />
-          </section>
-        ) : null}
-
-        {gofRows.length > 0 ? (
-          <section className="hx-fig" aria-label="Отклонение сети от случайного выбора">
-            <header className="hx-fig-head">
-              <h3>Проверка структуры против случайного выбора адресата (z-отклонение)</h3>
-              <p className="hx-fig-sub">
-                Ноль — ровно как при случайном выборе. Наведите на строку для p-значения с поправкой Холма.
-              </p>
-            </header>
+      <div className="vw-two">
+        {metrics.length ? (
+          <MethodFigure
+            title={
+              departed.length
+                ? `Подтвердились отличия от случайного выбора: ${departed.length} из ${metrics.length}`
+                : 'Ни одно отличие от случайного выбора не подтвердилось'
+            }
+            sub="Отличие от случайного выбора адресата, в стандартных отклонениях. Ноль — ровно как при случайном выборе."
+            cap={
+              nearest
+                ? `Проверок с поправкой: ${receiver?.family_size ?? metrics.length}. Сильнее всего отличается «${(METRICS[nearest[0]] ?? nearest[0]).toLowerCase()}»: p = ${numRu(nearest[1].adjusted_p, 3)}.`
+                : undefined
+            }
+          >
             <DotCiForestChart
-              rows={gofRows}
-              minValue={-3.5}
-              maxValue={3.5}
-              zeroValue={0}
-              solidWithoutCi={true}
+              rows={metrics.map(([name, item]) => ({
+                id: name,
+                label: METRICS[name] ?? name,
+                sublabel: `${numRu(item.observed, name === 'receiver_hhi' ? 3 : 1)} против ${numRu(item.null_mean, name === 'receiver_hhi' ? 3 : 1)}`,
+                value: item.standardized_departure ?? 0,
+                valueText: signedRu(item.standardized_departure),
+                tone: 'ink',
+                detail: `p = ${numRu(item.raw_p, 3)}, с поправкой ${numRu(item.adjusted_p, 3)}`,
+              }))}
+              minValue={-reach}
+              maxValue={reach}
+              solidWithoutCi
               axisTicks={[
-                { value: -2, label: '−2σ' },
+                { value: -2, label: '−2' },
                 { value: 0, label: '0' },
-                { value: 2, label: '+2σ' },
+                { value: 2, label: '+2' },
               ]}
-              ariaLabel="Стандартизованные отклонения сетевых характеристик от null-модели"
+              ariaLabel="Отличия сети от случайного выбора адресата"
             />
-          </section>
+          </MethodFigure>
+        ) : (
+          <NotAvailable title="Сравнения со случайным выбором адресата нет">
+            Причина: {reasonRu(receiver?.reason)}.
+          </NotAvailable>
+        )}
+        {months.length ? (
+          <MethodFigure
+            title={
+              <>
+                {calibrated
+                  ? 'Группы общения по месяцам'
+                  : 'Группы есть, но устойчивы ли они, неизвестно'}{' '}
+                <MethodTip tip="dynamicCommunities" />
+              </>
+            }
+            sub="Сколько групп общения нашлось за месяц. Штриховка — групп посчитать нельзя."
+            cap={`${comparable
+              .slice(0, 2)
+              .map(
+                (item) =>
+                  `${monthRu(item.from_month)} → ${monthRu(item.to_month).toLowerCase()}: общих участников ${item.diagnostics?.shared_actor_count ?? '—'}, с прежними соседями осталось ${shareRu(item.diagnostics?.hungarian_overlap_fraction_of_shared_actors)}.`,
+              )
+              .join(' ')} ${calibrated ? '' : 'Порог преемственности не откалиброван: такая смена может быть случайной.'}`}
+          >
+            <div className="mt-months">
+              {months.map((month) => {
+                const item = groupsByMonth.get(month)
+                const count = item?.status === 'unavailable' ? undefined : item?.communities?.length
+                return (
+                  <div key={month} title={`${monthRu(month)}: ${count === undefined ? 'нет данных' : countRu(count, 'группа', 'группы', 'групп')}`}>
+                    <div aria-hidden="true">
+                      {count === undefined ? (
+                        <i className="none" />
+                      ) : (
+                        Array.from({ length: Math.min(count, GROUPS_DRAWN) }, (_, i) => <i key={i} />)
+                      )}
+                    </div>
+                    <span>
+                      <span className="sr-only">
+                        {count === undefined ? 'нет данных' : `групп: ${count}`},{' '}
+                      </span>
+                      {monthShortRu(month)}
+                      {count !== undefined && count > GROUPS_DRAWN ? ` (${count})` : ''}
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+          </MethodFigure>
         ) : null}
+      </div>
 
-        <details className="hx-kit-details">
-          <summary>Параметры пересчёта сетевых моделей</summary>
-          <div style={{ paddingTop: '12px' }}>{buildControls}</div>
-        </details>
+      <MethodSection
+        title={
+          <>
+            Какие слои сети посчитаны <MethodTip tip="networkLayers" />
+          </>
+        }
+      >
+        <MethodTable
+          head={['Слой', 'Состояние', 'Групп', 'Комментарий']}
+          numeric={[2]}
+          rows={[
+            ...Object.entries(layers.layers).map(([name, layer]) => ({
+              key: name,
+              cells:
+                layer.status === 'available'
+                  ? [LAYERS[name] ?? name, <span className="vw-chip acc">есть</span>, layer.communities.length, '']
+                  : [LAYERS[name] ?? name, <span className="vw-chip dash">недоступно</span>, '—', ''],
+            })),
+            ...(['knowledge_flow', 'stance', 'relationship_states'] as const).flatMap((name) => {
+              const layer = layers[name]
+              return layer
+                ? [
+                    {
+                      key: name,
+                      cells: [
+                        LAYERS[name],
+                        <span className="vw-chip dash">недоступно</span>,
+                        '—',
+                        reasonRu(layer.reason),
+                      ],
+                    },
+                  ]
+                : []
+            }),
+          ]}
+        />
+      </MethodSection>
 
-        <section className="network-grid">
-      <article><h2 className="method-heading">Слои сообществ <MethodTip tip="networkLayers" /></h2>{Object.entries(data.multilayer_communities.layers).map(([name, layer]) => <div key={name}><strong>{name}</strong><span>{layer.status} · {layer.communities.length}</span></div>)}</article>
-      <article><h2 className="method-heading">Exponential excitation moment baseline <MethodTip tip="hawkes" /></h2><div><strong>{excitation.status}</strong><span>{excitation.method ?? excitation.reason}</span></div>
-        {currentExcitation?.fit_eligibility ? <small>
-          scientific {currentExcitation.fit_eligibility.scientific_eligibility.status}
-          {' · '}recovery {currentExcitation.fit_eligibility.recovery_eligibility.status}
-        </small> : null}
-        <p>moment-matrix spectral radius: {excitation.spectral_radius?.toFixed(3) ?? '—'}</p></article>
-      <article><h2 className="method-heading">Мотивы против null <MethodTip tip="motifs" /></h2><small>{data.network_motifs.status} · {data.network_motifs.method ?? 'null model unavailable'}</small>
-        {data.network_motifs.reason ? <small>{data.network_motifs.reason}</small> : null}
-        {data.network_motifs.hypothesis_family ? <small>family {data.network_motifs.family_size ?? data.network_motifs.hypothesis_family.test_universe.length} · {data.network_motifs.hypothesis_family.correction.method} · planned B {data.network_motifs.hypothesis_family.monte_carlo.execution_draws ?? 'unavailable'} · p-min {data.network_motifs.minimum_attainable_p?.toFixed(5) ?? '—'}</small> : null}
-        {typeof data.network_motifs.accepted_draws === 'number' ? <small>valid {data.network_motifs.accepted_draws} · distinct {data.network_motifs.distinct_worlds ?? '—'} · duplicates {data.network_motifs.duplicate_draws ?? '—'}</small> : null}
-        {Object.entries(data.network_motifs.motifs).map(([name, item]) => <div key={name}><strong>{name}</strong><span>{item.status === 'unavailable' ? item.reason : `${item.observed ?? '—'} vs ${typeof item.null_mean === 'number' ? item.null_mean.toFixed(2) : '—'} ± ${typeof item.null_sd === 'number' ? item.null_sd.toFixed(2) : '—'} · z ${item.z_score?.toFixed(2) ?? '—'} · raw p ${typeof item.raw_p === 'number' ? item.raw_p.toFixed(3) : '—'} · ${item.correction ?? 'adjusted'} p ${typeof item.adjusted_p === 'number' ? item.adjusted_p.toFixed(3) : '—'}`}</span></div>)}</article>
-      {receiverGof ? <article><h2>Условный receiver-choice GOF</h2><small>{receiverGof.status} · {receiverGof.method} · scientific {receiverGof.scientific_status}</small>
-        {Object.entries(receiverGof.metrics).map(([name, item]) => <div key={name}><strong>{name}</strong><span>{item.status === 'unavailable' ? item.reason : `${item.observed ?? '—'} vs ${typeof item.null_mean === 'number' ? item.null_mean.toFixed(2) : '—'} · z ${item.standardized_departure?.toFixed(2) ?? '—'} · raw p ${typeof item.raw_p === 'number' ? item.raw_p.toFixed(3) : '—'} · ${item.correction ?? 'adjusted'} p ${typeof item.adjusted_p === 'number' ? item.adjusted_p.toFixed(3) : '—'}`}</span></div>)}
-        <small>temporal GOF {receiverGof.temporal_gof.status} · {receiverGof.temporal_gof.reason}</small></article> : null}
-      <article><h2 className="method-heading">Последовательности актов <MethodTip tip="sequences" /></h2>
-        {data.dialogue_sequences.hypothesis_family ? <small>{data.dialogue_sequences.descriptive_only ? 'descriptive discovery only' : 'inferential'} · family {data.dialogue_sequences.hypothesis_family.test_universe.length} · {data.dialogue_sequences.hypothesis_family.correction.method} · inference {data.dialogue_sequences.inference_status ?? 'unknown'}</small> : null}
-        {data.dialogue_sequences.inference_reason ? <small>{data.dialogue_sequences.inference_reason}</small> : null}
-        {data.dialogue_sequences.episode_eligibility ? <small>eligible episodes {data.dialogue_sequences.episode_eligibility.eligible_complete_episode_count} · development {data.dialogue_sequences.episode_eligibility.development_episode_count} · held-out {data.dialogue_sequences.episode_eligibility.held_out_episode_count}</small> : null}
-        {data.dialogue_sequences.primary_null ? <small>primary null {data.dialogue_sequences.primary_null.method} · Markov {data.dialogue_sequences.markov_specification?.role ?? 'unavailable'}</small> : null}
-        {data.dialogue_sequences.frequent_patterns.slice(0, 8).map((item) => <div key={item.sequence.join(':')}><strong>{item.sequence.join(' → ')}</strong><span>count {item.count} · support {typeof item.support === 'number' ? item.support.toFixed(3) : '—'}</span></div>)}
-        {sequenceTests.slice(0, 6).map((item) => <div key={item.sequence.join(':')}><strong>held-out {item.sequence.join(' → ')}</strong><span>support {item.support?.toFixed(3) ?? '—'} ({item.support_episode_count}/{item.eligible_episode_count}) · confidence {item.confidence?.toFixed(3) ?? '—'} · lift {item.lift?.toFixed(3) ?? '—'} · expected {item.expected_support_episode_count.toFixed(2)} · z {item.standardized_departure?.toFixed(2) ?? '—'} · adjusted p {item.adjusted_p.toFixed(3)}</span></div>)}
-        {data.dialogue_sequences.outcome_association ? <small>outcome association {data.dialogue_sequences.outcome_association.status} · {data.dialogue_sequences.outcome_association.reason}</small> : null}</article>
-      <article><h2 className="method-heading">Динамика interaction-сообществ <MethodTip tip="dynamicCommunities" /></h2>{data.multilayer_communities.dynamic_interaction.map((item) => <div key={item.month}><strong>{item.month}</strong><span>{item.status} · {item.communities?.length ?? item.reason}</span></div>)}</article>
-      {lineage ? <article><h2>Линии interaction-сообществ</h2><small>{lineage.status} · scientific {lineage.scientific_status} · {lineage.method ?? 'method unavailable'}</small>
-        {lineage.threshold_calibration ? <small>threshold calibration {lineage.threshold_calibration.status} · {lineage.threshold_calibration.status === 'bound' ? `${lineage.threshold_calibration.overlap_metric} ≥ ${lineage.threshold_calibration.minimum_overlap_fraction}` : lineage.threshold_calibration.reason}</small> : null}
-        {lineage.resolution_sensitivity ? <small>resolution sensitivity {lineage.resolution_sensitivity.status} · {lineage.resolution_sensitivity.status === 'bound' ? `selected ${lineage.resolution_sensitivity.selected_resolution} · checked ${lineage.resolution_sensitivity.evaluated_resolutions?.join(', ')}` : lineage.resolution_sensitivity.reason}</small> : null}
-        {lineage.transitions.map((item) => <div key={`${item.from_month}:${item.to_month}`}><strong>{item.from_month} → {item.to_month}</strong><span>{item.status === 'unavailable' ? item.reason : `VI ${item.diagnostics?.variation_of_information?.toFixed(3) ?? '—'} · overlap ${item.diagnostics?.hungarian_overlap_fraction_of_shared_actors?.toFixed(3) ?? '—'} · shared ${item.diagnostics?.shared_actor_count ?? '—'}`}</span></div>)}
-        <small>events {lineage.events.length} · ambiguous {lineage.events.filter((item) => item.type === 'ambiguous_lineage').length} · {lineage.interpretation}</small></article> : null}
-      <article><h2 className="method-heading">Недоступные слои <MethodTip tip="unavailableLayers" /></h2><div><strong>knowledge flow</strong><span>{data.multilayer_communities.knowledge_flow.reason}</span></div>
-        {data.multilayer_communities.stance ? <div><strong>stance</strong><span>{data.multilayer_communities.stance.reason}</span></div> : null}</article>
-      <article><h2 className="method-heading">Переходы диалоговых актов <MethodTip tip="sequences" /></h2>{data.dialogue_sequences.transitions.slice(0, 12).map((item) => <div key={`${item.from}:${item.to}`}><strong>{item.from} → {item.to}</strong><span>{item.count}</span></div>)}</article>
-    </section>
-    <p className="hx-cap">{data.guardrail}</p>
-    <ArtifactDetails value={data} />
-    </div>
-  </main>
+      <MethodSection
+        title="Частые последовательности"
+        sub={
+          episodes
+            ? `Искали в сессиях: ${episodes.development_episode_count}. Отложили для проверки: ${episodes.held_out_episode_count}.`
+            : undefined
+        }
+      >
+        {sequences.frequent_patterns.length ? (
+          <MethodTable
+            head={['Последовательность', 'Раз', 'Доля сессий', 'На отложенных сессиях']}
+            numeric={[1, 2]}
+            rows={patterns.shown.map((item) => {
+              const test = testOf.get(item.sequence.join(':'))
+              return {
+                key: item.sequence.join(':'),
+                cells: [
+                  sequenceRu(item.sequence),
+                  item.count,
+                  shareRu(item.support),
+                  !test
+                    ? 'не проверяли'
+                    : test.adjusted_p < SIGNIFICANT
+                      ? 'чаще случайного'
+                      : 'отличия не подтвердились',
+                ],
+              }
+            })}
+          />
+        ) : (
+          <p>Повторяющихся последовательностей не нашлось.</p>
+        )}
+        <MoreButton list={patterns} />
+      </MethodSection>
+
+      <div className="vw-two">
+        <MotifSection motifs={data.network_motifs} />
+        <MethodSection
+          rule={false}
+          title={
+            <>
+              Возбуждение во времени <MethodTip tip="hawkes" />
+            </>
+          }
+        >
+          <NotAvailable
+            title={excitation.spectral_radius === undefined ? 'Оценки нет' : 'Есть только грубая оценка'}
+          >
+            {excitation.spectral_radius === undefined
+              ? `Причина: ${reasonRu(excitation.reason)}.`
+              : `Она равна ${numRu(excitation.spectral_radius, 3)}. Подогнанной модели и проверки на синтетике нет, поэтому выводов не делаем.`}
+          </NotAvailable>
+        </MethodSection>
+      </div>
+
+      <Fold title="Параметры следующего расчёта">
+        {parameters}
+        <AnalysisPreflight corpusId={corpusId} runType="network-sequence-dynamics" />
+      </Fold>
+
+      <MethodTrust
+        value={data}
+        report={data.validity_report}
+        completedAt={data.generated_at}
+        limits={[
+          'Сообщества общения не являются коалициями.',
+          'Последовательности не связаны с успехом: проверенных исходов нет.',
+          ...(calibrated ? [] : ['Порог преемственности групп не откалиброван.']),
+        ]}
+        tech={[
+          [
+            'Сегментация',
+            data.segmentation_dependency
+              ? `${data.segmentation_dependency.run_id}, ${data.segmentation_dependency.algorithm}`
+              : '—',
+          ],
+          ['Случайная сеть: метод', data.network_motifs.method ?? '—'],
+          ['Случайная сеть: принято перестановок', data.network_motifs.accepted_draws ?? '—'],
+          ['Случайная сеть: разных', data.network_motifs.distinct_worlds ?? '—'],
+          ['Случайная сеть: повторов', data.network_motifs.duplicate_draws ?? '—'],
+          [
+            'Случайная сеть: семейство',
+            data.network_motifs.hypothesis_family
+              ? `${data.network_motifs.family_size ?? data.network_motifs.hypothesis_family.test_universe.length} проверок, ${data.network_motifs.hypothesis_family.correction.method}, запланировано ${data.network_motifs.hypothesis_family.monte_carlo.execution_draws ?? '—'}, наименьшее p ${numRu(data.network_motifs.minimum_attainable_p, 5)}`
+              : '—',
+          ],
+          ['Выбор адресата: метод', receiver?.method ?? '—'],
+          ['Выбор адресата: время', receiver ? receiver.temporal_gof.reason : '—'],
+          [
+            'Последовательности: семейство',
+            sequences.hypothesis_family
+              ? `${sequences.hypothesis_family.test_universe.length} проверок, ${sequences.hypothesis_family.correction.method}`
+              : '—',
+          ],
+          ['Последовательности: случайный порядок', sequences.primary_null?.method ?? '—'],
+          ['Последовательности: подходящих сессий', episodes?.eligible_complete_episode_count ?? '—'],
+          ['Возбуждение: метод', excitation.method ?? '—'],
+          [
+            'Возбуждение: проверка на синтетике',
+            data.excitation_moment_baseline?.fit_eligibility?.recovery_eligibility.status ?? '—',
+          ],
+          [
+            'Преемственность групп',
+            lineage
+              ? `${lineage.method ?? '—'}, событий ${lineage.events.length}, неоднозначных ${lineage.events.filter((item) => item.type === 'ambiguous_lineage').length}`
+              : '—',
+          ],
+        ]}
+      >
+        {tests.length ? (
+          <MethodTable
+            head={['Проверка на отложенных сессиях', 'Встретилась', 'Уверенность', 'Подъём', 'Ожидалось', 'p с поправкой']}
+            numeric={[1, 2, 3, 4, 5]}
+            minWidth={720}
+            rows={tests.map((item) => ({
+              key: item.sequence.join(':'),
+              cells: [
+                sequenceRu(item.sequence),
+                `${item.support_episode_count} из ${item.eligible_episode_count}`,
+                numRu(item.confidence, 3),
+                numRu(item.lift, 3),
+                numRu(item.expected_support_episode_count),
+                numRu(item.adjusted_p, 3),
+              ],
+            }))}
+          />
+        ) : null}
+        {lineage?.transitions.length ? (
+          <MethodTable
+            head={['Переход между месяцами', 'Общих участников', 'Остались вместе', 'Расхождение (VI)', 'Почему нет']}
+            numeric={[1, 2, 3]}
+            minWidth={720}
+            rows={lineage.transitions.map((item) => ({
+              key: `${item.from_month}:${item.to_month}`,
+              cells: [
+                `${monthRu(item.from_month)} → ${monthRu(item.to_month)}`,
+                item.diagnostics?.shared_actor_count ?? '—',
+                shareRu(item.diagnostics?.hungarian_overlap_fraction_of_shared_actors),
+                numRu(item.diagnostics?.variation_of_information, 3),
+                item.status === 'unavailable' ? reasonRu(item.reason) : '',
+              ],
+            }))}
+          />
+        ) : null}
+      </MethodTrust>
+    </MethodPage>
   )
 }

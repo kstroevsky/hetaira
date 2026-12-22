@@ -390,6 +390,7 @@ export type LinguisticAnalysis = {
 
 export type ReasoningGraph = {
   run: ConversationGraphRun
+  validity_report?: ValidityReport
   propositions: Array<{ id: string; text: string; type: string }>
   relations: Array<{
     id: string
@@ -415,6 +416,7 @@ export type ReasoningGraph = {
     accepted_relation: null
     proposal_eligible: boolean
     eligibility_reasons: string[]
+    abstention_reasons?: string[]
     status: string
     evidence: Annotation['evidence']
   }>
@@ -1497,6 +1499,8 @@ export type SemanticStateBuildRequest = {
 export type NetworkSequenceArtifact = {
   artifact_id: string
   content_hash: string
+  generated_at?: string
+  validity_report?: ValidityReport
   snapshot_id?: string
   segmentation_dependency?: {
     run_id: string
@@ -1567,6 +1571,7 @@ export type NetworkSequenceArtifact = {
     }
     knowledge_flow: { status: string; reason: string }
     stance?: { status: string; reason: string }
+    relationship_states?: { status: string; reason: string }
   }
   network_motifs: {
     status: string
@@ -1711,6 +1716,8 @@ export type NetworkSequenceArtifact = {
 export type StatisticalSynthesisArtifact = {
   artifact_id: string
   content_hash: string
+  generated_at?: string
+  validity_report?: ValidityReport
   null_models: {
     status: string
     null?: string
@@ -1812,6 +1819,8 @@ export type StatisticalSynthesisArtifact = {
 export type ExperimentalDynamicsArtifact = {
   artifact_id: string
   content_hash: string
+  generated_at?: string
+  validity_report?: ValidityReport
   semantic_information_dynamics: {
     status: string
     reason?: string | null

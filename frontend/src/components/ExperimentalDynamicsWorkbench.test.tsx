@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { techValue } from '../test/tech'
 import { ExperimentalDynamicsWorkbench } from './ExperimentalDynamicsWorkbench'
 
 afterEach(() => cleanup())
@@ -34,7 +35,15 @@ it('renders the registered TE family and retained unavailable members', async ()
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><ExperimentalDynamicsWorkbench corpusId="c1" /></QueryClientProvider>)
 
-  expect(await screen.findByText(/family 2 · holm · planned B 200 · p-min 0.00498/)).toBeVisible()
-  expect(screen.getByText(/0.120 bits · transitions 30 · raw p 0.020 · holm p 0.040/)).toBeVisible()
-  expect(screen.getByText(/fewer_than_20_complete_transitions · transitions 8/)).toBeVisible()
+  expect(await screen.findByText(/Передачу информации удалось оценить у 1 из 2 пар/)).toBeVisible()
+  expect(techValue('Проверок в семействе')).toBe('2')
+  expect(techValue('Поправка')).toBe('holm')
+  expect(techValue('Запланировано перестановок')).toBe('200')
+  expect(techValue('Наименьшее возможное p')).toBe('0,00498')
+  const estimate = screen.getByText('0,120').closest('tr')
+  expect(estimate).toHaveTextContent('0,020')
+  expect(estimate).toHaveTextContent('0,040')
+  // The pair without an estimate stays in the list with its own count.
+  expect(screen.getByText('8')).toBeVisible()
+  expect(screen.getByText('30')).toBeVisible()
 })
