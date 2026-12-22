@@ -289,9 +289,10 @@ _SKOLKO_GOVERNS_BEFORE_RE = re.compile(r"\bсколько\s*$", re.I | re.U)
 
 
 def _has_plur_count_case(raw_word: str, *, pos: str) -> bool:
-    """Return True iff raw_word is a lowercase plural genitive/locative count noun/adj
-    (NEVER a capitalized proper name like 'Максим'/'Майя', Name/Surn top parse, Fixd, or Apro)."""
-    if not raw_word or raw_word[0].isupper():
+    """Return True iff raw_word is a plural genitive/locative count noun/adj
+    (never a proper name like 'Максим'/'Майя', Name/Surn parse, or Apro determiner,
+    while allowing inanimate Fixd counts like 'интервью'/'резюме' and CAPS like 'ЧАТАХ')."""
+    if not raw_word:
         return False
     parses = _get_morph().parse(raw_word.casefold())
     if not parses:
@@ -301,11 +302,17 @@ def _has_plur_count_case(raw_word: str, *, pos: str) -> bool:
         return False
     if "Name" in top or "Surn" in top:
         return False
+    # Reject capitalized proper names / animate Fixd words like "Майя" while keeping
+    # capitalized inanimate counts like "Новых сообщениях" or "ЧАТАХ" (R14-1 + R15-5!).
+    if raw_word[0].isupper() and (
+        "anim" in top or any("Name" in p.tag or "Surn" in p.tag for p in parses[:4])
+    ):
+        return False
     return any(
         str(p.tag.POS) == pos
         and "Name" not in p.tag
         and "Surn" not in p.tag
-        and "Fixd" not in p.tag
+        and ("Fixd" not in p.tag or "inan" in p.tag)
         and (pos != "ADJF" or "Apro" not in p.tag)
         and "plur" in p.tag
         and ("gent" in p.tag or "loct" in p.tag)

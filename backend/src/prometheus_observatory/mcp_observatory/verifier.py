@@ -109,7 +109,8 @@ _FORBIDDEN_OVERCLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"(?:влиятельн\w*|токсичн\w*|токсик\w*|авторитет\w*|убедительн\w*|"
             r"убеждающ\w*|манипулятивн\w*)|"
             r"(?:влиятельнее|токсичнее|убедительнее|авторитетнее|агрессивнее)\s+"
-            r"(?:всех|остальных|других|[а-яёa-z]{3,})|"
+            r"(?:всех|остальных|других|"
+            r"(?!прежн\w*\b|раньше\b|теперь\b|сейчас\b|после\b|при\b|для\b|без\b)[а-яёa-z]{3,})|"
             r"всех\s+(?:влиятельнее|токсичнее|убедительнее|авторитетнее|агрессивнее)|"
             r"по\s+(?:убывани\w*|возрастани\w*)\s+"
             r"(?:влиян\w*|токсичност\w*|токсик\w*|власт\w*|убедительност\w*|агрессивност\w*)|"
@@ -237,6 +238,17 @@ _POST_QUOTE_OWNER_LEAD_RE = re.compile(
     r")\s+(@P\d+|[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]+)",
     re.I | re.U,
 )
+# Tight same-line attribution copula right after a quote ("Q, — это слова Димы, ...",
+# "Q. — Это слова Димы, ...", "Q - это точные слова Димы, ..."): drops reaction heads
+# (ответ/комментарий/сообщение) and requires boundary punctuation after the owner name
+# so truthful continuations ("Анна написала: Q — ответ Димы не заставил...") pass (R15-2 + R15-4!).
+_SAME_LINE_OWNER_LEAD_RE = re.compile(
+    r"^(?:это|вот)\s+(?:[а-яё]+\s+)?(?:"
+    r"слова|слово|цитат(?:а|у|ы)|реплик(?:а|у|и)|мысл(?:ь|и)|тезис(?:ы)?|"
+    r"мнени(?:е|я)|позици(?:я|ю|и)|высказывани(?:е|я)|фраз(?:а|у|ы)"
+    r")\s+(@P\d+|[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]+)(?=[.,!?;:\r\n]|$)",
+    re.I | re.U,
+)
 
 
 def _is_genitive_owner_token(tok: str) -> bool:
@@ -246,12 +258,13 @@ def _is_genitive_owner_token(tok: str) -> bool:
         return True
     if not re.search(r"[А-ЯЁа-яё]", tok):
         return False
-    parses = _get_morph().parse(tok.casefold())[:3]
+    parses = _get_morph().parse(tok.casefold())[:4]
     if not parses:
         return False
     top = parses[0].tag
     if (
         str(top.POS) == "NOUN"
+        and "Fixd" not in top
         and ("nomn" in top or "datv" in top)
         and "gent" not in top
     ):
@@ -840,45 +853,65 @@ def verify_draft_against_skeleton(
                             witness=win_text.strip()[:120],
                         )
                     )
-                elif len(q_pids) > 1:
-                    # Only on a bridged post-quote dash line OR immediate same-line em-dash
-                    # attribution ("«Q» — это слова Димы, ..."), anchored at line/dash head,
-                    # requiring a genitive owner token (never dative/nominative — R14-3 + R14-4!).
-                    owner_lead_candidate = post_quote_dash_body
-                    if not owner_lead_candidate:
-                        m_same_dash = re.match(r"^[ \t]*[—–][ \t]*([^\r\n]+)", right_raw)
-                        if m_same_dash is not None:
-                            owner_lead_candidate = m_same_dash.group(1).strip()
-                    if owner_lead_candidate:
-                        pm_own = _POST_QUOTE_OWNER_LEAD_RE.match(owner_lead_candidate)
-                        if pm_own is not None and _is_genitive_owner_token(pm_own.group(1)):
-                            after_owner = owner_lead_candidate[pm_own.end() :]
-                            has_explicit_true_from = bool(
-                                re.match(r"^[ \t]+от[ \t]+", after_owner, re.I)
-                                and (_extract_mentioned_pids(after_owner) & matched_sids)
+                elif len(q_pids) > 1 and post_quote_dash_body:
+                    pm_own = _POST_QUOTE_OWNER_LEAD_RE.match(post_quote_dash_body)
+                    if pm_own is not None and _is_genitive_owner_token(pm_own.group(1)):
+                        after_owner = post_quote_dash_body[pm_own.end() :]
+                        has_explicit_true_from = bool(
+                            re.match(r"^[ \t]+от[ \t]+", after_owner, re.I)
+                            and (_extract_mentioned_pids(after_owner) & matched_sids)
+                        )
+                        owner_pids = _extract_mentioned_pids(pm_own.group(1))
+                        if (
+                            not has_explicit_true_from
+                            and owner_pids
+                            and not (owner_pids & matched_sids)
+                        ):
+                            wrong_pid = next(iter(owner_pids))
+                            wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
+                            actual_name = matched_sources[0][1]
+                            mismatch = (
+                                f"Verbatim quote attributed to '{wrong_name}', "
+                                f"actual sender: '{actual_name}'"
                             )
-                            owner_pids = _extract_mentioned_pids(pm_own.group(1))
-                            if (
-                                not has_explicit_true_from
-                                and owner_pids
-                                and not (owner_pids & matched_sids)
-                            ):
-                                wrong_pid = next(iter(owner_pids))
-                                wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
-                                actual_name = matched_sources[0][1]
-                                mismatch = (
-                                    f"Verbatim quote attributed to '{wrong_name}', "
-                                    f"actual sender: '{actual_name}'"
+                            speaker_mismatches.append(mismatch)
+                            issues.append(
+                                VerificationIssue(
+                                    code="speaker_attribution_mismatch",
+                                    severity="error",
+                                    detail=mismatch,
+                                    witness=win_text.strip()[:120],
                                 )
-                                speaker_mismatches.append(mismatch)
-                                issues.append(
-                                    VerificationIssue(
-                                        code="speaker_attribution_mismatch",
-                                        severity="error",
-                                        detail=mismatch,
-                                        witness=win_text.strip()[:120],
-                                    )
+                            )
+            # Independent check for immediate same-line copula attribution even after
+            # quote-closing punctuation ("Q, — это слова Димы, ...", "Q. — Это слова Димы, ...",
+            # "Q - это точные слова Димы, ...") (R15-2 + R15-4!).
+            if matched_sids != {None} and not post_quote_dash_body:
+                m_same_dash = re.match(
+                    r"^[ \t]*[.,]?[ \t]*(?:[—–]|-)[ \t]*([^\r\n]+)", right_raw
+                )
+                if m_same_dash is not None:
+                    same_body = m_same_dash.group(1).strip()
+                    pm_same = _SAME_LINE_OWNER_LEAD_RE.match(same_body)
+                    if pm_same is not None and _is_genitive_owner_token(pm_same.group(1)):
+                        owner_pids = _extract_mentioned_pids(pm_same.group(1))
+                        if owner_pids and not (owner_pids & matched_sids):
+                            wrong_pid = next(iter(owner_pids))
+                            wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
+                            actual_name = matched_sources[0][1]
+                            mismatch = (
+                                f"Verbatim quote attributed to '{wrong_name}', "
+                                f"actual sender: '{actual_name}'"
+                            )
+                            speaker_mismatches.append(mismatch)
+                            issues.append(
+                                VerificationIssue(
+                                    code="speaker_attribution_mismatch",
+                                    severity="error",
+                                    detail=mismatch,
+                                    witness=same_body[:120],
                                 )
+                            )
         else:
             issues.append(
                 VerificationIssue(

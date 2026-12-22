@@ -101,3 +101,17 @@ PYTHONPATH=backend/src backend/.venv/bin/python -m prometheus_observatory.mcp_ob
 - `hetaira://schema/compact` — TSCG token-compressed tool catalog with return-shape hints
 - `hetaira://session/ledger` — compact sanitized `@P/@M/@T/@H/@D` ledger for safe multi-turn context compaction
 - Prompt `community_investigation_guide` — epistemic investigation guide calibrated to the active profile
+
+---
+
+## 5. Explicit Guardrail Contracts & Residual Boundaries
+
+1. **Gated-Composite Preflight Contract (`profiles.check_epistemic_preflight`):**
+   - Participant scoring on ungated composite constructs (`influence`, `power`, `authority`, `toxicity`, `aggressiveness`, `persuasion`, `coalitions`) is blocked up front (`DEFER-COMPOSITE`).
+   - Toxicity/aggressiveness comparisons (`сравни ... по токсичности ...`) are **fail-closed by default**: only explicit physical/chemical substance topics (e.g., *пластик, выхлопы, тяжёлые металлы*) and adjectival marketing/strategy phrases (*агрессивная маркетинговая стратегия*) are exempted; all other ambiguous phrasings return `DEFER-COMPOSITE` with an explicit rephrase hint asking the caller to query the external topic directly via `find_evidence`.
+   - External topical discourse comparisons on `влияние` / `власть` (e.g., *по влиянию ИИ на общество*, *по влиянию санкций на экономику*, *по власти в СССР*) are exempted only when the complement immediately continues as a recognized Russian topical noun phrase without participant, community, pronoun, scoring-format, or imperative clauses.
+2. **Model-Free Output Verifier Contract (`verifier.verify_draft_against_skeleton`):**
+   - The deterministic verifier enforces alias/revision-hash existence, exact verbatim quote grounding, producer-only numeric whitelisting, speaker/unresolved-sender attribution checks (fail-closed on post-quote dash signatures except narrow single-clause stance reactions), Manski ambiguity preservation, and composite/causal overclaim guards.
+   - Because this guardrail is lexical/rule-based rather than a formal semantic prover, local-LLM prose is always explicitly labeled as an unverified draft (`Черновой пересказ локальной модели (неформальная автопроверка пройдена; сверяйтесь с карточкой фактов ниже)`) alongside the deterministic **Fact Card** as primary source of truth.
+3. **Russian Temporal Extraction (`harness._extract_time_expr` & `grounding.parse_russian_time_expr`):**
+   - Explicit marked years (`в 2024 году`, `в 2024 г.`, `в 2024-м`, `Год 2024:`, `(2024)`) always bind as calendar years. Bare 4-digit numbers (`в 2024`, `за 2000`) are disambiguated morphologically via Russian numeral government (genitive/locative plural and inanimate singular genitive for `2..4` counts, currencies/units, and proper-name protection); for syntactically ambiguous phrasing (e.g., negated existentials like `в 2023 проекта не было`), callers should write the explicit marked form `в 2023 году`.
