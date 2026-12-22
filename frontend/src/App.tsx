@@ -1804,7 +1804,7 @@ function AppWorkspace() {
             </div>
           </div>
         ) : activeNav === 'Обзор' ? (
-          <div className="overview-with-findings">
+          <main className="overview-with-findings">
             <GroupPortraitPanel
               corpusId={corpus.id}
               snapshotId={effectiveScopeSnapshotId || undefined}
@@ -1829,33 +1829,26 @@ function AppWorkspace() {
               messagesSnapshotId={workspaceQuery.data.overview.snapshot_id}
               onOpenTimeline={() => handleNavChange('Корпусы')}
               onOpenMessage={openEvidence}
-            />
-            <GroupLiveFindingsStrip
-              corpusId={corpus.id}
-              lens={selectedLens}
-              onLensChange={(nextLens) => {
-                setSelectedLens(nextLens)
-                writeInvestigationViewToHistory(
-                  {
-                    view: 'group',
-                    corpus: corpus.id,
-                    scopeSnapshot: validatedScopeSnapshotId,
-                    lens: nextLens,
-                  },
-                  true,
-                )
-              }}
-              onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
-              onNavigatePlacement={handleNavigatePlacement}
-              onOpenSavedInvestigation={handleOpenSavedInvestigation}
-              basketItems={evidenceBasket}
-              onRemoveBasketItems={handleRemoveBasketItems}
+              renderFindings={(layout) => (
+                <GroupLiveFindingsStrip
+                  corpusId={corpus.id}
+                  lens={selectedLens}
+                  layout={layout}
+                  onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
+                  onNavigatePlacement={handleNavigatePlacement}
+                  onOpenSavedInvestigation={handleOpenSavedInvestigation}
+                  basketItems={evidenceBasket}
+                  onRemoveBasketItems={handleRemoveBasketItems}
+                />
+              )}
             />
             <ObservatoryOverview
               corpusId={corpus.id}
+              snapshotId={effectiveScopeSnapshotId || undefined}
               onOpenEvidence={openEvidence}
+              onOpenGuide={handleOpenGuide}
             />
-          </div>
+          </main>
         ) : activeNav === 'Участники' ? (
           <PeopleInvestigationsView
             corpusId={corpus.id}

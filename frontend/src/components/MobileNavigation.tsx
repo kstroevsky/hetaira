@@ -1,16 +1,16 @@
 import {
+  ArrowLeftRight,
   BookOpen,
   Compass,
   Database,
-  Handshake,
   HelpCircle,
   LayoutDashboard,
-  Lightbulb,
-  Map,
   Moon,
   MoreHorizontal,
+  Split,
   Sun,
   Users,
+  Workflow,
   X,
 } from 'lucide-react'
 import { useState } from 'react'
@@ -30,8 +30,8 @@ type MobileNavigationProps = {
 const MOBILE_PRIMARY_TABS = [
   { key: 'Обзор', label: 'Обзор', icon: LayoutDashboard },
   { key: 'Участники', label: 'Участники', icon: Users },
-  { key: 'Отношения', label: 'Отношения', icon: Handshake },
-  { key: 'Идеи и споры', label: 'Идеи', icon: Lightbulb },
+  { key: 'Отношения', label: 'Отношения', icon: ArrowLeftRight },
+  { key: 'Идеи и споры', label: 'Идеи', icon: Split },
 ]
 
 export function MobileNavigation({
@@ -96,7 +96,7 @@ export function MobileNavigation({
                 className={active === 'Методы и проверка' ? 'mobile-menu-btn active' : 'mobile-menu-btn'}
                 onClick={() => handleSelect('Методы и проверка')}
               >
-                <Map aria-hidden="true" size={17} />
+                <Workflow aria-hidden="true" size={17} />
                 <span>Методы (15)</span>
               </button>
               <button

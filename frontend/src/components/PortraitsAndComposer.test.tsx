@@ -716,6 +716,10 @@ afterEach(() => {
   window.history.replaceState({}, '', '/')
 })
 
+function openRow(title: string) {
+  fireEvent.click(screen.getByText(title, { selector: 'summary, summary b' }))
+}
+
 describe('Group Portrait replies over time', () => {
   it.each([
     ['snap-1', true],
@@ -737,7 +741,7 @@ describe('Group Portrait replies over time', () => {
         ]}
       />,
     )
-    expect(await screen.findByText('Портрет сообщества по снимку архива')).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Портрет сообщества' })).toBeVisible()
     expect(screen.queryAllByRole('button', { name: /#1 · Анна/ })).toHaveLength(drawn ? 1 : 0)
   })
 
@@ -747,7 +751,7 @@ describe('Group Portrait replies over time', () => {
     renderWithQuery(
       <GroupPortraitPanel corpusId="corpus-1" lens="" onOpenSourceAnchor={vi.fn()} onNavigatePlacement={vi.fn()} />,
     )
-    expect(await screen.findByText('Портрет сообщества по снимку архива')).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Портрет сообщества' })).toBeVisible()
     expect(screen.queryByRole('slider')).toBeNull()
   })
 })
@@ -807,13 +811,26 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
       />,
     )
 
-    expect(await screen.findByText('Портрет сообщества по снимку архива')).toBeVisible()
-    expect(screen.getByText(/До:\s*50\.0%\s*→\s*После:\s*35\.0%/)).toBeVisible()
-    expect(screen.getByText(/Без установленного автора:\s*2/i)).toBeVisible()
-    expect(screen.getAllByText(/парадокс Симпсона/i).length).toBeGreaterThanOrEqual(1)
-    expect(screen.getByText(/Постоянная когорта \(2\)/i)).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Портрет сообщества' })).toBeVisible()
+    expect(screen.getByText(/2 реплики без установленного автора/)).toBeVisible()
+    expect(screen.getAllByText(/парадокс Симпсона/i)[0]).toBeVisible()
+
+    // Method details and people are folded, but their one-line takeaways are on the page
+    const cohort = screen.getByText(/до\s*50,0\s%, после\s*35,0\s%/)
+    expect(cohort).not.toBeVisible()
+    openRow('Как посчитали')
+    expect(cohort).toBeVisible()
+    expect(cohort).toHaveTextContent(/писал в обоих периодах \(2\): \+12,5\sп\.п\./)
+    expect(screen.getByText(/1 цепочка по 4 реплики, в каждой 3 человека/)).toBeVisible()
+    openRow('Общие обмены')
     expect(screen.getByText(/единое совместное событие/i)).toBeVisible()
+    openRow('Вопросы без ответа')
     expect(screen.getByText(/молчание ≠ отказ/i)).toBeVisible()
+    openRow('Участники')
+    expect(screen.getByText(/61,1–66,7\s%/)).toBeVisible()
+    openRow('Активные ветки')
+    fireEvent.click(screen.getByRole('button', { name: 'Критерии доказательности' }))
+    expect(onNavigatePlacement).toHaveBeenLastCalledWith('idea', 'criteria-debate', '')
 
     // The by-day chart covers the snapshot although no messages were passed, and opens its source
     fireEvent.click(screen.getByRole('button', { name: 'Открыть первое сообщение дня' }))
@@ -824,11 +841,11 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
     })
 
     // Click discovery lead jumping to participant
-    fireEvent.click(screen.getByRole('button', { name: 'Перейти к разбору' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Анна: больше полученных ответов, чем своих' }))
     expect(onNavigatePlacement).toHaveBeenCalledWith('participant', 'p-alice', '')
 
     // Click cultural discovery lead jumping directly to source anchor
-    fireEvent.click(screen.getByRole('button', { name: 'Открыть исходный обмен' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Первое наблюдаемое появление: Дарья' }))
     expect(onOpenSourceAnchor).toHaveBeenCalledWith({
       corpusId: 'corpus-1',
       snapshotId: 'snap-1',
@@ -837,6 +854,7 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
     })
 
     // Pin welcome turn to Evidence Basket
+    openRow('Первые реплики')
     const pinButtons = screen.getAllByRole('button', { name: /В доказательства/i })
     fireEvent.click(pinButtons[0])
     expect(onPinEvidence).toHaveBeenCalledWith(
@@ -849,7 +867,7 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
     )
 
     // Change split_at date -> refetches with split_at query param
-    fireEvent.change(screen.getByLabelText('Дата разбиения периодов'), {
+    fireEvent.change(screen.getByLabelText('Граница периодов'), {
       target: { value: '2025-01-12' },
     })
     await waitFor(() => {
@@ -1299,8 +1317,9 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
     // Navigate to Group Overview ("Обзор") and pin a welcome turn into Evidence Basket
     const overviewNav = await screen.findByRole('button', { name: 'Обзор' })
     fireEvent.click(overviewNav)
-    expect(await screen.findByText('Портрет сообщества по снимку архива')).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Портрет сообщества' })).toBeVisible()
 
+    openRow('Первые реплики')
     const pinBtn = screen.getAllByRole('button', { name: /В доказательства/i })[0]
     fireEvent.click(pinBtn)
     expect(
@@ -1339,13 +1358,13 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
       />,
     )
 
-    expect(await screen.findByText('Портрет сообщества по снимку архива')).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Портрет сообщества' })).toBeVisible()
     // Lens switcher is accessible on Обзор even when live_claims.items is empty!
     fireEvent.click(screen.getByRole('button', { name: 'Культурная' }))
     expect(onLensChange).toHaveBeenCalledWith('cultural')
 
     // Trigger 422 error via split date -> Авто-середина reset button remains visible and recovers!
-    fireEvent.change(screen.getByLabelText('Дата разбиения периодов'), {
+    fireEvent.change(screen.getByLabelText('Граница периодов'), {
       target: { value: '2025-01-12' },
     })
     expect(await screen.findByRole('alert')).toHaveTextContent(/Invalid split_at date/i)
@@ -1568,7 +1587,7 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
 
     renderWithQuery(<App />)
     fireEvent.click(await screen.findByRole('button', { name: 'Обзор' }))
-    await screen.findByText('Портрет сообщества по снимку архива')
+    await screen.findByRole('heading', { name: 'Портрет сообщества' })
     fireEvent.click(screen.getAllByRole('button', { name: /В доказательства/i })[0])
     fireEvent.click(await screen.findByRole('button', { name: /Корзина доказательств \(1\)/i }))
 

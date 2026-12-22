@@ -177,7 +177,7 @@ export function ValiditySteps({ steps, className = '' }: ValidityStepsProps) {
 
 type CollapsibleFoldProps = {
   title: string
-  takeaway?: string
+  takeaway?: ReactNode
   defaultOpen?: boolean
   className?: string
   children: ReactNode

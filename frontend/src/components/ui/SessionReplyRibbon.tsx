@@ -176,43 +176,45 @@ export function SessionReplyRibbon({
           onOpenMessage={onOpenMessage}
         />
       ) : (
-        <div
-          className="hx-rib"
-          style={{ gridTemplateColumns: colTemplate }}
-          role="group"
-          aria-label={`Лента отклика: реплик ${messageCount}, сессий ${sessions.length}`}
-        >
-          {sessions.map((ses, idx) => (
-            <div key={ses.id} style={{ display: 'contents' }}>
-              {idx > 0 ? (
-                <div className="hx-rib-gap" aria-hidden="true">
-                  <span>{ses.gapDaysBefore} дн.</span>
-                </div>
-              ) : null}
-              <div className="hx-rib-ses">
-                <div className="hx-rib-ticks">
-                  {ses.messages.map((item) => (
-                    <button
-                      key={item.msg.id}
-                      type="button"
-                      className={`hx-tick ${item.status}${hovered?.msg.id === item.msg.id ? ' focused' : ''}`}
-                      title={item.tooltip}
-                      aria-label={item.tooltip}
-                      onMouseEnter={() => setHovered(item)}
-                      onMouseLeave={() => setHovered(null)}
-                      onFocus={() => setHovered(item)}
-                      onBlur={() => setHovered(null)}
-                      onClick={() => onSelectMessage?.(item.msg.id)}
-                    />
-                  ))}
-                </div>
-                <div className="hx-rib-meta">
-                  <b>{ses.label}</b>
-                  <span>{ses.messages.length} репл.</span>
+        <div className="hx-rib-scroll">
+          <div
+            className="hx-rib"
+            style={{ gridTemplateColumns: colTemplate }}
+            role="group"
+            aria-label={`Лента отклика: реплик ${messageCount}, сессий ${sessions.length}`}
+          >
+            {sessions.map((ses, idx) => (
+              <div key={ses.id} style={{ display: 'contents' }}>
+                {idx > 0 ? (
+                  <div className="hx-rib-gap" aria-hidden="true">
+                    <span>{ses.gapDaysBefore} дн.</span>
+                  </div>
+                ) : null}
+                <div className="hx-rib-ses">
+                  <div className="hx-rib-ticks">
+                    {ses.messages.map((item) => (
+                      <button
+                        key={item.msg.id}
+                        type="button"
+                        className={`hx-tick ${item.status}${hovered?.msg.id === item.msg.id ? ' focused' : ''}`}
+                        title={item.tooltip}
+                        aria-label={item.tooltip}
+                        onMouseEnter={() => setHovered(item)}
+                        onMouseLeave={() => setHovered(null)}
+                        onFocus={() => setHovered(item)}
+                        onBlur={() => setHovered(null)}
+                        onClick={() => onSelectMessage?.(item.msg.id)}
+                      />
+                    ))}
+                  </div>
+                  <div className="hx-rib-meta">
+                    <b>{ses.label}</b>
+                    <span>{ses.messages.length} репл.</span>
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       )}
 

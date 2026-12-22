@@ -562,7 +562,7 @@ export function MultiSeriesLineChart({
                 x={chart.L - 8}
                 y={py + 4}
                 textAnchor="end"
-                fontSize="11.5"
+                fontSize="12"
                 fill="var(--ink-3)"
                 style={{ fontVariantNumeric: 'tabular-nums' }}
               >
@@ -573,7 +573,7 @@ export function MultiSeriesLineChart({
         })}
 
         {yUnit ? (
-          <text x={chart.L} y={12} fontSize="11.5" fill="var(--ink-3)">
+          <text x={chart.L} y={12} fontSize="12" fill="var(--ink-3)">
             {yUnit}
           </text>
         ) : null}
@@ -631,7 +631,7 @@ export function MultiSeriesLineChart({
                   x={cx}
                   y={chart.H - 12}
                   textAnchor="middle"
-                  fontSize="11.5"
+                  fontSize="12"
                   fill="var(--ink-3)"
                 >
                   {lbl}

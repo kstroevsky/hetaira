@@ -27,19 +27,18 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 2px 6px 12px;
-  margin-bottom: 4px;
-  border-bottom: 1px solid var(--line);
+  padding: 0 6px 10px;
 }
 
 .brand {
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  height: 40px;
   padding: 4px 2px;
   margin: 0;
   color: var(--ink);
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 600;
   letter-spacing: -0.015em;
   background: transparent;
@@ -70,9 +69,10 @@
 .sidebar nav {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   flex: 1 1 auto;
   min-height: 0;
+  padding: 1px;
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -80,25 +80,26 @@
 .nav-item {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   width: 100%;
+  min-height: 38px;
   border: 0;
-  border-radius: 7px;
-  padding: 8px 10px;
+  border-radius: 6px;
+  padding: 0 10px;
   background: transparent;
   color: var(--ink-2);
-  font-size: 14px;
-  font-weight: 500;
+  font-size: 15px;
+  font-weight: 400;
   text-align: left;
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
 }
 
 .nav-item svg {
-  width: 17px;
-  height: 17px;
+  width: 19px;
+  height: 19px;
   flex-shrink: 0;
-  opacity: 0.85;
+  color: var(--ink-3);
 }
 
 .nav-item:hover {
@@ -119,18 +120,34 @@
 
 .nav-item.active svg {
   color: var(--accent);
-  opacity: 1;
 }
 
 .sidebar-methods-hub {
-  margin-top: 12px;
-  padding-top: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
   border-top: 1px solid var(--line);
+}
+.nav-item.sidebar-hub {
+  color: var(--ink);
+  font-weight: 500;
+}
+.sidebar-methods-status {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin: 0;
+  padding: 2px 10px 0 40px;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--ink-3);
+}
+.sidebar-methods-status .hx-st {
+  margin: 0;
 }
 
 .sidebar-section-label {
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 400;
   letter-spacing: 0;
   text-transform: none;
   color: var(--ink-3);
@@ -138,9 +155,10 @@
 }
 
 .nav-item.nav-item-secondary {
-  padding: 5px 10px;
-  font-size: 13.5px;
-  font-weight: 450;
+  min-height: 29px;
+  padding: 0 10px;
+  font-size: 14px;
+  font-weight: 400;
   color: var(--ink-2);
 }
 
@@ -178,8 +196,9 @@
   gap: 2px;
 }
 
-.sidebar-mode-toggle {
-  font-size: 13px;
+.nav-item.sidebar-mode-toggle {
+  min-height: 36px;
+  font-size: 14px;
   color: var(--ink-2);
 }
 
@@ -269,7 +288,7 @@
   color: var(--ink);
 }
 .hx-face-display small {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -286,7 +305,7 @@
   min-width: 0;
 }
 .hx-slc-tag {
-  font: 600 11px/1 var(--sans);
+  font: 600 13px/1 var(--sans);
   font-style: normal;
   display: inline-block;
   padding: 2px 5px;
@@ -376,7 +395,7 @@
 
 .search-field kbd {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 13px;
   color: var(--ink-3);
   border: 1px solid var(--line);
   border-radius: 4px;
@@ -436,7 +455,7 @@
   border-radius: 999px;
   background: var(--ok-w);
   color: var(--ok);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -479,7 +498,7 @@
   padding: 7px 18px;
   background: var(--sunk);
   border-bottom: 1px solid var(--line);
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-2);
 }
 
@@ -495,7 +514,7 @@
   border-radius: 6px;
   background: var(--surface);
   color: var(--ink);
-  font-size: 12.5px;
+  font-size: 13px;
   padding: 3px 8px;
 }
 
@@ -508,7 +527,7 @@
   color: var(--past);
   border: 1px solid var(--past-l);
   font-weight: 600;
-  font-size: 11.5px;
+  font-size: 13px;
 }
 
 .scope-lens-chip {
@@ -635,7 +654,7 @@
   gap: 12px;
   overflow: hidden;
   color: var(--tray-l);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .evidence-tray-excerpts span {
@@ -660,7 +679,7 @@
   border: 1px solid rgb(255 255 255 / 0.25);
   background: var(--tray-2);
   color: #ffffff;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
@@ -689,7 +708,7 @@
   padding: 0 18px;
   background: var(--surface);
   border-top: 1px solid var(--line);
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-2);
 }
 
@@ -812,12 +831,6 @@
   .nav-item {
     justify-content: flex-start;
   }
-  .sidebar-section-label {
-    font-size: 11px;
-    line-height: 1.3;
-    padding: 8px 10px 3px;
-    margin: 0;
-  }
   .import-button {
     font-size: 13.5px;
   }
@@ -910,7 +923,7 @@
     align-items: center;
     justify-content: center;
     gap: 3px;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 500;
     cursor: pointer;
   }

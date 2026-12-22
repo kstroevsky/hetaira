@@ -1,39 +1,35 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  Activity,
-  AlertTriangle,
-  ArrowDownRight,
-  ArrowUpRight,
-  BarChart3,
-  GitBranch,
-  Network,
-  RefreshCw,
-  SearchCheck,
-  ShieldCheck,
-  Users,
-} from 'lucide-react'
+import { ArrowDownRight, ArrowRight, ArrowUpRight, HelpCircle, RefreshCw } from 'lucide-react'
+import type { ReactNode } from 'react'
 
-import { buildObservatory, fetchObservatory } from '../api/client'
+import { buildObservatory, fetchObservatory, fetchRecalculationStatus } from '../api/client'
 import type { ObservatoryOverview } from '../api/types'
 import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
 import { AnalysisPreflight } from './AnalysisPreflight'
+import type { GuideChapterId } from './guide/HowToReadView'
 import { MetricTip } from './MetricTip'
 import { ParticipantIdentityPopover } from './ParticipantIdentityPopover'
 import { SemanticThemeExplorer } from './SemanticThemeExplorer'
-import { MarkLegend } from './ui/EpistemicMarks'
+import { CollapsibleFold, MarkLegend } from './ui/EpistemicMarks'
 import { ConversationHealthStrip } from './ui/InfographicCharts'
+import { MonthBars } from './ui/MonthBars'
+import { monthName } from './ui/monthName'
+import { pluralRu } from './ui/pluralRu'
 
 type ObservatoryOverviewProps = {
   corpusId: string
+  /** Snapshot shown on the page; a result computed for another snapshot says so. */
+  snapshotId?: string
   onOpenEvidence: (messageId: string) => void
+  onOpenGuide?: (chapter: GuideChapterId) => void
 }
 
 const number = new Intl.NumberFormat('ru-RU')
-const compact = new Intl.NumberFormat('ru-RU', { notation: 'compact', maximumFractionDigits: 1 })
 const percent = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 1 })
-const CHART_WIDTH = 820
-const CHART_HEIGHT = 210
-const CHART_PADDING = { left: 46, right: 12, top: 16, bottom: 34 }
+const decimal = (value: number, digits: number) =>
+  value.toLocaleString('ru-RU', { maximumFractionDigits: digits })
+const count = (n: number, one: string, few: string, many: string) =>
+  `${number.format(n)} ${pluralRu(n, one, few, many)}`
 const roleTranslations: Record<string, string> = {
   'broker-like': 'структурный посредник',
   'high-volume contributor': 'активный автор',
@@ -53,95 +49,44 @@ function numeric(value: unknown): number {
   return typeof value === 'number' ? value : 0
 }
 
-function PanelTitle({
-  kicker,
-  title,
-  tip,
-}: {
-  kicker: string
-  title: string
-  tip: string
-}) {
+const themeSeparation = {
+  high: 'хорошо различаются',
+  moderate: 'различаются умеренно',
+  low: 'почти сливаются',
+  unavailable: 'различимость не оценена',
+}
+
+function Fact({ value, label, note, tip }: { value: string; label: string; note: string; tip: string }) {
   return (
     <div>
-      <span className="panel-kicker">{kicker}</span>
-      <div className="panel-title-row"><h2>{title}</h2><MetricTip title={title}>{tip}</MetricTip></div>
+      <dt>
+        {label}
+        <MetricTip title={label}>{tip}</MetricTip>
+      </dt>
+      <dd>{value}</dd>
+      <dd className="note">{note}</dd>
     </div>
   )
 }
 
-function ActivityChart({ data }: { data: Array<{ month: string; messages: number }> }) {
-  const width = CHART_WIDTH
-  const height = CHART_HEIGHT
-  const padding = CHART_PADDING
-  const innerWidth = width - padding.left - padding.right
-  const innerHeight = height - padding.top - padding.bottom
-  const maximum = Math.max(...data.map((item) => item.messages), 1)
-  const barWidth = innerWidth / Math.max(data.length, 1)
+function MeasureSection({ side, children }: { side?: ReactNode; children: ReactNode }) {
   return (
-    <svg
-      className="activity-chart"
-      viewBox={`0 0 ${width} ${height}`}
-      role="img"
-      aria-label="Количество сообщений по месяцам"
-    >
-      <title>Количество сообщений по месяцам</title>
-      {[0, 0.5, 1].map((fraction) => {
-        const y = padding.top + innerHeight * (1 - fraction)
-        return (
-          <g key={fraction}>
-            <line x1={padding.left} x2={width - padding.right} y1={y} y2={y} />
-            <text x={padding.left - 7} y={y + 4} textAnchor="end">
-              {compact.format(maximum * fraction)}
-            </text>
-          </g>
-        )
-      })}
-      {data.map((item, index) => {
-        const barHeight = (item.messages / maximum) * innerHeight
-        const x = padding.left + index * barWidth + 1
-        const y = padding.top + innerHeight - barHeight
-        return (
-          <g key={item.month}>
-            <rect x={x} y={y} width={Math.max(barWidth - 2, 2)} height={barHeight}>
-              <title>{item.month}: {number.format(item.messages)} сообщений</title>
-            </rect>
-            {index % Math.max(Math.ceil(data.length / 7), 1) === 0 ? (
-              <text x={x + barWidth / 2} y={height - 10} textAnchor="middle">
-                {item.month.slice(2)}
-              </text>
-            ) : null}
-          </g>
-        )
-      })}
-    </svg>
+    <section className="ov-sec" aria-label="Многомерный обзор корпуса">
+      <div className="ov-sec-head">
+        <h2>Измерения</h2>
+        {side}
+      </div>
+      {children}
+    </section>
   )
 }
 
-function KpiCard({
-  icon: Icon,
-  label,
-  value,
-  note,
-  tip,
-}: {
-  icon: typeof Activity
-  label: string
-  value: string
-  note: string
-  tip: string
-}) {
-  return (
-    <article className="observatory-kpi">
-      <Icon aria-hidden="true" />
-      <span className="kpi-label">{label}<MetricTip title={label}>{tip}</MetricTip></span>
-      <strong>{value}</strong>
-      <small>{note}</small>
-    </article>
-  )
-}
-
-export function ObservatoryOverview({ corpusId, onOpenEvidence }: ObservatoryOverviewProps) {
+export function ObservatoryOverview({
+  corpusId,
+  snapshotId,
+  onOpenEvidence,
+  onOpenGuide,
+}: ObservatoryOverviewProps) {
   const queryClient = useQueryClient()
   const overviewQuery = useQuery({
     queryKey: ['observatory', corpusId],
@@ -152,6 +97,10 @@ export function ObservatoryOverview({ corpusId, onOpenEvidence }: ObservatoryOve
     corpusId,
     runType: 'observatory-overview',
   })
+  const statusQuery = useQuery({
+    queryKey: ['recalculation-status', corpusId, snapshotId ?? 'latest'],
+    queryFn: ({ signal }) => fetchRecalculationStatus(corpusId, snapshotId, signal),
+  })
   const buildMutation = useMutation({
     mutationFn: () => buildObservatory(corpusId),
     onSuccess: (overview) => {
@@ -159,34 +108,76 @@ export function ObservatoryOverview({ corpusId, onOpenEvidence }: ObservatoryOve
     },
   })
   if (overviewQuery.isLoading) {
-    return <main className="observatory-empty">Загружаем аналитический снимок…</main>
+    return (
+      <MeasureSection>
+        <p className="ov-note" role="status">Загружаем измерения…</p>
+      </MeasureSection>
+    )
   }
   const overview = overviewQuery.data
   if (!overview || !overview.dimensions) {
     const blockedByPreflight = preflightQuery.data ? !preflightQuery.data.allowed : false
     return (
-      <main className="observatory-empty">
-        <BarChart3 aria-hidden="true" />
-        <h1>Многомерный обзор ещё не рассчитан</h1>
-        <p>
-          Расчёт создаст версионные L2-измерения активности, участия, ответов,
-          сетевой структуры, функциональных профилей и лексической эволюции.
-        </p>
-        <AnalysisPreflight corpusId={corpusId} runType="observatory-overview" />
-        <button
-          type="button"
-          onClick={() => buildMutation.mutate()}
-          disabled={buildMutation.isPending || blockedByPreflight}
-        >
-          <RefreshCw /> {buildMutation.isPending ? 'Рассчитываем…' : 'Построить обзор'}
-        </button>
-        {buildMutation.error ? (
-          <strong className="annotation-error">{String(buildMutation.error)}</strong>
-        ) : null}
-      </main>
+      <MeasureSection>
+        <div className="hx-fig hx-dashed">
+          <h3>Измерения ещё не рассчитаны</h3>
+          <p>
+            Расчёт покажет активность по месяцам, распределение объёма, темы, сообщества и роли.
+            Всё считается на этом компьютере.
+          </p>
+          <AnalysisPreflight corpusId={corpusId} runType="observatory-overview" />
+          <button
+            type="button"
+            className="primary-btn"
+            onClick={() => buildMutation.mutate()}
+            disabled={buildMutation.isPending || blockedByPreflight}
+          >
+            <RefreshCw aria-hidden="true" size={16} />{' '}
+            {buildMutation.isPending ? 'Рассчитываем…' : 'Рассчитать измерения'}
+          </button>
+          {buildMutation.error ? (
+            <strong className="annotation-error" role="alert">{String(buildMutation.error)}</strong>
+          ) : null}
+        </div>
+      </MeasureSection>
     )
   }
-  return <OverviewContent overview={overview} onOpenEvidence={onOpenEvidence} />
+  const stale = (statusQuery.data?.stale_run_types ?? []).includes('observatory-overview')
+  const otherSnapshot = Boolean(snapshotId) && overview.snapshot.id !== snapshotId
+  return (
+    <MeasureSection
+      side={
+        <>
+          {onOpenGuide ? (
+            <button type="button" className="ov-link" onClick={() => onOpenGuide('signs')}>
+              <HelpCircle aria-hidden="true" size={15} />
+              Словарь с рисунками
+            </button>
+          ) : null}
+          {stale ? <span className="hx-chip warn">Расчёт старше правки авторства</span> : null}
+        </>
+      }
+    >
+      {otherSnapshot ? (
+        <p className="search-banner warning" role="status">
+          Эти числа рассчитаны для снимка {overview.snapshot.id.slice(0, 8)}, а открыт снимок{' '}
+          {snapshotId?.slice(0, 8)}: они описывают другой набор сообщений.
+        </p>
+      ) : null}
+      <OverviewContent overview={overview} onOpenEvidence={onOpenEvidence} />
+    </MeasureSection>
+  )
+}
+
+const correctionNames: Record<string, string> = { none: 'не применялась' }
+
+function discoveryNote(
+  family: { test_universe: unknown[]; correction: { method: string } },
+  status: string | undefined,
+): string {
+  const method = family.correction.method
+  const inference = status === 'unavailable' || !status ? 'недоступен' : status
+  return `только описание, гипотез проверено: ${family.test_universe.length}, поправка: ${correctionNames[method] ?? method}, статистический вывод: ${inference}`
 }
 
 function OverviewContent({
@@ -197,6 +188,8 @@ function OverviewContent({
   onOpenEvidence: (messageId: string) => void
 }) {
   const { dimensions } = overview
+  const { temporal, participation, network, roles, lexical_evolution: lexical } = dimensions
+  const themes = dimensions.semantic_themes
   const reply = dimensions.reply_structure
   const source = dimensions.source
   const health = dimensions.health_primitives
@@ -206,195 +199,388 @@ function OverviewContent({
     reply.missingness_bounds && typeof reply.missingness_bounds === 'object'
       ? (reply.missingness_bounds as Record<string, unknown>)
       : null
-  const replyBoundsNote =
-    missingnessBounds && missingReplyTargets > 0
-      ? ` · границы доли: ${percent.format(numeric(missingnessBounds.resolved_reply_rate_lower))}..${percent.format(numeric(missingnessBounds.resolved_reply_rate_upper))}`
-      : ''
-  const reciprocityValue =
-    missingnessBounds && missingReplyTargets > 0
-      ? `${percent.format(numeric(health.dyadic_reciprocity))} [${percent.format(numeric(missingnessBounds.dyadic_reciprocity_lower))}..${percent.format(numeric(missingnessBounds.dyadic_reciprocity_upper))}]`
-      : percent.format(numeric(health.dyadic_reciprocity))
+  const range = (low: unknown, high: unknown) =>
+    `${percent.format(numeric(low))}–${percent.format(numeric(high))}`
+  const bounded = missingnessBounds !== null && missingReplyTargets > 0
+  const replyBoundsNote = bounded
+    ? `, границы доли: ${range(missingnessBounds.resolved_reply_rate_lower, missingnessBounds.resolved_reply_rate_upper)}`
+    : ''
+  const reciprocity =
+    percent.format(numeric(health.dyadic_reciprocity)) +
+    (bounded
+      ? ` (${range(missingnessBounds.dyadic_reciprocity_lower, missingnessBounds.dyadic_reciprocity_upper)})`
+      : '')
+  const top = participation.top_participants
+  const topShare = Math.max(...top.map((item) => item.share), 0)
+  // When every participant is listed, whatever is left over has no established author.
+  const unknownAuthor =
+    numeric(source.service_events) === 0 && top.length >= numeric(source.participants)
+      ? Math.max(
+          overview.snapshot.message_count - top.reduce((sum, item) => sum + item.messages, 0),
+          unresolvedSenders,
+        )
+      : unresolvedSenders
+  const topMessages = Math.max(...top.map((item) => item.messages), unknownAuthor, 1)
+  const communities = network.interaction_communities
+  const brokers = [...network.top_nodes]
+    .filter((node) => node.betweenness > 0)
+    .sort((a, b) => b.betweenness - a.betweenness)
+    .slice(0, 3)
+    .map((node) => node.participant)
+  const missing = Array.isArray(health.missing_dimensions)
+    ? health.missing_dimensions.map(
+        (item) => missingDimensionTranslations[String(item)] ?? String(item),
+      )
+    : Object.values(missingDimensionTranslations)
+  const measured = 4
+  const busiest = temporal.busiest_month
+  const themeCount = themes?.themes.length ?? 0
+
   return (
-    <main className="observatory" aria-label="Многомерный обзор корпуса">
-      <header className="observatory-header">
-        <div>
-          <span className="eyebrow">COMPUTATIONAL CONVERSATION OBSERVATORY</span>
-          <h1>{overview.corpus.name}</h1>
-          <p>
-            Снимок {overview.snapshot.id.slice(0, 8)} · {overview.analysis_version} ·{' '}
-            {new Date(overview.generated_at).toLocaleString('ru-RU')}
-          </p>
-        </div>
-        <div className="epistemic-badge">
-          <ShieldCheck /> Описательно · предварительно
-        </div>
-      </header>
-
-      <section className="observatory-kpis" aria-label="Ключевые показатели">
-        <KpiCard icon={Activity} label="Сообщения" value={number.format(overview.snapshot.message_count)} note={`${numeric(source.sessions_8h)} сессий по границе 8ч`} tip="Число сообщений и системных событий в выбранной неизменяемой ревизии корпуса. Сессия начинается после паузы более восьми часов." />
-        <KpiCard icon={Users} label="Участники" value={number.format(numeric(source.participants))} note={`баланс ${percent.format(dimensions.participation.normalized_entropy)}${unresolvedSenders ? ` · ${compact.format(unresolvedSenders)} без ID` : ''}`} tip={`Количество подтверждённых отправителей по source ID или login. Баланс — нормированная энтропия Шеннона: 100% означает равномерный объём сообщений, а не равное влияние.${unresolvedSenders ? ` Ещё ${number.format(unresolvedSenders)} сообщений не имеют стабильного ID в экспорте: имя отображается в ленте, но они не объединяются в вымышленного участника.` : ''}`} />
-        <KpiCard icon={GitBranch} label="Разрешённые ответы" value={number.format(numeric(reply.resolved_reply_relations))} note={`${percent.format(numeric(reply.target_resolution_rate))} известных целей${replyBoundsNote}`} tip={`Явные reply-ссылки, для которых исходное сообщение присутствует в экспорте. Отсутствующие цели (${number.format(missingReplyTargets)}) не восстанавливаются догадкой, а учитываются через строгие границы с учётом пропусков.`} />
-        <KpiCard icon={Network} label="Направленные диады" value={number.format(dimensions.network.directed_dyads)} note={`${dimensions.network.interaction_communities.length} сообществ взаимодействия`} tip="Число уникальных направленных пар «кто кому отвечал». A→B и B→A — разные диады. Это структура взаимодействия, не коалиции позиций." />
-        <KpiCard icon={SearchCheck} label="Медиана ответа" value={`${Math.round(numeric(reply.median_response_minutes))} мин`} note={`p90 ${Math.round(numeric(reply.p90_response_minutes))} мин`} tip="Медианное время от сообщения-цели до явного ответа. p90 — время, быстрее которого пришли 90% валидных ответов; отрицательные и более 30 дней исключены." />
-      </section>
-
-      <section className="observatory-grid primary">
-        <article className="observatory-panel activity-panel">
-          <header>
-            <PanelTitle kicker="Движение" title="Активность во времени" tip="Количество сообщений по календарным месяцам. Маркеры изменения — необычно большие логарифмические скачки относительно медианного абсолютного отклонения; это не объяснение причины скачка." />
-            <span>{dimensions.temporal.change_method}</span>
-          </header>
-          {dimensions.temporal.hypothesis_family ? (
-            <small>
-              descriptive discovery only · family {dimensions.temporal.hypothesis_family.test_universe.length}
-              {' · '}{dimensions.temporal.hypothesis_family.correction.method}
-              {' · '}inference {dimensions.temporal.inference_status ?? 'unknown'}
-            </small>
-          ) : null}
-          {dimensions.temporal.inference_reason ? <small>{dimensions.temporal.inference_reason}</small> : null}
-          <ActivityChart data={dimensions.temporal.monthly_activity} />
-          <div className="change-points">
-            {dimensions.temporal.change_points.slice(0, 4).map((point) => (
-              <div key={point.month}>
-                {point.direction === 'increase' ? <ArrowUpRight /> : <ArrowDownRight />}
-                <strong>{point.month}</strong>
-                <span>{number.format(point.previous_messages)} → {number.format(point.messages)}</span>
-              </div>
-            ))}
-          </div>
-        </article>
-
-        <article className="observatory-panel finding-panel">
-          <header><PanelTitle kicker="L2" title="Наблюдаемые выводы" tip="Автоматически сформированные описательные утверждения из сохранённых измерений. Они не являются причинными выводами и всегда показывают альтернативное объяснение." /></header>
-          <div className="finding-feed">
-            {overview.findings.map((finding) => (
-              <article key={finding.id}>
-                <div><span>{finding.dimension}</span><i>{finding.causal_status}</i></div>
-                <p>{finding.claim}</p>
-                <small>{finding.alternative_explanations[0]}</small>
-                {finding.supporting_evidence[0]?.object_id ? (
-                  <button type="button" onClick={() => onOpenEvidence(finding.supporting_evidence[0].object_id)}>
-                    Открыть доказательство
-                  </button>
-                ) : null}
-              </article>
-            ))}
-          </div>
-        </article>
-      </section>
-
-      <SemanticThemeExplorer
-        corpusId={overview.corpus.id}
-        analysis={dimensions.semantic_themes}
-        onOpenEvidence={onOpenEvidence}
-      />
-
-      <section className="observatory-grid secondary">
-        <article className="observatory-panel participation-panel">
-          <header><PanelTitle kicker="Структура участия" title="Кто создаёт объём" tip="Доля сообщений каждого реального отправителя. Gini=0 означает полностью равномерный объём, значение ближе к 1 — концентрацию; это не измерение влияния или качества вклада." /><span className="header-metric">Gini {dimensions.participation.gini.toFixed(2)}<MetricTip title="Gini">Коэффициент концентрации объёма сообщений: 0 — одинаковые доли, ближе к 1 — большая часть сообщений сосредоточена у немногих участников.</MetricTip></span></header>
-          <div className="rank-bars">
-            {dimensions.participation.top_participants.slice(0, 10).map((participant) => (
-              <div key={participant.participant_id}>
-                <ParticipantIdentityPopover
-                  participantId={participant.participant_id}
-                  name={participant.participant}
-                  onOpenEvidence={onOpenEvidence}
-                />
-                <div><i style={{ width: `${Math.max(participant.share * 100, 1)}%` }} /></div>
-                <strong>{percent.format(participant.share)}</strong>
-              </div>
-            ))}
-          </div>
-          <p className="guardrail"><AlertTriangle /> {dimensions.participation.interpretation_guardrail}</p>
-        </article>
-
-        <article className="observatory-panel network-panel">
-          <header><PanelTitle kicker="Interaction graph" title="Центральность и сообщества" tip="Граф строится только из явных ответов. Сообщества группируют часто взаимодействующих участников; они не означают согласие, идеологические коалиции или дружбу." /></header>
-          <div className="community-strip">
-            {dimensions.network.interaction_communities.slice(0, 6).map((community) => (
-              <div key={community.community_id}>
-                <strong>{community.size}</strong><span>участников</span>
-                <small>{community.members.slice(0, 3).join(' · ')}</small>
-              </div>
-            ))}
-          </div>
-          <table>
-            <thead><tr><th>Участник</th><th>PageRank <MetricTip title="PageRank">Относительная центральность в графе ответов: выше у участников, которым отвечают другие центральные участники. Не измеряет истинность, авторитет или влияние.</MetricTip></th><th>Brokerage <MetricTip title="Brokerage / betweenness">Число кратчайших путей взаимодействия, проходящих через участника. Высокое значение указывает на структурное посредничество, но не доказывает передачу знаний.</MetricTip></th><th>Ответы <MetricTip title="Ответы">Количество явных reply-сообщений, отправленных участником в выбранном снимке.</MetricTip></th></tr></thead>
-            <tbody>
-              {dimensions.network.top_nodes.slice(0, 7).map((node) => (
-                <tr key={node.participant_id}>
-                  <td><ParticipantIdentityPopover participantId={node.participant_id} name={node.participant} onOpenEvidence={onOpenEvidence} /></td><td>{node.pagerank.toFixed(3)}</td>
-                  <td>{compact.format(node.betweenness)}</td><td>{number.format(node.replies_sent)}</td>
-                </tr>
+    <div className="ov-rows">
+      <CollapsibleFold
+        title="Активность"
+        takeaway={
+          busiest
+            ? `самый активный месяц — ${monthName(busiest.month)}, ${count(busiest.messages, 'сообщение', 'сообщения', 'сообщений')}`
+            : 'сообщений с датой нет'
+        }
+      >
+        <MonthBars
+          data={temporal.monthly_activity.map(({ month, messages }) => ({ month, value: messages }))}
+          label="Сообщения по месяцам"
+          format={(value) => number.format(value)}
+          silentNote="Штриховка — месяцы, за которые в архиве нет сообщений."
+        />
+        {temporal.change_points.length ? (
+          <div className="ov-changes">
+            <h3>
+              Необычные скачки
+              <MetricTip title="Необычные скачки">
+                Месяц отмечен, когда число сообщений изменилось гораздо сильнее, чем обычно меняется
+                между соседними месяцами. Причину скачка расчёт не называет.
+              </MetricTip>
+            </h3>
+            <ul>
+              {temporal.change_points.slice(0, 4).map((point) => (
+                <li key={point.month}>
+                  {point.direction === 'increase' ? (
+                    <ArrowUpRight aria-label="рост" size={16} />
+                  ) : (
+                    <ArrowDownRight aria-label="спад" size={16} />
+                  )}
+                  {monthName(point.month)}: {number.format(point.previous_messages)} →{' '}
+                  {number.format(point.messages)}
+                </li>
               ))}
-            </tbody>
-          </table>
-          <p className="guardrail"><AlertTriangle /> {dimensions.network.interpretation_guardrail}</p>
-        </article>
-      </section>
-
-      <section className="observatory-grid tertiary">
-        <article className="observatory-panel lexical-panel">
-          <header><PanelTitle kicker="Лексическая эволюция" title="Темы-навигация" tip="Слова объединяются по совместному появлению в сообщениях. Это навигационные лексические кластеры, а не валидированные семантические темы или убеждения группы." /></header>
-          <div className="theme-grid">
-            {dimensions.lexical_evolution.themes.slice(0, 8).map((theme) => (
-              <div key={theme.theme_id}>
-                <span>Кластер {theme.theme_id + 1}</span>
-                <strong>{theme.terms.join(' · ')}</strong>
-                <small>{number.format(theme.document_frequency)} совокупных употреблений</small>
-              </div>
-            ))}
+            </ul>
           </div>
-          <p className="guardrail"><AlertTriangle /> {dimensions.lexical_evolution.guardrail}</p>
-        </article>
+        ) : null}
+        <p className="ov-note">
+          Крайние месяцы могут быть неполными, состав участников менялся. Это описание без
+          статистического вывода.
+        </p>
+      </CollapsibleFold>
 
-        <article className="observatory-panel role-panel">
-          <header><PanelTitle kicker="Participant × episode" title="Функциональные профили" tip="Предварительные поведенческие профили основаны на объёме, вопросах, ответах, полученном внимании и сетевой посреднической позиции. Это не личностные и не постоянные роли." /><span>предварительно</span></header>
-          <div className="role-list">
-            {dimensions.roles.participant_profiles.slice(0, 10).map((role) => (
-              <div key={role.participant_id}>
-                <ParticipantIdentityPopover
-                  participantId={role.participant_id}
-                  name={role.participant}
-                  onOpenEvidence={onOpenEvidence}
+      <CollapsibleFold
+        title="Объём"
+        takeaway={
+          top.length
+            ? `${participation.gini <= 0.2 ? 'распределён почти поровну' : 'распределён неравномерно'}, самая большая доля — ${percent.format(topShare)}`
+            : 'нет сообщений от установленных авторов'
+        }
+      >
+        <p className="ov-note">
+          Коэффициент Джини {decimal(participation.gini, 2)}
+          <MetricTip title="Коэффициент Джини">
+            0 — все написали поровну, ближе к 1 — почти всё написали немногие.
+          </MetricTip>
+        </p>
+        <div className="ov-volume">
+          {top.slice(0, 10).map((participant) => (
+            <div key={participant.participant_id}>
+              <ParticipantIdentityPopover
+                participantId={participant.participant_id}
+                name={participant.participant}
+                onOpenEvidence={onOpenEvidence}
+              />
+              <i aria-hidden="true">
+                <b style={{ width: `${(participant.messages / topMessages) * 100}%` }} />
+              </i>
+              <span title={percent.format(participant.share)}>
+                {number.format(participant.messages)}
+              </span>
+            </div>
+          ))}
+          {unknownAuthor > 0 ? (
+            <div>
+              <span className="unknown">Автор неизвестен</span>
+              <i aria-hidden="true">
+                <b
+                  className="hatched"
+                  style={{ width: `${(unknownAuthor / topMessages) * 100}%` }}
                 />
-                <span>{role.profiles.map((profile) => roleTranslations[profile] ?? profile).join(' · ')}</span>
-                <small>{number.format(role.messages)} сообщений · ответы {percent.format(role.reply_rate)}</small>
-              </div>
-            ))}
-          </div>
-        </article>
-      </section>
+              </i>
+              <span>{number.format(unknownAuthor)}</span>
+            </div>
+          ) : null}
+        </div>
+        <p className="ov-note">{participation.interpretation_guardrail}</p>
+      </CollapsibleFold>
 
-      <section className="observatory-panel health-panel">
-        <header><PanelTitle kicker="Не агрегируется в один score" title="Примитивы здоровья разговора" tip="Показатели отображаются раздельно, потому что «здоровье» зависит от цели разговора. Семантическая отзывчивость, grounding, repair, конструктивность и прогресс пока не валидированы." /></header>
+      <CollapsibleFold
+        title="Темы"
+        takeaway={
+          themeCount
+            ? `${count(themeCount, 'группа слов', 'группы слов', 'групп слов')}, ${themeSeparation[themes!.separation_quality]}`
+            : 'темы не рассчитаны'
+        }
+      >
+        <SemanticThemeExplorer
+          corpusId={overview.corpus.id}
+          analysis={themes}
+          onOpenEvidence={onOpenEvidence}
+        />
+        {lexical.themes.length ? (
+          <div className="ov-lexical">
+            <h3>
+              Слова, которые встречаются вместе
+              <MetricTip title="Слова, которые встречаются вместе">
+                Слова объединены по совместному появлению в сообщениях. Это подсказки для поиска, а
+                не темы и не убеждения группы.
+              </MetricTip>
+            </h3>
+            <ul>
+              {lexical.themes.slice(0, 8).map((theme) => (
+                <li key={theme.theme_id}>
+                  {theme.terms.join(', ')}
+                  <span>{count(theme.document_frequency, 'употребление', 'употребления', 'употреблений')}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="ov-note">{lexical.guardrail}</p>
+          </div>
+        ) : null}
+      </CollapsibleFold>
+
+      <CollapsibleFold
+        title="Сообщества и роли"
+        takeaway={`${count(communities.length, 'сообщество', 'сообщества', 'сообществ')}${brokers.length ? `, чаще других между собеседниками ${brokers.join(', ')}` : ''}`}
+      >
+        <div className="ov-two-col">
+          <div>
+            <h3>
+              Кто с кем чаще переписывается
+              <MetricTip title="Сообщества взаимодействия">
+                Граф строится только из явных ответов. Сообщества объединяют тех, кто часто отвечает
+                друг другу; это не означает согласия, коалиции или дружбы.
+              </MetricTip>
+            </h3>
+            <ul className="ov-communities">
+              {communities.slice(0, 6).map((community, index) => (
+                <li key={community.community_id}>
+                  <b>Сообщество {index + 1}</b> {community.members.slice(0, 5).join(', ')}
+                  {community.size > Math.min(community.members.length, 5)
+                    ? ` и ещё ${number.format(community.size - Math.min(community.members.length, 5))}`
+                    : ''}
+                </li>
+              ))}
+            </ul>
+            <table className="ov-table">
+              <thead>
+                <tr>
+                  <th scope="col">Участник</th>
+                  <th scope="col" className="num">
+                    Центральность
+                    <MetricTip title="Центральность (PageRank)">
+                      Выше у тех, кому отвечают другие заметные участники. Не измеряет правоту,
+                      авторитет или влияние.
+                    </MetricTip>
+                  </th>
+                  <th scope="col" className="num">
+                    Между людьми
+                    <MetricTip title="Между людьми (посредничество)">
+                      Сколько кратчайших цепочек ответов проходит через участника. Не доказывает, что
+                      через него передавались знания.
+                    </MetricTip>
+                  </th>
+                  <th scope="col" className="num">Ответы</th>
+                </tr>
+              </thead>
+              <tbody>
+                {network.top_nodes.slice(0, 7).map((node) => (
+                  <tr key={node.participant_id}>
+                    <td>
+                      <ParticipantIdentityPopover
+                        participantId={node.participant_id}
+                        name={node.participant}
+                        onOpenEvidence={onOpenEvidence}
+                      />
+                    </td>
+                    <td className="num">{node.pagerank.toFixed(3).replace('.', ',')}</td>
+                    <td className="num">{decimal(node.betweenness, 1)}</td>
+                    <td className="num">{number.format(node.replies_sent)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="ov-note">{network.interpretation_guardrail}</p>
+          </div>
+          <div>
+            <h3>
+              Роли в обмене
+              <MetricTip title="Роли в обмене">
+                Предварительные описания по объёму, вопросам, ответам и месту в сети. Это не свойства
+                личности и не постоянные роли.
+              </MetricTip>
+            </h3>
+            <ul className="ov-roles">
+              {roles.participant_profiles.slice(0, 10).map((role) => (
+                <li key={role.participant_id}>
+                  <ParticipantIdentityPopover
+                    participantId={role.participant_id}
+                    name={role.participant}
+                    onOpenEvidence={onOpenEvidence}
+                  />
+                  <span>
+                    {role.profiles.map((profile) => roleTranslations[profile] ?? profile).join(', ')}
+                  </span>
+                  <small>
+                    {count(role.messages, 'сообщение', 'сообщения', 'сообщений')}, из них ответов{' '}
+                    {percent.format(role.reply_rate)}
+                  </small>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      </CollapsibleFold>
+
+      <CollapsibleFold
+        title="Здоровье разговора"
+        takeaway={`измерено ${measured} признака из ${measured + missing.length}`}
+      >
+        <p className="ov-note">
+          Признаки не складываются в общий балл: что считать здоровым, зависит от цели разговора.
+        </p>
         <ConversationHealthStrip
           measured={[
             { label: 'Баланс участия', value: percent.format(numeric(health.participation_balance)) },
-            { label: 'Разрешение reply-целей', value: percent.format(numeric(health.reply_target_resolution)) },
-            { label: 'Диадическая взаимность', value: reciprocityValue },
+            { label: 'Цели ответов найдены', value: percent.format(numeric(health.reply_target_resolution)) },
+            { label: 'Взаимность пар', value: reciprocity },
             { label: 'Медиана ответа', value: `${Math.round(numeric(health.median_response_minutes))} мин` },
           ]}
-          unmeasured={
-            Array.isArray(health.missing_dimensions)
-              ? health.missing_dimensions.map((item) => missingDimensionTranslations[String(item)] ?? String(item))
-              : ['семантическая отзывчивость', 'общее понимание', 'исправление непонимания', 'конструктивность', 'прогресс к цели разговора']
-          }
+          unmeasured={missing}
         />
         <MarkLegend
           items={[
-            { kind: 'solid', label: 'Измерено по структуре архива (4 из 9)' },
-            { kind: 'hatched', label: 'Семантические измерения не рассчитаны (5 из 9)' },
+            { kind: 'solid', label: 'Измерено по структуре архива' },
+            { kind: 'hatched', label: 'Пока не измеряется' },
           ]}
         />
-        <p className="sr-only">Пока отсутствуют: {Array.isArray(health.missing_dimensions) ? health.missing_dimensions.map((item) => missingDimensionTranslations[String(item)] ?? String(item)).join(' · ') : 'семантические измерения'}</p>
-      </section>
-      <footer className="observatory-provenance">
-        <span>artifact {overview.artifact_id.slice(0, 8)}</span>
-        <span>SHA-256 {overview.content_hash.slice(0, 16)}…</span>
-        <span>manifest {overview.snapshot.manifest_hash.slice(0, 16)}…</span>
-        <span>{overview.corpus.privacy_policy}</span>
-      </footer>
-    </main>
+      </CollapsibleFold>
+
+      {overview.findings.length ? (
+        <CollapsibleFold
+          title="Наблюдения без интерпретации"
+          takeaway={`${count(overview.findings.length, 'факт', 'факта', 'фактов')} со ссылками на источник`}
+        >
+          <ul className="ov-findings">
+            {overview.findings.map((finding) => {
+              const evidence = finding.supporting_evidence[0]?.object_id
+              return (
+                <li key={finding.id}>
+                  <h3>{finding.claim}</h3>
+                  {finding.alternative_explanations[0] ? (
+                    <p>{finding.alternative_explanations[0]}</p>
+                  ) : null}
+                  {evidence ? (
+                    <button type="button" className="ov-link" onClick={() => onOpenEvidence(evidence)}>
+                      Открыть доказательство
+                      <ArrowRight aria-hidden="true" size={15} />
+                    </button>
+                  ) : null}
+                </li>
+              )
+            })}
+          </ul>
+          <p className="ov-note">Описания, а не причины.</p>
+        </CollapsibleFold>
+      ) : null}
+
+      <CollapsibleFold title="Технические сведения" takeaway="версия расчёта и отпечатки">
+        <dl className="ov-facts" aria-label="Ключевые показатели">
+          <Fact
+            value={number.format(overview.snapshot.message_count)}
+            label="Сообщения"
+            note={`${count(numeric(source.sessions_8h), 'сессия', 'сессии', 'сессий')}, граница — пауза 8 ч`}
+            tip="Число сообщений и системных событий в выбранной неизменяемой ревизии корпуса. Сессия начинается после паузы более восьми часов."
+          />
+          <Fact
+            value={number.format(numeric(source.participants))}
+            label="Участники"
+            note={`баланс участия ${percent.format(participation.normalized_entropy)}${unresolvedSenders ? `, без автора: ${number.format(unresolvedSenders)}` : ''}`}
+            tip={`Количество подтверждённых отправителей по ID или логину источника. Баланс 100 % означает равный объём сообщений, а не равное влияние.${unresolvedSenders ? ` Ещё ${number.format(unresolvedSenders)} сообщений не имеют стабильного ID в экспорте: имя видно в ленте, но они не объединяются в вымышленного участника.` : ''}`}
+          />
+          <Fact
+            value={number.format(numeric(reply.resolved_reply_relations))}
+            label="Ответы с найденной целью"
+            note={`${percent.format(numeric(reply.target_resolution_rate))} всех явных ответов${replyBoundsNote}`}
+            tip={`Явные ответы, для которых исходное сообщение есть в экспорте. Отсутствующие цели (${number.format(missingReplyTargets)}) не угадываются, а расширяют границы.`}
+          />
+          <Fact
+            value={number.format(network.directed_dyads)}
+            label="Направленные пары"
+            note={count(communities.length, 'сообщество взаимодействия', 'сообщества взаимодействия', 'сообществ взаимодействия')}
+            tip="Число пар «кто кому отвечал»: А→Б и Б→А считаются отдельно. Это строение обмена, а не союзы позиций."
+          />
+          <Fact
+            value={`${Math.round(numeric(reply.median_response_minutes))} мин`}
+            label="Медиана ответа"
+            note={`90 % не дольше ${number.format(Math.round(numeric(reply.p90_response_minutes)))} мин`}
+            tip="Половина явных ответов пришла быстрее этого времени. Отрицательные промежутки и промежутки больше 30 дней исключены."
+          />
+        </dl>
+        <dl className="ov-dl">
+          <dt>Измеритель</dt>
+          <dd><code>{overview.analysis_version}</code></dd>
+          <dt>Снимок</dt>
+          <dd><code>{overview.snapshot.id.slice(0, 8)}</code></dd>
+          <dt>Артефакт</dt>
+          <dd><code>{overview.artifact_id.slice(0, 8)}</code></dd>
+          <dt>SHA-256</dt>
+          <dd><code>{overview.content_hash.slice(0, 16)}…</code></dd>
+          <dt>Манифест</dt>
+          <dd><code>{overview.snapshot.manifest_hash.slice(0, 16)}…</code></dd>
+          <dt>Рассчитан</dt>
+          <dd>{new Date(overview.generated_at).toLocaleString('ru-RU')}</dd>
+          <dt>Приватность</dt>
+          <dd><code>{overview.corpus.privacy_policy}</code></dd>
+          <dt>Поиск скачков</dt>
+          <dd><code>{temporal.change_method}</code></dd>
+          {temporal.hypothesis_family ? (
+            <>
+              <dt>Скачки активности</dt>
+              <dd>
+                {discoveryNote(temporal.hypothesis_family, temporal.inference_status)}
+                {temporal.inference_reason ? <> (<code>{temporal.inference_reason}</code>)</> : null}
+              </dd>
+            </>
+          ) : null}
+          {themes?.term_hypothesis_family ? (
+            <>
+              <dt>Слова тем</dt>
+              <dd>{discoveryNote(themes.term_hypothesis_family, themes.term_inference_status)}</dd>
+            </>
+          ) : null}
+          {themes?.change_hypothesis_family ? (
+            <>
+              <dt>Смены тем</dt>
+              <dd>{discoveryNote(themes.change_hypothesis_family, themes.change_inference_status)}</dd>
+            </>
+          ) : null}
+        </dl>
+      </CollapsibleFold>
+    </div>
   )
 }

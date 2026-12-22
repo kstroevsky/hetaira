@@ -27,6 +27,8 @@ import type {
 import type { SourceDeepLink } from '../sourceLinkState'
 import { ParticipantPortraitPanel } from './ParticipantPortraitPanel'
 import { SharedInterpretationCard } from './SharedInterpretationCard'
+import { CollapsibleFold } from './ui/EpistemicMarks'
+import { pluralRu } from './ui/pluralRu'
 
 const LENS_LABELS: Record<InterpretationLens, string> = {
   intellectual: 'Интеллектуальная',
@@ -49,7 +51,8 @@ const ALL_LENSES: InterpretationLens[] = [
 type GroupLiveFindingsStripProps = {
   corpusId: string
   lens: InterpretationLens | ''
-  onLensChange: (lens: InterpretationLens | '') => void
+  /** `row` folds the findings into one line; the lens itself is chosen in the portrait above. */
+  layout?: 'section' | 'row'
   onOpenSourceAnchor: (link: SourceDeepLink) => void
   onNavigatePlacement: (
     viewType: 'group' | 'participant' | 'pair' | 'idea',
@@ -67,7 +70,7 @@ type GroupLiveFindingsStripProps = {
 export function GroupLiveFindingsStrip({
   corpusId,
   lens,
-  onLensChange,
+  layout = 'section',
   onOpenSourceAnchor,
   onNavigatePlacement,
   onOpenSavedInvestigation,
@@ -104,49 +107,20 @@ export function GroupLiveFindingsStrip({
     return null
   }
 
-  return (
-    <section className="shared-findings-section" aria-label="Живые выводы группы">
-      <div className="shared-section-header">
-        <div>
-          <span className="panel-kicker">СВЯЗАННЫЕ ИНТЕРПРЕТАЦИИ</span>
-          <h2>Выводы и сравнения группы</h2>
-        </div>
-        <div className="lens-switcher" role="tablist" aria-label="Линзы анализа группы">
-          <button
-            type="button"
-            className={lens === '' ? 'lens-pill active' : 'lens-pill'}
-            onClick={() => onLensChange('')}
-          >
-            Все линзы
-          </button>
-          {ALL_LENSES.map((item) => {
-            const count = data?.lens_counts?.[item] ?? 0
-            const hasClaims = count > 0 || (data?.available_lenses ?? []).includes(item)
-            return (
-              <button
-                key={item}
-                type="button"
-                className={`${lens === item ? 'lens-pill active' : 'lens-pill'}${hasClaims ? ' has-data' : ''}`}
-                onClick={() => onLensChange(item)}
-              >
-                {LENS_LABELS[item]}
-                {data ? (
-                  <span className="lens-count-badge" aria-hidden="true">
-                    {count}
-                  </span>
-                ) : null}
-              </button>
-            )
-          })}
-        </div>
-      </div>
-
+  const items = data?.items ?? []
+  const pending = items.filter((item) => item.live_status === 'pending_review').length
+  const body = (
+    <>
       {claimsQuery.isError ? (
         <div className="search-banner error" role="alert">
           Не удалось загрузить выводы группы:{' '}
           {claimsQuery.error instanceof Error ? claimsQuery.error.message : String(claimsQuery.error)}
         </div>
       ) : null}
+
+      <p className="ov-note">
+        Интерпретации людей. Каждая ссылается на реплики и может быть оспорена.
+      </p>
 
       {data && data.items.length === 0 && lens ? (
         <div className="search-banner info" role="status">
@@ -155,7 +129,7 @@ export function GroupLiveFindingsStrip({
       ) : null}
 
       <div className="shared-claims-stack">
-        {(data?.items ?? []).map((item) => (
+        {items.map((item) => (
           <SharedInterpretationCard
             key={item.placement_id}
             revision={item.revision}
@@ -177,6 +151,38 @@ export function GroupLiveFindingsStrip({
           />
         ))}
       </div>
+    </>
+  )
+
+  if (layout === 'row') {
+    return (
+      <CollapsibleFold
+        title="Выводы группы"
+        takeaway={
+          claimsQuery.isError ? (
+            'не удалось загрузить'
+          ) : claimsQuery.isLoading ? (
+            'загружаем…'
+          ) : (
+            <>
+              {items.length} {pluralRu(items.length, 'вывод', 'вывода', 'выводов')}
+              {pending > 0 ? (
+                <span className="hx-chip warn">
+                  {pending} {pluralRu(pending, 'требует', 'требуют', 'требуют')} пересмотра
+                </span>
+              ) : null}
+            </>
+          )
+        }
+      >
+        {body}
+      </CollapsibleFold>
+    )
+  }
+  return (
+    <section className="ov-sec" aria-label="Живые выводы группы">
+      <h2>Выводы группы</h2>
+      {body}
     </section>
   )
 }

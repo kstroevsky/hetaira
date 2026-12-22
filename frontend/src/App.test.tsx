@@ -147,6 +147,15 @@ beforeEach(() => {
 
 afterEach(() => cleanup())
 
+async function openMethod(name: string) {
+  fireEvent.click(await screen.findByRole('button', { name: 'Методы и проверка' }))
+  fireEvent.click(await screen.findByRole('button', { name }))
+}
+
+async function openRow(title: string) {
+  fireEvent.click(await screen.findByText(title, { selector: 'summary b' }))
+}
+
 describe('Prometheus workbench', () => {
   it('renders the evidence-first workspace', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -156,17 +165,24 @@ describe('Prometheus workbench', () => {
       </QueryClientProvider>,
     )
     expect(await screen.findByLabelText('Многомерный обзор корпуса')).toBeInTheDocument()
+    await openRow('Технические сведения')
     fireEvent.click(screen.getByLabelText('Что означает: Сообщения'))
     expect(screen.getByText(/Число сообщений и системных событий/)).toBeVisible()
     fireEvent.click(screen.getByLabelText('Что означает: Участники'))
     expect(screen.getByText(/не объединяются в вымышленного участника/)).toBeVisible()
     expect(screen.queryByText('Чаще в первой половине')).not.toBeInTheDocument()
-    expect(screen.getByText('О чём говорили — и когда это менялось')).toBeInTheDocument()
-    expect(screen.getByText(/^descriptive discovery only · family 0 · none · inference unavailable$/)).toBeVisible()
-    expect(screen.getByText(/terms: descriptive discovery only · family 0 · none · inference unavailable/)).toBeVisible()
-    expect(screen.getByText(/change points: descriptive discovery only · family 0 · none · inference unavailable/)).toBeVisible()
+    // Every search over months or words says that it is a description, not a finding
+    const descriptive = screen.getAllByText(
+      /^только описание, гипотез проверено: 0, поправка: не применялась, статистический вывод: недоступен/,
+    )
+    expect(descriptive).toHaveLength(3)
+    for (const note of descriptive) expect(note).toBeVisible()
+    expect(screen.getByText('измерено 4 признака из 4')).toBeVisible()
+    await openRow('Темы')
+    expect(screen.getByText('О чём говорили и когда это менялось')).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: /рецептор · молекула/ }))
     expect(screen.getByRole('heading', { name: 'рецептор · молекула · исследование' })).toBeVisible()
+    await openRow('Объём')
     fireEvent.click(screen.getAllByLabelText('Идентичность участника: Иван')[0])
     expect(await screen.findByText('Иван Старый')).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: /Разобрать 1/ }))
@@ -177,11 +193,12 @@ describe('Prometheus workbench', () => {
     expect(screen.getByText('Цепочка доказательств')).toBeInTheDocument()
     expect(screen.getByText('LOCAL ONLY')).toBeInTheDocument()
     expect(screen.getByLabelText('Активный снимок корпуса')).toHaveTextContent('snapshot')
+    fireEvent.click(screen.getByRole('button', { name: 'Методы и проверка' }))
     for (const name of [
       'Граф диалога', 'Лингвистика', 'Аргументы', 'Динамика', 'Состояния',
       'Сети', 'Статистика', 'Эксперименты',
     ]) {
-      expect(screen.getByRole('button', { name })).toBeVisible()
+      expect(await screen.findByRole('button', { name })).toBeVisible()
     }
   })
 
@@ -192,7 +209,7 @@ describe('Prometheus workbench', () => {
         <App />
       </QueryClientProvider>,
     )
-    fireEvent.click(await screen.findByRole('button', { name: 'Разметка' }))
+    await openMethod('Разметка')
     expect(await screen.findByText('Русский пилот разметки ещё не создан')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Создать reference pilot' })).toBeEnabled()
   })
@@ -256,7 +273,7 @@ describe('Prometheus workbench', () => {
       </QueryClientProvider>,
     )
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Граф диалога' }))
+    await openMethod('Граф диалога')
     expect(await screen.findByText('Исходные ответы')).toBeVisible()
     expect(screen.getByText('Кандидаты ответа')).toBeVisible()
     expect(screen.getByText('Дискурсивные отношения')).toBeVisible()
@@ -327,7 +344,7 @@ describe('Prometheus workbench', () => {
       </QueryClientProvider>,
     )
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Лингвистика' }))
+    await openMethod('Лингвистика')
     expect(await screen.findByLabelText('Токены и морфология')).toHaveTextContent('давать')
     expect(screen.getAllByText('Иван').length).toBeGreaterThan(0)
     expect(screen.getByText('unavailable_without_local_parser')).toBeVisible()
@@ -377,7 +394,7 @@ describe('Prometheus workbench', () => {
         <App />
       </QueryClientProvider>,
     )
-    fireEvent.click(await screen.findByRole('button', { name: 'Разметка' }))
+    await openMethod('Разметка')
     expect(await screen.findByLabelText('Контроль научной валидации')).toBeVisible()
     expect(await screen.findByText('48 / 16 / 16')).toBeVisible()
     expect(screen.getByText('4 / 24')).toBeVisible()
@@ -463,7 +480,7 @@ describe('Prometheus workbench', () => {
         <App />
       </QueryClientProvider>,
     )
-    fireEvent.click(await screen.findByRole('button', { name: 'Разметка' }))
+    await openMethod('Разметка')
     expect(await screen.findByText('слепой режим A · 2 сообщений в эпизоде')).toBeVisible()
     expect(screen.getByText('Это так?')).toBeVisible()
     expect(screen.getByText('ANCHOR · размечается')).toBeVisible()

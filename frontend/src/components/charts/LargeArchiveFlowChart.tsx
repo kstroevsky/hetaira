@@ -226,7 +226,7 @@ export function LargeArchiveFlowChart({
     if (hoveredIdx !== null && hoveredIdx !== selectedIdx) band(hoveredIdx, 0.6)
     band(selectedIdx, 1)
 
-    ctx.font = '11.5px "IBM Plex Mono", ui-monospace, monospace'
+    ctx.font = '12px "IBM Plex Mono", ui-monospace, monospace'
     ctx.textAlign = 'right'
     ctx.textBaseline = 'middle'
     for (const tick of y.ticks(5).filter(Number.isInteger)) {
@@ -268,7 +268,7 @@ export function LargeArchiveFlowChart({
       }
     })
 
-    ctx.font = '11.5px "IBM Plex Sans", system-ui, sans-serif'
+    ctx.font = '12px "IBM Plex Sans", system-ui, sans-serif'
     ctx.fillStyle = t.ink3
     ctx.textAlign = 'center'
     for (let i = 0; i < visible.length; i += 1) {

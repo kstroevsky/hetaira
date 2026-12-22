@@ -574,7 +574,6 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
         <GroupLiveFindingsStrip
           corpusId="c1"
           lens=""
-          onLensChange={vi.fn()}
           onOpenSourceAnchor={vi.fn()}
           onNavigatePlacement={vi.fn()}
           onOpenSavedInvestigation={vi.fn()}

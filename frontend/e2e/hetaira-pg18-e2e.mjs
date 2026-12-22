@@ -277,6 +277,7 @@ async function run() {
 
     // Verify the SAME shared claim card is live on Обзор!
     await page.getByRole('button', { name: 'Обзор', exact: true }).click()
+    await page.locator('summary', { hasText: 'Выводы группы' }).click()
     await page.getByText('Общий спад объясняется сдвигом состава страт, а не падением отклика.').waitFor({ state: 'visible' })
     console.log('ok 3 - E2E_FLOW_3_OK: comparison_composer_and_shared_live_cards')
 
@@ -299,6 +300,7 @@ async function run() {
 
     // Check Обзор: shared claim MUST show "Требует пересмотра" atomically!
     await page.getByRole('button', { name: 'Обзор', exact: true }).click()
+    await page.locator('summary', { hasText: 'Выводы группы' }).click()
     await page.getByText(/Требует пересмотра: изменилась зависимость/i).waitFor({ state: 'visible' })
 
     // Supersede with explicit opt-in acknowledgment (starts unchecked!)
@@ -397,7 +399,7 @@ async function run() {
     //         -> reload persistence -> reset back to S2)
     // ------------------------------------------------------------------
     await page.getByRole('button', { name: 'Обзор', exact: true }).click()
-    await page.getByText(/Сообщений:\s*8/).waitFor({ state: 'visible' })
+    await page.getByText(/^8 сообщений/).waitFor({ state: 'visible' })
     const snapSelect = page.getByLabel('Снимок корпуса', { exact: true })
     await snapSelect.waitFor({ state: 'visible' })
     const snapOptions = await snapSelect.locator('option').evaluateAll((opts) =>
@@ -409,7 +411,7 @@ async function run() {
 
     await snapSelect.selectOption(historicalSnap.value)
     await page.getByText('Исторический снимок').waitFor({ state: 'visible' })
-    await page.getByText(/Сообщений:\s*6/).waitFor({ state: 'visible' })
+    await page.getByText(/^6 сообщений/).waitFor({ state: 'visible' })
     assert.equal(
       new URL(page.url()).searchParams.get('scope_snapshot'),
       historicalSnap.value,
@@ -419,11 +421,11 @@ async function run() {
     // Full reload MUST preserve historical S1 scope!
     await page.reload({ waitUntil: 'networkidle' })
     await page.getByText('Исторический снимок').waitFor({ state: 'visible' })
-    await page.getByText(/Сообщений:\s*6/).waitFor({ state: 'visible' })
+    await page.getByText(/^6 сообщений/).waitFor({ state: 'visible' })
 
     // Reset back to latest snapshot S2
     await page.getByRole('button', { name: 'К текущему снимку' }).click()
-    await page.getByText(/Сообщений:\s*8/).waitFor({ state: 'visible' })
+    await page.getByText(/^8 сообщений/).waitFor({ state: 'visible' })
     assert.equal(new URL(page.url()).searchParams.get('scope_snapshot'), null)
     console.log('ok 7 - E2E_FLOW_7_OK: shared_snapshot_selector_and_historical_replay')
 
@@ -518,6 +520,8 @@ async function run() {
     assert.ok(reusedEvent, 'Expected deterministic REUSED event on domain corpus')
 
     // 1) Open Исходы: verify temporal_scope & state hash, create manual DECISION via UI form
+    // The methods list opens from its hub
+    await page.getByRole('button', { name: 'Методы и проверка', exact: true }).click()
     await page.getByRole('button', { name: 'Исходы', exact: true }).click()
     await page.getByText(/availability: KNOWN · retrospective only/).waitFor({ state: 'visible' })
     const outcomeHashBefore = await page

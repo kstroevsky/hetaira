@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import {
   Activity,
+  ArrowLeftRight,
   BookOpen,
   Braces,
   Calculator,
@@ -9,32 +10,32 @@ import {
   Fingerprint,
   GitFork,
   GitMerge,
-  Handshake,
   HelpCircle,
   LayoutDashboard,
-  Lightbulb,
   ListChecks,
-  Map,
   Moon,
   Network,
   Share2,
   ShieldCheck,
+  Split,
   Sun,
   Tags,
   TestTubeDiagonal,
   Users,
   Waypoints,
+  Workflow,
 } from 'lucide-react'
 
 import { fetchRecalculationStatus } from '../api/client'
 import type { ThemeMode } from '../hooks/useTheme'
 import { HetairaLogo } from './ui/HetairaLogo'
+import { pluralRu } from './ui/pluralRu'
 
 const pilotPrimaryItems = [
   { label: 'Обзор', icon: LayoutDashboard },
   { label: 'Участники', icon: Users },
-  { label: 'Отношения', icon: Handshake },
-  { label: 'Идеи и споры', icon: Lightbulb },
+  { label: 'Отношения', icon: ArrowLeftRight },
+  { label: 'Идеи и споры', icon: Split },
   { label: 'Корпусы', icon: Database },
   { label: 'Исследования', icon: BookOpen },
 ]
@@ -99,47 +100,91 @@ type SidebarProps = {
   snapshotId?: string
 }
 
-function SidebarMethodList({
+const METHOD_LABELS: ReadonlySet<string> = new Set(
+  METHOD_GROUPS.flatMap(({ items }) => items.map(({ label }) => label as string)),
+)
+/** Protocols rather than calculations: they never go stale and never wait for a run. */
+const PROTOCOLS: ReadonlySet<string> = new Set(['capabilities', 'recovery-laboratory'])
+
+function SidebarMethods({
   active,
   onChange,
   corpusId,
   snapshotId,
+  expanded,
 }: {
   active: string
   onChange: (value: string) => void
-  corpusId?: string
+  corpusId: string
   snapshotId?: string
+  expanded: boolean
 }) {
   const statusQuery = useQuery({
-    queryKey: ['recalculation-status', corpusId ?? '', snapshotId || 'latest'],
-    queryFn: ({ signal }) => fetchRecalculationStatus(corpusId!, snapshotId || undefined, signal),
-    enabled: Boolean(corpusId),
+    queryKey: ['recalculation-status', corpusId, snapshotId || 'latest'],
+    queryFn: ({ signal }) => fetchRecalculationStatus(corpusId, snapshotId || undefined, signal),
   })
-  const staleSet = new Set(statusQuery.data?.stale_run_types ?? [])
-  const calcSet = new Set(statusQuery.data?.calculated_run_types ?? [])
-  const hasStatus = Boolean(statusQuery.data)
+  const status = statusQuery.data
+  const stale = new Set(status?.stale_run_types ?? [])
+  const calculated = new Set(status?.calculated_run_types ?? [])
 
+  if (!expanded) {
+    if (!status) return null
+    const calculations = METHOD_GROUPS.flatMap(({ items }) =>
+      items.map(({ runType }) => runType as string),
+    ).filter((runType) => !PROTOCOLS.has(runType))
+    const staleCount = calculations.filter((runType) => stale.has(runType)).length
+    const readyCount = calculations.filter((runType) => calculated.has(runType)).length
+    const [kind, text] =
+      status.status === 'running'
+        ? ['old', 'идёт пересчёт']
+        : staleCount > 0
+          ? [
+              'old',
+              `${staleCount} ${pluralRu(staleCount, 'расчёт устарел', 'расчёта устарели', 'расчётов устарели')}`,
+            ]
+          : readyCount === 0
+            ? ['no', 'расчётов пока нет']
+            : ['ok', `рассчитано ${readyCount} из ${calculations.length}`]
+    return (
+      <p className="sidebar-methods-status">
+        <i className={`hx-st ${kind}`} aria-hidden="true" />
+        {text}
+      </p>
+    )
+  }
+
+  const statusOf = (runType: string): MethodStatus => {
+    if (PROTOCOLS.has(runType)) return 'ok'
+    if (stale.has(runType)) return 'old'
+    return status && !calculated.has(runType) ? 'no' : 'ok'
+  }
+  return <MethodButtons active={active} onChange={onChange} statusOf={statusOf} />
+}
+
+type MethodStatus = 'ok' | 'old' | 'no'
+
+const STATUS_TITLES: Record<MethodStatus, string> = {
+  ok: 'Рассчитано',
+  old: 'Устарело',
+  no: 'Нет расчёта',
+}
+
+function MethodButtons({
+  active,
+  onChange,
+  statusOf,
+}: {
+  active: string
+  onChange: (value: string) => void
+  statusOf?: (runType: string) => MethodStatus
+}) {
   return (
     <>
       {METHOD_GROUPS.map(({ group, items }) => (
         <div key={group}>
           <div className="sidebar-section-label">{group}</div>
           {items.map(({ label, runType }) => {
-            const isAlwaysReady = runType === 'capabilities' || runType === 'recovery-laboratory'
-            const statusKind = isAlwaysReady
-              ? 'ok'
-              : staleSet.has(runType)
-                ? 'old'
-                : hasStatus && !calcSet.has(runType)
-                  ? 'no'
-                  : 'ok'
-            const statusTitle =
-              statusKind === 'old'
-                ? 'Устарело'
-                : statusKind === 'no'
-                  ? 'Нет расчёта'
-                  : 'Рассчитано'
-
+            const status = statusOf?.(runType)
             return (
               <button
                 aria-label={label}
@@ -154,7 +199,9 @@ function SidebarMethodList({
                 type="button"
               >
                 <span>{label}</span>
-                <i className={`hx-st ${statusKind}`} title={statusTitle} aria-hidden="true" />
+                {status ? (
+                  <i className={`hx-st ${status}`} title={STATUS_TITLES[status]} aria-hidden="true" />
+                ) : null}
               </button>
             )
           })}
@@ -175,6 +222,9 @@ export function Sidebar({
   snapshotId,
 }: SidebarProps) {
   const primaryItems = navMode === 'legacy' ? legacyPrimaryItems : pilotPrimaryItems
+  /* The 15 methods are a second level: listed only while the reader is among them. */
+  const methodsOpen =
+    navMode === 'legacy' || active === 'Методы и проверка' || METHOD_LABELS.has(active)
   const homeNav = navMode === 'legacy' ? 'Корпусы' : 'Обзор'
 
   return (
@@ -226,43 +276,28 @@ export function Sidebar({
             type="button"
             aria-label="Методы и проверка"
             aria-current={active === 'Методы и проверка' ? 'page' : undefined}
-            className={active === 'Методы и проверка' ? 'nav-item active' : 'nav-item'}
+            className={
+              active === 'Методы и проверка'
+                ? 'nav-item sidebar-hub active'
+                : 'nav-item sidebar-hub'
+            }
             onClick={() => onChange('Методы и проверка')}
           >
-            <Map aria-hidden="true" />
+            <Workflow aria-hidden="true" />
             <span>Методы и проверка</span>
           </button>
 
           {corpusId ? (
-            <SidebarMethodList
+            <SidebarMethods
               active={active}
               onChange={onChange}
               corpusId={corpusId}
               snapshotId={snapshotId}
+              expanded={methodsOpen}
             />
-          ) : (
-            METHOD_GROUPS.map(({ group, items }) => (
-              <div key={group}>
-                <div className="sidebar-section-label">{group}</div>
-                {items.map(({ label }) => (
-                  <button
-                    aria-label={label}
-                    aria-current={active === label ? 'page' : undefined}
-                    className={
-                      active === label
-                        ? 'nav-item nav-item-secondary active'
-                        : 'nav-item nav-item-secondary'
-                    }
-                    key={label}
-                    onClick={() => onChange(label)}
-                    type="button"
-                  >
-                    <span>{label}</span>
-                  </button>
-                ))}
-              </div>
-            ))
-          )}
+          ) : methodsOpen ? (
+            <MethodButtons active={active} onChange={onChange} />
+          ) : null}
         </div>
       </nav>
 

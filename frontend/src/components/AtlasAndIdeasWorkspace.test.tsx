@@ -518,7 +518,9 @@ describe('Slice 8: Release surface (Relationships Atlas, Idea History, P2.1 Refr
     expect(screen.getByRole('button', { name: 'Корпусы' })).toBeVisible()
     expect(screen.getByRole('button', { name: 'Исследования' })).toBeVisible()
     expect(screen.getByText('Методы и проверка')).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Граф диалога' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Граф диалога' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Методы и проверка' }))
+    expect(await screen.findByRole('button', { name: 'Граф диалога' })).toBeVisible()
   })
 
   it('renders P1.3 Relationship Atlas separating engagement from alignment, triad context, and topic filter', async () => {

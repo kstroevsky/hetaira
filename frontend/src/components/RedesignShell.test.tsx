@@ -38,7 +38,25 @@ describe('Redesign Shell & Epistemic UI Primitives', () => {
       />,
     )
 
+    // Away from the methods the list is folded into its hub; inside them it opens
     expect(screen.getByRole('button', { name: 'Методы и проверка' })).toBeVisible()
+    expect(screen.queryByText('Источник и язык')).toBeNull()
+    for (const props of [{ active: 'Сети' }, { active: 'Корпусы', navMode: 'legacy' as const }]) {
+      const { unmount } = render(<Sidebar onChange={onChange} {...props} />)
+      expect(screen.getByRole('button', { name: 'Граф диалога' })).toBeVisible()
+      unmount()
+    }
+    cleanup()
+    render(
+      <Sidebar
+        active="Методы и проверка"
+        navMode="pilot"
+        theme="light"
+        onChange={onChange}
+        onToggleTheme={onToggleTheme}
+        onToggleNavMode={onToggleNavMode}
+      />,
+    )
     expect(screen.getByText('Источник и язык')).toBeVisible()
     expect(screen.getByText('Ход разговора')).toBeVisible()
     expect(screen.getByText('Время и структура')).toBeVisible()

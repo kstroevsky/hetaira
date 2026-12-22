@@ -28,14 +28,11 @@
 .portrait-panel,
 .portrait-card,
 .portrait-coverage-strip,
-.discovery-lead-card,
 .group-portrait-panel,
 .participant-portrait-panel,
 .shared-interpretation-card,
 .live-findings-strip,
-.observatory-card,
 .observatory-panel,
-.observatory-kpi,
 .atlas-card,
 .idea-card,
 .saved-card,
@@ -90,17 +87,12 @@
 .portrait-card,
 .portrait-two-col,
 .portrait-coverage-strip,
-.portrait-table-wrap,
 .lens-switcher,
 .shared-section-header,
 .scope-bar-left,
 .scope-breadcrumbs {
   min-width: 0;
   max-width: 100%;
-}
-
-.portrait-table-wrap {
-  overflow-x: auto;
 }
 
 .lens-switcher {
@@ -292,12 +284,6 @@ dialog.composer-dialog,
   background: var(--warn-w) !important;
   border-color: var(--warn-l) !important;
   color: var(--warn) !important;
-}
-
-:root[data-theme='dark'] .portrait-warn-action {
-  background: var(--surface) !important;
-  border-color: var(--warn-l) !important;
-  color: var(--ink) !important;
 }
 
 :root[data-theme='dark'] .message-row:hover,

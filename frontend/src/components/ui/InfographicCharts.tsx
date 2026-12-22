@@ -392,7 +392,7 @@ export function IdeaRiverSvg({ episodes }: IdeaRiverSvgProps) {
                         y={mainY - 12}
                         textAnchor="middle"
                         fill="var(--ink-3)"
-                        fontSize="11"
+                        fontSize="12"
                       >
                         {ep.gapHours >= 48
                           ? `${Math.round(ep.gapHours / 24)} дн.`
@@ -445,10 +445,10 @@ export function IdeaRiverSvg({ episodes }: IdeaRiverSvgProps) {
                 >
                   {ep.turnCount}
                 </text>
-                <text x={cx} y={24} textAnchor="middle" fill="var(--ink-2)" fontSize="11.5" fontWeight="600">
+                <text x={cx} y={24} textAnchor="middle" fill="var(--ink-2)" fontSize="12" fontWeight="600">
                   Эп. {ep.episodeIndex}
                 </text>
-                <text x={cx} y={mainY + r + 18} textAnchor="middle" fill="var(--ink-3)" fontSize="11">
+                <text x={cx} y={mainY + r + 18} textAnchor="middle" fill="var(--ink-3)" fontSize="12">
                   {dateText}
                 </text>
               </g>

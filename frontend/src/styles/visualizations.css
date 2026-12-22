@@ -3,13 +3,13 @@
 /* 1:1 Session Reply-Ribbon Hero & 3-Column Kitagawa (Overview) */
 .hx-ribbon-wrap {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
 }
 .hx-rib {
   display: grid;
   align-items: start;
   gap: 0;
-  overflow-x: auto;
   padding-bottom: 4px;
 }
 .hx-rib-ses {
@@ -81,7 +81,7 @@
   justify-items: center;
   align-content: center;
   height: 58px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-3);
   white-space: nowrap;
   background: linear-gradient(90deg, transparent 0 10%, var(--line) 10% 90%, transparent 90%) center / 100% 1px no-repeat;
@@ -102,7 +102,7 @@
 }
 .hx-rib-meta span {
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: 13px;
 }
 .hx-rib-brackets {
   display: grid;
@@ -156,14 +156,15 @@
 }
 .hx-kit3-head h3 {
   margin: 0;
-  font-size: 16.5px;
+  font-size: 18px;
+  line-height: 1.3;
   font-weight: 600;
   color: var(--ink);
 }
 .hx-kit3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px 28px;
+  gap: 18px 40px;
 }
 .hx-kit3-col {
   display: grid;
@@ -171,19 +172,19 @@
   align-content: start;
 }
 .hx-kit3-q {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
   line-height: 1.35;
   color: var(--ink);
-  min-height: 38px;
+  min-height: 41px;
 }
 .hx-kit3-a {
-  font-size: 17px;
+  font-size: 18px;
   font-weight: 600;
   color: var(--ink);
 }
 .hx-kit3-val {
-  font-size: 13.5px;
+  font-size: 14px;
   color: var(--ink-2);
   font-variant-numeric: tabular-nums;
 }
@@ -387,7 +388,7 @@
   border: 1.5px dashed transparent;
   border-radius: 7px;
   padding: 5px 7px 6px;
-  font: 400 12.5px/1.35 var(--sans);
+  font: 400 13px/1.35 var(--sans);
   color: var(--ink-3);
   text-align: left;
   cursor: pointer;
@@ -557,7 +558,7 @@
   vertical-align: top;
 }
 .hx-clean-table th {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink-3);
   border-bottom-color: var(--line-2);
@@ -835,7 +836,7 @@
 }
 
 .hx-vs-label small {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
@@ -898,7 +899,7 @@
 }
 
 .hx-vs-val small {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
@@ -912,7 +913,7 @@
 }
 
 .hx-pwings-hd {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-3);
   padding-bottom: 2px;
 }
@@ -987,14 +988,14 @@
 
 .hx-dyad-matrix-caption {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
 .hx-dyad-matrix {
   display: grid;
   gap: 2px;
-  font-size: 12px;
+  font-size: 13px;
   align-items: center;
 }
 
@@ -1004,13 +1005,13 @@
 
 .hx-dm-col {
   text-align: center;
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--ink-3);
   padding-bottom: 2px;
 }
 
 .hx-dm-row-label {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-2);
   white-space: nowrap;
   overflow: hidden;
@@ -1031,7 +1032,7 @@
   padding: 0;
   border: 0;
   border-radius: 3px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
@@ -1078,7 +1079,7 @@
 }
 
 .hx-pair-row-counts {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -1170,7 +1171,7 @@
 
 .hx-pair-dir-meta {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
@@ -1338,7 +1339,7 @@
 }
 
 .hx-sugg-trigger small {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
@@ -1355,7 +1356,7 @@
 .hx-stream-day span {
   background: none;
   padding: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--ink-3);
 }
@@ -1374,7 +1375,7 @@
 }
 
 .hx-stream-time {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   padding-top: 2px;
@@ -1396,7 +1397,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
@@ -1440,9 +1441,8 @@
 }
 
 /* Smooth horizontal scroll on narrow/tablet screens for SessionReplyRibbon */
-.hx-ribbon-wrap {
+.hx-rib-scroll {
   overflow-x: auto;
-  max-width: 100%;
 }
 
 .hx-rib {
@@ -1481,7 +1481,7 @@
 
 .hx-microscope-hash {
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--ink-3);
   background: none;
   padding: 0;
@@ -1514,7 +1514,7 @@
 
 .hx-prop-sup {
   font-family: var(--sans);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--accent-2);
   margin-left: 2px;
@@ -1555,7 +1555,7 @@
 }
 
 .hx-obs-cnt {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -1583,7 +1583,7 @@
 }
 
 .hx-obs-chip small {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -1608,7 +1608,7 @@
 
 .hx-obs-prop-conf,
 .hx-obs-prop-span {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -1691,7 +1691,7 @@
   height: 24px;
   border-radius: 5px;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -1733,7 +1733,7 @@
 }
 
 .hx-chain-title span {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -1751,7 +1751,7 @@
   border: 0;
   background: none;
   padding: 2px 0;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--accent-2);
   cursor: pointer;
 }
@@ -1829,7 +1829,7 @@
   display: grid;
   justify-items: end;
   gap: 2px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
@@ -1840,7 +1840,7 @@
 }
 
 .hx-wd-alt {
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--ink-3);
   line-height: 1.25;
 }
@@ -1848,7 +1848,7 @@
 .hx-wd-alt-count {
   color: var(--accent-2);
   font-weight: 500;
-  font-size: 11px;
+  font-size: 13px;
 }
 
 @media (max-width: 640px) {
@@ -1871,7 +1871,7 @@
 .hx-ling-guess-badge {
   color: var(--accent-2);
   font-weight: 600;
-  font-size: 12px;
+  font-size: 13px;
   white-space: nowrap;
 }
 
@@ -1894,7 +1894,7 @@
 }
 
 .hx-guess-table th {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink-3);
 }
@@ -1911,7 +1911,7 @@
   background: var(--surface);
   color: var(--accent-2);
   padding: 1px 6px;
-  font-size: 12px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
@@ -2029,7 +2029,7 @@
 }
 
 .hx-ghost-empty-preview figcaption {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
@@ -2065,7 +2065,7 @@
 }
 
 .hx-dci-lbl small {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
@@ -2124,7 +2124,7 @@
   display: block;
   height: 24px;
   border-top: 1px solid var(--line-2);
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -2151,6 +2151,7 @@
 
 /* Interactive Heatmap Grid */
 .hx-hmat-wrap {
+  position: relative; /* keeps the hidden cell labels inside the scroller */
   display: grid;
   gap: 8px;
   overflow-x: auto;
@@ -2166,7 +2167,7 @@
 
 .hx-hmat-col {
   text-align: center;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-3);
   padding: 0 2px 5px;
 }
@@ -2186,7 +2187,7 @@
   border: 0;
   border-radius: 4px;
   font-variant-numeric: tabular-nums;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
 }
@@ -2242,7 +2243,7 @@
 }
 
 .hx-wingb-hd {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
@@ -2330,7 +2331,7 @@
 .hx-inline-field {
   display: grid;
   gap: 4px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
@@ -2346,7 +2347,7 @@
 .hx-toolbar-meta {
   margin-left: auto;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
@@ -2538,7 +2539,7 @@
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-3);
 }
 
@@ -2558,7 +2559,7 @@
   border: 1px solid var(--line-2);
   background: var(--surface);
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: 13px;
   cursor: pointer;
 }
 
@@ -2572,7 +2573,7 @@
   flex-wrap: wrap;
   gap: 8px 18px;
   margin-bottom: 6px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-2);
 }
 
