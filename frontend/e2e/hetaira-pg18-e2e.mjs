@@ -633,36 +633,38 @@ async function run() {
 
     // 4) SemanticIdentityWorkbench: Confirm (r1) -> Reject (r2) -> CONTESTED -> inline SPLIT
     await page.getByRole('button', { name: 'Идентичность', exact: true }).click()
-    await page.getByText(/availability: KNOWN · retrospective only/).waitFor({ state: 'visible' })
-    const nonExactCandidate = page
-      .locator('.semantic-identity-candidates button.identity-candidate')
-      .filter({ hasNotText: 'similarity 1.000' })
+    await page.getByText(/Проверка сделана задним числом/).waitFor({ state: 'visible' })
+    const pairList = page.getByRole('region', { name: 'Пары на проверку' })
+    await pairList.waitFor({ state: 'visible' })
+    const nonExactCandidate = pairList
+      .locator('.vw-picks button')
+      .filter({ hasNotText: 'близость 1,000' })
       .first()
     if ((await nonExactCandidate.count()) > 0) {
       await nonExactCandidate.click()
     }
-    await page.getByLabel('Reviewer', { exact: true }).fill('e2e-r1')
-    await page.getByLabel('Semantic relation', { exact: true }).selectOption('SEMANTICALLY_EQUIVALENT')
-    await page.getByRole('button', { name: 'Confirm typed relation' }).click()
-    await page.getByText(/e2e-r1/).waitFor({ state: 'visible' })
+    await page.getByLabel('Проверяющий', { exact: true }).fill('e2e-r1')
+    await page
+      .getByLabel('Если связь есть, какая', { exact: true })
+      .selectOption('SEMANTICALLY_EQUIVALENT')
+    await page.getByRole('button', { name: 'Подтвердить', exact: true }).click()
+    await page.getByText(/^e2e-r1, .*связь подтверждена/).waitFor({ state: 'visible' })
 
-    await page.getByLabel('Reviewer', { exact: true }).fill('e2e-r2')
-    await page.getByRole('button', { name: 'Reject', exact: true }).click()
-    await page.getByRole('status').filter({ hasText: /CONTESTED/ }).waitFor({ state: 'visible' })
-    await page.getByText(/status CONTESTED · требуется явное разделение \(SPLIT\)/).waitFor({
-      state: 'visible',
-    })
+    await page.getByLabel('Проверяющий', { exact: true }).fill('e2e-r2')
+    await page.getByRole('button', { name: 'Отклонить', exact: true }).click()
+    await page.getByRole('status').filter({ hasText: /Решения спорят/ }).waitFor({ state: 'visible' })
 
-    const contestedClusterCard = page
-      .locator('.identity-cluster-list article')
-      .filter({ hasText: /status CONTESTED/ })
+    const contestedCluster = page.getByRole('row').filter({ hasText: /оспорена, нужно разделить/ }).first()
+    await contestedCluster.waitFor({ state: 'visible' })
+    await contestedCluster.getByRole('button', { name: 'Разделить', exact: true }).click()
+    await page.getByLabel('Почему', { exact: true }).fill('E2E live PG18 cluster split retraction')
+    await page.getByRole('button', { name: 'Разделить группу', exact: true }).click()
+    await page
+      .getByRole('row')
+      .filter({ hasText: /разделение/ })
+      .filter({ hasText: /1 упоминание/ })
       .first()
-    await contestedClusterCard
-      .getByRole('button', { name: 'Разделить / отозвать кластер (SPLIT)' })
-      .click()
-    await page.getByLabel('Обоснование разделения').fill('E2E live PG18 cluster split retraction')
-    await page.getByRole('button', { name: 'Подтвердить SPLIT' }).click()
-    await page.getByText(/SPLIT · 1 members/).first().waitFor({ state: 'visible' })
+      .waitFor({ state: 'visible' })
 
     console.log('ok 9 - E2E_FLOW_9_OK: domain_operator_split_decision_uptake_incorporation')
 

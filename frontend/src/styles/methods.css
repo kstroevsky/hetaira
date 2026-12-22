@@ -44,7 +44,7 @@
   gap: 16px;
   padding: 8px 0 4px 20px;
 }
-.mt-fold .ov-dl > div {
+.mt-page .ov-dl > div {
   display: contents;
 }
 
@@ -185,7 +185,7 @@
 .mt-links > li:first-child {
   border-top: 0;
 }
-.mt-links blockquote,
+.mt-quote blockquote,
 .mt-serif {
   margin: 0;
   font: 400 15px/1.5 var(--serif);
@@ -380,6 +380,201 @@
 .mt-form {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
   align-items: end;
+}
+
+/* Идентичность: solid edge = joins, dashed edge = only looks alike */
+.id-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.id-steps li {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  padding: 6px 24px;
+  border-left: 2px solid var(--accent);
+}
+.id-steps li:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+.id-steps li:last-child {
+  border-left: 2px dashed var(--ink-3);
+}
+.id-steps strong {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.id-steps p {
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+.id-pair > span {
+  display: block;
+  overflow: hidden;
+  font: 400 14px/1.4 var(--serif);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.id-pair > span + span {
+  color: var(--ink-3);
+}
+.id-sides {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 16px 22px;
+}
+.id-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.id-other {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-left: 20px;
+}
+.id-other small {
+  font-size: 13px;
+  color: var(--ink-3);
+}
+.id-mentions {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.id-mentions > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 8px 32px;
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+}
+.id-mentions > li:first-child {
+  border-top: 0;
+}
+@media (min-width: 901px) {
+  .mt-page .id-two {
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  }
+}
+
+/* Позиции: people by month, one sign per reply */
+.st-grid {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 4px 6px;
+  table-layout: fixed;
+  font-size: 14px;
+}
+.st-grid th {
+  font-weight: 400;
+}
+.st-grid thead th {
+  font-size: 13px;
+  color: var(--ink-3);
+}
+.st-grid thead th:first-child {
+  width: 150px;
+}
+.st-grid tbody th {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.st-grid td {
+  padding: 0;
+}
+.st-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+}
+.st-cell.none {
+  border: 1px dashed var(--line-2);
+  border-radius: 6px;
+  background: var(--hatch-soft);
+}
+.st-cell button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+.st-cell button:hover {
+  background: var(--sunk);
+}
+.lab-key svg {
+  flex: none;
+}
+.mt-page td .ov-link {
+  white-space: nowrap;
+}
+.st-rows li {
+  grid-template-columns: minmax(110px, 170px) minmax(0, 1fr) max-content;
+}
+.st-options {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+}
+.st-options li {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+.st-options b {
+  font-weight: 600;
+}
+
+@media (max-width: 700px) {
+  /* Every month fits a phone: a cut-off table would hide the later ones */
+  .st-grid {
+    min-width: 0 !important;
+    border-spacing: 2px 6px;
+  }
+  .st-grid thead th:not(:first-child) {
+    height: 52px;
+    padding: 0;
+    writing-mode: vertical-rl;
+    rotate: 180deg;
+    text-align: left;
+    vertical-align: middle;
+  }
+  .st-grid thead th:first-child {
+    width: 72px;
+  }
+  .id-steps,
+  .id-mentions > li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .id-steps li,
+  .id-steps li:first-child {
+    padding: 0 0 16px 16px;
+    border-left: 2px solid var(--accent);
+  }
+  .id-steps li:last-child {
+    padding-bottom: 0;
+    border-left: 2px dashed var(--ink-3);
+  }
 }
 
 /* Надёжность: method by condition. Ring = frozen scenario, dot inside = tried, filled = passed */
@@ -602,6 +797,7 @@
 }
 .mt-page .collection-pagination {
   display: flex;
+  flex-direction: row;
   justify-content: flex-start;
   align-items: center;
   gap: 12px;

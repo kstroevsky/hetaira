@@ -44,6 +44,10 @@ const REASONS: Record<string, string> = {
   no_terms_with_message_proxy_vector_support: 'нет слов, которые встречались в обоих месяцах',
   rolling_window_width_not_predeclared: 'ширину окна не задали заранее',
   occurrence_target_not_predeclared: 'число употреблений не задали заранее',
+  predicate_arguments_unresolved: 'не разобрано, кто что делает',
+  unresolved_referent: 'непонятно, на кого указывает местоимение',
+  unresolved_deictic_time: 'непонятно, о каком дне речь',
+  unresolved_deictic_time_unknown_timezone: 'часовой пояс неизвестен',
   interval_or_calibrated_uncertainty_unavailable: 'нет интервалов и калиброванной уверенности',
 }
 
