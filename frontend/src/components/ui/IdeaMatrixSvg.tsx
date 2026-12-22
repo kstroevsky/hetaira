@@ -188,7 +188,7 @@ export function IdeaMatrixSvg({
           gapBefore: '',
           isEmpty: true,
           turns: [],
-          weight: 0.9,
+          weight: 1.15,
         })
       }
       cols.push({
@@ -354,7 +354,7 @@ export function IdeaMatrixSvg({
         <h3>Траектория ветки по эпизодам и ответвлениям</h3>
         <p className="hx-fig-sub">
           Дорожки — ветви спора ({layout.laneList.length}), столбцы — эпизоды (
-          {layout.positionedCols.length}). Паузы между эпизодами подписаны сверху.
+          {detail.episodes.length}). Паузы между эпизодами подписаны сверху.
         </p>
       </header>
 
@@ -396,8 +396,12 @@ export function IdeaMatrixSvg({
                     x={col.x0 + col.w / 2}
                     y={layout.T + (layout.laneList.length * layout.lh) / 2 + 4}
                     textAnchor="middle"
-                    fontSize="13"
+                    fontSize="12.5"
                     fill="var(--ink-3)"
+                    paintOrder="stroke"
+                    stroke="var(--surface)"
+                    strokeWidth="5"
+                    strokeLinejoin="round"
                   >
                     тишина
                   </text>

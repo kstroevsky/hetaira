@@ -2328,6 +2328,9 @@
 
 .hx-seg-inline {
   display: inline-flex;
+  align-self: flex-start;
+  justify-self: start;
+  width: fit-content;
   border: 1px solid var(--line-2);
   border-radius: 7px;
   overflow: hidden;
@@ -2387,17 +2390,42 @@
 .hx-ineq-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 18px;
-  margin-top: 8px;
+  gap: 8px 12px;
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
   font-size: 13px;
   color: var(--ink-2);
 }
 
+.hx-ineq-list li,
 .hx-ineq-list span {
-  padding: 3px 9px;
+  padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--sunk);
+}
+
+.hx-legend-key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.hx-legend-key > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.annotation-workbench.hx-method-page {
+  height: auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .hx-flow-canvas-wrap {

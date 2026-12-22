@@ -501,7 +501,8 @@ export function MultiSeriesLineChart({
     const pathGen = line<number>()
       .x((_, i) => x(i) ?? L)
       .y((v) => y(v))
-    return { W, H, L, R, T, B, x, y, yTicks: y.ticks(4), pathGen }
+    const yDecimals = span < 0.05 ? 3 : span < 0.5 ? 2 : 1
+    return { W, H, L, R, T, B, x, y, yTicks: y.ticks(4), pathGen, yDecimals }
   }, [labels, series])
 
   if (labels.length === 0 || series.length === 0) return null
@@ -557,7 +558,7 @@ export function MultiSeriesLineChart({
                 fill="var(--ink-3)"
                 style={{ fontVariantNumeric: 'tabular-nums' }}
               >
-                {tick.toFixed(2)}
+                {tick.toFixed(chart.yDecimals)}
               </text>
             </g>
           )
