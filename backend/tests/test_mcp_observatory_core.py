@@ -1778,6 +1778,93 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             )
             assert rep_r24_ok.passed is True, (ok_r24_draft, rep_r24_ok.issues)
 
+        # R25-1: symbol-only & emoji participant display names MUST remain visible across
+        # @M*, quote, own-line quote, unresolved-sender, owner-lead, and composite checks!
+        for pid_sym, dname_sym in (
+            ("p_sym1", "🔥🔥🔥"),
+            ("p_sym2", "🌸✨🌸"),
+            ("p_sym3", "☆★☆"),
+            ("p_sym4", "•••"),
+            ("p_sym5", "ⓐⓝⓐ"),
+            ("p_sym6", "🌸_🌸"),
+            ("p_sym7", "✨*✨"),
+            ("p_sym8", "___"),
+        ):
+            state.bind_participant(
+                corpus_id=corpus_id, participant_id=pid_sym, display_name=dname_sym
+            )
+        for sym_name in ("🔥🔥🔥", "🌸✨🌸", "☆★☆", "•••", "ⓐⓝⓐ", "🌸_🌸", "✨*✨"):
+            for bad_sym_draft in (
+                f"{sym_name} написал(а) это в {m1.alias}.",
+                f"{sym_name} пишет: «Мы обсуждали калибровку выборки и протоколы.»",
+                f"«Мы обсуждали калибровку выборки и протоколы.»\n— {sym_name}",
+                f"«Реплика от удалённого аккаунта про калибровку выборки.» — {sym_name}",
+                f"«Мы обсуждали калибровку выборки и протоколы.» "
+                f"— это слова {sym_name}, с чем согласна Анна.",
+                f"{sym_name} — токсичный участник.",
+            ):
+                rep_sym = verify_draft_against_skeleton(
+                    bad_sym_draft, r3_skeleton, state, session=None
+                )
+                assert rep_sym.passed is False, f"Expected R25-1 FAIL for: {bad_sym_draft}"
+        # Marker-only '___' MUST STILL NOT falsely trigger on ordinary Markdown dividers/emphasis!
+        rep_marker_ok = verify_draft_against_skeleton(
+            "В чате ___обсуждали___ токсичные отходы.", r3_skeleton, state, session=None
+        )
+        assert rep_marker_ok.passed is True, rep_marker_ok.issues
+        # Trailing Unicode ellipsis after owner name MUST NOT hide genitive misattribution!
+        rep_ell = verify_draft_against_skeleton(
+            "«Мы обсуждали калибровку выборки и протоколы.» "
+            "— это слова Димы…, с чем согласна Анна.",
+            r3_skeleton,
+            state,
+            session=None,
+        )
+        assert rep_ell.passed is False
+
+        # R25-3 & R25-5: Step 4a Markdown sentence split & emphasized Manski/trend-denial guards!
+        r25_num_skel = FactSkeleton(
+            title="Сдвиг",
+            corpus_id=corpus_id,
+            snapshot_id=snapshot_id,
+            facts=["Изменение доли ответов: -60.0 п.п."],
+            observed_change_sign=None,
+            direction_ambiguous=False,
+        )
+        rep_r25_3 = verify_draft_against_skeleton(
+            "**Число вопросов выросло.** Изменение доли ответов: -60.0 п.п.",
+            r25_num_skel,
+            state,
+            session=None,
+        )
+        assert rep_r25_3.passed is True, rep_r25_3.issues
+
+        r25_manski_skel = FactSkeleton(
+            title="Неопределённость",
+            corpus_id=corpus_id,
+            snapshot_id=snapshot_id,
+            facts=["Наблюдаемый сдвиг -10.0 п.п., границы Мански пересекают ноль."],
+            observed_change_sign=-1,
+            direction_ambiguous=True,
+        )
+        for bad_r25_5 in (
+            "Доля **однозначно** снизилась.",
+            "Доля од**но**значно снизилась.",
+            "Доля **не** снизилась.",
+            "Доля н**е** снизилась.",
+        ):
+            rep_m5 = verify_draft_against_skeleton(
+                bad_r25_5, r25_manski_skel, state, session=None
+            )
+            assert rep_m5.passed is False, f"Expected R25-5 FAIL for: {bad_r25_5}"
+        rep_m5_ok = verify_draft_against_skeleton(
+            "Доля **снизилась** на -10.0 п.п., но **направление неоднозначно**.",
+            r25_manski_skel,
+            state,
+            session=None,
+        )
+        assert rep_m5_ok.passed is True, rep_m5_ok.issues
+
         # R5-1 & R5-2: exact month forms, relative year qualifiers, counted/ordinal sub-periods
         a5_min = datetime(2022, 1, 1, 0, 0, tzinfo=UTC)
         a5_max = datetime(2025, 4, 10, 0, 0, tzinfo=UTC)
