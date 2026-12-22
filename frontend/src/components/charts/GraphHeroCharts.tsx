@@ -406,7 +406,7 @@ export function GraphHeroCharts({
           </div>
 
           {hoveredMsg ? (
-            <div className="hx-chart-hover-strip hx-quote-strip" role="status">
+            <div className="hx-chart-hover-strip hx-quote-strip">
               <b>{hoveredMsg.sender_name}</b> · № {hoveredMsg.external_id} ·{' '}
               <span>{shortDate(hoveredMsg.sent_at)}</span>
               <p className="hx-quote-strip-text">{hoveredMsg.text || '(без текста)'}</p>

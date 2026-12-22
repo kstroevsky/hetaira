@@ -489,7 +489,8 @@ export function MultiSeriesLineChart({
     const allVals = series.flatMap((s) => s.values).filter((v) => Number.isFinite(v))
     const loRaw = min(allVals) ?? 0
     const hiRaw = max(allVals) ?? 1
-    const span = Math.max(0.05, hiRaw - loRaw)
+    const rawSpan = Math.max(0, hiRaw - loRaw)
+    const span = Math.max(0.004, rawSpan)
     const x = scalePoint<number>()
       .domain(labels.map((_, i) => i))
       .range([L, W - R])
@@ -501,7 +502,7 @@ export function MultiSeriesLineChart({
     const pathGen = line<number>()
       .x((_, i) => x(i) ?? L)
       .y((v) => y(v))
-    const yDecimals = span < 0.05 ? 3 : span < 0.5 ? 2 : 1
+    const yDecimals = rawSpan < 0.05 ? 3 : rawSpan < 0.5 ? 2 : 1
     return { W, H, L, R, T, B, x, y, yTicks: y.ticks(4), pathGen, yDecimals }
   }, [labels, series])
 

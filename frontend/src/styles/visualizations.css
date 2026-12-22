@@ -2406,7 +2406,8 @@
   background: var(--sunk);
 }
 
-.hx-legend-key {
+.hx-legend-key,
+.hx-ribbon-key {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2415,7 +2416,8 @@
   color: var(--ink-2);
 }
 
-.hx-legend-key > span {
+.hx-legend-key > span,
+.hx-ribbon-key > span {
   display: inline-flex;
   align-items: center;
   gap: 6px;
