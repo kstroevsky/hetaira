@@ -19,20 +19,20 @@ This document describes Hetaira's read-only, immutable-snapshot-pinned **Adaptiv
 ## 2. Core Engineering Mechanisms
 
 1. **4-Channel Routed Retrieval Engine (`routed_retrieval.py`):**
-   - **Channel 1 — Exact & Morphological Lexical:** delegates to `ArchiveSearchService` (PG18 Russian FTS + `pg_trgm` / SQLite bounded scan, preserving Russian `е`/`ё` distinction and exact codepoint-to-UTF-16 spans).
+   - **Channel 1 — Strictly Read-Only Exact & Morphological Lexical:** queries pinned `SnapshotMessageRevision` / `MessageRevision` rows directly without writing `retrieval_traces` or committing (preserving exact NFC Russian `е`/`ё` distinction, codepoint-to-UTF-16 spans, and full-snapshot content-lemma/phrase matching for term evolution across SQLite and PostgreSQL 18).
    - **Channel 2 — Contextualized Turn + Episode Russian Semantic:** deterministically prepends `[Conversation | YYYY-MM-DD | Speaker -> ReplyTo: "<parent 120c>"]` before `pymorphy3` TF-IDF/LSA scoring (zero LLM indexing cost), with pluggable `LOCAL_ONLY` seams (`LocalDenseScorer`, `LocalCrossEncoderReranker`) pinned by `(model, model_revision)` and zero silent fallback.
    - **Channel 3 — Bi-Temporal `igraph` Personalized PageRank & Temporal Evidence Forests:** builds a snapshot-scoped heterogeneous graph (`Message ↔ Reply ↔ Episode ↔ ResolvedParticipant ↔ ContentLemma ↔ ContinuingThread`—strictly excluding unresolved senders from graph hubs) and groups results chronologically into Temporal Evidence Trees.
    - **Channel 4 — Deterministic Quantitative & Epistemic Rollups:** delegates period shifts, Kitagawa common-support decompositions, Manski missingness bounds, continuing-cohort checks, leave-one-out sensitivity, bidirectional participant portraits, and pair engagement-vs-alignment directly to `PortraitService`, `AtlasService`, and `InvestigationService`.
    - **Fusion & Diversity:** Reciprocal Rank Fusion ($k=60$), per-speaker dominance capping, and a **reserved counterexample/qualification slot** that cannot be pruned by truncation.
-2. **Short Symbolic Aliases & Handle Algebra (`session_state.py`):**
-   - Maps all references to `@P1`, `@M1`, `@T1`, `@H1` bound strictly to `(corpus_id, snapshot_id, message_id, revision_id, sha256)`. Eliminates UUID corruption on small models and supports unit switching (`messages` vs `episodes` vs `resolved_contributors`) and set algebra (`intersect`, `union`, `difference`, `exclude_participant`, `filter_period`).
+2. **Short Symbolic Aliases, Immutable Dossiers & Handle Algebra (`session_state.py`):**
+   - Maps all references to `@P1`, `@M1`, `@T1`, `@H1`, and immutable `@D1` dossier handles bound strictly to `(corpus_id, snapshot_id, message_id, revision_id, sha256)`. Eliminates UUID corruption on small models and supports unit switching (`messages` vs `episodes` vs `resolved_contributors`) and set algebra (`intersect`, `union`, `difference`, `exclude_participant`, `filter_period`).
 3. **Russian Morphological Entity & Snapshot-Anchored Temporal Grounding (`grounding.py`):**
    - Resolves inflected Russian names (*«с Димой»*, *«у Анны»*) via `pymorphy3` normal forms within `corpus_id` and surfaces crisp ambiguity choices instead of guessing.
    - Resolves relative expressions (*«последний месяц»*, *«осенью 2025»*, *«в этом году»*) deterministically against `snapshot.archive_max_sent_at` (UTC-safe across SQLite & PostgreSQL 18).
 4. **Knapsack Lean-Markdown Packer (`packer.py`):**
    - Cyrillic-aware token budgeting (`~2.3 chars/tok` for Cyrillic vs `~3.7` for Latin), explicit untrusted archive framing (`<<< "..." >>>`), reserved counterexample slot, omission ledger, and HATEOAS follow-up calls.
-5. **Model-Free Output Verifier (`verifier.py`):**
-   - Deterministically checks LLM drafts against bound aliases, live DB `MessageRevision.text_hash`, Fact Skeleton numeric/date whitelists, speaker-to-alias attribution, banned composite/L4 causal overclaims, and dropped Manski ambiguity warnings—auto-appending mandatory caveats outside LLM prose and falling back to a verified deterministic Fact Card on failure.
+5. **Best-Effort Model-Free Output Guardrail (`verifier.py`):**
+   - Deterministically checks LLM drafts against an immutable `@D*` Fact Skeleton (producer-only numeric/date whitelist scrubbed of query text and participant display names), bound aliases, live DB `MessageRevision.text_hash`, verbatim excerpts (`«...»`/`"..."`/`„...“` checked strictly against bound excerpts), speaker-to-alias attribution, banned composite/L4 causal overclaims, trend sign consistency, and dropped Manski ambiguity warnings. Treated explicitly as a heuristic lexical guardrail—the deterministic Fact Card rendered alongside prose remains the authoritative source of truth, and failed drafts fall back to the deterministic Fact Card.
 
 ---
 
@@ -99,5 +99,5 @@ PYTHONPATH=backend/src backend/.venv/bin/python -m prometheus_observatory.mcp_ob
 - `hetaira://scope` — pinned corpus, snapshot, manifest hash, UTC bounds, `LOCAL_ONLY`, `read_only: true`
 - `hetaira://profile` — active model tier, context window, and token budget
 - `hetaira://schema/compact` — TSCG token-compressed tool catalog with return-shape hints
-- `hetaira://session/ledger` — compact `@P/@M/@T/@H` ledger for safe multi-turn context compaction
+- `hetaira://session/ledger` — compact sanitized `@P/@M/@T/@H/@D` ledger for safe multi-turn context compaction
 - Prompt `community_investigation_guide` — epistemic investigation guide calibrated to the active profile
