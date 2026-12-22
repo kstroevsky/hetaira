@@ -1030,6 +1030,22 @@ def test_r2_subprocess_stdio_fuzz_laundering_causal_monthly_and_xs_next_steps(
                 datetime(2024, 1, 25, 0, 0, tzinfo=UTC),
                 datetime(2024, 2, 1, 0, 0, tzinfo=UTC),
             ),
+            # R7-4: bare counts & genitive topic phrases MUST NOT hijack the period year!
+            (
+                "Что писали про 2000 источников в первые две недели февраля?",
+                datetime(2025, 2, 1, 0, 0, tzinfo=UTC),
+                datetime(2025, 2, 15, 0, 0, tzinfo=UTC),
+            ),
+            (
+                "Что писали про выборы 2018 года в первые две недели февраля?",
+                datetime(2025, 2, 1, 0, 0, tzinfo=UTC),
+                datetime(2025, 2, 15, 0, 0, tzinfo=UTC),
+            ),
+            (
+                "Что писали в первые две недели апреля про бюджет прошлого года?",
+                datetime(2025, 4, 1, 0, 0, tzinfo=UTC),
+                datetime(2025, 4, 15, 0, 0, tzinfo=UTC),
+            ),
         ):
             ext = _extract_time_expr(q_text)
             assert ext is not None, q_text

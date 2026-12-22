@@ -246,8 +246,16 @@ _TIME_EXTRACT_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
-_YEAR_QUAL_ANYWHERE_RE = re.compile(
-    r"\b((?:поза)?прошл\w*\s+год\w*|20\d{2}|19\d{2})\b", re.I | re.U
+# Match ONLY explicit prepositional time-adverbial year phrases ("в 2024 году",
+# "в прошлом году", "в позапрошлом году", "за 2024 год") — NEVER bare counts
+# ("про 2000 источников") or genitive topic phrases ("выборы 2018 года",
+# "бюджет прошлого года") (R7-4 fix!).
+_TIME_ADVERBIAL_YEAR_RE = re.compile(
+    r"\b(?:в|за)\s+((?:20\d{2}|19\d{2})\s+год(?:у|а)?|(?:поза)?прошл\w*\s+году)\b",
+    re.I | re.U,
+)
+_HAS_YEAR_IN_EXPR_RE = re.compile(
+    r"\b(?:(?:поза)?прошл\w*\s+год\w*|20\d{2}|19\d{2})\b", re.I | re.U
 )
 
 
@@ -257,9 +265,10 @@ def _extract_time_expr(question: str) -> str | None:
         if m:
             expr = m.group(1).strip()
             # When a named-month sub-period (idx == 3) has no year attached inside the match,
-            # also pick up an explicit or relative year stated elsewhere in the question (R6-3!).
-            if idx == 3 and not _YEAR_QUAL_ANYWHERE_RE.search(expr):
-                ym = _YEAR_QUAL_ANYWHERE_RE.search(question)
+            # pick up ONLY an explicit prepositional time-adverbial year ("в 2024 году",
+            # "в прошлом году") from elsewhere in the question (R6-3 + R7-4!).
+            if idx == 3 and not _HAS_YEAR_IN_EXPR_RE.search(expr):
+                ym = _TIME_ADVERBIAL_YEAR_RE.search(question)
                 if ym:
                     expr = f"{expr} {ym.group(1).strip()}"
             return expr

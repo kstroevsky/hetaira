@@ -195,13 +195,29 @@ _CONCESSIVE_START_RE = re.compile(
 _ANAPHORIC_START_RE = re.compile(
     r"^\s*(?:это|он|она|его|её|та|тот|именно\s+это|речь\s+про)\b", re.I | re.U
 )
+# Inline abbreviations that NEVER end a sentence ("т.е.", "т. е.", "напр.", "т.к.", "т.н.",
+# parenthesized "(см. Приложение)") + city preposition "из/в г. Москвы" (R6-2 + R7-1 + R7-2!).
 _ABBR_ALWAYS_RE = re.compile(
-    r"\b(?:т\.е\.|напр\.|см\.|п\.п\.)|(?<!\d\s)\bг\.",
+    r"\b(?:т\.\s*е\.|т\.\s*к\.|т\.\s*н\.|напр\.)|(?<=\()см\.",
     re.I | re.U,
 )
+_ABBR_CITY_G_RE = re.compile(
+    r"(\b(?:из|в|во|от|до|к|у|по|под|при|около)\s+)г\.",
+    re.I | re.U,
+)
+# List-ending / sentence-ending abbreviations: preserve real sentence break when followed by
+# whitespace + uppercase letter ("5 п.п. Дима написал:", "и т.д. Дима", "в 2024 г. Дима"),
+# while masking when followed by lowercase or punctuation ("в 2024 г. написал:", "(2025 г.)").
 _ABBR_LIST_END_RE = re.compile(
-    r"\b(?i:и\s+т\.д\.|и\s+т\.п\.|и\s+др\.|т\.д\.|т\.п\.|гг\.)(?!\s+[А-ЯЁA-Z])",
+    r"\b(?i:и\s+т\.д\.|и\s+т\.п\.|и\s+др\.|т\.д\.|т\.п\.|п\.п\.|см\.|гг?\.)(?!\s+[А-ЯЁA-Z])",
     re.U,
+)
+# Short ASCII-hyphen attribution line immediately below a quote ("«…»\n- Дима", "«…»\n- Анна"),
+# intentionally NOT matching bullet clauses like "- Дима этого не говорил." (R7-3 fix!).
+_ASCII_HYPHEN_ATTR_RE = re.compile(
+    r"^[ \t]*(?:\r?\n[ \t]*){1,2}(?:>[ \t]*)?-[ \t]*"
+    r"(?:@P\d+|[А-ЯЁA-Z][а-яёa-z-]+(?:[ \t]+[А-ЯЁA-Z][а-яёa-z-]+){0,2})"
+    r"[ \t]*(?:\([^)\n]{1,25}\))?[ \t.,!?;:]*(?:\r?\n|$)"
 )
 _EXPLICIT_TWO_PARTY_REPLY_RE = re.compile(
     r"(->|→|ответил\w*|отвечает|адресован\w*|обратил\w*|replied\s+to)",
@@ -602,6 +618,7 @@ def verify_draft_against_skeleton(
             #    NEVER ASCII hyphen bullets ("«…»\n- Дима этого не говорил").
             left_slice = clean_draft[: qm.start()]
             left_masked = _ABBR_ALWAYS_RE.sub(lambda m: " " * len(m.group(0)), left_slice)
+            left_masked = _ABBR_CITY_G_RE.sub(lambda m: m.group(1) + "  ", left_masked)
             left_masked = _ABBR_LIST_END_RE.sub(lambda m: " " * len(m.group(0)), left_masked)
             # Strip trailing blockquote / list prefix immediately preceding the quote on its line
             stripped_tail = re.sub(r"(?:[>\-*•\s]|[*_])+$", "", left_masked)
@@ -622,14 +639,22 @@ def verify_draft_against_skeleton(
             )
             right_slice = clean_draft[qm.end() :]
             right_masked = _ABBR_ALWAYS_RE.sub(lambda m: " " * len(m.group(0)), right_slice)
+            right_masked = _ABBR_CITY_G_RE.sub(lambda m: m.group(1) + "  ", right_masked)
             right_masked = _ABBR_LIST_END_RE.sub(lambda m: " " * len(m.group(0)), right_masked)
-            # Bridge single newline ONLY for typographic em/en-dash attribution ("«…»\n— Анна"),
-            # NOT ASCII hyphen bullet list items ("«…»\n- Дима этого не говорил").
-            if re.match(r"^[ \t]*\r?\n[ \t]*[—–][ \t]*[А-ЯЁA-Z]", right_masked):
-                nl_pos = right_masked.find("\n")
-                if nl_pos != -1:
+            # Bridge newlines for typographic em/en-dash attribution ("«…»\n— Анна", "«…»\n\n—",
+            # "«…»\n> — Анна") OR short ASCII-hyphen signature ("«…»\n- Дима"), while keeping
+            # full bullet sentences ("«…»\n- Дима этого не говорил.") separate (R7-3 fix!).
+            if re.match(
+                r"^[ \t]*(?:\r?\n[ \t]*){1,2}(?:>[ \t]*)?[—–][ \t]*(?:@P\d+|[А-ЯЁA-Z])",
+                right_masked,
+            ) or _ASCII_HYPHEN_ATTR_RE.match(right_masked):
+                # Collapse leading newlines (up to 2) before the attribution line
+                m_nl = re.match(r"^([ \t]*(?:\r?\n[ \t]*){1,2})", right_masked)
+                if m_nl:
+                    span_len = len(m_nl.group(1))
                     right_masked = (
-                        right_masked[:nl_pos] + " " + right_masked[nl_pos + 1 :]
+                        right_masked[:span_len].replace("\n", " ").replace("\r", " ")
+                        + right_masked[span_len:]
                     )
             right_cuts = [
                 pos
