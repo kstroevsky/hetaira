@@ -1046,12 +1046,33 @@ def test_r2_subprocess_stdio_fuzz_laundering_causal_monthly_and_xs_next_steps(
                 datetime(2025, 4, 1, 0, 0, tzinfo=UTC),
                 datetime(2025, 4, 15, 0, 0, tzinfo=UTC),
             ),
+            # R9-4: bare counts & version numbers MUST NOT be read as calendar years!
             (
-                "Что писали в первые две недели апреля про изменения в 2018 году?",
+                "Кто скидывался за 2000 рублей в первые две недели апреля?",
                 datetime(2025, 4, 1, 0, 0, tzinfo=UTC),
                 datetime(2025, 4, 15, 0, 0, tzinfo=UTC),
             ),
-            # R8-2: ALL explicit Russian year forms MUST attach 2024 to named-month sub-periods!
+            (
+                "Что писали о выборке в 2000 анкет в первые две недели апреля?",
+                datetime(2025, 4, 1, 0, 0, tzinfo=UTC),
+                datetime(2025, 4, 15, 0, 0, tzinfo=UTC),
+            ),
+            (
+                "В первые две недели апреля, 2000 сообщений спустя, что обсуждали?",
+                datetime(2025, 4, 1, 0, 0, tzinfo=UTC),
+                datetime(2025, 4, 15, 0, 0, tzinfo=UTC),
+            ),
+            (
+                "Что писали о версии (2048) в первые две недели апреля?",
+                datetime(2025, 4, 1, 0, 0, tzinfo=UTC),
+                datetime(2025, 4, 15, 0, 0, tzinfo=UTC),
+            ),
+            (
+                "Что писали о скидке в 1999 рублей в первые две недели апреля?",
+                datetime(2025, 4, 1, 0, 0, tzinfo=UTC),
+                datetime(2025, 4, 15, 0, 0, tzinfo=UTC),
+            ),
+            # R8-2 & R9-1: ALL explicit Russian year forms (incl. after 'про <X>') keep 2024!
             *(
                 (
                     q_r8,
@@ -1069,6 +1090,11 @@ def test_r2_subprocess_stdio_fuzz_laundering_causal_monthly_and_xs_next_steps(
                     "Что писали за прошлый год в первые две недели апреля?",
                     "Что писали прошлым годом в первые две недели апреля?",
                     "Что писали весь 2024-й в первые две недели апреля?",
+                    "Что писали про калибровку в 2024 году в первые две недели апреля?",
+                    "Что писали про Диму в 2024 году в первые две недели апреля?",
+                    "Расскажи про обсуждения в 2024 году, особенно в первые две недели апреля",
+                    "Что писали про бюджет в прошлом году в первые две недели апреля?",
+                    "Что писали в первые две недели апреля про калибровку в 2024 году?",
                 )
             ),
         ):

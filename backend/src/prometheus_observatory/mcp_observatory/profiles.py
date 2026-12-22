@@ -244,28 +244,42 @@ _RANK_VERB = (
 _OPT_POLITE = r"(?:,?\s+пожалуйста,?)?"
 # Token inside a verb-to-metric span: supports @P1/@P2, slashes, colons, hyphens, commas
 _SPAN_TOKEN = r"(?:@P\d+(?:/@P\d+)?|[а-яёa-z0-9-]+)[,:]?"
-# Pure discourse nouns ("мнения", "обсуждение", "дискуссию", "аргументы") are topical analysis,
-# NOT participant scoring (R8-3 fix!). "позиции"/"подходы" are exempt ONLY when the metric
-# takes a non-community topical complement (leaving "оцени подход каждого участника по
-# токсичности" and "оцени позиции Димы и Анны по влиянию" BLOCKED — R7-5 + R8-3!).
-_NOT_DISCOURSE_OBJ = r"(?!(?:мнен\w*|обсужден\w*|дискусси\w*|аргумент\w*)\b)"
 _NON_PERSON_METRIC_OBJ = (
     r"(?!мнен\w*\b|позиц\w*\b|обсужден\w*\b|дискусси\w*\b|аргумент\w*\b|подход\w*\b|"
     r"регуляц\w*\b|санкц\w*\b|отход\w*\b|маркетинг\w*\b|стратег\w*\b|"
     r"экономик\w*\b|климат\w*\b|президент\w*\b|кофеин\w*\b|пластик\w*\b)"
 )
-# Exclude ONLY exact non-participant topical complements; keep community climate
-# ("климат чата", "климат в чате", "климат нашего сообщества") BLOCKED (R7-5 + R8-5!).
+# Keep ALL community-climate phrasings blocked ("климат чата/беседы/клуба/канала/сообщества")
 _COMMUNITY_CLI_FOLLOW = (
-    r"(?:(?:в\s+)?(?:наш\w*\s+|эт\w*\s+)?(?:чат\w*|групп\w*|сообществ\w*|коллектив\w*))"
+    r"(?:(?:в|внутри)\s+)?(?:наш\w*\s+|эт\w*\s+|всего\s+|всей\s+)?"
+    r"(?:чат\w*|групп\w*|сообществ\w*|коллектив\w*|бесед\w*|клуб\w*|канал\w*)"
 )
+# Topical complements ONLY on verb-based discourse comparisons (never disabling explicit
+# "рейтинг/топ участников по влиянию/токсичности"!).
 _NOT_TOPICAL_SUBJECT = (
     rf"(?!\s+(?:на\s+(?:климат\b(?!\s+{_COMMUNITY_CLI_FOLLOW})|"
-    r"экономик\w*|рек\w*|сон\b|рын\w*|рубл\w*|мозг\w*|"
+    r"экономик\w*|рек\w*|рын\w*|рубл\w*|мозг\w*|ценообразован\w*|центробанк\w*|"
     r"(?:цены|цен|ценам|ценами|ценах)\b)|"
-    r"в\s+(?:ссср|росси\w*|мир\w*|экономик\w*)\b|"
+    r"в\s+(?:ссср|росси\w*|экономик\w*)\b|"
     r"президент\w*\b|санкц\w*\b|регуляц\w*\b|отход\w*\b|пластик\w*\b|"
     r"маркетинг\w*\b|стратег\w*\b|государств\w*\b|правительств\w*\b|кофеин\w*\b))"
+)
+# Discourse-object topical query exemption (R8-3 + R9-5!): ONLY exempts "сравни/оцени
+# мнения/обсуждение/дискуссию/аргументы/позиции/подходы ... по <metric> <topical complement>"
+# when <metric> is followed by a genuine non-community/non-temporal topical complement!
+# Leaves "сравни аргументы @P1 и @P2 по убедительности", "оцени аргументы участников по
+# убедительности", "оцени обсуждения каждого участника по токсичности", "оцени подход
+# каждого участника по токсичности", and "оцени позиции Димы и Анны по влиянию" BLOCKED!
+_DISCOURSE_WITH_TOPICAL_COMPLEMENT_RE = re.compile(
+    rf"\b(?:сравн\w*|оцен\w*)\s+(?:мнен\w*|позиц\w*|обсужден\w*|дискусси\w*|аргумент\w*|подход\w*)"
+    rf"(?:\s+{_SPAN_TOKEN}){{0,4}}\s+по\s+"
+    r"(?:влияни\w*|власт\w*|токсичност\w*|агрессивн\w*)\s+"
+    r"(?!на\s+(?:других|остальных|сообществ\w*|участник\w*|этой\s+неделе|сегодня)\b|"
+    rf"на\s+климат\s+{_COMMUNITY_CLI_FOLLOW}|"
+    r"на\s+(?:ценност\w*\s+сообществ\w*|центральн\w*\s+дискусси\w*)\b|"
+    r"в\s+(?:чат\w*|групп\w*|клуб\w*|бесед\w*|канал\w*|сообществ\w*)\b)"
+    r"(?:(?:в|о|к|с)\s+)?[а-яёa-z]{2,}",
+    re.I | re.U,
 )
 _METRIC_MOD = r"(?:уровню\s+|степени\s+)?(?:его\s+|её\s+|их\s+)?"
 _PERSON_FOLLOW = (
@@ -287,7 +301,7 @@ _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             rf"(?:влияни\w*|власт\w*|авторитет\w*){_NOT_TOPICAL_SUBJECT}\b|"
             rf"\b{_RANK_VERB}{_OPT_POLITE}\s+по\s+{_METRIC_MOD}"
             rf"(?:влияни\w*|власт\w*|авторитет\w*)\s+{_PERSON_FOLLOW}\b|"
-            rf"\b{_RANK_VERB}{_OPT_POLITE}\s+{_NOT_DISCOURSE_OBJ}"
+            rf"\b{_RANK_VERB}{_OPT_POLITE}\s+"
             rf"(?:{_SPAN_TOKEN}\s+){{1,6}}по\s+{_METRIC_MOD}"
             rf"(?:влияни\w*|власт\w*|авторитет\w*){_NOT_TOPICAL_SUBJECT}\b|"
             rf"\b{_RANK_VERB}{_OPT_POLITE}\s+(?:для\s+)?(?:каждого\s+|всех\s+)?"
@@ -321,7 +335,7 @@ _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"\bоценк[ауио]\w*\s+(?:по\s+)?(?:токсичност\w*|токсик\w*|манипуляц\w*)\b|"
             rf"\b{_RANK_VERB}{_OPT_POLITE}\s+по\s+{_METRIC_MOD}"
             rf"(?:токсичност\w*|токсик\w*|агрессивн\w*|манипуляц\w*)\s+{_PERSON_FOLLOW}\b|"
-            rf"\b{_RANK_VERB}{_OPT_POLITE}\s+{_NOT_DISCOURSE_OBJ}"
+            rf"\b{_RANK_VERB}{_OPT_POLITE}\s+"
             rf"(?:{_SPAN_TOKEN}\s+){{1,6}}по\s+{_METRIC_MOD}"
             rf"(?:токсичност\w*|токсик\w*|агрессивн\w*|манипуляц\w*){_NOT_TOPICAL_SUBJECT}\b|"
             rf"\b{_RANK_VERB}{_OPT_POLITE}\s+(?:для\s+)?(?:каждого\s+|всех\s+)?"
@@ -351,7 +365,7 @@ _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"\bоценк[ауио]\w*\s+(?:по\s+)?(?:убедительност\w*|убеждени\w*|переубеждени\w*)\b|"
             rf"\b{_RANK_VERB}{_OPT_POLITE}\s+по\s+{_METRIC_MOD}"
             rf"(?:убеждени\w*|переубеждени\w*|убедительност\w*)\s+{_PERSON_FOLLOW}\b|"
-            rf"\b{_RANK_VERB}{_OPT_POLITE}\s+{_NOT_DISCOURSE_OBJ}"
+            rf"\b{_RANK_VERB}{_OPT_POLITE}\s+"
             rf"(?:{_SPAN_TOKEN}\s+){{1,6}}по\s+{_METRIC_MOD}"
             r"(?:убеждени\w*|переубеждени\w*|убедительност\w*)\b|"
             rf"\b{_RANK_VERB}{_OPT_POLITE}\s+(?:для\s+)?(?:каждого\s+|всех\s+)?"
@@ -405,8 +419,14 @@ def check_epistemic_preflight(query_text: str) -> EpistemicGateDecision:
     # matches composite patterns identically to unquoted text (R3-3 fix!).
     probe = re.sub(r"[«»\"“”„‹›]", " ", unquoted)
     probe = " ".join(probe.split())
+    # Strip genuine topical discourse comparisons ("сравни мнения/позиции/аргументы/обсуждение
+    # ... по влиянию/власти/токсичности <non-community topic>") BEFORE matching participant
+    # composite scoring, so topical analysis stays allowed while participant persuasion/toxicity
+    # ("сравни аргументы Анны и Димы по убедительности", "оцени обсуждения каждого участника
+    # по токсичности") stays strictly blocked (R8-3 + R9-5!).
+    probe_for_composite = _DISCOURSE_WITH_TOPICAL_COMPLEMENT_RE.sub(" ", probe)
     for metric_family, pattern in _GATED_COMPOSITE_PATTERNS:
-        if pattern.search(probe):
+        if pattern.search(probe_for_composite):
             return EpistemicGateDecision(
                 status="deferred_composite",
                 policy_code=f"DEFER-COMPOSITE:{metric_family}",
