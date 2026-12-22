@@ -43,7 +43,7 @@ from ..models import (
     SnapshotMessageRevision,
 )
 from ..selectors import resolve_corpus_snapshot
-from .grounding import as_utc
+from .grounding import _get_morph, as_utc
 
 _MAX_INDEX_ROWS = 15_000
 _EPISODE_GAP_SECONDS = 4 * 3600
@@ -282,6 +282,52 @@ def _load_scoped_turns(
     return rows, truncated, total_eligible
 
 
+_TSQUERY_SAFE_TOKEN_RE = re.compile(r"^[0-9a-zа-яё]+$", re.U)
+
+
+def _escape_like(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _expand_pg_lexical_candidates(
+    raw_terms: list[str], query_lemmas: list[str]
+) -> tuple[list[str], list[str]]:
+    """Expand Russian query terms via pymorphy3 lexemes into PG tsquery OR-tokens and ILIKE terms.
+
+    Guarantees PG18 Snowball FTS pre-filtering never drops fleeting-vowel ('выборка'/'выборок'),
+    suppletive ('человек'/'людьми'), or stopword-allomorph ('в'/'во') matches that SQLite finds.
+    """
+    ts_tokens: set[str] = set()
+    ilike_terms: list[str] = []
+    seen_ilike: set[str] = set()
+
+    def _add_ilike(val: str) -> None:
+        cf = val.casefold()
+        if cf and cf not in seen_ilike:
+            seen_ilike.add(cf)
+            ilike_terms.append(val)
+
+    morph = _get_morph()
+    for term in [*raw_terms, *query_lemmas]:
+        cf = term.casefold()
+        if not cf:
+            continue
+        _add_ilike(term)
+        if _TSQUERY_SAFE_TOKEN_RE.match(cf):
+            ts_tokens.add(cf)
+        if re.search(r"[а-яё]", cf):
+            parses = morph.parse(cf)
+            if parses:
+                for form in parses[0].lexeme:
+                    w = form.word.casefold()
+                    if _TSQUERY_SAFE_TOKEN_RE.match(w):
+                        ts_tokens.add(w)
+                        # Cover short Russian stopword allomorphs ('в'/'во', 'с'/'со')
+                        if len(w) <= 3:
+                            _add_ilike(w)
+    return sorted(ts_tokens), ilike_terms
+
+
 def _readonly_sql_search(
     session: Session,
     corpus_id: str,
@@ -338,18 +384,27 @@ def _readonly_sql_search(
         candidates.sort(key=lambda item: (-item[1], item[0].sent_at, item[0].message_id))
         return candidates[:limit]
 
-    # Lexical mode: PG uses Russian FTS preselection (+ fallback if FTS returns 0 for Russian
-    # exact stems/digits); SQLite scans full snapshot deterministically in streaming chunks.
+    # Lexical mode: PG uses single GIN-friendly Russian FTS OR-query expanded across pymorphy3
+    # lexemes (preserving fleeting vowels like 'выборка'/'выборок' & suppletives like
+    # 'человек'/'людьми' for 100% SQLite parity!) + escaped ILIKE fallback for stopwords/codes.
     if is_pg and raw_terms:
-        ts_q = func.plainto_tsquery("russian", clean_q)
-        ts_vec = func.to_tsvector("russian", MessageRevision.text)
-        pg_stmt = stmt.where(
-            or_(
-                ts_vec.op("@@")(ts_q),
-                *(MessageRevision.text.ilike(f"%{t}%") for t in raw_terms[:6]),
+        ts_tokens, ilike_terms = _expand_pg_lexical_candidates(raw_terms, query_lemmas)
+        if (ts_tokens or ilike_terms) and len(ts_tokens) <= 512 and len(ilike_terms) <= 48:
+            clauses = []
+            if ts_tokens:
+                ts_vec = func.to_tsvector("russian", MessageRevision.text)
+                ts_q = func.to_tsquery("russian", " | ".join(ts_tokens))
+                clauses.append(ts_vec.op("@@")(ts_q))
+            for t in ilike_terms:
+                clauses.append(MessageRevision.text.ilike(f"%{_escape_like(t)}%", escape="\\"))
+            pg_stmt = stmt.where(or_(*clauses)).order_by(Message.sent_at.asc(), Message.id.asc())
+            stream = session.execute(pg_stmt.execution_options(stream_results=True, yield_per=2000))
+        else:
+            stream = session.execute(
+                stmt.order_by(Message.sent_at.asc(), Message.id.asc()).execution_options(
+                    stream_results=True, yield_per=2000
+                )
             )
-        ).order_by(Message.sent_at.asc(), Message.id.asc())
-        stream = session.execute(pg_stmt.execution_options(stream_results=True, yield_per=2000))
     else:
         stream = session.execute(
             stmt.order_by(Message.sent_at.asc(), Message.id.asc()).execution_options(

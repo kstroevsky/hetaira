@@ -214,6 +214,74 @@ def pack_dossier(
     base_text = "\n".join(base_parts)
     used_tokens = estimate_tokens(base_text)
 
+    # Hard budget enforcement when header + fact #0 + rail alone exceed tight budgets
+    if used_tokens > budget:
+        scope_line = header_lines[0]
+        compact_headers = [scope_line]
+        if skeleton.scope_note:
+            compact_headers.append(
+                f"[NOTE: {sanitize_inline_label(skeleton.scope_note, max_chars=70)}]"
+            )
+        if skeleton.limitations:
+            compact_lim = " ; ".join(
+                sanitize_inline_label(lim, max_chars=75) for lim in skeleton.limitations[:2]
+            )
+            compact_headers.append(f"[LIMITS: {compact_lim}]")
+
+        compact_facts = [fact_lines[0]]
+        if len(fact_lines) > 1:
+            compact_facts.append(fact_lines[1])
+        compact_rail = (
+            [
+                "## Summary",
+                sanitize_inline_label(skeleton.verified_summary_rail, max_chars=110),
+            ]
+            if skeleton.verified_summary_rail
+            else []
+        )
+
+        def _assemble(h: list[str], f: list[str], r: list[str]) -> str:
+            parts = h + [""] + f
+            if r:
+                parts.extend(["", *r])
+            return "\n".join(parts)
+
+        base_text = _assemble(compact_headers, compact_facts, compact_rail)
+        if estimate_tokens(base_text) > budget and len(compact_headers) > 2:
+            # Drop optional scope_note before touching limitations
+            compact_headers = [
+                ln for ln in compact_headers if not ln.startswith("[NOTE:")
+            ]
+            base_text = _assemble(compact_headers, compact_facts, compact_rail)
+        if estimate_tokens(base_text) > budget and skeleton.limitations:
+            compact_headers = [
+                scope_line,
+                f"[LIMITS: {sanitize_inline_label(skeleton.limitations[0], max_chars=65)}]",
+            ]
+            base_text = _assemble(compact_headers, compact_facts, compact_rail)
+        if estimate_tokens(base_text) > budget and compact_rail:
+            compact_rail = [
+                "## Summary",
+                sanitize_inline_label(skeleton.verified_summary_rail, max_chars=75),
+            ]
+            base_text = _assemble(compact_headers, compact_facts, compact_rail)
+        if estimate_tokens(base_text) > budget and skeleton.facts:
+            compact_facts = [
+                f"## {sanitize_inline_label(skeleton.title, max_chars=64)}",
+                f"- {sanitize_inline_label(skeleton.facts[0], max_chars=120)}",
+            ]
+            base_text = _assemble(compact_headers, compact_facts, compact_rail)
+        if estimate_tokens(base_text) > budget and compact_rail:
+            compact_rail = []
+            base_text = _assemble(compact_headers, compact_facts, compact_rail)
+        if estimate_tokens(base_text) > budget:
+            # Absolute fallback: shrink line by line while always keeping budget invariant
+            max_chars = max(80, int(budget * 3.0))
+            while estimate_tokens(base_text) > budget and max_chars > 60:
+                base_text = base_text[:max_chars].rstrip() + "…"
+                max_chars -= 24
+        used_tokens = estimate_tokens(base_text)
+
     remaining = max(0, budget - used_tokens)
     hateoas_reserve = min(75, remaining // 5) if (include_hateoas and remaining >= 180) else 0
     ledger_reserve = 24 if (skeleton.handle_id or skeleton.total_available_excerpts) else 0

@@ -385,6 +385,7 @@ class ObservatorySessionState:
         left_handle_id: str,
         right_handle_id: str | None = None,
         exclude_participant_id: str | None = None,
+        exclude_label: str | None = None,
         date_from: datetime | None = None,
         date_to_exclusive: datetime | None = None,
     ) -> EvidenceHandle:
@@ -421,7 +422,9 @@ class ObservatorySessionState:
                 for a in left.message_aliases
                 if self._m_by_alias[a].sender_id != exclude_participant_id
             ]
-            summary = f"{left.handle_id} excluding {exclude_participant_id}"
+            pb = self._p_by_id.get(exclude_participant_id)
+            label = exclude_label or (pb.alias if pb is not None else "participant")
+            summary = f"{left.handle_id} excluding {label}"
         elif op == "filter_period":
             df_utc = (
                 date_from.replace(tzinfo=UTC)

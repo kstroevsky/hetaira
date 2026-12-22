@@ -411,7 +411,7 @@ def resolve_participant_fuzzy(
     for tok in filtered_tokens:
         q_forms.update(_ru_normal_forms(tok))
 
-    scored: list[ParticipantCandidate] = []
+    scored_raw: list[tuple[float, Participant, tuple[str, ...]]] = []
     for p in participants:
         dn = unicodedata.normalize("NFC", p.display_name or "").strip()
         dn_cf = dn.casefold()
@@ -443,28 +443,12 @@ def resolve_participant_fuzzy(
 
         if score > 0.0:
             linked = tuple(sorted(linked_clusters.get(p.id, {p.id}) - {p.id}))
-            alias = (
-                session_state.bind_participant(
-                    corpus_id=corpus_id,
-                    participant_id=p.id,
-                    display_name=p.display_name,
-                    linked_account_ids=linked,
-                ).alias
-                if session_state is not None
-                else None
-            )
-            scored.append(
-                ParticipantCandidate(
-                    participant_id=p.id,
-                    display_name=p.display_name,
-                    alias=alias,
-                    linked_account_ids=linked,
-                    match_score=round(score, 3),
-                )
-            )
+            scored_raw.append((round(score, 3), p, linked))
 
-    scored.sort(key=lambda c: (-c.match_score, c.display_name.casefold(), c.participant_id))
-    if not scored:
+    scored_raw.sort(
+        key=lambda item: (-item[0], (item[1].display_name or "").casefold(), item[1].id)
+    )
+    if not scored_raw:
         sample = ", ".join(p.display_name.splitlines()[0][:40] for p in participants[:6])
         return ParticipantResolution(
             status="not_found",
@@ -475,14 +459,35 @@ def resolve_participant_fuzzy(
             ),
         )
 
-    top = scored[0]
+    def _materialize_candidate(
+        score_val: float, participant: Participant, linked_ids: tuple[str, ...]
+    ) -> ParticipantCandidate:
+        alias = (
+            session_state.bind_participant(
+                corpus_id=corpus_id,
+                participant_id=participant.id,
+                display_name=participant.display_name,
+                linked_account_ids=linked_ids,
+            ).alias
+            if session_state is not None
+            else None
+        )
+        return ParticipantCandidate(
+            participant_id=participant.id,
+            display_name=participant.display_name,
+            alias=alias,
+            linked_account_ids=linked_ids,
+            match_score=score_val,
+        )
+
+    top_score = scored_raw[0][0]
     if (
-        len(scored) == 1
-        or (top.match_score - scored[1].match_score) >= 0.08
-        or top.match_score == 1.0
+        len(scored_raw) == 1
+        or (top_score - scored_raw[1][0]) >= 0.08
+        or top_score == 1.0
     ):
-        if len(scored) > 1 and scored[1].match_score == top.match_score:
-            cands = tuple(scored[:5])
+        if len(scored_raw) > 1 and scored_raw[1][0] == top_score:
+            cands = tuple(_materialize_candidate(sc, p, lnk) for sc, p, lnk in scored_raw[:5])
             options = "; ".join(
                 f"{c.alias or c.participant_id}: {c.display_name.splitlines()[0][:40]}"
                 for c in cands
@@ -496,17 +501,18 @@ def resolve_participant_fuzzy(
                     "Укажите конкретный алиас (@P*)."
                 ),
             )
+        top_cand = _materialize_candidate(*scored_raw[0])
         return ParticipantResolution(
             status="resolved",
             query=query,
-            participant_id=top.participant_id,
-            display_name=top.display_name,
-            alias=top.alias,
-            linked_account_ids=top.linked_account_ids,
-            candidates=tuple(scored[:5]),
+            participant_id=top_cand.participant_id,
+            display_name=top_cand.display_name,
+            alias=top_cand.alias,
+            linked_account_ids=top_cand.linked_account_ids,
+            candidates=(top_cand,),
         )
 
-    cands = tuple(scored[:5])
+    cands = tuple(_materialize_candidate(sc, p, lnk) for sc, p, lnk in scored_raw[:5])
     options = "; ".join(
         f"{c.alias or c.participant_id}: {c.display_name.splitlines()[0][:40]}" for c in cands
     )
