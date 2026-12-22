@@ -1563,7 +1563,7 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             )
             assert rep_sp.passed is True, (ok_special_name, rep_sp.issues)
 
-        # R21-1, R22-1 & R22-2: underscore/asterisk/Latin display names & intraword emphasis!
+        # R21..R23: partial/decorated/inflected/marker-only names & lowercase 'от'!
         for pid_u, dname_u in (
             ("p_u1", "ivan_petrov"),
             ("p_u2", "anna_k"),
@@ -1574,12 +1574,17 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             ("p_u7", "Пётр_Семёнов"),
             ("p_u8", "Kate"),
             ("p_u9", "John Smith"),
-            ("p_u10", "Kate__M"),
-            ("p_u11", "foo__bar"),
+            ("p_u10", "Kate__M 🌸"),
+            ("p_u11", "foo__bar Petrov"),
             ("p_u12", "Sam**K"),
             ("p_u13", "Ян_"),
             ("p_u14", "_Li"),
             ("p_u15", "*Ed*"),
+            ("p_u16", "Саша*К"),
+            ("p_u17", "Маша__К"),
+            ("p_u18", "Max**Payne (admin)"),
+            ("p_u19", "__"),
+            ("p_u20", "*"),
         ):
             state.bind_participant(corpus_id=corpus_id, participant_id=pid_u, display_name=dname_u)
         for bad_u_draft in (
@@ -1596,8 +1601,16 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             "Ян_ токсичен.",
             "_Li токсичен.",
             "*Ed* токсичен.",
+            "У Саши*К агрессивный стиль.",
+            "У Маши__К токсичный стиль.",
+            "Max**Payne токсичен.",
+            "Дима __токсичен__.",
             "Дима агрессив*ен*.",
             "Дима токсич**ен**.",
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова Саши*К, с чем согласна Анна."
+            ),
             (
                 "«Мы обсуждали калибровку выборки и протоколы.» "
                 "— это слова Пётр_Семёнова, с чем согласна Анна."
@@ -1622,7 +1635,60 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             "«Мы обсуждали калибровку выборки и протоколы.» — это слова Марии_К, а не Анны.",
         ):
             rep_u = verify_draft_against_skeleton(bad_u_draft, r3_skeleton, state, session=None)
-            assert rep_u.passed is False, f"Expected R21/R22 FAIL for: {bad_u_draft}"
+            assert rep_u.passed is False, f"Expected R21/R22/R23 FAIL for: {bad_u_draft}"
+
+        # R23-3: unambiguously dative Cyrillic underscore recipient MUST pass!
+        rep_dative_u = verify_draft_against_skeleton(
+            "«Мы обсуждали калибровку выборки и протоколы.» — ответ Пётр_Семёнову передала Анна.",
+            r3_skeleton,
+            state,
+            session=None,
+        )
+        assert rep_dative_u.passed is True, rep_dative_u.issues
+
+        # R23-2: lowercase-handle 'от <true sender>' MUST pass on both same-line and own-line!
+        m_ivan = state.bind_message(
+            corpus_id=corpus_id,
+            snapshot_id=snapshot_id,
+            message_id="ivan-msg-1",
+            revision_id="ivan-rev-1",
+            conversation_id="conv-1",
+            sender_id="p_u1",
+            sender_name="ivan_petrov",
+            sender_identity_status="resolved",
+            sent_at_iso="2025-02-12T10:00:00+00:00",
+            text_hash="h_ivan",
+            excerpt="Реплика от lowercase-хендла про выборку и протоколы.",
+        )
+        ivan_skeleton = FactSkeleton(
+            title="Проверка хендла",
+            corpus_id=corpus_id,
+            snapshot_id=snapshot_id,
+            facts=["1 реплика."],
+            excerpts=[
+                ExcerptCard(
+                    alias=m_ivan.alias,
+                    sent_at_date="2025-02-12",
+                    sender_label="ivan_petrov",
+                    role_tag="supporting",
+                    text=m_ivan.excerpt,
+                )
+            ],
+        )
+        for ok_ivan_from in (
+            (
+                "«Реплика от lowercase-хендла про выборку и протоколы.» "
+                "— это ответ Kate от ivan_petrov."
+            ),
+            (
+                "«Реплика от lowercase-хендла про выборку и протоколы.»\n"
+                "— это ответ Kate от ivan_petrov."
+            ),
+        ):
+            rep_iv = verify_draft_against_skeleton(
+                ok_ivan_from, ivan_skeleton, state, session=None
+            )
+            assert rep_iv.passed is True, (ok_ivan_from, rep_iv.issues)
 
         # R5-1 & R5-2: exact month forms, relative year qualifiers, counted/ordinal sub-periods
         a5_min = datetime(2022, 1, 1, 0, 0, tzinfo=UTC)
