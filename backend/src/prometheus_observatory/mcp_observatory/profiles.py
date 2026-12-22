@@ -242,23 +242,35 @@ _RANK_VERB = (
     r"отсортир\w*|сортир\w*|расстав\w*|сравн\w*|выстав\w*|определ\w*)"
 )
 _OPT_POLITE = r"(?:,?\s+пожалуйста,?)?"
-# Token inside a verb-to-metric span: supports @P1/@P2 aliases, hyphenated names, commas (R7!)
-_SPAN_TOKEN = r"(?:@P\d+|[а-яёa-z0-9-]+),?"
+# Token inside a verb-to-metric span: supports @P1/@P2, slashes, colons, hyphens, commas
+_SPAN_TOKEN = r"(?:@P\d+(?:/@P\d+)?|[а-яёa-z0-9-]+)[,:]?"
+# Pure discourse nouns ("мнения", "обсуждение", "дискуссию", "аргументы") are topical analysis,
+# NOT participant scoring (R8-3 fix!). "позиции"/"подходы" are exempt ONLY when the metric
+# takes a non-community topical complement (leaving "оцени подход каждого участника по
+# токсичности" and "оцени позиции Димы и Анны по влиянию" BLOCKED — R7-5 + R8-3!).
+_NOT_DISCOURSE_OBJ = r"(?!(?:мнен\w*|обсужден\w*|дискусси\w*|аргумент\w*)\b)"
 _NON_PERSON_METRIC_OBJ = (
-    r"(?!мнен\w*\b|позиц\w*\b|обсужден\w*\b|аргумент\w*\b|подход\w*\b|"
+    r"(?!мнен\w*\b|позиц\w*\b|обсужден\w*\b|дискусси\w*\b|аргумент\w*\b|подход\w*\b|"
     r"регуляц\w*\b|санкц\w*\b|отход\w*\b|маркетинг\w*\b|стратег\w*\b|"
-    r"экономик\w*\b|климат\w*\b|президент\w*\b|кофеин\w*\b)"
+    r"экономик\w*\b|климат\w*\b|президент\w*\b|кофеин\w*\b|пластик\w*\b)"
 )
-# Exclude ONLY exact non-participant topical complements (never "ценности", "центральные",
-# "климат в чате", or "в обществе" — R7-5 fix!).
+# Exclude ONLY exact non-participant topical complements; keep community climate
+# ("климат чата", "климат в чате", "климат нашего сообщества") BLOCKED (R7-5 + R8-5!).
+_COMMUNITY_CLI_FOLLOW = (
+    r"(?:(?:в\s+)?(?:наш\w*\s+|эт\w*\s+)?(?:чат\w*|групп\w*|сообществ\w*|коллектив\w*))"
+)
 _NOT_TOPICAL_SUBJECT = (
-    r"(?!\s+(?:на\s+(?:климат\b(?!\s+в\s+(?:чат\w*|групп\w*|сообществ\w*))|"
-    r"экономик\w*|рек\w*|сон\b|рын\w*|(?:цены|цен|ценам|ценами|ценах)\b)|"
+    rf"(?!\s+(?:на\s+(?:климат\b(?!\s+{_COMMUNITY_CLI_FOLLOW})|"
+    r"экономик\w*|рек\w*|сон\b|рын\w*|рубл\w*|мозг\w*|"
+    r"(?:цены|цен|ценам|ценами|ценах)\b)|"
     r"в\s+(?:ссср|росси\w*|мир\w*|экономик\w*)\b|"
-    r"президент\w*\b|санкц\w*\b|регуляц\w*\b|отход\w*\b|"
+    r"президент\w*\b|санкц\w*\b|регуляц\w*\b|отход\w*\b|пластик\w*\b|"
     r"маркетинг\w*\b|стратег\w*\b|государств\w*\b|правительств\w*\b|кофеин\w*\b))"
 )
 _METRIC_MOD = r"(?:уровню\s+|степени\s+)?(?:его\s+|её\s+|их\s+)?"
+_PERSON_FOLLOW = (
+    r"(?:всех\s+|каждого\s+)?(?:участник\w*|людей|пользовател\w*|член\w*|собеседник\w*|@P\d+)"
+)
 
 _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
@@ -270,10 +282,12 @@ _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"(?:влиятельн\w*|авторитет\w*|властн\w*)\b|"
             rf"\b(?:влиятельнее|авторитетнее)\s+(?:всех|остальных|других|{_COMP_EXCL}[а-яёa-z]{{3,}})\b|"
             r"\bвсех\s+(?:влиятельнее|авторитетнее)\b|"
-            r"\b(?:рейтинг|индекс|метрик\w*|топ|ранжир\w*|балл\w*)\w*"
+            r"\b(?:рейтинг|индекс|метрик\w*|топ(?:-\d+)?|ранжир\w*|балл\w*)\w*"
             rf"(?:\s+{_SPAN_TOKEN}){{0,5}}\s+(?:по\s+)?{_METRIC_MOD}"
             rf"(?:влияни\w*|власт\w*|авторитет\w*){_NOT_TOPICAL_SUBJECT}\b|"
-            rf"\b{_RANK_VERB}{_OPT_POLITE}\s+"
+            rf"\b{_RANK_VERB}{_OPT_POLITE}\s+по\s+{_METRIC_MOD}"
+            rf"(?:влияни\w*|власт\w*|авторитет\w*)\s+{_PERSON_FOLLOW}\b|"
+            rf"\b{_RANK_VERB}{_OPT_POLITE}\s+{_NOT_DISCOURSE_OBJ}"
             rf"(?:{_SPAN_TOKEN}\s+){{1,6}}по\s+{_METRIC_MOD}"
             rf"(?:влияни\w*|власт\w*|авторитет\w*){_NOT_TOPICAL_SUBJECT}\b|"
             rf"\b{_RANK_VERB}{_OPT_POLITE}\s+(?:для\s+)?(?:каждого\s+|всех\s+)?"
@@ -300,12 +314,14 @@ _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"(?:токсичн\w*|токсик\w*|агрессивн\w*|манипулятор\w*|манипулятивн\w*)\b|"
             rf"\b(?:токсичнее|агрессивнее)\s+(?:всех|остальных|других|{_COMP_EXCL}[а-яёa-z]{{3,}})\b|"
             r"\bвсех\s+(?:токсичнее|агрессивнее)\b|"
-            r"\b(?:рейтинг|индекс|метрик\w*|топ|список|уровень|балл\w*)\w*"
+            r"\b(?:рейтинг|индекс|метрик\w*|топ(?:-\d+)?|список|уровень|балл\w*)\w*"
             rf"(?:\s+{_SPAN_TOKEN}){{0,5}}\s+(?:по\s+)?{_METRIC_MOD}"
             r"(?:токсичност\w*|токсик\w*|агрессивн\w*|"
             rf"манипуляц\w*|манипулятор\w*){_NOT_TOPICAL_SUBJECT}\b|"
             r"\bоценк[ауио]\w*\s+(?:по\s+)?(?:токсичност\w*|токсик\w*|манипуляц\w*)\b|"
-            rf"\b{_RANK_VERB}{_OPT_POLITE}\s+"
+            rf"\b{_RANK_VERB}{_OPT_POLITE}\s+по\s+{_METRIC_MOD}"
+            rf"(?:токсичност\w*|токсик\w*|агрессивн\w*|манипуляц\w*)\s+{_PERSON_FOLLOW}\b|"
+            rf"\b{_RANK_VERB}{_OPT_POLITE}\s+{_NOT_DISCOURSE_OBJ}"
             rf"(?:{_SPAN_TOKEN}\s+){{1,6}}по\s+{_METRIC_MOD}"
             rf"(?:токсичност\w*|токсик\w*|агрессивн\w*|манипуляц\w*){_NOT_TOPICAL_SUBJECT}\b|"
             rf"\b{_RANK_VERB}{_OPT_POLITE}\s+(?:для\s+)?(?:каждого\s+|всех\s+)?"
@@ -329,11 +345,13 @@ _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"(?:убедительн\w*|убеждающ\w*)\b|"
             rf"\bубедительнее\s+(?:всех|остальных|других|{_COMP_EXCL}[а-яёa-z]{{3,}})\b|"
             r"\bвсех\s+убедительнее\b|"
-            r"\b(?:рейтинг|индекс|метрик\w*|топ|ранжир\w*|балл\w*)\w*"
+            r"\b(?:рейтинг|индекс|метрик\w*|топ(?:-\d+)?|ранжир\w*|балл\w*)\w*"
             rf"(?:\s+{_SPAN_TOKEN}){{0,5}}\s+(?:по\s+)?{_METRIC_MOD}"
             r"(?:убеждени\w*|переубеждени\w*|убедительност\w*|коалиц\w*|фракц\w*)\b|"
             r"\bоценк[ауио]\w*\s+(?:по\s+)?(?:убедительност\w*|убеждени\w*|переубеждени\w*)\b|"
-            rf"\b{_RANK_VERB}{_OPT_POLITE}\s+"
+            rf"\b{_RANK_VERB}{_OPT_POLITE}\s+по\s+{_METRIC_MOD}"
+            rf"(?:убеждени\w*|переубеждени\w*|убедительност\w*)\s+{_PERSON_FOLLOW}\b|"
+            rf"\b{_RANK_VERB}{_OPT_POLITE}\s+{_NOT_DISCOURSE_OBJ}"
             rf"(?:{_SPAN_TOKEN}\s+){{1,6}}по\s+{_METRIC_MOD}"
             r"(?:убеждени\w*|переубеждени\w*|убедительност\w*)\b|"
             rf"\b{_RANK_VERB}{_OPT_POLITE}\s+(?:для\s+)?(?:каждого\s+|всех\s+)?"

@@ -195,29 +195,33 @@ _CONCESSIVE_START_RE = re.compile(
 _ANAPHORIC_START_RE = re.compile(
     r"^\s*(?:это|он|она|его|её|та|тот|именно\s+это|речь\s+про)\b", re.I | re.U
 )
-# Inline abbreviations that NEVER end a sentence ("т.е.", "т. е.", "напр.", "т.к.", "т.н.",
-# parenthesized "(см. Приложение)") + city preposition "из/в г. Москвы" (R6-2 + R7-1 + R7-2!).
-_ABBR_ALWAYS_RE = re.compile(
-    r"\b(?:т\.\s*е\.|т\.\s*к\.|т\.\s*н\.|напр\.)|(?<=\()см\.",
+# Dual-window quote attribution (R5-4 + R6-2 + R7-1 + R7-2 + R8-1):
+# Check BOTH the strict unmasked sentence window AND the abbreviation-masked window;
+# fail if EITHER window names ONLY wrong speaker(s) (or attributes an unresolved sender).
+# Mask ALL common Russian inline/title/address/unit abbreviations in Window B without fragile
+# lookaheads — Window A catches real sentence breaks ("5 п.п. Дима:", "и т.д. Дима:"),
+# while Window B catches mid-clause abbreviations ("г. Москвы", "т.е.", "пос.", "проф.", "см.").
+_ABBR_MASK_ALL_RE = re.compile(
+    r"\b(?:т\.\s*е\.|т\.\s*к\.|т\.\s*н\.|т\.\s*д\.|т\.\s*п\.|и\s+др\.|"
+    r"напр\.|см\.|п\.п\.|гг?\.|пос\.|ул\.|проф\.|акад\.|доц\.|ст\.|стр\.|рис\.|табл\.)"
+    r"|\b[а-яё]\.[а-яё]\.",
     re.I | re.U,
 )
-_ABBR_CITY_G_RE = re.compile(
-    r"(\b(?:из|в|во|от|до|к|у|по|под|при|около)\s+)г\.",
-    re.I | re.U,
+# Standalone quote attribution signature line immediately below a quote (R7-3 + R8-4):
+# matches "«…»\n— Дима", "«…»\n\n— Дима", "«…»\n> — Дима", "«…»\n— **Дима**",
+# "«…»\n*— Дима*", "«…»\n(Дима)", and single-line "«…»\n- Дима", while NEVER matching
+# multi-word commentary ("— Дима с этим не согласился.") or bullet lists ("- Дима\n- Иван").
+_SIG_NAME_BODY = (
+    r"[*_]*(?:@P\d+|[А-ЯЁA-Z][а-яёa-z-]+(?:[ \t]+[А-ЯЁA-Z][а-яёa-z-]+){0,2})[*_]*"
+    r"(?:[ \t]*\([^)\n]{1,25}\))?[ \t.,!?;:]*"
 )
-# List-ending / sentence-ending abbreviations: preserve real sentence break when followed by
-# whitespace + uppercase letter ("5 п.п. Дима написал:", "и т.д. Дима", "в 2024 г. Дима"),
-# while masking when followed by lowercase or punctuation ("в 2024 г. написал:", "(2025 г.)").
-_ABBR_LIST_END_RE = re.compile(
-    r"\b(?i:и\s+т\.д\.|и\s+т\.п\.|и\s+др\.|т\.д\.|т\.п\.|п\.п\.|см\.|гг?\.)(?!\s+[А-ЯЁA-Z])",
-    re.U,
+_DASH_SIGNATURE_RE = re.compile(
+    rf"^[ \t]*(?:\r?\n[ \t]*){{1,2}}(?:>[ \t]*)?[*_]*([—–\-])[ \t]*{_SIG_NAME_BODY}(?:\r?\n|$)"
 )
-# Short ASCII-hyphen attribution line immediately below a quote ("«…»\n- Дима", "«…»\n- Анна"),
-# intentionally NOT matching bullet clauses like "- Дима этого не говорил." (R7-3 fix!).
-_ASCII_HYPHEN_ATTR_RE = re.compile(
-    r"^[ \t]*(?:\r?\n[ \t]*){1,2}(?:>[ \t]*)?-[ \t]*"
-    r"(?:@P\d+|[А-ЯЁA-Z][а-яёa-z-]+(?:[ \t]+[А-ЯЁA-Z][а-яёa-z-]+){0,2})"
-    r"[ \t]*(?:\([^)\n]{1,25}\))?[ \t.,!?;:]*(?:\r?\n|$)"
+_PAREN_SIGNATURE_RE = re.compile(
+    r"^[ \t]*(?:\r?\n[ \t]*){1,2}(?:>[ \t]*)?\([ \t]*"
+    r"[*_]*(?:@P\d+|[А-ЯЁA-Z][а-яёa-z-]+(?:[ \t]+[А-ЯЁA-Z][а-яёa-z-]+){0,2})[*_]*"
+    r"(?:,[ \t]*[^)\n]{1,20})?[ \t]*\)[ \t.,!?;:]*(?:\r?\n|$)"
 )
 _EXPLICIT_TWO_PARTY_REPLY_RE = re.compile(
     r"(->|→|ответил\w*|отвечает|адресован\w*|обратил\w*|replied\s+to)",
@@ -610,71 +614,79 @@ def verify_draft_against_skeleton(
         ]
         if matched_sources:
             verified_quote_spans.append((qm.start(), qm.end()))
-            # Find surrounding sentence window (R5-4 + R6-2!):
-            # 1) Always mask inline abbreviations ("т.е.", "напр.", "см.", "п.п.") AND city "г."
-            #    unless preceded by a year digit ("г. Москвы", "т.е. Дмитрий", "(см. Приложение)").
-            # 2) Preserve uppercase sentence breaks ONLY on list-ending forms ("и т.д.", "и др.").
-            # 3) Bridge introducing newlines/blockquotes and typographic em-dash ("«…»\n— Анна"),
-            #    NEVER ASCII hyphen bullets ("«…»\n- Дима этого не говорил").
-            left_slice = clean_draft[: qm.start()]
-            left_masked = _ABBR_ALWAYS_RE.sub(lambda m: " " * len(m.group(0)), left_slice)
-            left_masked = _ABBR_CITY_G_RE.sub(lambda m: m.group(1) + "  ", left_masked)
-            left_masked = _ABBR_LIST_END_RE.sub(lambda m: " " * len(m.group(0)), left_masked)
-            # Strip trailing blockquote / list prefix immediately preceding the quote on its line
-            stripped_tail = re.sub(r"(?:[>\-*•\s]|[*_])+$", "", left_masked)
-            if stripped_tail and (
-                stripped_tail[-1] in (":", "—", "–")
-                or re.search(r"\bследующ\w*$", stripped_tail, re.I | re.U)
-            ):
-                bridge_pos = len(stripped_tail)
-                left_masked = (
-                    left_masked[:bridge_pos]
-                    + left_masked[bridge_pos:].replace("\n", " ").replace("\r", " ")
+            # Build BOTH strict (unmasked) and abbreviation-masked sentence windows (R8-1!).
+            # Also bridge standalone quote signatures below the quote ("— Дима", "— **Дима**",
+            # "(Дима)", or single "- Дима" not followed by another "- " bullet item — R8-4!).
+            left_raw = clean_draft[: qm.start()]
+            right_raw = clean_draft[qm.end() :]
+            matched_sids = {sid for sid, _sname in matched_sources}
+            for mask_abbrs in (False, True):
+                left_s = (
+                    _ABBR_MASK_ALL_RE.sub(lambda m: " " * len(m.group(0)), left_raw)
+                    if mask_abbrs
+                    else left_raw
                 )
-            sent_start = max(
-                left_masked.rfind("\n"),
-                left_masked.rfind("."),
-                left_masked.rfind("!"),
-                left_masked.rfind("?"),
-            )
-            right_slice = clean_draft[qm.end() :]
-            right_masked = _ABBR_ALWAYS_RE.sub(lambda m: " " * len(m.group(0)), right_slice)
-            right_masked = _ABBR_CITY_G_RE.sub(lambda m: m.group(1) + "  ", right_masked)
-            right_masked = _ABBR_LIST_END_RE.sub(lambda m: " " * len(m.group(0)), right_masked)
-            # Bridge newlines for typographic em/en-dash attribution ("«…»\n— Анна", "«…»\n\n—",
-            # "«…»\n> — Анна") OR short ASCII-hyphen signature ("«…»\n- Дима"), while keeping
-            # full bullet sentences ("«…»\n- Дима этого не говорил.") separate (R7-3 fix!).
-            if re.match(
-                r"^[ \t]*(?:\r?\n[ \t]*){1,2}(?:>[ \t]*)?[—–][ \t]*(?:@P\d+|[А-ЯЁA-Z])",
-                right_masked,
-            ) or _ASCII_HYPHEN_ATTR_RE.match(right_masked):
-                # Collapse leading newlines (up to 2) before the attribution line
-                m_nl = re.match(r"^([ \t]*(?:\r?\n[ \t]*){1,2})", right_masked)
-                if m_nl:
-                    span_len = len(m_nl.group(1))
-                    right_masked = (
-                        right_masked[:span_len].replace("\n", " ").replace("\r", " ")
-                        + right_masked[span_len:]
+                # Bridge introducing colon/dash/следующее across newline/blockquote before quote
+                stripped_tail = re.sub(r"(?:[>\-*•\s]|[*_])+$", "", left_s)
+                if stripped_tail and (
+                    stripped_tail[-1] in (":", "—", "–")
+                    or re.search(r"\bследующ\w*$", stripped_tail, re.I | re.U)
+                ):
+                    bridge_pos = len(stripped_tail)
+                    left_s = (
+                        left_s[:bridge_pos]
+                        + left_s[bridge_pos:].replace("\n", " ").replace("\r", " ")
                     )
-            right_cuts = [
-                pos
-                for pos in (
-                    right_masked.find("\n"),
-                    right_masked.find("."),
-                    right_masked.find("!"),
-                    right_masked.find("?"),
+                s_start = max(
+                    left_s.rfind("\n"),
+                    left_s.rfind("."),
+                    left_s.rfind("!"),
+                    left_s.rfind("?"),
                 )
-                if pos != -1
-            ]
-            sent_end = qm.end() + (min(right_cuts) if right_cuts else len(right_slice))
-            surrounding = (
-                clean_draft[sent_start + 1 : qm.start()]
-                + " "
-                + clean_draft[qm.end() : sent_end]
-            )
-            q_pids = _extract_mentioned_pids(surrounding)
-            if q_pids:
-                matched_sids = {sid for sid, _sname in matched_sources}
+
+                right_s = (
+                    _ABBR_MASK_ALL_RE.sub(lambda m: " " * len(m.group(0)), right_raw)
+                    if mask_abbrs
+                    else right_raw
+                )
+                sig_match = _DASH_SIGNATURE_RE.match(right_s) or _PAREN_SIGNATURE_RE.match(
+                    right_s
+                )
+                bridge_right = False
+                if sig_match is not None:
+                    # If ASCII "-", verify next line is NOT another bullet item ("- Дима\n- Иван")
+                    is_ascii_hyphen = (
+                        sig_match.re is _DASH_SIGNATURE_RE and sig_match.group(1) == "-"
+                    )
+                    after_sig = right_s[sig_match.end() :]
+                    if not (is_ascii_hyphen and re.match(r"^[ \t]*-[ \t]+\S", after_sig)):
+                        bridge_right = True
+                if bridge_right:
+                    m_nl = re.match(r"^([ \t]*(?:\r?\n[ \t]*){1,2})", right_s)
+                    if m_nl:
+                        span_len = len(m_nl.group(1))
+                        right_s = (
+                            right_s[:span_len].replace("\n", " ").replace("\r", " ")
+                            + right_s[span_len:]
+                        )
+
+                r_cuts = [
+                    pos
+                    for pos in (
+                        right_s.find("\n"),
+                        right_s.find("."),
+                        right_s.find("!"),
+                        right_s.find("?"),
+                    )
+                    if pos != -1
+                ]
+                s_end = qm.end() + (min(r_cuts) if r_cuts else len(right_raw))
+                win_text = (
+                    clean_draft[s_start + 1 : qm.start()] + " " + clean_draft[qm.end() : s_end]
+                )
+                q_pids = _extract_mentioned_pids(win_text)
+                if not q_pids:
+                    continue
                 if matched_sids == {None}:
                     wrong_pid = next(iter(q_pids))
                     wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
@@ -688,10 +700,11 @@ def verify_draft_against_skeleton(
                             code="unresolved_sender_misattributed",
                             severity="error",
                             detail=mismatch,
-                            witness=surrounding.strip()[:120],
+                            witness=win_text.strip()[:120],
                         )
                     )
-                elif not (q_pids & matched_sids):
+                    break
+                if not (q_pids & matched_sids):
                     wrong_pid = next(iter(q_pids))
                     wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
                     actual_name = matched_sources[0][1]
@@ -705,9 +718,10 @@ def verify_draft_against_skeleton(
                             code="speaker_attribution_mismatch",
                             severity="error",
                             detail=mismatch,
-                            witness=surrounding.strip()[:120],
+                            witness=win_text.strip()[:120],
                         )
                     )
+                    break
         else:
             issues.append(
                 VerificationIssue(
