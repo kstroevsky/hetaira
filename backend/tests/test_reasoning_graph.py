@@ -183,27 +183,34 @@ def test_ambiguous_multi_proposition_endpoints_remain_candidates_without_edges(
 
 
 @pytest.mark.parametrize(
-    ("text", "discourse", "expected_reason"),
+    ("text", "target_text", "discourse", "expected_reason"),
     [
-        ("It did not", {"ANSWERS"}, "discourse_features_insufficient_for_argument_edge"),
         (
-            "A быстрее, B дешевле",
+            "It did not",
+            "Why did Redis cause the outage?",
+            {"ANSWERS"},
+            "discourse_features_insufficient_for_argument_edge",
+        ),
+        (
+            "A is faster, B is cheaper",
+            "Which option should we choose?",
             {"CONTRASTS"},
             "discourse_features_insufficient_for_argument_edge",
         ),
         (
             'Он написал «не согласен», затем ушёл.',
+            "Redis caused the outage",
             {"REJECTS"},
             "discourse_features_insufficient_for_argument_edge",
         ),
     ],
 )
 def test_discourse_or_quoted_cues_cannot_create_argument_edges(
-    text: str, discourse: set[str], expected_reason: str
+    text: str, target_text: str, discourse: set[str], expected_reason: str
 ) -> None:
     relation, reasons, cues = ReasoningGraphService._relation_signal(
         text,
-        "Redis caused the outage",
+        target_text,
         discourse,
         False,
         source_native=True,
