@@ -266,30 +266,33 @@ _EXPLICIT_FROM_IMMEDIATE_RE = re.compile(
 )
 # Shared Unicode dash set across both own-line and same-line quote signatures (R20-4!).
 _QUOTE_DASH_CHARS = "—–―‒−"
-# Strip ALL '*', runs of 2+ '_', and word-edge single '_' while preserving single intraword
-# '_' (e.g. inflected 'Марии_К'), AFTER masking exact bound display names ('Kate__M',
-# 'foo__bar', 'Sam**K', 'Ян_', '_Li', '*Ed*', 'ivan_petrov', 'Пётр_Семёнов') (R22-2!).
+# Strip ONLY word-edge emphasis runs ('__токсичен__', '_агрессивен_', '**Дима**', '__Димы__'),
+# preserving intraword '*', '**', '_', '__' even in partial/inflected mentions ('Sam*K',
+# 'Саши*К', 'Kate__M', 'foo__bar', 'Маши__К', 'Max**Payne' — R23-1!).
 _MD_EMPHASIS_STRIP_RE = re.compile(
-    r"\*+|_{2,}|(?<![^\W_])_|_(?![^\W_])",
+    r"(?<![^\W_])(?<![*_])[*_]+|(?<![*_])[*_]+(?![^\W_])(?![*_])",
     re.U,
 )
 _INITIAL_OR_ELLIPSIS_RE = re.compile(r"\b[А-ЯЁA-Z]\.|\.{2,}", re.U)
 
 
 def _strip_emphasis_preserving_names(text: str, display_names: list[str]) -> str:
-    """Mask bound display names containing '*'/'_', strip Markdown emphasis, restore names."""
+    """Mask bound display names containing '*'/'_' (skipping marker-only names like '__'/'*'),
+    strip word-edge Markdown emphasis, and restore exact display names (R22-2 + R23-1/R23-4!)."""
     if "*" not in text and "_" not in text:
         return text
     placeholders: list[tuple[str, str]] = []
     masked = text
     special_names = sorted(
-        {dn.strip() for dn in display_names if dn and ("*" in dn or "_" in dn)},
+        {
+            dn.strip()
+            for dn in display_names
+            if dn and ("*" in dn or "_" in dn) and re.search(r"[^\W_]", dn, re.U)
+        },
         key=len,
         reverse=True,
     )
     for idx, dn in enumerate(special_names):
-        if not dn:
-            continue
         ph = f"\x00DN{idx}\x00"
         replaced, count = re.subn(re.escape(dn), ph, masked, flags=re.I | re.U)
         if count:
@@ -338,10 +341,23 @@ def _is_cyrillic_genitive_word(word: str) -> bool:
     return any(str(p.tag.POS) == "NOUN" and "gent" in p.tag for p in parses)
 
 
+def _is_cyrillic_dative_only_word(word: str) -> bool:
+    parses = _get_morph().parse(word.casefold())[:4]
+    if not parses:
+        return False
+    top = parses[0].tag
+    return (
+        str(top.POS) == "NOUN"
+        and "datv" in top
+        and not any(str(p.tag.POS) == "NOUN" and "gent" in p.tag for p in parses)
+    )
+
+
 def _is_genitive_owner_token(tok: str) -> bool:
     """Return True iff tok is @P*, a non-declining Latin/nickname token (no Cyrillic, or
-    contains '_'/'*'/digits such as 'Kate', 'John Smith', 'ivan_petrov', 'Sam*K', 'Марии_К'),
-    or a Cyrillic name in genitive case (NEVER dative 'Диме' or nominative 'Дима' — R14-3/R22-1)."""
+    contains '_'/'*'/digits such as 'Kate', 'John Smith', 'ivan_petrov', 'Sam*K', 'Марии_К',
+    excluding unambiguously dative Cyrillic underscore tokens like 'Пётр_Семёнову'), or a
+    Cyrillic name in genitive case (NEVER dative 'Диме' or nominative 'Дима' — R23-3)."""
     if tok.startswith("@P"):
         return True
     if not re.search(r"[А-ЯЁа-яё]", tok):
@@ -350,10 +366,7 @@ def _is_genitive_owner_token(tok: str) -> bool:
         return True
     if "_" in tok:
         cyr_parts = [p for p in tok.split("_") if len(p) >= 2 and re.search(r"[А-ЯЁа-яё]", p)]
-        if any(_is_cyrillic_genitive_word(part) for part in cyr_parts):
-            return True
-        # Underscore nicknames also frequently stay uninflected ("это слова Мария_К")
-        return True
+        return not any(_is_cyrillic_dative_only_word(part) for part in cyr_parts)
     return _is_cyrillic_genitive_word(tok)
 _STANCE_INTRO = r"(?:,\s*(?:однако|напротив|наоборот|кстати),)?\s+"
 _STANCE_PRE_MOD = (
@@ -944,6 +957,31 @@ def verify_draft_against_skeleton(
                         return (tok, pids, clean_lead[after_pos:].lstrip())
                 return None
 
+            def _has_explicit_true_from(
+                after_owner_text: str, sids: set[str | None]
+            ) -> bool:
+                """Return True iff after_owner_text starts with 'от <true sender>' — accepting
+                either capitalized/alias names via _EXPLICIT_FROM_IMMEDIATE_RE OR an exact
+                case-insensitive match to the true sender's bound display name (supporting
+                lowercase handles like 'от ivan_petrov' — R23-2!)."""
+                m_from = _EXPLICIT_FROM_IMMEDIATE_RE.match(after_owner_text)
+                if m_from and (_extract_mentioned_pids(m_from.group(1)) & sids):
+                    return True
+                m_ot = re.match(r"^от[ \t]+", after_owner_text, re.I)
+                if m_ot is not None:
+                    after_ot = after_owner_text[m_ot.end() :]
+                    for sid in sids:
+                        if sid is None:
+                            continue
+                        dn = (pid_to_name.get(sid) or "").strip()
+                        if dn and re.match(
+                            rf"^{re.escape(dn)}(?![А-ЯЁа-яёA-Za-z0-9_])",
+                            after_ot,
+                            re.I | re.U,
+                        ):
+                            return True
+                return False
+
             matched_sids = {sid for sid, _sname in matched_sources}
             q_pids = _extract_mentioned_pids(win_text)
             quote_flagged_mismatch = False
@@ -987,12 +1025,8 @@ def verify_draft_against_skeleton(
                     own_hit = _extract_owner_lead(post_quote_dash_body)
                     if own_hit is not None:
                         _tok, owner_pids, after_owner = own_hit
-                        m_from = _EXPLICIT_FROM_IMMEDIATE_RE.match(after_owner)
-                        has_explicit_true_from = bool(
-                            m_from and (_extract_mentioned_pids(m_from.group(1)) & matched_sids)
-                        )
                         if (
-                            not has_explicit_true_from
+                            not _has_explicit_true_from(after_owner, matched_sids)
                             and owner_pids
                             and not (owner_pids & matched_sids)
                         ):
@@ -1044,14 +1078,9 @@ def verify_draft_against_skeleton(
                             and _PRE_QUOTE_SPEECH_ATTR_RE.search(pre_quote_str)
                             and _SAME_LINE_TRUTHFUL_CONTINUATION_RE.match(after_owner)
                         )
-                        m_from_same = _EXPLICIT_FROM_IMMEDIATE_RE.match(after_owner)
-                        has_explicit_true_from = bool(
-                            m_from_same
-                            and (_extract_mentioned_pids(m_from_same.group(1)) & matched_sids)
-                        )
                         if (
                             not is_truthful_cont
-                            and not has_explicit_true_from
+                            and not _has_explicit_true_from(after_owner, matched_sids)
                             and owner_pids
                             and not (owner_pids & matched_sids)
                         ):
@@ -1276,13 +1305,13 @@ def verify_draft_against_skeleton(
                 )
 
     # 6. Epistemic overclaim, trend reversal (whole + clause + direct denial), and Manski checks
-    # Mask bound display names containing '*'/'_', strip Markdown emphasis from remaining prose
-    # (preserving 'Kate__M', 'foo__bar', 'Sam**K', 'Ян_', '_Li', '*Ed*', 'ivan_petrov',
-    # 'Пётр_Семёнов' while stripping 'агрессив*ен*', '__токсичен__' — R22-2!), and mask
-    # abbreviations, single-letter initials ('Дима К.'), and ellipses before sentence splitting.
-    draft_unquoted_plain = _strip_emphasis_preserving_names(draft_unquoted, all_display_names)
+    # Check overclaim patterns against BOTH name-preserving and fully-stripped prose so intraword
+    # emphasis ('агрессив*ен*', 'токсич**ен**') is always caught while partial/inflected/decorated
+    # names ('Sam*K 🎸', 'Саши*К', 'Kate__M 🌸', 'foo__bar', 'Маши__К') stay matched (R23-1/R23-4!).
+    draft_unquoted_kept = _strip_emphasis_preserving_names(draft_unquoted, all_display_names)
+    draft_unquoted_flat = re.sub(r"[*_]+", "", draft_unquoted)
     for code, pattern in _FORBIDDEN_OVERCLAIM_PATTERNS:
-        hit = pattern.search(draft_unquoted_plain)
+        hit = pattern.search(draft_unquoted_kept) or pattern.search(draft_unquoted_flat)
         if hit:
             policy_violations.append(code)
             issues.append(
@@ -1295,7 +1324,7 @@ def verify_draft_against_skeleton(
             )
     if "gated_composite_overclaim" not in policy_violations:
         masked_for_comp = _ABBR_NEVER_FINAL_RE.sub(
-            lambda m: m.group(0).replace(".", " "), draft_unquoted_plain
+            lambda m: m.group(0).replace(".", " "), draft_unquoted
         )
         masked_for_comp = _ABBR_SENT_END_RE.sub(
             lambda m: m.group(0).replace(".", " "), masked_for_comp
@@ -1306,9 +1335,15 @@ def verify_draft_against_skeleton(
         masked_for_comp = _INITIAL_OR_ELLIPSIS_RE.sub(
             lambda m: m.group(0).replace(".", " "), masked_for_comp
         )
-        for sent_u in _SENTENCE_SPLIT_RE.split(masked_for_comp):
-            comp_hit = _PERSON_COMPOSITE_STEM_RE.search(sent_u)
-            if comp_hit and _extract_mentioned_pids(sent_u):
+        for sent_raw in _SENTENCE_SPLIT_RE.split(masked_for_comp):
+            sent_kept = _strip_emphasis_preserving_names(sent_raw, all_display_names)
+            sent_flat = re.sub(r"[*_]+", "", sent_raw)
+            comp_hit = _PERSON_COMPOSITE_STEM_RE.search(sent_kept) or (
+                _PERSON_COMPOSITE_STEM_RE.search(sent_flat)
+            )
+            if comp_hit and (
+                _extract_mentioned_pids(sent_raw) | _extract_mentioned_pids(sent_kept)
+            ):
                 policy_violations.append("gated_composite_overclaim")
                 issues.append(
                     VerificationIssue(
