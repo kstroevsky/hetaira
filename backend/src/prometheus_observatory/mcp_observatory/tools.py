@@ -441,15 +441,18 @@ class ObservatoryToolbox:
         if record_as_last_skeleton:
             self.state.bind_dossier(skeleton, is_analytical=True)
             self.last_skeleton = skeleton
-        elif tool_name != "read_and_check" or skeleton.epistemic_level in (
-            "L0_SOURCE",
-            "L1_OBSERVATION",
-            "L2_MEASUREMENT",
-        ):
+        elif (
+            tool_name != "read_and_check"
+            or skeleton.epistemic_level
+            in (
+                "L0_SOURCE",
+                "L1_OBSERVATION",
+                "L2_MEASUREMENT",
+            )
+        ) and skeleton.title != "Детерминированная проверка утверждения":
             # Bind immutable @D* for explicit inspection without clobbering the latest
             # analytical dossier (preserves observed_change_sign & Manski guards — R3-1!).
-            if skeleton.title != "Детерминированная проверка утверждения":
-                self.state.bind_dossier(skeleton, is_analytical=False)
+            self.state.bind_dossier(skeleton, is_analytical=False)
         packed = pack_dossier(
             skeleton,
             budget_tokens=self.profile_config.default_budget_tokens,
