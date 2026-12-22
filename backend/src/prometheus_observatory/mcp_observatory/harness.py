@@ -246,23 +246,23 @@ _TIME_EXTRACT_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
-# Strip topic phrases ("про 2000 источников", "про выборы 2018 года",
-# "про бюджет прошлого года", "про изменения в 2018 году") before looking for a
-# secondary temporal year qualifier elsewhere in the question (R7-4 + R8-2!).
-_TOPIC_CLAUSE_BEFORE_YEAR_RE = re.compile(
-    r"\bпро\s+(?:[а-яёa-z0-9-]+\s+){0,3}"
-    r"(?:(?:в\s+)?(?:20\d{2}|19\d{2})(?:\s+год\w*|\s+г\.)?|(?:поза)?прошл\w*\s+год\w*|"
-    r"(?:20\d{2}|19\d{2})\s+[а-яё]{4,})\b",
-    re.I | re.U,
+# Counted-noun / non-year guard so bare 4-digit numbers ("за 2000 рублей", "в 2000 анкет",
+# "2000 сообщений", "версии (2048)", "про 2000 источников") are NEVER misread as calendar years,
+# while genuine Russian year qualifiers ("про калибровку в 2024 году", "в 2024 г.", "в 2024",
+# "в 2024-м", "(2024)", ", 2024", "за прошлый год", "прошлым годом") ARE kept (R8-2, R9-1, R9-4).
+_COUNTED_UNIT_FOLLOW = (
+    r"(?!\s+(?:рубл\w*|доллар\w*|евро\b|анкет\w*|источник\w*|сообщени\w*|реплик\w*|"
+    r"человек\w*|участник\w*|раз\w*|штук\w*|процент\w*|дн\w*|недел\w*|месяц\w*|"
+    r"балл\w*|очк\w*|строк\w*|слов\w*|страниц\w*|тыс\w*|млн\b))"
 )
-# Match ALL explicit Russian temporal year expressions ("в 2024 г.", "в 2024", "в 2024-м",
-# "в 2024-м году", "Год 2024:", "(2024)", ", 2024", "весь 2024-й", "за прошлый год",
-# "прошлым годом", "в прошлом году", "в позапрошлом году") without grabbing plain counts!
+_REALISTIC_YEAR = r"(?:199\d|20[0-3]\d)"
 _SECONDARY_EXPLICIT_YEAR_RE = re.compile(
     r"(?:"
-    r"\b(?:в|за|весь|год)\s+(20\d{2}|19\d{2})(?:-[мй])?(?:\s+год\w*|\s+г\.)?\b|"
-    r"\(\s*(20\d{2}|19\d{2})\s*\)|"
-    r",\s*(20\d{2}|19\d{2})(?:-[мй])?\b"
+    rf"\b(?:в|за|весь|год)\s+({_REALISTIC_YEAR})(?:-[мй])(?:\s+год\w*)?\b|"
+    rf"\b(?:в|за|весь|год)\s+({_REALISTIC_YEAR})(?:\s+год(?:у|а|ом|е)?|\s+г\.)\b|"
+    rf"\b(?:в|за|весь|год)\s+({_REALISTIC_YEAR})\b{_COUNTED_UNIT_FOLLOW}|"
+    rf"(?<!верси[яиюе]\s)(?<!версий\s)(?<!модел[ьи]\s)(?<!кода\s)\(\s*({_REALISTIC_YEAR})\s*\)|"
+    rf",\s*({_REALISTIC_YEAR})(?:-[мй])?\b{_COUNTED_UNIT_FOLLOW}"
     r")",
     re.I | re.U,
 )
@@ -281,12 +281,11 @@ def _extract_time_expr(question: str) -> str | None:
         if m:
             expr = m.group(1).strip()
             # When a named-month sub-period (idx == 3) has no year attached inside the match,
-            # inspect the question OUTSIDE "про <topic>..." clauses for explicit/relative years
-            # ("в 2024 г.", "(2024)", ", 2024", "за прошлый год", "прошлым годом") (R6-3 + R8-2!).
+            # look in the remaining question for explicit/relative temporal years WITHOUT
+            # dropping "про <topic> в 2024 году" and WITHOUT hijacking counts/genitive topics
+            # ("выборы 2018 года", "бюджет прошлого года", "за 2000 рублей") (R8-2, R9-1, R9-4!).
             if idx == 3 and not _HAS_YEAR_IN_EXPR_RE.search(expr):
-                # Remove the matched sub-period and any "про <topic>..." clauses first
                 remainder = question[: m.start()] + " " + question[m.end() :]
-                remainder = _TOPIC_CLAUSE_BEFORE_YEAR_RE.sub(" ", remainder)
                 ym_exp = _SECONDARY_EXPLICIT_YEAR_RE.search(remainder)
                 if ym_exp:
                     yr_str = next(g for g in ym_exp.groups() if g is not None)
