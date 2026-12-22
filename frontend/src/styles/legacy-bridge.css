@@ -26,8 +26,6 @@
 }
 
 .portrait-panel,
-.portrait-card,
-.portrait-coverage-strip,
 .group-portrait-panel,
 .participant-portrait-panel,
 .shared-interpretation-card,
@@ -38,7 +36,6 @@
 .saved-card,
 .workbench-card,
 .preflight-card,
-.account-links-card,
 .account-links-panel,
 .unresolved-reviewer-card,
 .thread-suggestions-card,
@@ -53,7 +50,6 @@
 .linguistic-source,
 .graph-section,
 .graph-run-card,
-.manual-pair-picker,
 .empty-workspace-card {
   background: var(--surface) !important;
   color: var(--ink) !important;
@@ -65,8 +61,6 @@
   min-width: 0;
 }
 
-.portrait-card h3,
-.portrait-card h4,
 .portrait-panel h2,
 .portrait-panel h3,
 .observatory-panel h2,
@@ -84,10 +78,6 @@
 
 /* Responsive overflow guards on legacy containers */
 .portrait-panel,
-.portrait-card,
-.portrait-two-col,
-.portrait-coverage-strip,
-.lens-switcher,
 .shared-section-header,
 .scope-bar-left,
 .scope-breadcrumbs {
@@ -95,15 +85,10 @@
   max-width: 100%;
 }
 
-.lens-switcher {
-  flex-wrap: wrap;
-}
-
 @media (max-width: 960px) {
   .overview-with-findings {
     padding: 14px 12px 32px;
   }
-  .portrait-two-col,
   .investigations-page {
     grid-template-columns: minmax(0, 1fr) !important;
   }
@@ -243,20 +228,14 @@ dialog.composer-dialog,
 :root[data-theme='dark'] .kpi-card,
 :root[data-theme='dark'] .metric-card,
 :root[data-theme='dark'] .stat-card,
-:root[data-theme='dark'] .portrait-stat,
-:root[data-theme='dark'] .portrait-turn-snippet,
-:root[data-theme='dark'] .idea-counter,
 :root[data-theme='dark'] .slice-column,
 :root[data-theme='dark'] .saved-inv-item,
-:root[data-theme='dark'] .participant-pick-btn,
 :root[data-theme='dark'] .atlas-episode-row,
-:root[data-theme='dark'] .idea-episode-block,
 :root[data-theme='dark'] .graph-edge,
 :root[data-theme='dark'] .graph-message,
 :root[data-theme='dark'] .linguistic-message-list button,
 :root[data-theme='dark'] .token-table > div,
 :root[data-theme='dark'] .lead-card,
-:root[data-theme='dark'] .comparison-block,
 :root[data-theme='dark'] .search-filters-bar,
 :root[data-theme='dark'] .semantic-search-bar,
 :root[data-theme='dark'] .semantic-hit-card,
@@ -265,22 +244,18 @@ dialog.composer-dialog,
 :root[data-theme='dark'] .message-row.selected,
 :root[data-theme='dark'] .source-turn.anchor,
 :root[data-theme='dark'] .metric-tip-popover,
-:root[data-theme='dark'] .cluster-mode-bar,
 :root[data-theme='dark'] .annotation-desk,
 :root[data-theme='dark'] .unit-queue,
 :root[data-theme='dark'] .reference-blind-preview,
 :root[data-theme='dark'] .capability-card,
-:root[data-theme='dark'] .artifact-details,
-:root[data-theme='dark'] .alignment-separation-box,
-:root[data-theme='dark'] .atlas-baseline-box {
+:root[data-theme='dark'] .artifact-details {
   background: var(--sunk) !important;
   border-color: var(--line) !important;
   color: var(--ink) !important;
 }
 
 :root[data-theme='dark'] .recalc-banner,
-:root[data-theme='dark'] .recalc-banner.stale,
-:root[data-theme='dark'] .portrait-warn-badge {
+:root[data-theme='dark'] .recalc-banner.stale {
   background: var(--warn-w) !important;
   border-color: var(--warn-l) !important;
   color: var(--warn) !important;
@@ -317,7 +292,6 @@ dialog.composer-dialog,
 }
 
 :root[data-theme='dark'] a,
-:root[data-theme='dark'] .link-inline,
-:root[data-theme='dark'] .table-name-link {
+:root[data-theme='dark'] .link-inline {
   color: var(--accent-2);
 }
