@@ -586,21 +586,28 @@ def verify_draft_against_skeleton(
         ]
         if matched_sources:
             verified_quote_spans.append((qm.start(), qm.end()))
-            # Find surrounding sentence window ignoring abbreviations ("т.е.", "т.д.", "г.")
-            # and crossing colon/dash line breaks ("Анна написала:\n«…»") (R4-7 fix!).
-            left_slice = clean_draft[: qm.start()]
-            # Mask common Russian single-letter/short abbreviations so their periods don't cut
-            left_masked = re.sub(
-                r"\b(?:т\.е\.|т\.д\.|т\.п\.|и\s+др\.|см\.|г\.|гг\.|п\.п\.|[а-яё]\.[а-яё]\.)",
-                lambda m: " " * len(m.group(0)),
-                left_slice,
-                flags=re.I | re.U,
+            # Find surrounding sentence window:
+            # 1) Mask inline abbreviations ("т.е.", "напр.", "т.д.") ONLY when NOT followed by
+            #    whitespace + uppercase letter (preserving real sentence breaks like
+            #    "Дима спорил и т.д. Анна написала: «…»" — R5-4 fix!).
+            # 2) Bridge introducing newlines/blockquotes ("Анна написала:\n> «…»", "**Анна:**\n«…»",
+            #    "Анна написала следующее\n«…»") and trailing em-dash attribution ("«…»\n— Анна").
+            _abbr_inline_re = re.compile(
+                r"\b(?i:т\.е\.|т\.д\.|т\.п\.|и\s+др\.|напр\.|см\.|г\.|гг\.|п\.п\.|"
+                r"[а-яё]\.[а-яё]\.)(?!\s+[А-ЯЁA-Z])",
+                re.U,
             )
-            # If the quote is introduced by ":" / "—" / "–" before a newline, bridge that newline
-            trimmed_left = left_masked.rstrip(" \t\r\n")
-            if trimmed_left and trimmed_left[-1] in (":", "—", "–"):
-                # Allow bridging the introducing newline immediately before the quote
-                bridge_pos = len(trimmed_left)
+            left_slice = clean_draft[: qm.start()]
+            left_masked = _abbr_inline_re.sub(
+                lambda m: " " * len(m.group(0)), left_slice
+            )
+            # Strip trailing blockquote / list prefix immediately preceding the quote on its line
+            stripped_tail = re.sub(r"(?:[>\-*•\s]|[*_])+$", "", left_masked)
+            if stripped_tail and (
+                stripped_tail[-1] in (":", "—", "–")
+                or re.search(r"\bследующ\w*$", stripped_tail, re.I | re.U)
+            ):
+                bridge_pos = len(stripped_tail)
                 left_masked = (
                     left_masked[:bridge_pos]
                     + left_masked[bridge_pos:].replace("\n", " ").replace("\r", " ")
@@ -612,12 +619,16 @@ def verify_draft_against_skeleton(
                 left_masked.rfind("?"),
             )
             right_slice = clean_draft[qm.end() :]
-            right_masked = re.sub(
-                r"\b(?:т\.е\.|т\.д\.|т\.п\.|и\s+др\.|см\.|г\.|гг\.|п\.п\.|[а-яё]\.[а-яё]\.)",
-                lambda m: " " * len(m.group(0)),
-                right_slice,
-                flags=re.I | re.U,
+            right_masked = _abbr_inline_re.sub(
+                lambda m: " " * len(m.group(0)), right_slice
             )
+            # Bridge single newline when immediately followed by em-dash attribution ("«…»\n— Анна")
+            if re.match(r"^[ \t]*\r?\n[ \t]*[—–\-][ \t]*[А-ЯЁA-Z]", right_masked):
+                nl_pos = right_masked.find("\n")
+                if nl_pos != -1:
+                    right_masked = (
+                        right_masked[:nl_pos] + " " + right_masked[nl_pos + 1 :]
+                    )
             right_cuts = [
                 pos
                 for pos in (

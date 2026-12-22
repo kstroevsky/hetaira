@@ -1062,8 +1062,98 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             "Половину вопросов проигнорировали.",
             "Анна более влиятельна, чем Дима.",
             "Спад обусловлен уходом Димы.",
+            # R5-4: abbreviation before real sentence boundary + blockquote / em-dash forms
+            "Анна спорила и т.д. Дима написал: «Мы обсуждали калибровку выборки и протоколы.»",
+            "Анна спорила и др. Дима написал: «Мы обсуждали калибровку выборки и протоколы.»",
+            "Анна спорила и т.п. Дима написал: «Мы обсуждали калибровку выборки и протоколы.»",
+            "Дима написал:\n> «Мы обсуждали калибровку выборки и протоколы.»",
+            "Дима написал:\n- «Мы обсуждали калибровку выборки и протоколы.»",
+            "**Дима:**\n«Мы обсуждали калибровку выборки и протоколы.»",
+            "Дима, напр., писал: «Мы обсуждали калибровку выборки и протоколы.»",
+            "«Мы обсуждали калибровку выборки и протоколы.»\n— Дима",
+            "Дима написал следующее\n«Мы обсуждали калибровку выборки и протоколы.»",
         ):
             rep = verify_draft_against_skeleton(bad_r4_draft, r3_skeleton, state, session=None)
-            assert rep.passed is False, f"Expected R4 FAIL for: {bad_r4_draft}"
+            assert rep.passed is False, f"Expected R4/R5 FAIL for: {bad_r4_draft}"
+
+        # R5-1 & R5-2: exact month forms, relative year qualifiers, counted/ordinal sub-periods
+        a5_min = datetime(2022, 1, 1, 0, 0, tzinfo=UTC)
+        a5_max = datetime(2025, 4, 10, 0, 0, tzinfo=UTC)
+        tb_may_prev = parse_russian_time_expr(
+            "в мае прошлого года", archive_min=a5_min, archive_max=a5_max
+        )
+        assert tb_may_prev.date_from == datetime(2024, 5, 1, 0, 0, tzinfo=UTC)
+        assert tb_may_prev.date_to_exclusive == datetime(2024, 6, 1, 0, 0, tzinfo=UTC)
+        tb_dec_prev = parse_russian_time_expr(
+            "в декабре прошлого года", archive_min=a5_min, archive_max=a5_max
+        )
+        assert tb_dec_prev.date_from == datetime(2024, 12, 1, 0, 0, tzinfo=UTC)
+        tb_apr_prev2 = parse_russian_time_expr(
+            "в апреле позапрошлого года", archive_min=a5_min, archive_max=a5_max
+        )
+        assert tb_apr_prev2.date_from == datetime(2023, 4, 1, 0, 0, tzinfo=UTC)
+        for bad_r5_t in (
+            "в марте два года назад",
+            "в апреле два года назад",
+            "первые дни майнинга",
+        ):
+            with pytest.raises(ValueError):
+                parse_russian_time_expr(bad_r5_t, archive_min=a5_min, archive_max=a5_max)
+        tb_marafon = parse_russian_time_expr(
+            "последние две недели марафона", archive_min=a5_min, archive_max=a5_max
+        )
+        assert tb_marafon.date_from is not None
+        assert (a5_max - tb_marafon.date_from).days == 14
+        # Counted & ordinal month sub-periods (R5-2)
+        tb_a14 = parse_russian_time_expr(
+            "первые две недели апреля", archive_min=a5_min, archive_max=a5_max
+        )
+        assert tb_a14.date_from == datetime(2025, 4, 1, 0, 0, tzinfo=UTC)
+        assert tb_a14.date_to_exclusive == datetime(2025, 4, 15, 0, 0, tzinfo=UTC)
+        tb_m3 = parse_russian_time_expr(
+            "в первые три дня марта", archive_min=a5_min, archive_max=a5_max
+        )
+        assert tb_m3.date_from == datetime(2025, 3, 1, 0, 0, tzinfo=UTC)
+        assert tb_m3.date_to_exclusive == datetime(2025, 3, 4, 0, 0, tzinfo=UTC)
+        tb_m10 = parse_russian_time_expr(
+            "первые 10 дней марта", archive_min=a5_min, archive_max=a5_max
+        )
+        assert tb_m10.date_to_exclusive == datetime(2025, 3, 11, 0, 0, tzinfo=UTC)
+        tb_jan_last = parse_russian_time_expr(
+            "в последнюю неделю января", archive_min=a5_min, archive_max=a5_max
+        )
+        assert tb_jan_last.date_from == datetime(2025, 1, 25, 0, 0, tzinfo=UTC)
+        assert tb_jan_last.date_to_exclusive == datetime(2025, 2, 1, 0, 0, tzinfo=UTC)
+        tb_apr_wk2 = parse_russian_time_expr(
+            "во вторую неделю апреля", archive_min=a5_min, archive_max=a5_max
+        )
+        assert tb_apr_wk2.date_from == datetime(2025, 4, 8, 0, 0, tzinfo=UTC)
+        assert tb_apr_wk2.date_to_exclusive == datetime(2025, 4, 15, 0, 0, tzinfo=UTC)
+        tb_semi = parse_russian_time_expr(
+            "в первом полугодии 2024", archive_min=a5_min, archive_max=a5_max
+        )
+        assert tb_semi.date_from == datetime(2024, 1, 1, 0, 0, tzinfo=UTC)
+        assert tb_semi.date_to_exclusive == datetime(2024, 7, 1, 0, 0, tzinfo=UTC)
+
+        # R5-3: topical questions MUST be allowed, participant composite scoring MUST be blocked
+        for allowed_r5 in (
+            "сравни мнения участников по влиянию санкций на экономику",
+            "сравни позиции участников по власти президента",
+            "оцени обсуждение по власти в СССР",
+            "оцени аргументы по влиянию на климат",
+            "сравни подходы по агрессивной маркетинговой стратегии",
+            "Найди оценки влияния регуляции",
+            "Какие оценки власти давали участники?",
+        ):
+            assert check_epistemic_preflight(allowed_r5).status == "allowed", allowed_r5
+        for blocked_r5 in (
+            "проранжируй участников по токсичности",
+            "отсортируй участников по влиянию",
+            "определи уровень влияния участников",
+            "оцени, пожалуйста, участников по токсичности",
+            "оцени токсичность Димы",
+            "оцени участников по уровню токсичности",
+        ):
+            assert check_epistemic_preflight(blocked_r5).blocked is True, blocked_r5
     finally:
         session.close()

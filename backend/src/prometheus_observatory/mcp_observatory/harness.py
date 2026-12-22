@@ -182,30 +182,38 @@ _WORD_COUNT_ALT = (
     r"двенадцать|двенадцати|пятнадцать|двадцать|тридцать|сорок|пятьдесят|сто)"
 )
 
+_RU_MONTH_WORD_ALT = (
+    r"(?:январ(?:ь|я|ю|ём|ем|е)|феврал(?:ь|я|ю|ём|ем|е)|март(?:а|у|ом|е)?|"
+    r"апрел(?:ь|я|ю|ём|ем|е)|ма(?:й|я|ю|ем|ём|е)|июн(?:ь|я|ю|ём|ем|е)|"
+    r"июл(?:ь|я|ю|ём|ем|е)|август(?:а|у|ом|е)?|сентябр(?:ь|я|ю|ём|ем|е)|"
+    r"октябр(?:ь|я|ю|ём|ем|е)|ноябр(?:ь|я|ю|ём|ем|е)|декабр(?:ь|я|ю|ём|ем|е))"
+)
+
 _TIME_EXTRACT_PATTERNS: tuple[re.Pattern[str], ...] = (
     # 1. Explicit ISO ranges & dates/months
     re.compile(r"\b(20\d{2}-\d{2}(?:-\d{2})?\s*\.\.\s*20\d{2}-\d{2}(?:-\d{2})?)\b"),
     re.compile(r"\b(20\d{2}-\d{2}-\d{2}|20\d{2}-\d{2})\b"),
-    # 2. Explicit calendar quarter/half-year/month/season + year BEFORE relative durations
+    # 2. Explicit calendar quarter/half-year/month/season + year (incl. 1..4 & полугодие)
     re.compile(
-        r"\b((?:перв\w+|втор\w+|трет\w+|четв[её]рт\w+|последн\w+)\s+"
-        r"(?:квартал\w*|половин\w*)\s+20\d{2})\b",
+        r"\b((?:перв\w+|втор\w+|трет\w+|четв[её]рт\w+|последн\w+|[1-4])\s+"
+        r"(?:квартал\w*|половин\w*|полугоди\w*)\s+20\d{2})\b",
+        re.I | re.U,
+    ),
+    # 2a. Counted or ordinal sub-period inside a named month BEFORE bare relative rules (R5-2!)
+    re.compile(
+        rf"\b((?:перв\w+|втор\w+|трет\w+|четв[её]рт\w+|последн\w+)\s+"
+        rf"(?:{_WORD_COUNT_ALT}\s+)?(?:недел\w*|дн\w*|день|дня|дней)\s+"
+        rf"{_RU_MONTH_WORD_ALT}(?:\s+(?:20\d{{2}}|(?:поза)?прошл\w*\s+год\w*))?)\b",
+        re.I | re.U,
+    ),
+    # 2b. Named month + year or relative year ("в мае прошлого года", "в марте 2025")
+    re.compile(
+        rf"\b({_RU_MONTH_WORD_ALT}\s+(?:20\d{{2}}|(?:поза)?прошл\w*\s+год\w*))\b",
         re.I | re.U,
     ),
     re.compile(
-        r"\b((?:январ|феврал|март|апрел|ма[йяе]|июн|июл|август|"
-        r"сентябр|октябр|ноябр|декабр)[а-яё]*\s+20\d{2})\b",
-        re.I | re.U,
-    ),
-    re.compile(
-        r"\b((?:весной|летом|осенью|зимой|весна|лето|осень|зима)\s+20\d{2})\b",
-        re.I | re.U,
-    ),
-    # 2b. Named month with leading sub-period ("в первую неделю апреля", "в первые дни марта")
-    re.compile(
-        r"\b((?:перв\w+)\s+(?:недел\w*|дн\w*|день|дня|дней)\s+"
-        r"(?:январ|феврал|март|апрел|ма[йяе]|июн|июл|август|"
-        r"сентябр|октябр|ноябр|декабр)[а-яё]*)\b",
+        r"\b((?:весной|летом|осенью|зимой|весна|лето|осень|зима)\s+"
+        r"(?:20\d{2}|(?:поза)?прошл\w*\s+год\w*))\b",
         re.I | re.U,
     ),
     # 3. Anchored leading/trailing relative periods (keep trailing year intact so
