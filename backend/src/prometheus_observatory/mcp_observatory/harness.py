@@ -302,10 +302,18 @@ def _has_plur_count_case(raw_word: str, *, pos: str) -> bool:
         return False
     if "Name" in top or "Surn" in top:
         return False
-    # Reject capitalized proper names / animate Fixd words like "Майя" while keeping
-    # capitalized inanimate counts like "Новых сообщениях" or "ЧАТАХ" (R14-1 + R15-5!).
+    # Reject Title-Case proper nouns (names like 'Максим'/'Майя' and plural places like
+    # 'Штатах'/'Нидерландах') and capitalized animate/Name/Surn/Geox words, while keeping
+    # ALL-CAPS inanimate counts ('ЧАТАХ') and capitalized adj+noun ('Новых сообщениях')
+    # (R14-1 + R15-5 + R16-7!).
+    is_title_case = raw_word[0].isupper() and len(raw_word) >= 2 and raw_word[1:].islower()
+    if pos == "NOUN" and is_title_case:
+        return False
     if raw_word[0].isupper() and (
-        "anim" in top or any("Name" in p.tag or "Surn" in p.tag for p in parses[:4])
+        "anim" in top
+        or any(
+            "Name" in p.tag or "Surn" in p.tag or "Geox" in p.tag for p in parses[:4]
+        )
     ):
         return False
     return any(

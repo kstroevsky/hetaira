@@ -110,7 +110,7 @@ _FORBIDDEN_OVERCLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"убеждающ\w*|манипулятивн\w*)|"
             r"(?:влиятельнее|токсичнее|убедительнее|авторитетнее|агрессивнее)\s+"
             r"(?:всех|остальных|других|"
-            r"(?!прежн\w*\b|раньше\b|теперь\b|сейчас\b|после\b|при\b|для\b|без\b)[а-яёa-z]{3,})|"
+            r"(?!(?:прежн\w*|раньше)[ \t]*(?=[.!?…\r\n]|$))[а-яёa-z]{3,})|"
             r"всех\s+(?:влиятельнее|токсичнее|убедительнее|авторитетнее|агрессивнее)|"
             r"по\s+(?:убывани\w*|возрастани\w*)\s+"
             r"(?:влиян\w*|токсичност\w*|токсик\w*|власт\w*|убедительност\w*|агрессивност\w*)|"
@@ -231,22 +231,22 @@ _STANCE_SUBJ_CAP = (
     r"[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]*(?:\s+[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]*)?)"
 )
 _POST_QUOTE_OWNER_LEAD_RE = re.compile(
-    r"^(?:(?:а|но|однако|и)\s+)?(?:(?:это|вот|эт(?:у|а|от|и))\s+)?(?:"
+    r"^(?:(?:а|но|однако|и)\s+)?(?:(?:это|вот|эт(?:у|а|от|и))\s+)?(?:[а-яё]+\s+)?"
+    r"(?:"
     r"мысл(?:ь|и)|слова|слово|тезис(?:ы)?|реплик(?:а|у|и)|цитат(?:а|у|ы)|"
     r"мнени(?:е|я)|позици(?:я|ю|и)|иде(?:я|ю|и)|высказывани(?:е|я)|"
     r"пост(?:ы)?|сообщени(?:е|я)|фраз(?:а|у|ы)|комментари(?:й|и)|ответ(?:ы)?"
     r")\s+(@P\d+|[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]+)",
     re.I | re.U,
 )
-# Tight same-line attribution copula right after a quote ("Q, — это слова Димы, ...",
-# "Q. — Это слова Димы, ...", "Q - это точные слова Димы, ..."): drops reaction heads
-# (ответ/комментарий/сообщение) and requires boundary punctuation after the owner name
-# so truthful continuations ("Анна написала: Q — ответ Димы не заставил...") pass (R15-2 + R15-4!).
-_SAME_LINE_OWNER_LEAD_RE = re.compile(
-    r"^(?:это|вот)\s+(?:[а-яё]+\s+)?(?:"
-    r"слова|слово|цитат(?:а|у|ы)|реплик(?:а|у|и)|мысл(?:ь|и)|тезис(?:ы)?|"
-    r"мнени(?:е|я)|позици(?:я|ю|и)|высказывани(?:е|я)|фраз(?:а|у|ы)"
-    r")\s+(@P\d+|[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]+)(?=[.,!?;:\r\n]|$)",
+# Closed set of truthful same-line continuation predicates after a quote that is ALREADY
+# attributed to the true sender ("Анна написала: Q — ответ Димы не заставил себя ждать.")
+# (R15-2 + R16-1 fail-closed contract: everything else on a same-line dash defaults to attribution).
+_SAME_LINE_TRUTHFUL_CONTINUATION_RE = re.compile(
+    r"^(?:не\s+заставил\w*|появил\w*|после\s+этого\s+не\b|"
+    r"по\s+этому\s+поводу\s+был\w*|это\s+не\s+изменил\w*|"
+    r"он[аи]?\s+процитировал\w*|(?:её|ее|его|их)\s+не\s+убедил\w*|"
+    r"на\s+(?:её|ее|его)\s+вопрос\b)",
     re.I | re.U,
 )
 
@@ -819,6 +819,7 @@ def verify_draft_against_skeleton(
             )
             matched_sids = {sid for sid, _sname in matched_sources}
             q_pids = _extract_mentioned_pids(win_text)
+            quote_flagged_mismatch = False
             if q_pids:
                 if matched_sids == {None}:
                     wrong_pid = next(iter(q_pids))
@@ -828,6 +829,7 @@ def verify_draft_against_skeleton(
                         f"but draft attributes it to '{wrong_name}'"
                     )
                     speaker_mismatches.append(mismatch)
+                    quote_flagged_mismatch = True
                     issues.append(
                         VerificationIssue(
                             code="unresolved_sender_misattributed",
@@ -845,6 +847,7 @@ def verify_draft_against_skeleton(
                         f"actual sender: '{actual_name}'"
                     )
                     speaker_mismatches.append(mismatch)
+                    quote_flagged_mismatch = True
                     issues.append(
                         VerificationIssue(
                             code="speaker_attribution_mismatch",
@@ -875,6 +878,7 @@ def verify_draft_against_skeleton(
                                 f"actual sender: '{actual_name}'"
                             )
                             speaker_mismatches.append(mismatch)
+                            quote_flagged_mismatch = True
                             issues.append(
                                 VerificationIssue(
                                     code="speaker_attribution_mismatch",
@@ -883,19 +887,41 @@ def verify_draft_against_skeleton(
                                     witness=win_text.strip()[:120],
                                 )
                             )
-            # Independent check for immediate same-line copula attribution even after
-            # quote-closing punctuation ("Q, — это слова Димы, ...", "Q. — Это слова Димы, ...",
-            # "Q - это точные слова Димы, ...") (R15-2 + R15-4!).
-            if matched_sids != {None} and not post_quote_dash_body:
+            # Fail-closed same-line dash owner attribution check (R16-1 + R16-8!):
+            # Uses the full _POST_QUOTE_OWNER_LEAD_RE (optional это|вот, optional adj,
+            # no terminal punctuation requirement) after "[.,]? [—–-]". Exempts ONLY closed
+            # truthful continuations when pre-quote text already names the true sender.
+            if (
+                not quote_flagged_mismatch
+                and matched_sids != {None}
+                and not post_quote_dash_body
+            ):
                 m_same_dash = re.match(
                     r"^[ \t]*[.,]?[ \t]*(?:[—–]|-)[ \t]*([^\r\n]+)", right_raw
                 )
                 if m_same_dash is not None:
                     same_body = m_same_dash.group(1).strip()
-                    pm_same = _SAME_LINE_OWNER_LEAD_RE.match(same_body)
+                    pm_same = _POST_QUOTE_OWNER_LEAD_RE.match(same_body)
                     if pm_same is not None and _is_genitive_owner_token(pm_same.group(1)):
+                        after_owner = same_body[pm_same.end() :].lstrip()
+                        pre_quote_pids = _extract_mentioned_pids(
+                            clean_draft[s_start + 1 : qm.start()]
+                        )
+                        is_truthful_cont = bool(
+                            (pre_quote_pids & matched_sids)
+                            and _SAME_LINE_TRUTHFUL_CONTINUATION_RE.match(after_owner)
+                        )
+                        has_explicit_true_from = bool(
+                            re.match(r"^от[ \t]+", after_owner, re.I)
+                            and (_extract_mentioned_pids(after_owner) & matched_sids)
+                        )
                         owner_pids = _extract_mentioned_pids(pm_same.group(1))
-                        if owner_pids and not (owner_pids & matched_sids):
+                        if (
+                            not is_truthful_cont
+                            and not has_explicit_true_from
+                            and owner_pids
+                            and not (owner_pids & matched_sids)
+                        ):
                             wrong_pid = next(iter(owner_pids))
                             wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
                             actual_name = matched_sources[0][1]

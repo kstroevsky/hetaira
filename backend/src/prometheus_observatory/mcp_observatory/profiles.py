@@ -249,22 +249,7 @@ _NON_PERSON_METRIC_OBJ = (
     r"регуляц\w*\b|санкц\w*\b|отход\w*\b|маркетинг\w*\b|стратег\w*\b|"
     r"экономик\w*\b|климат\w*\b|президент\w*\b|кофеин\w*\b|пластик\w*\b)"
 )
-# Keep ALL community-climate phrasings blocked ("климат чата/беседы/клуба/канала/сообщества")
-_COMMUNITY_CLI_FOLLOW = (
-    r"(?:(?:в|внутри)\s+)?(?:наш\w*\s+|эт\w*\s+|всего\s+|всей\s+)?"
-    r"(?:чат\w*|групп\w*|сообществ\w*|коллектив\w*|бесед\w*|клуб\w*|канал\w*)"
-)
-# Topical complements ONLY on verb-based discourse comparisons (never disabling explicit
-# "рейтинг/топ участников по влиянию/токсичности"!).
-_NOT_TOPICAL_SUBJECT = (
-    rf"(?!\s+(?:на\s+(?:климат\b(?!\s+{_COMMUNITY_CLI_FOLLOW})|"
-    r"экономик\w*|рек\w*|рын\w*|рубл\w*|мозг\w*|ценообразован\w*|центробанк\w*|"
-    r"(?:цены|цен|ценам|ценами|ценах)\b)|"
-    r"в\s+(?:ссср|росси\w*|экономик\w*)\b|"
-    r"президент\w*\b|санкц\w*\b|регуляц\w*\b|отход\w*\b|пластик\w*\b|"
-    r"маркетинг\w*\b|стратег\w*\b|государств\w*\b|правительств\w*\b|кофеин\w*\b))"
-)
-# Case-sensitive structural topical discourse filter (R8-3 + R9-5 + R10-1 + R11-4 + R11-6!):
+# Case-sensitive structural topical discourse filter (R8-3..R16-6):
 # Evaluates the FULL clause complement after "по <metric>" up to sentence/clause boundaries:
 # - NEVER exempts when ANY person/community/audience/pronoun word ("участник*", "каждого", "всех",
 #   "друг на друга", "чат*", "групп*", "читател*", "аудитор*", "коллег*", "нас/них", "@P*"),
@@ -309,8 +294,11 @@ _COMPLEMENT_PERSON_OR_COMMUNITY_RE = re.compile(
     r"канал(?:а|у|ом|е|ы|ов|ам|ами|ах)?|сообществ\w*|коллектив\w*|"
     r"форум\w*|тред\w*|ветк\w*|переписк\w*|"
     r"в\s+(?:компани\w*|организац\w*|офис\w*|отдел(?:а|у|ом|е|ы|ов|ам|ами|ах)?|"
-    r"баллах|процентах|лицах|споре|виде\s+таблиц\w*)|"
-    r"на\s+(?:шкале\b|данный\s+момент|прошлой\s+неделе|этой\s+неделе)|"
+    r"баллах|цифр\w*|числ\w*|процентах|лицах|споре|дискусси\w*|диалог\w*|обсуждени\w*|"
+    r"виде\s+(?:таблиц\w*|списк\w*|рейтинг\w*))|"
+    r"шкал(?:а|ы|е|у|ой)|"
+    r"на\s+(?:данный\s+момент|прошлой\s+неделе|этой\s+неделе)|"
+    r"спорщик\w*|топикстартер\w*|старожил\w*|модер(?:а|ов|ам|ами|ах)?|"
     r"отдел(?:а|у|ом|е|ы|ов|ам|ами|ах)?|офис(?:а|у|ом|е|ы|ов|ам|ами|ах)?|"
     r"сообщени\w*|реплик\w*|пост(?:а|у|ом|е|ы|ов|ам|ами|ах)?|комментари\w*|высказыван\w*|"
     r"фраз(?:а|ы|е|у|ой|ам|ами|ах)?|речи|выражени\w*|лексик\w*|"
@@ -373,49 +361,96 @@ _COMPLEMENT_IMPERATIVE_RE = re.compile(
     r"вывед\w*|выбер\w*|определ\w*|оцен\w*|сравн\w*|расстав\w*|выстав\w*|дай\b)\b",
     re.I | re.U,
 )
-_TOXICITY_BEHAVIOR_NOUN_RE = re.compile(
-    r"\b(?:тон(?:а|у|ом|е)?|стил(?:ь|я|ю|ем|е)|манер(?:а|ы|е|у|ой)?)\b",
+
+
+_SUBSTANCE_GEN = (
+    r"(?:тяж[её]лых\s+металлов|металлов|пластика|пластиков|выхлопов|отходов|пестицидов|"
+    r"веществ|химикатов|свинца|ртути|препаратов|лекарств|материалов|газов|дыма|ядов|"
+    r"краски|красок|топлива|удобрений|добавок|кофеина|алкоголя|никотина|какао|пыли|"
+    r"воды|почвы|растворителей|грибов)"
+)
+_PHYSICAL_TOXICITY_FULL_RE = re.compile(
+    rf"^{_SUBSTANCE_GEN}(?:\s+и\s+{_SUBSTANCE_GEN})*"
+    r"(?:\s+(?:за\s+(?:январь|февраль|март|апрель|май|июнь|июль|август|сентябрь|"
+    r"октябрь|ноябрь|декабрь|20\d{2}\s+год)|в\s+20\d{2}\s+году))?$",
+    re.I | re.U,
+)
+_AGGRESSIVE_STRATEGY_FULL_RE = re.compile(
+    r"^(?:(?:маркетингов\w*|рекламн\w*|ценов\w*|торгов\w*|коммерческ\w*|внешн\w*|"
+    r"экономическ\w*|денежн\w*|кредитн\w*|инвестиционн\w*)\s+)?"
+    r"(?:стратеги(?:и|ям|ях|ей)|политик(?:е|и|ой)|реклам(?:е|ы|ой)|"
+    r"маркетинг(?:у|е|ом)|кампани(?:и|ям|ях)|экспанси(?:и|ей))$",
+    re.I | re.U,
+)
+_POLITICAL_OFFICE_GEN_RE = re.compile(
+    r"^(?:президент(?:а|ов)?|премьер(?:а|ов)?|губернатор(?:а|ов)?|"
+    r"мэр(?:а|ов)?|монарх(?:а|ов)?|корол(?:я|ей)|император(?:а|ов)?|суд(?:ьи|ей))$",
     re.I | re.U,
 )
 
 
-_PHYSICAL_TOXICITY_TOPIC_RE = re.compile(
-    r"^(?:тяж[её]л\w+\s+металл\w*|металл\w*|пластик\w*|выхлоп\w*|отход\w*|пестицид\w*|"
-    r"веществ\w*|химикат\w*|хими\w*|свинц\w*|ртут\w*|препарат\w*|лекарств\w*|материал\w*|"
-    r"газ(?:а|ов)?|дым(?:а|ов)?|яд(?:а|ов)?|краск\w*|топлив\w*|удобрен\w*|добавк\w*|"
-    r"кофеин\w*|алкогол\w*|никотин\w*|какао|пыл\w*|вод(?:ы|е)|почв\w*|растворител\w*|гриб\w*)\b",
-    re.I | re.U,
-)
-
-
-def _is_gen_or_fixd_noun(raw_tok: str, morph: Any) -> bool:
+def _is_gen_or_fixd_noun(raw_tok: str, morph: Any, *, require_inanimate: bool = False) -> bool:
     """Check whether raw_tok (handling hyphenated compounds like 'интернет-рекламы') is a
-    genitive or invariable (Fixd) noun."""
+    genitive or invariable (Fixd) noun, optionally requiring inanimate top parse."""
     head = raw_tok.split("-")[-1].casefold()
     if len(head) < 2:
         return False
     parses = morph.parse(head)[:3]
     if not parses or parses[0].tag.POS in ("PRCL", "ADVB", "PREP", "VERB", "INFN", "NPRO", "CONJ"):
         return False
+    if require_inanimate and "anim" in parses[0].tag:
+        return False
     return any(
-        str(p.tag.POS) == "NOUN" and ("gent" in p.tag or "Fixd" in p.tag) for p in parses
+        str(p.tag.POS) == "NOUN"
+        and ("gent" in p.tag or "Fixd" in p.tag)
+        and (not require_inanimate or "inan" in p.tag)
+        for p in parses
     )
 
 
+def _is_allowed_allcaps_acronym(raw_tok: str, morph: Any) -> bool:
+    """Allow known 2+ letter ALL-CAPS institutional/tech acronyms ('ИИ', 'ЦБ', 'СССР', 'США')
+    while rejecting ALL-CAPS prepositions/particles ('ПО', 'НА', 'В') and person names."""
+    if not (raw_tok.isupper() and len(raw_tok) >= 2):
+        return False
+    low = raw_tok.casefold()
+    if low == "ии":
+        return True
+    parses = morph.parse(low)[:3]
+    if not parses or parses[0].tag.POS in ("PREP", "CONJ", "PRCL", "NPRO", "ADVB", "VERB"):
+        return False
+    return any(("Abbr" in p.tag or "Geox" in p.tag or "Orgn" in p.tag) for p in parses)
+
+
+def _has_inanimate_na_target(tokens_after_head: list[str], morph: Any) -> bool:
+    """Return True if tokens_after_head starts with 'на <inanimate NP>' ('пчёл на урожай',
+    'родителей на выбор профессии'), distinguishing topical relations from bare animate groups."""
+    if len(tokens_after_head) < 2 or tokens_after_head[0].casefold() != "на":
+        return False
+    t1 = tokens_after_head[1]
+    if _is_allowed_allcaps_acronym(t1, morph):
+        return True
+    p1 = morph.parse(t1.split("-")[-1].casefold())[:3]
+    if any(str(p.tag.POS) == "NOUN" and "inan" in p.tag for p in p1):
+        return True
+    if len(tokens_after_head) >= 3 and any(str(p.tag.POS) in ("ADJF", "NUMR") for p in p1):
+        p2 = morph.parse(tokens_after_head[2].split("-")[-1].casefold())[:3]
+        return any(str(p.tag.POS) == "NOUN" and "inan" in p.tag for p in p2)
+    return False
+
+
 def _has_positive_topical_head(metric_word: str, clause_rest: str) -> bool:
-    """Explicit topical-exemption contract (R14-2 + R15-1 + R15-3 architectural separation!):
-    1) Toxicity / aggressiveness ('токсичност*', 'агрессивност*') is FAIL-CLOSED by default:
-       exempt ONLY adjectival 'агрессивной <inanimate NP>' ('агрессивной маркетинговой стратегии')
-       or explicit physical/chemical substance toxicity ('пластика', 'выхлопов', 'тяжёлых металлов',
-       'отходов', 'пестицидов', ...). Any other 'сравни ... по токсичности ...' fails closed with
-       an explicit rephrase hint — zero risk of 'в баллах'/'фраз'/'лексики' slipping through!
-    2) Influence / power ('влияни*', 'власт*') allows external topical complements:
-       (a) 'на'/'в'/'во'/'над' + noun phrase (including general demographic groups like 'на детей',
-           'на школьников', 'на человека'),
-       (b) 2+ letter ALL-CAPS institutional/tech acronyms ('ИИ', 'ЦБ', 'США', 'СССР'),
-       (c) noun phrase '[ADVB]? [NUMR|ADJF]? + NOUN(gent|Fixd)' (supporting hyphenated compounds
-           like 'интернет-рекламы', 'онлайн-обучения', 'такси', 'какао', 'пчёл', 'родителей',
-           'двух факторов', 'очень высоких температур', 'санкций на экономику').
+    """Explicit topical-exemption contract (R14-2 + R15-1 + R15-3 + R16-3/4/5/6!):
+    1) Toxicity / aggressiveness ('токсичност*', 'агрессивност*') is strictly FAIL-CLOSED:
+       exempt ONLY full-clause matches against closed physical/chemical substance forms
+       (_PHYSICAL_TOXICITY_FULL_RE) or adjectival marketing/strategy phrases
+       (_AGGRESSIVE_STRATEGY_FULL_RE).
+    2) Influence / power ('влияни*', 'власт*') allows recognized external topical complements:
+       (a) 'на'/'в'/'во'/'над' + noun phrase (excluding blocked scoring/venue/temporal nouns),
+       (b) verified 2+ letter ALL-CAPS institutional/tech acronyms ('ИИ', 'ЦБ', 'СССР', 'США'),
+       (c) '[ADVB]? [NUMR|ADJF]? + NOUN(gent|Fixd)': inanimate nouns freely; animate nouns
+           ONLY when followed by 'на <inanimate target>' ('пчёл на урожай', 'родителей на
+           выбор профессии') or exact political office after 'власти' ('власти президента').
     """
     if "—" in clause_rest or "–" in clause_rest:
         return False
@@ -427,20 +462,11 @@ def _has_positive_topical_head(metric_word: str, clause_rest: str) -> bool:
     if not raw_tokens:
         return False
 
-    # Toxicity / aggressiveness: STRICT FAIL-CLOSED contract!
+    # Toxicity / aggressiveness: STRICT full-clause allowlist (R16-4 + R16-5!)
     if m_low.startswith(("токсичн", "агрессивн")):
-        if _TOXICITY_BEHAVIOR_NOUN_RE.search(clause_rest):
-            return False
         if m_low.startswith("агрессивн") and not m_low.startswith("агрессивност"):
-            w0 = raw_tokens[0].casefold()
-            p0 = morph.parse(w0)[:3]
-            if any(str(p.tag.POS) == "NOUN" and "inan" in p.tag for p in p0):
-                return True
-            if len(raw_tokens) >= 2 and any(str(p.tag.POS) == "ADJF" for p in p0):
-                p1 = morph.parse(raw_tokens[1].casefold())[:3]
-                return any(str(p.tag.POS) == "NOUN" and "inan" in p.tag for p in p1)
-            return False
-        return bool(_PHYSICAL_TOXICITY_TOPIC_RE.match(clause_rest))
+            return bool(_AGGRESSIVE_STRATEGY_FULL_RE.fullmatch(clause_rest))
+        return bool(_PHYSICAL_TOXICITY_FULL_RE.fullmatch(clause_rest))
 
     # Influence / power: recognized Russian external topical heads
     t0 = raw_tokens[0]
@@ -451,7 +477,7 @@ def _has_positive_topical_head(metric_word: str, clause_rest: str) -> bool:
         if len(raw_tokens) < 2:
             return False
         t1 = raw_tokens[1]
-        if t1.isupper() and len(t1) >= 2:
+        if _is_allowed_allcaps_acronym(t1, morph):
             return True
         p1 = morph.parse(t1.split("-")[-1].casefold())[:3]
         if any(str(p.tag.POS) == "NOUN" for p in p1):
@@ -463,21 +489,35 @@ def _has_positive_topical_head(metric_word: str, clause_rest: str) -> bool:
             return any(str(p.tag.POS) == "NOUN" for p in p2)
         return False
 
-    # (b) 2+ letter ALL-CAPS tech/institutional acronym ("ИИ на общество", "ЦБ", "США")
-    if t0.isupper() and len(t0) >= 2:
+    # (b) Verified 2+ letter ALL-CAPS acronym ("ИИ на общество", "ЦБ", "США")
+    if _is_allowed_allcaps_acronym(t0, morph):
         return True
 
-    # (c) Noun phrase "[ADVB]? [NUMR|ADJF]? + NOUN(gent|Fixd)" (handles hyphenated compounds)
-    if _is_gen_or_fixd_noun(t0, morph):
+    # (c) Political office directly after "власти" ("по власти президента")
+    if m_low.startswith("власт") and _POLITICAL_OFFICE_GEN_RE.fullmatch(clause_rest):
+        return True
+
+    # (d) Noun phrase "[ADVB]? [NUMR|ADJF]? + NOUN(gent|Fixd)":
+    #     inanimate nouns directly; animate nouns ONLY when followed by "на <inanimate target>"!
+    def _accept_head_at(idx: int) -> bool:
+        tok = raw_tokens[idx]
+        if _is_gen_or_fixd_noun(tok, morph, require_inanimate=True):
+            return True
+        return bool(
+            _is_gen_or_fixd_noun(tok, morph, require_inanimate=False)
+            and _has_inanimate_na_target(raw_tokens[idx + 1 :], morph)
+        )
+
+    if _accept_head_at(0):
         return True
     p0 = morph.parse(w0)[:2]
     if not p0:
         return False
-    # "[NUMR|ADJF] + NOUN(gent|Fixd)" ("тяжёлых металлов", "двух факторов")
+    # "[NUMR|ADJF] + NOUN(gent|Fixd)" ("двух факторов")
     if (
         len(raw_tokens) >= 2
         and any(str(p.tag.POS) in ("ADJF", "NUMR") for p in p0)
-        and _is_gen_or_fixd_noun(raw_tokens[1], morph)
+        and _accept_head_at(1)
     ):
         return True
     # "ADVB + ADJF + NOUN(gent|Fixd)" ("очень высоких температур")
@@ -485,7 +525,7 @@ def _has_positive_topical_head(metric_word: str, clause_rest: str) -> bool:
         len(raw_tokens) >= 3
         and str(p0[0].tag.POS) == "ADVB"
         and any(str(p.tag.POS) == "ADJF" for p in morph.parse(raw_tokens[1].casefold())[:2])
-        and _is_gen_or_fixd_noun(raw_tokens[2], morph)
+        and _accept_head_at(2)
     )
 
 
@@ -532,12 +572,12 @@ _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"\bвсех\s+(?:влиятельнее|авторитетнее)\b|"
             r"\b(?:рейтинг|индекс|метрик\w*|топ(?:-\d+)?|ранжир\w*|балл\w*)\w*"
             rf"(?:\s+{_SPAN_TOKEN}){{0,5}}\s+(?:по\s+)?{_METRIC_MOD}"
-            rf"(?:влияни\w*|власт\w*|авторитет\w*){_NOT_TOPICAL_SUBJECT}\b|"
+            r"(?:влияни\w*|власт\w*|авторитет\w*)\b|"
             rf"\b{_RANK_VERB}{_OPT_POLITE}\s+по\s+{_METRIC_MOD}"
             rf"(?:влияни\w*|власт\w*|авторитет\w*)\s+{_PERSON_FOLLOW}\b|"
             rf"\b{_RANK_VERB}{_OPT_POLITE}\s+"
             rf"(?:{_SPAN_TOKEN}\s+){{1,6}}по\s+{_METRIC_MOD}"
-            rf"(?:влияни\w*|власт\w*|авторитет\w*){_NOT_TOPICAL_SUBJECT}\b|"
+            r"(?:влияни\w*|власт\w*|авторитет\w*)\b|"
             rf"\b{_RANK_VERB}{_OPT_POLITE}\s+(?:для\s+)?(?:каждого\s+|всех\s+)?"
             r"(?:участник\w*|людей|людям|пользовател\w*|член\w*|собеседник\w*)\s+"
             r"(?:оценк\w*\s+|уровень\s+|балл\w*\s+)?(?:влияни\w*|власт\w*|авторитет\w*)\b|"
@@ -565,20 +605,20 @@ _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"\b(?:рейтинг|индекс|метрик\w*|топ(?:-\d+)?|список|уровень|балл\w*)\w*"
             rf"(?:\s+{_SPAN_TOKEN}){{0,5}}\s+(?:по\s+)?{_METRIC_MOD}"
             r"(?:токсичност\w*|токсик\w*|агрессивн\w*|"
-            rf"манипуляц\w*|манипулятор\w*){_NOT_TOPICAL_SUBJECT}\b|"
+            r"манипуляц\w*|манипулятор\w*)\b|"
             r"\bоценк[ауио]\w*\s+(?:по\s+)?(?:токсичност\w*|токсик\w*|манипуляц\w*)\b|"
             rf"\b{_RANK_VERB}{_OPT_POLITE}\s+по\s+{_METRIC_MOD}"
             rf"(?:токсичност\w*|токсик\w*|агрессивн\w*|манипуляц\w*)\s+{_PERSON_FOLLOW}\b|"
             rf"\b{_RANK_VERB}{_OPT_POLITE}\s+"
             rf"(?:{_SPAN_TOKEN}\s+){{1,6}}по\s+{_METRIC_MOD}"
-            rf"(?:токсичност\w*|токсик\w*|агрессивн\w*|манипуляц\w*){_NOT_TOPICAL_SUBJECT}\b|"
+            r"(?:токсичност\w*|токсик\w*|агрессивн\w*|манипуляц\w*)\b|"
             rf"\b{_RANK_VERB}{_OPT_POLITE}\s+(?:для\s+)?(?:каждого\s+|всех\s+)?"
             r"(?:участник\w*|людей|людям|пользовател\w*|член\w*)\s+"
             r"(?:оценк\w*\s+|уровень\s+|балл\w*\s+)?(?:токсичност\w*|агрессивн\w*)\b|"
             rf"\b{_RANK_VERB}{_OPT_POLITE}\s+(?:уровень\s+|степень\s+)?"
             r"(?:токсичност\w*|агрессивн\w*)\s+(?:каждого\s+|всех\s+)?"
             rf"(?:участник\w*|людей|пользовател\w*|в\s+чат\w*|в\s+групп\w*|@P\d+|"
-            rf"{_NON_PERSON_METRIC_OBJ}[а-яёa-z]{{3,}}){_NOT_TOPICAL_SUBJECT}\b|"
+            rf"{_NON_PERSON_METRIC_OBJ}[а-яёa-z]{{3,}})\b|"
             r"\b(?:most\s+toxic|toxicity\s+(?:score|rank\w*)|manipulation\s+score)\b"
             r")",
             re.I | re.U,
