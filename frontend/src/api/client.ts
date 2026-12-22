@@ -671,15 +671,23 @@ export function createConversationGraphRun(
   corpusId: string,
   includeEncoder = true,
   execute = true,
+  options?: {
+    snapshotId?: string
+    mode?: 'full' | 'explicit_streaming'
+    force?: boolean
+  },
 ): Promise<ConversationGraphRun> {
   return request(`/api/corpora/${corpusId}/conversation-graph-runs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
+      snapshot_id: options?.snapshotId ?? null,
       include_encoder: includeEncoder,
       execute,
       candidate_limit: 40,
       result_limit: 5,
+      mode: options?.mode ?? 'full',
+      force: options?.force ?? false,
     }),
   })
 }

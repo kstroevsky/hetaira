@@ -1217,6 +1217,8 @@ def create_conversation_graph_run(
             candidate_limit=payload.candidate_limit,
             result_limit=payload.result_limit,
             execute=payload.execute,
+            mode=payload.mode,
+            force=payload.force,
         )
         return service.run_payload(run.id)
     except LookupError as error:

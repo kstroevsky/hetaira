@@ -386,6 +386,8 @@ class RecalculationService:
                 candidate_limit=int(prev_cfg.get("candidate_limit", 12)),
                 result_limit=int(prev_cfg.get("result_limit", 5)),
                 execute=True,
+                mode=str(prev_cfg.get("mode", "full")),
+                force=True,
             )
         elif run_type == "observatory-overview":
             ObservatoryBuilder(self.session).build(

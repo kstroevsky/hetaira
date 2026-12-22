@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from .analysis_resources import AnalysisResourceService
 from .availability import NOT_APPLICABLE, feature_available_at, revision_availability, utc
@@ -38,6 +38,7 @@ from .models import (
     AnnotationReview,
     AnnotationSet,
     AnnotationUnit,
+    Conversation,
     Corpus,
     CorpusSnapshot,
     DependencyFingerprint,
@@ -167,8 +168,19 @@ class ConversationGraphService:
         candidate_limit: int | None = None,
         result_limit: int | None = None,
         execute: bool = True,
+        mode: str = "full",
+        force: bool = False,
     ) -> AnalysisRun:
+        if mode not in {"full", "explicit_streaming"}:
+            raise ValueError(f"Unsupported conversation graph mode '{mode}'")
         _corpus, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
+        if mode == "explicit_streaming":
+            return self._create_explicit_streaming(
+                corpus_id,
+                snapshot,
+                execute=execute,
+                force=force,
+            )
         candidate_limit = candidate_limit or self.settings.conversation_graph_candidate_limit
         result_limit = result_limit or self.settings.conversation_graph_result_limit
         if not 1 <= result_limit <= candidate_limit <= 200:
@@ -267,7 +279,7 @@ class ConversationGraphService:
             ),
             None,
         )
-        if existing is not None:
+        if existing is not None and not force:
             if execute and existing.status in {"pending", "failed", "cancelled"}:
                 return self.resume(existing.id)
             return existing
@@ -340,6 +352,337 @@ class ConversationGraphService:
                 )
         self.session.commit()
         return self.execute(run.id) if execute else run
+
+    def _create_explicit_streaming(
+        self,
+        corpus_id: str,
+        snapshot: CorpusSnapshot,
+        *,
+        execute: bool = True,
+        force: bool = False,
+    ) -> AnalysisRun:
+        """Keyset-paginated streaming discourse pass over explicit reply pairs in a snapshot.
+
+        Scales cleanly to 100k+ messages in bounded memory and unlocks pair/participant
+        expressed agreement & disagreement without materializing O(N * candidate_limit)
+        candidate universes.
+        """
+        codebook_release, codebook_hash = release_identity(
+            self.session, "conversation-graph-ru", "0.2.0"
+        )
+        batch_size = 2000
+        configuration: dict[str, Any] = {
+            "analysis_version": ANALYSIS_VERSION,
+            "mode": "explicit_streaming",
+            "codebook_release": codebook_release,
+            "codebook_artifact_hash": codebook_hash,
+            "batch_size": batch_size,
+            "include_encoder": False,
+            "accepted_edges": False,
+            "score_semantics": "uncalibrated_similarity",
+        }
+        if force:
+            configuration["recalculation_nonce"] = new_id()
+        fingerprint = hashlib.sha256(
+            json.dumps(
+                {"snapshot_id": snapshot.id, **configuration},
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
+        if not force:
+            existing = next(
+                (
+                    candidate
+                    for candidate in self.session.scalars(
+                        select(AnalysisRun).where(
+                            AnalysisRun.snapshot_id == snapshot.id,
+                            AnalysisRun.run_type == "conversation-graph",
+                        )
+                    )
+                    if candidate.configuration.get("fingerprint") == fingerprint
+                ),
+                None,
+            )
+            if existing is not None:
+                return existing
+
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot,
+            "conversation-graph",
+            batch_size=batch_size,
+            window_size=1,
+            include_encoder=False,
+        )
+        run = AnalysisRun(
+            id=new_id(),
+            snapshot_id=snapshot.id,
+            run_type="conversation-graph",
+            status="running" if execute else "pending",
+            progress=0,
+            started_at=datetime.now(UTC) if execute else None,
+            configuration={
+                **configuration,
+                "fingerprint": fingerprint,
+                "resource_preflight": resource_preflight,
+            },
+        )
+        self.session.add(run)
+        self.session.flush()
+        task = AnalysisTask(
+            id=new_id(),
+            run_id=run.id,
+            task_key="explicit_discourse_stream",
+            status="running" if execute else "pending",
+            progress=0,
+            idempotency_key=f"{run.id}:explicit_discourse_stream",
+            checkpoint={"pairs_scanned": 0, "relations_created": 0},
+        )
+        self.session.add(task)
+        self.session.flush()
+        self.session.add(
+            DependencyFingerprint(
+                id=new_id(),
+                task_id=task.id,
+                dependency_type="conversation_graph_configuration",
+                dependency_key="explicit_discourse_stream",
+                fingerprint=fingerprint,
+            )
+        )
+        self.session.commit()
+        if not execute:
+            return run
+
+        try:
+            src_msg = aliased(Message)
+            tgt_msg = aliased(Message)
+            src_rev = aliased(MessageRevision)
+            tgt_rev = aliased(MessageRevision)
+            src_smr = aliased(SnapshotMessageRevision)
+            tgt_smr = aliased(SnapshotMessageRevision)
+
+            last_sent_at: datetime | None = None
+            last_msg_id: str | None = None
+            pairs_scanned = 0
+            relations_created = 0
+            relation_type_counts: Counter[str] = Counter()
+            provenance_payload = self._provenance(run, ANALYSIS_VERSION)
+
+            while True:
+                stmt = (
+                    select(
+                        src_msg.id,
+                        src_rev.id,
+                        src_msg.conversation_id,
+                        src_msg.external_id,
+                        src_msg.reply_to_external_id,
+                        src_msg.sender_id,
+                        src_msg.sent_at,
+                        src_rev.text,
+                        src_rev.text_hash,
+                        tgt_msg.id,
+                        tgt_rev.id,
+                        tgt_msg.external_id,
+                        tgt_msg.reply_to_external_id,
+                        tgt_msg.sender_id,
+                        tgt_msg.sent_at,
+                        tgt_rev.text,
+                        tgt_rev.text_hash,
+                    )
+                    .select_from(src_smr)
+                    .join(src_msg, src_msg.id == src_smr.message_id)
+                    .join(Conversation, Conversation.id == src_msg.conversation_id)
+                    .join(
+                        src_rev,
+                        and_(
+                            src_rev.id == src_smr.revision_id,
+                            src_rev.message_id == src_msg.id,
+                        ),
+                    )
+                    .join(
+                        tgt_msg,
+                        and_(
+                            tgt_msg.conversation_id == src_msg.conversation_id,
+                            tgt_msg.external_id == src_msg.reply_to_external_id,
+                            tgt_msg.id != src_msg.id,
+                        ),
+                    )
+                    .join(
+                        tgt_smr,
+                        and_(
+                            tgt_smr.snapshot_id == snapshot.id,
+                            tgt_smr.message_id == tgt_msg.id,
+                        ),
+                    )
+                    .join(
+                        tgt_rev,
+                        and_(
+                            tgt_rev.id == tgt_smr.revision_id,
+                            tgt_rev.message_id == tgt_msg.id,
+                        ),
+                    )
+                    .where(
+                        src_smr.snapshot_id == snapshot.id,
+                        Conversation.corpus_id == corpus_id,
+                        src_msg.reply_to_external_id.is_not(None),
+                    )
+                )
+                if last_sent_at is not None and last_msg_id is not None:
+                    stmt = stmt.where(
+                        or_(
+                            src_msg.sent_at > last_sent_at,
+                            and_(src_msg.sent_at == last_sent_at, src_msg.id > last_msg_id),
+                        )
+                    )
+                stmt = stmt.order_by(src_msg.sent_at.asc(), src_msg.id.asc()).limit(batch_size)
+                batch = self.session.execute(stmt).all()
+                if not batch:
+                    break
+
+                annotations_batch: list[Annotation] = []
+                relations_batch: list[DiscourseRelation] = []
+                for row in batch:
+                    (
+                        s_id,
+                        s_rev_id,
+                        conv_id,
+                        s_ext,
+                        s_reply_ext,
+                        s_sender,
+                        s_sent,
+                        s_text,
+                        s_hash,
+                        t_id,
+                        t_rev_id,
+                        t_ext,
+                        t_reply_ext,
+                        t_sender,
+                        t_sent,
+                        t_text,
+                        t_hash,
+                    ) = row
+                    last_sent_at = s_sent
+                    last_msg_id = s_id
+                    pairs_scanned += 1
+                    if not (s_text or "").strip() or not (t_text or "").strip():
+                        continue
+                    src_row = MessageRow(
+                        message_id=s_id,
+                        revision_id=s_rev_id,
+                        conversation_id=conv_id,
+                        external_id=s_ext,
+                        reply_to_external_id=s_reply_ext,
+                        sender_id=s_sender,
+                        sent_at=s_sent,
+                        text=s_text,
+                        text_hash=s_hash,
+                    )
+                    tgt_row = MessageRow(
+                        message_id=t_id,
+                        revision_id=t_rev_id,
+                        conversation_id=conv_id,
+                        external_id=t_ext,
+                        reply_to_external_id=t_reply_ext,
+                        sender_id=t_sender,
+                        sent_at=t_sent,
+                        text=t_text,
+                        text_hash=t_hash,
+                    )
+                    score = self._sparse_cosine(
+                        self._term_counts(s_text), self._term_counts(t_text)
+                    )
+                    proposals = self._discourse_proposals(src_row, tgt_row, score)
+                    for proposal in proposals:
+                        rel_type = proposal["relation_type"]
+                        ann_id = new_id()
+                        annotations_batch.append(
+                            Annotation(
+                                id=ann_id,
+                                snapshot_id=snapshot.id,
+                                run_id=run.id,
+                                object_type="message_pair",
+                                object_id=s_id,
+                                kind="discourse_relation",
+                                value={
+                                    "relation_type": rel_type,
+                                    "source_message_id": s_id,
+                                    "target_message_id": t_id,
+                                    "method": ANALYSIS_VERSION,
+                                    "mode": "explicit_streaming",
+                                    "accepted_edge": False,
+                                    "eligibility_reasons": ["source_native_explicit_reply"],
+                                    "structural_basis": proposal["structural_basis"],
+                                    "context_evidence": [
+                                        self._row_evidence(src_row),
+                                        self._row_evidence(tgt_row),
+                                    ],
+                                },
+                                evidence=proposal["evidence"],
+                                status="provisional",
+                                raw_confidence=None,
+                                calibrated_confidence=None,
+                                alternatives=[],
+                                provenance=provenance_payload,
+                            )
+                        )
+                        relations_batch.append(
+                            DiscourseRelation(
+                                id=new_id(),
+                                snapshot_id=snapshot.id,
+                                run_id=run.id,
+                                source_message_id=s_id,
+                                target_message_id=t_id,
+                                source_revision_id=s_rev_id,
+                                target_revision_id=t_rev_id,
+                                relation_type=rel_type,
+                                annotation_id=ann_id,
+                                scoring_method=ANALYSIS_VERSION,
+                                raw_score=score,
+                                status="provisional",
+                            )
+                        )
+                        relation_type_counts[rel_type] += 1
+                        relations_created += 1
+
+                if annotations_batch:
+                    self.session.add_all(annotations_batch)
+                    self.session.flush()
+                    self.session.add_all(relations_batch)
+                task.checkpoint = {
+                    "pairs_scanned": pairs_scanned,
+                    "relations_created": relations_created,
+                }
+                self.session.commit()
+                if len(batch) < batch_size:
+                    break
+
+            run = self._run(run.id)
+            task = self._tasks(run.id)["explicit_discourse_stream"]
+            task.status = "completed"
+            task.progress = 1
+            task.checkpoint = {
+                "pairs_scanned": pairs_scanned,
+                "relations_created": relations_created,
+                "relation_type_counts": dict(relation_type_counts),
+            }
+            run.status = "completed"
+            run.progress = 1
+            run.completed_at = datetime.now(UTC)
+            run.configuration = {
+                **run.configuration,
+                "explicit_pairs_scanned": pairs_scanned,
+                "discourse_relations_created": relations_created,
+                "relation_type_counts": dict(relation_type_counts),
+            }
+            self.session.commit()
+            return run
+        except Exception as error:
+            self.session.rollback()
+            run = self._run(run.id)
+            run.status = "failed"
+            run.error = str(error)
+            self.session.commit()
+            raise
 
     def execute(self, run_id: str) -> AnalysisRun:
         run = self._run(run_id)

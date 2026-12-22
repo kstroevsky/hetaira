@@ -991,6 +991,8 @@ class ConversationGraphRunCreate(BaseModel):
     execute: bool = True
     candidate_limit: int = Field(default=40, ge=1, le=200)
     result_limit: int = Field(default=5, ge=1, le=40)
+    mode: Literal["full", "explicit_streaming"] = "full"
+    force: bool = False
 
 
 class LinguisticRunCreate(BaseModel):

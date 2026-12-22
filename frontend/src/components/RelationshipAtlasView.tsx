@@ -1,8 +1,12 @@
-import { useQuery } from '@tanstack/react-query'
-import { ExternalLink, Handshake, Scale, Search, Users, X } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ExternalLink, Handshake, RefreshCw, Scale, Search, Users, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
 
-import { fetchRelationshipPairAtlas, fetchRelationshipPairs } from '../api/client'
+import {
+  createConversationGraphRun,
+  fetchRelationshipPairAtlas,
+  fetchRelationshipPairs,
+} from '../api/client'
 import type {
   EvidenceBasketItem,
   InterpretationLens,
@@ -79,11 +83,25 @@ export function RelationshipAtlasView({
   basketItems = [],
   onRemoveBasketItems,
 }: RelationshipAtlasViewProps) {
+  const queryClient = useQueryClient()
   const [pairFilter, setPairFilter] = useState('')
   const [manualDraft, setManualDraft] = useState<{ corpusId: string; a: string; b: string }>({
     corpusId,
     a: '',
     b: '',
+  })
+
+  const streamingDiscourseMutation = useMutation({
+    mutationFn: (targetSnapshotId: string) =>
+      createConversationGraphRun(corpusId, false, true, {
+        snapshotId: targetSnapshotId,
+        mode: 'explicit_streaming',
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['relationship-pair', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['conversation-graph', corpusId] })
+    },
   })
 
   const listQuery = useQuery({
@@ -510,8 +528,30 @@ export function RelationshipAtlasView({
                 </div>
                 <p className="muted-note">{atlas.expressed_alignment.note}</p>
                 {atlas.expressed_alignment.status === 'unavailable' ? (
-                  <div className="search-banner partial" role="status">
-                    Оценка согласия/возражения недоступна в выбранной области.
+                  <div className="search-banner partial atlas-alignment-cta" role="status">
+                    <span>Оценка согласия/возражения недоступна в выбранной области.</span>
+                    <button
+                      type="button"
+                      className="secondary-small"
+                      disabled={streamingDiscourseMutation.isPending}
+                      onClick={() => streamingDiscourseMutation.mutate(atlas.snapshot_id)}
+                    >
+                      <RefreshCw
+                        aria-hidden="true"
+                        size={12}
+                        className={streamingDiscourseMutation.isPending ? 'spin-icon' : ''}
+                      />{' '}
+                      {streamingDiscourseMutation.isPending
+                        ? 'Потоковый расчёт по ответам…'
+                        : 'Рассчитать согласие/возражение по явным ответам'}
+                    </button>
+                    {streamingDiscourseMutation.isError ? (
+                      <span className="date-slice-error">
+                        {streamingDiscourseMutation.error instanceof Error
+                          ? streamingDiscourseMutation.error.message
+                          : String(streamingDiscourseMutation.error)}
+                      </span>
+                    ) : null}
                   </div>
                 ) : (
                   <>
