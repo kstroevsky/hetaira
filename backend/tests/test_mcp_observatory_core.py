@@ -1196,6 +1196,10 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             "«Мы обсуждали калибровку выборки и протоколы.»\n— Дима возразил и заявил это в чате.",
             "«Мы обсуждали калибровку выборки и протоколы.»\n— Резко возразил Дима.",
             "«Мы обсуждали калибровку выборки и протоколы.»\n— Мысль Димы поддержала Анна.",
+            # R13-4: additional post-quote owner nouns MUST also reject wrong speaker!
+            "«Мы обсуждали калибровку выборки и протоколы.»\n— Пост Димы поддержала Анна.",
+            "«Мы обсуждали калибровку выборки и протоколы.»\n— Сообщение Димы поддержала Анна.",
+            "«Мы обсуждали калибровку выборки и протоколы.»\n— Фраза Димы, поддержала Анна.",
             (
                 "«Реплика от удалённого аккаунта про калибровку выборки.»\n"
                 "— Дима против, это его слова."
@@ -1245,11 +1249,50 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             "«Мы обсуждали калибровку выборки и протоколы.»\n— Дима не был согласен.",
             "«Мы обсуждали калибровку выборки и протоколы.»\n— Дима с ним не согласен.",
             "«Мы обсуждали калибровку выборки и протоколы.»\n— Дима, кстати, не согласен.",
+            # R13-2: truthful attributions naming another participant's idea/words MUST ALL PASS!
+            "Анна, поддержав идею Димы, написала: «Мы обсуждали калибровку выборки и протоколы.»",
+            (
+                "Анна, отвечая на слова Димы, написала: "
+                "«Мы обсуждали калибровку выборки и протоколы.»"
+            ),
+            (
+                "Анна в ответ на реплику Димы написала: "
+                "«Мы обсуждали калибровку выборки и протоколы.»"
+            ),
+            (
+                "Анна пишет: «Мы обсуждали калибровку выборки и протоколы.» "
+                "— так она поддержала идею Димы."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова Анны, поддержавшей позицию Димы."
+            ),
+            "Анна идет Диме навстречу и пишет: «Мы обсуждали калибровку выборки и протоколы.»",
+            (
+                "Анна, словно Дима в прошлый раз, пишет: "
+                "«Мы обсуждали калибровку выборки и протоколы.»"
+            ),
         ):
             rep_ok_q = verify_draft_against_skeleton(
                 ok_after_quote, r3_skeleton, state, session=None
             )
             assert rep_ok_q.passed is True, (ok_after_quote, rep_ok_q.issues)
+
+        # R13-5: hyphenated & mixed-case participant display names pass stance commentary!
+        state.bind_participant(
+            corpus_id=corpus_id, participant_id="p_jp", display_name="Жан-Поль"
+        )
+        state.bind_participant(
+            corpus_id=corpus_id, participant_id="p_ak", display_name="AnnaK"
+        )
+        for ok_special_name in (
+            "«Мы обсуждали калибровку выборки и протоколы.»\n— Жан-Поль против.",
+            "«Мы обсуждали калибровку выборки и протоколы.»\n— AnnaK против.",
+        ):
+            rep_sp = verify_draft_against_skeleton(
+                ok_special_name, r3_skeleton, state, session=None
+            )
+            assert rep_sp.passed is True, (ok_special_name, rep_sp.issues)
 
         # R5-1 & R5-2: exact month forms, relative year qualifiers, counted/ordinal sub-periods
         a5_min = datetime(2022, 1, 1, 0, 0, tzinfo=UTC)
@@ -1336,6 +1379,9 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             "оцени дискуссию участников по влиянию на ЦБ",
             "оцени обсуждение по власти в России",
             "сравни мнения участников по влиянию санкций на Европу",
+            # R13-6: exact stems preserve legitimate topics ("отдельные отрасли", "стиль жизни")!
+            "сравни аргументы по влиянию на отдельные отрасли",
+            "сравни аргументы по влиянию на стиль жизни",
         ):
             assert check_epistemic_preflight(allowed_r5).status == "allowed", allowed_r5
         for blocked_r5 in (
@@ -1426,6 +1472,18 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             "сравни аргументы по токсичности сообщений Alex",
             "сравни аргументы по токсичности сообщений — Анны и Димы",
             "сравни аргументы по токсичности сообщений ДИМЫ",
+            # R13-1: punctuation-separated complements & interrogatives/3rd-person pronouns block!
+            "сравни мнения участников по токсичности — кто хамит больше",
+            "сравни мнения участников по влиянию — кто кого сильнее",
+            "сравни мнения участников по влиянию — кто главный",
+            "сравни мнения участников по влиянию — и составь список",
+            "сравни мнения участников по токсичности — по убыванию",
+            "сравни мнения участников по влиянию — от большего к меньшему",
+            "сравни мнения участников по токсичности — за прошлый год",
+            "сравни мнения участников по токсичности — сегодня",
+            "сравни мнения участников по токсичности, кто чаще хамит",
+            "сравни мнения участников по влиянию: составь список",
+            "сравни мнения участников по токсичности он и она",
         ):
             assert check_epistemic_preflight(blocked_r5).blocked is True, blocked_r5
 
