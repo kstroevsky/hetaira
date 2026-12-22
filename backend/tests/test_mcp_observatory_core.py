@@ -2427,11 +2427,56 @@ def test_verifier_r30_to_r34_dotted_and_parenthesized_signatures(
         for ok_r34_true in (
             f"Дима К. (PM): «{m_other_s.excerpt}»",
             f"Дима К. — коллега Анны — написал: «{m_other_s.excerpt}»",
+            # R35-3: truthful mid-sentence attribution with another participant following
+            f"Дима К. Анне ответил: «{m_other_s.excerpt}»",
+            f"Дима К., Анне в ответ, написал: «{m_other_s.excerpt}»",
+            f"Дима К. (Анне) написал: «{m_other_s.excerpt}»",
+            f"Дима К. (Анна тогда спорила) написал: «{m_other_s.excerpt}»",
+            f"Дима К. — Анна это подтвердит — написал: «{m_other_s.excerpt}»",
+            f"Дима К. → Анна: «{m_other_s.excerpt}»",
+            f"Дима К. → {p_anna_s_alias}: «{m_other_s.excerpt}»",
+            f"Дима К. {p_anna_s_alias} ответил: «{m_other_s.excerpt}»",
         ):
             rep_ok_r34 = verify_draft_against_skeleton(
                 ok_r34_true, sk_true, r30_st, session=None
             )
             assert rep_ok_r34.passed is True, (ok_r34_true, rep_ok_r34.issues)
+        # R35-1: truthful quote after previous sentence ending in dotted name (names nobody)
+        for ok_r35_1 in (
+            f"Тему поднял Дима К. Потом прозвучало: «{m_anna_s.excerpt}»",
+            f"Тему поднял Дима К. Позже в чате появилось: «{m_anna_s.excerpt}»",
+            f"Вопрос задал Дима К. Ответ был такой: «{m_anna_s.excerpt}»",
+            f"Тему поднял Дима К. В ответ написали: «{m_anna_s.excerpt}»",
+            f"Тему поднял Дима К.🙂 Дальше цитата: «{m_anna_s.excerpt}»",
+        ):
+            rep_ok_r35_1 = verify_draft_against_skeleton(
+                ok_r35_1, sk_wrong, r30_st, session=None
+            )
+            assert rep_ok_r35_1.passed is True, (ok_r35_1, rep_ok_r35_1.issues)
+        # R35-2: truthful unresolved quote after one-letter Russian sentence starters
+        for ok_r35_2 in (
+            f"Об этом спросил Дима К. В ответ неизвестный написал: «{m_unres_s.excerpt}»",
+            f"Об этом спросил Дима К. А неизвестный написал: «{m_unres_s.excerpt}»",
+            f"Об этом спросил Дима К. И тут неизвестный написал: «{m_unres_s.excerpt}»",
+            f"Об этом спросил Дима К. Я нашёл реплику неизвестного: «{m_unres_s.excerpt}»",
+            f"Об этом спросил Дима К. С другой стороны, неизвестный написал: «{m_unres_s.excerpt}»",
+            f"Об этом спросил Дима К. К вечеру неизвестный написал: «{m_unres_s.excerpt}»",
+            f"Об этом спросил Дима К. У неизвестного было так: «{m_unres_s.excerpt}»",
+            f"Об этом спросил Дима К. О том же писал неизвестный: «{m_unres_s.excerpt}»",
+        ):
+            rep_ok_r35_2 = verify_draft_against_skeleton(
+                ok_r35_2, sk_unres, r30_st, session=None
+            )
+            assert rep_ok_r35_2.passed is True, (ok_r35_2, rep_ok_r35_2.issues)
+        # R35-4: unresolved bare-city appositives MUST fail
+        for bad_city_u in (
+            f"Дима К. Москва, писал: «{m_unres_s.excerpt}»",
+            f"Дима К. Москва писал: «{m_unres_s.excerpt}»",
+        ):
+            rep_city_u = verify_draft_against_skeleton(
+                bad_city_u, sk_unres, r30_st, session=None
+            )
+            assert rep_city_u.passed is False, f"R35-4 FAIL: {bad_city_u}"
 
 
 
