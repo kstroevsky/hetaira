@@ -222,15 +222,21 @@ export function LinguisticWorkbench({
 
   return (
     <main className="linguistic-workbench" aria-label="Лингвистический анализ">
-      <header className="linguistic-header">
+      <header className="linguistic-header hx-ling-header">
         <div>
-          <span>PROVISIONAL · RUSSIAN-FIRST · L1</span>
-          <h1>Морфосинтаксис и сущности</h1>
-          <p>{analysis.guardrail}</p>
+          <h1>Лингвистика</h1>
+          <p>
+            Что программа увидела в словах: начальная форма, часть речи, отрицания, упоминания. Это
+            гипотезы о тексте, а не о человеке.
+          </p>
         </div>
-        <div>
-          <strong>{analysis.run.status} · {Math.round(analysis.run.progress * 100)}%</strong>
-          <small>локальный parser: {parserTask?.status ?? '—'}</small>
+        <div className="hx-ling-status">
+          <strong>
+            {analysis.run.status} · {Math.round(analysis.run.progress * 100)}%
+          </strong>
+          <small>
+            parser: {parserTask?.status ?? '—'} · rev {analysis.revision_id.slice(0, 8)}
+          </small>
         </div>
       </header>
       <div className="linguistic-layout">
@@ -256,18 +262,18 @@ export function LinguisticWorkbench({
               messageExternalId={selectedMessage?.external_id}
               onOpenSource={() => onOpenEvidence(effectiveMessageId)}
             />
-          ) : null}
-
-          <article className="linguistic-source">
-            <header>
-              <strong>{selectedMessage?.sender_name}</strong>
-              <button type="button" onClick={() => onOpenEvidence(effectiveMessageId)}>
-                Открыть источник
-              </button>
-            </header>
-            <p>{selectedMessage?.text}</p>
-            <code>revision {analysis.revision_id}</code>
-          </article>
+          ) : (
+            <article className="linguistic-source">
+              <header>
+                <strong>{selectedMessage?.sender_name}</strong>
+                <button type="button" onClick={() => onOpenEvidence(effectiveMessageId)}>
+                  Открыть источник
+                </button>
+              </header>
+              <p>{selectedMessage?.text}</p>
+              <code>revision {analysis.revision_id}</code>
+            </article>
+          )}
 
           {routing ? (
             <section className="linguistic-panel">

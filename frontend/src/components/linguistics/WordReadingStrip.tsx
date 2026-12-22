@@ -131,6 +131,49 @@ type WordReadingStripProps = {
   onOpenSource?: () => void
 }
 
+const OPENING_PUNCT_RE = /^[([{"«„‘]+$/
+
+type WordWithAffixes = {
+  token: LinguisticToken
+  kind: TokenOriginKind
+  competingLemmas: string[]
+  prefix: string
+  suffix: string
+}
+
+function attachPunctuationToWords(
+  classified: Array<{ token: LinguisticToken; kind: TokenOriginKind; competingLemmas: string[] }>,
+): WordWithAffixes[] {
+  const words: WordWithAffixes[] = []
+  let pendingPrefix = ''
+
+  for (const item of classified) {
+    if (item.kind === 'punct') {
+      const p = item.token.text.trim()
+      if (!p) continue
+      if (OPENING_PUNCT_RE.test(p) || words.length === 0) {
+        pendingPrefix += p
+      } else {
+        const last = words[words.length - 1]
+        // Keep a thin space before em-dash / en-dash, attach commas/periods/closing parens tightly
+        last.suffix += /^[—–-]$/.test(p) ? ` ${p}` : p
+      }
+      continue
+    }
+    words.push({
+      ...item,
+      prefix: pendingPrefix,
+      suffix: '',
+    })
+    pendingPrefix = ''
+  }
+
+  if (pendingPrefix && words.length > 0) {
+    words[words.length - 1].suffix += pendingPrefix
+  }
+  return words
+}
+
 export function WordReadingStrip({
   tokens,
   messageAuthor,
@@ -149,7 +192,7 @@ export function WordReadingStrip({
     ),
   }))
 
-  const wordItems = classified.filter((c) => c.kind !== 'punct')
+  const wordItems = attachPunctuationToWords(classified)
   const defaultSelectedId =
     wordItems.find((item) => item.kind === 'guessed')?.token.id ??
     wordItems.find((item) => item.kind === 'unparsed')?.token.id ??
@@ -207,26 +250,7 @@ export function WordReadingStrip({
       {total > 0 ? (
         <>
           <div className="hx-wds" role="group" aria-label="Слова выбранной реплики">
-            {classified.map(({ token, kind, competingLemmas }) => {
-              if (kind === 'punct') {
-                return (
-                  <span
-                    key={token.id}
-                    aria-hidden="true"
-                    style={{
-                      fontFamily: 'var(--serif)',
-                      fontSize: '19px',
-                      lineHeight: 1.3,
-                      color: 'var(--ink-3)',
-                      padding: '6px 1px 0',
-                      userSelect: 'none',
-                    }}
-                  >
-                    {token.text}
-                  </span>
-                )
-              }
-              const wordIndex = wordItems.findIndex((item) => item.token.id === token.id)
+            {wordItems.map(({ token, kind, competingLemmas, prefix, suffix }, wordIndex) => {
               const isSelected = activeItem?.token.id === token.id
               const sameLemma = token.text.toLowerCase() === token.lemma.toLowerCase()
               const posText =
@@ -247,7 +271,9 @@ export function WordReadingStrip({
                   onKeyDown={(event) => handleKeyNav(wordIndex, event.key)}
                 >
                   <span className="hx-wd-surface">
+                    {prefix ? <span className="hx-wd-punct">{prefix}</span> : null}
                     <b>{token.text}</b>
+                    {suffix ? <span className="hx-wd-punct">{suffix}</span> : null}
                   </span>
                   <span className="hx-wd-pos">{posText}</span>
                   {kind !== 'unparsed' && (!sameLemma || competingLemmas.length > 0) ? (
@@ -255,11 +281,10 @@ export function WordReadingStrip({
                   ) : null}
                   {competingLemmas.length > 0 ? (
                     <span
-                      className="hx-wd-lemma"
-                      style={{ color: 'var(--accent-2)', fontWeight: 500 }}
+                      className="hx-wd-alt"
                       title={`Другие варианты: ${competingLemmas.join(', ')}`}
                     >
-                      +{competingLemmas.length} вар.
+                      <small className="hx-wd-alt-count">+{competingLemmas.length} вар.</small>
                     </span>
                   ) : null}
                 </button>

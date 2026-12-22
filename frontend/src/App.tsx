@@ -2278,7 +2278,14 @@ function AppWorkspace() {
                 />
               ) : null}
             </div>
-            {microscope ? <EvidenceChain microscope={microscope} /> : <aside className="evidence-pane" aria-label="Цепочка доказательств" />}
+            {microscope ? (
+              <EvidenceChain
+                microscope={microscope}
+                onOpenGuide={() => handleOpenGuide('chain')}
+              />
+            ) : (
+              <aside className="evidence-pane" aria-label="Цепочка доказательств" />
+            )}
           </main>
         )}
         <EvidenceBasketTray

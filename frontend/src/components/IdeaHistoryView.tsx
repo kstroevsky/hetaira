@@ -16,7 +16,7 @@ import type {
 import type { SourceDeepLink } from '../sourceLinkState'
 import { SharedInterpretationCard } from './SharedInterpretationCard'
 import { ThreadSuggestionsPanel } from './ThreadSuggestionsPanel'
-import { IdeaRiverSvg } from './ui/InfographicCharts'
+import { IdeaMatrixSvg } from './ui/IdeaMatrixSvg'
 
 const LENS_LABELS: Record<InterpretationLens, string> = {
   intellectual: 'Интеллектуальная',
@@ -132,6 +132,7 @@ export function IdeaHistoryView({
     scope: string
     message: string
   } | null>(null)
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false)
 
   const listQuery = useQuery({
     queryKey: ['continuing-threads', corpusId, snapshotId ?? ''],
@@ -244,16 +245,6 @@ export function IdeaHistoryView({
             ) : null}
           </div>
         ) : null}
-        {onOpenThreadComposer ? (
-          <button
-            type="button"
-            className="primary-btn composer-launch-btn"
-            onClick={onOpenThreadComposer}
-          >
-            <Plus aria-hidden="true" size={14} /> Собрать ветку спора
-            {basketCount > 0 ? ` (${basketCount})` : ''}
-          </button>
-        ) : null}
         {listQuery.isError ? (
           <div className="search-banner error" role="alert">
             Не удалось загрузить список веток:{' '}
@@ -266,43 +257,81 @@ export function IdeaHistoryView({
           </p>
         ) : (
           <div className="saved-inv-list" role="listbox" aria-label="Список веток и споров">
-            {threads.map((th) => (
-              <button
-                key={th.id}
-                type="button"
-                role="option"
-                aria-selected={th.thread_key === effectiveKey}
-                className={
-                  th.thread_key === effectiveKey ? 'saved-inv-item active' : 'saved-inv-item'
-                }
-                onClick={() => {
-                  setReviewErrorState(null)
-                  onSelectIdea(th.thread_key, null)
-                }}
-              >
-                <strong>{th.title}</strong>
-                <span className="muted-note">
-                  v{th.version} · эп.: {th.episode_count} · репл.: {th.turn_count}
-                  {th.has_long_gap ? ` · пауза ${formatGapHours(th.max_gap_hours)}` : ''}
-                </span>
-                {th.debate_category ? (
-                  <span className="revision-chip">
-                    {CATEGORY_LABELS[th.debate_category] ?? th.debate_category}
+            {threads.map((th) => {
+              const dotCount = Math.max(1, Math.min(6, th.episode_count))
+              return (
+                <button
+                  key={th.id}
+                  type="button"
+                  role="option"
+                  aria-selected={th.thread_key === effectiveKey}
+                  className={
+                    th.thread_key === effectiveKey ? 'saved-inv-item active' : 'saved-inv-item'
+                  }
+                  onClick={() => {
+                    setReviewErrorState(null)
+                    setSuggestionsOpen(false)
+                    onSelectIdea(th.thread_key, null)
+                  }}
+                >
+                  <strong>{th.title}</strong>
+                  <span className="muted-note">
+                    {th.debate_category
+                      ? `${CATEGORY_LABELS[th.debate_category] ?? th.debate_category}, `
+                      : ''}
+                    {th.turn_count} репл. · v{th.version}
+                    {th.has_long_gap ? ` · пауза ${formatGapHours(th.max_gap_hours)}` : ''}
                   </span>
-                ) : null}
-              </button>
-            ))}
+                  <span className="hx-thread-dots" aria-hidden="true">
+                    {Array.from({ length: dotCount }).map((_, idx) => (
+                      <i
+                        key={idx}
+                        className={
+                          th.has_long_gap && idx === Math.floor(dotCount / 2) && dotCount >= 3
+                            ? 'hx-tdot gap'
+                            : 'hx-tdot'
+                        }
+                      />
+                    ))}
+                  </span>
+                </button>
+              )
+            })}
           </div>
         )}
+        {onOpenThreadComposer ? (
+          <button
+            type="button"
+            className="secondary-btn hx-thread-add-btn"
+            onClick={onOpenThreadComposer}
+          >
+            <Plus aria-hidden="true" size={14} /> Собрать ветку спора
+            {basketCount > 0 ? ` (${basketCount})` : ''}
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className={`hx-sugg-trigger${suggestionsOpen ? ' active' : ''}`}
+          aria-expanded={suggestionsOpen}
+          onClick={() => setSuggestionsOpen((prev) => !prev)}
+        >
+          <b>Предложенные ветки</b>
+          <small>Локальный NLP, на проверку</small>
+        </button>
       </div>
 
       <div className="investigations-main-col">
-        <ThreadSuggestionsPanel
-          corpusId={corpusId}
-          snapshotId={snapshotId}
-          onOpenSourceAnchor={onOpenSourceAnchor}
-          onThreadCreated={(nextKey) => onSelectIdea(nextKey, null)}
-        />
+        {suggestionsOpen ? (
+          <ThreadSuggestionsPanel
+            corpusId={corpusId}
+            snapshotId={snapshotId}
+            onOpenSourceAnchor={onOpenSourceAnchor}
+            onThreadCreated={(nextKey) => {
+              setSuggestionsOpen(false)
+              onSelectIdea(nextKey, null)
+            }}
+          />
+        ) : null}
 
         {detailQuery.isError ? (
           <div className="search-banner error" role="alert">
@@ -433,6 +462,8 @@ export function IdeaHistoryView({
               </div>
             </div>
 
+            <IdeaMatrixSvg detail={detail} onOpenSourceAnchor={onOpenSourceAnchor} />
+
             <section className="atlas-card" aria-label="Раздельные показатели эволюции идеи">
               <h3>Раздельные следы внимания, повтора, одобрения и изменений</h3>
               <div className="idea-counters-grid">
@@ -556,19 +587,6 @@ export function IdeaHistoryView({
 
             <section className="atlas-card" aria-label="Хронология эпизодов и переходов">
               <h3>Хронология эпизодов ({detail.episodes.length})</h3>
-              <IdeaRiverSvg
-                episodes={detail.episodes.map((ep) => ({
-                  episodeIndex: ep.episode_index,
-                  startedAt: ep.started_at,
-                  turnCount: ep.turn_count,
-                  gapHours: ep.gap_hours_since_previous,
-                  isLongGap: ep.is_long_gap,
-                  hasObjection: ep.turns.some((t) => t.transition_kind === 'objection'),
-                  hasEndorsement: ep.turns.some((t) => t.transition_kind === 'endorsement'),
-                  hasUnresolvedBranch: ep.turns.some((t) => t.transition_kind === 'unresolved_branch'),
-                  branchLabels: Array.from(new Set(ep.turns.map((t) => t.branch_label))),
-                }))}
-              />
               <div className="idea-timeline-stack">
                 {detail.episodes.map((ep) => (
                   <div key={ep.episode_index} className="idea-episode-block">

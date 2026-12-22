@@ -12,7 +12,6 @@ type MessageTimelineProps = {
   totalMessageCount?: number
 }
 
-const avatarColors = ['blue', 'teal', 'violet', 'amber']
 const dayFormatter = new Intl.DateTimeFormat('ru-RU', {
   day: 'numeric',
   month: 'long',
@@ -56,8 +55,8 @@ export function MessageTimeline({
         </span>
         <span>{totalLabel}</span>
       </div>
-      <div className="message-scroll">
-        {messages.map((message, index) => {
+      <div className="message-scroll hx-editorial-stream">
+        {messages.map((message) => {
           const date = new Date(message.sent_at)
           const day = dayFormatter.format(date)
           const showDay = day !== previousDay
@@ -65,31 +64,32 @@ export function MessageTimeline({
           return (
             <div key={message.id}>
               {showDay ? (
-                <div className="date-divider">
+                <div className="date-divider hx-stream-day">
                   <span>{day}</span>
                 </div>
               ) : null}
               <button
                 type="button"
-                className={message.id === selectedId ? 'message-row selected' : 'message-row'}
+                className={
+                  message.id === selectedId
+                    ? 'message-row hx-stream-row selected'
+                    : 'message-row hx-stream-row'
+                }
                 onClick={() => onSelect(message.id)}
               >
-                <time>{timeFormatter.format(date)}</time>
-                <div className={`avatar ${avatarColors[index % avatarColors.length]}`}>
-                  {message.sender_initials}
-                </div>
-                <div className="message-body">
-                  <div className="message-author">
+                <time className="hx-stream-time">{timeFormatter.format(date)}</time>
+                <div className="message-body hx-stream-body">
+                  <div className="message-author hx-stream-author">
                     <strong>{message.sender_name}</strong>
                     {message.reply_count > 0 ? (
-                      <span className="reply-count">
-                        <Reply aria-hidden="true" />
-                        {message.reply_count}
+                      <span className="hx-stream-replies">
+                        <Reply aria-hidden="true" size={12} />
+                        ответов: {message.reply_count}
                       </span>
                     ) : null}
                   </div>
                   {message.text.trim() ? (
-                    <p>{message.text}</p>
+                    <p className="hx-stream-text">{message.text}</p>
                   ) : !message.attachments?.length ? (
                     <p className="empty-media-note">(сообщение без текста)</p>
                   ) : null}
