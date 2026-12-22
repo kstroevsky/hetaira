@@ -295,20 +295,32 @@ _COMPLEMENT_PERSON_OR_COMMUNITY_RE = re.compile(
     r"\b(?:участник\w*|людей|людям|пользовател\w*|член\w*|собеседник\w*|читател\w*|авторов|"
     r"оппонент\w*|коллег\w*|новичк\w*|подписчик\w*|модератор\w*|админ\w*|зрител\w*|"
     r"слушател\w*|комментатор\w*|команд\w*|аудитори\w*|"
-    r"кажд\w+|всех|всего|других|остальных|друг\s+на\s+друг\w*|"
-    r"нас|них|него|неё|нее|себя|ним|ней|ними|"
+    r"кажд\w+|всех|всего|других|остальных|"
+    r"друг\s+(?:(?:на|к|с|у|от|против)\s+)?друг\w*|"
+    r"их|его|её|ее|меня|тебя|вас|нас|мне|тебе|вам|нам|мной|тобой|вами|нами|"
+    r"него|неё|нее|них|ним|ней|ними|себя|себе|собой|"
+    r"мой|моя|моё|мое|мои|моего|моей|моих|моему|моим|мою|моими|моём|моем|"
+    r"твой|твоя|твоё|твое|твои|твоего|твоей|твоих|твоему|твоим|твою|твоими|твоём|твоем|"
+    r"наш|наша|наше|наши|нашего|нашей|наших|нашему|нашим|нашу|нашими|нашем|"
+    r"ваш|ваша|ваше|ваши|вашего|вашей|ваших|вашему|вашим|вашу|вашими|вашем|"
+    r"свой|своя|своё|свое|свои|своего|своей|своих|своему|своим|свою|своими|своём|своем|"
     r"чат\w*|групп\w*|клуб\w*|бесед\w*|канал\w*|сообществ\w*|коллектив\w*|"
-    r"форум\w*|тред\w*|ветк\w*|переписк\w*)\b|@P\d+",
+    r"форум\w*|тред\w*|ветк\w*|переписк\w*|компани\w*|организац\w*|отдел\w*|офис\w*|фирм\w*|"
+    r"сообщени\w*|реплик\w*|пост(?:а|у|ом|е|ы|ов|ам|ами|ах)?|комментари\w*|высказыван\w*|"
+    r"поведени\w*|общен\w*|манер\w*|слов|текст\w*|ответов|ответам|тона|тональност\w*|стил\w*)\b"
+    r"|@[A-Za-zА-ЯЁа-яё0-9_]+",
     re.I | re.U,
 )
 _COMPLEMENT_SECONDARY_COMPOSITE_RE = re.compile(
-    r"\b(?:токсичн\w*|токсик\w*|агрессивн\w*|убедительн\w*|убеждени\w*|переубеждени\w*|"
-    r"влиятельн\w*|авторитет\w*|манипуля\w*|коалиц\w*|рейтинг\w*|топ(?:-\d+)?|лидер\w*)\b",
+    r"\b(?:влияни\w*|власт\w*|токсичн\w*|токсик\w*|агрессивн\w*|грубост\w*|"
+    r"убедительн\w*|убеждени\w*|переубеждени\w*|влиятельн\w*|авторитет\w*|"
+    r"манипуля\w*|коалиц\w*|рейтинг\w*|топ(?:-\d+)?|лидер\w*|значимост\w*)\b",
     re.I | re.U,
 )
 _COMPLEMENT_NON_TOPICAL_START_RE = re.compile(
-    r"^\s*(?:за\b|с\b|со\b|от\b|до\b|сегодня\b|вчера\b|сейчас\b|теперь\b|"
-    r"весной\b|летом\b|осенью\b|зимой\b|вообще\b|между\s+собой\b|среди\b|"
+    r"^\s*(?:и\b|или\b|а\b|но\b|даже\b|"
+    r"за\b|с\b|со\b|от\b|до\b|сегодня\b|вчера\b|сейчас\b|теперь\b|"
+    r"весной\b|летом\b|осенью\b|зимой\b|вообще\b|между\s+собой\b|среди\b|внутри\b|"
     r"по\s+(?:убывани\w*|возрастани\w*)|"
     r"в\s+(?:20\d{2}|19\d{2}|прошл\w*|эт\w*|январ|феврал|март|апрел|"
     r"ма[ей]|июн|июл|август|сентябр|октябр|ноябр|декабр|"
@@ -319,15 +331,23 @@ _COMPLEMENT_NON_TOPICAL_START_RE = re.compile(
 
 
 def _complement_contains_person_name(clause_rest: str) -> bool:
-    """Return True if clause_rest contains a person name (Name/Surn or Title-Case non-Geox/Orgn)."""
+    """Return True if clause_rest contains a Latin token/name or Russian person name
+    (incl. ALL-CAPS names like ДИМЫ, while allowing Abbr/Geox/Orgn like ЦБ, СССР, России)."""
+    if re.search(r"[A-Za-z]{2,}", clause_rest):
+        return True
     morph = _get_profiles_morph()
     for m_tok in re.finditer(r"\b([А-ЯЁа-яё]{3,})\b", clause_rest, re.U):
         tok = m_tok.group(1)
-        is_all_caps = tok.isupper()
-        if is_all_caps:
-            continue
         parses = morph.parse(tok.casefold())
         top_tag = parses[0].tag if parses else None
+        if tok.isupper():
+            if top_tag is not None and ("Name" in top_tag or "Surn" in top_tag):
+                return True
+            if not any(
+                ("Abbr" in p.tag or "Geox" in p.tag or "Orgn" in p.tag) for p in parses[:3]
+            ):
+                return True
+            continue
         if top_tag is not None and ("Name" in top_tag or "Surn" in top_tag):
             return True
         is_title = tok[0].isupper() and tok[1:].islower()
@@ -344,8 +364,8 @@ def _strip_topical_discourse_clause(probe: str) -> str:
     if not m:
         return probe
     tail = probe[m.end() :]
-    # Bound the complement strictly at sentence/clause punctuation
-    clause_rest = re.split(r"[?!.;—\n]", tail, maxsplit=1)[0].strip(" ,:")
+    # Bound the complement strictly at sentence terminators (NEVER cut at dashes — R12-1!)
+    clause_rest = re.split(r"[?!.;\n]", tail, maxsplit=1)[0].strip(" ,:")
     if not clause_rest:
         return probe
     if _COMPLEMENT_NON_TOPICAL_START_RE.match(clause_rest):
