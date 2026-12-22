@@ -1,7 +1,4 @@
-"""Adaptive MCP Observatory for Hetaira (0B to 70B+ across 4k-128k+ contexts).
-
-Public package exports are expanded incrementally as slices land.
-"""
+"""Adaptive MCP Observatory for Hetaira (0B to 70B+ across 4k-128k+ contexts)."""
 
 from .grounding import (
     ParticipantCandidate,
@@ -12,6 +9,14 @@ from .grounding import (
     parse_russian_time_expr,
     resolve_participant_fuzzy,
     resolve_snapshot_window,
+)
+from .harness import (
+    INTENT_JSON_SCHEMA,
+    CompiledIntent,
+    HarnessAnswer,
+    LocalStructuredLLM,
+    LoopbackOpenAIAdapter,
+    Sub9BHarness,
 )
 from .packer import (
     ExcerptCard,
@@ -38,6 +43,7 @@ from .routed_retrieval import (
     RoutedRetrievalResult,
     TemporalEvidenceTree,
 )
+from .server import ObservatoryMCPServer
 from .session_state import (
     EvidenceHandle,
     MessageAliasBinding,
@@ -45,6 +51,7 @@ from .session_state import (
     ParticipantAliasBinding,
     ThreadAliasBinding,
 )
+from .tools import ObservatoryToolbox, ToolExecutionResult
 from .verifier import (
     VerificationIssue,
     VerificationReport,
@@ -52,16 +59,23 @@ from .verifier import (
 )
 
 __all__ = [
+    "INTENT_JSON_SCHEMA",
+    "CompiledIntent",
     "EpistemicGateDecision",
     "EvidenceHandle",
     "ExcerptCard",
     "FactSkeleton",
+    "HarnessAnswer",
     "LocalCrossEncoderReranker",
     "LocalDenseScorer",
+    "LocalStructuredLLM",
+    "LoopbackOpenAIAdapter",
     "MessageAliasBinding",
     "ModelProfile",
     "NextStepOption",
+    "ObservatoryMCPServer",
     "ObservatorySessionState",
+    "ObservatoryToolbox",
     "PackedDossier",
     "ParticipantAliasBinding",
     "ParticipantCandidate",
@@ -71,9 +85,11 @@ __all__ = [
     "RoutedRetrievalEngine",
     "RoutedRetrievalResult",
     "SnapshotWindow",
+    "Sub9BHarness",
     "TemporalBounds",
     "TemporalEvidenceTree",
     "ThreadAliasBinding",
+    "ToolExecutionResult",
     "VerificationIssue",
     "VerificationReport",
     "as_utc",
