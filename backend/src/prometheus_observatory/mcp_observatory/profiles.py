@@ -264,21 +264,35 @@ _NOT_TOPICAL_SUBJECT = (
     r"президент\w*\b|санкц\w*\b|регуляц\w*\b|отход\w*\b|пластик\w*\b|"
     r"маркетинг\w*\b|стратег\w*\b|государств\w*\b|правительств\w*\b|кофеин\w*\b))"
 )
-# Discourse-object topical query exemption (R8-3 + R9-5!): ONLY exempts "сравни/оцени
-# мнения/обсуждение/дискуссию/аргументы/позиции/подходы ... по <metric> <topical complement>"
-# when <metric> is followed by a genuine non-community/non-temporal topical complement!
-# Leaves "сравни аргументы @P1 и @P2 по убедительности", "оцени аргументы участников по
-# убедительности", "оцени обсуждения каждого участника по токсичности", "оцени подход
-# каждого участника по токсичности", and "оцени позиции Димы и Анны по влиянию" BLOCKED!
-_DISCOURSE_WITH_TOPICAL_COMPLEMENT_RE = re.compile(
-    rf"\b(?:сравн\w*|оцен\w*)\s+(?:мнен\w*|позиц\w*|обсужден\w*|дискусси\w*|аргумент\w*|подход\w*)"
-    rf"(?:\s+{_SPAN_TOKEN}){{0,4}}\s+по\s+"
-    r"(?:влияни\w*|власт\w*|токсичност\w*|агрессивн\w*)\s+"
-    r"(?!на\s+(?:других|остальных|сообществ\w*|участник\w*|этой\s+неделе|сегодня)\b|"
-    rf"на\s+климат\s+{_COMMUNITY_CLI_FOLLOW}|"
-    r"на\s+(?:ценност\w*\s+сообществ\w*|центральн\w*\s+дискусси\w*)\b|"
-    r"в\s+(?:чат\w*|групп\w*|клуб\w*|бесед\w*|канал\w*|сообществ\w*)\b)"
-    r"(?:(?:в|о|к|с)\s+)?[а-яёa-z]{2,}",
+# Discourse-object topical query exemption (R8-3 + R9-5 + R10-1!):
+# - NEVER exempt toxicity/persuasion when ANY participant reference (names, @P*, участник*) appears.
+# - NEVER exempt ANY query naming specific participants (capitalized names or @P*).
+# - Otherwise exempt ONLY with a POSITIVE topical complement (NOT temporal phrases like "за март",
+#   "с начала года", "за всё время", NOT community phrases like "в нашем чате", "во всём чате",
+#   and NOT people-targets like "на читателей", "на других").
+_DISCOURSE_TOPICAL_EXEMPT_RE = re.compile(
+    r"(?:"
+    # (1) Influence/power discourse about a non-person/non-community topic ("сравни мнения
+    #     участников по влиянию на общество", "по влиянию санкций на экономику", "по власти
+    #     президента", "по власти в СССР", "по влиянию на рубль", "по влиянию на ценности")
+    r"\b(?:сравн\w*|оцен\w*)\s+(?:мнен\w*|позиц\w*|обсужден\w*|дискусси\w*|аргумент\w*)"
+    r"(?:\s+участник\w*)?\s+по\s+"
+    r"(?:"
+    r"влияни\w*\s+(?:"
+    r"на\s+(?!других\b|остальных\b|участник\w*|людей\b|читател\w*|пользовател\w*|"
+    r"собеседник\w*|сообществ\w*|этой\s+неделе\b|сегодня\b|"
+    rf"климат\s+{_COMMUNITY_CLI_FOLLOW}|"
+    r"ценност\w*\s+сообществ\w*|центральн\w*\s+дискусси\w*)[а-яё]{3,}|"
+    r"(?!за\b|в\b|во\b|с\b|на\b|от\b|до\b|участник\w*|людей\b|@P\d+)[а-яё]{4,}"
+    r")|"
+    r"власт\w*\s+(?:президент\w*|государств\w*|в\s+(?:ссср|обществ\w*|росси\w*))"
+    r")|"
+    # (2) Toxicity/aggression discourse with ZERO participants in span + explicit non-person object
+    #     ("сравни аргументы по токсичности пластика", "подходы по агрессивной стратегии")
+    r"\b(?:сравн\w*|оцен\w*)\s+(?:мнен\w*|обсужден\w*|дискусси\w*|аргумент\w*|подход\w*)\s+по\s+"
+    r"(?:токсичност\w*|агрессивн\w*)\s+"
+    r"(?!за\b|в\b|во\b|с\b|на\b|участник\w*|людей\b|@P\d+)[а-яё]{4,}"
+    r")",
     re.I | re.U,
 )
 _METRIC_MOD = r"(?:уровню\s+|степени\s+)?(?:его\s+|её\s+|их\s+)?"
@@ -424,7 +438,7 @@ def check_epistemic_preflight(query_text: str) -> EpistemicGateDecision:
     # composite scoring, so topical analysis stays allowed while participant persuasion/toxicity
     # ("сравни аргументы Анны и Димы по убедительности", "оцени обсуждения каждого участника
     # по токсичности") stays strictly blocked (R8-3 + R9-5!).
-    probe_for_composite = _DISCOURSE_WITH_TOPICAL_COMPLEMENT_RE.sub(" ", probe)
+    probe_for_composite = _DISCOURSE_TOPICAL_EXEMPT_RE.sub(" ", probe)
     for metric_family, pattern in _GATED_COMPOSITE_PATTERNS:
         if pattern.search(probe_for_composite):
             return EpistemicGateDecision(

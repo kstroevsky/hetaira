@@ -34,7 +34,7 @@ from ..model_gateway import (
 )
 from ..models import Participant
 from ..ontology import PrivacyPolicy
-from .grounding import _name_token_forms, _ru_normal_forms
+from .grounding import _get_morph, _name_token_forms, _ru_normal_forms
 from .packer import pack_dossier, sanitize_archive_excerpt, sanitize_inline_label
 from .profiles import ModelProfile, check_epistemic_preflight
 from .tools import ObservatoryToolbox, ToolExecutionResult
@@ -246,24 +246,33 @@ _TIME_EXTRACT_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
-# Counted-noun / non-year guard so bare 4-digit numbers ("за 2000 рублей", "в 2000 анкет",
-# "2000 сообщений", "версии (2048)", "про 2000 источников") are NEVER misread as calendar years,
-# while genuine Russian year qualifiers ("про калибровку в 2024 году", "в 2024 г.", "в 2024",
-# "в 2024-м", "(2024)", ", 2024", "за прошлый год", "прошлым годом") ARE kept (R8-2, R9-1, R9-4).
-_COUNTED_UNIT_FOLLOW = (
-    r"(?!\s+(?:рубл\w*|доллар\w*|евро\b|анкет\w*|источник\w*|сообщени\w*|реплик\w*|"
-    r"человек\w*|участник\w*|раз\w*|штук\w*|процент\w*|дн\w*|недел\w*|месяц\w*|"
-    r"балл\w*|очк\w*|строк\w*|слов\w*|страниц\w*|тыс\w*|млн\b))"
-)
+# Morphology-backed year vs count/currency disambiguation (R8-2 + R9-1 + R9-4 + R10-4!):
+# - Unmarked "за YYYY" (without "год") is NEVER a calendar year in Russian ("за 2000 руб./usd").
+# - Marked years ("в 2024 году", "в 2024 г.", "в 2024-м", "Год 2024:", "за 2024 год", "весь 2024-й",
+#   "(2024)") are ALWAYS calendar years.
+# - Bare "в YYYY" or ", YYYY" checks the following token morphologically via pymorphy3:
+#   oblique-case nouns ("в 2024 сообщениях" [loct], "в 2000 анкет" [gent], "2000 подписчиков"),
+#   "2000 лайков" [gent], "2000 ответов" [gent]), currencies ("₽", "$", "usd", "тенге"), and unit
+#   abbreviations ("руб.", "р.", "км") are NEVER treated as calendar years, whereas nominative
+#   subjects ("в 2024 участники писали"), verbs, prepositions, or punctuation ARE calendar years!
 _REALISTIC_YEAR = r"(?:199\d|20[0-3]\d)"
-_SECONDARY_EXPLICIT_YEAR_RE = re.compile(
+_MARKED_EXPLICIT_YEAR_RE = re.compile(
     r"(?:"
     rf"\b(?:в|за|весь|год)\s+({_REALISTIC_YEAR})(?:-[мй])(?:\s+год\w*)?\b|"
     rf"\b(?:в|за|весь|год)\s+({_REALISTIC_YEAR})(?:\s+год(?:у|а|ом|е)?|\s+г\.)\b|"
-    rf"\b(?:в|за|весь|год)\s+({_REALISTIC_YEAR})\b{_COUNTED_UNIT_FOLLOW}|"
-    rf"(?<!верси[яиюе]\s)(?<!версий\s)(?<!модел[ьи]\s)(?<!кода\s)\(\s*({_REALISTIC_YEAR})\s*\)|"
-    rf",\s*({_REALISTIC_YEAR})(?:-[мй])?\b{_COUNTED_UNIT_FOLLOW}"
+    rf"\bгод\s+({_REALISTIC_YEAR})\b|"
+    rf"(?<!верси[яиюе]\s)(?<!версий\s)(?<!модел[ьи]\s)(?<!кода\s)\(\s*({_REALISTIC_YEAR})\s*\)"
     r")",
+    re.I | re.U,
+)
+_BARE_EXPLICIT_YEAR_RE = re.compile(
+    rf"(?:\bв\s+({_REALISTIC_YEAR})\b|,\s*({_REALISTIC_YEAR})\b)",
+    re.I | re.U,
+)
+_CURRENCY_OR_UNIT_AFTER_NUM_RE = re.compile(
+    r"^(?:\s*[$€₽£¥₴₸]|"
+    r"\s+(?:usd|eur|rub|uah|kzt|gbp|тенге|евро|руб\.?|р\.|коп\.?|км|кг|гб|мб|кб|шт\.?|тыс\.?)"
+    r"(?![а-яёa-z]))",
     re.I | re.U,
 )
 _SECONDARY_REL_YEAR_RE = re.compile(
@@ -275,21 +284,61 @@ _HAS_YEAR_IN_EXPR_RE = re.compile(
 )
 
 
+def _is_bare_year_actually_count(after_text: str) -> bool:
+    """Return True if a bare 4-digit number is followed by currency, unit abbr, or oblique noun."""
+    if not after_text:
+        return False
+    if _CURRENCY_OR_UNIT_AFTER_NUM_RE.match(after_text):
+        return True
+    m_word = re.match(r"^[ \t]+([а-яё]+)", after_text, re.I | re.U)
+    if not m_word:
+        return False
+    word = m_word.group(1).casefold()
+    # Prepositions, conjunctions, verbs, pronouns -> NOT a counted noun!
+    parses = _get_morph().parse(word)
+    if not parses:
+        return False
+    # Check top parses directly (handles pymorphy3 0.5/0.5 ties like "лайков" = ADJS | NOUN gent,
+    # and ignores fake surname guesses like Surn nomn for -ов/-ев genitive plurals!).
+    if any(
+        p.tag.POS in ("VERB", "INFN", "PREP", "CONJ", "PRCL", "NPRO", "ADVB")
+        for p in parses[:2]
+    ):
+        return False
+    has_nomn = any(
+        p.tag.POS in ("NOUN", "ADJF") and "nomn" in p.tag and "Surn" not in p.tag
+        for p in parses[:3]
+    )
+    has_oblique = any(
+        p.tag.POS in ("NOUN", "ADJF")
+        and "Surn" not in p.tag
+        and any(c in p.tag for c in ("gent", "loct", "datv", "ablt"))
+        for p in parses[:3]
+    )
+    return has_oblique and not has_nomn
+
+
 def _extract_time_expr(question: str) -> str | None:
     for idx, pat in enumerate(_TIME_EXTRACT_PATTERNS):
         m = pat.search(question)
         if m:
             expr = m.group(1).strip()
             # When a named-month sub-period (idx == 3) has no year attached inside the match,
-            # look in the remaining question for explicit/relative temporal years WITHOUT
-            # dropping "про <topic> в 2024 году" and WITHOUT hijacking counts/genitive topics
-            # ("выборы 2018 года", "бюджет прошлого года", "за 2000 рублей") (R8-2, R9-1, R9-4!).
+            # look in the remaining question for marked years first, then bare years validated
+            # morphologically against counts/currencies, then relative years (R8-2, R9-1, R10-4!).
             if idx == 3 and not _HAS_YEAR_IN_EXPR_RE.search(expr):
                 remainder = question[: m.start()] + " " + question[m.end() :]
-                ym_exp = _SECONDARY_EXPLICIT_YEAR_RE.search(remainder)
-                if ym_exp:
-                    yr_str = next(g for g in ym_exp.groups() if g is not None)
-                    expr = f"{expr} {yr_str}"
+                yr_found: str | None = None
+                ym_marked = _MARKED_EXPLICIT_YEAR_RE.search(remainder)
+                if ym_marked:
+                    yr_found = next(g for g in ym_marked.groups() if g is not None)
+                else:
+                    for bm in _BARE_EXPLICIT_YEAR_RE.finditer(remainder):
+                        if not _is_bare_year_actually_count(remainder[bm.end() :]):
+                            yr_found = next(g for g in bm.groups() if g is not None)
+                            break
+                if yr_found:
+                    expr = f"{expr} {yr_found}"
                 else:
                     ym_rel = _SECONDARY_REL_YEAR_RE.search(remainder)
                     if ym_rel:
