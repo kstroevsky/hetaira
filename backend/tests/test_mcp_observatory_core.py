@@ -1843,13 +1843,17 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
                 "«Мы обсуждали калибровку выборки и протоколы.» "
                 "— это слова нашего коллеги & друга Димы, с чем согласна Анна."
             ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова -Димы, с чем согласна Анна."
+            ),
         ):
             rep_r26_1 = verify_draft_against_skeleton(
                 bad_r26_1, r3_skeleton, state, session=None
             )
             assert rep_r26_1.passed is False, f"Expected R26-1 FAIL for: {bad_r26_1}"
 
-        # R26-2: ASCII/dash punctuation-only bystander names MUST NOT trigger false rejections!
+        # R26-2 & R27-3: ASCII/Unicode punctuation-only bystanders MUST NOT false-reject!
         for pid_punc, dname_punc in (
             ("p_punc1", "..."),
             ("p_punc2", "---"),
@@ -1858,6 +1862,9 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             ("p_punc5", "———"),
             ("p_punc6", "^_^"),
             ("p_punc7", "->>"),
+            ("p_punc8", "！！！"),
+            ("p_punc9", "。。。"),
+            ("p_punc10", "‼‼‼"),
         ):
             state.bind_participant(
                 corpus_id=corpus_id, participant_id=pid_punc, display_name=dname_punc
@@ -1870,11 +1877,129 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             f"———\nВ {m1.alias} обсуждали калибровку.",
             f"В {m1.alias} ^_^ обсуждали калибровку.",
             f"В {m1.alias} ->> обсуждали калибровку.",
+            f"В {m1.alias} обсуждали калибровку！！！",
+            f"В {m1.alias} обсуждали калибровку。。。",
+            f"В {m1.alias} обсуждали калибровку‼‼‼",
         ):
             rep_r26_2 = verify_draft_against_skeleton(
                 ok_r26_2, r3_skeleton, state, session=None
             )
             assert rep_r26_2.passed is True, (ok_r26_2, rep_r26_2.issues)
+
+        # R27-1 & R27-2: bound symbol-decorated, multi-symbol, wrapped, and ASCII-symbol
+        # names MUST be caught as wrong owners and PASS when they are the true sender!
+        for pid_r27, dname_r27 in (
+            ("p_r27_1", "🔥Li"),
+            ("p_r27_2", "@Li"),
+            ("p_r27_3", "🔥 🔥"),
+            ("p_r27_4", "🌸 ✨"),
+            ("p_r27_5", "_🌸_"),
+            ("p_r27_6", "*✨*"),
+            ("p_r27_7", "-☆-"),
+            ("p_r27_8", "__🔥__"),
+            ("p_r27_9", "Kate M"),
+            ("p_r27_10", "🔥Kate"),
+            ("p_r27_11", "Kate🌸"),
+            ("p_r27_12", "$$$"),
+            ("p_r27_13", "+++"),
+            ("p_r27_14", "==="),
+            ("p_r27_15", "~~~"),
+            ("p_r27_16", "###"),
+            ("p_r27_17", "&&&"),
+            ("p_r27_18", "^^^"),
+            ("p_r27_19", ":)))"),
+            ("p_r27_20", ">>>"),
+            ("p_r27_21", "@@@"),
+            ("p_r27_22", "|||"),
+            ("p_r27_23", "%%%"),
+        ):
+            state.bind_participant(
+                corpus_id=corpus_id, participant_id=pid_r27, display_name=dname_r27
+            )
+        for bad_r27_name in (
+            "🔥Li",
+            "`🔥Li`",
+            "@Li",
+            "🔥 🔥",
+            "🌸 ✨",
+            "_🌸_",
+            "*✨*",
+            "-☆-",
+            "__🔥__",
+            "🔥Kate",
+            "Kate🌸",
+            "$$$",
+            "+++",
+            "===",
+            "~~~",
+            "###",
+            "&&&",
+            "^^^",
+            ":)))",
+            ">>>",
+            "@@@",
+            "|||",
+            "%%%",
+        ):
+            for bad_r27_draft in (
+                f"«Мы обсуждали калибровку выборки и протоколы.» "
+                f"— это слова {bad_r27_name}, с чем согласна Анна.",
+                f"«Мы обсуждали калибровку выборки и протоколы.»\n"
+                f"— это слова {bad_r27_name}, с чем согласна Анна.",
+                f"«Мы обсуждали калибровку выборки и протоколы.» "
+                f"(это слова {bad_r27_name}, с чем согласна Анна).",
+            ):
+                rep_r27 = verify_draft_against_skeleton(
+                    bad_r27_draft, r3_skeleton, state, session=None
+                )
+                assert rep_r27.passed is False, f"Expected R27 FAIL for: {bad_r27_draft}"
+        for bad_dollar_draft in (
+            "$$$ — токсичный участник.",
+            "«Мы обсуждали калибровку выборки и протоколы.»\n— $$$",
+            f"$$$ написал(а) это в {m1.alias}.",
+            "«Реплика от удалённого аккаунта про калибровку выборки.» — $$$",
+        ):
+            rep_dlr = verify_draft_against_skeleton(
+                bad_dollar_draft, r3_skeleton, state, session=None
+            )
+            assert rep_dlr.passed is False, f"Expected R27-2 FAIL for: {bad_dollar_draft}"
+        # True sender '$$$' MUST pass when credited alongside another participant!
+        m_dollar = state.bind_message(
+            corpus_id=corpus_id,
+            snapshot_id=snapshot_id,
+            message_id="dollar-msg-1",
+            revision_id="dollar-rev-1",
+            conversation_id="conv-1",
+            sender_id="p_r27_12",
+            sender_name="$$$",
+            sender_identity_status="resolved",
+            sent_at_iso="2025-02-13T10:00:00+00:00",
+            text_hash="h_dollar",
+            excerpt="Реплика от символьного ника про выборку и протоколы.",
+        )
+        dollar_skel = FactSkeleton(
+            title="Проверка символьного ника",
+            corpus_id=corpus_id,
+            snapshot_id=snapshot_id,
+            facts=["1 реплика."],
+            excerpts=[
+                ExcerptCard(
+                    alias=m_dollar.alias,
+                    sent_at_date="2025-02-13",
+                    sender_label="$$$",
+                    role_tag="supporting",
+                    text=m_dollar.excerpt,
+                )
+            ],
+        )
+        rep_dollar_ok = verify_draft_against_skeleton(
+            "«Реплика от символьного ника про выборку и протоколы.» "
+            "— это слова $$$, с чем согласна Анна.",
+            dollar_skel,
+            state,
+            session=None,
+        )
+        assert rep_dollar_ok.passed is True, rep_dollar_ok.issues
 
         # R25-3 & R25-5 & R26-3: Step 4a Markdown split & emphasized Manski/trend-denial guards!
         r25_num_skel = FactSkeleton(

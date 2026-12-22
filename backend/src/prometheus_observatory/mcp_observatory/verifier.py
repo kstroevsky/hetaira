@@ -274,15 +274,28 @@ _MD_EMPHASIS_STRIP_RE = re.compile(
     re.U,
 )
 _INITIAL_OR_ELLIPSIS_RE = re.compile(r"\b[А-ЯЁA-Z]\.|\.{2,}", re.U)
-# Match display names with at least one letter, digit, emoji, or non-dash/non-ellipsis symbol,
-# skipping marker-only ('__', '*', '___') and punctuation/dash-only ('...', '---', '!!!', '———',
-# '^_^', '->>') names so ordinary punctuation never triggers false matches (R25-1/R26-2).
-_MEANINGFUL_NAME_CHAR_RE = re.compile(r"[A-Za-z0-9]|[^\x00-\x7f\s…‒–—―−]")
+# Exempt names made exclusively of prose punctuation, sentence terminators, dashes, ellipses,
+# quotes, or Markdown emphasis markers, plus explicit '^_^' and '->>', so ordinary prose and
+# Markdown syntax never trigger false participant matches while emoji and ASCII/Unicode symbols
+# ('$$$', '+++', '===', '~~~', '###', '&&&', '^^^', ':)))', '>>>', '@@@', '|||', '%%%',
+# '•••', '☆★☆', '🔥🔥🔥', '🌸_🌸', '✨*✨', '_🌸_', '*✨*', '-☆-', '__🔥__') stay visible
+# (R25-1 + R26-2 + R27-2 + R27-3).
+_EXEMPT_NOISE_NAMES = frozenset({"^_^", "->>"})
+_PROSE_PUNCT_ONLY_RE = re.compile(
+    r"^[\s*_.,!?:;\-—–―‒−…«»\"'„“‘’¡¿！？。，、；：‼⁈⁉]+$"
+)
+
+
+def _is_meaningful_display_name(dn: str) -> bool:
+    s = dn.strip()
+    if not s or s in _EXEMPT_NOISE_NAMES:
+        return False
+    return _PROSE_PUNCT_ONLY_RE.match(s) is None
 
 
 def _strip_emphasis_preserving_names(text: str, display_names: list[str]) -> str:
     """Mask bound display names containing '*'/'_' (skipping marker/punctuation-only names),
-    strip word-edge Markdown emphasis, and restore exact display names (R22-2..R26-2!)."""
+    strip word-edge Markdown emphasis, and restore exact display names (R22-2..R27-2!)."""
     if "*" not in text and "_" not in text:
         return text
     placeholders: list[tuple[str, str]] = []
@@ -291,7 +304,7 @@ def _strip_emphasis_preserving_names(text: str, display_names: list[str]) -> str
         {
             dn.strip()
             for dn in display_names
-            if dn and ("*" in dn or "_" in dn) and _MEANINGFUL_NAME_CHAR_RE.search(dn)
+            if dn and ("*" in dn or "_" in dn) and _is_meaningful_display_name(dn)
         },
         key=len,
         reverse=True,
@@ -358,18 +371,20 @@ def _is_cyrillic_dative_only_word(word: str) -> bool:
 
 
 def _is_genitive_owner_token(tok: str) -> bool:
-    """Return True iff tok is @P*, a non-declining Latin/nickname token (no Cyrillic, or
-    contains '_'/'*'/digits such as 'Kate', 'John Smith', 'ivan_petrov', 'Sam*K', 'Марии_К',
-    excluding unambiguously dative Cyrillic underscore tokens like 'Пётр_Семёнову'), or a
-    Cyrillic name in genitive case (NEVER dative 'Диме' or nominative 'Дима' — R23-3)."""
+    """Return True iff tok is @P*, a non-declining Latin/symbol/nickname token (no Cyrillic, or
+    contains non-letter symbols/digits such as 'Kate', 'John Smith', 'ivan_petrov', 'Sam*K',
+    'Марии_К', '🔥Дима', excluding unambiguously dative Cyrillic parts like 'Пётр_Семёнову'),
+    or a Cyrillic name in genitive case (NEVER dative 'Диме' or nominative 'Дима' — R23-3)."""
     if tok.startswith("@P"):
         return True
     if not re.search(r"[А-ЯЁа-яё]", tok):
         return True
     if "*" in tok or re.search(r"\d", tok):
         return True
-    if "_" in tok:
-        cyr_parts = [p for p in tok.split("_") if len(p) >= 2 and re.search(r"[А-ЯЁа-яё]", p)]
+    if re.search(r"[^А-ЯЁа-яёA-Za-z\s-]", tok):
+        cyr_parts = [
+            p for p in re.findall(r"[А-ЯЁа-яё]{2,}", tok, re.U)
+        ]
         return not any(_is_cyrillic_dative_only_word(part) for part in cyr_parts)
     return _is_cyrillic_genitive_word(tok)
 _STANCE_INTRO = r"(?:,\s*(?:однако|напротив|наоборот|кстати),)?\s+"
@@ -752,7 +767,7 @@ def verify_draft_against_skeleton(
         f_low = fragment.casefold()
         for p in all_participants:
             dn = (p.display_name or "").strip().casefold()
-            if len(dn) >= 3 and _MEANINGFUL_NAME_CHAR_RE.search(dn) and dn in f_low:
+            if len(dn) >= 3 and _is_meaningful_display_name(dn) and dn in f_low:
                 found.add(p.participant_id)
         for tok in re.findall(r"[а-яёa-z]{3,}", f_low, re.U):
             for nf in _ru_normal_forms(tok):
@@ -770,7 +785,7 @@ def verify_draft_against_skeleton(
             for alt_low, keep_underscore in alt_views:
                 for p in all_participants:
                     dn = (p.display_name or "").strip().casefold()
-                    if len(dn) < 3 or not _MEANINGFUL_NAME_CHAR_RE.search(dn):
+                    if len(dn) < 3 or not _is_meaningful_display_name(dn):
                         continue
                     if "*" in dn or (not keep_underscore and "_" in dn):
                         continue
@@ -981,31 +996,78 @@ def verify_draft_against_skeleton(
                 else:
                     return None
                 rest_after_head = clean_lead[head_end:]
-                # Stop before clause punctuation (",", ".", ";", "!", "?")
-                seg_m = re.match(r"^[ \t]+([^.,!?;:\r\n]+)", rest_after_head)
-                if seg_m is None:
+                if not re.match(r"^[ \t]+", rest_after_head):
                     return None
-                seg = seg_m.group(1)
-                exact_dn_set = {dn.strip().casefold() for dn in all_display_names}
-                tok_matches = [
-                    tm
-                    for tm in re.finditer(
-                        r"@P\d+|[А-ЯЁа-яёA-Za-z0-9_*-]+|"
-                        r"[^\sА-ЯЁа-яёA-Za-z0-9_*()\[\]«»\"'„“—–―‒−/….,!?;:-]"
-                        r"[^\sА-ЯЁа-яёA-Za-z0-9()\[\]«»\"'„“—–―‒−/….,!?;:]*",
-                        seg,
-                        re.U,
+                line_rest = re.split(r"[\r\n]", rest_after_head, maxsplit=1)[0]
+                # Step 1: Locate exact meaningful bound display names first (longest-first,
+                # non-overlapping) so symbol-decorated / multi-symbol / ASCII-symbol names
+                # ('🔥Li', '`🔥Li`', '@Li', '🔥 🔥', '🌸 ✨', '_🌸_', '*✨*', '-☆-', '__🔥__',
+                # '🔥Kate', 'Kate🌸', '$$$', ':)))') stay intact as single tokens (R27-1/R27-2!).
+                dn_to_pids: dict[str, set[str]] = {}
+                for p in all_participants:
+                    dn_clean = (p.display_name or "").strip()
+                    if len(dn_clean) >= 3 and _is_meaningful_display_name(dn_clean):
+                        dn_to_pids.setdefault(dn_clean.casefold(), set()).add(p.participant_id)
+                bound_spans: list[tuple[int, int, str, set[str]]] = []
+                for dn_low in sorted(dn_to_pids, key=len, reverse=True):
+                    prefix_b = (
+                        r"(?<![А-ЯЁа-яёA-Za-z0-9_])"
+                        if re.match(r"[А-ЯЁа-яёA-Za-z0-9]", dn_low)
+                        else ""
                     )
-                    if re.search(r"[А-ЯЁа-яёA-Za-z0-9]", tm.group(0))
-                    or _extract_mentioned_pids(tm.group(0))
-                ]
-                for idx_t, tok_m in enumerate(tok_matches[:4]):
-                    tok = tok_m.group(0)
-                    if _OWNER_STOP_PREP_RE.match(tok):
+                    suffix_b = (
+                        r"(?![А-ЯЁа-яёA-Za-z0-9_])"
+                        if re.search(r"[А-ЯЁа-яёA-Za-z0-9]$", dn_low)
+                        else ""
+                    )
+                    for bm in re.finditer(
+                        prefix_b + re.escape(dn_low) + suffix_b, line_rest, re.I | re.U
+                    ):
+                        bs, be = bm.start(), bm.end()
+                        if any(not (be <= s or bs >= e) for s, e, _, _ in bound_spans):
+                            continue
+                        bound_spans.append((bs, be, bm.group(0), dn_to_pids[dn_low]))
+                # Stop at the first clause punctuation char OUTSIDE any matched bound name
+                # (so ':)))' stays intact while 'наших коллег: Анна' still stops at ':').
+                clause_end = len(line_rest)
+                for idx_ch, ch in enumerate(line_rest):
+                    if ch in ".,!?;:()" and not any(
+                        s <= idx_ch < e for s, e, _, _ in bound_spans
+                    ):
+                        clause_end = idx_ch
                         break
-                    # Check 2-token full display name first (e.g. 'John Smith' / 'Jo**hn** Smith')
-                    if idx_t + 1 < len(tok_matches):
-                        span2 = seg[tok_m.start() : tok_matches[idx_t + 1].end()]
+                bound_in_seg = sorted(
+                    (sp for sp in bound_spans if sp[1] <= clause_end), key=lambda x: x[0]
+                )
+                # Step 2: Tokenize ONLY the gaps between bound names with word/alias tokens
+                # (so non-bound symbols like '`Димы`', '🔥Димы', '-Димы', '&', '👉' never glue
+                # onto Cyrillic words or waste [:4] window slots — R26-1 + R27-1!).
+                tokens: list[tuple[int, int, str, set[str] | None]] = []
+                gap_re = re.compile(
+                    r"@P\d+|[А-ЯЁа-яёA-Za-z0-9_*]+(?:-[А-ЯЁа-яёA-Za-z0-9_*]+)*",
+                    re.U,
+                )
+                cursor = 0
+                for bs, be, btxt, bpids in bound_in_seg:
+                    for gm in gap_re.finditer(line_rest, cursor, bs):
+                        tokens.append((gm.start(), gm.end(), gm.group(0), None))
+                    tokens.append((bs, be, btxt, bpids))
+                    cursor = be
+                for gm in gap_re.finditer(line_rest, cursor, clause_end):
+                    tokens.append((gm.start(), gm.end(), gm.group(0), None))
+
+                exact_dn_set = set(dn_to_pids)
+                for idx_t, (t_start, t_end, tok, exact_pids) in enumerate(tokens[:4]):
+                    if exact_pids is None and _OWNER_STOP_PREP_RE.match(tok):
+                        break
+                    if exact_pids is not None:
+                        if not _is_genitive_owner_for_pids(tok, exact_pids):
+                            return None
+                        return (tok, exact_pids, clean_lead[head_end + t_end :].lstrip())
+                    # Check 2-token full display name first (e.g. 'Jo**hn** Smith')
+                    if idx_t + 1 < len(tokens) and tokens[idx_t + 1][3] is None:
+                        t2_end = tokens[idx_t + 1][1]
+                        span2 = line_rest[t_start:t2_end]
                         pids2 = _extract_mentioned_pids(span2)
                         if pids2 and (
                             span2.casefold() in exact_dn_set
@@ -1013,16 +1075,12 @@ def verify_draft_against_skeleton(
                         ):
                             if not _is_genitive_owner_for_pids(span2, pids2):
                                 return None
-                            after_pos = (
-                                head_end + seg_m.start(1) + tok_matches[idx_t + 1].end()
-                            )
-                            return (span2, pids2, clean_lead[after_pos:].lstrip())
+                            return (span2, pids2, clean_lead[head_end + t2_end :].lstrip())
                     pids = _extract_mentioned_pids(tok)
                     if pids:
                         if not _is_genitive_owner_for_pids(tok, pids):
                             return None
-                        after_pos = head_end + seg_m.start(1) + tok_m.end()
-                        return (tok, pids, clean_lead[after_pos:].lstrip())
+                        return (tok, pids, clean_lead[head_end + t_end :].lstrip())
                 return None
 
             def _has_explicit_true_from(
@@ -1131,7 +1189,7 @@ def verify_draft_against_skeleton(
                     same_body = m_same_dash.group(1).strip()
                 else:
                     m_same_paren = re.match(
-                        r"^[ \t]*\([ \t]*([^\r\n)]+)\)", right_raw, re.U
+                        r"^[ \t]*\([ \t]*([^\r\n]+)\)", right_raw, re.U
                     )
                     if m_same_paren is not None:
                         same_body = m_same_paren.group(1).strip()
