@@ -21,7 +21,15 @@ from prometheus_observatory.mcp_observatory import (
     Sub9BHarness,
 )
 from prometheus_observatory.mcp_observatory.__main__ import main as cli_main
-from prometheus_observatory.models import Corpus
+from prometheus_observatory.models import (
+    AnalysisRun,
+    Annotation,
+    Corpus,
+    DiscourseRelation,
+    Message,
+    MessageRevision,
+    RetrievalTrace,
+)
 from prometheus_observatory.object_store import ContentAddressedStore
 
 
@@ -280,9 +288,14 @@ def test_xs_harness_inverted_loop_hallucination_recovery_and_micro_classifier(
 ) -> None:
     _db_url, session, corpus_id, s1_id, _s2_id = _build_community_archive(tmp_path)
 
-    # Non-loopback external endpoints must be strictly forbidden by LOCAL_ONLY
-    with pytest.raises(PermissionError, match="LOCAL_ONLY forbids non-loopback"):
-        LoopbackOpenAIAdapter(base_url="https://api.openai.com/v1", model="gpt-4o")
+        # Non-loopback, localhost, and credentialed endpoints must be strictly forbidden (F20!)
+    for bad_url in (
+        "https://api.openai.com/v1",
+        "http://localhost:11434/v1",
+        "http://user:pw@127.0.0.1:11434/v1",
+    ):
+        with pytest.raises(PermissionError, match="LOCAL_ONLY forbids"):
+            LoopbackOpenAIAdapter(base_url=bad_url, model="gpt-4o")
 
     class _MockHallucinatingTinyLLM:
         model = "mock-2b-q4"
@@ -475,5 +488,323 @@ def test_stdio_jsonrpc_mcp_server_and_cli_one_shot(
         assert rc == 0
         captured = capsys.readouterr()
         assert "Портрет сообщества" in captured.out
+    finally:
+        session.close()
+
+
+def test_claude_review_golden_falsifier_and_f1_to_f20_regressions(tmp_path: Path) -> None:
+    """Golden-value & adversarial regression suite covering F1-F20 from independent review."""
+    _db_url, session, corpus_id, s1_id, _s2_id = _build_community_archive(tmp_path)
+    try:
+        # Attach completed DiscourseRelation run (SUPPORTS + DISAGREES_WITH) between Анна & Дима
+        msgs = (
+            session.query(Message)
+            .filter(Message.conversation_id.isnot(None))
+            .order_by(Message.sent_at.asc())
+            .all()
+        )
+        revs = {
+            r.message_id: r
+            for r in session.query(MessageRevision)
+            .filter(MessageRevision.message_id.in_([m.id for m in msgs]))
+            .all()
+        }
+        run = AnalysisRun(
+            snapshot_id=s1_id,
+            run_type="conversation-graph",
+            status="completed",
+            progress=1.0,
+            configuration={},
+        )
+        session.add(run)
+        session.flush()
+        ann1 = Annotation(
+            snapshot_id=s1_id,
+            run_id=run.id,
+            object_type="message_pair",
+            object_id=msgs[2].id,
+            kind="discourse_relation",
+            value={"relation_type": "SUPPORTS", "target_message_id": msgs[1].id},
+            evidence=[],
+            status="confirmed",
+            alternatives=[],
+            provenance={},
+        )
+        ann2 = Annotation(
+            snapshot_id=s1_id,
+            run_id=run.id,
+            object_type="message_pair",
+            object_id=msgs[7].id,
+            kind="discourse_relation",
+            value={"relation_type": "DISAGREES_WITH", "target_message_id": msgs[6].id},
+            evidence=[],
+            status="confirmed",
+            alternatives=[],
+            provenance={},
+        )
+        session.add_all([ann1, ann2])
+        session.flush()
+        # msg 3 (Анна -> msg 2 Дима): SUPPORTS; msg 8 (Дима -> msg 7 Анна): DISAGREES_WITH
+        session.add_all(
+            [
+                DiscourseRelation(
+                    run_id=run.id,
+                    snapshot_id=s1_id,
+                    source_message_id=msgs[2].id,
+                    source_revision_id=revs[msgs[2].id].id,
+                    target_message_id=msgs[1].id,
+                    target_revision_id=revs[msgs[1].id].id,
+                    relation_type="SUPPORTS",
+                    annotation_id=ann1.id,
+                    scoring_method="manual_test",
+                    raw_score=0.95,
+                    status="confirmed",
+                ),
+                DiscourseRelation(
+                    run_id=run.id,
+                    snapshot_id=s1_id,
+                    source_message_id=msgs[7].id,
+                    source_revision_id=revs[msgs[7].id].id,
+                    target_message_id=msgs[6].id,
+                    target_revision_id=revs[msgs[6].id].id,
+                    relation_type="DISAGREES_WITH",
+                    annotation_id=ann2.id,
+                    scoring_method="manual_test",
+                    raw_score=0.95,
+                    status="confirmed",
+                ),
+            ]
+        )
+        session.commit()
+
+        tb = ObservatoryToolbox(
+            session,
+            corpus_id,
+            snapshot_id=s1_id,
+            profile=ModelProfile.M_BALANCED,
+            context_tokens=32768,
+        )
+
+        # F1: Golden-value Kitagawa within/composition & decisive max_rate_swing_pp MUST render!
+        r_comm = tb.call_tool(
+            "inspect_community",
+            {"question_focus": "period_change", "exclude_top_speaker": False},
+        )
+        assert r_comm.ok is True
+        assert "внутри страт н/д" not in r_comm.text
+        assert "сдвиг состава н/д" not in r_comm.text
+        assert "макс. размах н/д" not in r_comm.text
+        pc_res = r_comm.data["period_comparison"]["all_participants"]["result"]
+        kit = pc_res["kitagawa_decomposition"]
+        assert f"{kit['within_context_change_pp']:+.1f} п.п." in r_comm.text
+        assert f"{kit['composition_change_pp']:+.1f} п.п." in r_comm.text
+
+        # F9: Leave-one-out excluding a non-existent ID MUST equal headline pooled & Manski bounds!
+        loo_noop = tb._leave_one_out_period_shift(
+            exclude_participant_id="non-existent-id",
+            split_at_iso=r_comm.data["period_comparison"]["split_at"],
+        )
+        assert loo_noop is not None
+        assert loo_noop["pooled_before"] == pc_res["pooled_before"]
+        assert loo_noop["pooled_after"] == pc_res["pooled_after"]
+        assert loo_noop["missingness_bounds"]["diff_lower_pp"] == (
+            pc_res["missingness_bounds"]["diff_lower_pp"]
+        )
+        assert loo_noop["missingness_bounds"]["diff_upper_pp"] == (
+            pc_res["missingness_bounds"]["diff_upper_pp"]
+        )
+
+        # F19: String boolean "false" MUST NOT run leave-one-out!
+        r_str_bool = tb.call_tool(
+            "inspect_community",
+            {"question_focus": "period_change", "exclude_top_speaker": "false"},
+        )
+        assert r_str_bool.ok is True
+        assert r_str_bool.data["leave_one_out"] is None
+
+        # F2: Pair alignment cards MUST preserve resolved speakers (NEVER relabeled unresolved!)
+        r_pair = tb.call_tool("inspect_pair", {"person_a": "Анна", "person_b": "Дима"})
+        assert r_pair.ok is True
+        assert r_pair.data["excerpts_count"] >= 2
+        assert "Неизвестный отправитель" not in r_pair.text
+        for alias in r_pair.packed.included_aliases if r_pair.packed else ():
+            mb = tb.state.get_message(alias)
+            assert mb is not None and mb.sender_id is not None
+
+        # Pair WITHOUT alignment labels (Елена <-> Дима) MUST still render engagement excerpts!
+        r_pair2 = tb.call_tool("inspect_pair", {"person_a": "Елена", "person_b": "Дима"})
+        assert r_pair2.ok is True
+        assert r_pair2.data["excerpts_count"] >= 1
+
+        # F4: Retrying check_claim with fabricated numbers MUST fail BOTH times (no laundering!)
+        bad_claim = "Доля ответов составила 999% и участвовало 4321 человек."
+        r_chk1 = tb.call_tool("read_and_check", {"action": "check_claim", "target": bad_claim})
+        r_chk2 = tb.call_tool("read_and_check", {"action": "check_claim", "target": bad_claim})
+        assert r_chk1.data["passed"] is False
+        assert r_chk2.data["passed"] is False
+
+        # F6: read_context -> find_evidence -> combine_handles(filter_period) works on SQLite UTC
+        r_ev = tb.call_tool("find_evidence", {"query": "калибровка выборки", "limit": 5})
+        assert r_ev.handle_id is not None
+        first_m = r_ev.packed.included_aliases[0] if r_ev.packed else "@M1"
+        r_rc = tb.call_tool("read_and_check", {"action": "read_context", "target": first_m})
+        assert r_rc.ok is True
+        r_fp = tb.call_tool(
+            "combine_handles",
+            {
+                "operation": "filter_period",
+                "left_handle": r_ev.handle_id,
+                "filter_value": "2025-01..2025-02",
+            },
+        )
+        assert r_fp.ok is True
+
+        # F18: triage_ambiguous on handle containing ONLY resolved non-censored turns reports 0
+        h_resolved = tb.state.create_handle(
+            source_tool="test",
+            summary="resolved_only",
+            message_aliases=[first_m],
+        )
+        r_tri = tb.call_tool(
+            "read_and_check", {"action": "triage_ambiguous", "target": h_resolved.handle_id}
+        )
+        assert r_tri.ok is True
+        assert r_tri.data["unresolved_count"] == 0
+
+        # F17: reply_pairs total count before limit, person filter before limit, period honored
+        r_rp1 = tb.call_tool("query_observatory_views", {"view": "reply_pairs", "limit": 1})
+        assert r_rp1.data["total_pairs"] >= 2
+        assert len(r_rp1.data["rows"]) == 1
+        r_rp_elena = tb.call_tool(
+            "query_observatory_views", {"view": "reply_pairs", "person": "Елена", "limit": 1}
+        )
+        assert len(r_rp_elena.data["rows"]) == 1
+        r_rp_2019 = tb.call_tool(
+            "query_observatory_views", {"view": "reply_pairs", "period": "2019", "limit": 5}
+        )
+        assert len(r_rp_2019.data["rows"]) == 0
+
+        # F13: DEFER-CAUSAL caution surfaced in ask_community for causal question
+        harness = Sub9BHarness(tb)
+        ans_causal = harness.answer_question("Что именно вызвало спад ответов?")
+        assert "DEFER-CAUSAL" in ans_causal.final_text
+
+        # F7: Read-only boundary — zero rows ever inserted into retrieval_traces
+        assert session.query(RetrievalTrace).count() == 0
+
+        # F16: MCP profile surface strictly enforced on xs_harness and s_tight
+        tb_xs = ObservatoryToolbox(
+            session, corpus_id, snapshot_id=s1_id, profile=ModelProfile.XS_HARNESS
+        )
+        srv_xs = ObservatoryMCPServer(tb_xs)
+        resp_forbidden = srv_xs.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 99,
+                "method": "tools/call",
+                "params": {
+                    "name": "query_observatory_views",
+                    "arguments": {"view": "participants_summary"},
+                },
+            }
+        )
+        assert resp_forbidden is not None
+        assert resp_forbidden["result"]["isError"] is True
+
+        # F5: Malformed JSON-RPC and tool payloads NEVER crash serve_stdio!
+        srv_m = ObservatoryMCPServer(tb)
+        deeply_nested = "[" * 1500 + "]" * 1500
+        giant_int_id = '{"jsonrpc":"2.0","id":' + ("9" * 5000) + ',"method":"ping"}'
+        crash_lines = [
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "find_evidence",
+                        "arguments": {"query": "тест", "period": "9999-12-31"},
+                    },
+                }
+            ),
+            '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find_evidence","arguments":{"query":"тест","limit":1e999}}}',
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "find_evidence",
+                        "arguments": {"query": "тест", "limit": None, "period": 123},
+                    },
+                }
+            ),
+            json.dumps({"jsonrpc": "2.0", "id": 4, "method": "initialize", "params": [1]}),
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "prompts/get",
+                    "params": {"name": "community_investigation_guide", "arguments": "x"},
+                }
+            ),
+            deeply_nested,
+            '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"find_evidence","arguments":{"query":"\\ud800"}}}',
+            giant_int_id,
+            json.dumps({"jsonrpc": "2.0", "id": 7, "method": "ping"}),
+        ]
+        out_buf = io.StringIO()
+        srv_m.serve_stdio(stdin=io.StringIO("\n".join(crash_lines) + "\n"), stdout=out_buf)
+        parsed = [json.loads(line) for line in out_buf.getvalue().strip().splitlines()]
+        assert len(parsed) == len(crash_lines)
+        assert parsed[-1] == {"jsonrpc": "2.0", "id": 7, "result": {}}
+    finally:
+        session.close()
+
+
+def test_f15_ambiguous_first_name_not_compiled_to_pair_relation(tmp_path: Path) -> None:
+    """Verify F15: 'Расскажи про Анну' with two Annas surfaces ambiguity, not pair_relation."""
+    engine = create_configured_engine(f"sqlite:///{tmp_path / 'f15.db'}")
+    Base.metadata.create_all(engine)
+    session = Session(engine, expire_on_commit=False)
+    try:
+        corpus = Corpus(name="Две Анны", language="ru")
+        session.add(corpus)
+        session.commit()
+        store = ContentAddressedStore(tmp_path / "obj_f15")
+        payload = {
+            "id": 901,
+            "name": "Чат",
+            "messages": [
+                {
+                    "id": 1,
+                    "type": "message",
+                    "date": "2025-01-01T10:00:00+00:00",
+                    "from": "Анна Петрова",
+                    "from_id": "a1",
+                    "text": "Привет от Анны Петровой.",
+                },
+                {
+                    "id": 2,
+                    "type": "message",
+                    "date": "2025-01-01T10:05:00+00:00",
+                    "from": "Анна Иванова",
+                    "from_id": "a2",
+                    "text": "Привет от Анны Ивановой.",
+                },
+            ],
+        }
+        obj = store.put_stream(io.BytesIO(json.dumps(payload, ensure_ascii=False).encode("utf-8")))
+        snap_id = ImportService(session).import_object(
+            corpus, obj, "f15.json", "application/json", "telegram"
+        ).snapshot_id
+        tb = ObservatoryToolbox(
+            session, corpus.id, snapshot_id=snap_id, profile=ModelProfile.ZERO_LLM
+        )
+        h = Sub9BHarness(tb)
+        ans = h.answer_question("Расскажи про Анну")
+        assert ans.compiled_intent.intent == "person_profile"
+        assert "Анна Петрова" in ans.final_text
+        assert "Анна Иванова" in ans.final_text
     finally:
         session.close()

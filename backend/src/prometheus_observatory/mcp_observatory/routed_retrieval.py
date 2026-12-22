@@ -1,7 +1,8 @@
 """4-Channel Routed Retrieval Engine + igraph Bi-Temporal PPR + Temporal Evidence Forests.
 
-Channels (all strictly LOCAL_ONLY, immutable-snapshot-pinned, SQLite + PG18 parity):
-  1. Exact & Morphological Lexical (delegates to ArchiveSearchService).
+Channels (all strictly READ-ONLY, LOCAL_ONLY, immutable-snapshot-pinned, SQLite + PG18 parity):
+  1. Exact & Morphological Lexical (pure SELECT SQL — zero writes to retrieval_traces,
+     no session.commit(), full-snapshot scan with PG18 Russian FTS + exact NFC е/ё spans).
   2. Contextualized Turn + Episode Russian Semantic (deterministically prepends
      [Conversation | Date | Speaker -> ReplyTo] before pymorphy3 TF-IDF/LSA scoring,
      with clean pluggable seams for local EmbeddingAdapter / CrossEncoderReranker).
@@ -27,10 +28,10 @@ import igraph as ig
 import numpy as np
 from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
-from ..archive_search import ArchiveSearchService
+from ..archive_search import TOKEN_PATTERN, _normalized_token, find_literal_match_spans
 from ..local_semantic import _lemmatize_text
 from ..models import (
     ContinuingThread,
@@ -136,6 +137,7 @@ class RoutedRetrievalResult:
     hits: tuple[RoutedHit, ...]
     temporal_forest: tuple[TemporalEvidenceTree, ...] = ()
     truncated_index: bool = False
+    total_snapshot_messages: int = 0
     channel_counts: dict[str, int] = field(default_factory=dict)
 
 
@@ -146,18 +148,51 @@ def _clip(text: str, max_chars: int = 120) -> str:
     return f"{compact[: max_chars - 1].rstrip()}…"
 
 
-def _load_scoped_turns(
-    session: Session,
-    corpus_id: str,
-    snapshot_id: str,
-    *,
-    date_from: datetime | None = None,
-    date_to_exclusive: datetime | None = None,
-    conversation_id: str | None = None,
-    max_rows: int = _MAX_INDEX_ROWS,
-) -> tuple[list[_TurnRow], bool]:
-    """Load snapshot-scoped scalar tuples with strict composite ownership."""
-    stmt = (
+def _row_from_tuple(raw: tuple[Any, ...]) -> _TurnRow:
+    (
+        msg_id,
+        rev_id,
+        conv_id,
+        conv_title,
+        ext_id,
+        reply_ext,
+        sender_id,
+        part_name,
+        msg_type,
+        sent_at,
+        rev_text,
+        rev_hash,
+    ) = raw
+    sent_utc = as_utc(sent_at)
+    assert sent_utc is not None
+    resolved_sender_id = sender_id if part_name is not None else None
+    if part_name is not None:
+        sender_name = part_name
+        identity_status = "resolved"
+    elif msg_type == "service":
+        sender_name = "Система"
+        identity_status = "service"
+    else:
+        sender_name = "Неизвестный отправитель"
+        identity_status = "unresolved"
+    return _TurnRow(
+        message_id=msg_id,
+        revision_id=rev_id,
+        conversation_id=conv_id,
+        conversation_title=conv_title or "",
+        external_id=ext_id or "",
+        reply_to_external_id=reply_ext,
+        sender_id=resolved_sender_id,
+        sender_name=sender_name,
+        sender_identity_status=identity_status,
+        sent_at=sent_utc,
+        text=unicodedata.normalize("NFC", rev_text or ""),
+        text_hash=rev_hash or "",
+    )
+
+
+def _base_scoped_select(corpus_id: str, snapshot_id: str) -> Any:
+    return (
         select(
             Message.id,
             MessageRevision.id,
@@ -194,67 +229,169 @@ def _load_scoped_turns(
             Conversation.corpus_id == corpus_id,
             Message.message_type == "message",
         )
-        .order_by(Message.sent_at.asc(), Message.id.asc())
+    )
+
+
+def _in_date_window(
+    sent_utc: datetime,
+    df_utc: datetime | None,
+    dt_utc: datetime | None,
+) -> bool:
+    if df_utc is not None and sent_utc < df_utc:
+        return False
+    return not (dt_utc is not None and sent_utc >= dt_utc)
+
+
+def _load_scoped_turns(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    *,
+    date_from: datetime | None = None,
+    date_to_exclusive: datetime | None = None,
+    conversation_id: str | None = None,
+    max_rows: int | None = None,
+) -> tuple[list[_TurnRow], bool, int]:
+    """Load snapshot-scoped scalar tuples (keeping MOST RECENT max_rows when truncated)."""
+    cap = _MAX_INDEX_ROWS if max_rows is None else max_rows
+    stmt = _base_scoped_select(corpus_id, snapshot_id).order_by(
+        Message.sent_at.desc(), Message.id.desc()
     )
     if conversation_id is not None:
         stmt = stmt.where(Message.conversation_id == conversation_id)
 
-    rows: list[_TurnRow] = []
-    truncated = False
     df_utc = as_utc(date_from)
     dt_utc = as_utc(date_to_exclusive)
 
+    rows: list[_TurnRow] = []
+    total_eligible = 0
+    truncated = False
+
     for raw in session.execute(stmt.execution_options(stream_results=True, yield_per=2000)):
-        (
-            msg_id,
-            rev_id,
-            conv_id,
-            conv_title,
-            ext_id,
-            reply_ext,
-            sender_id,
-            part_name,
-            msg_type,
-            sent_at,
-            rev_text,
-            rev_hash,
-        ) = raw
-        sent_utc = as_utc(sent_at)
+        sent_utc = as_utc(raw[9])
         assert sent_utc is not None
-        if df_utc is not None and sent_utc < df_utc:
+        if not _in_date_window(sent_utc, df_utc, dt_utc):
             continue
-        if dt_utc is not None and sent_utc >= dt_utc:
-            continue
-        if len(rows) >= max_rows:
-            truncated = True
-            break
-        resolved_sender_id = sender_id if part_name is not None else None
-        if part_name is not None:
-            sender_name = part_name
-            identity_status = "resolved"
-        elif msg_type == "service":
-            sender_name = "Система"
-            identity_status = "service"
+        total_eligible += 1
+        if len(rows) < cap:
+            rows.append(_row_from_tuple(raw))
         else:
-            sender_name = "Неизвестный отправитель"
-            identity_status = "unresolved"
-        rows.append(
-            _TurnRow(
-                message_id=msg_id,
-                revision_id=rev_id,
-                conversation_id=conv_id,
-                conversation_title=conv_title or "",
-                external_id=ext_id or "",
-                reply_to_external_id=reply_ext,
-                sender_id=resolved_sender_id,
-                sender_name=sender_name,
-                sender_identity_status=identity_status,
-                sent_at=sent_utc,
-                text=unicodedata.normalize("NFC", rev_text or ""),
-                text_hash=rev_hash or "",
+            truncated = True
+
+    rows.reverse()  # Restore strict chronological order (sent_at asc, message_id asc)
+    return rows, truncated, total_eligible
+
+
+def _readonly_sql_search(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    query: str,
+    *,
+    mode: str,
+    participant_id: str | None = None,
+    conversation_id: str | None = None,
+    date_from: datetime | None = None,
+    date_to_exclusive: datetime | None = None,
+    limit: int = 40,
+) -> list[tuple[_TurnRow, float, bool, tuple[dict[str, Any], ...]]]:
+    """Strictly READ-ONLY full-snapshot lexical/exact search (SQLite + PG18 parity).
+
+    Never writes to retrieval_traces or calls session.commit(). Scans the ENTIRE snapshot
+    regardless of _MAX_INDEX_ROWS so newest/oldest exact matches are never silently dropped.
+    """
+    clean_q = unicodedata.normalize("NFC", query or "").strip()
+    if not clean_q or "\x00" in clean_q:
+        return []
+
+    stmt = _base_scoped_select(corpus_id, snapshot_id)
+    if participant_id is not None:
+        stmt = stmt.where(Message.sender_id == participant_id)
+    if conversation_id is not None:
+        stmt = stmt.where(Message.conversation_id == conversation_id)
+
+    df_utc = as_utc(date_from)
+    dt_utc = as_utc(date_to_exclusive)
+    raw_terms = [m.group(0) for m in TOKEN_PATTERN.finditer(clean_q)]
+    query_lemmas = [_normalized_token(t) for t in raw_terms]
+    query_lemma_set = set(query_lemmas)
+    is_pg = session.bind is not None and session.bind.dialect.name == "postgresql"
+
+    if mode == "exact":
+        # Push down lightweight pre-filter on PG/SQLite where safe while enforcing exact NFC
+        # casefold (preserving literal Russian е vs ё!) via find_literal_match_spans.
+        stmt = stmt.order_by(Message.sent_at.asc(), Message.id.asc())
+        candidates: list[tuple[_TurnRow, float, bool, tuple[dict[str, Any], ...]]] = []
+        for raw in session.execute(stmt.execution_options(stream_results=True, yield_per=2000)):
+            sent_utc = as_utc(raw[9])
+            assert sent_utc is not None
+            if not _in_date_window(sent_utc, df_utc, dt_utc):
+                continue
+            text_nfc = unicodedata.normalize("NFC", raw[10] or "")
+            spans = find_literal_match_spans(text_nfc, clean_q)
+            if not spans:
+                continue
+            row = _row_from_tuple(raw)
+            candidates.append(
+                (row, float(len(spans)) + 3.0, True, tuple(sp.as_dict() for sp in spans))
+            )
+        candidates.sort(key=lambda item: (-item[1], item[0].sent_at, item[0].message_id))
+        return candidates[:limit]
+
+    # Lexical mode: PG uses Russian FTS preselection (+ fallback if FTS returns 0 for Russian
+    # exact stems/digits); SQLite scans full snapshot deterministically in streaming chunks.
+    if is_pg and raw_terms:
+        ts_q = func.plainto_tsquery("russian", clean_q)
+        ts_vec = func.to_tsvector("russian", MessageRevision.text)
+        pg_stmt = stmt.where(
+            or_(
+                ts_vec.op("@@")(ts_q),
+                *(MessageRevision.text.ilike(f"%{t}%") for t in raw_terms[:6]),
+            )
+        ).order_by(Message.sent_at.asc(), Message.id.asc())
+        stream = session.execute(pg_stmt.execution_options(stream_results=True, yield_per=2000))
+    else:
+        stream = session.execute(
+            stmt.order_by(Message.sent_at.asc(), Message.id.asc()).execution_options(
+                stream_results=True, yield_per=2000
             )
         )
-    return rows, truncated
+
+    matched_rows: list[tuple[_TurnRow, Counter[str], list[dict[str, Any]]]] = []
+    doc_freq: Counter[str] = Counter()
+    for raw in stream:
+        sent_utc = as_utc(raw[9])
+        assert sent_utc is not None
+        if not _in_date_window(sent_utc, df_utc, dt_utc):
+            continue
+        text_nfc = unicodedata.normalize("NFC", raw[10] or "")
+        spans = find_literal_match_spans(text_nfc, clean_q)
+        if not query_lemma_set and not spans:
+            continue
+        doc_tokens = [_normalized_token(t) for t in TOKEN_PATTERN.findall(text_nfc)]
+        tf = Counter(doc_tokens)
+        overlap = query_lemma_set & set(tf.keys())
+        if not overlap and not spans:
+            continue
+        row = _row_from_tuple(raw)
+        doc_freq.update(overlap)
+        matched_rows.append((row, tf, [sp.as_dict() for sp in spans]))
+
+    total_docs = max(len(matched_rows), 1)
+    scored: list[tuple[_TurnRow, float, bool, tuple[dict[str, Any], ...]]] = []
+    for row, tf, span_dicts in matched_rows:
+        score = 0.0
+        for lem in query_lemma_set:
+            if tf[lem]:
+                idf = math.log(1.0 + total_docs / (1.0 + doc_freq[lem]))
+                score += (1.0 + math.log(tf[lem])) * idf
+        exact = bool(span_dicts)
+        if exact:
+            score += 3.0
+        if score > 0.0:
+            scored.append((row, score, exact, tuple(span_dicts)))
+    scored.sort(key=lambda item: (-item[1], item[0].sent_at, item[0].message_id))
+    return scored[:limit]
 
 
 def _assign_episodes(rows: list[_TurnRow]) -> dict[str, str]:
@@ -307,7 +444,7 @@ def _load_thread_memberships(
 
 
 class RoutedRetrievalEngine:
-    """Deterministic 4-channel routed retriever with igraph bi-temporal PPR."""
+    """Deterministic, read-only 4-channel routed retriever with igraph bi-temporal PPR."""
 
     def __init__(
         self,
@@ -333,9 +470,11 @@ class RoutedRetrievalEngine:
         date_to_exclusive: datetime | None = None,
         limit: int = 8,
     ) -> RoutedRetrievalResult:
-        clean_query = unicodedata.normalize("NFC", query or "").strip()
-        if not clean_query:
-            raise ValueError("Поисковый запрос не может быть пустым.")
+        if not isinstance(query, str):
+            raise ValueError("Поисковый запрос должен быть строкой.")
+        clean_query = unicodedata.normalize("NFC", query).strip()
+        if not clean_query or "\x00" in clean_query:
+            raise ValueError("Поисковый запрос не может быть пустым или содержать NUL-символы.")
         bounded_limit = max(1, min(int(limit), 40))
 
         normalized_mode = (mode or "auto").strip().lower()
@@ -356,15 +495,84 @@ class RoutedRetrievalEngine:
             if part is None:
                 raise LookupError("participant not found in corpus")
 
-        # Load snapshot-scoped rows once (for contextualization, graph, reply chains, spans)
-        rows, truncated = _load_scoped_turns(
+        # ---- Channel 1: Full-Snapshot Strictly Read-Only Exact / Lexical SQL ----
+        active_channels: list[str] = []
+        channel_ranks: dict[str, dict[str, int]] = {}
+        exact_match_ids: set[str] = set()
+        match_spans_by_msg: dict[str, tuple[dict[str, Any], ...]] = {}
+        ch1_rows: dict[str, _TurnRow] = {}
+
+        ch1_mode = "exact" if normalized_mode == "exact" else "lexical"
+        ch1_hits = _readonly_sql_search(
             self.session,
             corpus_id,
             snapshot.id,
+            clean_query,
+            mode=ch1_mode,
+            participant_id=participant_id,
+            conversation_id=conversation_id,
             date_from=date_from,
             date_to_exclusive=date_to_exclusive,
-            conversation_id=conversation_id,
+            limit=min(60, max(bounded_limit * 4, 25)),
         )
+        if ch1_hits:
+            ch1_key = "archive_exact" if ch1_mode == "exact" else "archive_lexical"
+            ch1_ranks: dict[str, int] = {}
+            for rank, (row, _sc, is_ex, spans) in enumerate(ch1_hits, start=1):
+                ch1_rows[row.message_id] = row
+                ch1_ranks[row.message_id] = rank
+                if is_ex:
+                    exact_match_ids.add(row.message_id)
+                if spans:
+                    match_spans_by_msg[row.message_id] = spans
+            channel_ranks[ch1_key] = ch1_ranks
+            active_channels.append(ch1_key)
+
+        if normalized_mode == "auto":
+            exact_hits = _readonly_sql_search(
+                self.session,
+                corpus_id,
+                snapshot.id,
+                clean_query,
+                mode="exact",
+                participant_id=participant_id,
+                conversation_id=conversation_id,
+                date_from=date_from,
+                date_to_exclusive=date_to_exclusive,
+                limit=min(30, max(bounded_limit * 2, 15)),
+            )
+            if exact_hits:
+                ex_ranks: dict[str, int] = {}
+                for rank, (row, _sc, _is_ex, spans) in enumerate(exact_hits, start=1):
+                    ch1_rows[row.message_id] = row
+                    ex_ranks[row.message_id] = rank
+                    exact_match_ids.add(row.message_id)
+                    if spans:
+                        match_spans_by_msg[row.message_id] = spans
+                channel_ranks["archive_exact"] = ex_ranks
+                active_channels.append("archive_exact")
+
+        # Load bounded recent snapshot rows for contextual semantic & igraph PPR channels,
+        # always merging full-snapshot Channel 1 matches so exact hits are NEVER dropped!
+        if normalized_mode == "exact":
+            rows = sorted(ch1_rows.values(), key=lambda r: (r.sent_at, r.message_id))
+            truncated = False
+            total_eligible = len(rows)
+        else:
+            rows, truncated, total_eligible = _load_scoped_turns(
+                self.session,
+                corpus_id,
+                snapshot.id,
+                date_from=date_from,
+                date_to_exclusive=date_to_exclusive,
+                conversation_id=conversation_id,
+            )
+            existing_ids = {r.message_id for r in rows}
+            extra_ch1 = [r for mid, r in ch1_rows.items() if mid not in existing_ids]
+            if extra_ch1:
+                rows.extend(extra_ch1)
+                rows.sort(key=lambda r: (r.sent_at, r.message_id))
+
         by_id: dict[str, _TurnRow] = {r.message_id: r for r in rows}
         by_conv_ext: dict[tuple[str, str], str] = {
             (r.conversation_id, r.external_id): r.message_id for r in rows if r.external_id
@@ -376,72 +584,6 @@ class RoutedRetrievalEngine:
                 if parent_id and parent_id != r.message_id:
                     parent_by_msg[r.message_id] = parent_id
         ep_by_msg = _assign_episodes(rows)
-
-        # ---- Channel 1: Exact / Morphological ArchiveSearchService ----
-        active_channels: list[str] = []
-        channel_ranks: dict[str, dict[str, int]] = {}
-        exact_match_ids: set[str] = set()
-        match_spans_by_msg: dict[str, tuple[dict[str, Any], ...]] = {}
-
-        arch = ArchiveSearchService(self.session)
-        ch1_mode = "phrase" if normalized_mode == "exact" else "lexical"
-        try:
-            page = arch.search_page(
-                corpus_id,
-                clean_query,
-                mode=ch1_mode,
-                limit=min(40, max(bounded_limit * 4, 20)),
-                participant_id=participant_id,
-                conversation_id=conversation_id,
-                date_from=date_from,
-                date_to_exclusive=date_to_exclusive,
-                snapshot_id=snapshot.id,
-            )
-            ch1_ranks: dict[str, int] = {}
-            for rank, hit in enumerate(page.hits, start=1):
-                if hit.message_id in by_id:
-                    ch1_ranks[hit.message_id] = rank
-                    if hit.exact_match or ch1_mode == "phrase":
-                        exact_match_ids.add(hit.message_id)
-                    if hit.match_spans:
-                        match_spans_by_msg[hit.message_id] = tuple(
-                            sp.as_dict() for sp in hit.match_spans
-                        )
-            if ch1_ranks:
-                ch1_key = "archive_exact" if ch1_mode == "phrase" else "archive_lexical"
-                channel_ranks[ch1_key] = ch1_ranks
-                active_channels.append(ch1_key)
-        except ValueError:
-            pass
-
-        # Also run literal phrase check in "auto" mode so exact Cyrillic е/ё phrases get full spans
-        if normalized_mode == "auto":
-            try:
-                exact_page = arch.search_page(
-                    corpus_id,
-                    clean_query,
-                    mode="phrase",
-                    limit=min(20, max(bounded_limit * 2, 10)),
-                    participant_id=participant_id,
-                    conversation_id=conversation_id,
-                    date_from=date_from,
-                    date_to_exclusive=date_to_exclusive,
-                    snapshot_id=snapshot.id,
-                )
-                ex_ranks: dict[str, int] = {}
-                for rank, hit in enumerate(exact_page.hits, start=1):
-                    if hit.message_id in by_id:
-                        ex_ranks[hit.message_id] = rank
-                        exact_match_ids.add(hit.message_id)
-                        if hit.match_spans:
-                            match_spans_by_msg[hit.message_id] = tuple(
-                                sp.as_dict() for sp in hit.match_spans
-                            )
-                if ex_ranks:
-                    channel_ranks["archive_exact"] = ex_ranks
-                    active_channels.append("archive_exact")
-            except ValueError:
-                pass
 
         # ---- Channel 2: Contextualized Turn + Episode Russian Semantic ----
         query_lemmas = _lemmatize_text(clean_query)
@@ -520,12 +662,13 @@ class RoutedRetrievalEngine:
         for ch_name, ranks in channel_ranks.items():
             w = channel_weights.get(ch_name, 1.0)
             for mid, rank in ranks.items():
+                if mid not in by_id:
+                    continue
                 if participant_id is not None and by_id[mid].sender_id != participant_id:
                     continue
                 fused_scores[mid] += w / (_RRF_K + rank)
                 channels_by_msg[mid].append(ch_name)
 
-        # Optional local cross-encoder reranker over top-50 RRF pool
         ordered_pool = sorted(
             fused_scores.keys(),
             key=lambda mid: (-fused_scores[mid], by_id[mid].sent_at, mid),
@@ -546,7 +689,6 @@ class RoutedRetrievalEngine:
                     f"{self.reranker.model}@{self.reranker.model_revision}"
                 )
 
-        # ---- Diversity Capping & Mandatory Counterexample Reservation ----
         selected_ids, counter_ids = self._select_diverse_with_counterexample(
             ordered_pool=ordered_pool,
             by_id=by_id,
@@ -568,7 +710,10 @@ class RoutedRetrievalEngine:
                 )
             elif mid in exact_match_ids:
                 role = "exact_match"
-            elif "igraph_bitemporal_ppr" in channels_by_msg[mid] and len(channels_by_msg[mid]) == 1:
+            elif (
+                "igraph_bitemporal_ppr" in channels_by_msg[mid]
+                and len(channels_by_msg[mid]) == 1
+            ):
                 role = "graph_connected_context"
             else:
                 role = "routed_match"
@@ -607,6 +752,7 @@ class RoutedRetrievalEngine:
             active_channels=tuple(active_channels),
             provenance={
                 "privacy_mode": "LOCAL_ONLY",
+                "read_only": True,
                 "semantic_backend": (
                     f"{self.dense_scorer.model}@{self.dense_scorer.model_revision}"
                     if self.dense_scorer is not None
@@ -615,12 +761,14 @@ class RoutedRetrievalEngine:
                 "reranker": reranker_provenance,
                 "rrf_k": _RRF_K,
                 "indexed_messages": len(rows),
+                "total_eligible_messages": total_eligible,
                 "truncated_index": truncated,
             },
             total_candidates=len(ordered_pool),
             hits=tuple(hits),
             temporal_forest=forest,
             truncated_index=truncated,
+            total_snapshot_messages=total_eligible,
             channel_counts={k: len(v) for k, v in channel_ranks.items()},
         )
 
@@ -642,7 +790,6 @@ class RoutedRetrievalEngine:
         if not eligible_rows:
             return {}
 
-        # Optional pinned local dense scorer (no silent fallback)
         if self.dense_scorer is not None:
             docs = [contextual_docs[r.message_id] for r in eligible_rows]
             scores = self.dense_scorer.score_documents(query, docs)
@@ -699,7 +846,6 @@ class RoutedRetrievalEngine:
                 lsa_scores = np.clip((doc_lsa @ q_lsa.ravel()) / (doc_norms * q_norm), 0.0, 1.0)
                 combined = 0.72 * combined + 0.28 * lsa_scores
 
-        # Two-stage Episode boost (PageIndex / contextual episode coherence)
         ep_max_score: dict[str, float] = defaultdict(float)
         turn_score: dict[str, float] = {}
         for local_pos, row_idx in enumerate(non_empty_idx):
@@ -742,7 +888,6 @@ class RoutedRetrievalEngine:
         if not rows:
             return {}
 
-        # Compute lemma document frequency to select informative concept bridge nodes
         lemma_df: Counter[str] = Counter()
         for r in rows:
             lemmas = turn_lemmas.get(r.message_id)
@@ -777,33 +922,28 @@ class RoutedRetrievalEngine:
         edges: list[tuple[int, int]] = []
         weights: list[float] = []
 
-        # Create message nodes first in deterministic order
         msg_vid: dict[str, int] = {}
         for r in rows:
             msg_vid[r.message_id] = _vid(f"m:{r.message_id}")
 
         for r in rows:
             mv = msg_vid[r.message_id]
-            # 1. Reply edge (strongest structural bond)
             parent_id = parent_by_msg.get(r.message_id)
             if parent_id and parent_id in msg_vid:
                 edges.append((mv, msg_vid[parent_id]))
                 weights.append(3.0)
-            # 2. Episode containment edge
             ep_key = ep_by_msg.get(r.message_id)
             if ep_key:
                 edges.append((mv, _vid(f"e:{ep_key}")))
                 weights.append(1.4)
-            # 3. Resolved participant edge ONLY (unresolved senders NEVER become graph hubs!)
+            # Resolved participants ONLY (unresolved senders NEVER become graph hubs!)
             if r.sender_id is not None:
                 edges.append((mv, _vid(f"p:{r.sender_id}")))
                 weights.append(0.9)
-            # 4. Shared concept lemma edges (IDF-weighted)
             for lem in sorted(set(turn_lemmas.get(r.message_id, [])) & bridge_lemmas):
                 idf = math.log(1.0 + n_msgs / (1.0 + lemma_df[lem]))
                 edges.append((mv, _vid(f"l:{lem}")))
                 weights.append(max(0.35, min(2.2, idf)))
-            # 5. ContinuingThread membership edges
             for tid in sorted(set(threads_by_msg.get(r.message_id, []))):
                 edges.append((mv, _vid(f"t:{tid}")))
                 weights.append(2.5)
@@ -835,7 +975,6 @@ class RoutedRetrievalEngine:
             weights=weights,
         )
 
-        # Rank messages by PPR score (respecting optional participant filter)
         scored: list[tuple[float, _TurnRow]] = []
         for r in rows:
             if participant_id is not None and r.sender_id != participant_id:
@@ -858,15 +997,12 @@ class RoutedRetrievalEngine:
         ep_by_msg: dict[str, str],
         limit: int,
     ) -> tuple[list[str], set[str]]:
-        """Select up to `limit` hits with speaker diversity capping + reserved counterexample."""
         if not ordered_pool:
             return [], set()
 
         selected: list[str] = []
         counter_ids: set[str] = set()
 
-        # Reserve 1 counterexample slot when pool >= 3 and limit >= 2:
-        # Prefer objection/qualification cues, otherwise distinct speaker + distant episode.
         chosen_counter: str | None = None
         if len(ordered_pool) >= 2 and limit >= 2:
             top_row = by_id[ordered_pool[0]]
@@ -911,7 +1047,6 @@ class RoutedRetrievalEngine:
             if sid is not None:
                 speaker_counts[sid] += 1
 
-        # Fill remaining normal slots from deferred if pool was speaker-concentrated
         for mid in deferred:
             if len(selected) >= normal_cap:
                 break
@@ -926,7 +1061,6 @@ class RoutedRetrievalEngine:
     def _build_temporal_evidence_forest(
         self, hits: list[RoutedHit]
     ) -> tuple[TemporalEvidenceTree, ...]:
-        """Group hits into chronologically grounded Temporal Evidence Trees by episode."""
         by_ep: dict[str, list[RoutedHit]] = defaultdict(list)
         for hit in hits:
             by_ep[hit.episode_key].append(hit)
@@ -957,26 +1091,108 @@ class RoutedRetrievalEngine:
         snapshot_id: str | None = None,
         limit: int = 12,
     ) -> dict[str, Any]:
-        """Trace earliest occurrence, qualifications/objections, and later retellings of a term."""
+        """Trace TRUE earliest/latest snapshot-wide occurrences + qualifications/retellings.
+
+        Unlike ranked top-k retrieval, earliest_turn and latest_turn are determined from a
+        full-snapshot lexical/exact match scan so diversity caps or high mention counts
+        never fabricate a wrong "first mention" date or author.
+        """
+        _, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
+        clean_q = unicodedata.normalize("NFC", query or "").strip()
+        if not clean_q or "\x00" in clean_q:
+            raise ValueError("Запрос для трассировки не может быть пустым.")
+
+        # 1. Full-snapshot exact/lexical scan for true chronological earliest & latest mentions
+        full_matches = _readonly_sql_search(
+            self.session,
+            corpus_id,
+            snapshot.id,
+            clean_q,
+            mode="lexical",
+            limit=50_000,
+        )
+        match_rows = sorted(
+            (row for row, _sc, _ex, _sp in full_matches),
+            key=lambda r: (r.sent_at, r.message_id),
+        )
+        ep_map = _assign_episodes(match_rows)
+
+        def _row_to_hit(r: _TurnRow, *, role: str, is_ce: bool) -> RoutedHit:
+            return RoutedHit(
+                message_id=r.message_id,
+                revision_id=r.revision_id,
+                conversation_id=r.conversation_id,
+                conversation_title=r.conversation_title,
+                sender_id=r.sender_id,
+                sender_name=r.sender_name,
+                sender_identity_status=r.sender_identity_status,
+                sent_at=r.sent_at,
+                text=r.text,
+                text_hash=r.text_hash,
+                episode_key=ep_map.get(r.message_id, "ep_0000"),
+                reply_to_message_id=None,
+                reply_to_sender_name=None,
+                reply_to_excerpt=None,
+                fused_score=1.0,
+                channels=("full_snapshot_lexical",),
+                exact_match=bool(find_literal_match_spans(r.text, clean_q)),
+                is_counterexample=is_ce,
+                role_tag=role,
+            )
+
+        earliest = (
+            _row_to_hit(match_rows[0], role="earliest_observed", is_ce=False)
+            if match_rows
+            else None
+        )
+        latest = (
+            _row_to_hit(match_rows[-1], role="later_retelling", is_ce=False)
+            if len(match_rows) >= 2
+            else None
+        )
+        qual_hits = [
+            _row_to_hit(r, role="qualification_or_objection", is_ce=True)
+            for r in match_rows
+            if _OBJECTION_OR_QUAL_RE.search(r.text)
+        ]
+
+        # 2. Routed retrieval (with contextual semantic + igraph PPR + optional reranker)
+        #    for contextual replies/neighbors (e.g. a reply with "оговоркой" lacking the term)
         res = self.search(
             corpus_id,
-            query,
-            snapshot_id=snapshot_id,
+            clean_q,
+            snapshot_id=snapshot.id,
             mode="auto",
             limit=max(limit, 12),
         )
-        chrono = sorted(res.hits, key=lambda h: (h.sent_at, h.message_id))
-        earliest = chrono[0] if chrono else None
-        latest = chrono[-1] if len(chrono) >= 2 else None
-        qualifications = [h for h in chrono if _OBJECTION_OR_QUAL_RE.search(h.text)]
+        seen_q_ids = {h.message_id for h in qual_hits}
+        for h in res.hits:
+            if h.message_id not in seen_q_ids and _OBJECTION_OR_QUAL_RE.search(h.text):
+                qual_hits.append(h)
+                seen_q_ids.add(h.message_id)
+        qual_hits.sort(key=lambda h: (h.sent_at, h.message_id))
+
+        # Combine true chronological term occurrences with contextual routed hits
+        chrono_all = [
+            _row_to_hit(r, role="term_occurrence", is_ce=False)
+            for r in match_rows[: max(limit, 12)]
+        ]
+        if not chrono_all:
+            chrono_all = sorted(res.hits, key=lambda h: (h.sent_at, h.message_id))
+
         return {
             "retrieval": res,
-            "chronological_hits": tuple(chrono),
+            "total_direct_matches": len(match_rows),
+            "chronological_hits": tuple(chrono_all),
             "earliest_turn": earliest,
             "latest_turn": latest,
-            "qualification_or_objection_turns": tuple(qualifications),
-            "distinct_episodes": len({h.episode_key for h in chrono}),
+            "qualification_or_objection_turns": tuple(qual_hits),
+            "distinct_episodes": len({ep_map[r.message_id] for r in match_rows})
+            if match_rows
+            else len({h.episode_key for h in res.hits}),
             "distinct_resolved_speakers": len(
-                {h.sender_id for h in chrono if h.sender_id is not None}
-            ),
+                {r.sender_id for r in match_rows if r.sender_id is not None}
+            )
+            if match_rows
+            else len({h.sender_id for h in res.hits if h.sender_id is not None}),
         }

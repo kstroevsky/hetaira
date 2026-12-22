@@ -3,14 +3,37 @@
 Small language models corrupt 36-character UUIDs and waste 30%+ of their context window
 re-emitting raw IDs. ObservatorySessionState pins one immutable (corpus_id, snapshot_id,
 snapshot_manifest_hash) scope and maps every referenced object to compact session aliases
-bound to immutable revision IDs and SHA-256 text hashes.
+bound to immutable revision IDs, UTC timestamps, and SHA-256 text hashes.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
+
+
+def _normalize_utc_iso(raw: str) -> str:
+    clean = (raw or "").strip()
+    if not clean:
+        return ""
+    try:
+        dt = datetime.fromisoformat(clean.replace("Z", "+00:00"))
+    except ValueError:
+        return clean
+    dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    return dt.isoformat()
+
+
+def _parse_utc_iso(raw: str) -> datetime | None:
+    clean = (raw or "").strip()
+    if not clean:
+        return None
+    try:
+        dt = datetime.fromisoformat(clean.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,8 +101,8 @@ class ObservatorySessionState:
         self.corpus_name = corpus_name
         self.snapshot_id = snapshot_id
         self.snapshot_manifest_hash = snapshot_manifest_hash
-        self.archive_min_iso = archive_min_iso
-        self.archive_max_iso = archive_max_iso
+        self.archive_min_iso = _normalize_utc_iso(archive_min_iso) if archive_min_iso else None
+        self.archive_max_iso = _normalize_utc_iso(archive_max_iso) if archive_max_iso else None
         self.snapshot_message_count = snapshot_message_count
 
         self._p_by_id: dict[str, ParticipantAliasBinding] = {}
@@ -148,6 +171,26 @@ class ObservatorySessionState:
         key = (message_id, revision_id)
         existing = self._m_by_key.get(key)
         if existing is not None:
+            # Upgrade missing episode_key if newly observed without altering alias or identity
+            if existing.episode_key is None and episode_key is not None:
+                upgraded = MessageAliasBinding(
+                    alias=existing.alias,
+                    corpus_id=existing.corpus_id,
+                    snapshot_id=existing.snapshot_id,
+                    message_id=existing.message_id,
+                    revision_id=existing.revision_id,
+                    conversation_id=existing.conversation_id,
+                    sender_id=existing.sender_id,
+                    sender_name=existing.sender_name,
+                    sender_identity_status=existing.sender_identity_status,
+                    sent_at_iso=existing.sent_at_iso,
+                    text_hash=existing.text_hash,
+                    excerpt=existing.excerpt,
+                    episode_key=episode_key,
+                )
+                self._m_by_key[key] = upgraded
+                self._m_by_alias[existing.alias] = upgraded
+                return upgraded
             return existing
         alias = f"@M{len(self._m_by_key) + 1}"
         binding = MessageAliasBinding(
@@ -160,7 +203,7 @@ class ObservatorySessionState:
             sender_id=sender_id,
             sender_name=sender_name,
             sender_identity_status=sender_identity_status,
-            sent_at_iso=sent_at_iso,
+            sent_at_iso=_normalize_utc_iso(sent_at_iso),
             text_hash=text_hash,
             excerpt=excerpt,
             episode_key=episode_key,
@@ -258,9 +301,7 @@ class ObservatorySessionState:
             b.episode_key or f"{b.conversation_id}:{b.sent_at_iso[:10]}"
             for b in bindings
         }
-        resolved_senders = {
-            b.sender_id for b in bindings if b.sender_id is not None
-        }
+        resolved_senders = {b.sender_id for b in bindings if b.sender_id is not None}
         unresolved_msgs = sum(1 for b in bindings if b.sender_id is None)
         by_sender: dict[str, int] = {}
         for b in bindings:
@@ -333,13 +374,27 @@ class ObservatorySessionState:
             ]
             summary = f"{left.handle_id} excluding {exclude_participant_id}"
         elif op == "filter_period":
+            df_utc = (
+                date_from.replace(tzinfo=UTC)
+                if date_from is not None and date_from.tzinfo is None
+                else (date_from.astimezone(UTC) if date_from is not None else None)
+            )
+            dt_utc = (
+                date_to_exclusive.replace(tzinfo=UTC)
+                if date_to_exclusive is not None and date_to_exclusive.tzinfo is None
+                else (
+                    date_to_exclusive.astimezone(UTC) if date_to_exclusive is not None else None
+                )
+            )
             result_aliases = []
             for a in left.message_aliases:
                 b = self._m_by_alias[a]
-                ts = datetime.fromisoformat(b.sent_at_iso)
-                if date_from is not None and ts < date_from:
+                ts = _parse_utc_iso(b.sent_at_iso)
+                if ts is None:
                     continue
-                if date_to_exclusive is not None and ts >= date_to_exclusive:
+                if df_utc is not None and ts < df_utc:
+                    continue
+                if dt_utc is not None and ts >= dt_utc:
                     continue
                 result_aliases.append(a)
             summary = f"{left.handle_id} filtered by period"
@@ -364,19 +419,19 @@ class ObservatorySessionState:
         ]
         if self._p_by_alias:
             p_str = ", ".join(
-                f"{b.alias}={b.display_name}"
+                f"{b.alias}={b.display_name.splitlines()[0][:36]}"
                 for b in list(self._p_by_alias.values())[:max_items]
             )
             lines.append(f"Participants: {p_str}")
         if self._t_by_alias:
             t_str = ", ".join(
-                f"{b.alias}={b.title[:36]}"
+                f"{b.alias}={b.title.splitlines()[0][:36]}"
                 for b in list(self._t_by_alias.values())[:max_items]
             )
             lines.append(f"Threads: {t_str}")
         if self._handles:
             h_str = ", ".join(
-                f"{h.handle_id}({len(h.message_aliases)} msgs: {h.summary[:32]})"
+                f"{h.handle_id}({len(h.message_aliases)} msgs: {h.summary.splitlines()[0][:32]})"
                 for h in list(self._handles.values())[:max_items]
             )
             lines.append(f"Handles: {h_str}")

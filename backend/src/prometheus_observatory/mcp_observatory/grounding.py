@@ -4,8 +4,8 @@ Implements Keel Layers 2-3 (arXiv:2612.27703) for small models:
 - Resolves inflected Russian participant names ("с Димой", "у Анны") via pymorphy3
   normal forms strictly within corpus_id, surfacing crisp ambiguity choices when needed.
 - Resolves absolute and relative Russian time expressions ("последний месяц",
-  "осенью 2025", "в этом году") deterministically against snapshot archive_max_sent_at
-  so historical archives remain reproducible and UTC-consistent across SQLite and PG18.
+  "за последние 3 года", "осенью 2025", "в этом году") deterministically against
+  snapshot archive_max_sent_at with safe UTC bounds and overflow protection.
 """
 
 from __future__ import annotations
@@ -46,12 +46,14 @@ _RUSSIAN_MONTHS: dict[str, int] = {
     "декабр": 12,
 }
 
-_RUSSIAN_SEASONS: dict[str, tuple[int, int]] = {
-    "зим": (12, 2),
-    "весн": (3, 5),
-    "лет": (6, 8),
-    "осен": (9, 11),
-}
+# Explicit whole-word Russian season forms so bare stem "лет" NEVER collides with
+# genitive plural "лет" (years) in "за последние 3 лет"!
+_RUSSIAN_SEASON_PATTERNS: tuple[tuple[re.Pattern[str], tuple[int, int]], ...] = (
+    (re.compile(r"\b(?:зима|зимы|зиме|зиму|зимой|зимою)\b", re.I | re.U), (12, 2)),
+    (re.compile(r"\b(?:весна|весны|весне|весну|весной|весною)\b", re.I | re.U), (3, 5)),
+    (re.compile(r"\b(?:лето|лета|лету|летом|лете)\b", re.I | re.U), (6, 8)),
+    (re.compile(r"\b(?:осень|осени|осенью)\b", re.I | re.U), (9, 11)),
+)
 
 _MORPH_ANALYZER: Any | None = None
 
@@ -61,7 +63,10 @@ def as_utc(value: datetime | None) -> datetime | None:
         return None
     if value.tzinfo is None:
         return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)
+    try:
+        return value.astimezone(UTC)
+    except OverflowError as error:
+        raise ValueError("Дата выходит за допустимый диапазон UTC.") from error
 
 
 def _get_morph() -> Any:
@@ -160,7 +165,13 @@ def resolve_participant_fuzzy(
     session_state: ObservatorySessionState | None = None,
 ) -> ParticipantResolution:
     """Resolve @P alias, exact participant_id, or inflected Russian name within corpus_id."""
-    query = unicodedata.normalize("NFC", raw_query or "").strip()
+    if not isinstance(raw_query, str):
+        return ParticipantResolution(
+            status="not_found",
+            query="",
+            steering_message="Имя участника должно быть строкой (например, @P1 или имя из чата).",
+        )
+    query = unicodedata.normalize("NFC", raw_query).strip()
     if not query:
         return ParticipantResolution(
             status="not_found",
@@ -168,7 +179,6 @@ def resolve_participant_fuzzy(
             steering_message="Не указано имя или алиас участника (например, @P1 или имя из чата).",
         )
 
-    # 1. Session alias (@P1) or already-bound ID
     if session_state is not None:
         bound = session_state.get_participant(query)
         if bound is not None:
@@ -197,7 +207,6 @@ def resolve_participant_fuzzy(
 
     linked_clusters = active_linked_clusters(session, corpus_id)
 
-    # 2. Exact participant.id match within corpus_id
     for p in participants:
         if p.id == query:
             linked = tuple(sorted(linked_clusters.get(p.id, {p.id}) - {p.id}))
@@ -220,10 +229,8 @@ def resolve_participant_fuzzy(
                 linked_account_ids=linked,
             )
 
-    # 3. Exact casefold / morphological / token / substring scoring
     q_cf = query.casefold()
     q_cf_no_yo = q_cf.replace("ё", "е")
-    # Strip common Russian prepositions if the caller passed "с Димой" or "у Анны"
     raw_tokens = [m.group(0) for m in _WORD_RE.finditer(query)]
     filtered_tokens = [
         t
@@ -249,7 +256,6 @@ def resolve_participant_fuzzy(
             p_forms = _name_token_forms(dn)
             overlap = q_forms & p_forms
             if overlap:
-                # Prefer full token overlap over single-token partial match
                 p_tokens = _WORD_RE.findall(dn)
                 ratio = len(overlap) / max(min(len(q_forms), len(p_forms)), 1)
                 exact_word_bonus = 0.15 if len(p_tokens) == 1 else 0.0
@@ -289,7 +295,7 @@ def resolve_participant_fuzzy(
 
     scored.sort(key=lambda c: (-c.match_score, c.display_name.casefold(), c.participant_id))
     if not scored:
-        sample = ", ".join(p.display_name for p in participants[:6])
+        sample = ", ".join(p.display_name.splitlines()[0][:40] for p in participants[:6])
         return ParticipantResolution(
             status="not_found",
             query=query,
@@ -305,11 +311,11 @@ def resolve_participant_fuzzy(
         or (top.match_score - scored[1].match_score) >= 0.08
         or top.match_score == 1.0
     ):
-        # Check if multiple exact 1.0 matches exist (duplicate display names!)
         if len(scored) > 1 and scored[1].match_score == top.match_score:
             cands = tuple(scored[:5])
             options = "; ".join(
-                f"{c.alias or c.participant_id}: {c.display_name}" for c in cands
+                f"{c.alias or c.participant_id}: {c.display_name.splitlines()[0][:40]}"
+                for c in cands
             )
             return ParticipantResolution(
                 status="ambiguous",
@@ -331,7 +337,9 @@ def resolve_participant_fuzzy(
         )
 
     cands = tuple(scored[:5])
-    options = "; ".join(f"{c.alias or c.participant_id}: {c.display_name}" for c in cands)
+    options = "; ".join(
+        f"{c.alias or c.participant_id}: {c.display_name.splitlines()[0][:40]}" for c in cands
+    )
     return ParticipantResolution(
         status="ambiguous",
         query=query,
@@ -353,10 +361,26 @@ class TemporalBounds:
     anchor_note: str
 
 
+def _safe_add(dt: datetime, delta: timedelta) -> datetime:
+    try:
+        return dt + delta
+    except OverflowError as error:
+        raise ValueError("Дата выходит за допустимый диапазон календаря (1..9999).") from error
+
+
+def _safe_sub(dt: datetime, delta: timedelta) -> datetime:
+    try:
+        return dt - delta
+    except OverflowError as error:
+        raise ValueError("Дата выходит за допустимый диапазон календаря (1..9999).") from error
+
+
 def _month_bounds(year: int, month: int) -> tuple[datetime, datetime]:
+    if not (1 <= year <= 9998) or not (1 <= month <= 12):
+        raise ValueError(f"Некорректный год или месяц: {year}-{month:02d}.")
     last_day = calendar.monthrange(year, month)[1]
     start = datetime(year, month, 1, tzinfo=UTC)
-    end = datetime(year, month, last_day, tzinfo=UTC) + timedelta(days=1)
+    end = _safe_add(datetime(year, month, last_day, tzinfo=UTC), timedelta(days=1))
     return start, end
 
 
@@ -365,17 +389,24 @@ def _parse_single_point(text: str) -> tuple[datetime, datetime, str] | None:
     m_date = _ISO_DATE_RE.fullmatch(clean)
     if m_date:
         y, mo, d = int(m_date.group(1)), int(m_date.group(2)), int(m_date.group(3))
-        start = datetime(y, mo, d, tzinfo=UTC)
-        return start, start + timedelta(days=1), clean
+        try:
+            start = datetime(y, mo, d, tzinfo=UTC)
+        except ValueError as error:
+            raise ValueError(f"Некорректная дата «{clean}».") from error
+        end = _safe_add(start, timedelta(days=1))
+        return start, end, clean
     m_month = _ISO_MONTH_RE.fullmatch(clean)
     if m_month:
         y, mo = int(m_month.group(1)), int(m_month.group(2))
-        if 1 <= mo <= 12:
-            start, end = _month_bounds(y, mo)
-            return start, end, clean
+        if not (1 <= mo <= 12):
+            raise ValueError(f"Некорректный месяц в «{clean}».")
+        start, end = _month_bounds(y, mo)
+        return start, end, clean
     m_year = _ISO_YEAR_RE.fullmatch(clean)
     if m_year:
         y = int(m_year.group(1))
+        if not (1 <= y <= 9998):
+            raise ValueError(f"Год «{y}» выходит за допустимый диапазон (1..9998).")
         return datetime(y, 1, 1, tzinfo=UTC), datetime(y + 1, 1, 1, tzinfo=UTC), clean
     return None
 
@@ -390,7 +421,7 @@ def parse_russian_time_expr(
     min_utc = as_utc(archive_min)
     max_utc = as_utc(archive_max)
     anchor_iso = max_utc.date().isoformat() if max_utc is not None else "unknown"
-    if expr is None or not expr.strip():
+    if expr is None:
         return TemporalBounds(
             raw_expr=None,
             date_from=None,
@@ -399,17 +430,34 @@ def parse_russian_time_expr(
             label="весь снимок",
             anchor_note=f"весь снимок (макс. дата архива: {anchor_iso})",
         )
-
+    if not isinstance(expr, str):
+        raise ValueError(
+            "Период должен быть строкой (например, '2025-01..2025-03' или 'последний месяц')."
+        )
     raw = unicodedata.normalize("NFC", expr).strip()
+    if not raw:
+        return TemporalBounds(
+            raw_expr=None,
+            date_from=None,
+            date_to_exclusive=None,
+            split_at_iso=None,
+            label="весь снимок",
+            anchor_note=f"весь снимок (макс. дата архива: {anchor_iso})",
+        )
+    if "\x00" in raw:
+        raise ValueError("Недопустимый управляющий символ в периоде.")
+
     low = raw.casefold()
 
-    # 1. Explicit ISO range (e.g. "2025-01-01..2025-06-30" or "2025-01..2025-03")
+    # 1. Explicit ISO range (e.g. "2025-01-01..2025-06-30")
     if ".." in raw or "—" in raw or "–" in raw or re.search(r"\bдо\b", low):
         parts = [p.strip() for p in _RANGE_SPLIT_RE.split(raw) if p.strip()]
         if len(parts) == 2:
             p1 = _parse_single_point(parts[0])
             p2 = _parse_single_point(parts[1])
             if p1 is not None and p2 is not None:
+                if p1[0] >= p2[1]:
+                    raise ValueError(f"Начало диапазона «{raw}» позже конца.")
                 return TemporalBounds(
                     raw_expr=raw,
                     date_from=p1[0],
@@ -447,64 +495,44 @@ def parse_russian_time_expr(
     except ValueError:
         pass
 
-    # 4. Russian season + optional year ("осенью 2025", "лето 2024")
-    year_match = re.search(r"\b(20\d{2}|19\d{2})\b", low)
-    target_year = int(year_match.group(1)) if year_match else (max_utc.year if max_utc else None)
-    if target_year is not None:
-        for stem, (start_m, end_m) in _RUSSIAN_SEASONS.items():
-            if re.search(rf"\b{stem}[а-яё]*\b", low):
-                if start_m == 12:
-                    # Winter of YYYY -> Dec (YYYY-1) .. end of Feb YYYY
-                    start_dt = datetime(target_year - 1, 12, 1, tzinfo=UTC)
-                    _, end_dt = _month_bounds(target_year, 2)
-                else:
-                    start_dt = datetime(target_year, start_m, 1, tzinfo=UTC)
-                    _, end_dt = _month_bounds(target_year, end_m)
-                end_label = (end_dt - timedelta(days=1)).date().isoformat()
-                return TemporalBounds(
-                    raw_expr=raw,
-                    date_from=start_dt,
-                    date_to_exclusive=end_dt,
-                    split_at_iso=start_dt.isoformat(),
-                    label=f"{raw} ({start_dt.date().isoformat()}..{end_label})",
-                    anchor_note=f"сезон разрешён относительно года {target_year}",
-                )
-
-        # 5. Russian month + optional year ("в марте 2025", "октябрь 2025")
-        for stem, month_num in _RUSSIAN_MONTHS.items():
-            if re.search(rf"\b{stem}[а-яё]*\b", low):
-                start_dt, end_dt = _month_bounds(target_year, month_num)
-                return TemporalBounds(
-                    raw_expr=raw,
-                    date_from=start_dt,
-                    date_to_exclusive=end_dt,
-                    split_at_iso=start_dt.isoformat(),
-                    label=f"{target_year}-{month_num:02d}",
-                    anchor_note=f"месяц разрешён для {target_year}-{month_num:02d}",
-                )
-
-    # 6. Relative expressions anchored strictly to archive_max
+    # 4. Relative expressions anchored strictly to archive_max (checked BEFORE seasons/months
+    #    so "за последние 3 лет" / "последние 2 года" NEVER collide with summer "лето"!)
     if max_utc is not None:
         if any(tok in low for tok in ("последн", "recent", "last")):
-            days_match = re.search(r"(\d+)\s*(дн|ден|day)", low)
-            weeks_match = re.search(r"(\d+)\s*(недел|week)", low)
-            months_match = re.search(r"(\d+)\s*(месяц|month)", low)
-            if days_match:
-                delta = timedelta(days=max(1, min(int(days_match.group(1)), 3650)))
-            elif weeks_match:
-                delta = timedelta(days=7 * max(1, min(int(weeks_match.group(1)), 520)))
-            elif months_match:
-                delta = timedelta(days=30 * max(1, min(int(months_match.group(1)), 120)))
+            if re.search(r"\b(?:несколько|пару|нескольк\w+)\b", low):
+                raise ValueError(
+                    f"Неопределённое число единиц в «{raw}». Укажите точное число "
+                    "(например, «последние 2 года», «последние 6 месяцев») или диапазон YYYY..YYYY."
+                )
+            days_m = re.search(r"(\d+)\s*(?:дн\w*|ден\w*|day\w*)", low)
+            weeks_m = re.search(r"(\d+)\s*(?:недел\w*|week\w*)", low)
+            months_m = re.search(r"(\d+)\s*(?:месяц\w*|month\w*)", low)
+            quarters_m = re.search(r"(\d+)\s*(?:квартал\w*|quarter\w*)", low)
+            years_m = re.search(r"(\d+)\s*(?:год\w*|лет\b|year\w*)", low)
+            if days_m:
+                delta = timedelta(days=max(1, min(int(days_m.group(1)), 3650)))
+            elif weeks_m:
+                delta = timedelta(days=7 * max(1, min(int(weeks_m.group(1)), 520)))
+            elif months_m:
+                delta = timedelta(days=30 * max(1, min(int(months_m.group(1)), 120)))
+            elif quarters_m:
+                delta = timedelta(days=90 * max(1, min(int(quarters_m.group(1)), 40)))
+            elif years_m:
+                delta = timedelta(days=365 * max(1, min(int(years_m.group(1)), 30)))
             elif "недел" in low or "week" in low:
                 delta = timedelta(days=7)
             elif "квартал" in low or "quarter" in low:
                 delta = timedelta(days=90)
-            elif "год" in low or "year" in low:
+            elif re.search(r"\b(?:год\w*|лет|year\w*)\b", low):
                 delta = timedelta(days=365)
+            elif "месяц" in low or "month" in low:
+                delta = timedelta(days=30)
+            elif "дн" in low or "ден" in low or "day" in low:
+                delta = timedelta(days=1)
             else:
                 delta = timedelta(days=30)
-            start_dt = max_utc - delta
-            end_dt = max_utc + timedelta(seconds=1)
+            start_dt = _safe_sub(max_utc, delta)
+            end_dt = _safe_add(max_utc, timedelta(seconds=1))
             return TemporalBounds(
                 raw_expr=raw,
                 date_from=start_dt,
@@ -554,14 +582,49 @@ def parse_russian_time_expr(
                 return TemporalBounds(
                     raw_expr=raw,
                     date_from=midpoint,
-                    date_to_exclusive=max_utc + timedelta(seconds=1),
+                    date_to_exclusive=_safe_add(max_utc, timedelta(seconds=1)),
                     split_at_iso=midpoint.isoformat(),
                     label=f"вторая половина (с {midpoint.date().isoformat()})",
                     anchor_note="середина хронологического диапазона снимка",
                 )
 
+    # 5. Russian season + optional year ("осенью 2025", "лето 2024")
+    year_match = re.search(r"\b(20\d{2}|19\d{2})\b", low)
+    target_year = int(year_match.group(1)) if year_match else (max_utc.year if max_utc else None)
+    if target_year is not None:
+        for pat, (start_m, end_m) in _RUSSIAN_SEASON_PATTERNS:
+            if pat.search(low):
+                if start_m == 12:
+                    start_dt = datetime(target_year - 1, 12, 1, tzinfo=UTC)
+                    _, end_dt = _month_bounds(target_year, 2)
+                else:
+                    start_dt = datetime(target_year, start_m, 1, tzinfo=UTC)
+                    _, end_dt = _month_bounds(target_year, end_m)
+                end_label = (end_dt - timedelta(days=1)).date().isoformat()
+                return TemporalBounds(
+                    raw_expr=raw,
+                    date_from=start_dt,
+                    date_to_exclusive=end_dt,
+                    split_at_iso=start_dt.isoformat(),
+                    label=f"{raw} ({start_dt.date().isoformat()}..{end_label})",
+                    anchor_note=f"сезон разрешён относительно года {target_year}",
+                )
+
+        # 6. Russian month + optional year ("в марте 2025", "октябрь 2025")
+        for stem, month_num in _RUSSIAN_MONTHS.items():
+            if re.search(rf"\b{stem}[а-яё]*\b", low):
+                start_dt, end_dt = _month_bounds(target_year, month_num)
+                return TemporalBounds(
+                    raw_expr=raw,
+                    date_from=start_dt,
+                    date_to_exclusive=end_dt,
+                    split_at_iso=start_dt.isoformat(),
+                    label=f"{target_year}-{month_num:02d}",
+                    anchor_note=f"месяц разрешён для {target_year}-{month_num:02d}",
+                )
+
     raise ValueError(
         f"Не удалось однозначно разобрать период «{raw}». "
         "Используйте формат YYYY, YYYY-MM, YYYY-MM-DD, YYYY-MM..YYYY-MM "
-        "или русские выражения («последний месяц», «осенью 2025», «в этом году»)."
+        "или русские выражения («последний месяц», «последние 2 года», «осенью 2025»)."
     )

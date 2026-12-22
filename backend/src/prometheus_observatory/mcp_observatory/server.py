@@ -2,12 +2,13 @@
 
 Exposes Hetaira's Adaptive MCP Observatory over clean newline-delimited JSON-RPC 2.0:
 - initialize / notifications/initialized / ping
-- tools/list & tools/call (profile-adaptive: XS_HARNESS 2 tools -> L_DEEP 9 tools)
+- tools/list & tools/call (strictly enforcing active profile tool surface!)
 - resources/list & resources/read (hetaira://scope, hetaira://profile,
   hetaira://schema/compact, hetaira://session/ledger)
 - prompts/list & prompts/get (community_investigation_guide)
 
-Strictly LOCAL_ONLY and read-only over immutable snapshots.
+Hardened against malformed JSON-RPC params, deeply nested payloads, giant integers,
+lone surrogates, and invalid argument types so one bad request never crashes serve_stdio.
 """
 
 from __future__ import annotations
@@ -17,11 +18,24 @@ import sys
 from typing import Any, TextIO
 
 from .harness import Sub9BHarness
+from .packer import sanitize_inline_label
 from .tools import ObservatoryToolbox
 
 MCP_SERVER_NAME = "hetaira-adaptive-mcp-observatory"
 MCP_SERVER_VERSION = "0.1.0"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
+MAX_REQUEST_LINE_BYTES = 1_000_000
+
+
+def _valid_rpc_id(raw_id: Any) -> Any:
+    if raw_id is None or isinstance(raw_id, str):
+        return raw_id
+    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+        # Guard against 5,000-digit integer JSON serialization DoS (Python int_max_str_digits)
+        if abs(raw_id) <= 10**18:
+            return raw_id
+        return None
+    return None
 
 
 class ObservatoryMCPServer:
@@ -39,12 +53,12 @@ class ObservatoryMCPServer:
     def _error_response(self, req_id: Any, code: int, message: str) -> dict[str, Any]:
         return {
             "jsonrpc": "2.0",
-            "id": req_id,
+            "id": _valid_rpc_id(req_id),
             "error": {"code": code, "message": message},
         }
 
     def _ok_response(self, req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
-        return {"jsonrpc": "2.0", "id": req_id, "result": result}
+        return {"jsonrpc": "2.0", "id": _valid_rpc_id(req_id), "result": result}
 
     def _resources_list(self) -> list[dict[str, Any]]:
         return [
@@ -90,6 +104,10 @@ class ObservatoryMCPServer:
                 "archive_max_iso": self.toolbox.state.archive_max_iso,
                 "privacy_policy": "LOCAL_ONLY",
                 "read_only": True,
+                "stdio_client_trust_note": (
+                    "This MCP server makes zero external network calls, but stdio responses "
+                    "contain archive excerpts; under LOCAL_ONLY attach only local-model hosts."
+                ),
             }
             return {
                 "contents": [
@@ -154,14 +172,20 @@ class ObservatoryMCPServer:
             }
         ]
 
-    def _get_prompt(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _get_prompt(self, name: str, arguments: Any = None) -> dict[str, Any]:
         if name != "community_investigation_guide":
             raise LookupError(f"Unknown prompt '{name}'")
+        if arguments is not None and not isinstance(arguments, dict):
+            raise ValueError("Invalid params: 'arguments' must be an object")
         args = arguments or {}
-        question = str(args.get("question", "")).strip()
+        raw_q = args.get("question", "")
+        if raw_q is not None and not isinstance(raw_q, str):
+            raise ValueError("Invalid params: 'question' must be a string")
+        question = sanitize_inline_label(raw_q or "", max_chars=400)
         cfg = self.toolbox.profile_config
         guide = (
-            f"You are analyzing Hetaira corpus '{self.toolbox.corpus.name}' "
+            f"You are analyzing Hetaira corpus "
+            f"'{sanitize_inline_label(self.toolbox.corpus.name, max_chars=80)}' "
             f"(snapshot {self.toolbox.snapshot.id[:12]}, LOCAL_ONLY, read-only).\n"
             f"Active profile: {cfg.profile.value} (context={cfg.context_tokens}, "
             f"budget/call={cfg.default_budget_tokens} tok).\n"
@@ -186,24 +210,30 @@ class ObservatoryMCPServer:
         }
 
     def handle_message(self, msg: Any) -> dict[str, Any] | None:
-        """Process one decoded JSON-RPC 2.0 request/notification dict."""
+        """Process one decoded JSON-RPC 2.0 request/notification dict safely."""
         if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
             return self._error_response(
                 None, -32600, "Invalid Request: expected JSON-RPC 2.0 object"
             )
 
         method = msg.get("method")
-        req_id = msg.get("id")
-        params = msg.get("params") or {}
+        req_id = _valid_rpc_id(msg.get("id"))
+        raw_params = msg.get("params")
+        if raw_params is not None and not isinstance(raw_params, dict):
+            return self._error_response(req_id, -32602, "Invalid params: expected JSON object")
+        params: dict[str, Any] = raw_params or {}
+
         if not isinstance(method, str) or not method:
             return self._error_response(req_id, -32600, "Invalid Request: missing method")
 
-        # Notifications (no id) must not emit responses
-        if req_id is None and method.startswith("notifications/"):
+        if msg.get("id") is None and method.startswith("notifications/"):
             return None
 
         if method == "initialize":
-            requested_ver = str(params.get("protocolVersion") or SUPPORTED_PROTOCOL_VERSIONS[0])
+            raw_ver = params.get("protocolVersion")
+            requested_ver = (
+                raw_ver if isinstance(raw_ver, str) and raw_ver else SUPPORTED_PROTOCOL_VERSIONS[0]
+            )
             negotiated = (
                 requested_ver
                 if requested_ver in SUPPORTED_PROTOCOL_VERSIONS
@@ -232,7 +262,7 @@ class ObservatoryMCPServer:
             return self._ok_response(req_id, {"tools": self.toolbox.list_tool_definitions()})
 
         if method == "tools/call":
-            if not isinstance(params, dict) or not isinstance(params.get("name"), str):
+            if not isinstance(params.get("name"), str):
                 return self._error_response(
                     req_id, -32602, "Invalid params: 'name' string required"
                 )
@@ -241,7 +271,7 @@ class ObservatoryMCPServer:
                 return self._error_response(
                     req_id, -32602, "Invalid params: 'arguments' must be an object"
                 )
-            res = self.toolbox.call_tool(params["name"], arguments or {})
+            res = self.toolbox.call_tool(params["name"], arguments or {}, strict_profile=True)
             return self._ok_response(
                 req_id,
                 {
@@ -254,7 +284,7 @@ class ObservatoryMCPServer:
             return self._ok_response(req_id, {"resources": self._resources_list()})
 
         if method == "resources/read":
-            uri = params.get("uri") if isinstance(params, dict) else None
+            uri = params.get("uri")
             if not isinstance(uri, str) or not uri:
                 return self._error_response(req_id, -32602, "Invalid params: 'uri' required")
             try:
@@ -266,7 +296,7 @@ class ObservatoryMCPServer:
             return self._ok_response(req_id, {"prompts": self._prompts_list()})
 
         if method == "prompts/get":
-            p_name = params.get("name") if isinstance(params, dict) else None
+            p_name = params.get("name")
             if not isinstance(p_name, str) or not p_name:
                 return self._error_response(req_id, -32602, "Invalid params: 'name' required")
             try:
@@ -274,10 +304,15 @@ class ObservatoryMCPServer:
                     req_id,
                     self._get_prompt(p_name, params.get("arguments")),
                 )
-            except LookupError as error:
+            except (LookupError, ValueError) as error:
                 return self._error_response(req_id, -32602, str(error))
 
         return self._error_response(req_id, -32601, f"Method not found: {method}")
+
+    def _safe_write_json(self, out_stream: TextIO, payload: dict[str, Any]) -> None:
+        encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+        out_stream.write(encoded + "\n")
+        out_stream.flush()
 
     def serve_stdio(
         self,
@@ -285,21 +320,32 @@ class ObservatoryMCPServer:
         stdin: TextIO | None = None,
         stdout: TextIO | None = None,
     ) -> None:
-        """Serve newline-delimited JSON-RPC 2.0 requests until EOF."""
+        """Serve newline-delimited JSON-RPC 2.0 requests until EOF without crashing."""
         in_stream = stdin or sys.stdin
         out_stream = stdout or sys.stdout
         for raw_line in in_stream:
             line = raw_line.strip()
             if not line:
                 continue
+            if len(line) > MAX_REQUEST_LINE_BYTES:
+                self._safe_write_json(
+                    out_stream,
+                    self._error_response(None, -32600, "Invalid Request: message too large"),
+                )
+                continue
             try:
                 decoded = json.loads(line)
-            except json.JSONDecodeError as error:
-                resp = self._error_response(None, -32700, f"Parse error: {error}")
-                out_stream.write(json.dumps(resp, ensure_ascii=False) + "\n")
-                out_stream.flush()
+            except (json.JSONDecodeError, RecursionError, ValueError) as error:
+                self._safe_write_json(
+                    out_stream,
+                    self._error_response(None, -32700, f"Parse error: {error}"),
+                )
                 continue
-            resp = self.handle_message(decoded)
+            try:
+                resp = self.handle_message(decoded)
+            except Exception as exc:  # Defensive final barrier so one bad message never kills stdio
+                resp = self._error_response(
+                    None, -32603, f"Internal error ({type(exc).__name__})"
+                )
             if resp is not None:
-                out_stream.write(json.dumps(resp, ensure_ascii=False) + "\n")
-                out_stream.flush()
+                self._safe_write_json(out_stream, resp)
