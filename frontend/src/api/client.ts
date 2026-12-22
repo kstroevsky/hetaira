@@ -101,6 +101,10 @@ export function fetchCorpora(): Promise<Corpus[]> {
   return request('/api/corpora')
 }
 
+export function createCorpus(name: string): Promise<Corpus> {
+  return request('/api/corpora', { method: 'POST', body: JSON.stringify({ name }) })
+}
+
 export function renameCorpus(corpusId: string, name: string): Promise<Corpus> {
   return request(`/api/corpora/${encodeURIComponent(corpusId)}`, {
     method: 'PATCH',

@@ -709,7 +709,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 .dialog-actions button:disabled { opacity: .5; cursor: not-allowed; }
 
-.loading-screen, .error-screen {
+.loading-screen {
   height: 100vh;
   display: grid;
   place-content: center;

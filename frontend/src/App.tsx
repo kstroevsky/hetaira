@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
   ArchiveSearchRestartError,
+  createCorpus,
   deleteCorpus,
   fetchArchiveSearchFacets,
   fetchContinuingThreads,
@@ -56,6 +57,7 @@ import { RecalculationBanner } from './components/RecalculationBanner'
 import { ImportDialog } from './components/ImportDialog'
 import { InvestigationComposerModal } from './components/InvestigationComposerModal'
 import { ThreadComposerModal } from './components/ThreadComposerModal'
+import { WorkspaceRecovery } from './components/WorkspaceRecovery'
 import {
   GroupLiveFindingsStrip,
   PeopleInvestigationsView,
@@ -1120,12 +1122,58 @@ function AppWorkspace() {
     [activeSnapshotId, committedSnapshotId, searchResponse?.snapshot_id, updateSelection],
   )
 
-  if (corporaQuery.error || workspaceQuery.error) {
+  const changeCorpus = (id: string) => {
+    resetSearchState(true)
+    setOriginScope(null)
+    setSelectedScopeSnapshotId('')
+    setSelectedPeopleSubjectId('')
+    setSelectedPairKey('')
+    setSelectedPairTopic('')
+    setSelectedIdeaKey('')
+    setSelectedIdeaVersion(null)
+    setSelectedLens('')
+    setSelectedInvestigationId('')
+    if (activeNav === 'Участники') {
+      writeInvestigationViewToHistory({ view: 'people', corpus: id }, true)
+    } else if (activeNav === 'Отношения') {
+      writeInvestigationViewToHistory({ view: 'relationships', corpus: id }, true)
+    } else if (activeNav === 'Идеи и споры') {
+      writeInvestigationViewToHistory({ view: 'ideas', corpus: id }, true)
+    } else if (activeNav === 'Исследования') {
+      writeInvestigationViewToHistory({ view: 'investigations', corpus: id }, true)
+    } else if (activeNav === 'Обзор') {
+      writeInvestigationViewToHistory({ view: 'group', corpus: id }, true)
+    } else {
+      stripInvestigationViewParamsInPlace()
+    }
+    setRequestedCorpusId(id)
+  }
+
+  if (corporaQuery.error || workspaceQuery.error || corporaQuery.data?.length === 0) {
     return (
-      <div className="error-screen">
-        <h1>Не удалось открыть рабочее пространство</h1>
-        <p>{String(corporaQuery.error ?? workspaceQuery.error)}</p>
-      </div>
+      <WorkspaceRecovery
+        key={corpusId}
+        corpora={corporaQuery.error ? undefined : corporaQuery.data}
+        corpusId={corpusId}
+        error={corporaQuery.error ?? workspaceQuery.error}
+        retrying={corporaQuery.isFetching || workspaceQuery.isFetching}
+        onRetry={() => {
+          void corporaQuery.refetch()
+          if (corpusId) void workspaceQuery.refetch()
+        }}
+        onOpenCorpus={changeCorpus}
+        onCreateCorpus={async () => {
+          const created = await createCorpus('Новый архив')
+          await queryClient.invalidateQueries({ queryKey: ['corpora'] })
+          changeCorpus(created.id)
+        }}
+        onImport={async (platform, file) => {
+          await importMutation.mutateAsync({ targetCorpusId: corpusId, platform, file })
+        }}
+        onImportMerge={(files, options) =>
+          mergeImportMutation.mutateAsync({ targetCorpusId: corpusId, files, options })
+        }
+      />
     )
   }
   if (corporaQuery.isLoading || workspaceQuery.isLoading || !workspaceQuery.data) {
@@ -1558,32 +1606,7 @@ function AppWorkspace() {
           corpora={corporaQuery.data ?? [corpus]}
           corpusId={corpus.id}
           query={query}
-          onCorpusChange={(id) => {
-            resetSearchState(true)
-            setOriginScope(null)
-            setSelectedScopeSnapshotId('')
-            setSelectedPeopleSubjectId('')
-            setSelectedPairKey('')
-            setSelectedPairTopic('')
-            setSelectedIdeaKey('')
-            setSelectedIdeaVersion(null)
-            setSelectedLens('')
-            setSelectedInvestigationId('')
-            if (activeNav === 'Участники') {
-              writeInvestigationViewToHistory({ view: 'people', corpus: id }, true)
-            } else if (activeNav === 'Отношения') {
-              writeInvestigationViewToHistory({ view: 'relationships', corpus: id }, true)
-            } else if (activeNav === 'Идеи и споры') {
-              writeInvestigationViewToHistory({ view: 'ideas', corpus: id }, true)
-            } else if (activeNav === 'Исследования') {
-              writeInvestigationViewToHistory({ view: 'investigations', corpus: id }, true)
-            } else if (activeNav === 'Обзор') {
-              writeInvestigationViewToHistory({ view: 'group', corpus: id }, true)
-            } else {
-              stripInvestigationViewParamsInPlace()
-            }
-            setRequestedCorpusId(id)
-          }}
+          onCorpusChange={changeCorpus}
           onQueryChange={setQuery}
           onSearchSubmit={() => {
             void executeArchiveSearch({
