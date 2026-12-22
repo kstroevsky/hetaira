@@ -1004,34 +1004,39 @@ def verify_draft_against_skeleton(
                 # ('🔥Li', '`🔥Li`', '@Li', '🔥 🔥', '🌸 ✨', '_🌸_', '*✨*', '-☆-', '__🔥__',
                 # '🔥Kate', 'Kate🌸', '$$$', ':)))') stay intact as single tokens (R27-1/R27-2!).
                 dn_to_pids: dict[str, set[str]] = {}
+                raw_dn_samples: dict[str, str] = {}
                 for p in all_participants:
                     dn_clean = (p.display_name or "").strip()
                     if len(dn_clean) >= 3 and _is_meaningful_display_name(dn_clean):
-                        dn_to_pids.setdefault(dn_clean.casefold(), set()).add(p.participant_id)
+                        dn_key = dn_clean.casefold()
+                        dn_to_pids.setdefault(dn_key, set()).add(p.participant_id)
+                        raw_dn_samples.setdefault(dn_key, dn_clean)
                 bound_spans: list[tuple[int, int, str, set[str]]] = []
-                for dn_low in sorted(dn_to_pids, key=len, reverse=True):
+                for dn_key, dn_raw in sorted(
+                    raw_dn_samples.items(), key=lambda kv: len(kv[1]), reverse=True
+                ):
                     prefix_b = (
                         r"(?<![А-ЯЁа-яёA-Za-z0-9_])"
-                        if re.match(r"[А-ЯЁа-яёA-Za-z0-9]", dn_low)
+                        if re.match(r"[А-ЯЁа-яёA-Za-z0-9]", dn_raw)
                         else ""
                     )
                     suffix_b = (
                         r"(?![А-ЯЁа-яёA-Za-z0-9_])"
-                        if re.search(r"[А-ЯЁа-яёA-Za-z0-9]$", dn_low)
+                        if re.search(r"[А-ЯЁа-яёA-Za-z0-9]$", dn_raw)
                         else ""
                     )
                     for bm in re.finditer(
-                        prefix_b + re.escape(dn_low) + suffix_b, line_rest, re.I | re.U
+                        prefix_b + re.escape(dn_raw) + suffix_b, line_rest, re.I | re.U
                     ):
                         bs, be = bm.start(), bm.end()
                         if any(not (be <= s or bs >= e) for s, e, _, _ in bound_spans):
                             continue
-                        bound_spans.append((bs, be, bm.group(0), dn_to_pids[dn_low]))
+                        bound_spans.append((bs, be, bm.group(0), dn_to_pids[dn_key]))
                 # Stop at the first clause punctuation char OUTSIDE any matched bound name
                 # (so ':)))' stays intact while 'наших коллег: Анна' still stops at ':').
                 clause_end = len(line_rest)
                 for idx_ch, ch in enumerate(line_rest):
-                    if ch in ".,!?;:()" and not any(
+                    if ch in ".,!?;:" and not any(
                         s <= idx_ch < e for s, e, _, _ in bound_spans
                     ):
                         clause_end = idx_ch
