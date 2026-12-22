@@ -1403,6 +1403,12 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
                 "«Мы обсуждали калибровку выборки и протоколы.»\n"
                 "― это слова Димы, с чем согласна Анна."
             ),
+            # R21 non-blocking initials, ellipsis & extra abbreviations before stem MUST fail!
+            "Дима К. токсичен.",
+            "Дима П. агрессивен.",
+            f"Дима (ср. {m1.alias}) токсичен.",
+            "Дима, т.наз. эксперт, авторитетен.",
+            "Дима... токсичен.",
             # R14-2 output verifier composite overclaims MUST also fail!
             "По убыванию токсичности: Дима, Анна.",
             "Дима агрессивнее остальных.",
@@ -1556,6 +1562,38 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
                 ok_special_name, r3_skeleton, state, session=None
             )
             assert rep_sp.passed is True, (ok_special_name, rep_sp.issues)
+
+        # R21-1: underscore & intraword-asterisk display names MUST remain matched in BOTH
+        # composite claims and quote owner-lead checks!
+        for pid_u, dname_u in (
+            ("p_u1", "ivan_petrov"),
+            ("p_u2", "anna_k"),
+            ("p_u3", "Bob_the_Builder"),
+            ("p_u4", "dark_lord"),
+            ("p_u5", "Мария_К"),
+            ("p_u6", "Sam*K"),
+            ("p_u7", "Пётр_Семёнов"),
+        ):
+            state.bind_participant(corpus_id=corpus_id, participant_id=pid_u, display_name=dname_u)
+        for bad_u_draft in (
+            "ivan_petrov токсичен.",
+            "anna_k токсичен.",
+            "Bob_the_Builder токсичен.",
+            "dark_lord токсичен.",
+            "Мария_К токсичен.",
+            "Sam*K токсичен.",
+            "Пётр_Семёнов токсичен.",
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова Пётр_Семёнова, с чем согласна Анна."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.»\n"
+                "— это слова Пётр_Семёнова, с чем согласна Анна."
+            ),
+        ):
+            rep_u = verify_draft_against_skeleton(bad_u_draft, r3_skeleton, state, session=None)
+            assert rep_u.passed is False, f"Expected R21-1 FAIL for: {bad_u_draft}"
 
         # R5-1 & R5-2: exact month forms, relative year qualifiers, counted/ordinal sub-periods
         a5_min = datetime(2022, 1, 1, 0, 0, tzinfo=UTC)

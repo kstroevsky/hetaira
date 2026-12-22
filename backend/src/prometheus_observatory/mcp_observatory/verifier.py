@@ -216,7 +216,7 @@ _ANAPHORIC_START_RE = re.compile(
 # 3) "г." and "см." are masked inline UNLESS preceding a bound participant ("в другом г. Дима",
 #    "см. Дима") or follow a year digit before an uppercase letter ("в 2024 г. Дима").
 _ABBR_NEVER_FINAL_RE = re.compile(
-    r"\b(?:т\.\s*е\.|т\.\s*к\.|т\.\s*н\.|т\.\s*ч\.|напр\.|"
+    r"\b(?:т\.\s*е\.|т\.\s*к\.|т\.\s*н\.|т\.\s*наз\.|т\.\s*ч\.|напр\.|ср\.|"
     r"пос\.|ул\.|проф\.|акад\.|доц\.|ст\.|стр\.|рис\.|табл\.)",
     re.I | re.U,
 )
@@ -266,6 +266,11 @@ _EXPLICIT_FROM_IMMEDIATE_RE = re.compile(
 )
 # Shared Unicode dash set across both own-line and same-line quote signatures (R20-4!).
 _QUOTE_DASH_CHARS = "—–―‒−"
+# Strip outer Markdown emphasis ('__токсичен__', '_агрессивен_', '**Дима**', '__Димы__')
+# while preserving intraword '_' and '*' in chat display names ('ivan_petrov', 'Sam*K',
+# 'Пётр_Семёнов') (R20-2 + R21-1!).
+_MD_EMPHASIS_EDGE_RE = re.compile(r"(?<![^\W_])[*_]+|[*_]+(?![^\W_])", re.U)
+_INITIAL_OR_ELLIPSIS_RE = re.compile(r"\b[А-ЯЁA-Z]\.|\.{2,}", re.U)
 # Structural person + composite-stem rule (R19-1 + R19-2 + R19-5 + R20-1/2/3!):
 # Any sentence (after stripping */_ Markdown emphasis and masking abbreviations like 'см.')
 # that names a bound participant or @P alias AND contains any gated composite stem fails.
@@ -859,8 +864,9 @@ def verify_draft_against_skeleton(
             )
             def _extract_owner_lead(lead_text: str) -> tuple[str, set[str], str] | None:
                 """Match '<owner noun> [up to 3 modifier/role words] <genitive participant>'
-                stopping at punctuation or prepositions, stripping */_ emphasis (R19-3 + R20-2!)."""
-                clean_lead = re.sub(r"[*_]+", "", lead_text)
+                stopping at punctuation or prepositions, stripping outer */_ emphasis while
+                preserving intraword underscores in display names (R19-3 + R20-2 + R21-1!)."""
+                clean_lead = _MD_EMPHASIS_EDGE_RE.sub("", lead_text)
                 m_head = _OWNER_HEAD_PREFIX_RE.match(clean_lead)
                 if m_head is None:
                     return None
@@ -1215,10 +1221,10 @@ def verify_draft_against_skeleton(
                 )
 
     # 6. Epistemic overclaim, trend reversal (whole + clause + direct denial), and Manski checks
-    # Strip Markdown */_ emphasis before overclaim matching so '__токсичен__' / '_агрессивен_'
-    # never defeats \b word boundaries, and mask abbreviations ('см.', 'т.е.', 'напр.', ...)
-    # before sentence splitting so '(см. @M1)' never splits a participant from a stem (R20-1/2!).
-    draft_unquoted_plain = re.sub(r"[*_]+", "", draft_unquoted)
+    # Strip ONLY outer Markdown */_ emphasis (preserving intraword '_'/'*' in display names like
+    # 'ivan_petrov', 'Пётр_Семёнов', 'Sam*K' — R21-1!), and mask abbreviations, single-letter
+    # initials ('Дима К.'), and ellipses ('Дима...') before sentence splitting (R20-1!).
+    draft_unquoted_plain = _MD_EMPHASIS_EDGE_RE.sub("", draft_unquoted)
     for code, pattern in _FORBIDDEN_OVERCLAIM_PATTERNS:
         hit = pattern.search(draft_unquoted_plain)
         if hit:
@@ -1239,6 +1245,9 @@ def verify_draft_against_skeleton(
             lambda m: m.group(0).replace(".", " "), masked_for_comp
         )
         masked_for_comp = _ABBR_G_OR_SM_RE.sub(
+            lambda m: m.group(0).replace(".", " "), masked_for_comp
+        )
+        masked_for_comp = _INITIAL_OR_ELLIPSIS_RE.sub(
             lambda m: m.group(0).replace(".", " "), masked_for_comp
         )
         for sent_u in _SENTENCE_SPLIT_RE.split(masked_for_comp):
