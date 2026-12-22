@@ -3672,6 +3672,23 @@ export type GroupDiscoveryLead = {
   source_anchor: SourceAnchorRef | null
 }
 
+export type ReplyActivityState =
+  | 'answered'
+  | 'unanswered'
+  | 'outcome_unknown'
+  | 'unresolved_sender'
+
+export type ReplyActivityDay = Record<ReplyActivityState, number> & {
+  date: string
+  first_message_id: string
+}
+
+export type ReplyActivity = {
+  day_basis: 'stored_sent_at_utc'
+  days: ReplyActivityDay[]
+  message_outcomes: Array<{ message_id: string; state: ReplyActivityState }> | null
+}
+
 export type GroupPortraitResponse = {
   corpus_id: string
   snapshot_id: string
@@ -3713,6 +3730,7 @@ export type GroupPortraitResponse = {
     after_only_participants_count: number
     reversals_or_notes: string[]
   }
+  reply_activity?: ReplyActivity
   attention_and_roles: {
     participants: Array<{
       participant_id: string
