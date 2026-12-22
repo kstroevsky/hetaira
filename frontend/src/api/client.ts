@@ -77,7 +77,11 @@ import type {
 } from './types'
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, init)
+  const headers = new Headers(init?.headers)
+  if (typeof init?.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+  const response = await fetch(url, init ? { ...init, headers } : undefined)
   if (!response.ok) {
     const detail = await response.text()
     throw new Error(detail || `HTTP ${response.status}`)
@@ -150,6 +154,7 @@ export function createCorpusDateSlice(
 ): Promise<CorpusDateSliceCreated> {
   return request(`/api/corpora/${encodeURIComponent(corpusId)}/date-slice`, {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
 }
@@ -173,6 +178,7 @@ export function linkUnresolvedSender(
 ): Promise<UnresolvedSenderLinkResult> {
   return request(`/api/corpora/${encodeURIComponent(corpusId)}/unresolved-senders/link`, {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
 }

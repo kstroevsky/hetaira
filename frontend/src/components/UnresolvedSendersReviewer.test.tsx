@@ -23,6 +23,8 @@ describe('UnresolvedSendersReviewer', () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       if (url.includes('/unresolved-senders/link') && init?.method === 'POST') {
+        const headers = new Headers(init.headers)
+        expect(headers.get('Content-Type')).toBe('application/json')
         const body = JSON.parse(String(init.body)) as Record<string, unknown>
         expect(body).toMatchObject({
           source_sender_name: 'Елена',
