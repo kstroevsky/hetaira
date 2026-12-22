@@ -1,7 +1,7 @@
 import { Filter, Pencil, Search, ShieldCheck, Trash2, Upload, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
-import type { Corpus } from '../api/types'
+import type { Corpus, CorpusSnapshotSummary } from '../api/types'
 
 type TopbarProps = {
   corpora: Corpus[]
@@ -18,6 +18,13 @@ type TopbarProps = {
   onImport: () => void
   onRenameCorpus?: (id: string, name: string) => Promise<void>
   onDeleteCorpus?: (id: string, confirm: boolean) => Promise<void>
+  snapshots?: CorpusSnapshotSummary[]
+  activeWorkspaceSnapshotId?: string
+  activeWorkspaceManifestHash?: string
+  effectiveSnapshotId?: string
+  snapshotEditable?: boolean
+  invalidSnapshotId?: string | null
+  onSelectSnapshot?: (snapshotId: string) => void
 }
 
 function formatCorpusOption(corpus: Corpus): string {
@@ -33,7 +40,7 @@ function formatCorpusOption(corpus: Corpus): string {
   return `${prefix}${corpus.name}${countPart}${rangePart}`
 }
 
-function formatCorpusMeta(corpus: Corpus | null): string {
+function formatCorpusSubline(corpus: Corpus | null): string {
   if (!corpus) return ''
   const parts: string[] = []
   if (typeof corpus.message_count === 'number' && corpus.message_count > 0) {
@@ -60,6 +67,13 @@ export function Topbar({
   onImport,
   onRenameCorpus,
   onDeleteCorpus,
+  snapshots = [],
+  activeWorkspaceSnapshotId = '',
+  activeWorkspaceManifestHash = '',
+  effectiveSnapshotId = '',
+  snapshotEditable = false,
+  invalidSnapshotId = null,
+  onSelectSnapshot,
 }: TopbarProps) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [manageOpen, setManageOpen] = useState(false)
@@ -69,8 +83,32 @@ export function Topbar({
   const [manageError, setManageError] = useState<string | null>(null)
 
   const activeCorpus = corpora.find((c) => c.id === corpusId) ?? null
-  const activeCorpusMeta = formatCorpusMeta(activeCorpus)
+  const activeCorpusSubline = formatCorpusSubline(activeCorpus)
   const canManage = Boolean(activeCorpus && (onRenameCorpus || onDeleteCorpus))
+
+  const activeSnapObj =
+    snapshots.find((s) => s.id === effectiveSnapshotId) ??
+    (!effectiveSnapshotId ? snapshots.find((s) => s.is_latest) ?? null : null)
+  const displaySnapId = invalidSnapshotId || effectiveSnapshotId || activeWorkspaceSnapshotId
+  const displayManifest =
+    activeSnapObj?.manifest_hash ||
+    (!invalidSnapshotId && displaySnapId === activeWorkspaceSnapshotId
+      ? activeWorkspaceManifestHash
+      : '')
+  const isHistoricalSnapshot = Boolean(
+    !invalidSnapshotId &&
+      effectiveSnapshotId &&
+      activeWorkspaceSnapshotId &&
+      effectiveSnapshotId !== activeWorkspaceSnapshotId,
+  )
+  const showSnapshotSelect = Boolean(
+    !invalidSnapshotId && snapshotEditable && onSelectSnapshot && snapshots.length > 1,
+  )
+  const snapshotStatusWord = invalidSnapshotId
+    ? 'Не найден'
+    : isHistoricalSnapshot
+      ? 'Исторический'
+      : 'Текущий'
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -94,10 +132,27 @@ export function Topbar({
 
   return (
     <header className="topbar">
-      <div className="corpus-selector-wrap">
-        <label className="corpus-selector">
-          <span className="sr-only">Корпус</span>
+      <div
+        className={`hx-scope-box${isHistoricalSnapshot ? ' past' : ''}${invalidSnapshotId ? ' bad' : ''}`}
+      >
+        <div className="hx-scope-face co">
+          <span className="hx-face-display">
+            <b className="hx-ell">
+              {activeCorpus?.is_date_slice ? <i className="hx-slc-tag">Срез</i> : null}
+              {activeCorpus?.name ?? 'Корпус'}
+            </b>
+            {activeCorpusSubline ? (
+              <small
+                className="hx-ell"
+                aria-label="Сводка выбранного корпуса"
+              >
+                {activeCorpus?.is_date_slice ? 'Срез · ' : ''}
+                {activeCorpusSubline}
+              </small>
+            ) : null}
+          </span>
           <select
+            aria-label="Корпус"
             value={corpusId}
             title={activeCorpus ? formatCorpusOption(activeCorpus) : undefined}
             onChange={(event) => {
@@ -111,31 +166,66 @@ export function Topbar({
               </option>
             ))}
           </select>
-        </label>
-        {activeCorpusMeta ? (
-          <span
-            className={
-              activeCorpus?.is_date_slice
-                ? 'corpus-meta-badge corpus-meta-slice'
-                : 'corpus-meta-badge'
-            }
-            aria-label="Сводка выбранного корпуса"
-          >
-            {activeCorpus?.is_date_slice ? 'Срез · ' : ''}
-            {activeCorpusMeta}
-          </span>
-        ) : null}
+        </div>
+
         {canManage ? (
           <button
             type="button"
-            className={manageOpen ? 'icon-button active' : 'icon-button'}
+            className={manageOpen ? 'hx-scope-edit active' : 'hx-scope-edit'}
             aria-label="Управление корпусом"
+            aria-expanded={manageOpen}
             title="Переименовать или удалить срез / корпус"
             onClick={openManage}
           >
             <Pencil aria-hidden="true" size={14} />
           </button>
         ) : null}
+
+        {displaySnapId ? (
+          showSnapshotSelect ? (
+            <div className="hx-scope-face sn" aria-label="Активный снимок корпуса">
+              <span className="sr-only">Снимок {displaySnapId}</span>
+              <span className="hx-face-display" aria-hidden="true">
+                <b>{snapshotStatusWord}</b>
+                <small className="mono">{displaySnapId.slice(0, 8)}</small>
+              </span>
+              <select
+                aria-label="Снимок корпуса"
+                value={displaySnapId}
+                onChange={(event) => {
+                  const chosen = event.target.value
+                  onSelectSnapshot?.(chosen === activeWorkspaceSnapshotId ? '' : chosen)
+                }}
+              >
+                {snapshots.map((snap) => {
+                  const dateLabel = snap.created_at
+                    ? new Date(snap.created_at).toLocaleDateString('ru-RU')
+                    : ''
+                  return (
+                    <option key={snap.id} value={snap.id}>
+                      {snap.is_latest ? 'Текущий снимок' : 'Исторический'} · {snap.id.slice(0, 8)} (
+                      {snap.message_count} сообщ.
+                      {dateLabel ? ` · ${dateLabel}` : ''})
+                    </option>
+                  )
+                })}
+              </select>
+            </div>
+          ) : (
+            <span
+              className="hx-scope-face sn readonly"
+              aria-label="Активный снимок корпуса"
+              title={displayManifest ? `manifest ${displayManifest}` : undefined}
+            >
+              <span className="sr-only">Снимок {displaySnapId}</span>
+              <span className="hx-face-display" aria-hidden="true">
+                <b>{snapshotStatusWord}</b>
+                <small className="mono">{displaySnapId.slice(0, 8)}</small>
+              </span>
+            </span>
+          )
+        ) : null}
+
         {manageOpen && activeCorpus ? (
           <div className="corpus-manage-popover" role="dialog" aria-label="Управление корпусом">
             <div className="corpus-manage-head">
@@ -239,6 +329,7 @@ export function Topbar({
           </div>
         ) : null}
       </div>
+
       <form
         className="search-field"
         role="search"
@@ -247,7 +338,7 @@ export function Topbar({
           onSearchSubmit()
         }}
       >
-        <Search aria-hidden="true" />
+        <Search aria-hidden="true" size={16} />
         <label className="sr-only" htmlFor="archive-search-input">
           Поиск по архиву
         </label>
@@ -266,9 +357,11 @@ export function Topbar({
             aria-label="Очистить поиск"
             onClick={onSearchClear}
           >
-            <X aria-hidden="true" />
+            <X aria-hidden="true" size={15} />
           </button>
-        ) : null}
+        ) : (
+          <kbd>⌘K</kbd>
+        )}
         <button
           className="search-submit-button"
           type="submit"
@@ -276,8 +369,8 @@ export function Topbar({
         >
           {searching ? 'Поиск…' : 'Найти'}
         </button>
-        <kbd>⌘K</kbd>
       </form>
+
       <button
         className={filtersOpen || activeFilterCount > 0 ? 'icon-button active' : 'icon-button'}
         type="button"
@@ -285,20 +378,23 @@ export function Topbar({
         aria-expanded={filtersOpen}
         onClick={onToggleFilters}
       >
-        <Filter aria-hidden="true" />
+        <Filter aria-hidden="true" size={16} />
         {activeFilterCount > 0 ? (
           <span className="filter-badge" aria-label={`Активных фильтров: ${activeFilterCount}`}>
             {activeFilterCount}
           </span>
         ) : null}
       </button>
+
       <div className="topbar-spacer" />
-      <div className="privacy-state">
-        <ShieldCheck aria-hidden="true" />
+
+      <div className="privacy-state" title="Обработка только на этом компьютере">
+        <ShieldCheck aria-hidden="true" size={14} />
         <span>LOCAL ONLY</span>
       </div>
+
       <button className="import-button" type="button" onClick={onImport}>
-        <Upload aria-hidden="true" />
+        <Upload aria-hidden="true" size={15} />
         Импорт
       </button>
     </header>

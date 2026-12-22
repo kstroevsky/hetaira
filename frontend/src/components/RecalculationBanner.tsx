@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, RefreshCw } from 'lucide-react'
+import { Clock, RefreshCw } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 
 import { fetchRecalculationStatus, triggerCorpusRecalculation } from '../api/client'
@@ -25,6 +25,14 @@ function labelRunType(rt: string): string {
   return RUN_TYPE_LABELS[rt] ?? rt
 }
 
+function pluralizeCalculations(count: number): string {
+  const mod10 = count % 10
+  const mod100 = count % 100
+  if (mod10 === 1 && mod100 !== 11) return `${count} расчёт`
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${count} расчёта`
+  return `${count} расчётов`
+}
+
 type RecalculationBannerProps = {
   corpusId: string
   snapshotId?: string
@@ -46,7 +54,6 @@ export function RecalculationBanner({ corpusId, snapshotId }: RecalculationBanne
   useEffect(() => {
     const currStatus = data?.status ?? null
     if (prevStatusRef.current === 'running' && currStatus && currStatus !== 'running') {
-      // Auto-refresh every analytical & portrait query as soon as recalculation completes.
       void queryClient.invalidateQueries({ queryKey: ['observatory', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
@@ -93,22 +100,31 @@ export function RecalculationBanner({ corpusId, snapshotId }: RecalculationBanne
     return (
       <div className="recalc-banner running" role="status" aria-live="polite">
         <RefreshCw aria-hidden="true" size={14} className="spin-icon" />
-        <span>
-          Автоматический пересчёт расчётов после структурных изменений ({done}/{total}
-          {data.current_run_type ? ` · сейчас: ${labelRunType(data.current_run_type)}` : ''})…
-          Данные обновятся автоматически.
+        <span className="recalc-text">
+          <strong>Идёт пересчёт ({done}/{total})</strong>
+          {data.current_run_type ? ` · сейчас: ${labelRunType(data.current_run_type)}` : ''}. Данные
+          обновятся автоматически.
         </span>
       </div>
     )
   }
 
+  const staleCount = data.stale_run_types.length
   return (
     <div className="recalc-banner stale" role="status">
-      <AlertTriangle aria-hidden="true" size={14} />
-      <span>
-        После недавних изменений авторов/связей устарели расчёты:{' '}
-        <strong>{data.stale_run_types.map(labelRunType).join(', ')}</strong>.
+      <Clock aria-hidden="true" size={15} />
+      <span className="recalc-text">
+        <strong>{pluralizeCalculations(staleCount)} старше последней правки авторства.</strong>{' '}
+        Цифры на экране относятся к прежним связям.
       </span>
+      <details className="hx-stale-tip">
+        <summary>Что устарело</summary>
+        <div className="hx-stale-popover">
+          <strong>Нужно пересчитать</strong>
+          <p>{data.stale_run_types.map(labelRunType).join(', ')}.</p>
+          <span>Исходные сообщения и сохранённые исследования не изменились.</span>
+        </div>
+      </details>
       <button
         type="button"
         className="secondary-small"

@@ -162,7 +162,7 @@ export function ObservatoryOverview({ corpusId, onOpenEvidence }: ObservatoryOve
     return <main className="observatory-empty">Загружаем аналитический снимок…</main>
   }
   const overview = overviewQuery.data
-  if (!overview) {
+  if (!overview || !overview.dimensions) {
     const blockedByPreflight = preflightQuery.data ? !preflightQuery.data.allowed : false
     return (
       <main className="observatory-empty">

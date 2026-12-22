@@ -1549,6 +1549,8 @@ function AppWorkspace() {
         onToggleTheme={toggleTheme}
         onToggleNavMode={handleToggleNavMode}
         onChange={handleNavChange}
+        corpusId={corpus.id}
+        snapshotId={effectiveScopeSnapshotId}
       />
       <div className="app-main">
         <Topbar
@@ -1618,6 +1620,20 @@ function AppWorkspace() {
             await queryClient.invalidateQueries({ queryKey: ['workspace'] })
             await queryClient.invalidateQueries({ queryKey: ['corpora'] })
           }}
+          snapshots={corpusSnapshots}
+          activeWorkspaceSnapshotId={activeSnapshotId}
+          activeWorkspaceManifestHash={workspaceQuery.data.overview.snapshot_manifest_hash}
+          effectiveSnapshotId={scopeBarSnapshotId}
+          snapshotEditable={
+            isSnapshotSwitchableInvestigationNav ||
+            (activeNav === 'Корпусы' && searchActive)
+          }
+          invalidSnapshotId={
+            isSnapshotSwitchableInvestigationNav && isInvalidScopeSnapshot
+              ? selectedScopeSnapshotId
+              : null
+          }
+          onSelectSnapshot={handleSelectScopeSnapshot}
         />
         <div className="scope-strip-stack">
           {!corpus.is_validated_language ? (
@@ -1626,125 +1642,136 @@ function AppWorkspace() {
               продвижения моделей
             </div>
           ) : null}
-          <ScopeBar
-            corpusName={corpus.name}
-            snapshots={corpusSnapshots}
-            activeWorkspaceSnapshotId={activeSnapshotId}
-            activeWorkspaceManifestHash={workspaceQuery.data.overview.snapshot_manifest_hash}
-            effectiveSnapshotId={scopeBarSnapshotId}
-            snapshotEditable={
-              isSnapshotSwitchableInvestigationNav ||
-              (activeNav === 'Корпусы' && searchActive)
-            }
-            invalidSnapshotId={
-              isSnapshotSwitchableInvestigationNav && isInvalidScopeSnapshot
-                ? selectedScopeSnapshotId
-                : null
-            }
-            onSelectSnapshot={handleSelectScopeSnapshot}
-            activeNav={activeNav}
-            subjectLabel={
-              activeNav === 'Участники' && selectedPeopleSubjectId
-                ? `Участник ${selectedPeopleSubjectId.slice(0, 8)}`
-                : activeNav === 'Отношения' && selectedPairKey
-                  ? `Пара ${selectedPairKey.split(':').map((s) => s.slice(0, 6)).join(' ↔ ')}`
-                  : activeNav === 'Идеи и споры' && selectedIdeaKey
-                    ? `Ветка: ${selectedIdeaKey}`
-                    : activeNav === 'Корпусы' && activeSourceLink
-                      ? `Точный источник (${activeSourceLink.snapshotId.slice(0, 8)})`
-                      : null
-            }
-            lens={
-              !searchActive &&
-              !activeSourceLink &&
-              (activeNav === 'Обзор' ||
-                activeNav === 'Участники' ||
-                activeNav === 'Отношения' ||
-                activeNav === 'Идеи и споры')
-                ? selectedLens
-                : ''
-            }
-            onClearLens={
-              !searchActive &&
-              !activeSourceLink &&
-              selectedLens &&
-              (activeNav === 'Обзор' ||
-                activeNav === 'Участники' ||
-                activeNav === 'Отношения' ||
-                activeNav === 'Идеи и споры')
-                ? () => {
-                    setSelectedLens('')
-                    if (activeNav === 'Обзор') {
-                      writeInvestigationViewToHistory(
-                        { view: 'group', corpus: corpus.id, scopeSnapshot: validatedScopeSnapshotId },
-                        true,
-                      )
-                    } else if (activeNav === 'Участники') {
+          {(isSnapshotSwitchableInvestigationNav && isInvalidScopeSnapshot) ||
+          (scopeBarSnapshotId &&
+            activeSnapshotId &&
+            scopeBarSnapshotId !== activeSnapshotId) ||
+          (!searchActive &&
+            !activeSourceLink &&
+            selectedLens &&
+            isSnapshotSwitchableInvestigationNav) ||
+          (originScope && originScope.corpusId === corpus.id) ? (
+            <ScopeBar
+              corpusName={corpus.name}
+              snapshots={corpusSnapshots}
+              activeWorkspaceSnapshotId={activeSnapshotId}
+              activeWorkspaceManifestHash={workspaceQuery.data.overview.snapshot_manifest_hash}
+              effectiveSnapshotId={scopeBarSnapshotId}
+              snapshotEditable={
+                isSnapshotSwitchableInvestigationNav ||
+                (activeNav === 'Корпусы' && searchActive)
+              }
+              hideSnapshotSelect={true}
+              invalidSnapshotId={
+                isSnapshotSwitchableInvestigationNav && isInvalidScopeSnapshot
+                  ? selectedScopeSnapshotId
+                  : null
+              }
+              onSelectSnapshot={handleSelectScopeSnapshot}
+              activeNav={activeNav}
+              subjectLabel={
+                activeNav === 'Участники' && selectedPeopleSubjectId
+                  ? `Участник ${selectedPeopleSubjectId.slice(0, 8)}`
+                  : activeNav === 'Отношения' && selectedPairKey
+                    ? `Пара ${selectedPairKey.split(':').map((s) => s.slice(0, 6)).join(' ↔ ')}`
+                    : activeNav === 'Идеи и споры' && selectedIdeaKey
+                      ? `Ветка: ${selectedIdeaKey}`
+                      : activeNav === 'Корпусы' && activeSourceLink
+                        ? `Точный источник (${activeSourceLink.snapshotId.slice(0, 8)})`
+                        : null
+              }
+              lens={
+                !searchActive &&
+                !activeSourceLink &&
+                (activeNav === 'Обзор' ||
+                  activeNav === 'Участники' ||
+                  activeNav === 'Отношения' ||
+                  activeNav === 'Идеи и споры')
+                  ? selectedLens
+                  : ''
+              }
+              onClearLens={
+                !searchActive &&
+                !activeSourceLink &&
+                selectedLens &&
+                (activeNav === 'Обзор' ||
+                  activeNav === 'Участники' ||
+                  activeNav === 'Отношения' ||
+                  activeNav === 'Идеи и споры')
+                  ? () => {
+                      setSelectedLens('')
+                      if (activeNav === 'Обзор') {
+                        writeInvestigationViewToHistory(
+                          { view: 'group', corpus: corpus.id, scopeSnapshot: validatedScopeSnapshotId },
+                          true,
+                        )
+                      } else if (activeNav === 'Участники') {
+                        writeInvestigationViewToHistory(
+                          {
+                            view: 'people',
+                            corpus: corpus.id,
+                            scopeSnapshot: validatedScopeSnapshotId,
+                            subject: selectedPeopleSubjectId,
+                          },
+                          true,
+                        )
+                      } else if (activeNav === 'Отношения') {
+                        writeInvestigationViewToHistory(
+                          {
+                            view: 'relationships',
+                            corpus: corpus.id,
+                            scopeSnapshot: validatedScopeSnapshotId,
+                            pair: selectedPairKey,
+                            topic: selectedPairTopic,
+                          },
+                          true,
+                        )
+                      } else if (activeNav === 'Идеи и споры') {
+                        writeInvestigationViewToHistory(
+                          {
+                            view: 'ideas',
+                            corpus: corpus.id,
+                            scopeSnapshot: validatedScopeSnapshotId,
+                            idea: selectedIdeaKey,
+                            version: selectedIdeaVersion,
+                          },
+                          true,
+                        )
+                      }
+                    }
+                  : undefined
+              }
+              onJumpHome={
+                navMode === 'pilot' && activeNav !== 'Обзор'
+                  ? () => {
+                      setOriginScope(null)
+                      setActiveSourceLink(null)
+                      setSearchActive(false)
+                      setFiltersOpen(false)
+                      setActiveNav('Обзор')
                       writeInvestigationViewToHistory(
                         {
-                          view: 'people',
+                          view: 'group',
                           corpus: corpus.id,
                           scopeSnapshot: validatedScopeSnapshotId,
-                          subject: selectedPeopleSubjectId,
+                          lens: selectedLens,
                         },
-                        true,
-                      )
-                    } else if (activeNav === 'Отношения') {
-                      writeInvestigationViewToHistory(
-                        {
-                          view: 'relationships',
-                          corpus: corpus.id,
-                          scopeSnapshot: validatedScopeSnapshotId,
-                          pair: selectedPairKey,
-                          topic: selectedPairTopic,
-                        },
-                        true,
-                      )
-                    } else if (activeNav === 'Идеи и споры') {
-                      writeInvestigationViewToHistory(
-                        {
-                          view: 'ideas',
-                          corpus: corpus.id,
-                          scopeSnapshot: validatedScopeSnapshotId,
-                          idea: selectedIdeaKey,
-                          version: selectedIdeaVersion,
-                        },
-                        true,
+                        false,
                       )
                     }
-                  }
-                : undefined
-            }
-            onJumpHome={
-              navMode === 'pilot' && activeNav !== 'Обзор'
-                ? () => {
-                    setOriginScope(null)
-                    setActiveSourceLink(null)
-                    setSearchActive(false)
-                    setFiltersOpen(false)
-                    setActiveNav('Обзор')
-                    writeInvestigationViewToHistory(
-                      {
-                        view: 'group',
-                        corpus: corpus.id,
-                        scopeSnapshot: validatedScopeSnapshotId,
-                        lens: selectedLens,
-                      },
-                      false,
-                    )
-                  }
-                : undefined
-            }
-            originNotice={
-              originScope && originScope.corpusId === corpus.id
-                ? { label: originScope.label, onReturn: handleReturnToOrigin }
-                : null
-            }
-            basketCount={corpusBasketItems.length}
-            hideBasketActions={true}
-            onOpenComposer={() => setComposerOpen(true)}
-            onOpenThreadComposer={() => setThreadComposerOpen(true)}
-          />
+                  : undefined
+              }
+              originNotice={
+                originScope && originScope.corpusId === corpus.id
+                  ? { label: originScope.label, onReturn: handleReturnToOrigin }
+                  : null
+              }
+              basketCount={corpusBasketItems.length}
+              hideBasketActions={true}
+              onOpenComposer={() => setComposerOpen(true)}
+              onOpenThreadComposer={() => setThreadComposerOpen(true)}
+            />
+          ) : null}
           <RecalculationBanner corpusId={corpus.id} snapshotId={effectiveScopeSnapshotId} />
         </div>
         {(activeNav === 'Обзор' ||

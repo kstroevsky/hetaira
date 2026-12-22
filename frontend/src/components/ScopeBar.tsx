@@ -30,6 +30,7 @@ type ScopeBarProps = {
   onOpenComposer: () => void
   onOpenThreadComposer: () => void
   hideBasketActions?: boolean
+  hideSnapshotSelect?: boolean
 }
 
 export function ScopeBar({
@@ -51,6 +52,7 @@ export function ScopeBar({
   onOpenComposer,
   onOpenThreadComposer,
   hideBasketActions = false,
+  hideSnapshotSelect = false,
 }: ScopeBarProps) {
   const activeSnapObj =
     snapshots.find((s) => s.id === effectiveSnapshotId) ??
@@ -85,7 +87,7 @@ export function ScopeBar({
                 К текущему снимку
               </button>
             </>
-          ) : snapshotEditable && snapshots.length > 1 ? (
+          ) : !hideSnapshotSelect && snapshotEditable && snapshots.length > 1 ? (
             <label className="scope-snapshot-select-label">
               <span className="sr-only">Снимок корпуса</span>
               <History aria-hidden="true" size={14} />

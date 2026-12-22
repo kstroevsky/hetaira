@@ -40,9 +40,9 @@ describe('Redesign Shell & Epistemic UI Primitives', () => {
 
     expect(screen.getByRole('button', { name: 'Методы и проверка' })).toBeVisible()
     expect(screen.getByText('Источник и язык')).toBeVisible()
-    expect(screen.getByText('Позиции и аргументы')).toBeVisible()
-    expect(screen.getByText('Динамика и сети')).toBeVisible()
-    expect(screen.getByText('Проверка и надёжность')).toBeVisible()
+    expect(screen.getByText('Ход разговора')).toBeVisible()
+    expect(screen.getByText('Время и структура')).toBeVisible()
+    expect(screen.getByText('Проверка метода')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Как читать' })).toBeVisible()
 
     fireEvent.click(screen.getByRole('button', { name: 'Включить тёмную тему' }))

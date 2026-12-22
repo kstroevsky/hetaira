@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query'
 import {
   Activity,
   BookOpen,
@@ -25,6 +26,7 @@ import {
   Waypoints,
 } from 'lucide-react'
 
+import { fetchRecalculationStatus } from '../api/client'
 import type { ThemeMode } from '../hooks/useTheme'
 import { HetairaLogo } from './ui/HetairaLogo'
 
@@ -45,37 +47,41 @@ const legacyPrimaryItems = [
 export const METHOD_GROUPS = [
   {
     group: 'Источник и язык',
+    question: 'Что именно написано?',
     items: [
-      { label: 'Разметка', icon: Tags },
-      { label: 'Граф диалога', icon: GitFork },
-      { label: 'Лингвистика', icon: Braces },
-      { label: 'Идентичность', icon: Fingerprint },
+      { label: 'Разметка', icon: Tags, runType: 'reference-annotations', subtitle: 'Слепая разметка и эталонные наборы' },
+      { label: 'Лингвистика', icon: Braces, runType: 'linguistic-analysis', subtitle: 'Токены, леммы, морфология' },
+      { label: 'Идентичность', icon: Fingerprint, runType: 'semantic-identity', subtitle: 'Одно ли это понятие' },
     ],
   },
   {
-    group: 'Позиции и аргументы',
+    group: 'Ход разговора',
+    question: 'Кто кому и что ответил?',
     items: [
-      { label: 'Аргументы', icon: GitMerge },
-      { label: 'Позиции', icon: Waypoints },
-      { label: 'Исходы', icon: ListChecks },
-      { label: 'Потоки знаний', icon: Share2 },
+      { label: 'Граф диалога', icon: GitFork, runType: 'conversation-graph', subtitle: 'Ответы и дискурсивные связи' },
+      { label: 'Аргументы', icon: GitMerge, runType: 'reasoning-graph', subtitle: 'Поддержка, возражения, воздержания' },
+      { label: 'Позиции', icon: Waypoints, runType: 'stance-trajectories', subtitle: 'Как менялась позиция' },
+      { label: 'Исходы', icon: ListChecks, runType: 'outcome-events', subtitle: 'Вопросы, предложения, решения' },
     ],
   },
   {
-    group: 'Динамика и сети',
+    group: 'Время и структура',
+    question: 'Что меняется?',
     items: [
-      { label: 'Динамика', icon: Activity },
-      { label: 'Состояния', icon: Activity },
-      { label: 'Сети', icon: Network },
-      { label: 'Статистика', icon: Calculator },
+      { label: 'Потоки знаний', icon: Share2, runType: 'knowledge-flow', subtitle: 'Кто мог увидеть и повторил' },
+      { label: 'Динамика', icon: Activity, runType: 'interaction-dynamics', subtitle: 'Скорость ответа и координация' },
+      { label: 'Состояния', icon: Activity, runType: 'semantic-state-dynamics', subtitle: 'Темы и сдвиги по месяцам' },
+      { label: 'Сети', icon: Network, runType: 'network-sequence-dynamics', subtitle: 'Сообщества и последовательности' },
     ],
   },
   {
-    group: 'Проверка и надёжность',
+    group: 'Проверка метода',
+    question: 'Можно ли этому верить?',
     items: [
-      { label: 'Надёжность', icon: ShieldCheck },
-      { label: 'Возможности', icon: ListChecks },
-      { label: 'Эксперименты', icon: TestTubeDiagonal },
+      { label: 'Статистика', icon: Calculator, runType: 'statistical-synthesis', subtitle: 'Нулевые модели и эффекты' },
+      { label: 'Надёжность', icon: ShieldCheck, runType: 'recovery-laboratory', subtitle: 'Лаборатория восстановления' },
+      { label: 'Возможности', icon: ListChecks, runType: 'capabilities', subtitle: 'Реестр зрелости методов' },
+      { label: 'Эксперименты', icon: TestTubeDiagonal, runType: 'experimental-information-affect', subtitle: 'Методы без научного статуса' },
     ],
   },
 ] as const
@@ -89,6 +95,73 @@ type SidebarProps = {
   onToggleNavMode?: () => void
   theme?: ThemeMode
   onToggleTheme?: () => void
+  corpusId?: string
+  snapshotId?: string
+}
+
+function SidebarMethodList({
+  active,
+  onChange,
+  corpusId,
+  snapshotId,
+}: {
+  active: string
+  onChange: (value: string) => void
+  corpusId?: string
+  snapshotId?: string
+}) {
+  const statusQuery = useQuery({
+    queryKey: ['recalculation-status', corpusId ?? '', snapshotId || 'latest'],
+    queryFn: ({ signal }) => fetchRecalculationStatus(corpusId!, snapshotId || undefined, signal),
+    enabled: Boolean(corpusId),
+  })
+  const staleSet = new Set(statusQuery.data?.stale_run_types ?? [])
+  const calcSet = new Set(statusQuery.data?.calculated_run_types ?? [])
+  const hasStatus = Boolean(statusQuery.data)
+
+  return (
+    <>
+      {METHOD_GROUPS.map(({ group, items }) => (
+        <div key={group}>
+          <div className="sidebar-section-label">{group}</div>
+          {items.map(({ label, runType }) => {
+            const isAlwaysReady = runType === 'capabilities' || runType === 'recovery-laboratory'
+            const statusKind = isAlwaysReady
+              ? 'ok'
+              : staleSet.has(runType)
+                ? 'old'
+                : hasStatus && !calcSet.has(runType)
+                  ? 'no'
+                  : 'ok'
+            const statusTitle =
+              statusKind === 'old'
+                ? 'Устарело'
+                : statusKind === 'no'
+                  ? 'Нет расчёта'
+                  : 'Рассчитано'
+
+            return (
+              <button
+                aria-label={label}
+                aria-current={active === label ? 'page' : undefined}
+                className={
+                  active === label
+                    ? 'nav-item nav-item-secondary active'
+                    : 'nav-item nav-item-secondary'
+                }
+                key={label}
+                onClick={() => onChange(label)}
+                type="button"
+              >
+                <span>{label}</span>
+                <i className={`hx-st ${statusKind}`} title={statusTitle} aria-hidden="true" />
+              </button>
+            )
+          })}
+        </div>
+      ))}
+    </>
+  )
 }
 
 export function Sidebar({
@@ -98,6 +171,8 @@ export function Sidebar({
   onToggleNavMode,
   theme = 'light',
   onToggleTheme,
+  corpusId,
+  snapshotId,
 }: SidebarProps) {
   const primaryItems = navMode === 'legacy' ? legacyPrimaryItems : pilotPrimaryItems
   const homeNav = navMode === 'legacy' ? 'Корпусы' : 'Обзор'
@@ -158,28 +233,36 @@ export function Sidebar({
             <span>Методы и проверка</span>
           </button>
 
-          {METHOD_GROUPS.map(({ group, items }) => (
-            <div key={group}>
-              <div className="sidebar-section-label">{group}</div>
-              {items.map(({ label, icon: Icon }) => (
-                <button
-                  aria-label={label}
-                  aria-current={active === label ? 'page' : undefined}
-                  className={
-                    active === label
-                      ? 'nav-item nav-item-secondary active'
-                      : 'nav-item nav-item-secondary'
-                  }
-                  key={label}
-                  onClick={() => onChange(label)}
-                  type="button"
-                >
-                  <Icon aria-hidden="true" />
-                  <span>{label}</span>
-                </button>
-              ))}
-            </div>
-          ))}
+          {corpusId ? (
+            <SidebarMethodList
+              active={active}
+              onChange={onChange}
+              corpusId={corpusId}
+              snapshotId={snapshotId}
+            />
+          ) : (
+            METHOD_GROUPS.map(({ group, items }) => (
+              <div key={group}>
+                <div className="sidebar-section-label">{group}</div>
+                {items.map(({ label }) => (
+                  <button
+                    aria-label={label}
+                    aria-current={active === label ? 'page' : undefined}
+                    className={
+                      active === label
+                        ? 'nav-item nav-item-secondary active'
+                        : 'nav-item nav-item-secondary'
+                    }
+                    key={label}
+                    onClick={() => onChange(label)}
+                    type="button"
+                  >
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+            ))
+          )}
         </div>
       </nav>
 

@@ -45,12 +45,12 @@ describe('Slice 2: Methods Map Hub & How-to-Read Interactive Explainers', () => 
     )
 
     expect(screen.getByRole('heading', { name: 'Методы и проверка' })).toBeVisible()
-    expect(screen.getByRole('heading', { name: 'Источник и язык' })).toBeVisible()
-    expect(screen.getByRole('heading', { name: 'Позиции и аргументы' })).toBeVisible()
-    expect(screen.getByRole('heading', { name: 'Динамика и сети' })).toBeVisible()
-    expect(screen.getByRole('heading', { name: 'Проверка и надёжность' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'Что именно написано?' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'Кто кому и что ответил?' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'Что меняется?' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'Можно ли этому верить?' })).toBeVisible()
 
-    expect((await screen.findAllByText('Устарело')).length).toBeGreaterThanOrEqual(2)
+    expect((await screen.findAllByLabelText('Устарело')).length).toBeGreaterThanOrEqual(2)
 
     fireEvent.click(screen.getByRole('button', { name: /Лингвистика/i }))
     expect(onOpenMethod).toHaveBeenCalledWith('Лингвистика')
