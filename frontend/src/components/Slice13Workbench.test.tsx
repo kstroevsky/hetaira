@@ -296,10 +296,10 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
       </QueryClientProvider>,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: /Оспорить \/ уточнить/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Оспорить' }))
     // F-04: dependency acknowledgment checkbox MUST start unchecked (explicit opt-in)!
     const ackCheckbox = screen.getByLabelText(
-      /Подтвердить актуальные зависимости/i,
+      /Зависимости проверены/,
     ) as HTMLInputElement
     expect(ackCheckbox.checked).toBe(false)
     fireEvent.click(ackCheckbox)
@@ -308,7 +308,7 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
     fireEvent.change(screen.getByLabelText('Обоснование'), {
       target: { value: 'Найден контрпример.' },
     })
-    fireEvent.click(screen.getByLabelText(/Прикрепить контрпримеры из корзины снимка/i))
+    fireEvent.click(screen.getByLabelText(/Прикрепить контрпримеры из корзины/i))
     fireEvent.click(screen.getByRole('button', { name: 'Записать оспаривание' }))
 
     // First attempt fails at Step 2 after Step 1 created ev-contrary-1
@@ -367,9 +367,9 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
       </QueryClientProvider>,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: /Новая ревизия/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Новая версия' }))
     const ackCheckbox = screen.getByLabelText(
-      /Подтвердить актуальные зависимости/i,
+      /Зависимости проверены/,
     ) as HTMLInputElement
     expect(ackCheckbox.checked).toBe(false)
     fireEvent.click(ackCheckbox)
@@ -377,10 +377,10 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
     fireEvent.change(screen.getByLabelText('Статус'), {
       target: { value: 'insufficient_evidence' },
     })
-    fireEvent.change(screen.getByLabelText('Альтернативное объяснение'), {
+    fireEvent.change(screen.getByLabelText('Другое объяснение'), {
       target: { value: 'Недостаточно данных после перепроверки.' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Принять новую ревизию' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Принять новую версию' }))
 
     await waitFor(() => expect(calls).toHaveLength(1))
     expect(calls[0].body).toMatchObject({
@@ -447,7 +447,7 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
     )
 
     // Open form and verify pending request disables toggle button (F-08)
-    const openBtn = await screen.findByRole('button', { name: /Уточнить имя \/ идентичность/i })
+    const openBtn = await screen.findByRole('button', { name: 'Уточнить имя' })
     fireEvent.click(openBtn)
 
     fireEvent.change(screen.getByLabelText('Новое отображаемое имя'), {
@@ -456,10 +456,10 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
     fireEvent.change(screen.getByLabelText('Основание правки'), {
       target: { value: 'Подтверждено по source roster' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить правку идентичности' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить правку' }))
 
     expect(
-      await screen.findByText(/Имя обновлено → «Анна Петрова»\. Затронутых живых выводов переведено в «Требует пересмотра»: 3/i),
+      await screen.findByText(/Требуют пересмотра: 3\sживых вывода/),
     ).toBeTruthy()
     expect(posted).toHaveLength(1)
     expect(posted[0].url).toBe('/api/corpora/c1/participants/p-anna/identity-correction')
@@ -492,7 +492,7 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
       </QueryClientProvider>,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: /Оспорить \/ уточнить/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Оспорить' }))
     fireEvent.change(screen.getByLabelText('Обоснование'), {
       target: { value: 'Проверяем блокировку во время отправки.' },
     })
@@ -500,10 +500,10 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
 
     await waitFor(() => {
       expect(
-        (screen.getByRole('button', { name: /Новая ревизия/i }) as HTMLButtonElement).disabled,
+        (screen.getByRole('button', { name: 'Новая версия' }) as HTMLButtonElement).disabled,
       ).toBe(true)
       expect(
-        (screen.getByRole('button', { name: /Сохранить расследование/i }) as HTMLButtonElement)
+        (screen.getByRole('button', { name: 'Сохранить исследование' }) as HTMLButtonElement)
           .disabled,
       ).toBe(true)
       expect((screen.getByRole('button', { name: 'Отмена' }) as HTMLButtonElement).disabled).toBe(
@@ -515,7 +515,7 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
     resolveChallenge(jsonResponse({ id: 'ch-pending-1' }, 201))
     await waitFor(() => {
       expect(
-        (screen.getByRole('button', { name: /Новая ревизия/i }) as HTMLButtonElement).disabled,
+        (screen.getByRole('button', { name: 'Новая версия' }) as HTMLButtonElement).disabled,
       ).toBe(false)
     })
   })
@@ -584,11 +584,11 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
     )
 
     await screen.findByText('Исходный вывод группы.')
-    fireEvent.click(screen.getByRole('button', { name: /Оспорить \/ уточнить/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Оспорить' }))
     fireEvent.change(screen.getByLabelText('Обоснование'), {
       target: { value: 'Старое обоснование для rev-1' },
     })
-    fireEvent.click(screen.getByLabelText(/Прикрепить контрпримеры из корзины снимка/i))
+    fireEvent.click(screen.getByLabelText(/Прикрепить контрпримеры из корзины/i))
     fireEvent.click(screen.getByRole('button', { name: 'Записать оспаривание' }))
 
     // Live view advances to rev-2 AND attached basket item was removed immediately!
@@ -598,7 +598,7 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
     ])
 
     // Reopening challenge on rev-2 MUST NOT leak rev-1's rationale!
-    fireEvent.click(screen.getByRole('button', { name: /Оспорить \/ уточнить/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Оспорить' }))
     expect((screen.getByLabelText('Обоснование') as HTMLTextAreaElement).value).toBe('')
 
     // R2-04a: If pendingInvalidationEventIds changes while liveStatus stays pending_review,
@@ -618,9 +618,9 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
         />
       </QueryClientProvider>,
     )
-    const buttons = screen.getAllByRole('button', { name: /Оспорить \/ уточнить/i })
+    const buttons = screen.getAllByRole('button', { name: 'Оспорить' })
     fireEvent.click(buttons[buttons.length - 1])
-    const ackBox = screen.getByLabelText(/Подтвердить актуальные зависимости/i) as HTMLInputElement
+    const ackBox = screen.getByLabelText(/Зависимости проверены/) as HTMLInputElement
     fireEvent.click(ackBox)
     expect(ackBox.checked).toBe(true)
 
@@ -640,7 +640,7 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
       </QueryClientProvider>,
     )
     expect(
-      (screen.getByLabelText(/Подтвердить актуальные зависимости/i) as HTMLInputElement).checked,
+      (screen.getByLabelText(/Зависимости проверены/) as HTMLInputElement).checked,
     ).toBe(false)
   })
 

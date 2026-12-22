@@ -55,7 +55,8 @@ it('reads and opens quotes from the keyboard without changing the layout', () =>
   const strip = container.querySelector('.hx-quote-strip')
 
   expect(marks.map((mark) => mark.getAttribute('tabindex'))).toEqual(['0', '-1', '-1'])
-  expect(strip).toHaveTextContent('Наведите на знак')
+  expect(strip).not.toHaveTextContent('Синтетическая реплика')
+  expect(screen.getByText(/^Наведите на знак/)).toBeInTheDocument()
 
   fireEvent.focus(marks[0])
   expect(strip).toHaveTextContent('Синтетическая реплика 1')

@@ -1,11 +1,12 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Check, ExternalLink, Sparkles } from 'lucide-react'
+import { Check, Search } from 'lucide-react'
 import { useState } from 'react'
 
 import { createContinuingThread, fetchThreadSuggestions } from '../api/client'
 import type { ThreadSuggestion, ThreadSuggestionsResponse } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
-import { EpistemicMark } from './ui/EpistemicMarks'
+import { countRu, dateRu, dateTimeRu } from './ui/formatRu'
+import { QuoteItem } from './ui/ReadingKit'
 
 type ThreadSuggestionsPanelProps = {
   corpusId: string
@@ -66,37 +67,24 @@ export function ThreadSuggestionsPanel({
     },
   })
 
+  const repliesOf = (n: number) => countRu(n, 'реплика', 'реплики', 'реплик')
+
   return (
-    <section
-      className="thread-suggestions-card hx-fig hx-dashed"
-      aria-label="Кандидаты сквозных веток (локальный NLP)"
-    >
-      <div className="thread-suggestions-head">
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '4px' }}>
-            <strong>
-              <Sparkles aria-hidden="true" size={14} /> Предложенные ветки (локальный NLP · на
-              проверку)
-            </strong>
-            <EpistemicMark kind="dashed" showLabel={true} label="Не подтверждено" />
-          </div>
-          <p className="muted-note">
-            Поиск многосторонних цепочек ответов по русским леммам (LOCAL ONLY). Ветки не создаются
-            автоматически — подтвердите нужные вручную.
-          </p>
-        </div>
+    <section className="ov-sec" aria-label="Кандидаты сквозных веток">
+      <h2>Предложенные ветки</h2>
+      <p className="ov-note">
+        Программа ищет разговоры, где несколько человек отвечали друг другу об одном и том же. Поиск
+        идёт на этом компьютере. Ветка появится, только если вы её примете.
+      </p>
+      <div className="vw-acts">
         <button
           type="button"
-          className="secondary-btn"
-          disabled={discoverMutation.isPending}
+          className={data ? 'vw-btn' : 'vw-btn primary'}
+          disabled={discoverMutation.isPending || promoteMutation.isPending}
           onClick={() => discoverMutation.mutate()}
         >
-          <Sparkles aria-hidden="true" size={13} />{' '}
-          {discoverMutation.isPending
-            ? 'Анализ цепочек…'
-            : data
-              ? 'Обновить кандидатов'
-              : 'Найти кандидатов'}
+          <Search aria-hidden="true" size={16} />
+          {discoverMutation.isPending ? 'Ищем…' : data ? 'Искать заново' : 'Найти ветки'}
         </button>
       </div>
 
@@ -107,104 +95,82 @@ export function ThreadSuggestionsPanel({
             : String(discoverMutation.error)}
         </div>
       ) : null}
-
       {promoteError ? (
         <div className="search-banner error" role="alert">
           Не удалось создать ветку: {promoteError}
         </div>
       ) : null}
-
       {data && data.suggestions.length === 0 ? (
-        <p className="muted-note">
-          Новых многосторонних цепочек (≥4 содержательных реплик от ≥2 участников) не найдено.
+        <p className="ov-note" role="status">
+          Новых веток не нашлось. Нужны хотя бы четыре содержательные реплики от двух человек.
         </p>
       ) : null}
 
-      {data && data.suggestions.length > 0 ? (
-        <div className="thread-suggestions-list">
-          {data.suggestions.map((sug) => {
-            const isPromoted = promotedIds.has(sug.suggestion_id)
-            const currentTitle = titlesById[sug.suggestion_id] ?? sug.suggested_title
-            return (
-              <article key={sug.suggestion_id} className="thread-suggestion-item">
-                <div className="thread-suggestion-top">
-                  <input
-                    type="text"
-                    className="thread-suggestion-title-input"
-                    aria-label="Название предлагаемой ветки"
-                    value={currentTitle}
-                    disabled={isPromoted || promoteMutation.isPending}
-                    onChange={(e) =>
-                      setTitlesById((prev) => ({
-                        ...prev,
-                        [sug.suggestion_id]: e.target.value,
-                      }))
-                    }
-                  />
-                  <button
-                    type="button"
-                    className={isPromoted ? 'secondary-small' : 'primary-btn'}
-                    disabled={isPromoted || promoteMutation.isPending}
-                    onClick={() => promoteMutation.mutate(sug)}
-                  >
-                    <Check aria-hidden="true" size={13} />{' '}
-                    {isPromoted ? 'Ветка создана' : 'Принять как ветку'}
-                  </button>
-                </div>
-                <div className="thread-suggestion-meta">
-                  <span className="atlas-pill">{sug.message_count} реплик</span>
-                  <span className="atlas-pill">{sug.distinct_participants} участников</span>
-                  <span className="muted-note">
-                    {sug.first_sent_at.slice(0, 10)} .. {sug.last_sent_at.slice(0, 10)} (
-                    {sug.span_hours} ч)
-                  </span>
-                  {sug.keywords.length > 0 ? (
-                    <span className="muted-note">леммы: {sug.keywords.join(', ')}</span>
-                  ) : null}
-                  {sug.message_count > Math.min(4, sug.sample_members.length) ? (
-                    <span className="muted-note">
-                      показаны {Math.min(4, sug.sample_members.length)} примера из{' '}
-                      {sug.message_count} · при принятии будут включены{' '}
-                      {sug.member_refs && sug.member_refs.length > 0
-                        ? sug.members_truncated
-                          ? `первые ${sug.member_refs.length} реплик`
-                          : `все ${sug.member_refs.length} реплик`
-                        : `${sug.sample_members.length} реплик`}
-                    </span>
-                  ) : null}
-                </div>
-                <ul className="unresolved-samples-list">
-                  {sug.sample_members.slice(0, 4).map((m) => (
-                    <li key={m.message_id} className="unresolved-sample-item">
-                      <div className="unresolved-sample-body">
-                        <span className="muted-note">
-                          <strong>{m.sender_name}</strong> ·{' '}
-                          {m.sent_at.slice(0, 16).replace('T', ' ')}
-                        </span>
-                        <span>{m.excerpt}</span>
-                      </div>
-                      <button
-                        type="button"
-                        className="evidence-jump-btn"
-                        onClick={() =>
-                          onOpenSourceAnchor({
-                            corpusId,
-                            snapshotId: m.snapshot_id,
-                            messageId: m.message_id,
-                            revisionId: m.revision_id,
-                          })
-                        }
-                      >
-                        <ExternalLink aria-hidden="true" size={12} /> Источник
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </article>
-            )
-          })}
-        </div>
-      ) : null}
+      {data?.suggestions.map((sug) => {
+        const isPromoted = promotedIds.has(sug.suggestion_id)
+        const samples = sug.sample_members.slice(0, 4)
+        const included = sug.member_refs?.length || sug.sample_members.length
+        return (
+          <article key={sug.suggestion_id} className="vw-none vw-cand">
+            <span className={`vw-chip ${isPromoted ? 'ok' : 'dash'}`}>
+              {isPromoted ? 'Ветка создана' : 'Не подтверждено'}
+            </span>
+            <div className="vw-form">
+              <label>
+                Название ветки
+                <input
+                  type="text"
+                  className="vw-in"
+                  value={titlesById[sug.suggestion_id] ?? sug.suggested_title}
+                  disabled={isPromoted || promoteMutation.isPending}
+                  onChange={(e) =>
+                    setTitlesById((prev) => ({ ...prev, [sug.suggestion_id]: e.target.value }))
+                  }
+                />
+              </label>
+            </div>
+            <p className="ov-note">
+              {repliesOf(sug.message_count)},{' '}
+              {countRu(sug.distinct_participants, 'участник', 'участника', 'участников')}, с{' '}
+              {dateRu(sug.first_sent_at)} по {dateRu(sug.last_sent_at)}.
+              {sug.keywords.length > 0 ? ` Общие слова: ${sug.keywords.join(', ')}.` : ''}
+            </p>
+            <ul className="vw-quotes">
+              {samples.map((m) => (
+                <QuoteItem
+                  key={m.message_id}
+                  name={m.sender_name}
+                  meta={dateTimeRu(m.sent_at)}
+                  text={m.excerpt}
+                  onOpen={() =>
+                    onOpenSourceAnchor({
+                      corpusId,
+                      snapshotId: m.snapshot_id,
+                      messageId: m.message_id,
+                      revisionId: m.revision_id,
+                    })
+                  }
+                />
+              ))}
+            </ul>
+            <div className="vw-acts">
+              <button
+                type="button"
+                className="vw-btn primary"
+                disabled={isPromoted || promoteMutation.isPending}
+                onClick={() => promoteMutation.mutate(sug)}
+              >
+                <Check aria-hidden="true" size={16} /> Принять как ветку
+              </button>
+              <span className="ov-note">
+                {included < sug.message_count
+                  ? `В ветку войдут ${included} из ${sug.message_count} реплик.`
+                  : `В ветку войдут все реплики: ${included}.`}
+              </span>
+            </div>
+          </article>
+        )
+      })}
     </section>
   )
 }

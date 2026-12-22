@@ -296,9 +296,9 @@ describe('Redesign audit UI fixes', () => {
       </QueryClientProvider>,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: /Найти кандидатов/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Найти ветки' }))
     await waitFor(() => {
-      expect(screen.getByText(/при принятии будут включены все 10 реплик/i)).toBeInTheDocument()
+      expect(screen.getByText('В ветку войдут все реплики: 10.')).toBeInTheDocument()
     })
 
     fireEvent.click(screen.getByRole('button', { name: /Принять как ветку/i }))

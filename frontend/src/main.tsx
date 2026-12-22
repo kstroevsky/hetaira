@@ -11,6 +11,7 @@ import './styles/shell.css'
 import './styles/visualizations.css'
 import './styles/legacy-bridge.css'
 import './styles/overview.css'
+import './styles/views.css'
 
 const queryClient = new QueryClient({
   defaultOptions: {

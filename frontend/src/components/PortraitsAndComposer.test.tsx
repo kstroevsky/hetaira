@@ -944,15 +944,13 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
       />,
     )
 
-    expect(await screen.findByText('Что вносит участник (исходящие вклады)')).toBeVisible()
-    expect(screen.getByText('С чем к нему обращаются и как откликаются')).toBeVisible()
-    expect(screen.getByText('Согласие: 2')).toBeVisible()
-    expect(screen.getByText('Несогласие: 3')).toBeVisible()
-    expect(screen.getByText('Уточнение / ремонт: 1')).toBeVisible()
-    expect(screen.getByText(/Неразрешённых авторов в снимке:\s*2/i)).toBeVisible()
+    expect(await screen.findByRole('heading', { level: 1 })).toBeVisible()
+    expect(screen.getByText('Прочитать самому')).toBeVisible()
+    expect(screen.getByText(/согласие 2, несогласие 3, уточнение 1/)).toBeVisible()
+    expect(screen.getByText(/2\sреплики без автора не приписаны никому/)).toBeVisible()
 
     // Click partner cross-link -> jumps to Relationships Atlas with canonical pair_key
-    fireEvent.click(screen.getByRole('button', { name: /Борис \(4→ \/ ←5\)/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Борис/ }))
     expect(onNavigatePlacement).toHaveBeenCalledWith('pair', 'p-alice:p-boris', '')
 
     // Click thread cross-link -> jumps to Ideas view with thread_key
@@ -1001,12 +999,12 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
     // Default purpose comparison loads with sparse warning
     expect(await screen.findByText('Вопросы (реплики с «?»)')).toBeVisible()
     expect(screen.getAllByText(/Разреженный срез/i).length).toBeGreaterThanOrEqual(1)
-    expect(screen.getAllByText(/-50\.0 п\.п\./).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText(/−50,0\sп\.п\./).length).toBeGreaterThanOrEqual(1)
 
     // Switch to partner dimension -> selects Boris automatically and lets user pick Vera as Slice B
-    fireEvent.click(screen.getByRole('tab', { name: 'По собеседнику' }))
+    fireEvent.click(screen.getByRole('button', { name: 'По собеседнику' }))
     expect(await screen.findByText('Адресовано собеседнику: Борис')).toBeVisible()
-    fireEvent.change(screen.getByLabelText('Собеседник среза B'), {
+    fireEvent.change(screen.getByLabelText('С кем сравнить'), {
       target: { value: 'p-vera' },
     })
     await waitFor(() => {
@@ -1018,13 +1016,13 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
     })
 
     // Switch to topic dimension -> surfaces honest empty-slice unavailable banner
-    fireEvent.click(screen.getByRole('tab', { name: 'По теме / ветке' }))
+    fireEvent.click(screen.getByRole('button', { name: 'По теме' }))
     expect(
       await screen.findByText('Один из сравниваемых срезов пуст (0 сообщений): расчёт недоступен.'),
     ).toBeVisible()
 
     // Switch to period dimension
-    fireEvent.click(screen.getByRole('tab', { name: 'Ранний vs поздний период' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Раньше и позже' }))
     expect(await screen.findByText('Ранний период')).toBeVisible()
   })
 
@@ -1060,18 +1058,18 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
       />,
     )
 
-    await screen.findByText('Что вносит участник (исходящие вклады)')
+    await screen.findByText('Прочитать самому')
     compareCalls.mockClear()
 
-    fireEvent.click(screen.getByRole('tab', { name: 'По собеседнику' }))
+    fireEvent.click(screen.getByRole('button', { name: 'По собеседнику' }))
     expect(
-      await screen.findByText(/У участника пока нет явных направленных обменов/i),
+      await screen.findByText(/Сравнить не с кем/),
     ).toBeVisible()
     expect(compareCalls).not.toHaveBeenCalled()
 
-    fireEvent.click(screen.getByRole('tab', { name: 'По теме / ветке' }))
+    fireEvent.click(screen.getByRole('button', { name: 'По теме' }))
     expect(
-      await screen.findByText(/У участника пока нет сообщений в зафиксированных продолжающихся ветках/i),
+      await screen.findByText(/Сравнить нечего/),
     ).toBeVisible()
     expect(compareCalls).not.toHaveBeenCalled()
   })
@@ -1620,9 +1618,9 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
         onNavigatePlacement={vi.fn()}
       />,
     )
-    await screen.findByText('Что вносит участник (исходящие вклады)')
-    fireEvent.click(screen.getByRole('tab', { name: 'Ранний vs поздний период' }))
-    fireEvent.change(await screen.findByLabelText('Дата разбиения периодов участника'), {
+    await screen.findByText('Прочитать самому')
+    fireEvent.click(screen.getByRole('button', { name: 'Раньше и позже' }))
+    fireEvent.change(await screen.findByLabelText('Граница периодов'), {
       target: { value: '2025-01-10' },
     })
     await waitFor(() => {

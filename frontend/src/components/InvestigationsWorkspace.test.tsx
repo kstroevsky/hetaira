@@ -490,17 +490,17 @@ describe('Slice 4: Shared findings, Kitagawa & missingness bounds, People portra
     expect(
       await screen.findByText(/Общая доля ответов упала из-за сдвига состава/),
     ).toBeVisible()
-    expect(screen.getByText(/Внутри контекстов:/)).toBeVisible()
-    expect(screen.getByText(/\+10\.0 п\.п\./)).toBeVisible()
-    expect(screen.getByText(/-48\.0 п\.п\./)).toBeVisible()
-    expect(screen.getByText(/\[-20\.0 п\.п\., \+30\.0 п\.п\.\]/)).toBeVisible()
-    expect(screen.getByText(/интервал пересекает ноль/)).toBeVisible()
-    expect(screen.getByText(/Подтверждающие обмены \(1\)/)).toBeVisible()
-    expect(screen.getByText(/Осложняющие примеры и исключения \(1\)/)).toBeVisible()
+    const comparison = screen.getByLabelText('Количественное сравнение и разложение')
+    expect(comparison).toHaveTextContent(/Из-за поведения\+10,0\sп\.п\./)
+    expect(comparison).toHaveTextContent(/Из-за состава−48,0\sп\.п\./)
+    expect(comparison).toHaveTextContent(/от −20,0\sп\.п\. до \+30,0\sп\.п\./)
+    expect(comparison).toHaveTextContent('Направление не доказано.')
+    expect(screen.getByText('Опирается на 1 реплику')).toBeVisible()
+    expect(screen.getByText('Осложняет вывод: 1')).toBeVisible()
 
     // Clicking shared placement pill jumps directly to People view for Анна with the same shared claim!
     fireEvent.click(screen.getByRole('button', { name: 'Участник: Анна' }))
-    expect(await screen.findByRole('heading', { name: 'Участник: Анна' })).toBeVisible()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Анна' })).toBeVisible()
     expect(
       await screen.findByText(/Общая доля ответов упала из-за сдвига состава/),
     ).toBeVisible()
@@ -544,15 +544,15 @@ describe('Slice 4: Shared findings, Kitagawa & missingness bounds, People portra
 
     window.history.replaceState({}, '', '/?view=people&subject=p-anna&lens=social')
     renderApp()
-    expect(await screen.findByRole('heading', { name: 'Участник: Анна' })).toBeVisible()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Анна' })).toBeVisible()
     expect(screen.getByText(/Общая доля ответов упала/)).toBeVisible()
 
     // Switch to Культурная lens -> Анна stays selected, honest scoped unavailable message appears!
     fireEvent.click(screen.getByRole('button', { name: 'Культурная' }))
     expect(
-      await screen.findByText(/В линзе «Культурная» для участника Анна пока нет подтверждённых выводов/),
+      await screen.findByText('В линзе «Культурная» выводов об участнике пока нет'),
     ).toBeVisible()
-    expect(screen.getByRole('heading', { name: 'Участник: Анна' })).toBeVisible()
+    expect(screen.getByRole('heading', { level: 1, name: 'Анна' })).toBeVisible()
   })
 
   it('opens exact source anchor in SourceContextReader and returns via Browser Back', async () => {
@@ -599,7 +599,7 @@ describe('Slice 4: Shared findings, Kitagawa & missingness bounds, People portra
     window.history.replaceState({}, '', peopleHref)
     renderApp()
 
-    const openBtns = await screen.findAllByRole('button', { name: /Открыть в источнике/ })
+    const openBtns = await screen.findAllByRole('button', { name: 'Открыть источник' })
     fireEvent.click(openBtns[0])
 
     expect(await screen.findByLabelText('Точный источник и контекст')).toBeVisible()
@@ -615,7 +615,7 @@ describe('Slice 4: Shared findings, Kitagawa & missingness bounds, People portra
       window.history.replaceState({}, '', peopleHref)
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
-    expect(await screen.findByRole('heading', { name: 'Участник: Анна' })).toBeVisible()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Анна' })).toBeVisible()
   })
 
   it('challenges and supersedes a shared claim, updating BOTH Group and People live views', async () => {
@@ -687,7 +687,7 @@ describe('Slice 4: Shared findings, Kitagawa & missingness bounds, People portra
     expect(await screen.findByText(/Общая доля ответов упала из-за сдвига состава/)).toBeVisible()
 
     // Open challenge form and submit atomic narrowing revision v2
-    fireEvent.click(screen.getByRole('button', { name: /Оспорить \/ уточнить/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Оспорить' }))
     fireEvent.change(screen.getByPlaceholderText(/Какие реплики или ограничения/), {
       target: { value: 'Оговорка Бориса сужает область до адресных вопросов.' },
     })
@@ -789,18 +789,18 @@ describe('Slice 4: Shared findings, Kitagawa & missingness bounds, People portra
     ).toBeVisible()
 
     // Save investigation from the live card
-    fireEvent.click(screen.getByRole('button', { name: /Сохранить расследование/ }))
-    fireEvent.click(screen.getByRole('button', { name: 'Закрепить расследование' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Открыть сохранённое расследование' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить исследование' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Закрепить исследование' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть сохранённое исследование' }))
 
     // Saved view replays pinned v1 at S1 while flagging newer S2 snapshot & live revision/invalidation!
     expect(await screen.findByRole('heading', { name: 'Историческое расследование S1' })).toBeVisible()
     expect(screen.getByText(/Доступен более новый снимок корпуса/)).toBeVisible()
-    expect(screen.getByText(/Живое состояние изменилось после сохранения/)).toBeVisible()
-    expect(screen.getByText(/в живых видах активна версия v2 \(закреплена v1\)/)).toBeVisible()
+    expect(screen.getByText(/Живой вывод изменился после сохранения/)).toBeVisible()
+    expect(screen.getByText(/Сейчас действует версия 2, здесь закреплена версия 1/)).toBeVisible()
     expect(screen.getByText(/Обновлена карта псевдонимов Анны/)).toBeVisible()
     // Pinned view is strictly read-only (no live mutation buttons)
-    expect(screen.queryByRole('button', { name: /Новая ревизия/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Новая версия' })).not.toBeInTheDocument()
   })
 
   it('displays pending_review invalidation banner across Group and People views and clears view params on corpus switch', async () => {
@@ -923,7 +923,7 @@ describe('Slice 4: Shared findings, Kitagawa & missingness bounds, People portra
     expect(
       await screen.findByText(/Общая доля ответов упала из-за сдвига состава/),
     ).toBeVisible()
-    fireEvent.click(screen.getAllByRole('button', { name: /Открыть в источнике/ })[0])
+    fireEvent.click(screen.getAllByRole('button', { name: 'Открыть источник' })[0])
     expect(await screen.findByLabelText('Точный источник и контекст')).toBeVisible()
 
     act(() => {
@@ -934,12 +934,12 @@ describe('Slice 4: Shared findings, Kitagawa & missingness bounds, People portra
 
     // 2. Navigate to Участники on c1, switch to c2, then press Back to c1 Участники URL -> NO c2+p-anna 404!
     fireEvent.click(screen.getByRole('button', { name: 'Участник: Анна' }))
-    expect(await screen.findByRole('heading', { name: 'Участник: Анна' })).toBeVisible()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Анна' })).toBeVisible()
     const c1PeopleUrl = window.location.search
     expect(c1PeopleUrl).toContain('corpus=c1')
 
     fireEvent.change(screen.getByLabelText('Корпус'), { target: { value: 'c2' } })
-    expect(await screen.findByRole('heading', { name: 'Участник: Участник C2' })).toBeVisible()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Участник C2' })).toBeVisible()
     expect(
       requestedLiveClaimUrls.some((u) => u.includes('/corpora/c2/') && u.includes('p-anna')),
     ).toBe(false)
@@ -949,7 +949,7 @@ describe('Slice 4: Shared findings, Kitagawa & missingness bounds, People portra
       window.history.replaceState({}, '', `/${c1PeopleUrl}`)
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
-    expect(await screen.findByRole('heading', { name: 'Участник: Анна' })).toBeVisible()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Анна' })).toBeVisible()
 
     // Switching to an unrelated sidebar tab ('Корпусы') strips investigation view params!
     fireEvent.click(screen.getByRole('button', { name: 'Корпусы' }))
@@ -1061,8 +1061,8 @@ describe('Slice 4: Shared findings, Kitagawa & missingness bounds, People portra
     expect(
       await screen.findByText(/Общая доля ответов упала из-за сдвига состава/),
     ).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: /Новая ревизия/ }))
-    fireEvent.click(screen.getByRole('button', { name: 'Принять новую ревизию' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Новая версия' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Принять новую версию' }))
     await waitFor(() => expect(supersedePayloads.length).toBe(1))
     expect(supersedePayloads[0]?.alternative_explanation).toBe(
       'Спорные реплики могли ослабить сдвиг.',

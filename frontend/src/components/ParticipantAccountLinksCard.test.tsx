@@ -223,7 +223,7 @@ describe('ParticipantAccountLinksCard', () => {
     )
 
     expect(await screen.findByText('Запасной')).toBeTruthy()
-    expect(screen.getByText(/2 акк\./i)).toBeTruthy()
+    expect(screen.getByText(/Вместе 2\sаккаунта/)).toBeTruthy()
 
     // Jump to linked account
     fireEvent.click(screen.getByRole('button', { name: 'Запасной' }))
@@ -231,19 +231,19 @@ describe('ParticipantAccountLinksCard', () => {
 
     // Create a suspected link to Твинк
     fireEvent.click(screen.getByRole('button', { name: /Отметить связанный аккаунт/i }))
-    fireEvent.change(screen.getByLabelText('Выберите связанный аккаунт'), {
+    fireEvent.change(screen.getByLabelText('Второй аккаунт'), {
       target: { value: 'p-3' },
     })
-    fireEvent.change(screen.getByLabelText('Уровень уверенности связи аккаунтов'), {
+    fireEvent.change(screen.getByLabelText('Уверенность'), {
       target: { value: 'same_person_suspected' },
     })
-    fireEvent.change(screen.getByLabelText('Обоснование связи аккаунтов'), {
+    fireEvent.change(screen.getByLabelText('Обоснование'), {
       target: { value: 'Похожая манера письма' },
     })
     fireEvent.click(screen.getByRole('button', { name: /Сохранить связь/i }))
 
     expect(await screen.findByText('Твинк')).toBeTruthy()
-    expect(screen.getByText('Гипотеза: возможный твинк')).toBeTruthy()
+    expect(screen.getByText('Гипотеза: возможно, один человек')).toBeTruthy()
 
     // Revoke lnk-1 cleanly
     const revokeButtons = screen.getAllByRole('button', { name: /Снять связь/i })
@@ -254,7 +254,7 @@ describe('ParticipantAccountLinksCard', () => {
     fireEvent.click(screen.getByRole('button', { name: /Подтвердить снятие/i }))
 
     await waitFor(() => {
-      expect(screen.getByText(/История снятых связей \(1\)/i)).toBeTruthy()
+      expect(screen.getByText('Снятые связи: 1')).toBeTruthy()
     })
   })
 })

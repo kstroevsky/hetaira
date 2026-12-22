@@ -5,6 +5,7 @@ import { fetchConversationGraph } from '../../api/client'
 import type { MessageItem } from '../../api/types'
 import { pluralRu } from './pluralRu'
 import { QuoteStrip } from './QuoteStrip'
+import { pctRangeRu, pctRu } from './formatRu'
 import { useRovingMarks } from './useRovingMarks'
 
 type PartnerEntry = {
@@ -322,13 +323,12 @@ export function ParticipantScoreSvg({
     }
 
     const totalOwn = ownNodes.length
-    let headline = `${participantName}: ${totalOwn} ${pluralRu(totalOwn, 'реплика', 'реплики', 'реплик')} по сессиям`
+    const own = `${totalOwn} ${pluralRu(totalOwn, 'реплика', 'реплики', 'реплик')}`
+    let headline = `${own} по сессиям`
     if (ownUnanswered === 0 && ownUnknownOnly === 0) {
-      headline = `Все ${totalOwn} ${pluralRu(totalOwn, 'реплика', 'реплики', 'реплик')} ${participantName} получили ответ`
-    } else if (ownUnanswered === 1) {
-      headline = `Без ответа осталась одна реплика ${participantName} из ${totalOwn}`
-    } else if (ownUnanswered > 1) {
-      headline = `Без ответа ${pluralRu(ownUnanswered, 'осталась', 'остались', 'остались')} ${ownUnanswered} ${pluralRu(ownUnanswered, 'реплика', 'реплики', 'реплик')} ${participantName} из ${totalOwn}`
+      headline = totalOwn === 1 ? 'Единственная реплика получила ответ' : 'Все реплики получили ответ'
+    } else if (ownUnanswered > 0) {
+      headline = `Без ответа ${ownUnanswered} из ${totalOwn} ${pluralRu(totalOwn, 'реплики', 'реплик', 'реплик')}`
     }
 
     return {
@@ -418,7 +418,7 @@ export function ParticipantScoreSvg({
                 <text
                   x={head.x - 3}
                   y={16}
-                  fontSize="12.5"
+                  fontSize="13.5"
                   fontWeight="600"
                   fill="var(--ink)"
                 >
@@ -439,7 +439,7 @@ export function ParticipantScoreSvg({
                   x={model.L - 10}
                   y={y + 4.5}
                   textAnchor="end"
-                  fontSize="12.5"
+                  fontSize="13.5"
                   fontWeight={isPrimary ? '600' : '400'}
                   fill={isPrimary ? 'var(--ink)' : 'var(--ink-2)'}
                 >
@@ -519,7 +519,7 @@ export function ParticipantScoreSvg({
       </div>
 
       <QuoteStrip
-        hint="Наведите на точку или выберите её стрелками, чтобы прочитать реплику."
+        floating
         quote={
           activeNode && {
             head: (
@@ -552,9 +552,11 @@ export function ParticipantScoreSvg({
         <span>
           <i className="hx-mk hx-mk-round hx-mk-mute" /> Чужой разговор
         </span>
-        {onOpenMessage ? (
-          <span className="hx-key-hint">Нажмите на точку, чтобы открыть реплику</span>
-        ) : null}
+        <span className="hx-key-hint">
+          {onOpenMessage
+            ? 'Наведите на точку, чтобы прочитать реплику; нажмите, чтобы открыть'
+            : 'Наведите на точку, чтобы прочитать реплику'}
+        </span>
       </div>
     </section>
   )
@@ -595,10 +597,7 @@ export function MeanTickComparison({
             row.baselinePct !== null && !Number.isNaN(row.baselinePct)
               ? Math.max(0, Math.min(100, row.baselinePct))
               : null
-          const pctText =
-            Math.abs(hi - lo) > 0.05
-              ? `${lo.toFixed(1)}–${hi.toFixed(1)}%`
-              : `${lo.toFixed(lo === Math.round(lo) ? 0 : 1)}%`
+          const pctText = pctRangeRu(lo, hi)
 
           return (
             <div className="hx-vs-row" key={row.label}>
@@ -620,16 +619,14 @@ export function MeanTickComparison({
                   <span
                     className="hx-vs-mean-tick"
                     style={{ left: `${base}%` }}
-                    title={`У остальных участников: ${base.toFixed(1)}%`}
+                    title={`У остальных участников: ${pctRu(base)}`}
                   />
                 ) : null}
               </div>
               <span className="hx-vs-val">
                 <b>{row.countText}</b>
-                <small>
-                  {pctText}
-                  {base !== null ? ` · др. ${base.toFixed(1)}%` : ''}
-                </small>
+                <small>{pctText}</small>
+                {base !== null ? <small>у других {pctRu(base)}</small> : null}
               </span>
             </div>
           )
@@ -664,7 +661,7 @@ export function PartnerReplyWings({
   const maxVal = Math.max(1, ...sorted.flatMap((p) => [p.sent_to_partner, p.received_from_partner]))
 
   const title = topPartner
-    ? `Чаще всего обменивается с ${topPartner.display_name}`
+    ? `Чаще всего обмен идёт с одним собеседником: ${topPartner.display_name}`
     : 'С кем обменивается ответами'
 
   return (

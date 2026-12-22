@@ -5,9 +5,6 @@ import {
   BookmarkPlus,
   GitBranch,
   RefreshCw,
-  Search,
-  Users,
-  X,
 } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 
@@ -25,28 +22,14 @@ import type {
   SavedInvestigationRead,
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
+import { ClaimList, ClaimSection } from './ClaimSection'
 import { ParticipantPortraitPanel } from './ParticipantPortraitPanel'
 import { SharedInterpretationCard } from './SharedInterpretationCard'
 import { CollapsibleFold } from './ui/EpistemicMarks'
+import { countRu, intRu } from './ui/formatRu'
+import { LENS_LABELS } from './ui/lenses'
 import { pluralRu } from './ui/pluralRu'
-
-const LENS_LABELS: Record<InterpretationLens, string> = {
-  intellectual: 'Интеллектуальная',
-  social: 'Социальная',
-  relational: 'Отношенческая',
-  cultural: 'Культурная',
-  personal: 'Личная',
-  historical: 'Историческая',
-}
-
-const ALL_LENSES: InterpretationLens[] = [
-  'intellectual',
-  'social',
-  'relational',
-  'cultural',
-  'personal',
-  'historical',
-]
+import { ListSearch } from './ui/ReadingKit'
 
 type GroupLiveFindingsStripProps = {
   corpusId: string
@@ -128,29 +111,15 @@ export function GroupLiveFindingsStrip({
         </div>
       ) : null}
 
-      <div className="shared-claims-stack">
-        {items.map((item) => (
-          <SharedInterpretationCard
-            key={item.placement_id}
-            revision={item.revision}
-            evidenceSet={item.evidence_set}
-            comparison={item.comparison}
-            challenges={item.challenges}
-            revisionHistory={item.revision_history}
-            liveStatus={item.live_status}
-            invalidationReason={item.invalidation_reason}
-            invalidatedByEventId={item.invalidated_by_event_id}
-            pendingInvalidationEventIds={item.pending_invalidation_event_ids}
-            sharedPlacements={item.shared_placements}
-            participantNames={participantNames}
-            basketItems={basketItems}
-            onRemoveBasketItems={onRemoveBasketItems}
-            onOpenSourceAnchor={onOpenSourceAnchor}
-            onNavigatePlacement={onNavigatePlacement}
-            onOpenSavedInvestigation={onOpenSavedInvestigation}
-          />
-        ))}
-      </div>
+      <ClaimList
+        items={items}
+        participantNames={participantNames}
+        basketItems={basketItems}
+        onRemoveBasketItems={onRemoveBasketItems}
+        onOpenSourceAnchor={onOpenSourceAnchor}
+        onNavigatePlacement={onNavigatePlacement}
+        onOpenSavedInvestigation={onOpenSavedInvestigation}
+      />
     </>
   )
 
@@ -285,41 +254,36 @@ export function PeopleInvestigationsView({
     return counts
   }, [messages])
 
+  const query = participantFilter.trim()
+
   return (
-    <main className="investigations-page" aria-label="Портреты участников и связанные выводы">
-      <div className="investigations-sidebar-col">
-        <div className="section-title-row">
-          <Users aria-hidden="true" size={16} />
-          <h2>Участники ({participants.length})</h2>
-        </div>
+    <main className="vw-page" aria-label="Портреты участников и связанные выводы">
+      <div className="vw-list">
+        <h2>
+          Участники <small>{participants.length}</small>
+        </h2>
         {participants.length > 3 ? (
-          <div className="sidebar-filter-box">
-            <Search aria-hidden="true" size={14} />
-            <input
-              type="search"
-              aria-label="Фильтр участников"
-              placeholder="Имя участника"
-              value={participantFilter}
-              onChange={(e) => setParticipantFilter(e.target.value)}
-            />
-            {participantFilter ? (
-              <button
-                type="button"
-                className="plain-icon"
-                aria-label="Очистить фильтр участников"
-                onClick={() => setParticipantFilter('')}
-              >
-                <X aria-hidden="true" size={13} />
-              </button>
-            ) : null}
-          </div>
+          <ListSearch
+            label="Фильтр участников"
+            clearLabel="Очистить фильтр участников"
+            placeholder="Имя участника"
+            value={participantFilter}
+            onChange={setParticipantFilter}
+          />
         ) : null}
-        {participants.length === 0 ? (
-          <p className="muted-note">В текущем корпусе пока нет сопоставленных участников.</p>
-        ) : filteredParticipants.length === 0 ? (
-          <p className="muted-note">Никто не найден по запросу «{participantFilter}».</p>
-        ) : (
-          <div className="participant-selector-list" role="listbox" aria-label="Выбор участника">
+        {rosterQuery.isError ? (
+          <div className="search-banner error" role="alert">
+            Не удалось загрузить участников:{' '}
+            {rosterQuery.error instanceof Error
+              ? rosterQuery.error.message
+              : String(rosterQuery.error)}
+          </div>
+        ) : rosterQuery.isLoading ? (
+          <p className="ov-note">Загружаем…</p>
+        ) : participants.length === 0 ? (
+          <p className="ov-note">Участников с установленным именем пока нет.</p>
+        ) : filteredParticipants.length === 0 ? null : (
+          <div className="vw-picks" role="listbox" aria-label="Выбор участника">
             {filteredParticipants.map((p) => {
               const msgCount = messageCountsBySender.get(p.id)
               return (
@@ -328,16 +292,15 @@ export function PeopleInvestigationsView({
                   type="button"
                   role="option"
                   aria-selected={p.id === effectiveSubjectId}
-                  className={
-                    p.id === effectiveSubjectId ? 'participant-pick-btn active' : 'participant-pick-btn'
-                  }
                   onClick={() => onSelectSubject(p.id)}
                 >
-                  <span className="avatar-badge">{p.initials}</span>
-                  <span className="participant-pick-name">{p.display_name}</span>
+                  <span className="vw-av" aria-hidden="true">
+                    {p.initials}
+                  </span>
+                  <span className="vw-pick-text">{p.display_name}</span>
                   {msgCount !== undefined ? (
-                    <span className="hx-pick-count" aria-hidden="true">
-                      {msgCount}
+                    <span className="vw-n" aria-hidden="true">
+                      {intRu(msgCount)}
                     </span>
                   ) : null}
                 </button>
@@ -345,110 +308,68 @@ export function PeopleInvestigationsView({
             })}
           </div>
         )}
+        {query && participants.length > 0 && filteredParticipants.length === 0 ? (
+          <div className="vw-form" role="status">
+            <h3>Никого не нашли</h3>
+            <p className="ov-note">
+              Среди {countRu(participants.length, 'аккаунта', 'аккаунтов', 'аккаунтов')} снимка нет
+              имени «{query}». Реплики без автора здесь не показываются, ищите их в источнике.
+            </p>
+            <div>
+              <button type="button" className="vw-btn sm" onClick={() => setParticipantFilter('')}>
+                Сбросить фильтр
+              </button>
+            </div>
+          </div>
+        ) : null}
       </div>
 
-      <div className="investigations-main-col">
-        <div className="shared-section-header">
-          <div>
-            <span className="panel-kicker">КОНТЕКСТНЫЙ ПОРТРЕТ</span>
-            <h2>
-              {selectedParticipant
-                ? `Участник: ${selectedParticipant.display_name}`
-                : 'Выберите участника'}
-            </h2>
-          </div>
-          <div className="lens-switcher" role="tablist" aria-label="Линзы портрета участника">
-            <button
-              type="button"
-              className={lens === '' ? 'lens-pill active' : 'lens-pill'}
-              onClick={() => onLensChange('')}
-            >
-              Все линзы
-            </button>
-            {ALL_LENSES.map((item) => {
-              const count = data?.lens_counts?.[item] ?? 0
-              const hasClaims = count > 0 || (data?.available_lenses ?? []).includes(item)
-              return (
-                <button
-                  key={item}
-                  type="button"
-                  className={`${lens === item ? 'lens-pill active' : 'lens-pill'}${hasClaims ? ' has-data' : ''}`}
-                  onClick={() => onLensChange(item)}
-                >
-                  {LENS_LABELS[item]}
-                  {data ? (
-                    <span className="lens-count-badge" aria-hidden="true">
-                      {count}
-                    </span>
-                  ) : null}
-                </button>
-              )
-            })}
-          </div>
-        </div>
-
-        {lens && data && data.items.length === 0 ? (
-          <p className="lens-empty-inline-note" role="status">
-            Линзы фильтруют сохранённые выводы: в линзе «{LENS_LABELS[lens]}» пока 0 выводов,
-            поэтому описательный портрет ниже остаётся полным. Добавить вывод можно через кнопку «+
-            Новый вывод» в верхней панели.
-          </p>
-        ) : null}
-
-        {claimsQuery.isError ? (
-          <div className="search-banner error" role="alert">
-            Не удалось загрузить выводы об участнике:{' '}
-            {claimsQuery.error instanceof Error
-              ? claimsQuery.error.message
-              : String(claimsQuery.error)}
-          </div>
-        ) : null}
-
+      <div className="vw-main">
         {effectiveSubjectId ? (
-          <ParticipantPortraitPanel
-            corpusId={corpusId}
-            participantId={effectiveSubjectId}
-            snapshotId={snapshotId}
-            lens={lens}
-            onOpenSourceAnchor={onOpenSourceAnchor}
-            onNavigatePlacement={onNavigatePlacement}
-            onPinEvidence={onPinEvidence}
-            messages={messages}
-            onOpenMessage={onOpenMessage}
-          />
-        ) : null}
-
-        {effectiveSubjectId && data && data.items.length === 0 ? (
-          <div className="search-banner info" role="status">
-            {lens
-              ? `В линзе «${LENS_LABELS[lens]}» для участника ${selectedParticipant?.display_name ?? effectiveSubjectId} пока нет подтверждённых выводов (область ограничена этим участником и линзой).`
-              : `Для участника ${selectedParticipant?.display_name ?? effectiveSubjectId} пока нет живых выводов.`}
-          </div>
-        ) : null}
-
-        <div className="shared-claims-stack">
-          {(data?.items ?? []).map((item) => (
-            <SharedInterpretationCard
-              key={item.placement_id}
-              revision={item.revision}
-              evidenceSet={item.evidence_set}
-              comparison={item.comparison}
-              challenges={item.challenges}
-              revisionHistory={item.revision_history}
-              liveStatus={item.live_status}
-              invalidationReason={item.invalidation_reason}
-              invalidatedByEventId={item.invalidated_by_event_id}
-              pendingInvalidationEventIds={item.pending_invalidation_event_ids}
-              sharedPlacements={item.shared_placements}
+          <>
+            <ParticipantPortraitPanel
+              corpusId={corpusId}
+              participantId={effectiveSubjectId}
+              participantName={selectedParticipant?.display_name}
+              snapshotId={snapshotId}
+              lens={lens}
+              onOpenSourceAnchor={onOpenSourceAnchor}
+              onNavigatePlacement={onNavigatePlacement}
+              onPinEvidence={onPinEvidence}
+              messages={messages}
+              onOpenMessage={onOpenMessage}
+            />
+            <ClaimSection
+              label="Живые выводы об участнике"
+              about="об участнике"
+              lensLabel="Линзы портрета участника"
+              lens={lens}
+              claims={data}
               participantNames={participantNames}
+              onLensChange={onLensChange}
+              error={
+                claimsQuery.isError ? (
+                  <div className="search-banner error" role="alert">
+                    Не удалось загрузить выводы об участнике:{' '}
+                    {claimsQuery.error instanceof Error
+                      ? claimsQuery.error.message
+                      : String(claimsQuery.error)}
+                  </div>
+                ) : null
+              }
               basketItems={basketItems}
               onRemoveBasketItems={onRemoveBasketItems}
               onOpenSourceAnchor={onOpenSourceAnchor}
               onNavigatePlacement={onNavigatePlacement}
               onOpenSavedInvestigation={onOpenSavedInvestigation}
             />
-          ))}
-        </div>
+          </>
+        ) : rosterQuery.isSuccess ? (
+          <div className="vw-none">
+            <h3>Портретов пока нет</h3>
+            <p>Портрет появится, когда в снимке будут сообщения с установленным автором.</p>
+          </div>
+        ) : null}
       </div>
     </main>
   )

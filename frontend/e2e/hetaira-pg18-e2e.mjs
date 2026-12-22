@@ -289,12 +289,12 @@ async function run() {
     await page.getByLabel('Двусторонний портрет участника').waitFor({ state: 'visible' })
 
     // Ensure the participant attached to the shared claim is selected (Анна is first alphabetically)
-    await page.getByRole('button', { name: /Уточнить имя \/ идентичность/i }).click()
+    await page.getByRole('button', { name: 'Уточнить имя' }).click()
     const idForm = page.getByLabel(/Коррекция имени участника/i)
     await idForm.waitFor({ state: 'visible' })
     await idForm.getByLabel('Новое отображаемое имя').fill('Анна Соколова')
     await idForm.getByLabel('Основание правки').fill('E2E проверка сопоставления имени')
-    await idForm.getByRole('button', { name: 'Сохранить правку идентичности' }).click()
+    await idForm.getByRole('button', { name: 'Сохранить правку' }).click()
 
     await page.getByText(/Имя обновлено → «Анна Соколова»/i).waitFor({ state: 'visible' })
 
@@ -305,12 +305,12 @@ async function run() {
 
     // Supersede with explicit opt-in acknowledgment (starts unchecked!)
     const claimCard = page.locator('.shared-claim-card').first()
-    await claimCard.getByRole('button', { name: /Новая ревизия/i }).click()
-    const ackBox = claimCard.getByLabel(/Подтвердить актуальные зависимости/i)
+    await claimCard.getByRole('button', { name: 'Новая версия' }).click()
+    const ackBox = claimCard.getByLabel(/Зависимости проверены/)
     assert.equal(await ackBox.isChecked(), false, 'Opt-in ack box MUST start unchecked')
     await ackBox.check()
     await claimCard.getByLabel(/Обновлённый вывод/i).fill('Перепроверено после уточнения имени Анны Соколовой.')
-    await claimCard.getByRole('button', { name: 'Принять новую ревизию' }).click()
+    await claimCard.getByRole('button', { name: 'Принять новую версию' }).click()
 
     await page.getByText('Перепроверено после уточнения имени Анны Соколовой.').waitFor({ state: 'visible' })
     await page.waitForFunction(
@@ -328,8 +328,10 @@ async function run() {
     // ------------------------------------------------------------------
     await page.getByRole('button', { name: 'Отношения', exact: true }).click()
     await page.getByLabel(/Атлас отношений/i).waitFor({ state: 'visible' })
-    await page.getByText(/Вовлечённость \(отдельно от согласия\)/i).waitFor({ state: 'visible' })
-    await page.getByText(/Выраженное согласие и расхождения/i).waitFor({ state: 'visible' })
+    await page
+      .getByText(/Ответ не означает согласия|Прямых ответов друг другу/)
+      .first()
+      .waitFor({ state: 'visible' })
 
     await page.getByRole('button', { name: 'Идеи и споры', exact: true }).click()
     await page.getByLabel(/История идей, дискуссий и сквозных веток/i).waitFor({ state: 'visible' })
@@ -437,7 +439,7 @@ async function run() {
     await page.getByLabel(/Атлас отношений/i).waitFor({ state: 'visible' })
     // Switch lens to Интеллектуальная -> breadcrumb displays lens pill
     await page
-      .getByRole('tablist', { name: /Линзы пары/i })
+      .getByRole('group', { name: 'Линзы пары' })
       .getByRole('button', { name: 'Интеллектуальная' })
       .click()
     await page.getByText('Линза: Интеллектуальная').waitFor({ state: 'visible' })
@@ -445,7 +447,11 @@ async function run() {
     assert.equal(new URL(relUrlWithLens).searchParams.get('lens'), 'intellectual')
 
     // Follow cross-link to participant portrait -> origin return button appears & lens carries over!
-    await page.locator('.atlas-quick-links .placement-jump-btn').first().click()
+    await page
+      .getByRole('group', { name: 'Портреты участников пары' })
+      .getByRole('button')
+      .first()
+      .click()
     await page.getByLabel('Двусторонний портрет участника').waitFor({ state: 'visible' })
     await page.getByRole('button', { name: /Вернуться: Отношения/i }).waitFor({ state: 'visible' })
     const destUrl = page.url()
@@ -463,7 +469,11 @@ async function run() {
     )
 
     // Re-enter cross-link, reload destination -> preserves lens & subject, then Back restores Отношения!
-    await page.locator('.atlas-quick-links .placement-jump-btn').first().click()
+    await page
+      .getByRole('group', { name: 'Портреты участников пары' })
+      .getByRole('button')
+      .first()
+      .click()
     await page.getByLabel('Двусторонний портрет участника').waitFor({ state: 'visible' })
     await page.reload({ waitUntil: 'networkidle' })
     assert.equal(page.url(), destUrl)

@@ -18,24 +18,9 @@ import { MetricTip } from './MetricTip'
 import { pluralRu } from './ui/pluralRu'
 import { SessionReplyRibbon } from './ui/SessionReplyRibbon'
 import { UnresolvedSendersReviewer } from './UnresolvedSendersReviewer'
-
-const LENS_LABELS: Record<InterpretationLens, string> = {
-  intellectual: 'Интеллектуальная',
-  social: 'Социальная',
-  relational: 'Отношенческая',
-  cultural: 'Культурная',
-  personal: 'Личная',
-  historical: 'Историческая',
-}
-
-const ALL_LENSES: InterpretationLens[] = [
-  'intellectual',
-  'social',
-  'relational',
-  'cultural',
-  'personal',
-  'historical',
-]
+import { monthSpanRu, pctFixedRu, ppRu } from './ui/formatRu'
+import { ALL_LENSES, LENS_LABELS } from './ui/lenses'
+import { LensRow } from './ui/ReadingKit'
 
 type GroupPortraitPanelProps = {
   corpusId: string
@@ -62,41 +47,6 @@ type GroupPortraitPanelProps = {
 function fmtInt(value: number | null | undefined): string {
   if (value === null || value === undefined) return '—'
   return value.toLocaleString('ru-RU')
-}
-
-const decimal = new Intl.NumberFormat('ru-RU', {
-  minimumFractionDigits: 1,
-  maximumFractionDigits: 1,
-})
-
-function fmtRatePct(value: number | null | undefined): string {
-  if (value === null || value === undefined) return '—'
-  return `${decimal.format(value)}\u00a0%`
-}
-
-function fmtPp(value: number | null | undefined, unit = true): string {
-  if (value === null || value === undefined) return '—'
-  const sign = Math.abs(value) < 0.05 ? '' : value < 0 ? '−' : '+'
-  return `${sign}${decimal.format(Math.abs(value))}${unit ? '\u00a0п.п.' : ''}`
-}
-
-/** «с ноября 2024 по май 2025»; UTC, like every other date of the snapshot. */
-function fmtMonthSpan(from: string | null, to: string | null): string {
-  if (!from || !to) return ''
-  const start = new Date(from)
-  const end = new Date(to)
-  const month = (date: Date, genitive: boolean) =>
-    new Intl.DateTimeFormat('ru-RU', {
-      ...(genitive ? { day: 'numeric' } : {}),
-      month: 'long',
-      timeZone: 'UTC',
-    })
-      .format(date)
-      .replace(/^\d+\s/, '')
-  const last = `${month(end, false)} ${end.getUTCFullYear()}`
-  return from.slice(0, 7) === to.slice(0, 7)
-    ? ` за ${last}`
-    : ` с ${month(start, true)} ${start.getUTCFullYear()} по ${last}`
 }
 
 /** The direction is named only when the missingness bounds settle it. */
@@ -204,7 +154,7 @@ export function GroupPortraitPanel({
             <p>
               {fmtInt(coverage.total_messages)}{' '}
               {pluralRu(coverage.total_messages, 'сообщение', 'сообщения', 'сообщений')}
-              {fmtMonthSpan(data.archive_min_sent_at, data.archive_max_sent_at)}.{' '}
+              {monthSpanRu(data.archive_min_sent_at, data.archive_max_sent_at)}.{' '}
               {fmtInt(coverage.resolved_participants_count)}{' '}
               {pluralRu(coverage.resolved_participants_count, 'аккаунт', 'аккаунта', 'аккаунтов')} и{' '}
               {fmtInt(coverage.explicit_replies_in_snapshot)}{' '}
@@ -382,7 +332,7 @@ export function GroupPortraitPanel({
                                   : 'Реже'}
                           </div>
                           <div className="hx-kit3-val">
-                            {kit?.status === 'available' ? fmtPp(kit.within_context_change_pp) : '—'}
+                            {kit?.status === 'available' ? ppRu(kit.within_context_change_pp) : '—'}
                           </div>
                           <div className="hx-kit3-bar" aria-hidden="true">
                             <span className="hx-kit3-zero" style={{ left: `${zeroPct}%` }} />
@@ -404,7 +354,7 @@ export function GroupPortraitPanel({
                                 : 'Частично'}
                           </div>
                           <div className="hx-kit3-val">
-                            {kit?.status === 'available' ? fmtPp(kit.composition_change_pp) : '—'}
+                            {kit?.status === 'available' ? ppRu(kit.composition_change_pp) : '—'}
                           </div>
                           <div className="hx-kit3-bar" aria-hidden="true">
                             <span className="hx-kit3-zero" style={{ left: `${zeroPct}%` }} />
@@ -432,7 +382,7 @@ export function GroupPortraitPanel({
                           </div>
                           <div className="hx-kit3-val">
                             {bounds
-                              ? `от ${fmtPp(bounds.diff_lower_pp, false)} до ${fmtPp(bounds.diff_upper_pp)}`
+                              ? `от ${ppRu(bounds.diff_lower_pp, false)} до ${ppRu(bounds.diff_upper_pp)}`
                               : '—'}
                           </div>
                           <div className="hx-kit3-bar" aria-hidden="true">
@@ -452,8 +402,8 @@ export function GroupPortraitPanel({
                         <div className="search-banner warning" role="status">
                           <AlertTriangle aria-hidden="true" size={16} /> Обнаружен сдвиг состава
                           (парадокс Симпсона): на общей области сдвиг{' '}
-                          {fmtPp(kit.total_common_change_pp)}, а внутри сопоставимых страт{' '}
-                          {fmtPp(kit.within_context_change_pp)}.
+                          {ppRu(kit.total_common_change_pp)}, а внутри сопоставимых страт{' '}
+                          {ppRu(kit.within_context_change_pp)}.
                         </div>
                       ) : null}
                     </div>
@@ -468,12 +418,12 @@ export function GroupPortraitPanel({
                             с короткими, длинные с длинными (разложение Китагавы на общей базе).
                           </span>
                           <span>
-                            Общий сдвиг {fmtPp(allResult?.total_change_pp)}: до{' '}
-                            {fmtRatePct(allResult?.pooled_before_pp)}, после{' '}
-                            {fmtRatePct(allResult?.pooled_after_pp)}. У тех, кто писал в обоих
+                            Общий сдвиг {ppRu(allResult?.total_change_pp)}: до{' '}
+                            {pctFixedRu(allResult?.pooled_before_pp)}, после{' '}
+                            {pctFixedRu(allResult?.pooled_after_pp)}. У тех, кто писал в обоих
                             периодах ({pc.continuing_participants_count}):{' '}
                             {pc.continuing_participants?.available
-                              ? fmtPp(contResult?.total_change_pp)
+                              ? ppRu(contResult?.total_change_pp)
                               : 'нет пересечения'}
                             .
                           </span>
@@ -515,26 +465,16 @@ export function GroupPortraitPanel({
         <section className="ov-sec" aria-label="С чего начать чтение">
           <h2>С чего начать чтение</h2>
           {onLensChange ? (
-            <div className="ov-lens" role="group" aria-label="Линзы портрета группы">
-              <button type="button" aria-pressed={lens === ''} onClick={() => onLensChange('')}>
-                Все линзы
-              </button>
-              {ALL_LENSES.map((item) => {
-                const count = ready ? lensCount(item) : null
-                return (
-                  <button
-                    key={item}
-                    type="button"
-                    aria-pressed={lens === item}
-                    className={count === 0 ? 'zero' : undefined}
-                    onClick={() => onLensChange(item)}
-                  >
-                    {LENS_LABELS[item]}
-                    {count === null ? null : <span aria-hidden="true">{count}</span>}
-                  </button>
-                )
-              })}
-            </div>
+            <LensRow
+              label="Линзы портрета группы"
+              lens={lens}
+              counts={
+                ready
+                  ? Object.fromEntries(ALL_LENSES.map((item) => [item, lensCount(item)]))
+                  : undefined
+              }
+              onChange={onLensChange}
+            />
           ) : null}
           {ready && data ? (
             lens && lensCount(lens) === 0 && data.discovery_leads.length === 0 ? (

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 
 import { fetchConversationGraph } from '../../api/client'
 import type {
@@ -10,6 +10,8 @@ import type {
 } from '../../api/types'
 import type { SourceDeepLink } from '../../sourceLinkState'
 import { QuoteStrip } from './QuoteStrip'
+import { latencyRu, shareRu } from './formatRu'
+import { useElementWidth } from './useElementWidth'
 import { useRovingMarks } from './useRovingMarks'
 
 const MONTHS_GEN = [
@@ -136,12 +138,13 @@ export function DyadMatrixHeatmap({
   return (
     <div className="hx-dyad-matrix-wrap">
       <p className="hx-dyad-matrix-caption">
-        {truncated ? 'Топ-8 участников · строка отвечает столбцу' : 'Строка отвечает столбцу'}
+        Строка отвечает столбцу
+        {truncated ? '. Показаны 8 самых активных.' : ''}
       </p>
       <div
         className="hx-dyad-matrix"
         style={{
-          gridTemplateColumns: `58px repeat(${activePeople.length}, minmax(0, 1fr))`,
+          gridTemplateColumns: `64px repeat(${activePeople.length}, minmax(0, 1fr))`,
         }}
         role="grid"
         aria-label="Матрица направленных ответов между участниками"
@@ -216,6 +219,7 @@ type LadderTurn = {
 }
 
 const SESSION_GAP_MS = 8 * 60 * 60 * 1000
+const LADDER_LIMIT = 28
 
 export function ChronologicalLadderSvg({
   corpusId,
@@ -230,6 +234,10 @@ export function ChronologicalLadderSvg({
   hasWorkspaceMessages: boolean
   onOpenSourceAnchor: (link: SourceDeepLink) => void
 }) {
+  const [showAll, setShowAll] = useState(false)
+  const [figureRef, figureWidth] = useElementWidth<HTMLElement>()
+  // Drawn at its real width, so the text keeps its size on a narrow screen.
+  const W = figureWidth > 0 ? Math.min(440, Math.max(260, figureWidth)) : 440
   // Fetch conversation-graph optionally to enrich unlabeled explicit replies when snapshot matches
   const graphQuery = useQuery({
     queryKey: ['conversation-graph-for-ladder', corpusId, atlas.snapshot_id],
@@ -359,14 +367,14 @@ export function ChronologicalLadderSvg({
       })
     }
 
-    const sortedTurns = Array.from(turnsByMsg.values())
-      .sort((x, y) => x.ts - y.ts || x.messageId.localeCompare(y.messageId))
-      .slice(0, 28)
+    const allTurns = Array.from(turnsByMsg.values()).sort(
+      (x, y) => x.ts - y.ts || x.messageId.localeCompare(y.messageId),
+    )
+    const sortedTurns = showAll ? allTurns : allTurns.slice(0, LADDER_LIMIT)
 
     if (sortedTurns.length === 0) return null
 
-    const W = 440
-    const xa = 84
+    const xa = W < 380 ? 62 : 84
     const xb = W - xa
     const rows: Array<
       | { type: 'session'; label: string; y: number }
@@ -388,20 +396,21 @@ export function ChronologicalLadderSvg({
 
     const hasCon = sortedTurns.some((t) => t.kind === 'con' || t.kind === 'mix')
     const hasPro = sortedTurns.some((t) => t.kind === 'pro')
+    const hasAgreement = hasPro || sortedTurns.some((t) => t.kind === 'mix')
     const hasCla = sortedTurns.some((t) => t.kind === 'cla')
     const hasNone = sortedTurns.some((t) => t.kind === 'none')
 
-    let headline = `${atlas.participant_a.display_name} ответил(а) ${atlas.engagement.a_to_b_replies}, ${atlas.participant_b.display_name} — ${atlas.engagement.b_to_a_replies}`
-    if (hasCon && hasPro) {
-      headline = 'В диалоге сочетаются возражения и согласие'
-    } else if (hasCon) {
-      headline = 'В помеченных ответах преобладают возражения и уточнения'
-    } else if (hasPro) {
-      headline = 'Помеченные обмены показывают согласие и уточнения'
-    }
+    const headline =
+      hasCon && hasAgreement
+        ? 'Среди ответов есть и возражения, и согласие'
+        : hasCon
+          ? 'Среди ответов есть возражения'
+          : hasAgreement
+            ? 'Среди ответов есть согласие'
+            : 'Кто кому отвечал'
 
-    return { W, H: y + 8, xa, xb, rows, total: sortedTurns.length, hasCon, hasPro, hasCla, hasNone, headline }
-  }, [atlas, corpusId, matchingGraph])
+    return { W, H: y + 8, xa, xb, rows, total: sortedTurns.length, available: allTurns.length, hasCon, hasPro, hasCla, hasNone, headline }
+  }, [atlas, corpusId, matchingGraph, showAll, W])
 
   const turnsById = useMemo(
     () =>
@@ -422,7 +431,7 @@ export function ChronologicalLadderSvg({
 
   if (!ladder) {
     return (
-      <section className="hx-fig" aria-label="Схема обмена между участниками">
+      <section ref={figureRef} className="hx-fig" aria-label="Схема обмена между участниками">
         <header className="hx-fig-head">
           <h3>
             {atlas.engagement.total_directed_replies === 0
@@ -453,7 +462,7 @@ export function ChronologicalLadderSvg({
   }
 
   return (
-    <section className="hx-fig hx-ladder-fig" aria-label="Хронологическая лестница обмена">
+    <section ref={figureRef} className="hx-fig hx-ladder-fig" aria-label="Хронологическая лестница обмена">
       <header className="hx-fig-head">
         <h3>{ladder.headline}</h3>
         <p className="hx-fig-sub">Стрелка идёт от ответившего к адресату. Время течёт вниз.</p>
@@ -484,9 +493,9 @@ export function ChronologicalLadderSvg({
             strokeWidth="2"
           />
           <text
-            x={ladder.xa}
+            x={atlas.participant_a.display_name.length > 12 ? 2 : ladder.xa}
             y={22}
-            textAnchor="middle"
+            textAnchor={atlas.participant_a.display_name.length > 12 ? 'start' : 'middle'}
             fontSize="14.5"
             fontWeight="600"
             fill="var(--ink)"
@@ -494,9 +503,9 @@ export function ChronologicalLadderSvg({
             {atlas.participant_a.display_name}
           </text>
           <text
-            x={ladder.xb}
+            x={atlas.participant_b.display_name.length > 12 ? ladder.W - 2 : ladder.xb}
             y={22}
-            textAnchor="middle"
+            textAnchor={atlas.participant_b.display_name.length > 12 ? 'end' : 'middle'}
             fontSize="14.5"
             fontWeight="600"
             fill="var(--ink)"
@@ -514,7 +523,7 @@ export function ChronologicalLadderSvg({
                     width={148}
                     height={22}
                     rx={11}
-                    fill="var(--hole)"
+                    fill="var(--surface)"
                   />
                   <text
                     x={ladder.W / 2}
@@ -606,7 +615,7 @@ export function ChronologicalLadderSvg({
                   fontWeight={isLabeled ? '600' : '400'}
                   fill={col}
                   paintOrder="stroke"
-                  stroke="var(--hole)"
+                  stroke="var(--surface)"
                   strokeWidth="4"
                   strokeLinejoin="round"
                 >
@@ -623,7 +632,7 @@ export function ChronologicalLadderSvg({
       </div>
 
       <QuoteStrip
-        hint="Наведите на строку или выберите её стрелками, чтобы прочитать ответ."
+        floating
         quote={
           activeTurn
             ? {
@@ -668,10 +677,21 @@ export function ChronologicalLadderSvg({
             <i className="hx-mk hx-mk-dashline" />{' '}
             {atlas.expressed_alignment.status === 'unavailable'
               ? 'Согласие и возражение ещё не считали'
-              : 'Проверенной метки нет'}
+              : 'Метки нет'}
           </span>
         ) : null}
+        <span className="hx-key-hint">Наведите на строку, чтобы прочитать ответ</span>
       </div>
+      {ladder.available > LADDER_LIMIT ? (
+        <p className="ov-note">
+          {showAll
+            ? `Показаны все ответы: ${ladder.available}. `
+            : `Показаны первые ${LADDER_LIMIT} из ${ladder.available} ответов. `}
+          <button type="button" className="ov-link" onClick={() => setShowAll((prev) => !prev)}>
+            {showAll ? 'Свернуть' : 'Показать все'}
+          </button>
+        </p>
+      ) : null}
     </section>
   )
 }
@@ -711,18 +731,6 @@ function UnitSquaresRow({
   )
 }
 
-function formatShareRu(value: number | null): string {
-  if (typeof value !== 'number' || Number.isNaN(value)) return '—'
-  return `${(value * 100).toFixed(1).replace('.', ',')}%`
-}
-
-function formatLatencyRu(seconds: number | null): string {
-  if (typeof seconds !== 'number' || Number.isNaN(seconds)) return '—'
-  if (seconds < 60) return `${Math.round(seconds)} с`
-  if (seconds < 3600) return `${Math.round(seconds / 60)} мин`
-  return `${(seconds / 3600).toFixed(1).replace('.', ',')} ч`
-}
-
 export function PairIsotypeSummary({ atlas }: { atlas: RelationshipPairAtlas }) {
   const aName = atlas.participant_a.display_name
   const bName = atlas.participant_b.display_name
@@ -734,7 +742,7 @@ export function PairIsotypeSummary({ atlas }: { atlas: RelationshipPairAtlas }) 
     totalDir === 0
       ? 'Прямых ответов нет'
       : totalDir <= 2
-        ? 'Обмен разреженный'
+        ? 'Ответов мало'
         : Math.abs(aToB - bToA) <= 1 || Math.min(aToB, bToA) / Math.max(1, aToB, bToA) >= 0.65
           ? 'Отвечают почти поровну'
           : 'Отвечают неровно'
@@ -749,7 +757,7 @@ export function PairIsotypeSummary({ atlas }: { atlas: RelationshipPairAtlas }) 
   const unlabeledCount = Math.max(0, totalDir - labeledMsgCount)
 
   return (
-    <div className="hx-pair-right-col">
+    <div className="vw-stack">
       <section className="hx-people-col" aria-label="Симметрия ответов пары">
         <header className="hx-people-col-head">
           <h3>{balanceTitle}</h3>
@@ -776,8 +784,8 @@ export function PairIsotypeSummary({ atlas }: { atlas: RelationshipPairAtlas }) 
               variant="accent"
             />
             <p className="hx-pair-dir-meta">
-              {formatShareRu(atlas.baseline.a_share_directed_to_b)} всех ответов, обычная пауза{' '}
-              {formatLatencyRu(atlas.engagement.median_a_to_b_latency_seconds)}
+              {shareRu(atlas.baseline.a_share_directed_to_b)} всех ответов, обычная пауза{' '}
+              {latencyRu(atlas.engagement.median_a_to_b_latency_seconds)}
             </p>
           </div>
 
@@ -800,15 +808,21 @@ export function PairIsotypeSummary({ atlas }: { atlas: RelationshipPairAtlas }) 
               variant="accent"
             />
             <p className="hx-pair-dir-meta">
-              {formatShareRu(atlas.baseline.b_share_directed_to_a)} всех ответов, обычная пауза{' '}
-              {formatLatencyRu(atlas.engagement.median_b_to_a_latency_seconds)}
+              {shareRu(atlas.baseline.b_share_directed_to_a)} всех ответов, обычная пауза{' '}
+              {latencyRu(atlas.engagement.median_b_to_a_latency_seconds)}
             </p>
           </div>
         </div>
 
         <p className="hx-people-col-foot">
-          Разговор начинали {atlas.engagement.a_initiations} и {atlas.engagement.b_initiations} раза.
-          Устойчивых обменов (3+ реплик): {atlas.engagement.sustained_exchange_count}.
+          Начали разговор: {aName} {atlas.engagement.a_initiations}, {bName}{' '}
+          {atlas.engagement.b_initiations}. Обменов от трёх реплик:{' '}
+          {atlas.engagement.sustained_exchange_count}. Ответов от 60 символов:{' '}
+          {atlas.engagement.substantive_turn_count}
+          {atlas.engagement.substantive_turn_share !== null
+            ? ` (${shareRu(atlas.engagement.substantive_turn_share)})`
+            : ''}
+          .
         </p>
       </section>
 
@@ -817,7 +831,7 @@ export function PairIsotypeSummary({ atlas }: { atlas: RelationshipPairAtlas }) 
           <header className="hx-people-col-head">
             <h3>Согласие и возражение</h3>
             <p>
-              Проверенные метки есть у {labeledMsgCount} из {totalDir} ответов.
+              Метки есть у {labeledMsgCount} из {totalDir} ответов.
             </p>
           </header>
 

@@ -2,19 +2,11 @@ import { useMemo } from 'react'
 
 import type { ContinuingThreadDetail } from '../../api/types'
 import type { SourceDeepLink } from '../../sourceLinkState'
+import { IdeaGlyph } from './IdeaGlyph'
+import { branchLabel, TRANSITION_META } from './ideaTransitions'
 import { pluralRu } from './pluralRu'
 import { QuoteStrip } from './QuoteStrip'
 import { useRovingMarks } from './useRovingMarks'
-
-const BRANCH_LABELS_RU: Record<string, string> = {
-  main: 'основная',
-  mocks: 'моки',
-  norms: 'нормы',
-  metrics: 'метрики',
-  infra: 'инфраструкт.',
-  infrastructure: 'инфраструкт.',
-  quorum: 'кворум',
-}
 
 const MONTHS_SHORT = [
   'янв.',
@@ -31,20 +23,6 @@ const MONTHS_SHORT = [
   'дек.',
 ]
 
-const TRANSITION_META: Record<string, { label: string; color: string }> = {
-  first_observed: { label: 'Первое наблюдаемое', color: 'var(--ink)' },
-  formulation: { label: 'Формулировка', color: 'var(--ink)' },
-  objection: { label: 'Возражение', color: 'var(--con)' },
-  distinction: { label: 'Новое различение', color: 'var(--accent)' },
-  endorsement: { label: 'Одобрение', color: 'var(--pro)' },
-  revision: { label: 'Пересмотр позиции', color: 'var(--accent)' },
-  qualification: { label: 'Уточнение', color: 'var(--ink-3)' },
-  unresolved_branch: { label: 'Открытая ветка', color: 'var(--warn)' },
-  repetition: { label: 'Повтор', color: 'var(--ink-3)' },
-  reuse_without_endorsement: { label: 'Повтор без одобрения', color: 'var(--ink-3)' },
-  context: { label: 'Контекст', color: 'var(--ink-3)' },
-}
-
 function formatShortDate(iso: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso.slice(0, 10)
@@ -57,80 +35,11 @@ function formatGapDays(hours: number | null): string {
   return `${Math.round(hours)} ч`
 }
 
-function branchLabel(raw: string): string {
-  const key = raw.trim().toLowerCase()
-  return BRANCH_LABELS_RU[key] ?? (raw.length > 14 ? `${raw.slice(0, 13)}…` : raw)
-}
-
 function shortFirstName(name: string, unresolved: boolean): string {
   if (unresolved) return 'неизв.'
   return name.trim().split(/\s+/)[0] || name
 }
 
-function renderGlyph(kind: string, x: number, y: number, s = 9.5) {
-  const color = TRANSITION_META[kind]?.color ?? 'var(--ink)'
-  if (kind === 'objection') {
-    return <path d={`M${x} ${y - s}L${x + s} ${y}L${x} ${y + s}L${x - s} ${y}Z`} fill={color} />
-  }
-  if (kind === 'endorsement') {
-    return (
-      <rect
-        x={x - s + 1.5}
-        y={y - s + 1.5}
-        width={2 * s - 3}
-        height={2 * s - 3}
-        rx={2.2}
-        fill={color}
-      />
-    )
-  }
-  if (kind === 'unresolved_branch') {
-    return (
-      <circle
-        cx={x}
-        cy={y}
-        r={s - 1.5}
-        fill="var(--hole)"
-        stroke={color}
-        strokeWidth="2.4"
-        strokeDasharray="3.5 2.5"
-      />
-    )
-  }
-  if (kind === 'revision') {
-    return (
-      <>
-        <circle cx={x} cy={y} r={s - 1.8} fill="var(--hole)" stroke={color} strokeWidth="2.5" />
-        <circle cx={x} cy={y} r={2.8} fill={color} />
-      </>
-    )
-  }
-  if (kind === 'first_observed') {
-    return (
-      <>
-        <circle cx={x} cy={y} r={s - 0.6} fill="var(--hole)" stroke={color} strokeWidth="1.5" />
-        <circle cx={x} cy={y} r={s - 3.3} fill={color} />
-      </>
-    )
-  }
-  if (kind === 'distinction') {
-    return (
-      <>
-        <circle cx={x} cy={y} r={s - 0.5} fill={color} />
-        <path
-          d={`M${x - 3.5} ${y}h7M${x} ${y - 3.5}v7`}
-          stroke="var(--hole)"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-        />
-      </>
-    )
-  }
-  if (kind === 'qualification' || kind === 'context' || kind === 'repetition' || kind === 'reuse_without_endorsement') {
-    return <circle cx={x} cy={y} r={s - 3.3} fill={color} />
-  }
-  return <circle cx={x} cy={y} r={s - 1.2} fill={color} />
-}
 
 export function IdeaMatrixSvg({
   detail,
@@ -383,7 +292,7 @@ export function IdeaMatrixSvg({
                   x={col.gapX}
                   y={layout.T - 8}
                   textAnchor="middle"
-                  fontSize="12.5"
+                  fontSize="13.5"
                   fill="var(--ink-3)"
                 >
                   {col.gapBefore}
@@ -406,7 +315,7 @@ export function IdeaMatrixSvg({
                     x={col.x0 + col.w / 2}
                     y={layout.T + (layout.laneList.length * layout.lh) / 2 + 4}
                     textAnchor="middle"
-                    fontSize="12.5"
+                    fontSize="13.5"
                     fill="var(--ink-3)"
                     paintOrder="stroke"
                     stroke="var(--surface)"
@@ -427,10 +336,10 @@ export function IdeaMatrixSvg({
                 />
               )}
 
-              <text x={col.x0 + 2} y={18} fontSize="13" fontWeight="600" fill="var(--ink)">
+              <text x={col.x0 + 2} y={18} fontSize="13.5" fontWeight="600" fill="var(--ink)">
                 {col.title}
               </text>
-              <text x={col.x0 + 2} y={36} fontSize="12.5" fill="var(--ink-3)">
+              <text x={col.x0 + 2} y={36} fontSize="13.5" fill="var(--ink-3)">
                 {col.dateLabel}
               </text>
             </g>
@@ -504,12 +413,12 @@ export function IdeaMatrixSvg({
                 )}
               >
                 <circle cx={pt.x} cy={pt.y} r={13} fill="var(--sunk)" />
-                {renderGlyph(pt.kind, pt.x, pt.y, 9.5)}
+                <IdeaGlyph kind={pt.kind} x={pt.x} y={pt.y} />
                 <text
                   x={pt.x}
                   y={pt.y + (pt.labelAbove ? -16 : 24)}
                   textAnchor="middle"
-                  fontSize="12.5"
+                  fontSize="13.5"
                   fill="var(--ink-2)"
                 >
                   {pt.speakerShort}
@@ -524,7 +433,7 @@ export function IdeaMatrixSvg({
       </div>
 
       <QuoteStrip
-        hint="Наведите на знак или выберите его стрелками, чтобы прочитать реплику."
+        floating
         quote={
           activePt && {
             head: (
@@ -550,15 +459,8 @@ export function IdeaMatrixSvg({
             <i className="hx-mk hx-mk-dashline" /> Связь ещё не проверена
           </span>
         ) : null}
-        {layout.usedKinds.slice(0, 5).map((kind) => (
-          <span key={kind}>
-            <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
-              {renderGlyph(kind, 10, 10, 7.5)}
-            </svg>
-            {TRANSITION_META[kind]?.label ?? kind}
-          </span>
-        ))}
-        <span className="hx-key-hint">Нажмите на знак, чтобы открыть реплику</span>
+        <span>Знаки объяснены ниже, в порядке появления</span>
+        <span className="hx-key-hint">Наведите на знак, чтобы прочитать реплику; нажмите, чтобы открыть</span>
       </div>
     </section>
   )

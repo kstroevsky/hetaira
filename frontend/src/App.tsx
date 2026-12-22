@@ -1947,6 +1947,7 @@ function AppWorkspace() {
             onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
             onNavigatePlacement={handleNavigatePlacement}
             onOpenSavedInvestigation={handleOpenSavedInvestigation}
+            onPinEvidence={handlePinEvidence}
             basketItems={evidenceBasket}
             onRemoveBasketItems={handleRemoveBasketItems}
           />

@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import App from '../App'
@@ -564,16 +564,17 @@ describe('Slice 8: Release surface (Relationships Atlas, Idea History, P2.1 Refr
     window.history.replaceState({}, '', '/?view=relationships&corpus=c1&pair=p-anna:p-boris')
     renderApp()
 
-    expect(await screen.findByLabelText('Вовлечённость и направленность')).toBeVisible()
-    expect(screen.getByLabelText('Выраженное согласие и возражения')).toBeVisible()
-    expect(screen.getByText('Согласие: 1')).toBeVisible()
-    expect(screen.getByText('Возражение: 1')).toBeVisible()
-    expect(screen.getByLabelText('Эпизоды с третьим участником')).toHaveTextContent('Вера')
+    expect(await screen.findByRole('heading', { level: 1, name: 'Анна и Борис' })).toBeVisible()
+    expect(screen.getByText(/Ответ не означает согласия/)).toBeVisible()
+    const labeled = within(screen.getByLabelText('Реплики с метками'))
+    expect(labeled.getByText('Согласие')).toBeVisible()
+    expect(labeled.getByText('Возражение')).toBeVisible()
+    expect(screen.getByLabelText('Кто был рядом')).toHaveTextContent('Вера')
 
-    fireEvent.change(screen.getByLabelText('Фильтр темы пары'), {
+    fireEvent.change(screen.getByLabelText('Тема или ветка'), {
       target: { value: 'debate-evidence' },
     })
-    expect(await screen.findByText(/В теме обнаружен 1 направленный ответ/)).toBeVisible()
+    expect(await screen.findByText('Обмен разреженный')).toBeVisible()
     expect(
       requestedUrls.some((u) => u.includes('topic_thread_key=debate-evidence')),
     ).toBe(true)
@@ -620,8 +621,8 @@ describe('Slice 8: Release surface (Relationships Atlas, Idea History, P2.1 Refr
     window.history.replaceState({}, '', '/?view=relationships&corpus=c1&pair=p-anna:p-vera')
     renderApp()
 
-    expect(await screen.findByText(/Разреженное взаимодействие/)).toBeVisible()
-    expect(screen.getByText(/Оценка согласия\/возражения недоступна/)).toBeVisible()
+    expect(await screen.findByText('Обмен разреженный')).toBeVisible()
+    expect(screen.getByText('Согласны ли они, пока неизвестно')).toBeVisible()
   })
 
   it('renders P0.4/P1.4 Idea History with long-gap banner, multi-thread chip, unresolved sender isolation, and versioned link review', async () => {
@@ -690,23 +691,23 @@ describe('Slice 8: Release surface (Relationships Atlas, Idea History, P2.1 Refr
     renderApp()
 
     expect(await screen.findByText(/Первое наблюдаемое появление:/)).toBeVisible()
-    expect(screen.getByText(/Длительный перерыв: 45 дн\./)).toBeVisible()
+    expect(screen.getByText('К теме не возвращались').closest('li')).toHaveTextContent('45 дн.')
     expect(screen.getByRole('button', { name: 'Также в ветке: Расписание семинаров' })).toBeVisible()
-    expect(screen.getByText('несопоставленный отправитель')).toBeVisible()
+    expect(screen.getByText('автор не установлен')).toBeVisible()
     // Unresolved sender is NOT in participant contribution buttons
     const resolvedSection = screen.getByLabelText('Участники дискуссии')
-    expect(resolvedSection).toHaveTextContent('Анна (1)')
+    expect(resolvedSection).toHaveTextContent('Анна1 реплика')
     expect(resolvedSection).not.toHaveTextContent('Неизвестный автор')
 
     // Review cross-episode link -> creates immutable v2 and exposes v1/v2 version switcher!
     fireEvent.click(screen.getByRole('button', { name: 'Принять связь' }))
     await waitFor(() => expect(reviewPayloads).toHaveLength(1))
     expect(reviewPayloads[0]).toMatchObject({ decision: 'accepted', expected_version: 1 })
-    expect(await screen.findByText('версия v2 из v2')).toBeVisible()
+    expect(await screen.findByRole('button', { name: 'Версия 2', pressed: true })).toBeVisible()
 
     // Switch back to pinned v1 -> replays provisional v1 cleanly!
-    fireEvent.click(screen.getByRole('button', { name: 'v1' }))
-    expect(await screen.findByText('версия v1 из v2')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Версия 1' }))
+    expect(await screen.findByRole('button', { name: 'Версия 1', pressed: true })).toBeVisible()
     expect(screen.getByText('Предварительно')).toBeVisible()
   })
 
@@ -1091,27 +1092,27 @@ describe('Slice 8: Release surface (Relationships Atlas, Idea History, P2.1 Refr
     renderApp()
 
     expect(await screen.findByText('Исходный парный вывод v1.')).toBeVisible()
-    expect(screen.getByRole('option', { name: /Анна ↔ Борис/ })).toHaveAttribute(
+    expect(screen.getByRole('option', { name: /Анна и Борис/ })).toHaveAttribute(
       'aria-selected',
       'true',
     )
 
     // Supersede live pair claim in-place -> Pair Atlas invalidates and renders v2 immediately!
-    fireEvent.click(screen.getByRole('button', { name: 'Новая ревизия' }))
-    fireEvent.change(screen.getByLabelText(/Обновлённый вывод \(новая ревизия v2\)/), {
+    fireEvent.click(screen.getByRole('button', { name: 'Новая версия' }))
+    fireEvent.change(screen.getByLabelText('Обновлённый вывод'), {
       target: { value: 'Обновлённый парный вывод v2.' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Принять новую ревизию' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Принять новую версию' }))
     expect(
       await screen.findByText('Обновлённый парный вывод v2.', { selector: 'p' }),
     ).toBeVisible()
-    expect(screen.getByText('v2')).toBeVisible()
+    expect(screen.getByText(/^версия 2, снимок/)).toBeVisible()
 
     // Manual pair picker lets user inspect 0-reply pair Борис ↔ Вера!
     fireEvent.change(screen.getByLabelText('Участник А'), { target: { value: 'p-boris' } })
     fireEvent.change(screen.getByLabelText('Участник Б'), { target: { value: 'p-vera' } })
     fireEvent.click(screen.getByRole('button', { name: 'Открыть пару' }))
-    expect(await screen.findByText(/Прямых ответов между Борисом и Верой не обнаружено/)).toBeVisible()
+    expect(await screen.findByText('Прямых ответов друг другу нет.')).toBeVisible()
   })
 
   it('exposes lens switcher inside IdeaHistoryView and allows resetting a 404 topic filter in RelationshipAtlasView', async () => {
@@ -1227,7 +1228,7 @@ describe('Slice 8: Release surface (Relationships Atlas, Idea History, P2.1 Refr
     // 1. IdeaHistoryView with empty lens shows notice and lens switcher clears it cleanly
     window.history.replaceState({}, '', '/?view=ideas&corpus=c1&idea=debate-evidence&lens=cultural')
     renderApp()
-    expect(await screen.findByText(/В линзе «Культурная» для этой идеи пока нет подтверждённых выводов/)).toBeVisible()
+    expect(await screen.findByText('В линзе «Культурная» выводов о ветке пока нет')).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Все линзы' }))
     expect(
       await screen.findByText('Интеллектуальный вывод по идее виден после сброса линзы.'),
@@ -1244,6 +1245,6 @@ describe('Slice 8: Release surface (Relationships Atlas, Idea History, P2.1 Refr
     })
     const resetBtn = await screen.findByRole('button', { name: 'Сбросить фильтр темы' })
     fireEvent.click(resetBtn)
-    expect(await screen.findByLabelText('Вовлечённость и направленность')).toBeVisible()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Анна и Борис' })).toBeVisible()
   })
 })

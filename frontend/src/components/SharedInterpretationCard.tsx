@@ -1,13 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import {
-  AlertTriangle,
-  BookmarkPlus,
-  ExternalLink,
-  GitBranch,
-  History,
-  MessageSquareWarning,
-  Scale,
-} from 'lucide-react'
+import { AlertTriangle, GitBranch } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import {
@@ -30,15 +22,10 @@ import type {
   SharedPlacementSummary,
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
-
-const LENS_LABELS: Record<InterpretationLens, string> = {
-  intellectual: 'Интеллектуальная',
-  social: 'Социальная',
-  relational: 'Отношенческая',
-  cultural: 'Культурная',
-  personal: 'Личная',
-  historical: 'Историческая',
-}
+import { CollapsibleFold } from './ui/EpistemicMarks'
+import { countRu, pctFixedRu, ppRu } from './ui/formatRu'
+import { LENS_LABELS } from './ui/lenses'
+import { QuoteItem } from './ui/ReadingKit'
 
 const STATUS_LABELS: Record<string, string> = {
   accepted: 'Принято',
@@ -49,15 +36,18 @@ const STATUS_LABELS: Record<string, string> = {
   insufficient_evidence: 'Недостаточно данных',
 }
 
-function formatPp(value: number | null | undefined): string {
-  if (typeof value !== 'number' || Number.isNaN(value)) return '—'
-  const sign = value > 0 ? '+' : ''
-  return `${sign}${value.toFixed(1)} п.п.`
+const STATUS_TONES: Record<string, string> = {
+  accepted: 'ok',
+  narrowed: 'warn',
+  insufficient_evidence: 'warn',
+  rejected: 'err',
 }
 
-function formatRatePct(value: number | null | undefined): string {
-  if (typeof value !== 'number' || Number.isNaN(value)) return '—'
-  return `${value.toFixed(1)}%`
+const OUTCOME_LABELS: Record<string, string> = {
+  support: 'Подтверждено с оговоркой',
+  narrower_wording: 'Формулировка сужена',
+  changed_interpretation: 'Интерпретация изменена',
+  insufficient_evidence: 'Недостаточно данных',
 }
 
 type SharedInterpretationCardProps = {
@@ -161,7 +151,7 @@ export function SharedInterpretationCard({
   const [supersedeAckDeps, setSupersedeAckDeps] = useState(false)
 
   // Save investigation form state
-  const [saveTitle, setSaveTitle] = useState(`Расследование: ${revision.interpretation_key}`)
+  const [saveTitle, setSaveTitle] = useState(revision.claim.slice(0, 80))
   const [saveQuestion, setSaveQuestion] = useState(
     revision.next_question || `Проверка вывода «${revision.claim.slice(0, 80)}»`,
   )
@@ -202,7 +192,7 @@ export function SharedInterpretationCard({
     setSupersedeAlternative(revision.alternative_explanation)
     setSupersedeNextQuestion(revision.next_question)
     setSupersedeAckDeps(false)
-    setSaveTitle(`Расследование: ${revision.interpretation_key}`)
+    setSaveTitle(revision.claim.slice(0, 80))
     setSaveQuestion(revision.next_question || `Проверка вывода «${revision.claim.slice(0, 80)}»`)
     setSaveNotes('')
     evidenceResumeRef.current = { sig: '', evidenceSetId: null }
@@ -213,7 +203,6 @@ export function SharedInterpretationCard({
     revision.claim,
     revision.scope_statement,
     revision.alternative_explanation,
-    revision.interpretation_key,
     revision.next_question,
     liveStatus,
   ])
@@ -485,45 +474,99 @@ export function SharedInterpretationCard({
   const kit = comparison?.computed_result.kitagawa_decomposition
   const bounds = comparison?.computed_result.missingness_bounds
 
+  const pending = !readOnlyPinned && liveStatus === 'pending_review'
+  const toggleForm = (form: 'challenge' | 'supersede' | 'save') =>
+    setActiveForm(activeForm === form ? 'none' : form)
+  const result = comparison?.computed_result
+
+  const renderItems = (items: EvidenceSetItem[]) => (
+    <ul className="vw-quotes open">
+      {items.map((item, idx) => {
+        const absent = item.role === 'absent_search'
+        return item.exact_text ? (
+          <QuoteItem
+            key={`${item.message_id ?? 'none'}-${idx}`}
+            name={item.sender_name || 'Источник'}
+            meta={item.external_id ? `№ ${item.external_id}` : undefined}
+            text={item.exact_text}
+            note={item.note}
+            onOpen={item.message_id && item.revision_id ? () => handleOpenItem(item) : undefined}
+          />
+        ) : (
+          <li className="vw-quote" key={`${item.message_id ?? 'none'}-${idx}`}>
+            <div className="vw-by">
+              <b>{absent ? 'Искали и не нашли' : item.sender_name || 'Реплика без текста'}</b>
+            </div>
+            {item.note ? <p className="vw-quote-note">{item.note}</p> : null}
+          </li>
+        )
+      })}
+    </ul>
+  )
+
   return (
     <article
-      className={`shared-claim-card${liveStatus === 'pending_review' ? ' pending-review' : ''}`}
+      className={`shared-claim-card${pending ? ' review' : ''}${readOnlyPinned ? ' pinned' : ''}`}
       aria-label={`Вывод ${revision.interpretation_key}`}
     >
-      <header className="shared-claim-header">
-        <div className="shared-claim-badges">
-          <span className="lens-badge">{LENS_LABELS[revision.lens] ?? revision.lens}</span>
-          <span className="revision-chip">v{revision.version}</span>
-          <span className="revision-chip">снимок {revision.snapshot_id.slice(0, 8)}</span>
-          <span className={`claim-status-pill status-${revision.status}`}>
+      <header>
+        <div className="vw-chips">
+          <span className="vw-chip acc">{LENS_LABELS[revision.lens] ?? revision.lens}</span>
+          <span className={`vw-chip ${STATUS_TONES[revision.status] ?? ''}`}>
             {STATUS_LABELS[revision.status] ?? revision.status}
           </span>
-          {readOnlyPinned ? (
-            <span className="revision-chip">Закреплённая историческая ревизия</span>
-          ) : null}
+          {readOnlyPinned ? <span className="vw-chip past">Закреплено, не меняется</span> : null}
+          <span className="ov-note">
+            версия {revision.version}, снимок {revision.snapshot_id.slice(0, 8)}
+          </span>
         </div>
+        {pending ? (
+          <div className="cl-alert warn" role="alert">
+            <AlertTriangle aria-hidden="true" size={17} />
+            <p>
+              <b>Требует пересмотра: изменилась зависимость.</b>{' '}
+              {invalidationReason || 'Исходные данные или имена участников обновились.'}
+            </p>
+          </div>
+        ) : null}
+        {readOnlyPinned &&
+        pinnedLiveState &&
+        (pinnedLiveState.superseded_in_live || pinnedLiveState.pending_review_in_live) ? (
+          <div className="cl-alert" role="status">
+            <GitBranch aria-hidden="true" size={17} />
+            <p>
+              <b>Живой вывод изменился после сохранения.</b>{' '}
+              {pinnedLiveState.superseded_in_live
+                ? `Сейчас действует версия ${pinnedLiveState.latest_version}, здесь закреплена версия ${revision.version}. `
+                : null}
+              {pinnedLiveState.pending_review_in_live
+                ? `Живой вывод требует пересмотра: ${pinnedLiveState.live_invalidation_reasons.join('; ') || 'изменилась зависимость'}.`
+                : null}
+            </p>
+          </div>
+        ) : null}
+        <p className="cl-text">{revision.claim}</p>
         {sharedPlacements.length > 0 && onNavigatePlacement ? (
-          <div className="shared-placement-links" aria-label="Связанные представления вывода">
-            <span>Разделяется в:</span>
+          <div className="vw-links" role="group" aria-label="Связанные представления вывода">
             {sharedPlacements.map((pl) => {
-              let label = 'Обзор (группа)'
+              let label = 'Обзор группы'
               if (pl.view_type === 'participant') {
                 label = `Участник: ${(pl.subject_id && participantNames[pl.subject_id]) || pl.subject_id || '—'}`
               } else if (pl.view_type === 'pair') {
                 const [aId, bId] = (pl.subject_id ?? '').split(':')
-                const pairLabel =
+                label = `Пара: ${
                   aId && bId
-                    ? `${participantNames[aId] || aId} ↔ ${participantNames[bId] || bId}`
+                    ? `${participantNames[aId] || aId} и ${participantNames[bId] || bId}`
                     : pl.subject_id || '—'
-                label = `Пара: ${pairLabel}`
+                }`
               } else if (pl.view_type === 'idea') {
-                label = `Идея: ${pl.subject_id || '—'}`
+                label = `Ветка: ${pl.subject_id || '—'}`
               }
               return (
                 <button
                   key={pl.placement_id}
                   type="button"
-                  className="placement-jump-btn"
+                  className="ov-link"
                   onClick={() => onNavigatePlacement(pl.view_type, pl.subject_id, pl.lens)}
                 >
                   {label}
@@ -534,283 +577,196 @@ export function SharedInterpretationCard({
         ) : null}
       </header>
 
-      {!readOnlyPinned && liveStatus === 'pending_review' ? (
-        <div className="search-banner partial" role="alert">
-          <AlertTriangle aria-hidden="true" size={16} />
-          <div>
-            <strong>Требует пересмотра: изменилась зависимость.</strong>{' '}
-            {invalidationReason || 'Исходные данные или карта идентичности были обновлены.'}
-          </div>
+      <div className="cl-body">
+        <section aria-label="Доказательства">
+          <h4>
+            {supportingItems.length > 0
+              ? `Опирается на ${countRu(supportingItems.length, 'реплику', 'реплики', 'реплик')}`
+              : 'Реплики в опору не добавлены'}
+          </h4>
+          {renderItems(supportingItems)}
+        </section>
+        <div className="cl-frame">
+          <section aria-label="Исключения">
+            <h4>Осложняет вывод: {complicatingItems.length}</h4>
+            {complicatingItems.length > 0 ? (
+              renderItems(complicatingItems)
+            ) : (
+              <p className="ov-note">
+                Пока ничего не добавлено. Это не значит, что контрпримеров нет: их никто не искал
+                или не записал.
+              </p>
+            )}
+          </section>
+          <dl>
+            <div>
+              <dt>Где это верно</dt>
+              <dd>{revision.scope_statement}</dd>
+            </div>
+            {revision.alternative_explanation ? (
+              <div>
+                <dt>Сильнейшее другое объяснение</dt>
+                <dd>{revision.alternative_explanation}</dd>
+              </div>
+            ) : null}
+            {revision.next_question ? (
+              <div>
+                <dt>Что проверить дальше</dt>
+                <dd>{revision.next_question}</dd>
+              </div>
+            ) : null}
+          </dl>
         </div>
-      ) : null}
-
-      {readOnlyPinned && pinnedLiveState && (pinnedLiveState.superseded_in_live || pinnedLiveState.pending_review_in_live) ? (
-        <div className="search-banner info" role="status">
-          <GitBranch aria-hidden="true" size={16} />
-          <div>
-            <strong>Живое состояние изменилось после сохранения:</strong>{' '}
-            {pinnedLiveState.superseded_in_live
-              ? `в живых видах активна версия v${pinnedLiveState.latest_version} (закреплена v${revision.version}). `
-              : null}
-            {pinnedLiveState.pending_review_in_live
-              ? `живая карточка переведена в статус «Требует пересмотра» (${pinnedLiveState.live_invalidation_reasons.join('; ') || 'обновлена зависимость'}).`
-              : null}
-          </div>
-        </div>
-      ) : null}
-
-      <div className="shared-claim-body">
-        <p className="shared-claim-text">{revision.claim}</p>
-        <p className="shared-claim-meta">
-          <strong>Область применимости:</strong> {revision.scope_statement}
-        </p>
-        {revision.alternative_explanation ? (
-          <p className="shared-claim-meta">
-            <strong>Альтернативное объяснение:</strong> {revision.alternative_explanation}
-          </p>
-        ) : null}
-        {revision.next_question ? (
-          <p className="shared-claim-meta">
-            <strong>Следующий вопрос:</strong> {revision.next_question}
-          </p>
-        ) : null}
       </div>
 
-      {comparison ? (
-        <section className="comparison-block" aria-label="Количественное сравнение и разложение">
-          <div className="comparison-head">
-            <Scale aria-hidden="true" size={16} />
-            <strong>{comparison.question}</strong>
-            <span className="revision-chip">единица: {comparison.unit}</span>
-          </div>
-          {comparison.computed_result.status === 'unavailable' ? (
-            <div className="search-banner partial">
-              Сравнение недоступно ({comparison.computed_result.reason}).
-            </div>
+      {comparison && result ? (
+        <section className="cl-compare" aria-label="Количественное сравнение и разложение">
+          <h4>{comparison.question}</h4>
+          {result.status === 'unavailable' ? (
+            <p className="ov-note">Сравнение недоступно ({result.reason}).</p>
           ) : (
-            <div className="comparison-metrics-grid">
-              <div className="comparison-metric-card">
-                <span className="metric-kicker">Наблюдаемая доля</span>
-                <div className="metric-value-line">
-                  {formatRatePct(comparison.computed_result.pooled_before_pp)} →{' '}
-                  {formatRatePct(comparison.computed_result.pooled_after_pp)}
-                </div>
-                <span className="metric-sub">
-                  Суммарный сдвиг: {formatPp(comparison.computed_result.total_change_pp)}
-                </span>
-              </div>
-
-              {kit ? (
-                <div className="comparison-metric-card">
-                  <span className="metric-kicker">Разложение Китагавы (common support)</span>
-                  {kit.status === 'available' ? (
-                    <>
-                      <div className="metric-value-line">
-                        Внутри контекстов: <strong>{formatPp(kit.within_context_change_pp)}</strong>{' '}
-                        · Состав: <strong>{formatPp(kit.composition_change_pp)}</strong>
-                      </div>
-                      <span className="metric-sub">
-                        {kit.direction_reversal
-                          ? 'Сдвиг состава меняет знак общего тренда (парадокс Симпсона).'
-                          : `Итого на общей области: ${formatPp(kit.total_common_change_pp)}`}
-                      </span>
-                      {(kit.dropped_before_strata.length > 0 ||
-                        kit.dropped_after_strata.length > 0) ? (
-                        <span className="metric-sub">
-                          Исключены непересекающиеся страты:{' '}
-                          {[...kit.dropped_before_strata, ...kit.dropped_after_strata].join(', ')}
-                        </span>
-                      ) : null}
-                    </>
-                  ) : (
-                    <span className="metric-sub">
-                      Общая область сравнения пуста — разложение недоступно и не перенормируется.
-                    </span>
-                  )}
-                </div>
-              ) : null}
-
-              {bounds ? (
-                <div className="comparison-metric-card">
-                  <span className="metric-kicker">Границы при неразрешённых случаях</span>
-                  <div className="metric-value-line">
-                    [{formatPp(bounds.diff_lower_pp)}, {formatPp(bounds.diff_upper_pp)}]
-                  </div>
-                  <span className="metric-sub">
-                    Неразрешённых: {bounds.decisive_unresolved_count}
-                    {bounds.direction_ambiguous
-                      ? ' · интервал пересекает ноль (направление не доказано)'
+            <dl className="ov-dl">
+              <dt>Было и стало</dt>
+              <dd>
+                {pctFixedRu(result.pooled_before_pp)} → {pctFixedRu(result.pooled_after_pp)},
+                разница <b>{ppRu(result.total_change_pp)}</b>
+              </dd>
+              {kit?.status === 'available' ? (
+                <>
+                  <dt>Из-за поведения</dt>
+                  <dd>
+                    <b>{ppRu(kit.within_context_change_pp)}</b> внутри одинаковых контекстов
+                  </dd>
+                  <dt>Из-за состава</dt>
+                  <dd>
+                    <b>{ppRu(kit.composition_change_pp)}</b>
+                    {kit.direction_reversal
+                      ? '. Состав меняет знак общего сдвига (парадокс Симпсона).'
                       : ''}
-                  </span>
-                </div>
+                  </dd>
+                  {kit.dropped_before_strata.length + kit.dropped_after_strata.length > 0 ? (
+                    <>
+                      <dt>Не сравнивали</dt>
+                      <dd>
+                        {[...kit.dropped_before_strata, ...kit.dropped_after_strata].join(', ')}:
+                        есть только в одном из периодов
+                      </dd>
+                    </>
+                  ) : null}
+                </>
+              ) : kit ? (
+                <>
+                  <dt>Разложение</dt>
+                  <dd>Общих контекстов нет, поэтому причины сдвига не разделить.</dd>
+                </>
               ) : null}
-            </div>
+              {bounds ? (
+                <>
+                  <dt>С учётом неизвестных</dt>
+                  <dd>
+                    от {ppRu(bounds.diff_lower_pp)} до {ppRu(bounds.diff_upper_pp)}, неизвестных
+                    случаев {bounds.decisive_unresolved_count}
+                    {bounds.direction_ambiguous ? '. Направление не доказано.' : ''}
+                  </dd>
+                </>
+              ) : null}
+            </dl>
           )}
-          {comparison.limitations.length > 0 ? (
-            <ul className="comparison-limitations">
-              {comparison.limitations.map((lim, idx) => (
-                <li key={idx}>{lim}</li>
-              ))}
-            </ul>
-          ) : null}
-        </section>
-      ) : null}
-
-      {evidenceSet ? (
-        <section className="shared-evidence-grid" aria-label="Доказательства и исключения">
-          <div className="evidence-column">
-            <h4>Подтверждающие обмены ({supportingItems.length})</h4>
-            {supportingItems.length === 0 ? (
-              <p className="muted-note">Нет отмеченных подтверждающих реплик.</p>
-            ) : (
-              supportingItems.map((item, idx) => (
-                <div className="evidence-anchor-card" key={`${item.message_id ?? 'abs'}-${idx}`}>
-                  <div className="evidence-anchor-meta">
-                    <strong>{item.sender_name || 'Источник'}</strong>
-                    {item.external_id ? <span>#{item.external_id}</span> : null}
-                    {item.message_id && item.revision_id ? (
-                      <button
-                        type="button"
-                        className="anchor-open-btn"
-                        onClick={() => handleOpenItem(item)}
-                      >
-                        <ExternalLink aria-hidden="true" size={13} /> Открыть в источнике
-                      </button>
-                    ) : null}
-                  </div>
-                  <p className="evidence-anchor-quote">«{item.exact_text}»</p>
-                  {item.note ? <p className="evidence-anchor-note">{item.note}</p> : null}
-                </div>
-              ))
-            )}
-          </div>
-          <div className="evidence-column">
-            <h4>Осложняющие примеры и исключения ({complicatingItems.length})</h4>
-            {complicatingItems.length === 0 ? (
-              <p className="muted-note">Исключения пока не добавлены.</p>
-            ) : (
-              complicatingItems.map((item, idx) => (
-                <div
-                  className="evidence-anchor-card exception-card"
-                  key={`${item.message_id ?? 'exc'}-${idx}`}
-                >
-                  <div className="evidence-anchor-meta">
-                    <strong>
-                      {item.role === 'absent_search'
-                        ? 'Подтверждённое отсутствие в поиске'
-                        : item.sender_name || 'Исключение'}
-                    </strong>
-                    {item.external_id ? <span>#{item.external_id}</span> : null}
-                    {item.message_id && item.revision_id ? (
-                      <button
-                        type="button"
-                        className="anchor-open-btn"
-                        onClick={() => handleOpenItem(item)}
-                      >
-                        <ExternalLink aria-hidden="true" size={13} /> Открыть в источнике
-                      </button>
-                    ) : null}
-                  </div>
-                  {item.exact_text ? <p className="evidence-anchor-quote">«{item.exact_text}»</p> : null}
-                  {item.note ? <p className="evidence-anchor-note">{item.note}</p> : null}
-                </div>
-              ))
-            )}
-          </div>
+          {comparison.limitations.map((lim) => (
+            <p className="ov-note" key={lim}>
+              {lim}
+            </p>
+          ))}
         </section>
       ) : null}
 
       {challenges.length > 0 ? (
-        <div className="challenges-strip">
-          <strong>Журнал оспариваний ({challenges.length}):</strong>
-          <ul>
-            {challenges.map((ch) => (
-              <li key={ch.id}>
-                <code>{ch.outcome}</code> · {ch.rationale} ({ch.reviewer})
-              </li>
-            ))}
-          </ul>
+        <div className="ov-rows cl-log">
+          <CollapsibleFold title={`Журнал оспариваний (${challenges.length})`}>
+            <ul className="vw-rows">
+              {challenges.map((ch) => (
+                <li key={ch.id}>
+                  <b>{OUTCOME_LABELS[ch.outcome] ?? ch.outcome}</b>
+                  <p className="ov-note">
+                    {ch.rationale} ({ch.reviewer})
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </CollapsibleFold>
         </div>
       ) : null}
 
-      {actionError ? (
-        <div className="search-banner error" role="alert">
-          {actionError}
-        </div>
-      ) : null}
-
-      {savedRecord ? (
-        <div className="search-banner info" role="status">
-          Расследование «{savedRecord.title}» сохранено и закреплено за снимком{' '}
-          <code>{savedRecord.pinned_snapshot_id.slice(0, 8)}</code>.{' '}
-          {onOpenSavedInvestigation ? (
+      <footer>
+        {actionError ? (
+          <div className="search-banner error" role="alert">
+            {actionError}
+          </div>
+        ) : null}
+        {savedRecord ? (
+          <p className="ov-note" role="status">
+            Исследование «{savedRecord.title}» сохранено и закреплено за снимком{' '}
+            {savedRecord.pinned_snapshot_id.slice(0, 8)}.{' '}
+            {onOpenSavedInvestigation ? (
+              <button
+                type="button"
+                className="ov-link"
+                onClick={() => onOpenSavedInvestigation(savedRecord)}
+              >
+                Открыть сохранённое исследование
+              </button>
+            ) : null}
+          </p>
+        ) : null}
+        <div className="vw-acts">
+          {!readOnlyPinned
+            ? (
+                [
+                  ['challenge', 'Оспорить'],
+                  ['supersede', 'Новая версия'],
+                  ['save', 'Сохранить исследование'],
+                ] as const
+              ).map(([form, label]) => (
+                <button
+                  key={form}
+                  type="button"
+                  className="vw-btn"
+                  aria-expanded={activeForm === form}
+                  disabled={isMutating}
+                  onClick={() => toggleForm(form)}
+                >
+                  {label}
+                </button>
+              ))
+            : null}
+          {revisionHistory.length > 1 ? (
             <button
               type="button"
-              className="secondary-small"
-              onClick={() => onOpenSavedInvestigation(savedRecord)}
+              className="ov-link"
+              aria-expanded={showHistory}
+              onClick={() => setShowHistory((open) => !open)}
             >
-              Открыть сохранённое расследование
+              История ({revisionHistory.length})
             </button>
           ) : null}
         </div>
-      ) : null}
-
-      <footer className="shared-claim-actions">
-        {!readOnlyPinned ? (
-          <>
-            <button
-              type="button"
-              className="secondary-small"
-              disabled={isMutating}
-              onClick={() => setActiveForm(activeForm === 'challenge' ? 'none' : 'challenge')}
-            >
-              <MessageSquareWarning aria-hidden="true" size={14} /> Оспорить / уточнить
-            </button>
-            <button
-              type="button"
-              className="secondary-small"
-              disabled={isMutating}
-              onClick={() => setActiveForm(activeForm === 'supersede' ? 'none' : 'supersede')}
-            >
-              <GitBranch aria-hidden="true" size={14} /> Новая ревизия
-            </button>
-            <button
-              type="button"
-              className="secondary-small"
-              disabled={isMutating}
-              onClick={() => setActiveForm(activeForm === 'save' ? 'none' : 'save')}
-            >
-              <BookmarkPlus aria-hidden="true" size={14} /> Сохранить расследование
-            </button>
-          </>
-        ) : null}
-        {revisionHistory.length > 1 ? (
-          <button
-            type="button"
-            className="secondary-small"
-            onClick={() => setShowHistory((open) => !open)}
-          >
-            <History aria-hidden="true" size={14} /> История версий ({revisionHistory.length})
-          </button>
+        {showHistory ? (
+          <ul className="vw-rows" aria-label="История версий вывода">
+            {revisionHistory.map((entry) => (
+              <li key={entry.id}>
+                <p className="ov-note">
+                  Версия {entry.version}, {(STATUS_LABELS[entry.status] ?? entry.status).toLowerCase()}, {entry.reviewer}
+                </p>
+                <span>{entry.claim}</span>
+              </li>
+            ))}
+          </ul>
         ) : null}
       </footer>
 
-      {showHistory ? (
-        <div className="revision-history-list" aria-label="История версий вывода">
-          {revisionHistory.map((entry) => (
-            <div className="revision-history-row" key={entry.id}>
-              <span className="revision-chip">v{entry.version}</span>
-              <span>{STATUS_LABELS[entry.status] ?? entry.status}</span>
-              <span className="revision-history-claim">{entry.claim}</span>
-              <span className="muted-note">{entry.reviewer}</span>
-            </div>
-          ))}
-        </div>
-      ) : null}
-
       {activeForm === 'challenge' && !readOnlyPinned ? (
         <form
-          className="inline-revision-form"
+          className="vw-form cl-form"
           onSubmit={(event) => {
             event.preventDefault()
             if (isMutating) return
@@ -831,6 +787,7 @@ export function SharedInterpretationCard({
             })
           }}
         >
+          <h4>Оспорить вывод</h4>
           <label>
             Итог проверки
             <select
@@ -855,6 +812,7 @@ export function SharedInterpretationCard({
           <label>
             Обоснование
             <textarea
+              className="vw-in"
               required
               rows={2}
               disabled={isMutating}
@@ -864,8 +822,9 @@ export function SharedInterpretationCard({
             />
           </label>
           <label>
-            Следующий вопрос для проверки
+            Что проверить дальше
             <input
+              className="vw-in"
               disabled={isMutating}
               value={challengeNextQuestion}
               onChange={(e) => setChallengeNextQuestion(e.target.value)}
@@ -873,31 +832,32 @@ export function SharedInterpretationCard({
             />
           </label>
           {matchingBasketItems.length > 0 ? (
-            <label className="checkbox-inline">
+            <label className="cl-check">
               <input
                 type="checkbox"
                 disabled={isMutating}
                 checked={challengeAttachBasket}
                 onChange={(e) => setChallengeAttachBasket(e.target.checked)}
               />
-              Прикрепить контрпримеры из корзины снимка {revision.snapshot_id.slice(0, 8)} (
+              Прикрепить контрпримеры из корзины (
               {matchingBasketItems.length})
             </label>
           ) : null}
-          <label className="checkbox-inline">
+          <label className="cl-check">
             <input
               type="checkbox"
               disabled={isMutating}
               checked={challengeSupersede}
               onChange={(e) => setChallengeSupersede(e.target.checked)}
             />
-            Сразу создать новую живую ревизию (обновит все связанные представления)
+            Сразу создать новую версию: она появится везде, где показан этот вывод
           </label>
           {challengeSupersede ? (
             <>
               <label>
                 Новая формулировка вывода
                 <textarea
+                  className="vw-in"
                   required
                   rows={2}
                   disabled={isMutating}
@@ -906,8 +866,9 @@ export function SharedInterpretationCard({
                 />
               </label>
               <label>
-                Уточнённая область применимости
+                Где это верно
                 <input
+                  className="vw-in"
                   required
                   disabled={isMutating}
                   value={challengeScope}
@@ -915,33 +876,34 @@ export function SharedInterpretationCard({
                 />
               </label>
               <label>
-                Обновлённое альтернативное объяснение
+                Другое объяснение
                 <input
+                  className="vw-in"
                   disabled={isMutating}
                   value={challengeAlternative}
                   onChange={(e) => setChallengeAlternative(e.target.value)}
                 />
               </label>
               {liveStatus === 'pending_review' && effectivePendingEventIds.length > 0 ? (
-                <label className="checkbox-inline">
+                <label className="cl-check">
                   <input
                     type="checkbox"
                     disabled={isMutating}
                     checked={challengeAckDeps}
                     onChange={(e) => setChallengeAckDeps(e.target.checked)}
                   />
-                  Подтвердить актуальные зависимости (снять статус «Требует пересмотра»)
+                  Зависимости проверены: снять отметку «Требует пересмотра»
                 </label>
               ) : null}
             </>
           ) : null}
-          <div className="inline-form-actions">
-            <button type="submit" className="primary-small" disabled={isMutating}>
+          <div className="vw-acts">
+            <button type="submit" className="vw-btn primary" disabled={isMutating}>
               {challengeMutation.isPending ? 'Сохраняем…' : 'Записать оспаривание'}
             </button>
             <button
               type="button"
-              className="secondary-small"
+              className="vw-btn"
               disabled={isMutating}
               onClick={() => setActiveForm('none')}
             >
@@ -953,7 +915,7 @@ export function SharedInterpretationCard({
 
       {activeForm === 'supersede' && !readOnlyPinned ? (
         <form
-          className="inline-revision-form"
+          className="vw-form cl-form"
           onSubmit={(event) => {
             event.preventDefault()
             if (isMutating) return
@@ -971,9 +933,11 @@ export function SharedInterpretationCard({
             })
           }}
         >
+          <h4>Новая версия {revision.version + 1}</h4>
           <label>
-            Обновлённый вывод (новая ревизия v{revision.version + 1})
+            Обновлённый вывод
             <textarea
+              className="vw-in"
               required
               rows={2}
               disabled={isMutating}
@@ -982,8 +946,9 @@ export function SharedInterpretationCard({
             />
           </label>
           <label>
-            Область применимости
+            Где это верно
             <input
+              className="vw-in"
               required
               disabled={isMutating}
               value={supersedeScope}
@@ -991,16 +956,18 @@ export function SharedInterpretationCard({
             />
           </label>
           <label>
-            Альтернативное объяснение
+            Другое объяснение
             <input
+              className="vw-in"
               disabled={isMutating}
               value={supersedeAlternative}
               onChange={(e) => setSupersedeAlternative(e.target.value)}
             />
           </label>
           <label>
-            Следующий вопрос
+            Что проверить дальше
             <input
+              className="vw-in"
               disabled={isMutating}
               value={supersedeNextQuestion}
               onChange={(e) => setSupersedeNextQuestion(e.target.value)}
@@ -1024,23 +991,23 @@ export function SharedInterpretationCard({
             </select>
           </label>
           {liveStatus === 'pending_review' && effectivePendingEventIds.length > 0 ? (
-            <label className="checkbox-inline">
+            <label className="cl-check">
               <input
                 type="checkbox"
                 disabled={isMutating}
                 checked={supersedeAckDeps}
                 onChange={(e) => setSupersedeAckDeps(e.target.checked)}
               />
-              Подтвердить актуальные зависимости (снять статус «Требует пересмотра»)
+              Зависимости проверены: снять отметку «Требует пересмотра»
             </label>
           ) : null}
-          <div className="inline-form-actions">
-            <button type="submit" className="primary-small" disabled={isMutating}>
-              {supersedeMutation.isPending ? 'Обновляем…' : 'Принять новую ревизию'}
+          <div className="vw-acts">
+            <button type="submit" className="vw-btn primary" disabled={isMutating}>
+              {supersedeMutation.isPending ? 'Обновляем…' : 'Принять новую версию'}
             </button>
             <button
               type="button"
-              className="secondary-small"
+              className="vw-btn"
               disabled={isMutating}
               onClick={() => setActiveForm('none')}
             >
@@ -1052,7 +1019,7 @@ export function SharedInterpretationCard({
 
       {activeForm === 'save' && !readOnlyPinned ? (
         <form
-          className="inline-revision-form"
+          className="vw-form cl-form"
           onSubmit={(event) => {
             event.preventDefault()
             if (isMutating) return
@@ -1068,9 +1035,11 @@ export function SharedInterpretationCard({
             })
           }}
         >
+          <h4>Закрепить как исследование</h4>
           <label>
-            Название расследования
+            Название исследования
             <input
+              className="vw-in"
               required
               disabled={isMutating}
               value={saveTitle}
@@ -1080,6 +1049,7 @@ export function SharedInterpretationCard({
           <label>
             Исследовательский вопрос
             <input
+              className="vw-in"
               required
               disabled={isMutating}
               value={saveQuestion}
@@ -1089,6 +1059,7 @@ export function SharedInterpretationCard({
           <label>
             Заметки
             <textarea
+              className="vw-in"
               rows={2}
               disabled={isMutating}
               value={saveNotes}
@@ -1096,13 +1067,13 @@ export function SharedInterpretationCard({
               placeholder="Фиксирует текущую версию вывода и снимок для повторного чтения."
             />
           </label>
-          <div className="inline-form-actions">
-            <button type="submit" className="primary-small" disabled={isMutating}>
-              {saveMutation.isPending ? 'Сохраняем…' : 'Закрепить расследование'}
+          <div className="vw-acts">
+            <button type="submit" className="vw-btn primary" disabled={isMutating}>
+              {saveMutation.isPending ? 'Сохраняем…' : 'Закрепить исследование'}
             </button>
             <button
               type="button"
-              className="secondary-small"
+              className="vw-btn"
               disabled={isMutating}
               onClick={() => setActiveForm('none')}
             >

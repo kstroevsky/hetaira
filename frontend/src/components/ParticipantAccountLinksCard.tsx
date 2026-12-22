@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link2, Plus, Unlink, Users, X } from 'lucide-react'
+import { Link2, Plus, X } from 'lucide-react'
 import { useState } from 'react'
 
 import {
@@ -8,16 +8,14 @@ import {
   revokeParticipantAccountLink,
 } from '../api/client'
 import type { ParticipantAccountLinkRelationKind } from '../api/types'
+import { CollapsibleFold } from './ui/EpistemicMarks'
+import { countRu, dateRu } from './ui/formatRu'
 
 type ParticipantAccountLinksCardProps = {
   corpusId: string
   participantId: string
   snapshotId?: string
   onSelectParticipant: (participantId: string) => void
-}
-
-function fmtInt(value: number): string {
-  return value.toLocaleString('ru-RU')
 }
 
 export function ParticipantAccountLinksCard({
@@ -38,7 +36,6 @@ export function ParticipantAccountLinksCard({
 
   const [revokingLinkId, setRevokingLinkId] = useState<string | null>(null)
   const [revokeReason, setRevokeReason] = useState('')
-  const [showRevokedHistory, setShowRevokedHistory] = useState(false)
 
   const formOpen = formOpenScope === scopeKey
 
@@ -67,7 +64,7 @@ export function ParticipantAccountLinksCard({
       void queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['relationship-pairs', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['relationship-pair', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['recalculation-status', corpusId] })
     },
   })
@@ -85,7 +82,7 @@ export function ParticipantAccountLinksCard({
       void queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['relationship-pairs', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['relationship-pair', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['recalculation-status', corpusId] })
     },
   })
@@ -109,169 +106,163 @@ export function ParticipantAccountLinksCard({
     (acc) => !directNeighborIds.has(acc.id),
   )
 
+  const repliesOf = (n: number) => countRu(n, 'реплика', 'реплики', 'реплик')
+  const current = data.cluster_accounts.find((acc) => acc.is_current)
+  const currentCount = current?.snapshot_message_count ?? data.participant_message_count
+  const linked = data.links.length > 0
+  const suspectedInTotal = data.confirmed_cluster_total_messages !== data.cluster_total_messages
+
   return (
-    <section
-      className="account-links-card"
-      aria-label="Связанные аккаунты одного пользователя"
-    >
-      <div className="account-links-head">
-        <div className="account-links-title">
-          <Users aria-hidden="true" size={15} />
-          <strong>Связанные аккаунты (один человек · без слияния сообщений)</strong>
-          {data.cluster_accounts.length > 1 ? (
-            <span className="atlas-pill">
-              {data.cluster_accounts.length} акк. · суммарно{' '}
-              {fmtInt(data.cluster_total_messages)} сообщ.
-              {data.confirmed_cluster_total_messages !== data.cluster_total_messages
-                ? ` (подтверждённых: ${fmtInt(data.confirmed_cluster_total_messages)})`
-                : ''}
-            </span>
-          ) : null}
-        </div>
+    <section className="ov-sec vw-rule" aria-label="Связанные аккаунты одного пользователя">
+      <div className="ov-sec-head">
+        <h2>{linked ? 'Несколько аккаунтов, один человек' : 'Связанных аккаунтов нет'}</h2>
         <button
           type="button"
-          className="secondary-small"
+          className="vw-btn sm"
+          aria-expanded={formOpen}
+          disabled={createMutation.isPending}
           onClick={() => {
             createMutation.reset()
             setFormOpenScope((prev) => (prev === scopeKey ? null : scopeKey))
           }}
         >
-          {formOpen ? (
-            <>
-              <X aria-hidden="true" size={12} /> Скрыть форму
-            </>
-          ) : (
-            <>
-              <Plus aria-hidden="true" size={12} /> Отметить связанный аккаунт
-            </>
-          )}
+          {formOpen ? <X aria-hidden="true" size={15} /> : <Plus aria-hidden="true" size={15} />}
+          {formOpen ? 'Скрыть форму' : 'Отметить связанный аккаунт'}
         </button>
       </div>
+      <p className="ov-note">
+        {linked
+          ? 'Связь хранится отдельно от сообщений. Её можно снять в любой момент.'
+          : 'Если участник пишет с нескольких аккаунтов, отметьте связь здесь. Сообщения останутся раздельными.'}
+      </p>
 
-      {data.links.length === 0 && !formOpen ? (
-        <p className="muted-note account-links-empty">
-          Связанных аккаунтов не отмечено. Если участник пишет с нескольких аккаунтов, отметьте
-          связь здесь — исходные сообщения останутся раздельными и связь всегда можно снять.
-        </p>
-      ) : null}
-
-      {data.links.length > 0 ? (
-        <ul className="account-links-list">
-          {data.links.map((link) => {
-            const isConfirmed = link.relation_kind === 'same_person_confirmed'
-            const isRevoking = revokingLinkId === link.id
-            return (
-              <li key={link.id} className="account-link-row">
-                <div className="account-link-main">
-                  <div className="account-link-identity">
-                    <button
-                      type="button"
-                      className="table-name-link"
-                      onClick={() => {
-                        if (link.other_participant_id) {
-                          onSelectParticipant(link.other_participant_id)
-                        }
-                      }}
-                    >
-                      {link.other_display_name ?? link.other_participant_id}
-                    </button>
-                    <span className="muted-note">
-                      ({fmtInt(link.other_message_count ?? 0)} сообщ.)
-                    </span>
-                    <span
-                      className={
-                        isConfirmed
-                          ? 'account-link-badge confirmed'
-                          : 'account-link-badge suspected'
-                      }
-                    >
-                      <Link2 aria-hidden="true" size={11} />{' '}
-                      {isConfirmed
-                        ? 'Подтверждено: один человек'
-                        : 'Гипотеза: возможный твинк'}
-                    </span>
-                  </div>
-                  <p className="muted-note account-link-reason">
-                    Основание: {link.reason}
-                    {link.created_at ? ` · ${link.created_at.slice(0, 10)}` : ''}
-                  </p>
-                </div>
-
-                {!isRevoking ? (
+      {data.links.map((link) => {
+        const confirmed = link.relation_kind === 'same_person_confirmed'
+        const otherId = link.other_participant_id
+        return (
+          <div key={link.id} className="vw-box">
+            <div>
+              <span className={`vw-chip ${confirmed ? 'ok' : 'dash'}`}>
+                {confirmed ? 'Подтверждено' : 'Гипотеза: возможно, один человек'}
+              </span>
+            </div>
+            <div className={`vw-duo${confirmed ? '' : ' dash'}`}>
+              <div>
+                <b>{data.participant_display_name}</b>
+                {repliesOf(currentCount)}
+              </div>
+              <span>связь без слияния</span>
+              <div>
+                {otherId ? (
                   <button
                     type="button"
-                    className="secondary-small"
+                    className="vw-name"
+                    onClick={() => onSelectParticipant(otherId)}
+                  >
+                    {link.other_display_name ?? otherId}
+                  </button>
+                ) : (
+                  <b>{link.other_display_name ?? 'Аккаунт не найден'}</b>
+                )}
+                {link.other_message_count !== null ? repliesOf(link.other_message_count) : null}
+              </div>
+            </div>
+            <dl className="ov-dl">
+              <dt>Основание</dt>
+              <dd>{link.reason}</dd>
+              <dt>Записано</dt>
+              <dd>{dateRu(link.created_at)}</dd>
+            </dl>
+            {revokingLinkId === link.id ? (
+              <form
+                className="vw-form"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  if (revokeReason.trim()) {
+                    revokeMutation.mutate({ linkId: link.id, revokeWhy: revokeReason })
+                  }
+                }}
+              >
+                <label>
+                  Причина снятия связи
+                  <input
+                    className="vw-in"
+                    type="text"
+                    value={revokeReason}
+                    onChange={(e) => setRevokeReason(e.target.value)}
+                    disabled={revokeMutation.isPending}
+                  />
+                </label>
+                <div className="vw-acts">
+                  <button
+                    type="submit"
+                    className="vw-btn sm danger"
+                    disabled={!revokeReason.trim() || revokeMutation.isPending}
+                  >
+                    Подтвердить снятие
+                  </button>
+                  <button
+                    type="button"
+                    className="vw-btn sm"
+                    disabled={revokeMutation.isPending}
                     onClick={() => {
-                      revokeMutation.reset()
-                      setRevokingLinkId(link.id)
+                      setRevokingLinkId(null)
                       setRevokeReason('')
                     }}
                   >
-                    <Unlink aria-hidden="true" size={12} /> Снять связь
+                    Отмена
                   </button>
+                </div>
+                {revokeMutation.isError ? (
+                  <div className="search-banner error" role="alert">
+                    {revokeMutation.error instanceof Error
+                      ? revokeMutation.error.message
+                      : String(revokeMutation.error)}
+                  </div>
                 ) : null}
+              </form>
+            ) : (
+              <div className="vw-acts">
+                <button
+                  type="button"
+                  className="vw-btn sm danger"
+                  disabled={revokeMutation.isPending}
+                  onClick={() => {
+                    revokeMutation.reset()
+                    setRevokingLinkId(link.id)
+                    setRevokeReason('')
+                  }}
+                >
+                  Снять связь
+                </button>
+              </div>
+            )}
+          </div>
+        )
+      })}
 
-                {isRevoking ? (
-                  <form
-                    className="account-link-revoke-form"
-                    onSubmit={(e) => {
-                      e.preventDefault()
-                      if (revokeReason.trim()) {
-                        revokeMutation.mutate({ linkId: link.id, revokeWhy: revokeReason })
-                      }
-                    }}
-                  >
-                    <input
-                      type="text"
-                      aria-label="Причина снятия связи"
-                      placeholder="Причина снятия связи (останется в истории)…"
-                      value={revokeReason}
-                      onChange={(e) => setRevokeReason(e.target.value)}
-                      disabled={revokeMutation.isPending}
-                    />
-                    <button
-                      type="submit"
-                      className="secondary-small"
-                      disabled={!revokeReason.trim() || revokeMutation.isPending}
-                    >
-                      Подтвердить снятие
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary-small"
-                      onClick={() => {
-                        setRevokingLinkId(null)
-                        setRevokeReason('')
-                      }}
-                    >
-                      Отмена
-                    </button>
-                    {revokeMutation.isError ? (
-                      <div className="search-banner error" role="alert">
-                        {revokeMutation.error instanceof Error
-                          ? revokeMutation.error.message
-                          : String(revokeMutation.error)}
-                      </div>
-                    ) : null}
-                  </form>
-                ) : null}
-              </li>
-            )
-          })}
-        </ul>
+      {data.cluster_accounts.length > 1 ? (
+        <p className="ov-note">
+          Вместе {countRu(data.cluster_accounts.length, 'аккаунт', 'аккаунта', 'аккаунтов')} и{' '}
+          {repliesOf(data.cluster_total_messages)}
+          {suspectedInTotal
+            ? `, из них по подтверждённым связям ${repliesOf(data.confirmed_cluster_total_messages)}`
+            : ''}
+          . В таблицах и парах аккаунты считаются по отдельности.
+        </p>
       ) : null}
 
       {transitiveOnlyAccounts.length > 0 ? (
-        <div className="account-links-transitive">
-          <span className="muted-note">Также в этой связке через другие аккаунты:</span>
+        <div className="vw-links">
+          <span className="ov-note">Связаны через другие аккаунты:</span>
           {transitiveOnlyAccounts.map((acc) => (
             <button
               key={acc.id}
               type="button"
-              className="chip-jump-btn"
+              className="ov-link"
               onClick={() => onSelectParticipant(acc.id)}
             >
-              {acc.display_name} ({fmtInt(acc.snapshot_message_count)})
+              {acc.display_name}, {repliesOf(acc.snapshot_message_count)}
             </button>
           ))}
         </div>
@@ -279,71 +270,78 @@ export function ParticipantAccountLinksCard({
 
       {formOpen ? (
         <form
-          className="account-link-create-form"
-          aria-label="Отметить связанный аккаунт"
+          className="vw-box strong vw-form"
+          aria-label="Новая связь аккаунтов"
           onSubmit={(e) => {
             e.preventDefault()
             if (canCreate) createMutation.mutate()
           }}
         >
-          <label className="unresolved-field">
-            <span>Фильтр по имени</span>
+          <h3>Новая связь</h3>
+          <label>
+            Найти аккаунт
             <input
+              className="vw-in"
               type="text"
-              aria-label="Поиск аккаунта для связи"
-              placeholder="Начните вводить имя…"
+              placeholder="Начните вводить имя"
               value={searchFilter}
               onChange={(e) => setSearchFilter(e.target.value)}
               disabled={createMutation.isPending}
             />
           </label>
-          <label className="unresolved-field">
-            <span>Второй аккаунт ({filteredOptions.length})</span>
+          <label>
+            Второй аккаунт
             <select
-              aria-label="Выберите связанный аккаунт"
               value={effectiveTargetId}
               onChange={(e) => setTargetId(e.target.value)}
               disabled={createMutation.isPending}
             >
-              <option value="">Выберите аккаунт…</option>
+              <option value="">
+                {filteredOptions.length > 0 ? 'Выберите аккаунт' : 'Никого не нашли'}
+              </option>
               {filteredOptions.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.display_name} ({fmtInt(p.snapshot_message_count)} сообщ.)
+                  {p.display_name}, {repliesOf(p.snapshot_message_count)}
                 </option>
               ))}
             </select>
           </label>
-          <label className="unresolved-field">
-            <span>Уровень уверенности</span>
+          <label>
+            Уверенность
             <select
-              aria-label="Уровень уверенности связи аккаунтов"
               value={relationKind}
-              onChange={(e) =>
-                setRelationKind(e.target.value as ParticipantAccountLinkRelationKind)
-              }
+              onChange={(e) => setRelationKind(e.target.value as ParticipantAccountLinkRelationKind)}
               disabled={createMutation.isPending}
             >
-              <option value="same_person_confirmed">Подтверждено: один и тот же человек</option>
-              <option value="same_person_suspected">Гипотеза: возможный второй аккаунт</option>
+              <option value="same_person_confirmed">Подтверждено: один человек</option>
+              <option value="same_person_suspected">Гипотеза: возможно, один человек</option>
             </select>
           </label>
-          <label className="unresolved-field unresolved-field-reason">
-            <span>Обоснование</span>
+          <label>
+            Обоснование
             <input
+              className="vw-in"
               type="text"
-              aria-label="Обоснование связи аккаунтов"
-              placeholder="Напр.: участник сам написал о смене аккаунта"
+              placeholder="Например: участник написал о смене аккаунта"
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               disabled={createMutation.isPending}
             />
           </label>
-          <button type="submit" className="primary-btn" disabled={!canCreate}>
-            <Link2 aria-hidden="true" size={14} />{' '}
-            {createMutation.isPending ? 'Сохранение…' : 'Сохранить связь'}
-          </button>
+          <div className="vw-acts">
+            <button type="submit" className="vw-btn primary" disabled={!canCreate}>
+              <Link2 aria-hidden="true" size={16} />
+              {createMutation.isPending ? 'Сохраняем…' : 'Сохранить связь'}
+            </button>
+            {!canCreate && !createMutation.isPending ? (
+              <span className="ov-note">Выберите аккаунт и укажите основание.</span>
+            ) : null}
+          </div>
+          <p className="ov-note">
+            После сохранения часть расчётов станет устаревшей. Сообщения не переписываются.
+          </p>
           {createMutation.isError ? (
-            <div className="search-banner error unresolved-form-error" role="alert">
+            <div className="search-banner error" role="alert">
               {createMutation.error instanceof Error
                 ? createMutation.error.message
                 : String(createMutation.error)}
@@ -353,26 +351,22 @@ export function ParticipantAccountLinksCard({
       ) : null}
 
       {data.revoked_links.length > 0 ? (
-        <div className="account-links-history">
-          <button
-            type="button"
-            className="table-name-link"
-            onClick={() => setShowRevokedHistory((prev) => !prev)}
-          >
-            {showRevokedHistory
-              ? `Скрыть снятые связи (${data.revoked_links.length})`
-              : `История снятых связей (${data.revoked_links.length})`}
-          </button>
-          {showRevokedHistory ? (
-            <ul className="account-links-revoked-list">
+        <div className="ov-rows">
+          <CollapsibleFold title={`Снятые связи: ${data.revoked_links.length}`}>
+            <ul className="vw-rows">
               {data.revoked_links.map((item) => (
-                <li key={item.id} className="muted-note">
-                  <strong>{item.other_display_name ?? item.other_participant_id}</strong> — снято
-                  {item.revoked_at ? ` ${item.revoked_at.slice(0, 10)}` : ''}: {item.revoked_reason}
+                <li key={item.id}>
+                  <b>{item.other_display_name ?? item.other_participant_id}</b>
+                  <p className="ov-note">
+                    Связь снята {dateRu(item.revoked_at)}. {item.revoked_reason}
+                  </p>
                 </li>
               ))}
             </ul>
-          ) : null}
+            <p className="ov-note">
+              Запись сохраняется навсегда: так видно, что гипотезу уже проверяли.
+            </p>
+          </CollapsibleFold>
         </div>
       ) : null}
     </section>
