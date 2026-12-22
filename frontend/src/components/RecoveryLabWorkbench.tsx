@@ -12,6 +12,8 @@ import {
 import type { RecoveryReport } from '../api/types'
 import { AnalysisPreflightDetails } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
+import { InteractiveHeatmapGrid } from './charts/D3ScientificCharts'
+import { MethodPageHeader } from './charts/MethodChrome'
 import { MethodTip } from './MethodTip'
 
 const engineNames: Record<string, string> = {
@@ -95,21 +97,53 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
   const reportItems = reports.data ?? []
   const familyItems = families.data ?? []
   const contracts = reportItems.filter((report) => report.report_kind === 'recovery_contract')
+
+  // Build Engine x Condition matrix dynamically from frozen recovery templates
+  const uniqueEngines = Array.from(new Set(templateItems.map((t) => t.engine)))
+  const uniqueConditions = Array.from(
+    new Set(templateItems.flatMap((t) => t.conditions)),
+  ).slice(0, 8)
+  const coverageValues = uniqueEngines.map((eng) =>
+    uniqueConditions.map((cond) => {
+      const matched = templateItems.filter((t) => t.engine === eng && t.conditions.includes(cond))
+      return matched.length > 0 ? matched.length : 0
+    }),
+  )
+
   return (
-    <main className="recovery-workbench" aria-label="Лаборатория надёжности">
-      <header>
-        <span>LAB-01 · RECOVERY TESTS · PROVISIONAL</span>
-        <h1 className="method-heading">Лаборатория восстановления <MethodTip tip="recoveryLab" /></h1>
-        <p>
-          Синтетическая проверка статистических движков. Development evidence выбирает правила;
-          held-out manifest оценивает уже замороженный контракт. Production fit gate не меняется
-          автоматически.
-        </p>
-      </header>
-      {run.error || evaluateHeldOut.error
-        ? <div className="recovery-error">{String(run.error ?? evaluateHeldOut.error)}</div>
-        : null}
-      <section className="recovery-grid">
+    <main className="recovery-workbench hx-method-page" aria-label="Лаборатория надёжности">
+      <MethodPageHeader
+        title="Лаборатория восстановления"
+        lead="Мы сами создаём данные с известным ответом и смотрим, найдёт ли его метод. Production fit gate не меняется автоматически."
+        statusBadge={<span className="hx-chip">LAB-01 · RECOVERY TESTS</span>}
+      />
+
+      <div className="hx-method-body">
+        {run.error || evaluateHeldOut.error ? (
+          <div className="recovery-error">{String(run.error ?? evaluateHeldOut.error)}</div>
+        ) : null}
+
+        {uniqueEngines.length > 0 && uniqueConditions.length > 0 ? (
+          <section className="hx-fig" aria-label="Матрица покрытия синтетических испытаний">
+            <header className="hx-fig-head">
+              <h3>
+                {templateItems.length} испытаний для {uniqueEngines.length} движков. Пустые клетки —
+                непроверенные условия
+              </h3>
+              <p className="hx-fig-sub">
+                Зёрна контрольных прогонов намеренно скрыты, виден только хеш manifest.
+              </p>
+            </header>
+            <InteractiveHeatmapGrid
+              rows={uniqueEngines.map((e) => engineNames[e] ?? e)}
+              cols={uniqueConditions.map((c) => (c.length > 14 ? `${c.slice(0, 13)}…` : c))}
+              values={coverageValues}
+              ariaLabel="Покрытие движков по условиям испытаний"
+            />
+          </section>
+        ) : null}
+
+        <section className="recovery-grid">
         <article className="recovery-wide">
           <h2>Замороженные сценарии</h2>
           <small>
@@ -284,6 +318,7 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
           specification_families: familyItems,
         }}
       />
+      </div>
     </main>
   )
 }
