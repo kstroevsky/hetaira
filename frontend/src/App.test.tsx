@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from './App'
@@ -210,8 +210,8 @@ describe('Prometheus workbench', () => {
       </QueryClientProvider>,
     )
     await openMethod('Разметка')
-    expect(await screen.findByText('Русский пилот разметки ещё не создан')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Создать reference pilot' })).toBeEnabled()
+    expect(await screen.findByText('Эталонной разметки ещё нет')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Создать пилотный набор' })).toBeEnabled()
   })
 
   it('keeps source replies and inferred graph proposals visibly separate', async () => {
@@ -368,12 +368,18 @@ describe('Prometheus workbench', () => {
       agreement: { comparable_unit_kinds: 4, exact: 3, raw_rate: 0.75 },
       freeze_ready: false, manifest_hash: null,
     }
+    const goldUnit = (split: string, ordinal: number) => ({
+      id: `unit-${split}`, ordinal, object_type: 'message', object_id: `m-${split}`,
+      revision_id: `r-${split}`, group_id: `g-${split}`, split, strata: {}, status: 'reviewed',
+      sender_id: 'p1', sent_at: '2025-01-01T09:00:00Z', text: 'Синтетическая реплика',
+      text_hash: 'hash', annotations: [],
+    })
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
       const data = url.includes('/statistics')
         ? statistics
         : url.includes('/units')
-        ? { items: [], next_ordinal: null }
+        ? { items: (['train', 'development', 'test'] as const).map(goldUnit), next_ordinal: null }
         : url.includes('/annotation-sets')
         ? [annotationSet]
         : url.includes('/observatory')
@@ -395,11 +401,14 @@ describe('Prometheus workbench', () => {
       </QueryClientProvider>,
     )
     await openMethod('Разметка')
-    expect(await screen.findByLabelText('Контроль научной валидации')).toBeVisible()
-    expect(await screen.findByText('48 / 16 / 16')).toBeVisible()
-    expect(screen.getByText('4 / 24')).toBeVisible()
-    expect(screen.getAllByText('2 / 80')).toHaveLength(2)
-    expect(screen.getByText('75%')).toBeVisible()
+    // The figure counts the whole set, although only three units are loaded
+    expect(await screen.findByRole('heading', { name: /^Размечено 2 из 80 реплик/ })).toBeVisible()
+    expect(screen.getByText(/Итоговых решений: 2\./)).toHaveTextContent(
+      /Двойная разметка: 4 из 24\..*одинаково в 75\s?% случаев.*Показаны первые 3 из 80/,
+    )
+    expect(screen.getByText('2 из 80', { selector: 'small' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Заморозить набор' })).toBeDisabled()
+    expect(screen.getByText(/когда у каждой реплики есть итоговое решение/)).toBeVisible()
   })
 
   it('keeps A/B judgments blind and submits an explicit absence', async () => {
@@ -481,18 +490,19 @@ describe('Prometheus workbench', () => {
       </QueryClientProvider>,
     )
     await openMethod('Разметка')
-    expect(await screen.findByText('слепой режим A · 2 сообщений в эпизоде')).toBeVisible()
+    expect(await screen.findByText('размечается')).toBeVisible()
+    expect(screen.getByLabelText('Режим')).toHaveValue('A')
     expect(screen.getByText('Это так?')).toBeVisible()
-    expect(screen.getByText('ANCHOR · размечается')).toBeVisible()
-    expect(screen.getByText('Blind mode: суждения другого аннотатора и FINAL скрыты.')).toBeVisible()
+    expect(screen.getByText('на неё отвечают')).toBeVisible()
+    expect(screen.getByText(/Слепой режим: решения второго аннотатора и итог скрыты/)).toBeVisible()
     expect(screen.queryByText('annotator-b')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Добавить экземпляр' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Ещё один фрагмент' }))
     fireEvent.change(screen.getByLabelText('Начало'), { target: { value: '4' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Добавить экземпляр' }))
-    expect(screen.getByLabelText('Экземпляры текущего суждения')).toHaveTextContent(
-      'dialogue_act #2',
-    )
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить суждение' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Ещё один фрагмент' }))
+    const fragments = screen.getByLabelText('Фрагменты этого решения')
+    expect(within(fragments).getAllByRole('listitem')).toHaveLength(2)
+    expect(fragments).toHaveTextContent('«именно.»')
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить решение' }))
     await waitFor(() => expect(calls.some((call) => call.url.includes('/judgments/dialogue_act/A'))).toBe(true))
     const submission = calls.find((call) => call.url.includes('/judgments/dialogue_act/A'))
     const submittedPresent = JSON.parse(String(submission?.init?.body))
@@ -501,9 +511,9 @@ describe('Prometheus workbench', () => {
     })
     expect(submittedPresent.annotations).toHaveLength(2)
 
-    fireEvent.change(screen.getByLabelText('Измерение'), { target: { value: 'proposition' } })
-    fireEvent.change(screen.getByLabelText('Результат задачи'), { target: { value: 'ABSENT' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить суждение' }))
+    fireEvent.change(screen.getByLabelText('Что размечаем'), { target: { value: 'proposition' } })
+    fireEvent.change(screen.getByLabelText('Есть ли это в реплике'), { target: { value: 'ABSENT' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить решение' }))
     await waitFor(() => expect(calls.some((call) => call.url.includes('/judgments/proposition/A'))).toBe(true))
     const absence = calls.find((call) => call.url.includes('/judgments/proposition/A'))
     expect(JSON.parse(String(absence?.init?.body))).toMatchObject({

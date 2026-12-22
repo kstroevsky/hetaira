@@ -720,37 +720,29 @@ async function run() {
     )
 
     await page.getByRole('button', { name: 'Разметка', exact: true }).click()
-    const reliabilityHeading = page.getByText(
-      'Протоколы разбиения, выборки, дрейфа и хронологической оценки',
-    )
-    await reliabilityHeading.waitFor({ state: 'visible' })
-    const deskLayoutBox = await page.locator('.annotation-layout').boundingBox()
-    const panelBox = await page.locator('.reference-reliability-panel').boundingBox()
+    const protocols = page.getByRole('region', { name: 'Как набор защищён от самообмана' })
+    await protocols.waitFor({ state: 'visible' })
+    await page.locator('.an-desk').waitFor({ state: 'visible' })
+    const deskLayoutBox = await page.locator('.an-desk').boundingBox()
+    const panelBox = await protocols.boundingBox()
     assert.ok(
       deskLayoutBox && deskLayoutBox.height >= 200,
-      `Expected AnnotationDesk .annotation-layout height >= 200px, got ${JSON.stringify(deskLayoutBox)}`,
+      `Expected annotation desk height >= 200px, got ${JSON.stringify(deskLayoutBox)}`,
     )
     assert.ok(
       panelBox && panelBox.y >= deskLayoutBox.y + deskLayoutBox.height - 1,
-      `Expected ReferenceReliabilityPanel below AnnotationDesk without overlap: desk=${JSON.stringify(deskLayoutBox)}, panel=${JSON.stringify(panelBox)}`,
+      `Expected the protocols below the desk without overlap: desk=${JSON.stringify(deskLayoutBox)}, panel=${JSON.stringify(panelBox)}`,
     )
 
-    await page.getByRole('tab', { name: /Отбор и test/ }).click()
-    await page
-      .getByRole('button', { name: /Заморозить контрольную выборку test/ })
-      .waitFor({ state: 'visible' })
-    await page.getByRole('tab', { name: /Дрейф REF-03/ }).click()
-    await page
-      .getByRole('button', { name: 'Заморозить протокол дрейфа' })
-      .waitFor({ state: 'visible' })
-    await page.getByRole('tab', { name: /Хронология REF-05/ }).click()
-    await page
-      .getByRole('button', { name: /Заморозить срез \(REF-05\)/ })
-      .waitFor({ state: 'visible' })
-    await page.getByRole('tab', { name: /Разбиение/ }).click()
-    await page
-      .getByRole('button', { name: /Зафиксировать унаследованные политики \(REF-04\)/ })
-      .waitFor({ state: 'visible' })
+    for (const [tab, button] of [
+      [/^Отбор и проверка/, 'Заморозить контрольную выборку'],
+      [/^Дрейф/, 'Заморозить протокол'],
+      [/^Хронология/, 'Заморозить срез'],
+      [/^Разбиение/, 'Зафиксировать правила набора'],
+    ]) {
+      await protocols.getByRole('tab', { name: tab }).click()
+      await protocols.getByRole('button', { name: button, exact: true }).waitFor({ state: 'visible' })
+    }
 
     console.log('ok 10 - E2E_FLOW_10_OK: capabilities_projection_and_reference_reliability_panel')
 

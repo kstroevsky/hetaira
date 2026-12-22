@@ -50,7 +50,7 @@ it('requests the server-bounded 80-message preflight before creating a reference
     </QueryClientProvider>,
   )
 
-  expect(await screen.findByText(/Русский пилот разметки ещё не создан/)).toBeVisible()
+  expect(await screen.findByText('Эталонной разметки ещё нет')).toBeVisible()
   expect(await screen.findByLabelText('Оценка ресурсов анализа')).toHaveTextContent('3 сообщений')
   await waitFor(() => {
     expect(fetchMock).toHaveBeenCalledWith(
@@ -406,57 +406,51 @@ it('connects split policies, signal-blind acquisition, sentinel drift, and chron
   )
 
   // REF-04 Split-unit policy tab visible by default
-  expect(await screen.findByText(/dialogue_act · conversation/)).toBeVisible()
-  expect(screen.getByText(/unseen_conversation/)).toBeVisible()
+  expect(
+    await screen.findByRole('row', { name: 'Речевой акт Разговор 2 Новые разговоры' }),
+  ).toBeVisible()
 
   // REF-01 Acquisition tab: freeze test manifest + fetch signal-blind item (real unit_context schema)
-  fireEvent.click(screen.getByRole('tab', { name: /Отбор и test \(1\)/ }))
-  expect(await screen.findByText(/reference_active_learning · DEVELOPMENT/)).toBeVisible()
-  fireEvent.click(screen.getByRole('button', { name: /Заморозить контрольную выборку test/ }))
+  fireEvent.click(screen.getByRole('tab', { name: 'Отбор и проверка (1)' }))
+  expect(
+    await screen.findByRole('row', { name: /^Очередь отбора, для обучения 1 0 e{12}$/ }),
+  ).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Заморозить контрольную выборку' }))
   await waitFor(() => expect(frozenTestCalled).toBe(true))
-  fireEvent.click(screen.getByRole('button', { name: 'Следующая слепая единица очереди' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Следующая реплика очереди' }))
   expect(await screen.findByText(/unit-blind-7/)).toBeVisible()
-  expect(screen.getByText(/dialogue_act/)).toBeVisible()
+  expect(screen.getByText(/Разметить: Речевой акт/)).toBeVisible()
   expect(screen.getByText(/Нужна проверка методики на тестовом срезе\./)).toBeVisible()
 
   // REF-03 Drift tab: displays real separated within-codebook, codebook-revision, and reviewer-changed metrics
-  fireEvent.click(screen.getByRole('tab', { name: /Дрейф REF-03 \(1\)/ }))
-  expect(
-    await screen.findByText(/Внутри аннотатора и кодбука: пригодных единиц 2 · exact: 0\.75/),
-  ).toBeVisible()
-  expect(
-    screen.getByText(/До\/после смены кодбука \(тот же аннотатор\): пригодных единиц 1 · exact: 0\.50/),
-  ).toBeVisible()
-  expect(screen.getByText(/Смена ревьюера \(отдельно от intra-rater\): 2/)).toBeVisible()
-  fireEvent.click(screen.getByRole('button', { name: /Запросить следующую слепую единицу/ }))
+  fireEvent.click(screen.getByRole('tab', { name: 'Дрейф (1)' }))
+  expect(await screen.findByRole('row', { name: 'Кодбук прежний 2 0,75 1,00' })).toBeVisible()
+  expect(screen.getByRole('row', { name: 'Кодбук изменился 1 0,50 0,50' })).toBeVisible()
+  expect(screen.getByText(/Повторил другой человек: 2, это считается отдельно/)).toBeVisible()
+  expect(screen.getByText(/Повтор не заменяет второго независимого аннотатора/)).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Следующая реплика очереди' }))
   expect(await screen.findByText(/unit-drift-blind-3/)).toBeVisible()
   expect(screen.getByText(/Повторяем оценку без раскрытия статуса повтора\./)).toBeVisible()
 
   // REF-05 Chronological evaluation tab: excludes human-annotation run, displays slice.slice.key, task_macro_f1, support.failures
-  fireEvent.click(screen.getByRole('tab', { name: /Хронология REF-05 \(1\)/ }))
-  const runSelect = (await screen.findByLabelText(
-    'Запуск анализа для хронологической оценки',
-  )) as HTMLSelectElement
+  fireEvent.click(screen.getByRole('tab', { name: 'Хронология (1)' }))
+  const runSelect = (await screen.findByLabelText('Расчёт')) as HTMLSelectElement
   expect(runSelect.value).toBe('run-foundation-1')
   expect(Array.from(runSelect.options).map((opt) => opt.value)).toEqual(['run-foundation-1'])
-  expect(screen.getByText('2026-Q1')).toBeVisible()
-  expect(screen.getByText('2026-Q2')).toBeVisible()
-  expect(screen.getByText('SUPPORTED')).toBeVisible()
-  expect(screen.getByText('INSUFFICIENT_SUPPORT')).toBeVisible()
-  expect(screen.getByText('macro-F1: 0.812')).toBeVisible()
-  expect(screen.getByText('Причины: sample_units: 1 < 5')).toBeVisible()
-  fireEvent.click(screen.getByRole('button', { name: 'Выполнить хронологическую оценку' }))
+  expect(screen.getByRole('row', { name: '2026-Q1 хватает 12 0,81 0,83 —' })).toBeVisible()
+  expect(
+    screen.getByRole('row', { name: '2026-Q2 мало 1 нет нет реплик: 1, нужно 5' }),
+  ).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Оценить' }))
   await waitFor(() => expect(evaluateChronoCalled).toBe(true))
 
   // Switching annotation set resets panel state completely (no stale blind items or foreign run IDs)
-  fireEvent.change(screen.getByDisplayValue('ru-pilot-v1 · frozen'), { target: { value: 'set-2' } })
-  expect(await screen.findByText(/Типизированные политики разбиения ещё не зафиксированы/)).toBeVisible()
+  fireEvent.change(screen.getByLabelText('Набор'), { target: { value: 'set-2' } })
+  expect(await screen.findByText(/Правила ещё не заморожены/)).toBeVisible()
   expect(screen.queryByText(/unit-blind-7/)).not.toBeInTheDocument()
   expect(screen.queryByText(/unit-drift-blind-3/)).not.toBeInTheDocument()
-  fireEvent.click(screen.getByRole('tab', { name: /Хронология REF-05 \(0\)/ }))
-  const set2RunSelect = (await screen.findByLabelText(
-    'Запуск анализа для хронологической оценки',
-  )) as HTMLSelectElement
+  fireEvent.click(screen.getByRole('tab', { name: 'Хронология (0)' }))
+  const set2RunSelect = (await screen.findByLabelText('Расчёт')) as HTMLSelectElement
   await waitFor(() => expect(set2RunSelect.value).toBe('run-foundation-2'))
 })
 
@@ -480,6 +474,9 @@ it('counts progress over the whole set, not only the loaded page of units', asyn
   const set = {
     id: 'set-1',
     name: 'Синтетический набор',
+    codebook_key: 'foundational-conversation-ru',
+    codebook_version: '0.1.0',
+    manifest_hash: null,
     status: 'draft',
     target_size: 300,
     sampling_spec: {},
@@ -521,6 +518,70 @@ it('counts progress over the whole set, not only the loaded page of units', asyn
   )
 
   expect(await screen.findByText(/Размечено 47 из 300 реплик/)).toBeVisible()
-  expect(screen.getByText(/Ниже показаны первые 2 из 300/)).toBeVisible()
-  expect(screen.getByText(/Ещё не распределены/)).toBeVisible()
+  expect(screen.getByText(/Показаны первые 2 из 300/)).toBeVisible()
+  expect(screen.getByText('Ещё не распределены')).toBeVisible()
+})
+
+it('offers only the tasks and labels of the set and counts signs as the server does', async () => {
+  const text = 'Да 👍 согласна'
+  const posted: unknown[] = []
+  const unit = {
+    id: 'unit-1', ordinal: 0, object_type: 'message', object_id: 'm1', revision_id: 'revision-1', group_id: 'g1',
+    split: 'train', strata: {}, status: 'pending', sender_id: 'p1', sent_at: '2026-01-01T00:00:00Z', text,
+    text_hash: 'a'.repeat(64), annotations: [],
+  }
+  const set = {
+    id: 'set-1', name: 'Синтетический набор', status: 'draft', target_size: 1, created_at: '2026-01-01T00:00:00Z',
+    codebook_key: 'foundational-conversation-ru', codebook_version: '0.1.0', manifest_hash: null,
+    sampling_spec: { judgment_protocol: 'blind_ab_final_v1', required_tasks: ['dialogue_act', 'stance'] },
+  }
+  const judgment = (task: string, status: string) => ({ id: task, task, slot: 'A', stage: 'independent', status, annotator: null, submitted_at: null, annotations: [] })
+  const context = {
+    unit_id: 'unit-1', slot: 'A', blind: true, anchor_message_id: 'm1', anchor_conversation_id: 'c', anchor_revision_id: 'revision-1',
+    episode_size: 1,
+    messages: [{ message_id: 'm1', sender_id: 'p1', sender_name: 'Анна', sent_at: '2026-01-01T00:00:00Z', text, context_role: 'anchor', labelable: true }],
+    judgments: [judgment('dialogue_act', 'ABSENT'), judgment('stance', 'NOT_ANNOTATED')],
+  }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (init?.method && init.method !== 'GET') {
+      posted.push([url, JSON.parse(String(init.body))])
+      return new Response(JSON.stringify({}), { status: 200 })
+    }
+    const payload = url.endsWith('/annotation-sets') ? [set]
+      : url.includes('/units?') ? { items: [unit], next_ordinal: null }
+        : url.includes('/context') ? context : null
+    return payload ? new Response(JSON.stringify(payload), { status: 200 }) : new Response('not found', { status: 404 })
+  }))
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <TooltipProvider>
+        <AnnotationWorkbench corpusId="c1" />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  )
+
+  const kind = (await screen.findByLabelText('Что размечаем')) as HTMLSelectElement
+  expect(Array.from(kind.options).map((option) => option.value)).toEqual(['dialogue_act', 'stance'])
+  // A saved judgment cannot be changed, so the button is off and says why
+  expect(await screen.findByText(/Это решение уже сохранено/)).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Сохранить решение' })).toBeDisabled()
+
+  fireEvent.change(kind, { target: { value: 'stance' } })
+  expect(screen.getByLabelText('Метка')).toHaveValue('support')
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить решение' }))
+  await waitFor(() => expect(posted).toHaveLength(1))
+  expect(posted[0]).toEqual([
+    expect.stringContaining('/stance/'),
+    expect.objectContaining({
+      status: 'PRESENT',
+      annotations: [
+        expect.objectContaining({
+          kind: 'stance',
+          value: expect.objectContaining({ position: 'support', holder_id: 'p1' }),
+          spans: [{ start_codepoint: 0, end_codepoint: 13 }],
+        }),
+      ],
+    }),
+  ])
 })
