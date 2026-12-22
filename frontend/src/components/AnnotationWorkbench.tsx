@@ -1,5 +1,4 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { DatabaseZap } from 'lucide-react'
 import { useEffect, useReducer, useState } from 'react'
 
 import {
@@ -18,6 +17,7 @@ import {
 import type { JudgmentAnnotationDraft } from '../api/types'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { AnnotationDesk } from './AnnotationDesk'
+import { GhostPreviewSvg } from './charts/MethodChrome'
 import { MethodTip } from './MethodTip'
 import { ReferenceReliabilityPanel } from './ReferenceReliabilityPanel'
 type AnnotationWorkbenchProps = {
@@ -277,25 +277,44 @@ export function AnnotationWorkbench({ corpusId }: AnnotationWorkbenchProps) {
   if (setsQuery.isLoading) return <div className="annotation-empty">Загружаем наборы…</div>
   if (!setsQuery.data?.length) {
     return (
-      <main className="annotation-empty">
-        <DatabaseZap aria-hidden="true" />
-        <h1 className="method-heading">Русский пилот разметки ещё не создан <MethodTip tip="annotationProtocol" /></h1>
-        <p>
-          Создайте corpus-specific reference pilot из 80 anchor-сообщений. Эпизоды не
-          пересекают train/development/test; 24 единицы получают слепые A/B-суждения.
-        </p>
-        <AnalysisPreflight corpusId={corpusId} runType="human-annotation" selectedMessages={80} />
-        <button type="button" onClick={() => createSet.mutate()} disabled={createSet.isPending}>
-          {createSet.isPending ? 'Создаём…' : 'Создать reference pilot'}
-        </button>
-        <button
-          type="button"
-          onClick={() => createGraphSet.mutate()}
-          disabled={createGraphSet.isPending}
-        >
-          {createGraphSet.isPending ? 'Создаём…' : 'Создать reference для графа'}
-        </button>
-        {createSet.error ? <strong className="annotation-error">{String(createSet.error)}</strong> : null}
+      <main className="annotation-empty hx-method-page">
+        <div className="hx-ghost-empty">
+          <div className="hx-ghost-empty-copy">
+            <h1 className="method-heading">
+              Русский пилот разметки ещё не создан <MethodTip tip="annotationProtocol" />
+            </h1>
+            <p>
+              Создайте corpus-specific reference pilot из 80 anchor-сообщений. Эпизоды не
+              пересекают train/development/test; 24 единицы получают слепые A/B-суждения.
+            </p>
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={() => createSet.mutate()}
+                disabled={createSet.isPending}
+              >
+                {createSet.isPending ? 'Создаём…' : 'Создать reference pilot'}
+              </button>
+              <button
+                type="button"
+                className="secondary-small"
+                onClick={() => createGraphSet.mutate()}
+                disabled={createGraphSet.isPending}
+              >
+                {createGraphSet.isPending ? 'Создаём…' : 'Создать reference для графа'}
+              </button>
+            </div>
+            {createSet.error ? <strong className="annotation-error">{String(createSet.error)}</strong> : null}
+          </div>
+          <figure className="hx-ghost-empty-preview">
+            <GhostPreviewSvg kind="annotations" />
+            <figcaption>Слепая очередь A/B-разметки с замороженным разбиением по сессиям.</figcaption>
+          </figure>
+        </div>
+        <div className="hx-method-body">
+          <AnalysisPreflight corpusId={corpusId} runType="human-annotation" selectedMessages={80} />
+        </div>
       </main>
     )
   }

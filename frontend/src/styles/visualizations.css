@@ -2492,8 +2492,141 @@
   height: 0;
 }
 
+.hx-u-early {
+  background: var(--early);
+}
+
+.hx-u-double {
+  border-color: var(--ink) !important;
+  border-width: 2px !important;
+}
+
+.hx-mk.early {
+  background: var(--early);
+}
+
+.hx-mk.pro {
+  background: var(--pro);
+}
+
+.hx-mk.ink {
+  background: var(--ink);
+}
+
+.hx-mk.accent {
+  background: var(--accent);
+}
+
+.hx-mk.hollow {
+  background: var(--hole);
+  border: 1.5px solid var(--ctl);
+}
+
+.hx-serif {
+  font-family: var(--serif);
+}
+
+.hx-identity-funnel {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+}
+
+.hx-funnel-step {
+  display: grid;
+  gap: 4px;
+  padding: 6px 20px;
+  align-content: start;
+}
+
+.hx-funnel-step:first-child {
+  padding-left: 0;
+}
+
+.hx-funnel-step.solid + .hx-funnel-step.solid {
+  border-left: 2px solid var(--accent);
+}
+
+.hx-funnel-step.dashed {
+  border-left: 2px dashed var(--ink-3);
+}
+
+.hx-funnel-num {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.hx-funnel-step p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-3);
+  line-height: 1.4;
+}
+
+.hx-sig-track {
+  display: block;
+  height: 6px;
+  width: 100%;
+  border-radius: 3px;
+  background: var(--sunk-2);
+  overflow: hidden;
+  margin: 4px 0;
+}
+
+.hx-sig-track i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: 3px;
+}
+
+.hx-sig-track.hatched {
+  background: var(--hatch-soft);
+  border: 1px solid var(--line-2);
+}
+
+.hx-split-units-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 28px;
+}
+
+.hx-split-units-group {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+
+.hx-split-units-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13.5px;
+}
+
 @media (max-width: 820px) {
   .hx-method-body {
     padding: 16px 14px 36px;
+  }
+
+  .hx-identity-funnel {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+
+  .hx-funnel-step,
+  .hx-funnel-step.solid + .hx-funnel-step.solid,
+  .hx-funnel-step.dashed {
+    padding: 10px 0 0;
+    border-left: 0;
+    border-top: 2px solid var(--line);
+  }
+
+  .hx-funnel-step.dashed {
+    border-top-style: dashed;
+    border-top-color: var(--ink-3);
   }
 }

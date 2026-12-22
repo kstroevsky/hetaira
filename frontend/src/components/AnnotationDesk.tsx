@@ -7,6 +7,7 @@ import type {
   AnnotationUnitContext,
   JudgmentAnnotationDraft,
 } from '../api/types'
+import { MethodPageHeader } from './charts/MethodChrome'
 import { ValidationCockpit } from './ValidationCockpit'
 import { MethodTip } from './MethodTip'
 
@@ -64,15 +65,81 @@ type AnnotationDeskProps = {
 }
 
 export function AnnotationDesk(props: AnnotationDeskProps) {
+  const splits = (
+    [
+      ['train', 'Обучение'],
+      ['development', 'Настройка'],
+      ['test', 'Проверка'],
+    ] as const
+  )
+    .map(([key, label]) => {
+      const items = props.units.filter((u) => u.split === key)
+      const done = items.filter((u) => u.status === 'annotated' || u.status === 'reviewed').length
+      return { key, label, items, done }
+    })
+    .filter((s) => s.items.length > 0)
+  const totalDone = splits.reduce((acc, s) => acc + s.done, 0)
+
   return (
-    <main className="annotation-workbench" aria-label="Рабочее место разметки">
-      <DeskToolbar {...props} />
-      {props.freezeError ? <div className="annotation-banner error">{String(props.freezeError)}</div> : null}
-      <ValidationCockpit setName={props.activeSet?.name} statistics={props.statistics} />
-      <div className="annotation-layout">
-        <UnitQueue {...props} />
-        <AnnotationEditor {...props} />
-        <ReviewPanel {...props} />
+    <main className="annotation-workbench hx-method-page" aria-label="Рабочее место разметки">
+      <MethodPageHeader
+        title="Разметка"
+        lead="Человек читает реплику и решает, что в ней есть. Чужие решения и итог скрыты до конца."
+        statusBadge={
+          props.activeSet ? (
+            <span className="hx-chip">
+              {props.activeSet.name} · {props.activeSet.status}
+            </span>
+          ) : undefined
+        }
+      />
+      <div className="hx-method-body">
+        <DeskToolbar {...props} />
+        {props.freezeError ? <div className="annotation-banner error">{String(props.freezeError)}</div> : null}
+
+        {splits.length > 0 ? (
+          <section className="hx-fig" aria-label="Прогресс разметки по выборкам">
+            <header className="hx-fig-head">
+              <h3>
+                Размечено {totalDone} из {props.units.length} реплик
+              </h3>
+              <p className="hx-fig-sub">
+                Квадрат — реплика. Жирный контур: её независимо размечают двое (слепой A/B-контроль).
+              </p>
+            </header>
+            <div className="hx-split-units-row">
+              {splits.map((s) => (
+                <div key={s.key} className="hx-split-units-group" style={{ flex: `${s.items.length} 1 140px` }}>
+                  <div className="hx-split-units-head">
+                    <b>{s.label}</b>
+                    <span className="hx-num">
+                      {s.done} из {s.items.length}
+                    </span>
+                  </div>
+                  <div className="hx-units sm" aria-hidden="true">
+                    {s.items.slice(0, 80).map((u) => {
+                      const isDone = u.status === 'annotated' || u.status === 'reviewed'
+                      const isDouble = Boolean(u.judgment_progress?.B)
+                      return (
+                        <i
+                          key={u.id}
+                          className={`${isDone ? 'hx-u-accent' : 'hx-u-hollow'}${isDouble ? ' hx-u-double' : ''}`}
+                        />
+                      )
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        ) : null}
+
+        <ValidationCockpit setName={props.activeSet?.name} statistics={props.statistics} />
+        <div className="annotation-layout">
+          <UnitQueue {...props} />
+          <AnnotationEditor {...props} />
+          <ReviewPanel {...props} />
+        </div>
       </div>
     </main>
   )

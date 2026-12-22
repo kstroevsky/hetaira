@@ -20,11 +20,13 @@ export type GhostKind =
  */
 export function MethodPageHeader({
   title,
+  crumb,
   lead,
   statusBadge,
   actions,
 }: {
   title: string
+  crumb?: string
   lead: string
   statusBadge?: ReactNode
   actions?: ReactNode
@@ -35,7 +37,7 @@ export function MethodPageHeader({
         <div className="hx-method-crumb">
           <span>Методы и проверка</span>
           <span aria-hidden="true">/</span>
-          <span>{title}</span>
+          <span>{crumb ?? title}</span>
           {statusBadge}
         </div>
         <h1>{title}</h1>

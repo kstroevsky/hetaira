@@ -12,6 +12,7 @@ import {
 import type { SemanticIdentityCluster, SemanticIdentityRelationType } from '../api/types'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
+import { GhostPreviewSvg, MethodPageHeader } from './charts/MethodChrome'
 import { CollectionPagination } from './CollectionPagination'
 import { usePagedItems } from './pagedCollection'
 import { MethodTip } from './MethodTip'
@@ -191,84 +192,92 @@ function SemanticIdentityWorkbenchInner({
       selectedRunId && !availableRuns.some((item) => item.id === selectedRunId),
     )
     return (
-      <main className="semantic-identity-workbench semantic-identity-empty">
-        <header>
-          <div>
-            <span>DOM-01 · REVERSIBLE IDENTITY</span>
+      <main className="semantic-identity-workbench semantic-identity-empty hx-method-page">
+        <div className="hx-ghost-empty">
+          <div className="hx-ghost-empty-copy">
+            <span className="hx-chip">DOM-01 · REVERSIBLE IDENTITY</span>
             <h1>Идентичность понятий и пропозиций</h1>
             <p>
               {selectedRunId
                 ? 'Выбранный исторический запуск недоступен.'
-                : 'Запуск ещё не создан для активного снимка корпуса.'}
+                : 'Запуск ещё не создан для активного снимка корпуса. Похожесть сама по себе ничего не объединяет.'}
             </p>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <button
+                className="primary-btn"
+                disabled={createMutation.isPending}
+                onClick={() => createMutation.mutate({ corpusId, featureSetId, featureRunId })}
+                type="button"
+              >
+                {createMutation.isPending ? 'Строим…' : 'Построить identity run'}
+              </button>
+              <MethodTip tip="semanticIdentity" />
+            </div>
           </div>
-          <MethodTip tip="semanticIdentity" />
-        </header>
-        {identityQuery.error &&
-        (selectedRunId || !/not found|has not been built/i.test(String(identityQuery.error))) ? (
-          <p role="alert">{String(identityQuery.error)}</p>
-        ) : null}
-        {runsQuery.error ? <p role="alert">{String(runsQuery.error)}</p> : null}
-        {showEmptyRunSelector ? (
-          <label>
-            Запуск semantic identity
-            <select
-              aria-label="Запуск semantic identity"
-              value={selectedRunId}
-              onChange={(event) => {
-                setSelectedRunId(event.target.value)
+          <figure className="hx-ghost-empty-preview">
+            <GhostPreviewSvg kind="identity" />
+            <figcaption>Три ступени: точное совпадение, проверка человеком и предварительная похожесть.</figcaption>
+          </figure>
+        </div>
+        <div className="hx-method-body">
+          {identityQuery.error &&
+          (selectedRunId || !/not found|has not been built/i.test(String(identityQuery.error))) ? (
+            <p role="alert">{String(identityQuery.error)}</p>
+          ) : null}
+          {runsQuery.error ? <p role="alert">{String(runsQuery.error)}</p> : null}
+          {showEmptyRunSelector ? (
+            <label>
+              Запуск semantic identity
+              <select
+                aria-label="Запуск semantic identity"
+                value={selectedRunId}
+                onChange={(event) => {
+                  setSelectedRunId(event.target.value)
+                  setSelectedCandidateId('')
+                  setSplitTarget(null)
+                }}
+              >
+                <option value="">Последний снимок (не построен)</option>
+                {missingSelectedInList ? (
+                  <option value={selectedRunId}>{selectedRunId.slice(0, 8)} · выбран</option>
+                ) : null}
+                {availableRuns.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.id.slice(0, 8)} · снимок {item.snapshot_id.slice(0, 8)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          {selectedRunId ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedRunId('')
                 setSelectedCandidateId('')
                 setSplitTarget(null)
               }}
             >
-              <option value="">Последний снимок (не построен)</option>
-              {missingSelectedInList ? (
-                <option value={selectedRunId}>{selectedRunId.slice(0, 8)} · выбран</option>
-              ) : null}
-              {availableRuns.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.id.slice(0, 8)} · снимок {item.snapshot_id.slice(0, 8)}
-                </option>
-              ))}
-            </select>
+              Вернуться к последнему запуску
+            </button>
+          ) : null}
+          <AnalysisPreflight corpusId={corpusId} runType="semantic-identity" />
+          <label>Embedding feature-set ID
+            <input
+              value={featureSetId}
+              onChange={(event) => setFeatureSetId(event.target.value)}
+              placeholder="опционально: точный FeatureSetManifest"
+            />
           </label>
-        ) : null}
-        {selectedRunId ? (
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedRunId('')
-              setSelectedCandidateId('')
-              setSplitTarget(null)
-            }}
-          >
-            Вернуться к последнему запуску
-          </button>
-        ) : null}
-        <AnalysisPreflight corpusId={corpusId} runType="semantic-identity" />
-        <label>Embedding feature-set ID
-          <input
-            value={featureSetId}
-            onChange={(event) => setFeatureSetId(event.target.value)}
-            placeholder="опционально: точный FeatureSetManifest"
-          />
-        </label>
-        <label>Embedding producer run ID
-          <input
-            value={featureRunId}
-            onChange={(event) => setFeatureRunId(event.target.value)}
-            placeholder="опционально: точный AnalysisRun производителя"
-          />
-        </label>
-        <button
-          className="primary-button"
-          disabled={createMutation.isPending}
-          onClick={() => createMutation.mutate({ corpusId, featureSetId, featureRunId })}
-          type="button"
-        >
-          {createMutation.isPending ? 'Строим…' : 'Построить identity run'}
-        </button>
-        {createMutation.error ? <p role="alert">{String(createMutation.error)}</p> : null}
+          <label>Embedding producer run ID
+            <input
+              value={featureRunId}
+              onChange={(event) => setFeatureRunId(event.target.value)}
+              placeholder="опционально: точный AnalysisRun производителя"
+            />
+          </label>
+          {createMutation.error ? <p role="alert">{String(createMutation.error)}</p> : null}
+        </div>
       </main>
     )
   }
@@ -279,19 +288,49 @@ function SemanticIdentityWorkbenchInner({
     availableRuns.length > 1 ||
     (availableRuns.length >= 1 && currentRunMissingFromList) ||
     Boolean(selectedRunId)
+  const allClusters = [...artifact.proposition_clusters, ...artifact.concept_clusters]
+  const exactClusterCount = allClusters.filter((c) => c.identity_level === 'EXACT_IDENTITY').length
+  const reviewedCount = candidates.reduce((acc, c) => acc + c.reviews.length, 0)
   return (
-    <main className="semantic-identity-workbench">
-      <header>
-        <div>
-          <span>DOM-01 · {artifact.run.configuration.analysis_version as string}</span>
-          <h1>Идентичность понятий и пропозиций</h1>
-          <p>
-            Exact и reviewed grouping отделены от provisional similarity; human review сам по себе
-            не повышает научную валидность.
+    <main className="semantic-identity-workbench hx-method-page">
+      <MethodPageHeader
+        title="Идентичность понятий и пропозиций"
+        lead="Об одном ли говорят две реплики. Exact и reviewed grouping отделены от provisional similarity; human review сам по себе не повышает научную валидность."
+        statusBadge={
+          <span className="hx-chip">
+            DOM-01 · {artifact.run.configuration.analysis_version as string}
+          </span>
+        }
+        actions={<MethodTip tip="semanticIdentity" />}
+      />
+
+      <div className="hx-method-body">
+        <section className="hx-fig" aria-label="Три ступени группировки">
+          <header className="hx-fig-head">
+            <h3>Три ступени, и только две из них объединяют</h3>
+          </header>
+          <div className="hx-identity-funnel">
+            <div className="hx-funnel-step solid">
+              <b>Точное совпадение</b>
+              <span className="hx-funnel-num">{exactClusterCount.toLocaleString('ru-RU')} кластеров</span>
+              <p>Один и тот же нормализованный текст (EXACT_IDENTITY)</p>
+            </div>
+            <div className="hx-funnel-step solid">
+              <b>Проверено человеком</b>
+              <span className="hx-funnel-num">{reviewedCount.toLocaleString('ru-RU')} решений</span>
+              <p>Подтверждённая связь с явным типом (REVIEWED_SEMANTIC_IDENTITY)</p>
+            </div>
+            <div className="hx-funnel-step dashed">
+              <b>Похоже — не объединяет</b>
+              <span className="hx-funnel-num">{candidates.length.toLocaleString('ru-RU')} пар ждут</span>
+              <p>Числовая близость, не передаётся по цепочке (PROVISIONAL)</p>
+            </div>
+          </div>
+          <p className="hx-cap">
+            Если А похоже на Б, а Б на В, это не значит, что А похоже на В. Поэтому пары не
+            склеиваются в группы автоматически.
           </p>
-        </div>
-        <MethodTip tip="semanticIdentity" />
-      </header>
+        </section>
 
       <section className="semantic-identity-contract" aria-label="Identity contract">
         <strong>Identity boundary</strong>
@@ -400,6 +439,13 @@ function SemanticIdentityWorkbenchInner({
                 ] as const).map(([name, signal]) => (
                   <div key={name}>
                     <span>{name}</span>
+                    {signal.raw_similarity === null ? (
+                      <span className="hx-sig-track hatched" aria-hidden="true" />
+                    ) : (
+                      <span className="hx-sig-track" aria-hidden="true">
+                        <i style={{ width: `${Math.max(2, Math.min(100, signal.raw_similarity * 100))}%` }} />
+                      </span>
+                    )}
                     <strong>{signal.status}</strong>
                     <small>
                       {signal.raw_similarity === null ? signal.reason : signal.raw_similarity.toFixed(3)}
@@ -753,6 +799,7 @@ function SemanticIdentityWorkbenchInner({
       </section>
 
       <ArtifactDetails value={artifact} />
+      </div>
     </main>
   )
 }

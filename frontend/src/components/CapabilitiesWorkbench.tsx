@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react'
 
 import { fetchCapabilities } from '../api/client'
 import type { CapabilityRecord } from '../api/types'
+import { MethodPageHeader } from './charts/MethodChrome'
 import { CollectionPagination } from './CollectionPagination'
 import { MethodTip } from './MethodTip'
 import { MetricTip } from './MetricTip'
@@ -86,22 +87,55 @@ export function CapabilitiesWorkbench({
   const historicalCount = denominators.active_capability_children.historical_stage_records
 
   return (
-    <main className="capabilities-workbench" aria-label="Канонический реестр возможностей">
-      <header className="capabilities-header">
-        <div>
-          <span className="capabilities-eyebrow">
-            <ShieldCheck size={14} aria-hidden="true" /> GOV-01 · CLOSE-01 · {data.projection_version}
+    <main className="capabilities-workbench hx-method-page" aria-label="Канонический реестр возможностей">
+      <MethodPageHeader
+        title="Реестр возможностей и научной зрелости"
+        crumb="Возможности"
+        lead="Статус реализации и прохождение тестов отделены от научной валидации и повышения метода. Охват областей NLP-01…NLP-22 показывает широту архитектуры, а не знаменатель завершения обязательств."
+        statusBadge={
+          <span className="hx-chip">
+            <ShieldCheck size={13} aria-hidden="true" /> GOV-01 · CLOSE-01 · {data.projection_version}
           </span>
-          <h1 className="method-heading">
-            Реестр возможностей и научной зрелости <MethodTip tip="capabilityInventory" />
-          </h1>
-          <p className="capabilities-subtitle">
-            Статус реализации и прохождение тестов отделены от научной валидации и повышения
-            метода. Охват областей NLP-01…NLP-22 показывает широту архитектуры, а не знаменатель
-            завершения обязательств.
-          </p>
-        </div>
-      </header>
+        }
+        actions={<MethodTip tip="capabilityInventory" />}
+      />
+
+      <div className="hx-method-body">
+        <section className="hx-fig" aria-label="Визуальная сводка научной зрелости">
+          <header className="hx-fig-head">
+            <h3>
+              Реализация ≠ валидация: из {denominators.scientific_maturity.total_current_children}{' '}
+              активных методов повышено {denominators.scientific_maturity.promoted}
+            </h3>
+            <p className="hx-fig-sub">
+              Каждый квадрат — текущая дочерняя запись реестра. Зелёный/бирюзовый — прошла эталонную
+              оценку; полый — без независимой оценки; ноль повышенных (PROMOTED).
+            </p>
+          </header>
+          <div className="hx-units md" aria-hidden="true">
+            {Array.from({ length: denominators.scientific_maturity.validated }).map((_, i) => (
+              <i key={`val-${i}`} className="hx-u-pro" />
+            ))}
+            {Array.from({ length: denominators.scientific_maturity.reference_evaluated }).map((_, i) => (
+              <i key={`ref-${i}`} className="hx-u-accent" />
+            ))}
+            {Array.from({ length: denominators.scientific_maturity.unevaluated }).map((_, i) => (
+              <i key={`unev-${i}`} className="hx-u-hollow" />
+            ))}
+          </div>
+          <div className="hx-legend-key">
+            <span>
+              <i className="hx-mk pro" /> VALIDATED: {denominators.scientific_maturity.validated}
+            </span>
+            <span>
+              <i className="hx-mk accent" /> REFERENCE_EVALUATED:{' '}
+              {denominators.scientific_maturity.reference_evaluated}
+            </span>
+            <span>
+              <i className="hx-mk hollow" /> UNEVALUATED: {denominators.scientific_maturity.unevaluated}
+            </span>
+          </div>
+        </section>
 
       <section className="capabilities-denominators" aria-label="Явные знаменатели реестра">
         <article className="capability-stat-card">
@@ -418,6 +452,7 @@ export function CapabilitiesWorkbench({
         </summary>
         <pre>{JSON.stringify(data, null, 2)}</pre>
       </details>
+      </div>
     </main>
   )
 }
