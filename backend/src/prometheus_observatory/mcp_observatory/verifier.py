@@ -910,7 +910,9 @@ def verify_draft_against_skeleton(
                             if raw_s[idx_c] not in ".!?":
                                 continue
                             if idx_c == bm.end() - 1 and re.match(
-                                rf"^(?:[^\w\r\n]|_)*?{hspace_cls}(?:[^\w\r\n—–-]|_)*[А-ЯЁA-Z]",
+                                rf"^[*_`~)\]}}»”'’\"]*"
+                                rf"(?:{hspace_cls}+[\u2600-\u27bf\U0001f000-\U0001faff\ufe0f\u200d]+)*"
+                                rf"{hspace_cls}+[*_`~]*[А-ЯЁA-Z]",
                                 raw_s[bm.end() :],
                             ):
                                 trailing_name_punct_ends.add(idx_c)

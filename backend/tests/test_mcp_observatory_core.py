@@ -2321,6 +2321,38 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
                         session=None,
                     )
                     assert rep_r32_l.passed is False, f"Expected R32-1 left FAIL: {dec_dk}"
+                # R33-1: mid-sentence appositives, parentheticals, dashes, and separators after
+                # a trailing-period name MUST NOT split the left attribution window (wrong-speaker
+                # AND unresolved-sender quotes MUST ALL FAIL)!
+                for r33_left_prefix in (
+                    "Дима К., Москва, писал: ",
+                    "Дима К. (Москва) писал: ",
+                    "Дима К. (PM): ",
+                    "Дима К., PM, писал: ",
+                    "Дима К. [PM] писал: ",
+                    f"Дима К. [{m_other_s.alias}] писал: ",
+                    "**Дима К.** (CTO): ",
+                    "Дима К. — Москва — писал: ",
+                    "Дима К. — PM проекта: ",
+                    "Дима К. – Product lead: ",
+                    "Дима К. / PM писал: ",
+                    "Дима К. & Co писали: ",
+                    "Дима К. #Работа писал: ",
+                ):
+                    rep_r33_w = verify_draft_against_skeleton(
+                        f"{r33_left_prefix}«{m_anna_s.excerpt}»",
+                        sk_wrong,
+                        r30_st,
+                        session=None,
+                    )
+                    assert rep_r33_w.passed is False, f"R33-1 wrong FAIL: {r33_left_prefix}"
+                    rep_r33_u = verify_draft_against_skeleton(
+                        f"{r33_left_prefix}«{m_unres_s.excerpt}»",
+                        sk_unres,
+                        r30_st,
+                        session=None,
+                    )
+                    assert rep_r33_u.passed is False, f"R33-1 unres FAIL: {r33_left_prefix}"
 
         # R25-3 & R25-5 & R26-3: Step 4a Markdown split & emphasized Manski/trend-denial guards!
         r25_num_skel = FactSkeleton(
