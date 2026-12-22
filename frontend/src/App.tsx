@@ -1893,6 +1893,8 @@ function AppWorkspace() {
             onPinEvidence={handlePinEvidence}
             basketItems={evidenceBasket}
             onRemoveBasketItems={handleRemoveBasketItems}
+            messages={messages}
+            onOpenMessage={openEvidence}
           />
         ) : activeNav === 'Отношения' ? (
           <RelationshipAtlasView
@@ -1901,6 +1903,7 @@ function AppWorkspace() {
             selectedPairKey={selectedPairKey}
             topicThreadKey={selectedPairTopic}
             lens={selectedLens}
+            hasWorkspaceMessages={messages.length > 0}
             onSelectPair={(pairKey) => {
               setSelectedPairKey(pairKey)
               setSelectedPairTopic('')

@@ -14,7 +14,11 @@ import type {
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
 import { SharedInterpretationCard } from './SharedInterpretationCard'
-import { BilateralWings, ExchangeLadderSvg } from './ui/InfographicCharts'
+import {
+  ChronologicalLadderSvg,
+  DyadMatrixHeatmap,
+  PairIsotypeSummary,
+} from './ui/PairsVisuals'
 
 const LENS_LABELS: Record<InterpretationLens, string> = {
   intellectual: 'Интеллектуальная',
@@ -67,6 +71,7 @@ type RelationshipAtlasViewProps = {
     corpusId: string,
     items: Array<{ snapshotId: string; messageId: string; revisionId: string }>,
   ) => void
+  hasWorkspaceMessages?: boolean
 }
 
 export function RelationshipAtlasView({
@@ -83,6 +88,7 @@ export function RelationshipAtlasView({
   onOpenSavedInvestigation,
   basketItems = [],
   onRemoveBasketItems,
+  hasWorkspaceMessages = false,
 }: RelationshipAtlasViewProps) {
   const queryClient = useQueryClient()
   const [pairFilter, setPairFilter] = useState('')
@@ -216,6 +222,122 @@ export function RelationshipAtlasView({
           </div>
         ) : null}
 
+        {pairs.length > 3 ? (
+          <div className="sidebar-filter-box">
+            <Search aria-hidden="true" size={14} />
+            <input
+              type="search"
+              aria-label="Фильтр пар"
+              placeholder="Имя одного из двоих"
+              value={pairFilter}
+              onChange={(e) => setPairFilter(e.target.value)}
+            />
+            {pairFilter ? (
+              <button
+                type="button"
+                className="plain-icon"
+                aria-label="Очистить фильтр пар"
+                onClick={() => setPairFilter('')}
+              >
+                <X aria-hidden="true" size={13} />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {!pairFilter ? (
+          <DyadMatrixHeatmap
+            participants={participants}
+            pairs={pairs}
+            selectedPairKey={effectivePairKey}
+            onSelectPair={onSelectPair}
+          />
+        ) : null}
+
+        {pairs.length === 0 && !listQuery.isLoading && !listQuery.isError ? (
+          <p className="muted-note">
+            В выбранном снимке пока нет активных направленных пар. Выберите двух участников ниже
+            или загрузите переписку.
+          </p>
+        ) : filteredPairs.length === 0 ? (
+          <p className="muted-note">Пары по запросу «{pairFilter}» не найдены.</p>
+        ) : (
+          <>
+            <div
+              className="participant-selector-list"
+              role="listbox"
+              aria-label="Выбор пары участников"
+            >
+              {(pairFilter ? filteredPairs : filteredPairs.slice(0, 9)).map((pair) => (
+                <button
+                  key={pair.pair_key}
+                  type="button"
+                  role="option"
+                  aria-selected={pair.pair_key === effectivePairKey}
+                  className={
+                    pair.pair_key === effectivePairKey
+                      ? 'participant-pick-btn active'
+                      : 'participant-pick-btn'
+                  }
+                  onClick={() => onSelectPair(pair.pair_key)}
+                >
+                  <span className="pair-pick-meta hx-pair-row">
+                    <span className="hx-pair-row-top">
+                      <strong>
+                        {pair.participant_a.display_name}
+                        {(pair.participant_a.linked_accounts_count ?? 0) > 0
+                          ? ` (+${pair.participant_a.linked_accounts_count})`
+                          : ''}{' '}
+                        ↔ {pair.participant_b.display_name}
+                        {(pair.participant_b.linked_accounts_count ?? 0) > 0
+                          ? ` (+${pair.participant_b.linked_accounts_count})`
+                          : ''}
+                      </strong>
+                      <span className="hx-pair-row-counts">
+                        {pair.a_to_b_replies} / {pair.b_to_a_replies}
+                      </span>
+                    </span>
+                    {pair.live_claim_count > 0 ? (
+                      <span className="muted-note">выводов: {pair.live_claim_count}</span>
+                    ) : null}
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            {!pairFilter && filteredPairs.length > 9 ? (
+              <details className="hx-more-pairs">
+                <summary>Ещё {filteredPairs.length - 9} пар</summary>
+                <div className="participant-selector-list">
+                  {filteredPairs.slice(9).map((pair) => (
+                    <button
+                      key={pair.pair_key}
+                      type="button"
+                      className={
+                        pair.pair_key === effectivePairKey
+                          ? 'participant-pick-btn active'
+                          : 'participant-pick-btn'
+                      }
+                      onClick={() => onSelectPair(pair.pair_key)}
+                    >
+                      <span className="pair-pick-meta hx-pair-row">
+                        <span className="hx-pair-row-top">
+                          <strong>
+                            {pair.participant_a.display_name} ↔ {pair.participant_b.display_name}
+                          </strong>
+                          <span className="hx-pair-row-counts">
+                            {pair.a_to_b_replies} / {pair.b_to_a_replies}
+                          </span>
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </details>
+            ) : null}
+          </>
+        )}
+
         {participants.length >= 2 ? (
           <div className="manual-pair-picker" aria-label="Выбрать любую пару вручную">
             <span className="panel-kicker">ЛЮБАЯ ПАРА (ВКЛ. 0 ОТВЕТОВ)</span>
@@ -255,76 +377,6 @@ export function RelationshipAtlasView({
             </button>
           </div>
         ) : null}
-
-        {pairs.length > 8 ? (
-          <div className="sidebar-filter-box">
-            <Search aria-hidden="true" size={14} />
-            <input
-              type="search"
-              aria-label="Фильтр пар"
-              placeholder="Поиск пары…"
-              value={pairFilter}
-              onChange={(e) => setPairFilter(e.target.value)}
-            />
-            {pairFilter ? (
-              <button
-                type="button"
-                className="plain-icon"
-                aria-label="Очистить фильтр пар"
-                onClick={() => setPairFilter('')}
-              >
-                <X aria-hidden="true" size={13} />
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-
-        {pairs.length === 0 && !listQuery.isLoading && !listQuery.isError ? (
-          <p className="muted-note">
-            В выбранном снимке пока нет активных направленных пар. Выберите двух участников выше
-            или загрузите переписку.
-          </p>
-        ) : filteredPairs.length === 0 ? (
-          <p className="muted-note">Пары по запросу «{pairFilter}» не найдены.</p>
-        ) : (
-          <div
-            className="participant-selector-list"
-            role="listbox"
-            aria-label="Выбор пары участников"
-          >
-            {filteredPairs.map((pair) => (
-              <button
-                key={pair.pair_key}
-                type="button"
-                role="option"
-                aria-selected={pair.pair_key === effectivePairKey}
-                className={
-                  pair.pair_key === effectivePairKey
-                    ? 'participant-pick-btn active'
-                    : 'participant-pick-btn'
-                }
-                onClick={() => onSelectPair(pair.pair_key)}
-              >
-                <span className="pair-pick-meta">
-                  <strong>
-                    {pair.participant_a.display_name}
-                    {(pair.participant_a.linked_accounts_count ?? 0) > 0
-                      ? ` (+${pair.participant_a.linked_accounts_count})`
-                      : ''}{' '}
-                    ↔ {pair.participant_b.display_name}
-                    {(pair.participant_b.linked_accounts_count ?? 0) > 0
-                      ? ` (+${pair.participant_b.linked_accounts_count})`
-                      : ''}
-                  </strong>
-                  <span className="muted-note">
-                    {pair.a_to_b_replies}→ / ←{pair.b_to_a_replies} отв.
-                    {pair.live_claim_count > 0 ? ` · выводов: ${pair.live_claim_count}` : ''}
-                  </span>
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
       </div>
 
       <div className="investigations-main-col">
@@ -461,57 +513,16 @@ export function RelationshipAtlasView({
               {atlas.availability_note}
             </div>
 
-            <ExchangeLadderSvg
-              nameA={atlas.participant_a.display_name}
-              nameB={atlas.participant_b.display_name}
-              aToB={atlas.engagement.a_to_b_replies}
-              bToA={atlas.engagement.b_to_a_replies}
-              agreeCount={
-                atlas.expressed_alignment.status === 'unavailable'
-                  ? null
-                  : atlas.expressed_alignment.agreeing_count
-              }
-              disagreeCount={
-                atlas.expressed_alignment.status === 'unavailable'
-                  ? null
-                  : atlas.expressed_alignment.disagreeing_count
-              }
-              repairCount={
-                atlas.expressed_alignment.status === 'unavailable'
-                  ? null
-                  : atlas.expressed_alignment.uncertain_or_repair_count
-              }
-            />
-
-            <BilateralWings
-              leftHeading={`${atlas.participant_a.display_name} → ${atlas.participant_b.display_name}`}
-              rightHeading={`${atlas.participant_b.display_name} → ${atlas.participant_a.display_name}`}
-              ariaLabel="Симметрия направленного взаимодействия пары"
-              rows={[
-                {
-                  label: 'Ответы',
-                  leftValue: atlas.engagement.a_to_b_replies,
-                  leftText: String(atlas.engagement.a_to_b_replies),
-                  rightValue: atlas.engagement.b_to_a_replies,
-                  rightText: String(atlas.engagement.b_to_a_replies),
-                },
-                {
-                  label: 'Инициации',
-                  leftValue: atlas.engagement.a_initiations,
-                  leftText: String(atlas.engagement.a_initiations),
-                  rightValue: atlas.engagement.b_initiations,
-                  rightText: String(atlas.engagement.b_initiations),
-                },
-                {
-                  label: 'Доля всех ответов',
-                  leftValue: atlas.baseline.a_share_directed_to_b ?? 0,
-                  leftText: formatShare(atlas.baseline.a_share_directed_to_b),
-                  rightValue: atlas.baseline.b_share_directed_to_a ?? 0,
-                  rightText: formatShare(atlas.baseline.b_share_directed_to_a),
-                  maxValue: 1,
-                },
-              ]}
-            />
+            <div className="hx-pairs-hero-grid">
+              <ChronologicalLadderSvg
+                corpusId={corpusId}
+                atlas={atlas}
+                topicThreadKey={topicThreadKey}
+                hasWorkspaceMessages={hasWorkspaceMessages}
+                onOpenSourceAnchor={onOpenSourceAnchor}
+              />
+              <PairIsotypeSummary atlas={atlas} />
+            </div>
 
             <div className="atlas-dimensions-grid">
               <section className="atlas-card" aria-label="Вовлечённость и направленность">

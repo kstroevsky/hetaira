@@ -21,6 +21,7 @@ import {
 import type {
   EvidenceBasketItem,
   InterpretationLens,
+  MessageItem,
   SavedInvestigationRead,
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
@@ -200,6 +201,8 @@ type PeopleInvestigationsViewProps = {
     corpusId: string,
     items: Array<{ snapshotId: string; messageId: string; revisionId: string }>,
   ) => void
+  messages?: MessageItem[]
+  onOpenMessage?: (messageId: string) => void
 }
 
 export function PeopleInvestigationsView({
@@ -215,6 +218,8 @@ export function PeopleInvestigationsView({
   onPinEvidence,
   basketItems = [],
   onRemoveBasketItems,
+  messages,
+  onOpenMessage,
 }: PeopleInvestigationsViewProps) {
   // Fetch participant roster first (or all participant placements)
   const rosterQuery = useQuery({
@@ -263,6 +268,17 @@ export function PeopleInvestigationsView({
   const selectedParticipant = participants.find((p) => p.id === effectiveSubjectId)
   const data = claimsQuery.data
 
+  const messageCountsBySender = useMemo(() => {
+    const counts = new Map<string, number>()
+    if (!messages) return counts
+    for (const m of messages) {
+      if (m.sender_id) {
+        counts.set(m.sender_id, (counts.get(m.sender_id) ?? 0) + 1)
+      }
+    }
+    return counts
+  }, [messages])
+
   return (
     <main className="investigations-page" aria-label="Портреты участников и связанные выводы">
       <div className="investigations-sidebar-col">
@@ -270,13 +286,13 @@ export function PeopleInvestigationsView({
           <Users aria-hidden="true" size={16} />
           <h2>Участники ({participants.length})</h2>
         </div>
-        {participants.length > 8 ? (
+        {participants.length > 3 ? (
           <div className="sidebar-filter-box">
             <Search aria-hidden="true" size={14} />
             <input
               type="search"
               aria-label="Фильтр участников"
-              placeholder="Поиск участника…"
+              placeholder="Имя участника"
               value={participantFilter}
               onChange={(e) => setParticipantFilter(e.target.value)}
             />
@@ -298,21 +314,29 @@ export function PeopleInvestigationsView({
           <p className="muted-note">Никто не найден по запросу «{participantFilter}».</p>
         ) : (
           <div className="participant-selector-list" role="listbox" aria-label="Выбор участника">
-            {filteredParticipants.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                role="option"
-                aria-selected={p.id === effectiveSubjectId}
-                className={
-                  p.id === effectiveSubjectId ? 'participant-pick-btn active' : 'participant-pick-btn'
-                }
-                onClick={() => onSelectSubject(p.id)}
-              >
-                <span className="avatar-badge">{p.initials}</span>
-                <span className="participant-pick-name">{p.display_name}</span>
-              </button>
-            ))}
+            {filteredParticipants.map((p) => {
+              const msgCount = messageCountsBySender.get(p.id)
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  role="option"
+                  aria-selected={p.id === effectiveSubjectId}
+                  className={
+                    p.id === effectiveSubjectId ? 'participant-pick-btn active' : 'participant-pick-btn'
+                  }
+                  onClick={() => onSelectSubject(p.id)}
+                >
+                  <span className="avatar-badge">{p.initials}</span>
+                  <span className="participant-pick-name">{p.display_name}</span>
+                  {msgCount !== undefined ? (
+                    <span className="hx-pick-count" aria-hidden="true">
+                      {msgCount}
+                    </span>
+                  ) : null}
+                </button>
+              )
+            })}
           </div>
         )}
       </div>
@@ -383,6 +407,8 @@ export function PeopleInvestigationsView({
             onOpenSourceAnchor={onOpenSourceAnchor}
             onNavigatePlacement={onNavigatePlacement}
             onPinEvidence={onPinEvidence}
+            messages={messages}
+            onOpenMessage={onOpenMessage}
           />
         ) : null}
 

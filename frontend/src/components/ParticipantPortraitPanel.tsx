@@ -20,6 +20,7 @@ import {
 import type {
   EvidenceBasketItem,
   InterpretationLens,
+  MessageItem,
   ParticipantIdentityCorrectionResult,
   ParticipantSliceDimension,
   ParticipantSliceSummary,
@@ -27,7 +28,11 @@ import type {
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
 import { ParticipantAccountLinksCard } from './ParticipantAccountLinksCard'
-import { BilateralWings } from './ui/InfographicCharts'
+import {
+  MeanTickComparison,
+  ParticipantScoreSvg,
+  PartnerReplyWings,
+} from './ui/ParticipantScoreSvg'
 
 type ParticipantPortraitPanelProps = {
   corpusId: string
@@ -41,6 +46,8 @@ type ParticipantPortraitPanelProps = {
     lens: InterpretationLens | '',
   ) => void
   onPinEvidence?: (item: EvidenceBasketItem) => void
+  messages?: MessageItem[]
+  onOpenMessage?: (messageId: string) => void
 }
 
 const DIMENSION_LABELS: Record<ParticipantSliceDimension, string> = {
@@ -202,6 +209,8 @@ export function ParticipantPortraitPanel({
   onOpenSourceAnchor,
   onNavigatePlacement,
   onPinEvidence,
+  messages,
+  onOpenMessage,
 }: ParticipantPortraitPanelProps) {
   const queryClient = useQueryClient()
   const scopeKey = `${corpusId}:${participantId}`
@@ -604,42 +613,85 @@ export function ParticipantPortraitPanel({
         </form>
       ) : null}
 
-      {/* Visual Comparison vs Group Baseline */}
-      <BilateralWings
-        leftHeading={data.participant.display_name}
-        rightHeading="База остальных"
-        ariaLabel="Сравнение профиля участника с остальной группой"
-        rows={[
-          {
-            label: 'Вопросы',
-            leftValue: out.question_rate ?? 0,
-            leftText: fmtPct(out.question_rate),
-            rightValue: out.group_baseline.available ? (out.group_baseline.question_rate ?? 0) : 0,
-            rightText: out.group_baseline.available ? fmtPct(out.group_baseline.question_rate) : '—',
-            maxValue: 1,
-          },
-          {
-            label: 'Развёрнутые (≥60)',
-            leftValue: out.substantive_rate ?? 0,
-            leftText: fmtPct(out.substantive_rate),
-            rightValue: out.group_baseline.available ? (out.group_baseline.substantive_rate ?? 0) : 0,
-            rightText: out.group_baseline.available ? fmtPct(out.group_baseline.substantive_rate) : '—',
-            maxValue: 1,
-          },
-          {
-            label: 'Доля с откликом',
-            leftValue: inc.incoming_reply_rate_confirmed ?? 0,
-            leftUpperValue:
-              inc.unresolved_outcome_messages > 0
-                ? (inc.incoming_reply_rate_upper_bound ?? undefined)
-                : undefined,
-            leftText: fmtPct(inc.incoming_reply_rate_confirmed),
-            rightValue: inc.group_baseline_reply_rate_confirmed ?? 0,
-            rightText: fmtPct(inc.group_baseline_reply_rate_confirmed),
-            maxValue: 1,
-          },
-        ]}
+      {/* 1:1 Participant Swimlane Reply-Score SVG */}
+      <ParticipantScoreSvg
+        corpusId={corpusId}
+        snapshotId={data.snapshot_id}
+        participantId={participantId}
+        participantName={data.participant.display_name}
+        messages={messages}
+        topPartners={data.top_partners}
+        onOpenMessage={onOpenMessage}
       />
+
+      {/* 1:1 Two-column Mean-Tick Comparison + Partner Bilateral Wings */}
+      <div className="hx-people-grid-2">
+        <MeanTickComparison
+          title={
+            inc.incoming_reply_rate_confirmed !== null &&
+            inc.group_baseline_reply_rate_confirmed !== null &&
+            inc.incoming_reply_rate_confirmed > inc.group_baseline_reply_rate_confirmed + 0.02
+              ? 'Получает ответ чаще среднего'
+              : inc.incoming_reply_rate_confirmed !== null &&
+                  inc.group_baseline_reply_rate_confirmed !== null &&
+                  inc.incoming_reply_rate_confirmed < inc.group_baseline_reply_rate_confirmed - 0.02
+                ? 'Получает ответ реже остальных'
+                : 'Профиль относительно остальных'
+          }
+          subtitle="Черта — среднее по остальным участникам."
+          rows={[
+            {
+              label: 'Реплики с откликом',
+              valueLowPct: (inc.incoming_reply_rate_confirmed ?? 0) * 100,
+              valueHighPct:
+                inc.unresolved_outcome_messages > 0 && inc.incoming_reply_rate_upper_bound !== null
+                  ? inc.incoming_reply_rate_upper_bound * 100
+                  : (inc.incoming_reply_rate_confirmed ?? 0) * 100,
+              baselinePct:
+                inc.group_baseline_reply_rate_confirmed !== null
+                  ? inc.group_baseline_reply_rate_confirmed * 100
+                  : null,
+              countText:
+                inc.unresolved_outcome_messages > 0
+                  ? `${Math.round((inc.incoming_reply_rate_confirmed ?? 0) * inc.eligible_messages_for_reply_rate)}–${Math.round((inc.incoming_reply_rate_upper_bound ?? inc.incoming_reply_rate_confirmed ?? 0) * inc.eligible_messages_for_reply_rate)} из ${inc.eligible_messages_for_reply_rate}`
+                  : `${Math.round((inc.incoming_reply_rate_confirmed ?? 0) * inc.eligible_messages_for_reply_rate)} из ${inc.eligible_messages_for_reply_rate}`,
+            },
+            {
+              label: 'Вопросы',
+              valueLowPct: (out.question_rate ?? 0) * 100,
+              valueHighPct: (out.question_rate ?? 0) * 100,
+              baselinePct:
+                out.group_baseline.available && out.group_baseline.question_rate !== null
+                  ? out.group_baseline.question_rate * 100
+                  : null,
+              countText: `${out.questions_asked} из ${out.messages_sent}`,
+            },
+            {
+              label: 'Развёрнутые реплики',
+              sublabel: 'от 60 символов',
+              valueLowPct: (out.substantive_rate ?? 0) * 100,
+              valueHighPct: (out.substantive_rate ?? 0) * 100,
+              baselinePct:
+                out.group_baseline.available && out.group_baseline.substantive_rate !== null
+                  ? out.group_baseline.substantive_rate * 100
+                  : null,
+              countText: `${out.substantive_messages_count} из ${out.messages_sent}`,
+            },
+          ]}
+          footnote={`Ответов ${out.explicit_replies_sent}, начатых разговоров ${out.unsolicited_or_opening_messages}. Медиана длины ${out.median_message_chars !== null ? `${out.median_message_chars} символов` : '—'}.`}
+        />
+
+        <PartnerReplyWings
+          participantName={data.participant.display_name}
+          partners={data.top_partners}
+          onSelectPair={(pairKey) => onNavigatePlacement('pair', pairKey, lens)}
+          footnote={
+            align.available
+              ? `Реакции на реплики: согласие ${align.agreeing_count}, несогласие ${align.disagreeing_count}, уточнение ${align.uncertain_or_repair_count}.`
+              : 'Метки согласия и несогласия ещё не рассчитаны (ответ не означает согласия).'
+          }
+        />
+      </div>
 
       {/* Two-Direction Profile */}
       <div className="portrait-two-col">
