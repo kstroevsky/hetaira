@@ -543,6 +543,14 @@ export function GroupPortraitPanel({
                         >
                           {row.display_name}
                         </button>
+                        {(row.linked_accounts_count ?? 0) > 0 ? (
+                          <span
+                            className="linked-account-mini-badge"
+                            title={`Отмечено связанных аккаунтов: ${row.linked_accounts_count}`}
+                          >
+                            <Link2 aria-hidden="true" size={10} /> +{row.linked_accounts_count} акк.
+                          </span>
+                        ) : null}
                       </td>
                       <td className="num-cell">{fmtInt(row.messages_sent)}</td>
                       <td className="num-cell">{fmtInt(row.questions_asked)}</td>

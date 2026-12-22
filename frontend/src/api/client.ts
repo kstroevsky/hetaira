@@ -1551,7 +1551,12 @@ export async function fetchGroupPortrait(
 export async function fetchParticipantPortrait(
   corpusId: string,
   participantId: string,
-  options?: { snapshotId?: string; lens?: string; censorWindowHours?: number },
+  options?: {
+    snapshotId?: string
+    lens?: string
+    censorWindowHours?: number
+    includeLinkedAccounts?: boolean
+  },
   signal?: AbortSignal,
 ): Promise<ParticipantPortraitResponse | null> {
   const qs = new URLSearchParams()
@@ -1559,6 +1564,9 @@ export async function fetchParticipantPortrait(
   if (options?.lens) qs.set('lens', options.lens)
   if (options?.censorWindowHours !== undefined) {
     qs.set('censor_window_hours', String(options.censorWindowHours))
+  }
+  if (options?.includeLinkedAccounts) {
+    qs.set('include_linked_accounts', 'true')
   }
   const suffix = qs.toString() ? `?${qs.toString()}` : ''
   const response = await fetch(

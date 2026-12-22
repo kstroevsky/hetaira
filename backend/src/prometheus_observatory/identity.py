@@ -37,6 +37,40 @@ from .selectors import resolve_corpus_snapshot
 
 VALID_ACCOUNT_LINK_KINDS = frozenset({"same_person_confirmed", "same_person_suspected"})
 
+
+def active_linked_clusters(session: Session, corpus_id: str) -> dict[str, set[str]]:
+    """Return participant_id -> connected-component set of active same-person linked accounts."""
+    rows = session.execute(
+        select(
+            ParticipantAccountLink.participant_a_id,
+            ParticipantAccountLink.participant_b_id,
+        ).where(
+            ParticipantAccountLink.corpus_id == corpus_id,
+            ParticipantAccountLink.status == "active",
+        )
+    ).all()
+    if not rows:
+        return {}
+    adj: dict[str, set[str]] = {}
+    for pa, pb in rows:
+        adj.setdefault(pa, set()).add(pb)
+        adj.setdefault(pb, set()).add(pa)
+    clusters: dict[str, set[str]] = {}
+    for node in adj:
+        if node in clusters:
+            continue
+        comp: set[str] = {node}
+        q: deque[str] = deque([node])
+        while q:
+            curr = q.popleft()
+            for nxt in adj.get(curr, ()):
+                if nxt not in comp:
+                    comp.add(nxt)
+                    q.append(nxt)
+        for member in comp:
+            clusters[member] = comp
+    return clusters
+
 _PLACEHOLDER_SENDER_NAMES = frozenset(
     {
         "deleted account",

@@ -29,6 +29,7 @@ from .atlas import (
     AtlasService,
     canonical_pair_key,
 )
+from .identity import active_linked_clusters
 from .investigations import (
     VALID_LENSES,
     InvestigationNotFoundError,
@@ -539,15 +540,20 @@ class PortraitService:
     def _resolved_other_reply_count(
         self,
         msg_id: str,
-        author_id: str | None,
+        author_id: str | set[str] | None,
         ctx: dict[str, Any],
     ) -> int:
         """Count only explicit replies from OTHER resolved participants in this snapshot."""
         msg_map = ctx["msg_map"]
+        excluded: set[str] = (
+            author_id
+            if isinstance(author_id, set)
+            else ({author_id} if author_id is not None else set())
+        )
         count = 0
         for rid in ctx["incoming_by_msg"].get(msg_id, set()):
             r_part = msg_map[rid][2]
-            if r_part is not None and r_part.id != author_id:
+            if r_part is not None and r_part.id not in excluded:
                 count += 1
         return count
 
@@ -997,15 +1003,19 @@ class PortraitService:
                 p_stats[tgt_part.id]["replies_received"] += 1
                 p_stats[tgt_part.id]["partners"].add(src_part.id)
 
+        linked_clusters = active_linked_clusters(self.session, corpus_id)
         participant_rows: list[dict[str, Any]] = []
         for st in p_stats.values():
             if st["messages_sent"] == 0 and st["replies_received"] == 0:
                 continue
+            pid = st["participant_id"]
+            linked_count = max(len(linked_clusters.get(pid, {pid})) - 1, 0)
             participant_rows.append(
                 {
-                    "participant_id": st["participant_id"],
+                    "participant_id": pid,
                     "display_name": st["display_name"],
                     "initials": st["initials"],
+                    "linked_accounts_count": linked_count,
                     "messages_sent": st["messages_sent"],
                     "questions_asked": st["questions_asked"],
                     "replies_sent": st["replies_sent"],
@@ -1542,6 +1552,7 @@ class PortraitService:
         snapshot_id: str | None = None,
         lens: str | None = None,
         censor_window_hours: float = 24.0,
+        include_linked_accounts: bool = False,
     ) -> dict[str, Any]:
         censor_hours = _validate_censor_window(censor_window_hours)
         if lens is not None and lens not in VALID_LENSES:
@@ -1557,11 +1568,33 @@ class PortraitService:
         outgoing_by_msg = ctx["outgoing_by_msg"]
         outcomes = ctx["reply_outcome_by_msg"]
 
+        linked_clusters = active_linked_clusters(self.session, corpus_id)
+        cluster_ids = linked_clusters.get(participant.id, {participant.id})
+        linked_accounts_count = max(len(cluster_ids) - 1, 0)
+        using_cluster = bool(include_linked_accounts and linked_accounts_count > 0)
+        target_ids = cluster_ids if using_cluster else {participant.id}
+        part_by_id = ctx["part_by_id"]
+        included_accounts = [
+            {
+                "id": pid,
+                "display_name": (
+                    part_by_id[pid].display_name if pid in part_by_id else participant.display_name
+                ),
+            }
+            for pid in sorted(
+                target_ids,
+                key=lambda x: (
+                    x != participant.id,
+                    (part_by_id[x].display_name if x in part_by_id else "").casefold(),
+                ),
+            )
+        ]
+
         resolved_ids = [mid for mid in ordered_ids if msg_map[mid][2] is not None]
         unresolved_count = len(ordered_ids) - len(resolved_ids)
-        person_ids = [mid for mid in resolved_ids if msg_map[mid][2].id == participant.id]
+        person_ids = [mid for mid in resolved_ids if msg_map[mid][2].id in target_ids]
         person_set = set(person_ids)
-        other_resolved_ids = [mid for mid in resolved_ids if msg_map[mid][2].id != participant.id]
+        other_resolved_ids = [mid for mid in resolved_ids if msg_map[mid][2].id not in target_ids]
 
         # Direction 1: Outgoing contributions
         p_questions = [mid for mid in person_ids if _is_question(msg_map[mid][1].text)]
@@ -1591,7 +1624,7 @@ class PortraitService:
         for src_id, tgt_id in ctx["edges"]:
             _, src_rev, src_part = msg_map[src_id]
             _, _, tgt_part = msg_map[tgt_id]
-            if src_id in person_set and tgt_part is not None and tgt_part.id != participant.id:
+            if src_id in person_set and tgt_part is not None and tgt_part.id not in target_ids:
                 replies_sent_to_others += 1
                 partner_stats[tgt_part.id]["sent_to_partner"] += 1
                 if _is_question(src_rev.text):
@@ -1599,7 +1632,7 @@ class PortraitService:
             elif tgt_id in person_set:
                 if src_part is None:
                     unresolved_replies_received += 1
-                elif src_part.id != participant.id:
+                elif src_part.id not in target_ids:
                     replies_received_from_others += 1
                     partner_stats[src_part.id]["received_from_partner"] += 1
                     incoming_reply_pairs.append((tgt_id, src_id))
@@ -1645,7 +1678,7 @@ class PortraitService:
             top_substantive = max(
                 person_ids,
                 key=lambda mid: (
-                    self._resolved_other_reply_count(mid, participant.id, ctx),
+                    self._resolved_other_reply_count(mid, target_ids, ctx),
                     len(msg_map[mid][1].text.strip()),
                     mid,
                 ),
@@ -1662,7 +1695,7 @@ class PortraitService:
                     conversation_title=conv_titles.get(m.conversation_id, ""),
                     role_note="Показательная содержательная / обсуждаемая реплика",
                     reply_count=self._resolved_other_reply_count(
-                        top_substantive, participant.id, ctx
+                        top_substantive, target_ids, ctx
                     ),
                 )
             )
@@ -1672,7 +1705,7 @@ class PortraitService:
                 best_q = max(
                     q_candidates,
                     key=lambda mid: (
-                        self._resolved_other_reply_count(mid, participant.id, ctx),
+                        self._resolved_other_reply_count(mid, target_ids, ctx),
                         len(msg_map[mid][1].text),
                         mid,
                     ),
@@ -1689,7 +1722,7 @@ class PortraitService:
                         conversation_title=conv_titles.get(m.conversation_id, ""),
                         role_note="Показательный вопрос участника",
                         reply_count=self._resolved_other_reply_count(
-                            best_q, participant.id, ctx
+                            best_q, target_ids, ctx
                         ),
                     )
                 )
@@ -1712,7 +1745,7 @@ class PortraitService:
                         conversation_title=conv_titles.get(m.conversation_id, ""),
                         role_note="Инициирующая (не ответная) реплика",
                         reply_count=self._resolved_other_reply_count(
-                            best_open, participant.id, ctx
+                            best_open, target_ids, ctx
                         ),
                     )
                 )
@@ -1768,7 +1801,7 @@ class PortraitService:
                         conversation_title=conv_titles.get(m.conversation_id, ""),
                         role_note="Контрастная краткая реплика",
                         reply_count=self._resolved_other_reply_count(
-                            shortest, participant.id, ctx
+                            shortest, target_ids, ctx
                         ),
                     )
                 )
@@ -1856,7 +1889,7 @@ class PortraitService:
             ctx,
             target_msg_ids=person_set,
             source_msg_ids={
-                mid for mid in resolved_ids if msg_map[mid][2].id != participant.id
+                mid for mid in resolved_ids if msg_map[mid][2].id not in target_ids
             },
         )
 
@@ -1935,6 +1968,9 @@ class PortraitService:
             "corpus_id": corpus_id,
             "snapshot_id": snapshot.id,
             "snapshot_manifest_hash": snapshot.manifest_hash,
+            "scope_mode": "linked_cluster" if using_cluster else "single_account",
+            "linked_accounts_count": linked_accounts_count,
+            "included_accounts": included_accounts,
             "archive_min_sent_at": _format_dt(ctx["archive_min_dt"]),
             "archive_max_sent_at": _format_dt(ctx["archive_max_dt"]),
             "participant": {

@@ -288,7 +288,14 @@ export function RelationshipAtlasView({
               >
                 <span className="pair-pick-meta">
                   <strong>
-                    {pair.participant_a.display_name} ↔ {pair.participant_b.display_name}
+                    {pair.participant_a.display_name}
+                    {(pair.participant_a.linked_accounts_count ?? 0) > 0
+                      ? ` (+${pair.participant_a.linked_accounts_count})`
+                      : ''}{' '}
+                    ↔ {pair.participant_b.display_name}
+                    {(pair.participant_b.linked_accounts_count ?? 0) > 0
+                      ? ` (+${pair.participant_b.linked_accounts_count})`
+                      : ''}
                   </strong>
                   <span className="muted-note">
                     {pair.a_to_b_replies}→ / ←{pair.b_to_a_replies} отв.
@@ -341,6 +348,9 @@ export function RelationshipAtlasView({
                     onClick={() => onNavigatePlacement('participant', atlas.participant_a.id, lens)}
                   >
                     Портрет: {atlas.participant_a.display_name}
+                    {(atlas.participant_a.linked_accounts_count ?? 0) > 0
+                      ? ` (+${atlas.participant_a.linked_accounts_count} акк.)`
+                      : ''}
                   </button>
                   <button
                     type="button"
@@ -348,6 +358,9 @@ export function RelationshipAtlasView({
                     onClick={() => onNavigatePlacement('participant', atlas.participant_b.id, lens)}
                   >
                     Портрет: {atlas.participant_b.display_name}
+                    {(atlas.participant_b.linked_accounts_count ?? 0) > 0
+                      ? ` (+${atlas.participant_b.linked_accounts_count} акк.)`
+                      : ''}
                   </button>
                   <span className="revision-chip">снимок {atlas.snapshot_id.slice(0, 8)}</span>
                 </div>

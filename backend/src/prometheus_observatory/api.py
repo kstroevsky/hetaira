@@ -3901,6 +3901,7 @@ def get_participant_portrait(
     snapshot_id: str | None = None,
     lens: str | None = None,
     censor_window_hours: float = 24.0,
+    include_linked_accounts: bool = False,
     session: Session = Depends(get_session),
 ) -> dict:
     try:
@@ -3910,6 +3911,7 @@ def get_participant_portrait(
             snapshot_id=snapshot_id,
             lens=lens,
             censor_window_hours=censor_window_hours,
+            include_linked_accounts=include_linked_accounts,
         )
     except Exception as error:
         _handle_investigation_error(error)

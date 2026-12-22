@@ -64,6 +64,10 @@ export function ParticipantAccountLinksCard({
       setSearchFilter('')
       setFormOpenScope(null)
       void queryClient.invalidateQueries({ queryKey: ['participant-account-links', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['relationship-pairs', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['relationship-pair', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['recalculation-status', corpusId] })
     },
   })
@@ -78,6 +82,10 @@ export function ParticipantAccountLinksCard({
       setRevokingLinkId(null)
       setRevokeReason('')
       void queryClient.invalidateQueries({ queryKey: ['participant-account-links', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['relationship-pairs', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['relationship-pair', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['recalculation-status', corpusId] })
     },
   })

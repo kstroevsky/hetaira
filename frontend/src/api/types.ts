@@ -3462,6 +3462,7 @@ export type RelationshipParticipantBadge = {
   id: string
   display_name: string
   initials: string
+  linked_accounts_count?: number
 }
 
 export type RelationshipPairSummary = {
@@ -3713,6 +3714,7 @@ export type GroupPortraitResponse = {
       participant_id: string
       display_name: string
       initials: string
+      linked_accounts_count?: number
       messages_sent: number
       questions_asked: number
       replies_sent: number
@@ -3785,6 +3787,9 @@ export type ParticipantPortraitResponse = {
   corpus_id: string
   snapshot_id: string
   snapshot_manifest_hash: string
+  scope_mode?: 'single_account' | 'linked_cluster'
+  linked_accounts_count?: number
+  included_accounts?: Array<{ id: string; display_name: string }>
   archive_min_sent_at: string | null
   archive_max_sent_at: string | null
   participant: {
