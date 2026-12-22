@@ -1,0 +1,483 @@
+"""Profile-adaptive MCP tool schema registry and strict scalar argument parsers."""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import unicodedata
+from fractions import Fraction
+from typing import Any
+
+from .profiles import ModelProfile
+
+TOOL_RETURN_SHAPES: dict[str, str] = {
+    "ask_community": "VerifiedFactCard(facts, @M*, caveats, verification_status, next_steps)",
+    "read_alias": "ScopedSource(@M*, exact_text, text_hash, before[3], after[3], reply_target)",
+    "find_evidence": "LeanMarkdown(routed_hits[@M*], temporal_forest, handle=@H*, next_steps)",
+    "inspect_community": (
+        "LeanMarkdown(period_shift, kitagawa, manski_bounds, cohort, @M*, @H*, next_steps)"
+    ),
+    "inspect_person": (
+        "LeanMarkdown(outgoing, incoming_bounds, slice_compare, rep+atypical @M*, next_steps)"
+    ),
+    "inspect_pair": (
+        "LeanMarkdown(directed_engagement, alignment, baselines, triads, @M*, next_steps)"
+    ),
+    "trace_idea_or_term": (
+        "LeanMarkdown(earliest, qualifications, later_mentions, threads[@T*], @M*, next_steps)"
+    ),
+    "read_and_check": (
+        "ScopedContext(@M*) | UnitCounts(@H*) | TriageUnresolved(@M*) | VerificationReport"
+    ),
+    "combine_handles": "HandleSummary(@H_new, unit_counts, sample @M*)",
+    "query_observatory_views": "TypedViewTable(rows, totals, scope_caveats)",
+}
+
+
+def to_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, Fraction):
+        return float(value)
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return None
+        try:
+            return float(Fraction(stripped))
+        except ValueError:
+            return float(stripped)
+    return float(value)
+
+
+def pct(value: Any) -> str:
+    num = to_float(value)
+    if num is None:
+        return "н/д"
+    return f"{round(num * 100.0, 1):.1f}%"
+
+
+def pp(value: Any) -> str:
+    num = to_float(value)
+    if num is None:
+        return "н/д"
+    return f"{num:+.1f} п.п."
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(unicodedata.normalize("NFC", text or "").encode("utf-8")).hexdigest()
+
+
+def parse_str(
+    val: Any,
+    param_name: str,
+    *,
+    required: bool = False,
+    default: str | None = None,
+    max_len: int = 4000,
+) -> str | None:
+    if val is None:
+        if required:
+            raise ValueError(f"Параметр '{param_name}' обязателен и должен быть строкой.")
+        return default
+    if not isinstance(val, str):
+        raise ValueError(f"Параметр '{param_name}' должен быть строкой.")
+    # Reject lone UTF-16 surrogates and NUL bytes safely before DB/UTF-8 encoding
+    try:
+        val.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ValueError(
+            f"Параметр '{param_name}' содержит недопустимый символ Unicode (суррогат)."
+        ) from error
+    if "\x00" in val:
+        raise ValueError(f"Параметр '{param_name}' содержит недопустимый NUL-символ.")
+    stripped = val.strip()
+    if len(stripped) > max_len:
+        raise ValueError(f"Параметр '{param_name}' превышает допустимую длину ({max_len}).")
+    if required and not stripped:
+        raise ValueError(f"Параметр '{param_name}' не может быть пустым.")
+    return stripped if stripped else default
+
+
+def parse_bool(val: Any, param_name: str, *, default: bool = False) -> bool:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in {"true", "1", "yes", "да"}:
+            return True
+        if low in {"false", "0", "no", "нет"}:
+            return False
+    raise ValueError(f"Параметр '{param_name}' должен быть булевым значением (true/false).")
+
+
+def parse_int(
+    val: Any,
+    param_name: str,
+    *,
+    default: int,
+    minimum: int = 1,
+    maximum: int = 100,
+) -> int:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        raise ValueError(f"Параметр '{param_name}' должен быть целым числом, а не bool.")
+    if isinstance(val, float):
+        if not math.isfinite(val) or not val.is_integer():
+            raise ValueError(f"Параметр '{param_name}' должен быть конечным целым числом.")
+        ival = int(val)
+    elif isinstance(val, int):
+        ival = val
+    elif isinstance(val, str):
+        s = val.strip()
+        if not s or not (s.isdigit() or (s.startswith("-") and s[1:].isdigit())):
+            raise ValueError(f"Параметр '{param_name}' должен быть целым числом.")
+        ival = int(s)
+    else:
+        raise ValueError(f"Параметр '{param_name}' должен быть целым числом.")
+    if not (minimum <= ival <= maximum):
+        raise ValueError(
+            f"Параметр '{param_name}' должен быть в диапазоне [{minimum}, {maximum}]."
+        )
+    return ival
+
+
+def all_tool_definitions() -> dict[str, dict[str, Any]]:
+    """Return canonical MCP JSON Schema definitions for all Adaptive Observatory tools."""
+    return {
+        "ask_community": {
+            "name": "ask_community",
+            "description": (
+                "Answer a Russian or English community question end-to-end with deterministic "
+                "grounding, Kitagawa/Manski bounds, verbatim @M* quotes, and verification."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question": {
+                        "type": "string",
+                        "description": "Natural-language question about the community archive.",
+                    }
+                },
+                "required": ["question"],
+                "additionalProperties": False,
+            },
+        },
+        "read_alias": {
+            "name": "read_alias",
+            "description": (
+                "Read exact verbatim source context for a message alias (@M1) "
+                "or inspect unit counts for an evidence handle (@H1)."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "alias": {
+                        "type": "string",
+                        "description": "Short alias like @M1 or @H1.",
+                    }
+                },
+                "required": ["alias"],
+                "additionalProperties": False,
+            },
+        },
+        "find_evidence": {
+            "name": "find_evidence",
+            "description": (
+                "Search the pinned archive snapshot via 4-channel routed retrieval "
+                "(exact/morph FTS + contextual semantic + igraph bi-temporal PPR) "
+                "with counterexample reservation and Temporal Evidence Forests."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Search phrase or topic."},
+                    "person": {
+                        "type": "string",
+                        "description": "Optional participant name or @P* alias.",
+                    },
+                    "period": {
+                        "type": "string",
+                        "description": (
+                            "Optional period: YYYY, YYYY-MM, YYYY-MM..YYYY-MM, "
+                            "or Russian relative expression ('последний месяц', 'осенью 2025')."
+                        ),
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["auto", "exact", "semantic", "multi_hop"],
+                        "default": "auto",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "default": 6,
+                        "minimum": 1,
+                        "maximum": 25,
+                    },
+                },
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+        },
+        "inspect_community": {
+            "name": "inspect_community",
+            "description": (
+                "Compute community overview, period shift (Kitagawa + Manski bounds + "
+                "continuing cohort + leave-one-out sensitivity), welcomes, or unanswered turns."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question_focus": {
+                        "type": "string",
+                        "enum": [
+                            "overview",
+                            "period_change",
+                            "culture_welcomes",
+                            "unanswered",
+                            "top_topics",
+                        ],
+                        "default": "overview",
+                    },
+                    "split_period": {
+                        "type": "string",
+                        "description": (
+                            "Optional split cutoff date/expression for period_change "
+                            "(e.g. '2025-06-01' or 'осенью 2025')."
+                        ),
+                    },
+                    "exclude_top_speaker": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": (
+                            "Run leave-one-out sensitivity excluding the most prolific "
+                            "resolved participant."
+                        ),
+                    },
+                },
+                "required": [],
+                "additionalProperties": False,
+            },
+        },
+        "inspect_person": {
+            "name": "inspect_person",
+            "description": (
+                "Inspect a participant's bidirectional portrait (outgoing vs incoming bounds) "
+                "and optional within-person slice comparison (period/partner/topic/purpose)."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "person": {
+                        "type": "string",
+                        "description": (
+                            "Participant display name (inflections ok) or @P* alias."
+                        ),
+                    },
+                    "compare_by": {
+                        "type": "string",
+                        "enum": ["none", "period", "partner", "topic", "purpose"],
+                        "default": "none",
+                    },
+                    "include_linked_accounts": {
+                        "type": "boolean",
+                        "default": False,
+                    },
+                    "slice_target": {
+                        "type": "string",
+                        "description": "Optional target partner/date/thread for compare_by.",
+                    },
+                },
+                "required": ["person"],
+                "additionalProperties": False,
+            },
+        },
+        "inspect_pair": {
+            "name": "inspect_pair",
+            "description": (
+                "Inspect directional relationship between two participants, separating "
+                "directed engagement from expressed agreement, with baselines and triads."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "person_a": {"type": "string", "description": "First participant or @P*."},
+                    "person_b": {"type": "string", "description": "Second participant or @P*."},
+                    "topic": {
+                        "type": "string",
+                        "description": "Optional @T* thread alias or thread key filter.",
+                    },
+                },
+                "required": ["person_a", "person_b"],
+                "additionalProperties": False,
+            },
+        },
+        "trace_idea_or_term": {
+            "name": "trace_idea_or_term",
+            "description": (
+                "Trace chronological evolution of a concept, phrase, or continuing thread: "
+                "true earliest mention, qualifications/objections, and later retellings."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query_or_thread": {
+                        "type": "string",
+                        "description": "Term/phrase to trace or @T* continuing thread alias.",
+                    },
+                    "include_counterevidence": {
+                        "type": "boolean",
+                        "default": True,
+                    },
+                },
+                "required": ["query_or_thread"],
+                "additionalProperties": False,
+            },
+        },
+        "read_and_check": {
+            "name": "read_and_check",
+            "description": (
+                "Read exact surrounding source context (@M*), switch counting unit (@H*), "
+                "triage ambiguous unresolved turns (@H*), or verify an answer draft."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "read_context",
+                            "switch_unit",
+                            "triage_ambiguous",
+                            "check_claim",
+                        ],
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": (
+                            "Target @M* alias, @H* handle, or draft text for check_claim."
+                        ),
+                    },
+                    "extra": {
+                        "type": "string",
+                        "description": "Optional context radius (int) or reference @H*.",
+                    },
+                },
+                "required": ["action", "target"],
+                "additionalProperties": False,
+            },
+        },
+        "combine_handles": {
+            "name": "combine_handles",
+            "description": (
+                "Deterministic server-side set algebra over @H* evidence handles "
+                "(intersect, union, difference, exclude_participant, filter_period, list)."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": [
+                            "list",
+                            "intersect",
+                            "union",
+                            "difference",
+                            "exclude_participant",
+                            "filter_period",
+                        ],
+                    },
+                    "left_handle": {"type": "string"},
+                    "right_handle": {"type": "string"},
+                    "filter_value": {
+                        "type": "string",
+                        "description": "Participant name/@P* or period expression.",
+                    },
+                },
+                "required": ["operation"],
+                "additionalProperties": False,
+            },
+        },
+        "query_observatory_views": {
+            "name": "query_observatory_views",
+            "description": (
+                "Read-only typed analytical views over snapshot-scoped scalar projections "
+                "(participants_summary, monthly_activity, reply_pairs, threads_catalog, "
+                "unresolved_audit)."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "view": {
+                        "type": "string",
+                        "enum": [
+                            "participants_summary",
+                            "monthly_activity",
+                            "reply_pairs",
+                            "threads_catalog",
+                            "unresolved_audit",
+                        ],
+                    },
+                    "period": {"type": "string"},
+                    "person": {"type": "string"},
+                    "limit": {
+                        "type": "integer",
+                        "default": 15,
+                        "minimum": 1,
+                        "maximum": 50,
+                    },
+                },
+                "required": ["view"],
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def tool_names_for_profile(profile: ModelProfile) -> tuple[str, ...]:
+    """Return ordered tool names exposed to the given model scale profile."""
+    if profile == ModelProfile.ZERO_LLM:
+        return ()
+    if profile == ModelProfile.XS_HARNESS:
+        return ("ask_community", "read_alias")
+    if profile == ModelProfile.S_TIGHT:
+        return (
+            "find_evidence",
+            "inspect_community",
+            "inspect_person",
+            "inspect_pair",
+            "trace_idea_or_term",
+            "read_and_check",
+        )
+    if profile == ModelProfile.M_BALANCED:
+        return (
+            "find_evidence",
+            "inspect_community",
+            "inspect_person",
+            "inspect_pair",
+            "trace_idea_or_term",
+            "read_and_check",
+            "combine_handles",
+            "query_observatory_views",
+        )
+    return (
+        "find_evidence",
+        "inspect_community",
+        "inspect_person",
+        "inspect_pair",
+        "trace_idea_or_term",
+        "read_and_check",
+        "combine_handles",
+        "query_observatory_views",
+        "ask_community",
+    )
+
+
+def list_tool_definitions_for_profile(profile: ModelProfile) -> list[dict[str, Any]]:
+    all_defs = all_tool_definitions()
+    return [all_defs[n] for n in tool_names_for_profile(profile)]

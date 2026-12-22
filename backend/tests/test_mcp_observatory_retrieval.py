@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 import prometheus_observatory.mcp_observatory.routed_retrieval as rr_mod
+from prometheus_observatory.atlas import AtlasService
 from prometheus_observatory.database import Base, create_configured_engine
 from prometheus_observatory.importers.service import ImportService
 from prometheus_observatory.mcp_observatory import RoutedRetrievalEngine
@@ -432,5 +433,116 @@ def test_r2_4_multi_word_term_evolution_ignores_preposition_only_hits(tmp_path: 
         assert evo["earliest_turn"] is not None
         assert evo["earliest_turn"].sender_name == "Анна"
         assert evo["earliest_turn"].sent_at.date().isoformat() == "2025-01-05"
+    finally:
+        session.close()
+
+
+def test_snapshot_scoped_lru_cache_parity_isolation_and_eviction(tmp_path: Path) -> None:
+    """Verify snapshot-scoped turn, semantic TF-IDF/LSA, and igraph PPR caching."""
+    session, corpus_id, s1_id, s2_id, _foreign_id = _build_rich_archive(tmp_path)
+    try:
+        cached_engine = RoutedRetrievalEngine(session)
+        uncached_engine = RoutedRetrievalEngine(
+            session, turn_cache_size=0, index_cache_size=0
+        )
+
+        # 1. Cold query populates all three caches (turns, semantic, graph)
+        r_cold = cached_engine.search(
+            corpus_id, "калибровка выборки", snapshot_id=s1_id, mode="auto", limit=6
+        )
+        assert r_cold.provenance["cache_hits"] == {
+            "turns": False,
+            "semantic": False,
+            "graph": False,
+        }
+        stats_after_cold = cached_engine.cache_stats()
+        assert stats_after_cold["turns"]["misses"] == 1
+        assert stats_after_cold["semantic"]["misses"] == 1
+        assert stats_after_cold["graph"]["misses"] == 1
+
+        # 2. Second query on the SAME snapshot hits all 3 caches — including a hapax (df==1)
+        #    query lemma ("библиотеке") and multi_hop mode — with exact uncached parity!
+        for q, mode in (
+            ("калибровка выборки", "auto"),
+            ("библиотека ёлка", "auto"),
+            ("ручной разбор цитаты", "multi_hop"),
+            ("оговоркой ручной", "semantic"),
+        ):
+            r_warm = cached_engine.search(
+                corpus_id, q, snapshot_id=s1_id, mode=mode, limit=6
+            )
+            r_fresh = uncached_engine.search(
+                corpus_id, q, snapshot_id=s1_id, mode=mode, limit=6
+            )
+            assert r_warm.provenance["cache_hits"]["turns"] is True, (q, mode)
+            assert r_warm.provenance["cache_hits"]["semantic"] is True, (q, mode)
+            if mode in {"auto", "multi_hop"}:
+                assert r_warm.provenance["cache_hits"]["graph"] is True, (q, mode)
+            assert [(h.message_id, h.fused_score, h.channels) for h in r_warm.hits] == [
+                (h.message_id, h.fused_score, h.channels) for h in r_fresh.hits
+            ], (q, mode)
+            assert r_warm.temporal_forest == r_fresh.temporal_forest, (q, mode)
+
+        # 3. Switching to snapshot S2 misses cache cleanly and returns S2-only content
+        r_s2 = cached_engine.search(
+            corpus_id, "калибровка", snapshot_id=s2_id, mode="auto", limit=10
+        )
+        assert r_s2.provenance["cache_hits"]["turns"] is False
+        assert any("только в S2" in h.text for h in r_s2.hits)
+
+        # Re-querying S1 still hits S1's isolated cache with zero S2 leakage
+        r_s1_again = cached_engine.search(
+            corpus_id, "калибровка", snapshot_id=s1_id, mode="auto", limit=10
+        )
+        assert r_s1_again.provenance["cache_hits"]["turns"] is True
+        assert all("только в S2" not in h.text for h in r_s1_again.hits)
+
+        # 4. Creating a new ContinuingThread on S1 invalidates ONLY the graph cache via thread_fp
+        AtlasService(session).create_thread(
+            corpus_id,
+            snapshot_id=s1_id,
+            thread_key="calib-thread",
+            title="Калибровка и выборка",
+            memberships=[
+                {
+                    "message_id": r_s1_again.hits[0].message_id,
+                    "revision_id": r_s1_again.hits[0].revision_id,
+                    "role": "mention",
+                },
+                {
+                    "message_id": r_s1_again.hits[1].message_id,
+                    "revision_id": r_s1_again.hits[1].revision_id,
+                    "role": "mention",
+                },
+            ],
+        )
+        r_after_thread = cached_engine.search(
+            corpus_id, "калибровка", snapshot_id=s1_id, mode="auto", limit=10
+        )
+        assert r_after_thread.provenance["cache_hits"]["turns"] is True
+        assert r_after_thread.provenance["cache_hits"]["semantic"] is True
+        assert r_after_thread.provenance["cache_hits"]["graph"] is False
+
+        # Subsequent query re-hits the refreshed graph cache
+        r_after_thread_2 = cached_engine.search(
+            corpus_id, "калибровка", snapshot_id=s1_id, mode="auto", limit=10
+        )
+        assert r_after_thread_2.provenance["cache_hits"]["graph"] is True
+
+        # 5. clear_cache resets entries and counters
+        cached_engine.clear_cache()
+        assert cached_engine.cache_stats()["turns"] == {"entries": 0, "hits": 0, "misses": 0}
+
+        # 6. Bounded LRU eviction respects maxsize=1
+        tiny_engine = RoutedRetrievalEngine(
+            session, turn_cache_size=1, index_cache_size=1
+        )
+        tiny_engine.search(corpus_id, "калибровка", snapshot_id=s1_id, mode="auto", limit=4)
+        tiny_engine.search(corpus_id, "калибровка", snapshot_id=s2_id, mode="auto", limit=4)
+        assert tiny_engine.cache_stats()["turns"]["entries"] == 1
+        r_evicted = tiny_engine.search(
+            corpus_id, "калибровка", snapshot_id=s1_id, mode="auto", limit=4
+        )
+        assert r_evicted.provenance["cache_hits"]["turns"] is False
     finally:
         session.close()
