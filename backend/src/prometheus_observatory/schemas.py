@@ -72,6 +72,39 @@ class ObservatoryRunCreate(BaseModel):
     force: bool = False
 
 
+class CorpusDateSlicePreviewRead(BaseModel):
+    corpus_id: str
+    snapshot_id: str
+    total_snapshot_messages: int
+    archive_min_sent_at: str | None = None
+    archive_max_sent_at: str | None = None
+    date_from: str | None = None
+    date_to_exclusive: str | None = None
+    matched_messages: int
+    small_n_limit: int
+    within_small_n_limit: bool
+
+
+class CorpusDateSliceCreate(BaseModel):
+    snapshot_id: str | None = None
+    date_from: str | None = None
+    date_to_exclusive: str | None = None
+    name: str | None = Field(default=None, max_length=240)
+
+
+class CorpusDateSliceRead(BaseModel):
+    corpus_id: str
+    corpus_name: str
+    snapshot_id: str
+    manifest_hash: str
+    message_count: int
+    participant_count: int
+    source_corpus_id: str
+    source_snapshot_id: str
+    date_from: str | None = None
+    date_to_exclusive: str | None = None
+
+
 class RecoveryThresholdSpec(BaseModel):
     operator: Literal["<=", ">="]
     value: float

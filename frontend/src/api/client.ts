@@ -4,6 +4,8 @@ import type {
   AnnotationUnit,
   AnnotationUnitContext,
   AnalysisPreflight,
+  CorpusDateSliceCreated,
+  CorpusDateSlicePreview,
   ArchiveSearchFacets,
   ArchiveSearchRequest,
   ArchiveSearchResponse,
@@ -120,6 +122,33 @@ export function fetchAnalysisPreflight(
   if (selectedMessages !== undefined) query.set('selected_messages', String(selectedMessages))
   const suffix = query.size ? `?${query}` : ''
   return request(`/api/corpora/${corpusId}/analysis-preflight/${runType}${suffix}`)
+}
+
+export function previewCorpusDateSlice(
+  corpusId: string,
+  params: { dateFrom?: string; dateToExclusive?: string; snapshotId?: string },
+): Promise<CorpusDateSlicePreview> {
+  const query = new URLSearchParams()
+  if (params.snapshotId) query.set('snapshot_id', params.snapshotId)
+  if (params.dateFrom) query.set('date_from', params.dateFrom)
+  if (params.dateToExclusive) query.set('date_to_exclusive', params.dateToExclusive)
+  const suffix = query.size ? `?${query}` : ''
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/date-slice/preview${suffix}`)
+}
+
+export function createCorpusDateSlice(
+  corpusId: string,
+  payload: {
+    snapshot_id?: string | null
+    date_from?: string | null
+    date_to_exclusive?: string | null
+    name?: string | null
+  },
+): Promise<CorpusDateSliceCreated> {
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/date-slice`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
 }
 
 export function fetchRecoveryLabTemplates(): Promise<RecoveryLabTemplate[]> {

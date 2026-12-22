@@ -2839,6 +2839,32 @@ export type ObservatoryOverview = {
   generated_at: string
 }
 
+export type CorpusDateSlicePreview = {
+  corpus_id: string
+  snapshot_id: string
+  total_snapshot_messages: number
+  archive_min_sent_at: string | null
+  archive_max_sent_at: string | null
+  date_from: string | null
+  date_to_exclusive: string | null
+  matched_messages: number
+  small_n_limit: number
+  within_small_n_limit: boolean
+}
+
+export type CorpusDateSliceCreated = {
+  corpus_id: string
+  corpus_name: string
+  snapshot_id: string
+  manifest_hash: string
+  message_count: number
+  participant_count: number
+  source_corpus_id: string
+  source_snapshot_id: string
+  date_from: string | null
+  date_to_exclusive: string | null
+}
+
 export type AnalysisPreflight = {
   execution_class: 'STREAMING' | 'MATRIX' | 'SMALL-N RESEARCH'
   allowed: boolean

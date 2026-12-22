@@ -107,6 +107,9 @@ from .schemas import (
     ContinuingThreadLinkReviewRequest,
     ConversationGraphRunCreate,
     CorpusCreate,
+    CorpusDateSliceCreate,
+    CorpusDateSlicePreviewRead,
+    CorpusDateSliceRead,
     CorpusRead,
     CorpusSnapshotRead,
     DependencyInvalidationCreate,
@@ -183,6 +186,7 @@ from .schemas import (
 from .segmentation import SnapshotSegmentationService
 from .semantic_identity import SemanticIdentityService
 from .semantic_state import SemanticStateService
+from .slicing import CorpusSliceService
 from .source_reader import SourceReaderService, SourceRevisionMismatchError
 from .specification_families import SpecificationFamilyService
 from .stance_trajectories import StanceTrajectoryService
@@ -999,6 +1003,58 @@ def list_corpus_snapshots(
         )
         for idx, row in enumerate(rows)
     ]
+
+
+@router.get(
+    "/corpora/{corpus_id}/date-slice/preview",
+    response_model=CorpusDateSlicePreviewRead,
+)
+def preview_corpus_date_slice(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    date_from: str | None = None,
+    date_to_exclusive: str | None = None,
+    session: Session = Depends(get_session),
+) -> CorpusDateSlicePreviewRead:
+    try:
+        return CorpusDateSlicePreviewRead(
+            **CorpusSliceService(session).preview_date_slice(
+                corpus_id,
+                snapshot_id=snapshot_id,
+                date_from=date_from,
+                date_to_exclusive=date_to_exclusive,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/date-slice",
+    status_code=201,
+    response_model=CorpusDateSliceRead,
+)
+def create_corpus_date_slice(
+    corpus_id: str,
+    payload: CorpusDateSliceCreate,
+    session: Session = Depends(get_session),
+) -> CorpusDateSliceRead:
+    try:
+        return CorpusDateSliceRead(
+            **CorpusSliceService(session).create_date_slice(
+                corpus_id,
+                snapshot_id=payload.snapshot_id,
+                date_from=payload.date_from,
+                date_to_exclusive=payload.date_to_exclusive,
+                name=payload.name,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 def _safe_upload_suffix(filename: str) -> str:

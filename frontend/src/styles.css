@@ -3993,6 +3993,72 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   font-size: 12px;
   color: var(--slate-600);
 }
+.date-slice-trigger-row {
+  margin-top: 8px;
+}
+.date-slice-panel {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--slate-200);
+  border-radius: 8px;
+  background: #fff;
+  display: grid;
+  gap: 8px;
+  text-align: left;
+  color: var(--ink);
+}
+.date-slice-header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--navy-800);
+  font-size: 13px;
+}
+.date-slice-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.date-slice-inputs label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--slate-700);
+}
+.date-slice-inputs input[type='date'] {
+  border: 1px solid var(--slate-300);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 12.5px;
+  background: var(--slate-50);
+  color: var(--ink);
+}
+.date-slice-status {
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+.date-slice-status.ok {
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+}
+.date-slice-status.over {
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+}
+.date-slice-error {
+  color: var(--red);
+  font-size: 12px;
+  font-style: normal;
+}
+.date-slice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
 @media (max-width: 1250px) {
   .sidebar-section-label {
     font-size: 0;

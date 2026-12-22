@@ -1,0 +1,463 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import func, select, text
+from sqlalchemy.orm import Session
+
+from .availability import utc
+from .config import get_settings
+from .models import (
+    Conversation,
+    ConversationSession,
+    Corpus,
+    CorpusSnapshot,
+    Episode,
+    EpisodeMessage,
+    Message,
+    MessageRevision,
+    Participant,
+    ParticipantIdentity,
+    ResponseRelation,
+    SnapshotMessageRevision,
+    new_id,
+)
+from .selectors import resolve_corpus_snapshot
+
+
+def _parse_iso_bound(
+    value: str | None,
+    *,
+    field_name: str,
+    end_of_day_if_date: bool = False,
+) -> datetime | None:
+    if value is None:
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    try:
+        if len(raw) == 10 and raw[4] == "-" and raw[7] == "-":
+            parsed = datetime.strptime(raw, "%Y-%m-%d").replace(tzinfo=UTC)
+            if end_of_day_if_date:
+                parsed = parsed + timedelta(days=1)
+            return parsed
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    except (ValueError, OverflowError) as error:
+        raise ValueError(f"invalid {field_name} timestamp: {raw}") from error
+
+
+class CorpusSliceService:
+    """Creates immutable, bounded date-window slice corpora for SMALL-N research workbenches."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+        self.settings = get_settings()
+
+    def preview_date_slice(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        date_from: str | None = None,
+        date_to_exclusive: str | None = None,
+    ) -> dict[str, Any]:
+        corpus, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
+        start_dt = _parse_iso_bound(date_from, field_name="date_from")
+        end_dt = _parse_iso_bound(date_to_exclusive, field_name="date_to_exclusive")
+        if start_dt is not None and end_dt is not None and end_dt <= start_dt:
+            raise ValueError("date_to_exclusive must be strictly after date_from")
+
+        bounds_row = self.session.execute(
+            select(func.min(Message.sent_at), func.max(Message.sent_at), func.count(Message.id))
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
+            .join(
+                MessageRevision,
+                (MessageRevision.id == SnapshotMessageRevision.revision_id)
+                & (MessageRevision.message_id == Message.id),
+            )
+            .where(
+                Conversation.corpus_id == corpus.id,
+                SnapshotMessageRevision.snapshot_id == snapshot.id,
+            )
+        ).one()
+        archive_min, archive_max, total_snapshot_messages = (
+            utc(bounds_row[0]),
+            utc(bounds_row[1]),
+            int(bounds_row[2] or 0),
+        )
+
+        count_stmt = (
+            select(func.count(Message.id))
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
+            .join(
+                MessageRevision,
+                (MessageRevision.id == SnapshotMessageRevision.revision_id)
+                & (MessageRevision.message_id == Message.id),
+            )
+            .where(
+                Conversation.corpus_id == corpus.id,
+                SnapshotMessageRevision.snapshot_id == snapshot.id,
+            )
+        )
+        if start_dt is not None:
+            count_stmt = count_stmt.where(Message.sent_at >= start_dt)
+        if end_dt is not None:
+            count_stmt = count_stmt.where(Message.sent_at < end_dt)
+        matched = int(self.session.scalar(count_stmt) or 0)
+        limit = int(self.settings.analysis_small_n_max_messages)
+
+        return {
+            "corpus_id": corpus.id,
+            "snapshot_id": snapshot.id,
+            "total_snapshot_messages": total_snapshot_messages,
+            "archive_min_sent_at": archive_min.isoformat() if archive_min else None,
+            "archive_max_sent_at": archive_max.isoformat() if archive_max else None,
+            "date_from": start_dt.isoformat() if start_dt else None,
+            "date_to_exclusive": end_dt.isoformat() if end_dt else None,
+            "matched_messages": matched,
+            "small_n_limit": limit,
+            "within_small_n_limit": 0 < matched <= limit,
+        }
+
+    def create_date_slice(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        date_from: str | None = None,
+        date_to_exclusive: str | None = None,
+        name: str | None = None,
+    ) -> dict[str, Any]:
+        preview = self.preview_date_slice(
+            corpus_id,
+            snapshot_id=snapshot_id,
+            date_from=date_from,
+            date_to_exclusive=date_to_exclusive,
+        )
+        matched = preview["matched_messages"]
+        limit = preview["small_n_limit"]
+        if matched == 0:
+            raise ValueError("В выбранном диапазоне дат нет сообщений.")
+        if matched > limit:
+            raise ValueError(
+                f"В выбранном диапазоне {matched:,} сообщений, что превышает безопасный "
+                f"лимит SMALL-N ({limit:,}). Сузьте интервал дат."
+            )
+
+        source_corpus, source_snapshot = resolve_corpus_snapshot(
+            self.session, corpus_id, preview["snapshot_id"]
+        )
+        start_dt = _parse_iso_bound(date_from, field_name="date_from")
+        end_dt = _parse_iso_bound(date_to_exclusive, field_name="date_to_exclusive")
+
+        min_iso = preview["archive_min_sent_at"]
+        max_iso = preview["archive_max_sent_at"]
+        from_lbl = (
+            start_dt.strftime("%Y-%m-%d")
+            if start_dt
+            else (min_iso[:10] if min_iso else "start")
+        )
+        to_lbl = (
+            (end_dt - timedelta(days=1)).strftime("%Y-%m-%d")
+            if end_dt
+            else (max_iso[:10] if max_iso else "end")
+        )
+        clean_name = (name or "").strip()
+        slice_name = clean_name or f"{source_corpus.name} · Срез {from_lbl}..{to_lbl}"
+        if len(slice_name) > 240:
+            slice_name = slice_name[:240].rstrip()
+
+        # Fetch snapshot-scoped messages + revisions + conversations within the bounded range.
+        rows_stmt = (
+            select(Message, MessageRevision, Conversation)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
+            .join(
+                MessageRevision,
+                (MessageRevision.id == SnapshotMessageRevision.revision_id)
+                & (MessageRevision.message_id == Message.id),
+            )
+            .where(
+                Conversation.corpus_id == source_corpus.id,
+                SnapshotMessageRevision.snapshot_id == source_snapshot.id,
+            )
+            .order_by(Conversation.id, Message.resolved_timestamp, Message.id)
+        )
+        if start_dt is not None:
+            rows_stmt = rows_stmt.where(Message.sent_at >= start_dt)
+        if end_dt is not None:
+            rows_stmt = rows_stmt.where(Message.sent_at < end_dt)
+        selected_rows = list(self.session.execute(rows_stmt).all())
+        if len(selected_rows) > limit:
+            raise ValueError(
+                f"Выбранный диапазон ({len(selected_rows):,}) превышает лимит SMALL-N ({limit:,})."
+            )
+
+        # Create derived immutable slice corpus
+        slice_corpus = Corpus(
+            id=new_id(),
+            name=slice_name,
+            language=source_corpus.language,
+            source_type=source_corpus.source_type,
+            privacy_policy="LOCAL_ONLY",
+            is_validated_language=source_corpus.is_validated_language,
+        )
+        self.session.add(slice_corpus)
+        self.session.flush()
+
+        # Map conversations & participants strictly belonging to source_corpus
+        conv_map: dict[str, Conversation] = {}
+        orig_sender_ids = {
+            msg.sender_id for msg, _rev, _conv in selected_rows if msg.sender_id is not None
+        }
+        orig_participants = (
+            {
+                p.id: p
+                for p in self.session.scalars(
+                    select(Participant).where(
+                        Participant.corpus_id == source_corpus.id,
+                        Participant.id.in_(orig_sender_ids),
+                    )
+                )
+            }
+            if orig_sender_ids
+            else {}
+        )
+        orig_identities = (
+            list(
+                self.session.scalars(
+                    select(ParticipantIdentity).where(
+                        ParticipantIdentity.corpus_id == source_corpus.id,
+                        ParticipantIdentity.participant_id.in_(orig_participants.keys()),
+                    )
+                )
+            )
+            if orig_participants
+            else []
+        )
+        part_map: dict[str, Participant] = {}
+        for orig_p in orig_participants.values():
+            new_p = Participant(
+                id=new_id(),
+                corpus_id=slice_corpus.id,
+                display_name=orig_p.display_name,
+                pseudonym=orig_p.pseudonym,
+            )
+            self.session.add(new_p)
+            part_map[orig_p.id] = new_p
+        self.session.flush()
+        for ident in orig_identities:
+            mapped_p = part_map.get(ident.participant_id)
+            if mapped_p is not None:
+                self.session.add(
+                    ParticipantIdentity(
+                        id=new_id(),
+                        participant_id=mapped_p.id,
+                        corpus_id=slice_corpus.id,
+                        platform=ident.platform,
+                        source_namespace=ident.source_namespace,
+                        external_id=ident.external_id,
+                        display_name=ident.display_name,
+                    )
+                )
+
+        # Copy messages, revisions, and snapshot memberships
+        msg_id_map: dict[str, Message] = {}
+        new_rev_pairs: list[tuple[Message, MessageRevision]] = []
+        manifest_entries: list[str] = []
+        by_conv: dict[str, list[Message]] = {}
+        ext_to_new_msg: dict[tuple[str, str], Message] = {}
+
+        for orig_msg, orig_rev, orig_conv in selected_rows:
+            new_conv = conv_map.get(orig_conv.id)
+            if new_conv is None:
+                new_conv = Conversation(
+                    id=new_id(),
+                    corpus_id=slice_corpus.id,
+                    external_id=orig_conv.external_id,
+                    platform=orig_conv.platform,
+                    source_namespace=orig_conv.source_namespace,
+                    title=orig_conv.title,
+                )
+                self.session.add(new_conv)
+                self.session.flush()
+                conv_map[orig_conv.id] = new_conv
+
+            mapped_sender = part_map.get(orig_msg.sender_id) if orig_msg.sender_id else None
+            raw_meta = dict(orig_msg.raw_metadata or {})
+            raw_meta["hetaira_slice_provenance"] = {
+                "source_corpus_id": source_corpus.id,
+                "source_snapshot_id": source_snapshot.id,
+                "source_message_id": orig_msg.id,
+                "source_revision_id": orig_rev.id,
+                "date_from": preview["date_from"],
+                "date_to_exclusive": preview["date_to_exclusive"],
+            }
+            new_msg = Message(
+                id=new_id(),
+                conversation_id=new_conv.id,
+                external_id=orig_msg.external_id,
+                sender_id=mapped_sender.id if mapped_sender else None,
+                sent_at=orig_msg.sent_at,
+                source_local_timestamp=orig_msg.source_local_timestamp,
+                source_timezone_assumption=orig_msg.source_timezone_assumption,
+                resolution_confidence=orig_msg.resolution_confidence,
+                resolved_timestamp=orig_msg.resolved_timestamp,
+                reply_to_external_id=orig_msg.reply_to_external_id,
+                message_type=orig_msg.message_type,
+                source_tombstone=orig_msg.source_tombstone,
+                raw_metadata=raw_meta,
+            )
+            self.session.add(new_msg)
+            msg_id_map[orig_msg.id] = new_msg
+            ext_to_new_msg[(new_conv.id, new_msg.external_id)] = new_msg
+            by_conv.setdefault(new_conv.id, []).append(new_msg)
+
+            new_rev = MessageRevision(
+                id=new_id(),
+                message_id=new_msg.id,
+                revision_number=1,
+                text=orig_rev.text,
+                text_hash=orig_rev.text_hash,
+                language=orig_rev.language,
+                edited_at=orig_rev.edited_at,
+                revision_kind=orig_rev.revision_kind,
+            )
+            self.session.add(new_rev)
+            new_rev_pairs.append((new_msg, new_rev))
+            manifest_entries.append(f"{new_conv.external_id}:{new_msg.external_id}:{new_rev.text_hash}")
+
+        self.session.flush()
+
+        # Re-link explicit ResponseRelations within the slice
+        for new_msg, _new_rev in new_rev_pairs:
+            if not new_msg.reply_to_external_id:
+                continue
+            target = ext_to_new_msg.get((new_msg.conversation_id, new_msg.reply_to_external_id))
+            if target is not None and target.id != new_msg.id:
+                self.session.add(
+                    ResponseRelation(
+                        id=new_id(),
+                        source_message_id=new_msg.id,
+                        target_message_id=target.id,
+                        relation_type="REPLIES_TO",
+                        confidence=1.0,
+                        explicit=True,
+                    )
+                )
+
+        # Build clean sessions & episodes on the slice
+        gap_seconds = self.settings.default_session_gap_hours * 3600
+        for conv_id, conv_msgs in by_conv.items():
+            conv_msgs.sort(key=lambda m: (utc(m.resolved_timestamp) or m.sent_at, m.id))
+            current_session: ConversationSession | None = None
+            current_episode: Episode | None = None
+            prev_ts: datetime | None = None
+            ordinal = 0
+            for m in conv_msgs:
+                ts = utc(m.resolved_timestamp) or utc(m.sent_at) or m.sent_at
+                if (
+                    current_session is None
+                    or prev_ts is None
+                    or (ts - prev_ts).total_seconds() > gap_seconds
+                ):
+                    current_session = ConversationSession(
+                        id=new_id(),
+                        conversation_id=conv_id,
+                        segmentation_version="gap-8h-v1",
+                        start_at=ts,
+                        end_at=ts,
+                        gap_hours=self.settings.default_session_gap_hours,
+                    )
+                    self.session.add(current_session)
+                    self.session.flush()
+                    current_episode = Episode(
+                        id=new_id(),
+                        session_id=current_session.id,
+                        title=f"Эпизод {ts.strftime('%Y-%m-%d %H:%M')}",
+                        status="provisional",
+                        confidence=0.6,
+                    )
+                    self.session.add(current_episode)
+                    self.session.flush()
+                    ordinal = 0
+                else:
+                    current_session.end_at = ts
+                ordinal += 1
+                assert current_episode is not None
+                self.session.add(
+                    EpisodeMessage(
+                        id=new_id(),
+                        episode_id=current_episode.id,
+                        message_id=m.id,
+                        ordinal=ordinal,
+                    )
+                )
+                prev_ts = ts
+
+        manifest_entries.sort()
+        manifest_payload = json.dumps(
+            {
+                "kind": "date_slice_snapshot_v1",
+                "source_corpus_id": source_corpus.id,
+                "source_snapshot_id": source_snapshot.id,
+                "source_manifest_hash": source_snapshot.manifest_hash,
+                "date_from": preview["date_from"],
+                "date_to_exclusive": preview["date_to_exclusive"],
+                "entries": manifest_entries,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+        manifest_hash = hashlib.sha256(manifest_payload).hexdigest()
+        slice_snapshot = CorpusSnapshot(
+            id=new_id(),
+            corpus_id=slice_corpus.id,
+            source_hash=source_snapshot.source_hash,
+            manifest_hash=manifest_hash,
+            message_count=len(new_rev_pairs),
+            label=f"Срез {from_lbl}..{to_lbl} (из {source_snapshot.id[:8]})",
+        )
+        self.session.add(slice_snapshot)
+        self.session.flush()
+        for new_msg, new_rev in new_rev_pairs:
+            self.session.add(
+                SnapshotMessageRevision(
+                    id=new_id(),
+                    snapshot_id=slice_snapshot.id,
+                    message_id=new_msg.id,
+                    revision_id=new_rev.id,
+                )
+            )
+        self.session.commit()
+
+        if self.session.bind is not None and self.session.bind.dialect.name == "postgresql":
+            for tbl in (
+                "messages",
+                "message_revisions",
+                "snapshot_message_revisions",
+                "response_relations",
+                "participants",
+            ):
+                self.session.execute(text(f"ANALYZE {tbl}"))
+            self.session.commit()
+
+        return {
+            "corpus_id": slice_corpus.id,
+            "corpus_name": slice_corpus.name,
+            "snapshot_id": slice_snapshot.id,
+            "manifest_hash": slice_snapshot.manifest_hash,
+            "message_count": len(new_rev_pairs),
+            "participant_count": len(part_map),
+            "source_corpus_id": source_corpus.id,
+            "source_snapshot_id": source_snapshot.id,
+            "date_from": preview["date_from"],
+            "date_to_exclusive": preview["date_to_exclusive"],
+        }

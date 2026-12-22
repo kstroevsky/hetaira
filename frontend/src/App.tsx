@@ -836,6 +836,26 @@ function AppWorkspace() {
     }
   }, [])
 
+  // Allow derived date-slice creation inside preflight cards to switch to the new slice corpus.
+  useEffect(() => {
+    const handleSelectCorpus = (event: Event) => {
+      const nextId = (event as CustomEvent<{ corpusId?: string }>).detail?.corpusId
+      if (!nextId) return
+      setSelectedScopeSnapshotId('')
+      setSelectedPeopleSubjectId('')
+      setSelectedPairKey('')
+      setSelectedPairTopic('')
+      setSelectedIdeaKey('')
+      setSelectedIdeaVersion(null)
+      setSelectedLens('')
+      setSelectedInvestigationId('')
+      setActiveSourceLink(null)
+      setRequestedCorpusId(nextId)
+    }
+    window.addEventListener('hetaira:select-corpus', handleSelectCorpus)
+    return () => window.removeEventListener('hetaira:select-corpus', handleSelectCorpus)
+  }, [])
+
   // Close modals, clear origin return banner, and drop cross-corpus basket items on corpus switch.
   useEffect(() => {
     setImportOpen(false)
