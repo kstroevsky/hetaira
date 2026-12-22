@@ -1,0 +1,13 @@
+
+> prometheus-workbench@0.1.0 build
+> tsc -b && vite build
+
+vite v7.2.4 building client environment for production...
+transforming...
+✓ 1728 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.64 kB │ gzip:   0.46 kB
+dist/assets/index-Bbj6ZYxB.css   90.87 kB │ gzip:  14.14 kB
+dist/assets/index-CRMi5SNS.js   462.64 kB │ gzip: 132.26 kB
+✓ built in 2.98s

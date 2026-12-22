@@ -1,0 +1,41 @@
+{
+  "phase": "COMPLETE",
+  "base_sha256": "05df592257be09b4b027c7e05b390ee271598fadf5028ccddb887ff64e089a96",
+  "source_ledger_sha256": "82f2b36bfd94af88afdd29ba411184cbd2a2b91ef2aff821c2eeb1cd6c078a83",
+  "ledger_sha256": "14f52ac581aae3d15ee8b8702291989a78f550db3b181c1c29bcc1a080869538",
+  "git_commit": "9450f414679c4eeb82ba84532b1105cbb39b11e9",
+  "date": "2026-10-10",
+  "acceptance": "Verified proposal; pending user acceptance; original canonical plan remains accepted",
+  "repair_attempts_by_finding": {
+    "candidate_builder_root_path": 1,
+    "ledger_dependency_parser": 1,
+    "FWD-01": 1
+  },
+  "open_findings": [],
+  "candidate_sha256": "1efdfb10277e1421be446e10a5fac07dccedc4a27e4a452454959d68afb3c9e3",
+  "delta_sha256": "91f263738c136e88769d791cba432e30c456e15edeeb830c799c42bd3d8f63c0",
+  "completed_feedback_ids": [
+    "CLOSE-STATUS",
+    "CLOSE-00",
+    "CLOSE-01",
+    "CLOSE-02",
+    "CLOSE-03",
+    "CLOSE-04",
+    "CLOSE-05",
+    "CLOSE-06",
+    "CLOSE-07",
+    "CLOSE-08",
+    "CLOSE-09",
+    "FWD-01"
+  ],
+  "new_steps": 10,
+  "validation_results": {
+    "mechanical": "PASS",
+    "semantic_delta": "PASS",
+    "semantic_preservation": "PASS",
+    "semantic_negative_control": "PASS",
+    "semantic_cross_interface": "PASS",
+    "semantic_standalone": "PASS",
+    "independent": "PASS_WITH_LIMITS"
+  }
+}

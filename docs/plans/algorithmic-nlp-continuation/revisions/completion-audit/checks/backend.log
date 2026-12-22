@@ -1,0 +1,27 @@
+........................................................................ [ 19%]
+........................................................................ [ 38%]
+.............................s.......................................... [ 57%]
+........................................................................ [ 76%]
+........................................................................ [ 95%]
+................                                                         [100%]
+=============================== warnings summary ===============================
+tests/test_conversation_graph.py: 4 warnings
+tests/test_knowledge_flow.py: 12 warnings
+tests/test_linguistic_analysis.py: 9 warnings
+tests/test_outcomes.py: 9 warnings
+tests/test_payload_storage.py: 9 warnings
+tests/test_semantic_identity.py: 5 warnings
+tests/test_stance_trajectories.py: 8 warnings
+  /Users/kstroevsky/Desktop/dev/hetaira/backend/src/prometheus_observatory/payload_storage.py:283: SADeprecationWarning: The `objects` parameter of `Session.flush` is deprecated
+    self.session.flush([chunk])
+
+tests/test_semantic_state.py::test_predictive_semantic_state_is_prefix_invariant_after_future_append
+tests/test_semantic_state.py::test_predictive_semantic_state_is_prefix_invariant_after_future_append
+tests/test_semantic_state.py::test_predictive_semantic_state_is_prefix_invariant_after_future_append
+tests/test_semantic_state.py::test_predictive_semantic_state_is_prefix_invariant_after_future_append
+  /Users/kstroevsky/Desktop/dev/hetaira/backend/.venv/lib/python3.13/site-packages/sklearn/decomposition/_nmf.py:1723: ConvergenceWarning: Maximum number of iterations 400 reached. Increase it to improve convergence.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+SKIPPED [1] backend/tests/test_migration_reliability.py:148: PostgreSQL migration test URL is not configured

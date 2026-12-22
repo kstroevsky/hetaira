@@ -1,0 +1,58 @@
+{
+  "scenario": "Manual confirmed record on an existing deterministic REUSED span",
+  "before": [
+    [
+      "OBSERVED",
+      0,
+      0,
+      0
+    ],
+    [
+      "LIKELY",
+      1,
+      0,
+      1
+    ],
+    [
+      "POTENTIAL",
+      0,
+      0,
+      0
+    ],
+    [
+      "UNKNOWN",
+      2,
+      1,
+      2
+    ]
+  ],
+  "after": [
+    [
+      "OBSERVED",
+      0,
+      0,
+      0
+    ],
+    [
+      "LIKELY",
+      1,
+      0,
+      1
+    ],
+    [
+      "POTENTIAL",
+      0,
+      0,
+      0
+    ],
+    [
+      "UNKNOWN",
+      2,
+      2,
+      2
+    ]
+  ],
+  "same_source_revision_span": true,
+  "finding": "No event-review identity API; same occurrence is treated as an additional repeat uptake",
+  "reproduced": true
+}

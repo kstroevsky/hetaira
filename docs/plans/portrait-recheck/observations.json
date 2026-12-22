@@ -1,0 +1,27 @@
+{
+  "asserted_examples": {
+    "members": 204,
+    "workspace": 200,
+    "tied": 203,
+    "inflected": 204,
+    "absent_hits": 0
+  },
+  "observations": {
+    "composed_hits": 1,
+    "decomposed_hits": 0,
+    "stored_revision": "📗 редкая книга. Ёлка\n100%_тест",
+    "source_string": "📗 редкая книга. Ёлка\r\n100%_тест",
+    "empty_inverted": "empty_query",
+    "tokenless_under_forced_scan_cap": [
+      "partial",
+      "No lexical terms were found. The search used exact substring matching.",
+      3
+    ],
+    "reaction_only_reimport": {
+      "new_snapshot": true,
+      "same_text_revision": true,
+      "incoming_count": 1,
+      "message_metadata_count": 0
+    }
+  }
+}

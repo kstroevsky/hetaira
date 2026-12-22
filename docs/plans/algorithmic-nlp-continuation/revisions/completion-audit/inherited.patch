@@ -1,0 +1,154 @@
+diff --git a/backend/src/prometheus_observatory/capabilities.py b/backend/src/prometheus_observatory/capabilities.py
+index ca3907c..476710e 100644
+--- a/backend/src/prometheus_observatory/capabilities.py
++++ b/backend/src/prometheus_observatory/capabilities.py
+@@ -242,18 +242,23 @@ def capability_inventory() -> CapabilityInventory:
+         CapabilityRecord(
+             id="RUN-01-B1",
+             source_reference="algorithmic-nlp-continuation-plan.md#RUN-01",
+-            intended_behavior="Resolve immutable feature producers before artifact cache lookup.",
++            intended_behavior=(
++                "Resolve immutable feature and consumed review/dependency state before artifact "
++                "cache lookup."
++            ),
+             implementation_evidence=[
+                 "feature_dependencies.py",
+                 "a31b7c9d2e40",
+                 "semantic_state.py@0.17.0",
+                 "semantic_identity.py@0.4.0",
++                "stance_trajectories.py: semantic identity and annotation-review state hashes",
+                 "SemanticStateWorkbench.tsx",
+                 "SemanticIdentityWorkbench.tsx",
+             ],
+             tests=[
+                 "test_feature_dependencies.py",
+                 "test_semantic_state.py",
++                "test_stance_trajectories.py",
+                 "SemanticStateWorkbench.test.tsx",
+                 "SemanticIdentityWorkbench.test.tsx",
+             ],
+diff --git a/backend/tests/test_capabilities.py b/backend/tests/test_capabilities.py
+index 1d33c57..777f1e5 100644
+--- a/backend/tests/test_capabilities.py
++++ b/backend/tests/test_capabilities.py
+@@ -11,6 +11,8 @@ def test_capability_inventory_keeps_lifecycle_dimensions_independent() -> None:
+     assert feature_dependencies.evaluation_state == "UNEVALUATED"
+     assert feature_dependencies.promotion_state == "PROVISIONAL"
+     assert "SemanticStateWorkbench.test.tsx" in feature_dependencies.tests
++    assert "test_stance_trajectories.py" in feature_dependencies.tests
++    assert "review/dependency state" in feature_dependencies.intended_behavior
+     assert "no embedding-to-TF-IDF fallback" in feature_dependencies.configuration
+     segmentation = next(record for record in inventory.children if record.id == "RUN-02-B1")
+     assert segmentation.implementation_state == "IMPLEMENTED"
+diff --git a/backend/tests/test_reasoning_graph.py b/backend/tests/test_reasoning_graph.py
+index 394e314..a8a7842 100644
+--- a/backend/tests/test_reasoning_graph.py
++++ b/backend/tests/test_reasoning_graph.py
+@@ -183,27 +183,34 @@ def test_ambiguous_multi_proposition_endpoints_remain_candidates_without_edges(
+ 
+ 
+ @pytest.mark.parametrize(
+-    ("text", "discourse", "expected_reason"),
++    ("text", "target_text", "discourse", "expected_reason"),
+     [
+-        ("It did not", {"ANSWERS"}, "discourse_features_insufficient_for_argument_edge"),
+         (
+-            "A быстрее, B дешевле",
++            "It did not",
++            "Why did Redis cause the outage?",
++            {"ANSWERS"},
++            "discourse_features_insufficient_for_argument_edge",
++        ),
++        (
++            "A is faster, B is cheaper",
++            "Which option should we choose?",
+             {"CONTRASTS"},
+             "discourse_features_insufficient_for_argument_edge",
+         ),
+         (
+             'Он написал «не согласен», затем ушёл.',
++            "Redis caused the outage",
+             {"REJECTS"},
+             "discourse_features_insufficient_for_argument_edge",
+         ),
+     ],
+ )
+ def test_discourse_or_quoted_cues_cannot_create_argument_edges(
+-    text: str, discourse: set[str], expected_reason: str
++    text: str, target_text: str, discourse: set[str], expected_reason: str
+ ) -> None:
+     relation, reasons, cues = ReasoningGraphService._relation_signal(
+         text,
+-        "Redis caused the outage",
++        target_text,
+         discourse,
+         False,
+         source_native=True,
+diff --git a/backend/tests/test_stance_trajectories.py b/backend/tests/test_stance_trajectories.py
+index 432d613..cb7f606 100644
+--- a/backend/tests/test_stance_trajectories.py
++++ b/backend/tests/test_stance_trajectories.py
+@@ -8,6 +8,7 @@ from sqlalchemy import select
+ from sqlalchemy.orm import Session
+ 
+ from prometheus_observatory.analyzer import DeterministicAnalyzer
++from prometheus_observatory.annotation_workbench import AnnotationWorkbenchService
+ from prometheus_observatory.availability import utc
+ from prometheus_observatory.config import get_settings
+ from prometheus_observatory.importers import ImportService
+@@ -214,6 +215,55 @@ def test_stance_trajectories_use_observed_endpoints_and_explicit_time_support(
+     )
+ 
+ 
++def test_later_stance_review_changes_artifact_identity_and_old_artifact_replays(
++    db_session: Session,
++    tmp_path: Path,
++) -> None:
++    corpus, foundation_run_id, identity_run_id = _stance_fixture(db_session, tmp_path)
++    service = StanceTrajectoryService(db_session)
++    first = service.create(
++        corpus.id,
++        foundation_run_id=foundation_run_id,
++        semantic_identity_run_id=identity_run_id,
++        time_support_seconds=600,
++    )
++    first_payload = service.payload(corpus.id, run_id=first.run_id)
++    reviewed_event = first_payload["stance_events"][0]
++    assert reviewed_event["review_state"] == "PROVISIONAL"
++
++    AnnotationWorkbenchService(db_session).review(
++        reviewed_event["annotation_id"],
++        decision="disputed",
++        reviewer="acceptance-reviewer",
++    )
++    second = service.create(
++        corpus.id,
++        foundation_run_id=foundation_run_id,
++        semantic_identity_run_id=identity_run_id,
++        time_support_seconds=600,
++    )
++    second_payload = service.payload(corpus.id, run_id=second.run_id)
++    replayed_first = service.payload(corpus.id, run_id=first.run_id)
++
++    assert second.id != first.id
++    assert second_payload["dependencies"]["observation_state_hash"] != first_payload[
++        "dependencies"
++    ]["observation_state_hash"]
++    second_event = next(
++        item
++        for item in second_payload["stance_events"]
++        if item["annotation_id"] == reviewed_event["annotation_id"]
++    )
++    replayed_event = next(
++        item
++        for item in replayed_first["stance_events"]
++        if item["annotation_id"] == reviewed_event["annotation_id"]
++    )
++    assert second_event["review_state"] == "DISPUTED"
++    assert replayed_event["review_state"] == "PROVISIONAL"
++    assert replayed_first == first_payload
++
++
+ def test_agreement_graph_is_unavailable_without_declared_time_support(
+     db_session: Session,
+     tmp_path: Path,
