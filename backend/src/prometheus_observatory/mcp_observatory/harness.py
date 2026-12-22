@@ -260,7 +260,7 @@ _REALISTIC_YEAR = r"(?:199\d|20[0-3]\d)"
 _MARKED_EXPLICIT_YEAR_RE = re.compile(
     r"(?:"
     rf"\b(?:в|за|весь|год)\s+({_REALISTIC_YEAR})(?:-[мй])(?:\s+год\w*)?\b|"
-    rf"\b(?:в|за|весь|год)\s+({_REALISTIC_YEAR})(?:\s+год(?:у|а|ом|е)?|\s+г\.)\b|"
+    rf"\b(?:в|за|весь|год)\s+({_REALISTIC_YEAR})(?:\s+год(?:у|а|ом|е)?\b|\s+г\.(?![а-яёa-z]))|"
     rf"\bгод\s+({_REALISTIC_YEAR})\b|"
     rf"(?<!верси[яиюе]\s)(?<!версий\s)(?<!модел[ьи]\s)(?<!кода\s)\(\s*({_REALISTIC_YEAR})\s*\)"
     r")",
@@ -272,7 +272,7 @@ _BARE_EXPLICIT_YEAR_RE = re.compile(
 )
 _CURRENCY_OR_UNIT_AFTER_NUM_RE = re.compile(
     r"^(?:\s*[$€₽£¥₴₸]|"
-    r"\s+(?:usd|eur|rub|uah|kzt|gbp|тенге|евро|руб\.?|р\.|коп\.?|"
+    r"\s+(?:usd|eur|rub|uah|kzt|gbp|тенге|евро|руб\.?|р\.?|коп\.?|"
     r"рубл(?:я|ей|ях)|доллар(?:а|ов|ах)|юан(?:я|ей|ях)|фунт(?:а|ов|ах)|"
     r"км|кг|мг|мл|мкг|гб|мб|кб|шт\.?|тыс\.?|миллиграмм\w*|раза)"
     r"(?![а-яёa-z]))",
@@ -285,9 +285,10 @@ _SECONDARY_REL_YEAR_RE = re.compile(
 _HAS_YEAR_IN_EXPR_RE = re.compile(
     r"\b(?:(?:поза)?прошл\w*\s+год\w*|20\d{2}|19\d{2})\b", re.I | re.U
 )
+_SKOLKO_GOVERNS_BEFORE_RE = re.compile(r"\bсколько\s*$", re.I | re.U)
 
 
-def _has_plur_gent_or_loct(word: str, *, pos: str) -> bool:
+def _has_plur_count_case(word: str, *, pos: str) -> bool:
     parses = _get_morph().parse(word)
     if not parses:
         return False
@@ -296,31 +297,58 @@ def _has_plur_gent_or_loct(word: str, *, pos: str) -> bool:
     return any(
         str(p.tag.POS) == pos
         and "Surn" not in p.tag
+        and (pos != "ADJF" or "Apro" not in p.tag)
         and "plur" in p.tag
-        and ("gent" in p.tag or "loct" in p.tag)
+        and ("gent" in p.tag or "loct" in p.tag or (pos == "NOUN" and "datv" in p.tag))
         for p in parses[:3]
     )
 
 
-def _is_bare_year_actually_count(after_text: str) -> bool:
-    """Return True if a bare 4-digit number is followed by currency/unit or a plural
-    genitive/locative Russian noun (optionally preceded by a plural gent/loct adjective):
-    catches zero-ending 'человек'/'раз'/'байт'/'грамм', 'сообщениях', 'новых сообщениях',
-    'анкет', 'лайков', 'подписчиков', 'ответов', while keeping 'участники' [nomn], 'Диме'
-    [datv sing], 'всей' [sing], 'клубе' [loct sing], 'в' [PREP] as calendar years — R11-2/3!"""
+def _has_sing_gent_count_noun(word: str) -> bool:
+    if len(word) < 2:
+        return False
+    parses = _get_morph().parse(word)
+    if not parses:
+        return False
+    if parses[0].tag.POS in ("VERB", "INFN", "PREP", "CONJ", "PRCL", "NPRO"):
+        return False
+    return any(
+        str(p.tag.POS) == "NOUN"
+        and "Abbr" not in p.tag
+        and "Name" not in p.tag
+        and "Surn" not in p.tag
+        and "sing" in p.tag
+        and "gent" in p.tag
+        for p in parses[:2]
+    )
+
+
+def _is_bare_year_actually_count(
+    after_text: str, *, num_str: str = "", before_text: str = ""
+) -> bool:
+    """Return True if a bare 4-digit number is followed by currency/unit or a numeral-governed
+    Russian noun (plural gent/loct/datv for 0/5..9/11..14, plus singular gent for numbers
+    ending in 2..4 like 'в 2022 чата'/'за 2022 билета', excluding Apro determiners like
+    'всех участников' and genitive nouns governed by preceding 'сколько' — R11-2/3 + R12-4!)."""
     if not after_text:
         return False
     if _CURRENCY_OR_UNIT_AFTER_NUM_RE.match(after_text):
         return True
+    if _SKOLKO_GOVERNS_BEFORE_RE.search(before_text):
+        return False
     m_words = re.match(r"^[ \t]+([а-яё]+)(?:[ \t]+([а-яё]+))?", after_text, re.I | re.U)
     if not m_words:
         return False
     w1 = m_words.group(1).casefold()
-    if _has_plur_gent_or_loct(w1, pos="NOUN"):
+    if _has_plur_count_case(w1, pos="NOUN"):
         return True
+    if num_str.isdigit():
+        n = int(num_str)
+        if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) and _has_sing_gent_count_noun(w1):
+            return True
     w2 = m_words.group(2).casefold() if m_words.group(2) else None
     return bool(
-        w2 and _has_plur_gent_or_loct(w1, pos="ADJF") and _has_plur_gent_or_loct(w2, pos="NOUN")
+        w2 and _has_plur_count_case(w1, pos="ADJF") and _has_plur_count_case(w2, pos="NOUN")
     )
 
 
@@ -340,8 +368,13 @@ def _extract_time_expr(question: str) -> str | None:
                     yr_found = next(g for g in ym_marked.groups() if g is not None)
                 else:
                     for bm in _BARE_EXPLICIT_YEAR_RE.finditer(remainder):
-                        if not _is_bare_year_actually_count(remainder[bm.end() :]):
-                            yr_found = next(g for g in bm.groups() if g is not None)
+                        cand_yr = next(g for g in bm.groups() if g is not None)
+                        if not _is_bare_year_actually_count(
+                            remainder[bm.end() :],
+                            num_str=cand_yr,
+                            before_text=remainder[: bm.start()],
+                        ):
+                            yr_found = cand_yr
                             break
                 if yr_found:
                     expr = f"{expr} {yr_found}"

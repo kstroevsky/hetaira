@@ -216,39 +216,38 @@ _ABBR_SENT_END_RE = re.compile(
 )
 _ABBR_G_OR_SM_RE = re.compile(r"\b(?:г|см)\.", re.I | re.U)
 
-# Post-quote dash lines default to ATTRIBUTION (fail-closed — R11-1!).
-# Only anchored Subject + STANCE/REACTION commentary clauses (NO leading "Так"/"Это"/"Автор:",
-# NO appositive commas like "— Дима, участник, который поддержал", NO parentheticals like
-# "— Дима (против)", and NEVER unnegated authorship/speech verbs) are treated as commentary
-# rather than quote attribution (R11-1 + R11-5!).
-_STANCE_SUBJ = (
-    r"(?:(?:но|а|однако|при\s+этом|впрочем)\s+)?"
-    r"(?!Это\b|Так\b|Вот\b|Автор\b|Источник\b|Цитата\b|Реплика\b|Сообщение\b|Слова\b)"
-    r"(?:@P\d+|[А-ЯЁA-Z][а-яёa-z-]+(?:\s+[А-ЯЁA-Z][а-яёa-z-]+)?)"
-    r"(?:,\s*(?:однако|напротив|наоборот),)?\s+"
-    r"(?:(?:с\s+этим|этого|это|об\s+этом|тоже|также|позже|в\s+ответ|впрочем|уже|"
-    r"всё\s+ещё|все\s+еще)\s+){0,2}"
+# Post-quote dash lines default to ATTRIBUTION (fail-closed — R11-1 + R12-2!).
+# Treated as stance commentary ONLY on a FULL-LINE, CASE-SENSITIVE match where:
+# 1) The subject span (?P<subj>) is a bound participant name/alias (rejecting "Мнение Димы",
+#    "Тезис Димы", "Мысль Димы", "Горячо", "Резко", "Это", "Так").
+# 2) The entire rest of the line is a closed single-clause stance/reaction predicate (no trailing
+#    clauses after comma/colon/conjunction like ", это его слова" or "и сам это говорил").
+_STANCE_CONJ = r"(?:(?:А|Но|Однако|При\s+этом|Впрочем|а|но|однако|при\s+этом|впрочем)\s+)?"
+_STANCE_SUBJ_CAP = r"(?P<subj>@P\d+|[А-ЯЁA-Z][а-яёa-z-]+(?:\s+[А-ЯЁA-Z][а-яёa-z-]+)?)"
+_STANCE_INTRO = r"(?:,\s*(?:однако|напротив|наоборот|кстати),)?\s+"
+_STANCE_PRE_MOD = (
+    r"(?:(?:с\s+этим|с\s+ним|с\s+ней|этого|это|об\s+этом|тоже|также|позже|в\s+ответ|"
+    r"впрочем|уже|всё\s+ещё|все\s+еще)\s+){0,2}"
+)
+_STANCE_PRED_FULL = (
+    r"(?:"
+    r"(?:не\s+был[аои]?\s+|не\s+)?соглас(?:ен|на|ны|ил(?:ся|ась|ись))"
+    r"(?:\s+(?:с\s+этим|с\s+ним|с\s+ней))?|"
+    r"(?:тоже\s+)?против(?:\s+(?:этого|такого\s+подхода))?|"
+    r"того\s+же\s+мнения|разделя(?:ет|ют|л|ла|ли)\s+эт(?:о|у)\s+(?:мнение|позицию|мысль)|"
+    r"не\s+(?:говорил[аои]?|писал[аои]?|утверждал[аои]?)(?:\s+(?:этого|об\s+этом|такого))?|"
+    r"(?:не\s+)?(?:поддержал[аои]?|поддержива(?:ет|ют|л|ла|ли)|оспорил[аои]?|"
+    r"оспарива(?:ет|ют|л|ла|ли)|опроверга(?:ет|ют|л|ла|ли)|опроверг(?:ла|ли|ло)?|"
+    r"критиковал[аои]?)"
+    r"(?:\s+(?:эт(?:у|о|от|и)\s+(?:мысль|идею|позицию|подход|тезис|мнение|выводы)|это))?|"
+    r"возразил[аои]?|возража(?:ет|ют|л|ла|ли)|спорил[аои]?|спорит|сомнева(?:ет|ют)ся|"
+    r"счита(?:ет|ют|л|ла|ли)\s+(?:иначе|это\s+(?:спорн\w+|ошибочн\w+|неверн\w+|верн\w+|правильн\w+))|"
+    r"предложил[аои]?\s+друг(?:ой|ую|ое|ие)\s+(?:подход|вариант|решение|идею)"
+    r")"
 )
 _POST_QUOTE_STANCE_COMMENTARY_RE = re.compile(
-    rf"^{_STANCE_SUBJ}(?:"
-    r"не\s+(?:согласен|согласна|согласны|согласил(?:ся|ась|ись)|"
-    r"говорил\w*|писал\w*|утверждал\w*|поддержал\w*|поддержива\w*|упоминал\w*|участвовал\w*)|"
-    r"согласен|согласна|согласны|согласил(?:ся|ась|ись)|"
-    r"против\b|того\s+же\s+мнения|разделя\w*\s+эт\w*\s+мнен\w*|"
-    r"поддержал\w*|поддержива\w*|возразил\w*|возража\w*|оспорил\w*|оспарива\w*|"
-    r"критиковал\w*|сомнева\w*|отрица\w*|"
-    r"счита\w*\s+это|счита\w*,?\s+что|"
-    r"предложил\w*\s+друг\w*|предлага\w*\s+друг\w*"
-    r")\b",
-    re.I | re.U,
-)
-_NEGATED_SPEECH_SUB_RE = re.compile(
-    r"\bне\s+(?:говорил\w*|писал\w*|утверждал\w*)\b", re.I | re.U
-)
-_AUTHORSHIP_SPEECH_VERB_RE = re.compile(
-    r"\b(?:писал\w*|написал\w*|пишет|сказал\w*|сообща\w*|делит\w*|цитиру\w*|"
-    r"подчёркива\w*|подчеркива\w*|принадлеж\w*|автор\s*:|источник\s*:)\b",
-    re.I | re.U,
+    rf"^{_STANCE_CONJ}{_STANCE_SUBJ_CAP}{_STANCE_INTRO}{_STANCE_PRE_MOD}{_STANCE_PRED_FULL}[.!?…]*$",
+    re.U,
 )
 _PAREN_SIGNATURE_RE = re.compile(
     r"^[ \t]*(?:\r?\n[ \t]*){1,2}(?:>[ \t]*)?\([ \t]*"
@@ -714,10 +713,22 @@ def verify_draft_against_skeleton(
                     is_multi_bullet = dash_sym == "-" and bool(
                         re.match(r"^[ \t]*\r?\n[ \t]*-[ \t]+\S", after_line)
                     )
-                    body_without_neg_speech = _NEGATED_SPEECH_SUB_RE.sub(" ", line_body)
-                    is_stance_commentary = bool(
-                        _POST_QUOTE_STANCE_COMMENTARY_RE.match(line_body)
-                    ) and not bool(_AUTHORSHIP_SPEECH_VERB_RE.search(body_without_neg_speech))
+                    m_stance = _POST_QUOTE_STANCE_COMMENTARY_RE.match(line_body)
+                    is_stance_commentary = False
+                    if m_stance is not None:
+                        subj_tokens = m_stance.group("subj").split()
+                        if subj_tokens and all(
+                            (
+                                session_state.get_participant(st) is not None
+                                if st.startswith("@P")
+                                else any(
+                                    nf in token_to_pids
+                                    for nf in _ru_normal_forms(st.casefold())
+                                )
+                            )
+                            for st in subj_tokens
+                        ):
+                            is_stance_commentary = True
                     if not is_multi_bullet and not is_stance_commentary:
                         bridge_right = True
             if bridge_right:
@@ -779,6 +790,33 @@ def verify_draft_against_skeleton(
                             witness=win_text.strip()[:120],
                         )
                     )
+                elif len(q_pids) > 1:
+                    for pm_own in re.finditer(
+                        r"\b(?:мысл\w*|слов\w*|тезис\w*|реплик\w*|цитат\w*|мнени\w*|"
+                        r"позици\w*|иде\w*|высказывани\w*)\s+"
+                        r"(@P\d+|[А-ЯЁA-Z][а-яёa-z-]+)",
+                        win_text,
+                        re.I | re.U,
+                    ):
+                        owner_pids = _extract_mentioned_pids(pm_own.group(1))
+                        if owner_pids and not (owner_pids & matched_sids):
+                            wrong_pid = next(iter(owner_pids))
+                            wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
+                            actual_name = matched_sources[0][1]
+                            mismatch = (
+                                f"Verbatim quote attributed to '{wrong_name}', "
+                                f"actual sender: '{actual_name}'"
+                            )
+                            speaker_mismatches.append(mismatch)
+                            issues.append(
+                                VerificationIssue(
+                                    code="speaker_attribution_mismatch",
+                                    severity="error",
+                                    detail=mismatch,
+                                    witness=win_text.strip()[:120],
+                                )
+                            )
+                            break
         else:
             issues.append(
                 VerificationIssue(
