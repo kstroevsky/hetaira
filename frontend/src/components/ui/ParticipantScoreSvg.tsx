@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 
 import { fetchConversationGraph } from '../../api/client'
 import type { MessageItem } from '../../api/types'
@@ -79,6 +79,10 @@ export function ParticipantScoreSvg({
   topPartners,
   onOpenMessage,
 }: ParticipantScoreSvgProps) {
+  const [hoveredDot, setHoveredDot] = useState<{
+    node: ScoreNode
+    statusLabel: string
+  } | null>(null)
   const hasMessages = Boolean(messages && messages.length > 0)
 
   const graphQuery = useQuery({
@@ -490,16 +494,19 @@ export function ParticipantScoreSvg({
                       ? 'Реплика собеседника'
                       : 'Другой обмен'
 
+            const isHovered = hoveredDot?.node.id === node.id
             return (
               <circle
                 key={node.id}
                 cx={cx}
                 cy={cy}
-                r={r}
+                r={isHovered ? r + 2 : r}
                 fill={fill}
-                stroke={stroke}
-                strokeWidth={isHollow ? 1.8 : 1}
+                stroke={isHovered ? 'var(--ink)' : stroke}
+                strokeWidth={isHovered ? 2.2 : isHollow ? 1.8 : 1}
                 className={onOpenMessage ? 'hx-score-dot interactive' : 'hx-score-dot'}
+                onMouseEnter={() => setHoveredDot({ node, statusLabel })}
+                onMouseLeave={() => setHoveredDot(null)}
                 onClick={onOpenMessage ? () => onOpenMessage(node.id) : undefined}
               >
                 <title>
@@ -511,6 +518,19 @@ export function ParticipantScoreSvg({
           })}
         </svg>
       </div>
+
+      {hoveredDot ? (
+        <div className="hx-chart-hover-strip hx-quote-strip">
+          <div>
+            <b>{hoveredDot.node.senderName}</b> · № {hoveredDot.node.externalId} ·{' '}
+            <span>{formatShortSessionDate(hoveredDot.node.sentAt)}</span> ·{' '}
+            <span className="hx-chip">{hoveredDot.statusLabel}</span>
+          </div>
+          <p className="hx-quote-strip-text">
+            {hoveredDot.node.text || '(сообщение без текста)'}
+          </p>
+        </div>
+      ) : null}
 
       <div className="hx-ribbon-key">
         <span>

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 
 import { fetchConversationGraph } from '../../api/client'
 import type {
@@ -228,6 +228,7 @@ export function ChronologicalLadderSvg({
   hasWorkspaceMessages: boolean
   onOpenSourceAnchor: (link: SourceDeepLink) => void
 }) {
+  const [hoveredTurn, setHoveredTurn] = useState<LadderTurn | null>(null)
   // Fetch conversation-graph optionally to enrich unlabeled explicit replies when snapshot matches
   const graphQuery = useQuery({
     queryKey: ['conversation-graph-for-ladder', corpusId, atlas.snapshot_id],
@@ -516,6 +517,8 @@ export function ChronologicalLadderSvg({
               <g
                 key={`turn-${turn.messageId}`}
                 className="hx-ladder-row"
+                onMouseEnter={() => setHoveredTurn(turn)}
+                onMouseLeave={() => setHoveredTurn(null)}
                 onClick={() => onOpenSourceAnchor(turn.sourceAnchor)}
               >
                 <rect
@@ -593,6 +596,22 @@ export function ChronologicalLadderSvg({
           })}
         </svg>
       </div>
+
+      {hoveredTurn ? (
+        <div className="hx-chart-hover-strip hx-quote-strip">
+          <div>
+            <b>
+              {hoveredTurn.speakerId === atlas.participant_a.id
+                ? atlas.participant_a.display_name
+                : atlas.participant_b.display_name}
+            </b>
+            {hoveredTurn.externalId ? ` · № ${hoveredTurn.externalId}` : ''} ·{' '}
+            <span>{formatSessionDateWithYear(hoveredTurn.sentAt)}</span> ·{' '}
+            <span className="hx-chip">{hoveredTurn.label}</span>
+          </div>
+          <p className="hx-quote-strip-text">{hoveredTurn.excerpt || '(сообщение без текста)'}</p>
+        </div>
+      ) : null}
 
       <div className="hx-ribbon-key">
         {ladder.hasCon ? (

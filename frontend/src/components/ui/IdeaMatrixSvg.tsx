@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 
 import type { ContinuingThreadDetail } from '../../api/types'
 import type { SourceDeepLink } from '../../sourceLinkState'
@@ -136,6 +136,12 @@ export function IdeaMatrixSvg({
   detail: ContinuingThreadDetail
   onOpenSourceAnchor: (link: SourceDeepLink) => void
 }) {
+  const [hoveredPt, setHoveredPt] = useState<{
+    speakerFull: string
+    branch: string
+    kindLabel: string
+    text: string
+  } | null>(null)
   const layout = useMemo(() => {
     if (detail.episodes.length === 0) return null
 
@@ -161,15 +167,40 @@ export function IdeaMatrixSvg({
     const lh = 56
     const gp = detail.episodes.length > 6 ? 28 : 44
 
-    // Build column list (insert dashed 'тишина' placeholder if a huge multi-month gap > 1000h? No, stay faithful to actual episodes!)
-    const cols = detail.episodes.map((ep) => ({
-      episodeIndex: ep.episode_index,
-      dateLabel: formatShortDate(ep.started_at),
-      gapBefore: formatGapDays(ep.gap_hours_since_previous),
-      isEmpty: ep.turns.length === 0,
-      turns: ep.turns,
-      weight: Math.max(ep.turns.length, 1.5),
-    }))
+    // Build column list, inserting an explicit dashed 'тишина' column when a multi-month gap (>= 30 days) occurs
+    const cols: Array<{
+      key: string
+      title: string
+      dateLabel: string
+      gapBefore: string
+      isEmpty: boolean
+      turns: ContinuingThreadDetail['episodes'][number]['turns']
+      weight: number
+    }> = []
+    for (const ep of detail.episodes) {
+      const longSilence =
+        ep.gap_hours_since_previous !== null && ep.gap_hours_since_previous >= 720
+      if (longSilence) {
+        cols.push({
+          key: `silence-${ep.episode_index}`,
+          title: 'Пауза',
+          dateLabel: formatGapDays(ep.gap_hours_since_previous),
+          gapBefore: '',
+          isEmpty: true,
+          turns: [],
+          weight: 0.9,
+        })
+      }
+      cols.push({
+        key: `ep-${ep.episode_index}`,
+        title: `Эпизод ${ep.episode_index}`,
+        dateLabel: formatShortDate(ep.started_at),
+        gapBefore: longSilence ? '' : formatGapDays(ep.gap_hours_since_previous),
+        isEmpty: ep.turns.length === 0,
+        turns: ep.turns,
+        weight: Math.max(ep.turns.length, 1.5),
+      })
+    }
 
     const totalWeight = cols.reduce((s, c) => s + c.weight, 0)
     const usableW = Math.max(240, W - L - R - gp * Math.max(0, cols.length - 1))
@@ -178,7 +209,8 @@ export function IdeaMatrixSvg({
 
     let cx = L
     const positionedCols: Array<{
-      episodeIndex: number
+      key: string
+      title: string
       dateLabel: string
       gapBefore: string
       gapX: number | null
@@ -207,7 +239,8 @@ export function IdeaMatrixSvg({
       const gapX = i > 0 ? cx - gp / 2 : null
       const w = col.weight * unit
       positionedCols.push({
-        episodeIndex: col.episodeIndex,
+        key: col.key,
+        title: col.title,
         dateLabel: col.dateLabel,
         gapBefore: col.gapBefore,
         gapX,
@@ -334,7 +367,7 @@ export function IdeaMatrixSvg({
         >
           {/* Episode columns & gap labels */}
           {layout.positionedCols.map((col) => (
-            <g key={`col-${col.episodeIndex}`}>
+            <g key={col.key}>
               {col.gapX !== null && col.gapBefore ? (
                 <text
                   x={col.gapX}
@@ -381,7 +414,7 @@ export function IdeaMatrixSvg({
               )}
 
               <text x={col.x0 + 2} y={18} fontSize="13" fontWeight="600" fill="var(--ink)">
-                Эпизод {col.episodeIndex}
+                {col.title}
               </text>
               <text x={col.x0 + 2} y={36} fontSize="12.5" fill="var(--ink-3)">
                 {col.dateLabel}
@@ -445,31 +478,52 @@ export function IdeaMatrixSvg({
           })}
 
           {/* Semantic turn glyphs */}
-          {layout.points.map((pt) => (
-            <g
-              key={pt.membershipId}
-              className="hx-idea-node"
-              onClick={() => onOpenSourceAnchor(pt.sourceAnchor)}
-            >
-              <circle cx={pt.x} cy={pt.y} r={13} fill="var(--sunk)" />
-              {renderGlyph(pt.kind, pt.x, pt.y, 9.5)}
-              <text
-                x={pt.x}
-                y={pt.y + (pt.labelAbove ? -16 : 24)}
-                textAnchor="middle"
-                fontSize="12.5"
-                fill="var(--ink-2)"
+          {layout.points.map((pt) => {
+            const kindLabel = TRANSITION_META[pt.kind]?.label ?? pt.kind
+            return (
+              <g
+                key={pt.membershipId}
+                className="hx-idea-node"
+                onMouseEnter={() =>
+                  setHoveredPt({
+                    speakerFull: pt.speakerFull,
+                    branch: branchLabel(pt.branch),
+                    kindLabel,
+                    text: pt.text,
+                  })
+                }
+                onMouseLeave={() => setHoveredPt(null)}
+                onClick={() => onOpenSourceAnchor(pt.sourceAnchor)}
               >
-                {pt.speakerShort}
-              </text>
-              <title>
-                {pt.speakerFull} · {TRANSITION_META[pt.kind]?.label ?? pt.kind}:{' '}
-                {pt.text.slice(0, 140)}
-              </title>
-            </g>
-          ))}
+                <circle cx={pt.x} cy={pt.y} r={13} fill="var(--sunk)" />
+                {renderGlyph(pt.kind, pt.x, pt.y, 9.5)}
+                <text
+                  x={pt.x}
+                  y={pt.y + (pt.labelAbove ? -16 : 24)}
+                  textAnchor="middle"
+                  fontSize="12.5"
+                  fill="var(--ink-2)"
+                >
+                  {pt.speakerShort}
+                </text>
+                <title>
+                  {pt.speakerFull} · {kindLabel}: {pt.text.slice(0, 140)}
+                </title>
+              </g>
+            )
+          })}
         </svg>
       </div>
+
+      {hoveredPt ? (
+        <div className="hx-chart-hover-strip hx-quote-strip">
+          <div>
+            <b>{hoveredPt.speakerFull}</b> · ветвь «{hoveredPt.branch}» ·{' '}
+            <span className="hx-chip">{hoveredPt.kindLabel}</span>
+          </div>
+          <p className="hx-quote-strip-text">{hoveredPt.text || '(сообщение без текста)'}</p>
+        </div>
+      ) : null}
 
       <div className="hx-ribbon-key">
         {layout.hasAcceptedLink ? (
