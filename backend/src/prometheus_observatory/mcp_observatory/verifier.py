@@ -195,6 +195,14 @@ _CONCESSIVE_START_RE = re.compile(
 _ANAPHORIC_START_RE = re.compile(
     r"^\s*(?:это|он|она|его|её|та|тот|именно\s+это|речь\s+про)\b", re.I | re.U
 )
+_ABBR_ALWAYS_RE = re.compile(
+    r"\b(?:т\.е\.|напр\.|см\.|п\.п\.)|(?<!\d\s)\bг\.",
+    re.I | re.U,
+)
+_ABBR_LIST_END_RE = re.compile(
+    r"\b(?i:и\s+т\.д\.|и\s+т\.п\.|и\s+др\.|т\.д\.|т\.п\.|гг\.)(?!\s+[А-ЯЁA-Z])",
+    re.U,
+)
 _EXPLICIT_TWO_PARTY_REPLY_RE = re.compile(
     r"(->|→|ответил\w*|отвечает|адресован\w*|обратил\w*|replied\s+to)",
     re.I | re.U,
@@ -586,21 +594,15 @@ def verify_draft_against_skeleton(
         ]
         if matched_sources:
             verified_quote_spans.append((qm.start(), qm.end()))
-            # Find surrounding sentence window:
-            # 1) Mask inline abbreviations ("т.е.", "напр.", "т.д.") ONLY when NOT followed by
-            #    whitespace + uppercase letter (preserving real sentence breaks like
-            #    "Дима спорил и т.д. Анна написала: «…»" — R5-4 fix!).
-            # 2) Bridge introducing newlines/blockquotes ("Анна написала:\n> «…»", "**Анна:**\n«…»",
-            #    "Анна написала следующее\n«…»") and trailing em-dash attribution ("«…»\n— Анна").
-            _abbr_inline_re = re.compile(
-                r"\b(?i:т\.е\.|т\.д\.|т\.п\.|и\s+др\.|напр\.|см\.|г\.|гг\.|п\.п\.|"
-                r"[а-яё]\.[а-яё]\.)(?!\s+[А-ЯЁA-Z])",
-                re.U,
-            )
+            # Find surrounding sentence window (R5-4 + R6-2!):
+            # 1) Always mask inline abbreviations ("т.е.", "напр.", "см.", "п.п.") AND city "г."
+            #    unless preceded by a year digit ("г. Москвы", "т.е. Дмитрий", "(см. Приложение)").
+            # 2) Preserve uppercase sentence breaks ONLY on list-ending forms ("и т.д.", "и др.").
+            # 3) Bridge introducing newlines/blockquotes and typographic em-dash ("«…»\n— Анна"),
+            #    NEVER ASCII hyphen bullets ("«…»\n- Дима этого не говорил").
             left_slice = clean_draft[: qm.start()]
-            left_masked = _abbr_inline_re.sub(
-                lambda m: " " * len(m.group(0)), left_slice
-            )
+            left_masked = _ABBR_ALWAYS_RE.sub(lambda m: " " * len(m.group(0)), left_slice)
+            left_masked = _ABBR_LIST_END_RE.sub(lambda m: " " * len(m.group(0)), left_masked)
             # Strip trailing blockquote / list prefix immediately preceding the quote on its line
             stripped_tail = re.sub(r"(?:[>\-*•\s]|[*_])+$", "", left_masked)
             if stripped_tail and (
@@ -619,11 +621,11 @@ def verify_draft_against_skeleton(
                 left_masked.rfind("?"),
             )
             right_slice = clean_draft[qm.end() :]
-            right_masked = _abbr_inline_re.sub(
-                lambda m: " " * len(m.group(0)), right_slice
-            )
-            # Bridge single newline when immediately followed by em-dash attribution ("«…»\n— Анна")
-            if re.match(r"^[ \t]*\r?\n[ \t]*[—–\-][ \t]*[А-ЯЁA-Z]", right_masked):
+            right_masked = _ABBR_ALWAYS_RE.sub(lambda m: " " * len(m.group(0)), right_slice)
+            right_masked = _ABBR_LIST_END_RE.sub(lambda m: " " * len(m.group(0)), right_masked)
+            # Bridge single newline ONLY for typographic em/en-dash attribution ("«…»\n— Анна"),
+            # NOT ASCII hyphen bullet list items ("«…»\n- Дима этого не говорил").
+            if re.match(r"^[ \t]*\r?\n[ \t]*[—–][ \t]*[А-ЯЁA-Z]", right_masked):
                 nl_pos = right_masked.find("\n")
                 if nl_pos != -1:
                     right_masked = (

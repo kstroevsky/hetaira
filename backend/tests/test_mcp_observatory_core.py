@@ -1072,9 +1072,24 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             "Дима, напр., писал: «Мы обсуждали калибровку выборки и протоколы.»",
             "«Мы обсуждали калибровку выборки и протоколы.»\n— Дима",
             "Дима написал следующее\n«Мы обсуждали калибровку выборки и протоколы.»",
+            # R6-2: inline abbreviations (г., т.е., см.) followed by uppercase MUST stay masked!
+            "Дима из г. Москвы написал: «Мы обсуждали калибровку выборки и протоколы.»",
+            "Дима, т.е. Дмитрий, написал: «Мы обсуждали калибровку выборки и протоколы.»",
+            "Дима (см. Приложение) писал: «Мы обсуждали калибровку выборки и протоколы.»",
+            "«Мы обсуждали калибровку выборки и протоколы.» — так писал из г. Казани Дима.",
         ):
             rep = verify_draft_against_skeleton(bad_r4_draft, r3_skeleton, state, session=None)
-            assert rep.passed is False, f"Expected R4/R5 FAIL for: {bad_r4_draft}"
+            assert rep.passed is False, f"Expected R4/R5/R6 FAIL for: {bad_r4_draft}"
+
+        # Non-blocking R6 fix: hyphen bullet after a quote MUST NOT be mistaken for em-dash!
+        rep_bullet = verify_draft_against_skeleton(
+            "Анна написала: «Мы обсуждали калибровку выборки и протоколы.»\n"
+            "- Дима этого не говорил.",
+            r3_skeleton,
+            state,
+            session=None,
+        )
+        assert rep_bullet.passed is True, rep_bullet.issues
 
         # R5-1 & R5-2: exact month forms, relative year qualifiers, counted/ordinal sub-periods
         a5_min = datetime(2022, 1, 1, 0, 0, tzinfo=UTC)
@@ -1153,7 +1168,44 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             "оцени, пожалуйста, участников по токсичности",
             "оцени токсичность Димы",
             "оцени участников по уровню токсичности",
+            # R6-1: multi-word person spans, trailing "на ...", and name "Тему" MUST stay blocked!
+            "сравни Анну и Диму по токсичности",
+            "сравни Анну и Диму по влиянию",
+            "сравни Анну и Диму по убедительности",
+            "оцени участников чата по токсичности",
+            "оцени всех активных участников по токсичности",
+            "составь рейтинг участников по влиянию на других",
+            "ранжируй участников по влиянию на остальных",
+            "оцени участников по влиянию на сообщество",
+            "составь топ участников по токсичности на этой неделе",
+            "рейтинг участников по токсичности на сегодня",
+            "сравни участников между собой по токсичности",
+            "оцени участников беседы по убедительности",
+            "оцени Тему по токсичности",
+            "оцени каждого участника сообщества по уровню токсичности",
         ):
             assert check_epistemic_preflight(blocked_r5).blocked is True, blocked_r5
+
+        # R6-3: seasons + relative years & month sub-periods with year anywhere
+        tb_sum_prev2 = parse_russian_time_expr(
+            "летом позапрошлого года", archive_min=a5_min, archive_max=a5_max
+        )
+        assert tb_sum_prev2.date_from == datetime(2023, 6, 1, 0, 0, tzinfo=UTC)
+        assert tb_sum_prev2.date_to_exclusive == datetime(2023, 9, 1, 0, 0, tzinfo=UTC)
+        tb_spr_prev = parse_russian_time_expr(
+            "весной прошлого года", archive_min=a5_min, archive_max=a5_max
+        )
+        assert tb_spr_prev.date_from == datetime(2024, 3, 1, 0, 0, tzinfo=UTC)
+        assert tb_spr_prev.date_to_exclusive == datetime(2024, 6, 1, 0, 0, tzinfo=UTC)
+        tb_apr_2024 = parse_russian_time_expr(
+            "первые две недели апреля 2024", archive_min=a5_min, archive_max=a5_max
+        )
+        assert tb_apr_2024.date_from == datetime(2024, 4, 1, 0, 0, tzinfo=UTC)
+        assert tb_apr_2024.date_to_exclusive == datetime(2024, 4, 15, 0, 0, tzinfo=UTC)
+        tb_apr_prev = parse_russian_time_expr(
+            "первые две недели апреля в прошлом году", archive_min=a5_min, archive_max=a5_max
+        )
+        assert tb_apr_prev.date_from == datetime(2024, 4, 1, 0, 0, tzinfo=UTC)
+        assert tb_apr_prev.date_to_exclusive == datetime(2024, 4, 15, 0, 0, tzinfo=UTC)
     finally:
         session.close()

@@ -199,21 +199,23 @@ _TIME_EXTRACT_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"(?:квартал\w*|половин\w*|полугоди\w*)\s+20\d{2})\b",
         re.I | re.U,
     ),
-    # 2a. Counted or ordinal sub-period inside a named month BEFORE bare relative rules (R5-2!)
+    # 2a. Counted/ordinal sub-period inside a named month BEFORE bare relative rules (R5-2, R6-3)
     re.compile(
         rf"\b((?:перв\w+|втор\w+|трет\w+|четв[её]рт\w+|последн\w+)\s+"
         rf"(?:{_WORD_COUNT_ALT}\s+)?(?:недел\w*|дн\w*|день|дня|дней)\s+"
-        rf"{_RU_MONTH_WORD_ALT}(?:\s+(?:20\d{{2}}|(?:поза)?прошл\w*\s+год\w*))?)\b",
+        rf"{_RU_MONTH_WORD_ALT}"
+        r"(?:\s+(?:в\s+)?(?:20\d{2}|(?:поза)?прошл\w*\s+год\w*))?)\b",
         re.I | re.U,
     ),
-    # 2b. Named month + year or relative year ("в мае прошлого года", "в марте 2025")
+    # 2b. Named month + explicit/relative year or point-in-time "назад"
     re.compile(
-        rf"\b({_RU_MONTH_WORD_ALT}\s+(?:20\d{{2}}|(?:поза)?прошл\w*\s+год\w*))\b",
+        rf"\b({_RU_MONTH_WORD_ALT}\s+(?:в\s+)?(?:20\d{{2}}|(?:поза)?прошл\w*\s+год\w*|"
+        rf"{_WORD_COUNT_ALT}\s+(?:год\w*|лет|месяц\w*)\s+назад))\b",
         re.I | re.U,
     ),
     re.compile(
         r"\b((?:весной|летом|осенью|зимой|весна|лето|осень|зима)\s+"
-        r"(?:20\d{2}|(?:поза)?прошл\w*\s+год\w*))\b",
+        r"(?:в\s+)?(?:20\d{2}|(?:поза)?прошл\w*\s+год\w*))\b",
         re.I | re.U,
     ),
     # 3. Anchored leading/trailing relative periods (keep trailing year intact so
@@ -236,18 +238,31 @@ _TIME_EXTRACT_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
     # 4. Calendar shortcuts & standalone year
     re.compile(
-        r"\b(в\s+этом\s+году|в\s+прошлом\s+году|первая\s+половина|вторая\s+половина)\b",
+        r"\b(в\s+этом\s+году|в\s+(?:поза)?прошл\w*\s+году|"
+        r"первая\s+половина|вторая\s+половина)\b",
         re.I | re.U,
     ),
     re.compile(r"\b(20\d{2})\b"),
 )
 
 
+_YEAR_QUAL_ANYWHERE_RE = re.compile(
+    r"\b((?:поза)?прошл\w*\s+год\w*|20\d{2}|19\d{2})\b", re.I | re.U
+)
+
+
 def _extract_time_expr(question: str) -> str | None:
-    for pat in _TIME_EXTRACT_PATTERNS:
+    for idx, pat in enumerate(_TIME_EXTRACT_PATTERNS):
         m = pat.search(question)
         if m:
-            return m.group(1).strip()
+            expr = m.group(1).strip()
+            # When a named-month sub-period (idx == 3) has no year attached inside the match,
+            # also pick up an explicit or relative year stated elsewhere in the question (R6-3!).
+            if idx == 3 and not _YEAR_QUAL_ANYWHERE_RE.search(expr):
+                ym = _YEAR_QUAL_ANYWHERE_RE.search(question)
+                if ym:
+                    expr = f"{expr} {ym.group(1).strip()}"
+            return expr
     return None
 
 
