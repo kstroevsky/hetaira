@@ -36,6 +36,7 @@ import {
   RunButton,
 } from './ui/MethodFrame'
 import { numRu, reasonRu } from './ui/methodLabels'
+import { revealCard } from './ui/revealCard'
 import { useMore } from './ui/useMore'
 
 const LABEL = 'Идентичность понятий'
@@ -108,6 +109,7 @@ function SemanticIdentityWorkbenchInner({
 }) {
   const queryClient = useQueryClient()
   const mountedRef = useRef(true)
+  const cardRef = useRef<HTMLElement>(null)
   useEffect(() => {
     mountedRef.current = true
     return () => {
@@ -431,7 +433,11 @@ function SemanticIdentityWorkbenchInner({
                   key={item.id}
                   type="button"
                   aria-current={item.id === pair?.id}
-                  onClick={() => setSelectedPairId(item.id)}
+                  onClick={() => {
+                    setSelectedPairId(item.id)
+                    review.reset()
+                    revealCard(cardRef.current)
+                  }}
                 >
                   <span className="vw-pick-text id-pair">
                     <span>{item.source_text ?? item.source_id}</span>
@@ -454,7 +460,7 @@ function SemanticIdentityWorkbenchInner({
           <CollectionPagination label="пары на проверку" pagination={pairPage} />
         </section>
 
-        <section className="hx-fig" aria-label="Одно и то же или нет?">
+        <section className="hx-fig" aria-label="Одно и то же или нет?" ref={cardRef}>
           <h2>Одно и то же или нет?</h2>
           {pair ? (
             <>

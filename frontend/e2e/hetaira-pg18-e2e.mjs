@@ -533,28 +533,40 @@ async function run() {
     // The methods list opens from its hub
     await page.getByRole('button', { name: 'Методы и проверка', exact: true }).click()
     await page.getByRole('button', { name: 'Исходы', exact: true }).click()
-    await page.getByText(/availability: KNOWN · retrospective only/).waitFor({ state: 'visible' })
-    const outcomeHashBefore = await page
-      .locator('.outcome-contract')
-      .getByText(/state hash:/)
-      .textContent()
+    const stateHash = () =>
+      page
+        .locator('dt')
+        .filter({ hasText: /^Состояние$/ })
+        .locator('xpath=following-sibling::dd[1]')
+        .textContent()
+    await page.getByText(/Расчёт сделан задним числом/).waitFor({ state: 'visible' })
+    const outcomeHashBefore = await stateHash()
     assert.ok(outcomeHashBefore, 'Expected consumption_manifest state hash on OutcomeWorkbench')
 
-    await page.getByLabel('Тип объекта исхода').selectOption('DECISION')
-    await page.getByLabel('Ревьюер объекта').fill('e2e-r1')
-    await page.getByLabel('ID исходной ревизии').fill(propMention.revision_id)
-    await page.getByLabel('Начало спана').fill(String(propMention.start_codepoint))
-    await page.getByLabel('Конец спана').fill(String(propMention.end_codepoint))
-    await page.getByLabel('ID пропозиции объекта').fill(propMention.id)
-    await page.getByLabel('Обоснование создания объекта').fill('E2E manual decision on PG18')
-    await page.getByRole('button', { name: 'Создать объект исхода' }).click()
+    await page.getByText('Записать исход вручную', { exact: true }).click()
+    await page.getByLabel('Что это', { exact: true }).selectOption('DECISION')
+    await page.getByLabel('Кто записывает', { exact: true }).fill('e2e-r1')
+    await page.getByLabel('Идентификатор версии реплики', { exact: true }).fill(propMention.revision_id)
+    await page.getByLabel('Начало фрагмента', { exact: true }).fill(String(propMention.start_codepoint))
+    await page.getByLabel('Конец фрагмента', { exact: true }).fill(String(propMention.end_codepoint))
+    await page.getByLabel('Идентификатор утверждения', { exact: true }).fill(propMention.id)
+    await page.getByLabel('Обоснование', { exact: true }).fill('E2E manual decision on PG18')
+    await page.getByRole('button', { name: 'Создать запись', exact: true }).click()
 
-    const decisionBtn = page.locator('.outcome-list button').filter({ hasText: 'DECISION' }).first()
-    await decisionBtn.waitFor({ state: 'visible' })
-    const outcomeHashAfter = await page
-      .locator('.outcome-contract')
-      .getByText(/state hash:/)
-      .textContent()
+    const candidates = page.getByRole('region', { name: 'Кандидаты' })
+    const findDecision = async () => {
+      const decision = candidates.locator('.vw-picks button').filter({ hasText: 'Решение' }).first()
+      const next = candidates.getByRole('button', { name: 'Дальше', exact: true })
+      await candidates.locator('.vw-picks button').first().waitFor({ state: 'visible' })
+      while (!(await decision.count()) && (await next.count()) && (await next.isEnabled())) {
+        await next.click()
+      }
+      await decision.waitFor({ state: 'visible' })
+      return decision
+    }
+    await page.getByText(/подтверждено [1-9]/).first().waitFor({ state: 'visible' })
+    await findDecision()
+    const outcomeHashAfter = await stateHash()
     assert.notEqual(
       outcomeHashAfter,
       outcomeHashBefore,
@@ -570,65 +582,66 @@ async function run() {
 
     // 2) Open Потоки знаний: verify temporal_scope & state hash, submit EXPOSED + INCORPORATED_INTO_DECISION
     await page.getByRole('button', { name: 'Потоки знаний', exact: true }).click()
-    await page.getByText(/availability: KNOWN · retrospective only/).waitFor({ state: 'visible' })
-    await page.locator('.knowledge-contract').getByText(/state hash:/).waitFor({ state: 'visible' })
+    await page.getByText(/Расчёт сделан задним числом/).waitFor({ state: 'visible' })
+    assert.ok(await stateHash(), 'Expected consumption_manifest state hash on KnowledgeFlowWorkbench')
 
     // Manual EXPOSED event
-    await page.getByLabel('Область объекта').selectOption(reusedEvent.subject_scope)
-    await page.getByLabel('ID упоминания').fill(reusedEvent.subject_id)
-    await page.getByLabel('Ревьюер события').fill('e2e-r1')
-    await page.getByLabel('ID участника события').fill(reusedEvent.actor_id)
-    await page.getByLabel('Обоснование события').fill('E2E concept-specific exposure on PG18')
-    await page.getByRole('button', { name: 'Сохранить событие знания' }).click()
-    await page.locator('.knowledge-event-chain').getByText('EXPOSED').first().waitFor({
-      state: 'visible',
+    await page.getByText('Записать событие вручную', { exact: true }).click()
+    await page.getByLabel('Вид упоминания', { exact: true }).selectOption(reusedEvent.subject_scope)
+    await page.getByLabel('Идентификатор упоминания', { exact: true }).fill(reusedEvent.subject_id)
+    await page.getByLabel('Проверяющий', { exact: true }).fill('e2e-r1')
+    await page.getByLabel('Участник', { exact: true }).fill(reusedEvent.actor_id)
+    await page
+      .getByLabel('Обоснование', { exact: true })
+      .fill('E2E concept-specific exposure on PG18')
+    await page.getByRole('button', { name: 'Сохранить событие', exact: true }).click()
+    await page.locator('.kf-events').getByText('Увидел', { exact: true }).first().waitFor({
+      state: 'attached',
     })
 
     // Switch to INCORPORATED_INTO_DECISION (verifying exposure auto-resets to UNKNOWN)
-    await page.getByLabel('Тип события знания').selectOption('INCORPORATED_INTO_DECISION')
+    await page.getByLabel('Событие', { exact: true }).selectOption('INCORPORATED_INTO_DECISION')
     assert.equal(
-      await page.getByLabel('Уровень exposure').inputValue(),
+      await page.getByLabel('Видел ли мысль раньше', { exact: true }).inputValue(),
       'UNKNOWN',
       'Switching away from EXPOSED MUST auto-reset exposure_level to UNKNOWN',
     )
-    await page.getByLabel('Область объекта').selectOption(reusedEvent.subject_scope)
-    await page.getByLabel('ID упоминания').fill(reusedEvent.subject_id)
-    await page.getByLabel('ID ревизии события').fill(reusedEvent.source_revision_id)
-    await page.getByLabel('Начало спана события').fill(String(reusedEvent.source_start_codepoint))
-    await page.getByLabel('Конец спана события').fill(String(reusedEvent.source_end_codepoint))
-    await page.getByLabel('ID решения DOM-03').fill(createdDecision.id)
-    await page.getByLabel('Время события знания').fill('2026-01-02T12:00')
-    await page.getByLabel('Обоснование события').fill('E2E decision incorporation on PG18')
-    await page.getByRole('button', { name: 'Сохранить событие знания' }).click()
-
-    const bindingsSection = page.getByLabel('Decision incorporation bindings')
-    await bindingsSection.waitFor({ state: 'visible' })
-    await bindingsSection.getByText(/at incorporation: reached · current: NOT_REVERSED/).waitFor({
-      state: 'visible',
-    })
-
-    // 3) Reverse the Decision in Исходы via UI -> verify Потоки знаний discloses REVERSED live!
-    await page.getByRole('button', { name: 'Исходы', exact: true }).click()
-    const decisionBtnAgain = page
-      .locator('.outcome-list button')
-      .filter({ hasText: 'DECISION' })
-      .first()
-    await decisionBtnAgain.waitFor({ state: 'visible' })
-    await decisionBtnAgain.click()
-    await page.getByLabel('Reviewer', { exact: true }).fill('e2e-r2')
+    await page.getByLabel('Вид упоминания', { exact: true }).selectOption(reusedEvent.subject_scope)
+    await page.getByLabel('Идентификатор упоминания', { exact: true }).fill(reusedEvent.subject_id)
     await page
-      .getByRole('region', { name: 'Human outcome review' })
-      .locator('select')
-      .selectOption('reversed')
-    await page.getByLabel('Outcome event time').fill('2026-01-03T12:00')
-    await page.getByLabel('Outcome event evidence').fill('E2E explicit decision reversal')
-    await page.getByRole('button', { name: 'Append reviewed event' }).click()
-    await page.locator('.outcome-history').getByText(/reversed/).waitFor({ state: 'visible' })
+      .getByLabel('Идентификатор версии реплики', { exact: true })
+      .fill(reusedEvent.source_revision_id)
+    await page
+      .getByLabel('Начало фрагмента', { exact: true })
+      .fill(String(reusedEvent.source_start_codepoint))
+    await page
+      .getByLabel('Конец фрагмента', { exact: true })
+      .fill(String(reusedEvent.source_end_codepoint))
+    await page.getByLabel('Идентификатор решения', { exact: true }).fill(createdDecision.id)
+    await page.getByLabel('Когда', { exact: true }).fill('2026-01-02T12:00')
+    await page.getByLabel('Обоснование', { exact: true }).fill('E2E decision incorporation on PG18')
+    await page.getByRole('button', { name: 'Сохранить событие', exact: true }).click()
+    const bindingRow = page.getByRole('row').filter({ hasText: createdDecision.id.slice(0, 8) })
+    await bindingRow.filter({ hasText: /решено.*не отменено/ }).first().waitFor({ state: 'visible' })
+
+    // 3) Reverse the Decision in Исходы via UI -> verify Потоки знаний discloses the reversal live!
+    await page.getByRole('button', { name: 'Исходы', exact: true }).click()
+    await (await findDecision()).click()
+    await page.getByLabel('Проверяющий', { exact: true }).fill('e2e-r2')
+    await page.getByLabel('Состояние', { exact: true }).selectOption('reversed')
+    await page.getByLabel('Когда это произошло', { exact: true }).fill('2026-01-03T12:00')
+    await page.getByLabel('На что опираетесь', { exact: true }).fill('E2E explicit decision reversal')
+    await page.getByRole('button', { name: 'Добавить запись', exact: true }).click()
+    await page
+      .getByRole('list', { name: 'История исхода' })
+      .getByText('Отменено', { exact: true })
+      .first()
+      .waitFor({ state: 'visible' })
 
     await page.getByRole('button', { name: 'Потоки знаний', exact: true }).click()
-    await page
-      .getByLabel('Decision incorporation bindings')
-      .getByText(/at incorporation: reached · current: REVERSED/)
+    await bindingRow
+      .filter({ hasText: /решено\s*отменено/ })
+      .first()
       .waitFor({ state: 'visible' })
 
     // 4) SemanticIdentityWorkbench: Confirm (r1) -> Reject (r2) -> CONTESTED -> inline SPLIT

@@ -1,3 +1,5 @@
+import { dateTimeRu } from './formatRu'
+
 /** Plain Russian for the codes the methods return. An unlisted code is shown as it came. */
 const DIALOGUE_ACTS: Record<string, string> = {
   ASSERT: 'Утверждение',
@@ -48,6 +50,19 @@ const REASONS: Record<string, string> = {
   unresolved_referent: 'непонятно, на кого указывает местоимение',
   unresolved_deictic_time: 'непонятно, о каком дне речь',
   unresolved_deictic_time_unknown_timezone: 'часовой пояс неизвестен',
+  source_revision_availability_unknown: 'неизвестно, когда реплика стала доступна',
+  event_source_availability_unknown: 'неизвестно, когда реплика стала доступна',
+  object_source_revision_unknown: 'неизвестна версия реплики',
+  review_observation_time_unknown: 'неизвестно время проверки',
+  semantic_identity_availability_unknown: 'неизвестно, когда посчитали группы',
+  semantic_identity_base_availability_unknown: 'неизвестно, когда посчитали группы',
+  outcome_event_availability_unknown: 'неизвестно, когда появилась запись',
+  outcome_object_availability_unknown: 'неизвестно, когда появился исход',
+  episode_goal_availability_unknown: 'неизвестно, когда появилась цель',
+  concept_specific_observed_exposure_unavailable: 'нет прямых свидетельств, что мысль видели',
+  prior_exposure_unknown_for_reuse: 'неизвестно, видел ли повторивший мысль раньше',
+  source_attribution_unknown_for_reuse: 'неизвестно, откуда повторивший её взял',
+  prior_history_incomplete_or_unknown: 'неизвестно, что было до начала архива',
   interval_or_calibrated_uncertainty_unavailable: 'нет интервалов и калиброванной уверенности',
 }
 
@@ -55,6 +70,59 @@ export const actRu = (code: string) => DIALOGUE_ACTS[code] ?? code
 
 export const reasonRu = (code: string | null | undefined) =>
   code ? (REASONS[code] ?? code) : 'причина не указана'
+
+/** Outcome kinds and states, shared by Исходы and Потоки знаний. */
+export const OUTCOME_KINDS: Record<string, string> = {
+  QUESTION: 'Вопрос',
+  PROPOSAL: 'Предложение',
+  DECISION: 'Решение',
+  COMMITMENT: 'Обязательство',
+  DISAGREEMENT: 'Несогласие',
+}
+const OUTCOME_STATES: Record<string, string> = {
+  open: 'открыт',
+  answered: 'получен ответ',
+  partially_answered: 'ответ неполный',
+  abandoned: 'оставлен',
+  proposed: 'предложено',
+  discussed: 'обсуждалось',
+  accepted: 'принято',
+  rejected: 'отклонено',
+  superseded: 'заменено',
+  reached: 'решено',
+  reversed: 'отменено',
+  made: 'обещано',
+  completed: 'выполнено',
+  failed: 'не выполнено',
+  unknown: 'неизвестно',
+  unresolved: 'не разрешено',
+  repaired: 'улажено',
+  converged: 'пришли к согласию',
+}
+export const outcomeStateRu = (code: string | null | undefined) =>
+  code ? (OUTCOME_STATES[code] ?? code) : 'нет'
+
+/** When a record could first be known; a missing time is said, with its reason. */
+export function availabilityRu(value: {
+  availability_status: string
+  available_at?: string | null
+  reason?: string | null
+}): string {
+  return value.available_at
+    ? `Стало известно ${dateTimeRu(value.available_at)}`
+    : `Когда стало известно, не установлено: ${reasonRu(value.reason)}`
+}
+
+/** One plain sentence about whether a result could have been known at the time. */
+export function hindsightRu(scope?: {
+  predictive_eligible?: boolean
+  unknown_reasons?: string[]
+}): string {
+  if (scope?.predictive_eligible)
+    return 'Расчёт опирается только на то, что уже было известно к выбранному моменту.'
+  const unknown = scope?.unknown_reasons ?? []
+  return `Расчёт сделан задним числом и не годится для прогнозов${unknown.length ? `: ${unknown.map(reasonRu).join(', ')}` : ''}.`
+}
 
 const MONTHS = ['янв.', 'февр.', 'март', 'апр.', 'май', 'июнь', 'июль', 'авг.', 'сент.', 'окт.', 'нояб.', 'дек.']
 const MONTHS_FULL = [

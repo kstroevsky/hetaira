@@ -1,9 +1,10 @@
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { makeValidityReport } from '../test/validity'
+import { techValue } from '../test/tech'
 import { OutcomeWorkbench } from './OutcomeWorkbench'
 
 afterEach(() => {
@@ -109,18 +110,24 @@ test('keeps candidate, accepted truth, disputes, unknown observation and goals v
 
   const { onOpenEvidence } = renderWorkbench()
 
-  expect(await screen.findByText(/candidate accepted · accepted none · observation UNKNOWN/i)).toBeVisible()
-  expect(screen.getByText(/DISPUTED/i)).toBeVisible()
-  expect(screen.getByText(/alternatives:.*discussed.*rejected/i)).toBeVisible()
-  expect(screen.getByText(/explicit evidence items 1/i)).toBeVisible()
-  expect(screen.getByText(/evidence:.*competing interpretations/i)).toBeVisible()
-  expect(screen.getByText(/human: decision/i)).toBeVisible()
-  expect(screen.getByText(/provisional: planning/i)).toBeVisible()
-  expect(screen.getAllByText(/PROVISIONALLY_INFERRED/i)).toHaveLength(2)
-  expect(screen.getByText(/scientific validity: provisional/i)).toBeVisible()
+  expect(await screen.findByText('1 кандидат, ни одного подтверждённого исхода')).toBeVisible()
+  expect(screen.getByRole('button', { name: /^Предложение.*принято, не проверено$/ })).toBeVisible()
+  const log = within(screen.getByRole('list', { name: 'История исхода' }))
+  const disputed = log.getByText('спорно').closest('li')!
+  expect(disputed).toHaveTextContent(/Записал человек: r1/)
+  expect(disputed).toHaveTextContent('Основание: competing interpretations')
+  expect(disputed).toHaveTextContent('Другие варианты: обсуждалось, отклонено')
+  fireEvent.click(screen.getByText('Цели этой части разговора: 2'))
+  expect(
+    screen.getByText('Объявил человек: Принять решение. Предположила программа: Спланировать.'),
+  ).toBeVisible()
+  expect(screen.getByRole('list', { name: 'История целей' })).toHaveTextContent(
+    /Добавлена: спланировать.*Предположила программа\./,
+  )
+  fireEvent.click(screen.getByText('Технические сведения'))
   expect(screen.getByText('Валидность: предварительная')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Полный технический результат' })).toBeVisible()
-  fireEvent.click(screen.getAllByRole('button', { name: /Открыть source evidence: message-1/i })[0])
+  fireEvent.click(screen.getAllByRole('button', { name: 'Открыть реплику' })[0])
   expect(onOpenEvidence).toHaveBeenCalledWith('message-1')
 })
 
@@ -136,24 +143,24 @@ test('appends a reviewed transition only with explicit time and evidence', async
   }))
 
   renderWorkbench()
-  await screen.findByText(/candidate accepted/i)
-  fireEvent.change(screen.getByLabelText('Reviewer'), { target: { value: 'reviewer-a' } })
-  fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'rejected' } })
-  fireEvent.click(screen.getByRole('button', { name: /append reviewed event/i }))
-  expect(await screen.findByText(/explicitly entered event time/i)).toBeVisible()
+  await screen.findByText(/1 кандидат,/)
+  fireEvent.change(screen.getByLabelText('Проверяющий'), { target: { value: 'reviewer-a' } })
+  fireEvent.change(screen.getByLabelText('Состояние'), { target: { value: 'rejected' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Добавить запись' }))
+  expect(await screen.findByText(/укажите, когда это произошло/)).toBeVisible()
   expect(requests.some(({ url }) => url.endsWith('/events'))).toBe(false)
 
-  fireEvent.change(screen.getByLabelText(/outcome event time/i), {
+  fireEvent.change(screen.getByLabelText('Когда это произошло'), {
     target: { value: '2026-01-01T12:30' },
   })
-  fireEvent.click(screen.getByRole('button', { name: /append reviewed event/i }))
-  expect(await screen.findByText(/explicit review evidence/i)).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Добавить запись' }))
+  expect(await screen.findByText(/укажите, на что вы опираетесь/)).toBeVisible()
   expect(requests.some(({ url }) => url.endsWith('/events'))).toBe(false)
 
-  fireEvent.change(screen.getByLabelText(/outcome event evidence/i), {
+  fireEvent.change(screen.getByLabelText('На что опираетесь'), {
     target: { value: 'Reviewer observed explicit rejection.' },
   })
-  fireEvent.click(screen.getByRole('button', { name: /append reviewed event/i }))
+  fireEvent.click(screen.getByRole('button', { name: 'Добавить запись' }))
 
   await waitFor(() => expect(requests.some(({ url }) => url.endsWith('/events'))).toBe(true))
   const post = requests.find(({ url }) => url.endsWith('/events'))
@@ -242,32 +249,35 @@ test('discloses CONFLICTED tied status, creates manual DECISION object, and swit
 
   renderWorkbench()
 
-  expect(await screen.findByText(/ordering: chronological_utc_occurred_at_tie_conflicted/)).toBeVisible()
-  expect(screen.getByText(/observation CONFLICTED \(accepted \/ rejected\)/)).toBeVisible()
-  expect(screen.getByRole('status')).toHaveTextContent(/CONFLICTED:.*accepted \/ rejected/)
+  expect(await screen.findByText('Технические сведения')).toBeVisible()
+  expect(techValue('Порядок записей')).toBe('chronological_utc_occurred_at_tie_conflicted')
+  expect(
+    screen.getByRole('button', { name: /записи спорят: принято или отклонено$/ }),
+  ).toBeVisible()
+  expect(screen.getByRole('status')).toHaveTextContent(/разные состояния: принято и отклонено/)
 
   // Non-QUESTION (DECISION) requires proposition_id client-side
-  fireEvent.change(screen.getByLabelText('Ревьюер объекта'), { target: { value: 'reviewer-d' } })
-  fireEvent.change(screen.getByLabelText('ID исходной ревизии'), { target: { value: 'rev-decision-1' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Создать объект исхода' }))
-  expect(await screen.findByRole('alert')).toHaveTextContent(/требуется proposition_id/)
+  fireEvent.change(screen.getByLabelText('Кто записывает'), { target: { value: 'reviewer-d' } })
+  fireEvent.change(screen.getByLabelText('Идентификатор версии реплики'), { target: { value: 'rev-decision-1' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Создать запись' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/укажите идентификатор утверждения/)
   expect(requests.some((item) => item.url.endsWith('/outcomes/objects'))).toBe(false)
 
   // Invalid codepoint range rejected client-side
-  fireEvent.change(screen.getByLabelText('ID пропозиции объекта'), { target: { value: 'prop-decision-1' } })
-  fireEvent.change(screen.getByLabelText('Начало спана'), { target: { value: '12' } })
-  fireEvent.change(screen.getByLabelText('Конец спана'), { target: { value: '5' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Создать объект исхода' }))
-  expect(await screen.findByRole('alert')).toHaveTextContent(/диапазон кодовых точек/)
+  fireEvent.change(screen.getByLabelText('Идентификатор утверждения'), { target: { value: 'prop-decision-1' } })
+  fireEvent.change(screen.getByLabelText('Начало фрагмента'), { target: { value: '12' } })
+  fireEvent.change(screen.getByLabelText('Конец фрагмента'), { target: { value: '5' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Создать запись' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Конец фрагмента должен быть больше начала/)
   expect(requests.some((item) => item.url.endsWith('/outcomes/objects'))).toBe(false)
 
   // Valid manual DECISION creation with required proposition_id
-  fireEvent.change(screen.getByLabelText('Начало спана'), { target: { value: '0' } })
-  fireEvent.change(screen.getByLabelText('Конец спана'), { target: { value: '18' } })
-  fireEvent.change(screen.getByLabelText('Обоснование создания объекта'), {
+  fireEvent.change(screen.getByLabelText('Начало фрагмента'), { target: { value: '0' } })
+  fireEvent.change(screen.getByLabelText('Конец фрагмента'), { target: { value: '18' } })
+  fireEvent.change(screen.getByLabelText('Обоснование'), {
     target: { value: 'Explicit team decision.' },
   })
-  fireEvent.click(screen.getByRole('button', { name: 'Создать объект исхода' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Создать запись' }))
 
   await waitFor(() => {
     const req = requests.find((item) => item.url.endsWith('/outcomes/objects'))
@@ -286,9 +296,9 @@ test('discloses CONFLICTED tied status, creates manual DECISION object, and swit
   expect(await screen.findByText('Утверждаем план.')).toBeVisible()
 
   // Switch historical run
-  const runSelect = await screen.findByLabelText('Запуск outcome-events')
+  const runSelect = await screen.findByLabelText('Какой расчёт показать')
   fireEvent.change(runSelect, { target: { value: 'outcome-run-1' } })
-  expect(await screen.findByText('DOM-03 · outcome-events@0.1.0')).toBeVisible()
+  expect(await screen.findByText('outcome-events@0.1.0')).toBeInTheDocument()
   expect(requests.some((item) => item.url.endsWith('/outcomes?run_id=outcome-run-1'))).toBe(true)
 })
 
@@ -327,11 +337,11 @@ test('allows manual QUESTION creation without proposition_id even when an outcom
       <OutcomeWorkbench corpusId="corpus-1" onOpenEvidence={() => undefined} />
     </QueryClientProvider>,
   )
-  expect(await screen.findByText(/0 objects/)).toBeVisible()
-  fireEvent.change(screen.getByLabelText('Тип объекта исхода'), { target: { value: 'QUESTION' } })
-  fireEvent.change(screen.getByLabelText('Ревьюер объекта'), { target: { value: 'solo-reviewer' } })
-  fireEvent.change(screen.getByLabelText('ID исходной ревизии'), { target: { value: 'rev-solo' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Создать объект исхода' }))
+  expect(await screen.findByText('Правила не нашли ни одного кандидата')).toBeVisible()
+  fireEvent.change(screen.getByLabelText('Что это'), { target: { value: 'QUESTION' } })
+  fireEvent.change(screen.getByLabelText('Кто записывает'), { target: { value: 'solo-reviewer' } })
+  fireEvent.change(screen.getByLabelText('Идентификатор версии реплики'), { target: { value: 'rev-solo' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Создать запись' }))
 
   await waitFor(() => {
     const req = requests.find((item) => item.url.endsWith('/outcomes/objects'))
@@ -352,11 +362,11 @@ test('allows manual QUESTION creation without proposition_id even when an outcom
       <OutcomeWorkbench corpusId="corpus-2" onOpenEvidence={() => undefined} />
     </QueryClientProvider>,
   )
-  const emptyRunSelect = await screen.findByLabelText('Запуск outcome-events')
+  const emptyRunSelect = await screen.findByLabelText('Какой расчёт показать')
   fireEvent.change(emptyRunSelect, { target: { value: 'outcome-hist-1' } })
-  expect(await screen.findByText('DOM-03 · outcome-events@0.1.0')).toBeVisible()
+  expect(await screen.findByText('outcome-events@0.1.0')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'К последнему снимку' }))
-  expect(await screen.findByRole('button', { name: 'Построить outcome candidates' })).toBeVisible()
+  expect(await screen.findByRole('button', { name: 'Найти кандидатов' })).toBeVisible()
 })
 
 test('renders temporal_scope availability, unknown reasons, and consumption_manifest state hash', async () => {
@@ -423,13 +433,17 @@ test('renders temporal_scope availability, unknown reasons, and consumption_mani
 
   renderWorkbench()
   expect(
-    await screen.findByText(/availability: UNKNOWN · retrospective only \(source_revision_availability_unknown\)/),
+    await screen.findByText(/задним числом и не годится для прогнозов: неизвестно, когда реплика стала доступна/),
   ).toBeVisible()
-  expect(screen.getByText(/state hash: abcdef123456… \(2 events · 1 goals\)/)).toBeVisible()
-  expect(screen.getByText(/observation UNKNOWN · availability UNKNOWN/)).toBeVisible()
+  expect(techValue('Данные на момент события')).toBe('UNKNOWN')
+  expect(techValue('Состояние')).toBe('abcdef123456, 2 записи, 1 цель')
   expect(
-    screen.getByText(/object availability UNKNOWN · object_source_revision_unknown/),
+    screen.getByText('Когда стало известно, не установлено: неизвестна версия реплики.'),
   ).toBeVisible()
-  expect(screen.getByText(/availability UNKNOWN · source_revision_availability_unknown/)).toBeVisible()
-  expect(screen.getByText(/availability KNOWN ·/)).toBeVisible()
+  expect(screen.getByRole('list', { name: 'История исхода' })).toHaveTextContent(
+    /Когда стало известно, не установлено: неизвестно, когда реплика стала доступна/,
+  )
+  expect(screen.getByRole('list', { name: 'История целей', hidden: true })).toHaveTextContent(
+    /Стало известно 0?1/,
+  )
 })

@@ -467,6 +467,181 @@
   }
 }
 
+/* Исходы: a filled number is a human decision, an outline is a rule's guess */
+.oc-key {
+  margin-top: 10px;
+}
+.oc-not {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.oc-not li {
+  display: grid;
+  grid-template-columns: 112px 34px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+.oc-not b {
+  font-weight: 600;
+}
+.oc-pick b {
+  font-weight: 600;
+}
+.oc-pick > span {
+  display: block;
+  overflow: hidden;
+  font: 400 14px/1.4 var(--serif);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-log {
+  display: grid;
+  gap: 20px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.oc-log > li {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 14px;
+}
+.oc-log b {
+  font-weight: 600;
+}
+.oc-n {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1.5px solid var(--accent);
+  border-radius: 50%;
+  font-size: 13px;
+  font-weight: 600;
+}
+.oc-n.done {
+  background: var(--accent);
+  color: var(--on);
+}
+.oc-n.add {
+  border: 1.5px dashed var(--ink-3);
+  color: var(--ink-2);
+}
+.oc-add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.oc-folds {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Потоки знаний: the paler the cell, the weaker the ground */
+.kf-grid {
+  width: 100%;
+  min-width: 760px;
+  border-collapse: separate;
+  border-spacing: 4px;
+  table-layout: fixed;
+  font-size: 14px;
+}
+.kf-grid th {
+  font-weight: 400;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.kf-grid thead th {
+  font-size: 13px;
+  text-align: center;
+  vertical-align: bottom;
+  color: var(--ink-3);
+}
+.kf-grid thead th:first-child {
+  width: 30%;
+  text-align: left;
+}
+.kf-grid tbody th {
+  color: var(--ink);
+  padding-right: 12px;
+}
+.kf-grid tbody small {
+  display: block;
+  font-size: 13px;
+  color: var(--ink-3);
+}
+.kf-grid td {
+  height: 1px;
+  padding: 0;
+}
+.kf-cell {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  min-height: 54px;
+  border: 1.5px solid transparent;
+  border-radius: 4px;
+  font-size: 13px;
+}
+.kf-cell.author {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+.kf-cell.reused {
+  background: var(--pro);
+  color: var(--on);
+}
+.kf-cell.seen,
+.kf-cell.reply {
+  background: var(--accent);
+  color: var(--on);
+}
+.kf-cell.seen {
+  border: 3px double var(--on);
+}
+.kf-cell.likely {
+  background: var(--wash-2);
+}
+.kf-cell.possible {
+  border-color: var(--accent);
+  background: var(--hole);
+}
+.kf-cell.none {
+  border: 1px solid var(--line-2);
+  background: var(--hatch-soft);
+  color: var(--ink-3);
+}
+.kf-cell.none span {
+  padding: 1px 7px;
+  border-radius: 9px;
+  background: var(--hole);
+}
+.kf-mark {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+}
+.kf-events {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 15px;
+}
+.kf-events li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 14px;
+  padding: 8px 0;
+}
+.kf-events b {
+  font-weight: 600;
+}
+
 /* Позиции: people by month, one sign per reply */
 .st-grid {
   width: 100%;
@@ -561,6 +736,38 @@
   }
   .st-grid thead th:first-child {
     width: 72px;
+  }
+  /* Names stand upright and the cells speak by fill: the words stay for screen readers */
+  .kf-grid {
+    min-width: 0;
+    border-spacing: 2px;
+  }
+  .kf-grid thead th:first-child {
+    width: 44%;
+    vertical-align: bottom;
+  }
+  .kf-grid tbody th {
+    padding-right: 6px;
+    font-size: 13px;
+    hyphens: auto;
+  }
+  .kf-grid thead th:not(:first-child) {
+    height: 160px;
+    padding: 0;
+    overflow: hidden;
+    writing-mode: vertical-rl;
+    rotate: 180deg;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: middle;
+  }
+  .kf-cell > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
   .id-steps,
   .id-mentions > li {
