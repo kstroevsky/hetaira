@@ -1272,6 +1272,8 @@ export type ScientificStateEstimateStatus = {
 }
 
 export type SemanticStateArtifact = {
+  generated_at?: string
+  validity_report?: ValidityReport
   artifact_id: string
   content_hash: string
   analysis_version: string
@@ -1875,7 +1877,14 @@ export type ExperimentalDynamicsArtifact = {
 }
 
 export type InteractionDynamicsArtifact = {
-  run: { id: string; snapshot_id: string; status: string; progress: number; configuration: Record<string, unknown> }
+  run: {
+    id: string
+    snapshot_id: string
+    status: string
+    progress: number
+    configuration: Record<string, unknown>
+    execution_provenance?: { completed_at?: string | null } | null
+  }
   measurements: {
     'retrospective-whole-snapshot-coordination@0.1.0'?: {
       estimate: Array<{

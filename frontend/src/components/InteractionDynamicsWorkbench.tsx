@@ -1,13 +1,70 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Play } from 'lucide-react'
 
 import { buildInteractionDynamics, fetchInteractionDynamics } from '../api/client'
+import type { ValidityReport } from '../api/types'
 import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
+import { useParticipantNames } from '../hooks/useParticipantNames'
 import { AnalysisPreflight } from './AnalysisPreflight'
-import { ArtifactDetails } from './ArtifactDetails'
-import { DotCiForestChart, KaplanMeierCurveChart } from './charts/D3ScientificCharts'
-import { GhostPreviewSvg, MethodPageHeader } from './charts/MethodChrome'
+import { DotCiForestChart, KaplanMeierCurveChart, type DotCiRow } from './charts/D3ScientificCharts'
+import { WaitDots } from './charts/WaitDots'
 import { MethodTip } from './MethodTip'
+import { countRu, latencyRu, shareRu } from './ui/formatRu'
+import {
+  Fold,
+  MethodEmpty,
+  MethodError,
+  MethodFigure,
+  MethodLoading,
+  MethodPage,
+  MethodSection,
+  MethodTable,
+  MethodTrust,
+  MoreButton,
+  NotAvailable,
+  RunButton,
+} from './ui/MethodFrame'
+import { numRu, reasonRu, signedRu } from './ui/methodLabels'
+import { useMore } from './ui/useMore'
+import { mostRepliesSpan } from './ui/waitSpan'
+
+const LABEL = 'Динамика взаимодействия'
+/** Similarity runs from 0 to 1, so a shift under this is called small. */
+const SMALL_SHIFT = 0.05
+
+const POPULATIONS: Record<string, string> = {
+  all_messages: 'Все',
+  questions: 'Вопросы',
+  proposals: 'Предложения',
+  directly_addressed: 'Прямо адресованные',
+}
+const CHOICE: Record<string, string> = {
+  dyad_recency_24h: 'Недавно общались, до 24 ч',
+  repetition: 'Уже отвечали ему раньше',
+  receiver_popularity: 'Ему часто отвечают',
+  reciprocity: 'Он только что ответил',
+}
+const SPECIFICATIONS: Record<string, string> = {
+  explicit_native_only: 'Только явные ответы',
+  alternative_ranking_threshold: 'Другой порог для догадок об адресате',
+  reviewed_edges: 'Только связи, проверенные человеком',
+  disputed_endpoint_sensitivity: 'Оспоренные связи',
+}
+
+/** The page has one trust line for several measurements, so it states the weakest of them. */
+function weakestReport(reports: Array<ValidityReport | undefined>): ValidityReport | undefined {
+  if (!reports.length || reports.some((report) => !report)) return undefined
+  const rank = { unassessed: 0, provisional: 1, validated: 2 }
+  const known = reports as ValidityReport[]
+  const weakest = known.reduce((a, b) =>
+    rank[b.scientific_validity] < rank[a.scientific_validity] ? b : a,
+  )
+  return {
+    ...weakest,
+    source_review_status: known.every((report) => report.source_review_status === 'reviewed')
+      ? 'reviewed'
+      : 'unassessed',
+  }
+}
 
 export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string }) {
   const client = useQueryClient()
@@ -17,350 +74,385 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
     retry: false,
   })
   const preflight = useAnalysisPreflight({ corpusId, runType: 'interaction-dynamics' })
-  const blockedByPreflight = preflight.data ? !preflight.data.allowed : false
+  const blocked = preflight.data ? !preflight.data.allowed : false
   const build = useMutation({
     mutationFn: () => buildInteractionDynamics(corpusId),
     onSuccess: () => client.invalidateQueries({ queryKey: ['interaction-dynamics', corpusId] }),
   })
-  if (query.error && !query.data)
-    return (
-      <main className="interaction-empty hx-method-page" aria-label="Динамика взаимодействия">
-        <div className="hx-ghost-empty">
-          <div className="hx-ghost-empty-copy">
-            <h1>Динамика взаимодействия ещё не рассчитана</h1>
-            <p>
-              Покажет, как быстро приходят первые ответы (кривая Каплана–Мейера), подстраивается ли
-              язык отвечающего и какие факторы связаны с выбором адресата.
-            </p>
-            <button
-              type="button"
-              className="primary-btn"
-              onClick={() => build.mutate()}
-              disabled={build.isPending || blockedByPreflight}
-            >
-              <Play size={15} /> {build.isPending ? 'Рассчитываем…' : 'Рассчитать динамику'}
-            </button>
-          </div>
-          <figure className="hx-ghost-empty-preview">
-            <GhostPreviewSvg kind="dynamics" />
-            <figcaption>Кривая ожидания ответа с 95% интервалом Гринвуда и цензурированием.</figcaption>
-          </figure>
-        </div>
-        <div className="hx-method-body">
-          <AnalysisPreflight corpusId={corpusId} runType="interaction-dynamics" />
-        </div>
-      </main>
-    )
-  if (!query.data) return <main className="interaction-empty">Загружаем динамику…</main>
-  const data = query.data
-  const retrospectiveCoordination =
-    data.measurements['retrospective-whole-snapshot-coordination@0.1.0']
-  const coordinationV3 = data.measurements['directional-coordination@0.3.0']
+  const nameOf = useParticipantNames(corpusId, query.data?.run.snapshot_id)
+
+  const measurements = query.data?.measurements
+  const coordinationV3 = measurements?.['directional-coordination@0.3.0']
   const coordination =
     coordinationV3 ??
-    data.measurements['directional-coordination@0.2.0'] ??
-    data.measurements['directional-coordination@0.1.0']
-  const survivalV6 = data.measurements['response-survival@0.6.0']
-  const survivalV5 = data.measurements['response-survival@0.5.0']
-  const survivalV4 = data.measurements['response-survival@0.4.0']
-  const survival =
-    survivalV6 ??
-    survivalV5 ??
-    survivalV4 ??
-    data.measurements['response-survival@0.3.0'] ??
-    data.measurements['response-survival@0.2.0'] ??
-    data.measurements['response-survival@0.1.0']
-  const relational =
-    data.measurements['relational-event-choice@0.3.0'] ??
-    data.measurements['relational-event-choice@0.2.0'] ??
-    data.measurements['relational-event-choice@0.1.0']
-  const relationalFitEligibility = data.measurements['relational-event-choice@0.3.0']?.fit_eligibility
-  const measurementSensitivity =
-    data.measurements['relational-event-choice@0.3.0']?.measurement_sensitivity
-  if (!coordination || !survival || !relational)
-    return (
-      <main className="interaction-empty">Версия результата динамики не поддерживается интерфейсом.</main>
-    )
-  const survivalWithMedianStatus = survivalV6 ?? survivalV5
-  const survivalWithPopulations = survivalV6 ?? survivalV5 ?? survivalV4
-  const clusteredSurvival = survivalV6?.sensitivity.clustered_episode_or_conversation_bootstrap
-
-  const kmPoints = survival.estimate.survival_curve.map((point) => ({
-    timeMinutes: point.minutes,
-    survival: point.survival,
-    ciLow: 'lower' in point && typeof point.lower === 'number' ? point.lower : null,
-    ciHigh: 'upper' in point && typeof point.upper === 'number' ? point.upper : null,
-  }))
-  const censoredTotal = Math.max(0, survival.denominator - survival.numerator)
-
-  const coordinationRows = coordination.estimate.slice(0, 18).map((item) => ({
-    id: `${item.initiator_id}:${item.responder_id}`,
-    label: `${item.initiator_id.slice(0, 6)} → ${item.responder_id.slice(0, 6)}`,
-    value: item.accommodation_delta,
-    low: typeof item.lower === 'number' ? item.lower : null,
-    high: typeof item.upper === 'number' ? item.upper : null,
-    valueText: `${item.accommodation_delta >= 0 ? '+' : ''}${item.accommodation_delta.toFixed(3)}`,
-    tone: (typeof item.lower === 'number' ? 'accent' : 'muted') as 'accent' | 'muted',
-    detail:
-      'interval_reason' in item && item.interval_reason ? String(item.interval_reason) : undefined,
-  }))
-
-  const remOddsRows = Object.entries(relational.estimate.relative_choice_odds ?? {}).map(
-    ([name, value]) => ({
-      id: name,
-      label: name,
-      value: Math.log2(Math.max(0.05, value)),
-      valueText: `× ${value.toFixed(2)}`,
-      tone: 'ink' as const,
-    }),
+    measurements?.['directional-coordination@0.2.0'] ??
+    measurements?.['directional-coordination@0.1.0']
+  const pairs: DotCiRow[] = [...(coordination?.estimate ?? [])]
+    .sort((a, b) => b.accommodation_delta - a.accommodation_delta)
+    .map((item) => ({
+      id: `${item.initiator_id}:${item.responder_id}`,
+      label: `${nameOf(item.responder_id)} отвечает: ${nameOf(item.initiator_id)}`,
+      value: item.accommodation_delta,
+      low: item.lower,
+      high: item.upper,
+      valueText: signedRu(item.accommodation_delta, 3),
+      tone: 'accent',
+      detail: `${countRu(item.events, 'ответ', 'ответа', 'ответов')}${
+        'matched_adjusted_delta' in item && typeof item.matched_adjusted_delta === 'number'
+          ? `, с контролем ${signedRu(item.matched_adjusted_delta, 3)}`
+          : ''
+      }`,
+    }))
+  const hasInterval = (row: DotCiRow) => typeof row.low === 'number' && typeof row.high === 'number'
+  const measured = useMore(pairs.filter(hasInterval), 15)
+  const pointOnly = useMore(
+    pairs.filter((row) => !hasInterval(row)),
+    20,
   )
 
-  return (
-    <main className="interaction-workbench hx-method-page" aria-label="Динамика взаимодействия">
-      <MethodPageHeader
-        title="Динамика взаимодействия"
-        lead="Как быстро отвечают, кому и подстраивается ли язык. Связи описательные, причин они не показывают."
-        statusBadge={<span className="hx-chip">DESCRIPTIVE · ASSOCIATIONAL</span>}
-        actions={
-          <button
-            type="button"
-            className="secondary-small"
-            onClick={() => build.mutate()}
-            disabled={build.isPending || blockedByPreflight}
-          >
-            <Play size={14} /> {build.isPending ? 'Пересчитываем…' : 'Пересчитать'}
-          </button>
+  if (query.error && !query.data)
+    return (
+      <MethodEmpty
+        label={LABEL}
+        title="Динамику ещё не считали"
+        text="Покажет, как быстро приходят первые ответы, подстраивается ли язык отвечающего и кому отвечают чаще."
+        kind="dynamics"
+        caption="Так выглядит кривая ожидания ответа. Бледная полоса — неопределённость."
+        action={
+          <RunButton primary pending={build.isPending} blocked={blocked} onRun={() => build.mutate()}>
+            Рассчитать динамику
+          </RunButton>
         }
-      />
+      >
+        <MethodError error={build.error} />
+        <AnalysisPreflight corpusId={corpusId} runType="interaction-dynamics" />
+      </MethodEmpty>
+    )
+  if (!query.data || !measurements)
+    return <MethodLoading label={LABEL}>Загружаем динамику…</MethodLoading>
+  const { data } = query
 
-      <div className="hx-method-body">
-        {kmPoints.length > 0 ? (
-          <section className="hx-fig" aria-label="Кривая ожидания ответа (Каплан–Мейер)">
-            <header className="hx-fig-head">
-              <h3>
-                Кривая ожидания первого ответа: {survival.numerator} из {survival.denominator} реплик
-              </h3>
-              <p className="hx-fig-sub">
-                Ступенчатая кривая показывает долю реплик, всё ещё ждущих ответа. Бледная полоса — 95%
-                интервал Гринвуда. Наведите на ступень, чтобы прочитать точное значение.
-              </p>
-            </header>
+  const survivalV6 = measurements['response-survival@0.6.0']
+  const withMedianReason = survivalV6 ?? measurements['response-survival@0.5.0']
+  const withPopulations = withMedianReason ?? measurements['response-survival@0.4.0']
+  const survival =
+    withPopulations ??
+    measurements['response-survival@0.3.0'] ??
+    measurements['response-survival@0.2.0'] ??
+    measurements['response-survival@0.1.0']
+  const relationalV3 = measurements['relational-event-choice@0.3.0']
+  const relational =
+    relationalV3 ??
+    measurements['relational-event-choice@0.2.0'] ??
+    measurements['relational-event-choice@0.1.0']
+  if (!coordination || !survival || !relational)
+    return (
+      <MethodLoading label={LABEL}>
+        Эта версия расчёта не поддерживается. Рассчитайте динамику заново.
+      </MethodLoading>
+    )
+
+  /* Waiting for the first reply */
+  const curve = survival.estimate.survival_curve
+  const answered = curve.filter((point) => point.replies > 0)
+  const span = mostRepliesSpan(answered)
+  const unanswered = Math.max(0, survival.denominator - survival.numerator)
+  const lastReply = answered.length ? answered[answered.length - 1].minutes : 0
+  const median = survival.estimate.median_minutes
+  const clustered = survivalV6?.sensitivity.clustered_episode_or_conversation_bootstrap
+  const populations = Object.entries(POPULATIONS).flatMap(([key, name]) => {
+    const item = withPopulations?.populations[key]
+    return item ? [{ key, name, item }] : []
+  })
+
+  /* Language shift */
+  const largestShift = Math.max(0, ...pairs.map((row) => Math.abs(row.value)))
+  const bound =
+    Math.ceil(
+      Math.max(0.01, ...pairs.flatMap((row) => [row.value, row.low ?? 0, row.high ?? 0].map(Math.abs))) *
+        100,
+    ) / 100
+  const shiftAxis = {
+    minValue: -bound,
+    maxValue: bound,
+    axisTicks: [
+      { value: -bound, label: `−${numRu(bound)}` },
+      { value: 0, label: 'без изменений', short: '0' },
+      { value: bound, label: `+${numRu(bound)}` },
+    ],
+  }
+  const matching = coordinationV3?.matching
+
+  /* Whom people answer next */
+  const odds = Object.entries(relational.estimate.relative_choice_odds ?? {})
+    .filter(([, value]) => value > 0)
+    .sort(([, a], [, b]) => b - a)
+  const oddsBound = Math.max(1.6, ...odds.map(([, value]) => Math.abs(Math.log2(value)) * 1.1))
+  const sensitivity = relationalV3?.measurement_sensitivity
+  const eligibility = relationalV3?.fit_eligibility
+  const reviewedMissing = sensitivity?.results.some(
+    (item) => item.specification_id === 'reviewed_edges' && item.status !== 'available',
+  )
+  const version = (keys: string[]) => keys.find((key) => key in measurements)
+  const shownKeys = [
+    version(['directional-coordination@0.3.0', 'directional-coordination@0.2.0', 'directional-coordination@0.1.0']),
+    version(['response-survival@0.6.0', 'response-survival@0.5.0', 'response-survival@0.4.0', 'response-survival@0.3.0', 'response-survival@0.2.0', 'response-survival@0.1.0']),
+    version(['relational-event-choice@0.3.0', 'relational-event-choice@0.2.0', 'relational-event-choice@0.1.0']),
+  ].filter((key) => key !== undefined)
+
+  return (
+    <MethodPage
+      label={LABEL}
+      title="Динамика взаимодействия"
+      lead="Как быстро отвечают, кому и подстраивается ли язык. Связи описательные, причин они не показывают."
+      action={
+        <RunButton pending={build.isPending} blocked={blocked} onRun={() => build.mutate()}>
+          Пересчитать
+        </RunButton>
+      }
+    >
+      <MethodError error={build.error} />
+      <MethodFigure
+        title={
+          <>
+            {span
+              ? `Почти все ответы приходят за ${span.text}: ${span.count} из ${span.total}`
+              : 'Ни на одну реплику явно не ответили'}{' '}
+            <MethodTip tip="survival" />
+          </>
+        }
+        sub={`Место кружка — сколько ждали первого ответа. Всего ${countRu(survival.denominator, 'реплика', 'реплики', 'реплик')}, на которые мог прийти ответ.`}
+        cap="Пустой кружок — ответа не было до конца архива. Это не отказ отвечать: считаются только ответы, отмеченные в самом чате."
+      >
+        <div className="mt-pair">
+          <WaitDots points={answered} unanswered={unanswered} />
+          <div>
+            <p>
+              {median !== null
+                ? `Половина реплик получает ответ не позже чем через ${latencyRu(median * 60)}. `
+                : `Время, за которое отвечают на половину реплик, назвать нельзя: ${reasonRu(withMedianReason?.estimate.median_reason)}. `}
+              {unanswered && lastReply
+                ? `Самый поздний ответ пришёл через ${latencyRu(lastReply * 60)}. Без ответа: ${unanswered}.`
+                : null}
+            </p>
+            <MethodTable
+              head={['Реплики', 'С ответом', 'Пригодны']}
+              numeric={[1, 2]}
+              minWidth={280}
+              rows={
+                populations.length
+                  ? populations.map(({ key, name, item }) => ({
+                      key,
+                      cells:
+                        item.status === 'available'
+                          ? [
+                              name,
+                              item.numerator ?? '—',
+                              `${item.denominator ?? '—'} из ${item.selected_count ?? '—'}`,
+                            ]
+                          : [name, '—', reasonRu(item.reason)],
+                    }))
+                  : [{ key: 'all', cells: ['Все', survival.numerator, survival.denominator] }]
+              }
+            />
+          </div>
+        </div>
+      </MethodFigure>
+
+      {answered.length ? (
+        <Fold title="То же кривой, с интервалом неопределённости">
+          <div className="mt-pair">
             <KaplanMeierCurveChart
-              points={kmPoints}
-              medianMinutes={survival.estimate.median_minutes}
-              censoredCount={censoredTotal}
-              ariaLabel="Кривая ожидания ответа Каплана–Мейера"
+              points={curve
+                .filter((point) => point.minutes <= lastReply)
+                .map((point) => ({
+                  timeMinutes: point.minutes,
+                  survival: point.survival,
+                  ciLow: 'lower' in point ? (point.lower as number | null) : null,
+                  ciHigh: 'upper' in point ? (point.upper as number | null) : null,
+                }))}
+              medianMinutes={median}
+              ariaLabel="Какая доля реплик ещё ждёт ответа"
             />
-          </section>
-        ) : null}
-
-        {coordinationRows.length > 0 ? (
-          <section className="hx-fig" aria-label="График направленной языковой координации">
-            <header className="hx-fig-head">
-              <h3>Направленная языковая координация ({coordination.estimate.length} пар)</h3>
-              <p className="hx-fig-sub">
-                Закрашенная точка — есть доверительный интервал; пустой кружок — только точечная
-                оценка. Ноль означает отсутствие сдвига служебных слов.
+            <div>
+              <p>
+                Линия показывает, какая доля реплик всё ещё ждёт ответа. После{' '}
+                {latencyRu(lastReply * 60)} новых ответов нет, и линия остаётся на{' '}
+                {shareRu(answered[answered.length - 1].survival)}.
               </p>
-            </header>
+              <p className="ov-note">
+                Бледная полоса — 95-процентный интервал: чем она шире, тем меньше уверенности.{' '}
+                {clustered
+                  ? clustered.status === 'available'
+                    ? `Отдельная проверка учла, что ответы внутри сессии зависят друг от друга: сессий ${clustered.cluster_design.episode_cluster_count}, повторов ${clustered.cluster_design.bootstrap_repetitions}.`
+                    : `Проверить зависимость ответов внутри сессии нельзя: ${reasonRu(clustered.reason)}.`
+                  : null}
+              </p>
+            </div>
+          </div>
+        </Fold>
+      ) : null}
+
+      {pairs.length ? (
+        <MethodFigure
+          title={
+            <>
+              {largestShift < SMALL_SHIFT
+                ? `Подстройки языка почти не видно: сдвиги не больше ${numRu(largestShift, 3)}`
+                : `Сдвиг языка доходит до ${numRu(largestShift, 3)}`}{' '}
+              <MethodTip tip="coordination" />
+            </>
+          }
+          sub={`Стал ли отвечающий чаще использовать служебные слова собеседника, чем раньше. Посчитано ответов: ${coordination.sample_size} из ${coordination.denominator}.`}
+          cap={
+            matching
+              ? `Контрольных реплик для сравнения нашлось ${matching.matched_events} из ${matching.eligible_events} (${shareRu(matching.coverage)}).`
+              : undefined
+          }
+        >
+          {measured.shown.length ? (
             <DotCiForestChart
-              rows={coordinationRows}
-              zeroValue={0}
-              ariaLabel="Сдвиги языковой координации по парам"
+              rows={measured.shown}
+              {...shiftAxis}
+              ariaLabel="Сдвиги языка по парам, с интервалами"
             />
-          </section>
-        ) : null}
-
-        {remOddsRows.length > 0 ? (
-          <section className="hx-fig" aria-label="Кому ответят следующим (REM)">
-            <header className="hx-fig-head">
-              <h3>Факторы выбора адресата (Relational-Event Model)</h3>
-              <p className="hx-fig-sub">
-                Во сколько раз чаще выбирают такого адресата. Пустые кружки — диагностика без
-                доверительных интервалов.
+          ) : (
+            <p>Интервала нет ни у одной пары, поэтому сравнивать их нельзя.</p>
+          )}
+          <MoreButton list={measured} />
+          {pointOnly.shown.length ? (
+            <Fold
+              title={`Пары без интервала: ${pointOnly.shown.length + pointOnly.rest}`}
+            >
+              <p className="ov-note">
+                Ответы попали меньше чем в две сессии, поэтому неопределённость оценить нельзя.
+                Пустой кружок — только точка.
               </p>
-            </header>
+              <DotCiForestChart
+                rows={pointOnly.shown}
+                {...shiftAxis}
+                ariaLabel="Сдвиги языка по парам, без интервалов"
+              />
+              <MoreButton list={pointOnly} />
+            </Fold>
+          ) : null}
+        </MethodFigure>
+      ) : (
+        <NotAvailable title="Сдвиг языка не посчитан">
+          Нет ответов, у которых были бы и собеседник, и прежние сообщения отвечающего.
+        </NotAvailable>
+      )}
+
+      <MethodSection
+        title={
+          <>
+            Кому ответят следующим <MethodTip tip="relationalEvents" />
+          </>
+        }
+        sub="Во сколько раз чаще выбирают такого адресата. Интервалов нет, поэтому кружки пустые."
+      >
+        {odds.length ? (
+          <>
             <DotCiForestChart
-              rows={remOddsRows}
-              minValue={-2}
-              maxValue={2}
-              zeroValue={0}
+              rows={odds.map(([name, value]) => ({
+                id: name,
+                label: CHOICE[name] ?? name,
+                value: Math.log2(value),
+                valueText: `× ${numRu(value)}`,
+                tone: 'accent',
+              }))}
+              minValue={-oddsBound}
+              maxValue={oddsBound}
               axisTicks={[
-                { value: -1, label: 'вдвое реже' },
-                { value: 0, label: 'так же (×1)' },
-                { value: 1, label: 'вдвое чаще' },
+                { value: -1, label: 'вдвое реже', short: '× ½' },
+                { value: 0, label: 'так же', short: '× 1' },
+                { value: 1, label: 'вдвое чаще', short: '× 2' },
               ]}
-              ariaLabel="Относительные шансы выбора адресата"
+              ariaLabel="Кого чаще выбирают адресатом"
             />
-          </section>
+            <p className="ov-note">
+              Ситуаций, где было из кого выбрать: {relational.sample_size}. Ответов всего:{' '}
+              {relational.denominator}.{' '}
+              {eligibility && eligibility.recovery_eligibility.status !== 'passed'
+                ? 'На синтетике метод не проверен, поэтому это диагностика, а не вывод.'
+                : null}
+            </p>
+          </>
+        ) : (
+          <NotAvailable title="Посчитать нельзя">
+            Причина:{' '}
+            {reasonRu(
+              typeof relational.uncertainty.reason === 'string' ? relational.uncertainty.reason : null,
+            )}
+            . Ситуаций, где было из кого выбрать: {relational.sample_size}.
+          </NotAvailable>
+        )}
+        {sensitivity ? (
+          <Fold title="Меняется ли ответ, если считать связи иначе">
+            <MethodTable
+              head={['Какие связи берём', 'Состояние', 'Комментарий']}
+              minWidth={460}
+              rows={sensitivity.results.map((item) => ({
+                key: item.specification_id,
+                cells: [
+                  SPECIFICATIONS[item.specification_id] ?? item.specification_id,
+                  <span className={`vw-chip ${item.status === 'available' ? 'acc' : 'dash'}`}>
+                    {item.status === 'available' ? 'посчитано' : 'недоступно'}
+                  </span>,
+                  item.status === 'available' ? '' : reasonRu(item.reason),
+                ],
+              }))}
+            />
+            <p className="ov-note">
+              {sensitivity.materiality_thresholds
+                ? 'Порог существенной разницы объявлен заранее.'
+                : 'Какая разница считается существенной, заранее не объявили.'}
+            </p>
+          </Fold>
         ) : null}
+      </MethodSection>
 
-        <section className="interaction-grid">
-          <article>
-            <h2 className="method-heading">
-              Направленная языковая координация <MethodTip tip="coordination" />
-            </h2>
-            <small>
-              n={coordination.sample_size} / {coordination.denominator} explicit reply events
-            </small>
-            {coordination.estimate.map((item) => (
-              <div key={`${item.initiator_id}:${item.responder_id}`}>
-                <strong>
-                  {item.initiator_id.slice(0, 6)} → {item.responder_id.slice(0, 6)}
-                </strong>
-                <span>
-                  pre-event Δ {item.accommodation_delta.toFixed(3)}
-                  {typeof item.lower === 'number' && typeof item.upper === 'number'
-                    ? ` [${item.lower.toFixed(3)}, ${item.upper.toFixed(3)}]`
-                    : 'interval_reason' in item && item.interval_reason
-                      ? ` · interval unavailable: ${item.interval_reason}`
-                      : ''}
-                  {coordinationV3 && 'matched_adjusted_delta' in item
-                    ? ` · matched Δ ${typeof item.matched_adjusted_delta === 'number' ? item.matched_adjusted_delta.toFixed(3) : '—'}`
-                    : ''}
-                </span>
-              </div>
-            ))}
-            {coordinationV3 ? (
-              <small>
-                matched controls {coordinationV3.matching.matched_events}/
-                {coordinationV3.matching.eligible_events}
-                {' · '}coverage {(coordinationV3.matching.coverage * 100).toFixed(0)}%
-              </small>
-            ) : null}
-            {retrospectiveCoordination ? (
-              <small>
-                legacy whole-snapshot artifact · retrospective only · baseline may use the evaluated
-                reply and messages observed later in the snapshot
-              </small>
-            ) : null}
-          </article>
-          <article>
-            <h2 className="method-heading">
-              Response survival <MethodTip tip="survival" />
-            </h2>
-            <small>
-              {survival.numerator} replies / {survival.denominator} messages · median{' '}
-              {survival.estimate.median_minutes !== null
-                ? `${survival.estimate.median_minutes} min`
-                : survivalWithMedianStatus
-                  ? `unavailable: ${survivalWithMedianStatus.estimate.median_reason ?? 'reason_not_recorded'}`
-                  : '—'}
-            </small>
-            {survival.estimate.survival_curve.slice(0, 12).map((point) => (
-              <div key={point.minutes}>
-                <strong>{point.minutes.toFixed(1)} min</strong>
-                <span>
-                  S(t) {point.survival.toFixed(3)}
-                  {'lower' in point &&
-                  'upper' in point &&
-                  typeof point.lower === 'number' &&
-                  typeof point.upper === 'number'
-                    ? ` [${point.lower.toFixed(3)}, ${point.upper.toFixed(3)}]`
-                    : 'interval_reason' in point && point.interval_reason
-                      ? ` · interval unavailable: ${point.interval_reason}`
-                      : ''}
-                  {' · '}risk {point.at_risk} · censored {point.censored}
-                </span>
-              </div>
-            ))}
-            {survivalWithPopulations
-              ? Object.entries({
-                  all_messages: 'Все сообщения',
-                  questions: 'Вопросы',
-                  directly_addressed: 'Прямо адресованные',
-                  proposals: 'Предложения',
-                }).map(([key, label]) => {
-                  const population = survivalWithPopulations.populations[key]
-                  if (!population) return null
-                  return (
-                    <div key={key}>
-                      <strong>{label}</strong>
-                      <span>
-                        {population.status === 'available'
-                          ? `${population.numerator ?? 0} replies / ${population.denominator ?? 0} eligible · selected ${population.selected_count ?? 0} · excluded ${population.exclusion_count ?? 0}`
-                          : `unavailable: ${population.reason ?? 'population_dependency_unavailable'}`}
-                      </span>
-                    </div>
-                  )
-                })
-              : null}
-            {clusteredSurvival ? (
-              <div>
-                <strong>Episode-cluster sensitivity</strong>
-                <span>
-                  {clusteredSurvival.status}
-                  {clusteredSurvival.reason ? ` · ${clusteredSurvival.reason}` : ''}
-                  {' · '}
-                  {clusteredSurvival.cluster_design.episode_cluster_count} frozen episode clusters
-                  {' · '}
-                  {clusteredSurvival.cluster_design.bootstrap_repetitions} draws
-                </span>
-                <small>
-                  Separate dependence sensitivity; Greenwood/log-log remains the primary pointwise
-                  interval.
-                </small>
-              </div>
-            ) : null}
-          </article>
-          <article>
-            <h2 className="method-heading">
-              Relational-event receiver choice <MethodTip tip="relationalEvents" />
-            </h2>
-            <small>
-              {relational.causal_status} · risk sets {relational.sample_size} / events{' '}
-              {relational.denominator}
-            </small>
-            {relationalFitEligibility ? (
-              <small>
-                scientific {relationalFitEligibility.scientific_eligibility.status}
-                {' · '}recovery {relationalFitEligibility.recovery_eligibility.status}
-              </small>
-            ) : null}
-            {Object.entries(relational.estimate.relative_choice_odds ?? {}).map(([name, value]) => (
-              <div key={name}>
-                <strong>{name}</strong>
-                <span>relative odds {value.toFixed(3)}</span>
-              </div>
-            ))}
-            {'reason' in relational.uncertainty ? <p>{String(relational.uncertainty.reason)}</p> : null}
-            {measurementSensitivity ? (
-              <div>
-                <strong className="method-heading">
-                  Measurement sensitivity <MethodTip tip="measurementUncertainty" />
-                </strong>
-                <span>
-                  {measurementSensitivity.status}
-                  {measurementSensitivity.reason ? ` · ${measurementSensitivity.reason}` : ''}
-                  {' · '}materiality thresholds{' '}
-                  {measurementSensitivity.materiality_thresholds ? 'declared' : 'not declared'}
-                </span>
-                {measurementSensitivity.results.map((item) => (
-                  <small key={item.specification_id}>
-                    {item.specification_id}: {item.status}
-                    {item.reason ? ` · ${item.reason}` : ''}
-                  </small>
-                ))}
-              </div>
-            ) : null}
-          </article>
-          <article>
-            <h2 className="method-heading">
-              Controls and missingness <MethodTip tip="controlsMissingness" />
-            </h2>
-            <dl>
-              <dt>Coordination</dt>
-              <dd>{coordination.controls.join(' · ')}</dd>
-              <dt>Survival</dt>
-              <dd>{survival.controls.join(' · ')}</dd>
-              <dt>REM</dt>
-              <dd>{relational.controls.join(' · ')}</dd>
-            </dl>
-          </article>
-        </section>
-        <p className="hx-cap">{data.guardrail}</p>
-        <ArtifactDetails value={data} />
-      </div>
-    </main>
+      <MethodTrust
+        value={data}
+        report={weakestReport(shownKeys.map((key) => data.validity_reports?.[key]))}
+        completedAt={data.run.execution_provenance?.completed_at}
+        limits={[
+          'Не показывает влияния и причин.',
+          ...(reviewedMissing
+            ? ['Проверить на связях, размеченных человеком, пока нельзя: их нет.']
+            : []),
+          'Расчёт сделан задним числом, по всему снимку.',
+        ]}
+        tech={[
+          ['Метод', String(data.run.configuration.analysis_version ?? '—')],
+          ['Ожидание: интервалы', String(survival.uncertainty.method ?? '—')],
+          ['Ожидание: контроль', survival.controls.join(', ') || '—'],
+          ['Ожидание: медиана', median !== null ? `${numRu(median, 1)} мин` : (withMedianReason?.estimate.median_reason ?? '—')],
+          [
+            'Ожидание: сессии как единицы',
+            clustered
+              ? `${clustered.status}${clustered.reason ? `, ${clustered.reason}` : ''}, сессий ${clustered.cluster_design.episode_cluster_count}, повторов ${clustered.cluster_design.bootstrap_repetitions}`
+              : '—',
+          ],
+          ['Язык: интервалы', String(coordination.uncertainty.method ?? '—')],
+          ['Язык: контроль', coordination.controls.join(', ') || '—'],
+          [
+            'Язык: старый расчёт по всему снимку',
+            measurements['retrospective-whole-snapshot-coordination@0.1.0']
+              ? 'сохранён отдельно; базовый уровень мог захватить более поздние реплики'
+              : '—',
+          ],
+          ['Выбор адресата: контроль', relational.controls.join(', ') || '—'],
+          [
+            'Выбор адресата: пригодность',
+            eligibility
+              ? `научная ${eligibility.scientific_eligibility.status}, проверка на синтетике ${eligibility.recovery_eligibility.status}`
+              : '—',
+          ],
+        ]}
+      >
+        <p className="ov-note">{data.guardrail}</p>
+      </MethodTrust>
+    </MethodPage>
   )
 }

@@ -31,6 +31,19 @@ const REASONS: Record<string, string> = {
   discourse_features_insufficient_for_argument_edge: 'по типу ответа аргумент не определить',
   outcome_dependent_pattern_discovery_requires_registered_evaluation_family:
     'проверка последовательностей не объявлена заранее',
+  survival_did_not_reach_half: 'ответов меньше половины',
+  direct_addressee_annotation_dependency_not_available: 'нет разметки',
+  pinned_proposal_annotation_run_not_found: 'нет разметки',
+  fewer_than_2_episode_clusters: 'меньше двух сессий',
+  fewer_than_10_informative_risk_sets: 'меньше 10 ситуаций с выбором',
+  endpoint_specific_review_contract_not_available: 'человек ещё не проверял связи',
+  endpoint_specific_disputed_alternatives_not_available: 'оспоренных связей не размечено',
+  explicit_native_receiver_choice_baseline_unavailable: 'основной расчёт недоступен',
+  no_change_point_family_member_has_valid_calendar_complete_input:
+    'ни в одном ряду нет сообщений за каждый месяц подряд',
+  no_terms_with_message_proxy_vector_support: 'нет слов, которые встречались в обоих месяцах',
+  rolling_window_width_not_predeclared: 'ширину окна не задали заранее',
+  occurrence_target_not_predeclared: 'число употреблений не задали заранее',
   interval_or_calibrated_uncertainty_unavailable: 'нет интервалов и калиброванной уверенности',
 }
 
@@ -81,5 +94,5 @@ export function numRu(value: number | null | undefined, digits = 2): string {
 /** «+2,46», «−1,67» */
 export function signedRu(value: number | null | undefined, digits = 2): string {
   const text = numRu(value, digits)
-  return typeof value === 'number' && value > 0 ? `+${text}` : text
+  return typeof value === 'number' && value > 0 && /[1-9]/.test(text) ? `+${text}` : text
 }

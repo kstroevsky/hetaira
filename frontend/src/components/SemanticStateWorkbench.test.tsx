@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { techValue } from '../test/tech'
 import { SemanticStateWorkbench } from './SemanticStateWorkbench'
 
 afterEach(() => cleanup())
@@ -23,31 +24,31 @@ it('submits an explicit pinned embedding feature-set selector', async () => {
     </QueryClientProvider>,
   )
 
-  fireEvent.change(await screen.findByLabelText('ID снимка'), {
+  fireEvent.change(await screen.findByLabelText('Снимок'), {
     target: { value: 'snapshot-1' },
   })
-  fireEvent.change(screen.getByLabelText('ID segmentation run'), {
+  fireEvent.change(screen.getByLabelText('Сегментация'), {
     target: { value: 'segmentation-1' },
   })
-  fireEvent.change(await screen.findByLabelText('Репрезентация'), {
+  fireEvent.change(await screen.findByLabelText('Представление текста'), {
     target: { value: 'sentence_embedding' },
   })
-  fireEvent.change(screen.getByLabelText('ID набора признаков'), {
+  fireEvent.change(screen.getByLabelText('Набор признаков'), {
     target: { value: 'feature-set-1' },
   })
-  fireEvent.change(screen.getByLabelText('ID producer run признаков'), {
+  fireEvent.change(screen.getByLabelText('Расчёт признаков'), {
     target: { value: 'feature-run-1' },
   })
-  fireEvent.change(screen.getByLabelText('ID held-out отчёта LAB-01 · SEM-01'), {
+  fireEvent.change(screen.getByLabelText('Отчёт проверки: сдвиг слов'), {
     target: { value: 'recovery-report-1' },
   })
-  fireEvent.change(screen.getByLabelText('ID held-out отчёта LAB-01 · HMM'), {
+  fireEvent.change(screen.getByLabelText('Отчёт проверки: скрытые состояния'), {
     target: { value: 'hmm-recovery-report-1' },
   })
-  fireEvent.change(screen.getByLabelText('Rolling-окно, месяцев (LAB-02)'), {
+  fireEvent.change(screen.getByLabelText('Скользящее окно, месяцев'), {
     target: { value: '3' },
   })
-  fireEvent.change(screen.getByLabelText('Occurrences на окно (LAB-02)'), {
+  fireEvent.change(screen.getByLabelText('Употреблений слова на окно'), {
     target: { value: '8' },
   })
   fireEvent.click(screen.getByRole('button', { name: 'Построить модели' }))
@@ -95,7 +96,9 @@ it('labels a legacy artifact without dependency identity instead of crashing', a
     </QueryClientProvider>,
   )
 
-  expect(await screen.findByText('Зависимость: legacy_unresolved')).toBeVisible()
+  expect(await screen.findByText('Темы не посчитаны')).toBeVisible()
+  fireEvent.click(screen.getByText('Технические сведения'))
+  expect(techValue('Представление текста')).toBe('не записано (старая версия расчёта)')
 })
 
 it('shows semantic discovery separately from LAB-04 reliability diagnostics', async () => {
@@ -253,31 +256,45 @@ it('shows semantic discovery separately from LAB-04 reliability diagnostics', as
     </QueryClientProvider>,
   )
 
-  expect(await screen.findByText(/descriptive discovery only · family 0 · none · inference unavailable/)).toBeVisible()
-  expect(screen.getByText('outcome_dependent_term_ranking_requires_registered_evaluation_family_or_selection_aware_null')).toBeVisible()
-  expect(screen.getByText(/inferential · family 1 · holm · inference available/)).toBeVisible()
-  expect(screen.getByText(/search-aware null · 1\/1 tests available · correction complete/)).toBeVisible()
-  expect(screen.getByText(/no_change · adjusted p 0.420 · \|Δmean\| 1.000/)).toBeVisible()
-  expect(screen.getByText(/scientific claim unavailable: LAB-01_recovery_and_effect_threshold_contract_not_evaluated/)).toBeVisible()
-  expect(screen.getByText(/reliability available · fits 15\/16 · block bootstrap available/)).toBeVisible()
-  expect(screen.getByText(/scientific diagnostic_only: LAB-01_recovery_contract_not_evaluated/)).toBeVisible()
-  expect(screen.getByText('Hard-EM latent-state diagnostic')).toBeVisible()
-  expect(screen.getByText(/scientific diagnostic_only · recovery unavailable/)).toBeVisible()
-  expect(screen.getByText(/scientific state estimates unavailable: LAB-01_recovery_contract_not_evaluated/)).toBeVisible()
-  expect(screen.getByText(/1\/2\/3-state reliability available · held-out available · future rows in fit forbidden/)).toBeVisible()
-  expect(screen.getByText(/2 states · latent_state_challenger/)).toBeVisible()
-  expect(screen.getByText(/held-out mean LL -1.800 · BIC 50.0 · aligned bootstrap 0.820/)).toBeVisible()
-  expect(screen.getByText(/calendar gaps 0 · gaps are retained, never compressed/)).toBeVisible()
-  expect(screen.getByText(/adjacent-calendar-months@0.1.0/)).toBeVisible()
-  expect(screen.getByText(/occurrence-level unavailable: token_occurrence_encoder_contract_not_defined/)).toBeVisible()
-  expect(screen.getByText(/scientific eligibility unavailable · requires LAB-01/)).toBeVisible()
-  expect(screen.getByText(/window family semantic-window-boundary-family@0.1.0/)).toBeVisible()
-  expect(screen.getByText(/hash 0123456789ab… · automatic fallback forbidden/)).toBeVisible()
-  expect(screen.getByText('calendar_quarters')).toBeVisible()
-  expect(screen.getByText(/available · scientific unavailable · windows 1 · comparisons 0 · boundary abcdef012345…/)).toBeVisible()
-  expect(screen.getByText('rolling_window_width_not_predeclared')).toBeVisible()
-  expect(screen.getByText(/2025-01 → 2025-02/)).toBeVisible()
-  expect(screen.getByText(/descriptive available · scientific unavailable/)).toBeVisible()
-  expect(screen.getByText('LAB-01_held_out_semantic_APD_recovery_not_bound')).toBeVisible()
-  expect(screen.getByText(/coverage UNKNOWN\/UNKNOWN · top команда APD 0.240/)).toBeVisible()
+  expect(await screen.findByText('Переломов не нашли')).toBeVisible()
+  expect(screen.getByText(/Доступно проверок: 1 из 1/)).toBeVisible()
+  expect(screen.getByRole('row', { name: 'Число реплик перелома нет 0,420' })).toBeVisible()
+  expect(screen.getByText(/Даже найденный перелом пока не научный вывод/)).toBeVisible()
+
+  expect(screen.getByText('янв. → февр.')).toBeVisible()
+  expect(screen.getByText('сильнее всего «команда», 0,240')).toBeVisible()
+  expect(screen.getByText(/Отчёт проверки на синтетике к этому расчёту не привязан/)).toBeVisible()
+
+  expect(screen.getByRole('row', { name: 'Январь 2025 № 1' })).toBeVisible()
+  expect(screen.getByText(/диагностика, а не вывод: метод не проверен на синтетике/)).toBeVisible()
+  fireEvent.click(screen.getByText('Сколько состояний лучше подходит'))
+  expect(screen.getByRole('row', { name: '2 −1,800 50,0 0,820' })).toBeVisible()
+  expect(screen.getByRole('row', { name: '1 −2,100 45,0 —' })).toBeVisible()
+
+  expect(
+    screen.getByRole('row', { name: 'Календарные кварталы посчитано 1 ничего: 0 сравнений' }),
+  ).toBeVisible()
+  expect(
+    screen.getByRole('row', { name: 'Скользящее окно недоступно 0 Задать ширину заранее' }),
+  ).toBeVisible()
+  expect(screen.getByText('Подгонок сошлось: 15 из 16.')).toBeVisible()
+
+  fireEvent.click(screen.getByText('Технические сведения'))
+  expect(techValue('Темы: научный статус')).toBe(
+    'diagnostic_only, LAB-01_recovery_contract_not_evaluated',
+  )
+  expect(techValue('Сдвиг слов: окна')).toBe('adjacent-calendar-months@0.1.0')
+  expect(techValue('Сдвиг слов: семейство окон')).toBe(
+    'semantic-window-boundary-family@0.1.0, 0123456789ab, автоматическая замена запрещена',
+  )
+  expect(techValue('Сдвиг слов: по употреблениям')).toBe(
+    'unavailable, token_occurrence_encoder_contract_not_defined',
+  )
+  expect(techValue('Сдвиг слов: пригодность')).toBe('unavailable, требуется LAB-01')
+  expect(techValue('Сдвиг слов: вывод')).toMatch(/^unavailable, outcome_dependent_term_ranking/)
+  expect(techValue('Переломы: семейство')).toBe('1 проверок, holm, complete')
+  expect(techValue('Скрытые состояния')).toMatch(/будущие месяцы в подгонке запрещены/)
+  expect(techValue('Скрытые состояния: пригодность')).toBe(
+    'научная diagnostic_only, проверка на синтетике unavailable',
+  )
 })

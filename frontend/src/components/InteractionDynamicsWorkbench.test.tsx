@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { techValue } from '../test/tech'
 import { InteractionDynamicsWorkbench } from './InteractionDynamicsWorkbench'
 
 afterEach(() => cleanup())
@@ -79,24 +80,39 @@ it('renders coordination, censoring, relational-event gates, and full diagnostic
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><InteractionDynamicsWorkbench corpusId="c1" /></QueryClientProvider>)
 
-  expect(await screen.findByText('Направленная языковая координация')).toBeVisible()
-  expect(screen.getByText(/pre-event Δ 0.200 · interval unavailable: fewer_than_2_episode_clusters · matched Δ 0.100/)).toBeVisible()
-  expect(screen.getByText(/matched controls 1\/1 · coverage 100%/)).toBeVisible()
-  expect(screen.getByText(/legacy whole-snapshot artifact · retrospective only/)).toBeVisible()
-  expect(screen.getByText(/median unavailable: survival_did_not_reach_half/)).toBeVisible()
-  expect(screen.getByText(/S\(t\) 0.500 \[0.200, 0.800\]/)).toBeVisible()
-  expect(screen.getByText('Все сообщения')).toBeVisible()
-  expect(screen.getByText(/2 replies \/ 4 eligible · selected 5 · excluded 1/)).toBeVisible()
-  expect(screen.getByText(/direct_addressee_annotation_dependency_not_available/)).toBeVisible()
-  expect(screen.getByText(/unavailable · fewer_than_2_episode_clusters · 1 frozen episode clusters · 1000 draws/)).toBeVisible()
-  expect(screen.getByText(/Separate dependence sensitivity; Greenwood\/log-log remains the primary pointwise interval/)).toBeVisible()
-  expect(screen.getByText('fewer_than_10_informative_risk_sets')).toBeVisible()
-  expect(screen.getByText(/scientific unavailable · recovery unavailable/)).toBeVisible()
-  expect(screen.getByText(/materiality thresholds not declared/)).toBeVisible()
-  expect(screen.getByText(/reviewed_edges: unavailable · endpoint_specific_review_contract_not_available/)).toBeVisible()
+  expect(await screen.findByText(/Почти все ответы приходят за 12 мин: 2 из 2/)).toBeVisible()
+  expect(screen.getByRole('img', { name: /Без ответа: 2$/ })).toBeVisible()
+  expect(screen.getByText(/назвать нельзя: ответов меньше половины/)).toBeVisible()
+  expect(screen.getByRole('row', { name: 'Все 2 4 из 5' })).toBeVisible()
+  expect(screen.getByRole('row', { name: 'Прямо адресованные — нет разметки' })).toBeVisible()
+  expect(screen.getByText(/Интервала нет ни у одной пары/)).toBeVisible()
+  fireEvent.click(screen.getByText('Пары без интервала: 1'))
+  expect(screen.getByText('+0,200')).toBeVisible()
+  expect(screen.getByText(/нашлось 1 из 1 \(100 %\)/)).toBeVisible()
+  expect(screen.getByText(/Причина: меньше 10 ситуаций с выбором/)).toBeVisible()
+  fireEvent.click(screen.getByText('То же кривой, с интервалом неопределённости'))
+  expect(screen.getByText(/зависимость ответов внутри сессии нельзя: меньше двух сессий/)).toBeVisible()
+  fireEvent.click(screen.getByText('Меняется ли ответ, если считать связи иначе'))
+  expect(
+    screen.getByRole('row', {
+      name: 'Только связи, проверенные человеком недоступно человек ещё не проверял связи',
+    }),
+  ).toBeVisible()
+  expect(screen.getByText(/считается существенной, заранее не объявили/)).toBeVisible()
+
+  fireEvent.click(screen.getByText('Технические сведения'))
+  expect(techValue('Ожидание: интервалы')).toBe('greenwood_log_log_pointwise')
+  expect(techValue('Ожидание: медиана')).toBe('survival_did_not_reach_half')
+  expect(techValue('Ожидание: сессии как единицы')).toBe(
+    'unavailable, fewer_than_2_episode_clusters, сессий 1, повторов 1000',
+  )
+  expect(techValue('Язык: старый расчёт по всему снимку')).toMatch(/сохранён отдельно/)
+  expect(techValue('Выбор адресата: пригодность')).toBe(
+    'научная unavailable, проверка на синтетике unavailable',
+  )
   expect(screen.getByText('Валидность: предварительная')).toBeVisible()
   fireEvent.click(screen.getByText('Полный технический результат'))
-  expect(screen.getByText(/interaction-dynamics@0.11.0/)).toBeVisible()
+  expect(screen.getByText(/"interaction-dynamics@0.11.0"/)).toBeVisible()
 })
 
 it('keeps stored response-survival v5 results readable', async () => {
@@ -129,7 +145,10 @@ it('keeps stored response-survival v5 results readable', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><InteractionDynamicsWorkbench corpusId="legacy" /></QueryClientProvider>)
 
-  expect(await screen.findByText(/1 replies \/ 2 messages · median 4 min/)).toBeVisible()
-  expect(screen.getByText(/S\(t\) 0.500 \[0.200, 0.800\]/)).toBeVisible()
-  expect(screen.queryByText('Episode-cluster sensitivity')).not.toBeInTheDocument()
+  expect(await screen.findByText(/Почти все ответы приходят за 4 мин: 1 из 1/)).toBeVisible()
+  expect(screen.getByText(/не позже чем через 4 мин/)).toBeVisible()
+  expect(screen.getByRole('row', { name: 'Все 1 2' })).toBeVisible()
+  expect(screen.getByText('Сдвиг языка не посчитан')).toBeVisible()
+  fireEvent.click(screen.getByText('Технические сведения'))
+  expect(techValue('Ожидание: сессии как единицы')).toBe('—')
 })

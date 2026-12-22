@@ -170,12 +170,10 @@ export type SurvivalPoint = {
 export function KaplanMeierCurveChart({
   points,
   medianMinutes,
-  censoredCount,
   ariaLabel,
 }: {
   points: SurvivalPoint[]
   medianMinutes?: number | null
-  censoredCount?: number
   ariaLabel: string
 }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
@@ -189,11 +187,11 @@ export function KaplanMeierCurveChart({
         : sorted
 
     const W = 620
-    const H = 268
-    const L = 50
+    const H = 290
+    const L = 64
     const R = 24
     const T = 18
-    const B = 42
+    const B = 56
     const maxT = Math.max(1, max(series, (d) => d.timeMinutes) ?? 10)
     const x = scaleLinear().domain([0, maxT * 1.08]).range([L, W - R])
     const y = scaleLinear().domain([0, 1]).range([H - B, T])
@@ -238,7 +236,7 @@ export function KaplanMeierCurveChart({
         {[0, 0.25, 0.5, 0.75, 1].map((s) => (
           <g key={s}>
             <line x1={chart.L} x2={chart.W - chart.R} y1={chart.y(s)} y2={chart.y(s)} stroke="var(--line)" />
-            <text x={chart.L - 8} y={chart.y(s) + 4} textAnchor="end" fontSize="12" fill="var(--ink-3)">
+            <text x={chart.L - 8} y={chart.y(s) + 6} textAnchor="end" fontSize="17" fill="var(--ink-3)">
               {Math.round(s * 100)}%
             </text>
           </g>
@@ -261,27 +259,21 @@ export function KaplanMeierCurveChart({
             <text
               x={Math.min(chart.x(medianMinutes) + 10, chart.W - 180)}
               y={chart.y(0.5) - 8}
-              fontSize="12.5"
+              fontSize="17"
               fontWeight="600"
               fill="var(--ink)"
             >
-              Медиана: {medianMinutes.toFixed(1)} мин
+              половина: {numRu(medianMinutes, 0)} мин
             </text>
           </g>
         ) : null}
 
-        {typeof censoredCount === 'number' && censoredCount > 0 ? (
-          <text x={chart.W - chart.R} y={chart.T + 14} textAnchor="end" fontSize="12" fill="var(--ink-2)">
-            {censoredCount} цензурировано / без ответа
-          </text>
-        ) : null}
-
         {chart.xTicks.map((t) => (
-          <text key={t} x={chart.x(t)} y={chart.H - 20} textAnchor="middle" fontSize="12" fill="var(--ink-3)">
+          <text key={t} x={chart.x(t)} y={chart.H - 32} textAnchor="middle" fontSize="17" fill="var(--ink-3)">
             {t}
           </text>
         ))}
-        <text x={(chart.L + chart.W - chart.R) / 2} y={chart.H - 3} textAnchor="middle" fontSize="12" fill="var(--ink-3)">
+        <text x={(chart.L + chart.W - chart.R) / 2} y={chart.H - 7} textAnchor="middle" fontSize="17" fill="var(--ink-3)">
           минут после реплики
         </text>
 
@@ -300,7 +292,7 @@ export function KaplanMeierCurveChart({
             onMouseLeave={() => setHoverIdx(null)}
           >
             <title>
-              {pt.timeMinutes.toFixed(1)} мин · без ответа {(pt.survival * 100).toFixed(1)}%
+              {numRu(pt.timeMinutes, 1)} мин, ждут ответа {numRu(pt.survival * 100, 1)} %
             </title>
           </circle>
         ))}
@@ -308,10 +300,10 @@ export function KaplanMeierCurveChart({
 
       {activePt ? (
         <div className="hx-chart-hover-strip" role="status">
-          Через <b>{activePt.timeMinutes.toFixed(1)} мин</b> всё ещё ждут ответа{' '}
-          <b className="hx-num">{(activePt.survival * 100).toFixed(1)}%</b>
+          Через <b>{numRu(activePt.timeMinutes, 1)} мин</b> всё ещё ждут ответа{' '}
+          <b className="hx-num">{numRu(activePt.survival * 100, 1)} %</b>
           {typeof activePt.ciLow === 'number' && typeof activePt.ciHigh === 'number'
-            ? ` (95% ДИ: ${(activePt.ciLow * 100).toFixed(1)}–${(activePt.ciHigh * 100).toFixed(1)}%)`
+            ? `, интервал от ${numRu(activePt.ciLow * 100, 1)} до ${numRu(activePt.ciHigh * 100, 1)} %`
             : ''}
         </div>
       ) : null}
