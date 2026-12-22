@@ -712,10 +712,39 @@
   transform: scale(1.35);
 }
 
+/* The browser draws a box around SVG marks; these rings follow the mark instead. */
+.hx-score-dot:focus-visible,
+.hx-ladder-row:focus-visible,
+.hx-idea-node:focus-visible {
+  outline: none;
+}
+
+.hx-score-dot:focus-visible {
+  stroke: var(--ink);
+  stroke-width: 3;
+  transform: scale(1.35);
+}
+
+.hx-ladder-row:focus-visible .hx-ladder-hit,
+.hx-idea-node:focus-visible circle:first-child {
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+
 .hx-mk-round {
   border-radius: 50%;
   width: 10px;
   height: 10px;
+}
+
+.hx-mk-hollow {
+  background: var(--hole);
+  border: 1.8px solid var(--ink-2);
+}
+
+.hx-mk-hatch {
+  background: var(--hatch);
+  border: 1px solid var(--ink-3);
 }
 
 .hx-mk-partner {
@@ -1101,6 +1130,8 @@
 
 .hx-ladder-row {
   cursor: pointer;
+  /* Keeps a focused row above the sticky quote. */
+  scroll-margin-block: 24px 148px;
 }
 
 .hx-ladder-row:hover .hx-ladder-hit {
@@ -2271,6 +2302,7 @@
 
 .hx-method-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 24px;
   max-width: 1200px;
   width: 100%;
@@ -2362,17 +2394,51 @@
   justify-content: flex-end;
 }
 
+/* Fixed height: showing a quote must not move the content below the chart. */
 .hx-quote-strip {
   display: grid;
+  align-content: start;
   gap: 4px;
+  box-sizing: border-box;
+  height: 96px;
+  overflow: hidden;
+}
+
+.hx-quote-strip-head {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+@media (max-width: 820px) {
+  .hx-quote-strip {
+    height: 124px;
+  }
+}
+
+/* The ladder is taller than the screen, so its quote stays in view beside the row it belongs to. */
+.hx-ladder-fig .hx-quote-strip {
+  position: sticky;
+  bottom: 8px;
+  height: 124px;
 }
 
 .hx-quote-strip-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   margin: 2px 0 0;
   font-family: var(--serif);
   font-size: 14px;
   line-height: 1.45;
   color: var(--ink);
+}
+
+.hx-quote-strip-hint {
+  margin: 0;
+  color: var(--ink-3);
 }
 
 .hx-tick.focused {
@@ -2522,25 +2588,9 @@
   height: 0;
 }
 
-.hx-u-early {
-  background: var(--early);
-}
-
 .hx-u-double {
   border-color: var(--ink) !important;
   border-width: 2px !important;
-}
-
-.hx-mk.early {
-  background: var(--early);
-}
-
-.hx-mk.pro {
-  background: var(--pro);
-}
-
-.hx-mk.ink {
-  background: var(--ink);
 }
 
 .hx-mk.accent {

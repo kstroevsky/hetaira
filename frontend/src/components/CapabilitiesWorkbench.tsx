@@ -108,8 +108,8 @@ export function CapabilitiesWorkbench({
               активных методов повышено {denominators.scientific_maturity.promoted}
             </h3>
             <p className="hx-fig-sub">
-              Каждый квадрат — текущая дочерняя запись реестра. Зелёный/бирюзовый — прошла эталонную
-              оценку; полый — без независимой оценки; ноль повышенных (PROMOTED).
+              Квадрат — метод из реестра. Закрашенный сверен с эталоном или подтверждён независимо,
+              пустой ещё не получил независимой оценки.
             </p>
           </header>
           <div className="hx-units md" aria-hidden="true">

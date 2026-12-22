@@ -100,6 +100,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   min-width: 0;
   flex: 1;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: var(--topbar-height) auto minmax(0, 1fr) var(--footer-height);
 }
 .topbar {
@@ -1000,6 +1001,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .annotation-workbench { flex: 0 0 auto; min-height: 540px; height: clamp(540px, 72vh, 760px); display: grid; grid-template-rows: 62px auto minmax(0, 1fr); }
 .annotation-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 18px;
   padding: 8px 16px;
@@ -1011,7 +1013,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .annotation-toolbar select { min-width: 210px; border: 1px solid var(--slate-300); padding: 6px; }
 .judgment-slot { display: grid; gap: 3px; color: var(--slate-700); font-size: 9px; }
 .judgment-slot select { min-width: 155px; }
-.annotation-stats { display: flex; gap: 13px; flex: 1; }
+.annotation-stats { display: flex; flex-wrap: wrap; gap: 6px 13px; flex: 1 1 380px; }
 .annotation-stats span { padding-right: 13px; border-right: 1px solid var(--slate-200); }
 .annotation-stats strong { color: var(--ink); font-size: 13px; }
 .freeze-button { display: inline-flex; align-items: center; gap: 7px; }
@@ -1038,13 +1040,13 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .validation-cockpit > div:not(.task-gate-grid) > div { display: grid; gap: 2px; padding: 9px 12px; border-right: 1px solid var(--slate-200); }
 .validation-cockpit > div span { color: var(--slate-500); font-size: 8px; text-transform: uppercase; }
 .validation-cockpit > div strong { font-size: 13px; }
-.task-gate-grid { display: grid; grid-template-columns: repeat(6, minmax(90px, 1fr)); border-top: 1px solid var(--slate-200); }
+.task-gate-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); border-top: 1px solid var(--slate-200); }
 .task-gate-grid > div { display: flex; justify-content: space-between; gap: 6px; padding: 6px 10px; border-right: 1px solid var(--slate-200); }
 .task-gate-grid > div strong { font-size: 9px; }
 .annotation-layout {
   min-height: 0;
   display: grid;
-  grid-template-columns: 300px minmax(470px, 1fr) 330px;
+  grid-template-columns: minmax(0, 300fr) minmax(0, 470fr) minmax(0, 330fr);
   background: var(--slate-100);
 }
 .unit-queue, .annotation-editor, .review-panel { min-width: 0; min-height: 0; background: var(--surface); border-right: 1px solid var(--slate-200); }
@@ -1255,8 +1257,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .reasoning-relation { display: grid; justify-items: center; gap: 4px; color: var(--violet); }
 .reasoning-relation.attacks { color: var(--red); }
 .reasoning-relation span { font-size: 8px; }
-.reasoning-diagnostics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; border: 0 !important; background: transparent !important; }
-.reasoning-diagnostics article { border: 1px solid var(--slate-200); background: var(--surface); }
+.reasoning-diagnostics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 14px; border: 0 !important; background: transparent !important; }
+.reasoning-workbench .reasoning-diagnostics article { display: block; min-width: 0; padding: 0; overflow-wrap: anywhere; border: 1px solid var(--slate-200); background: var(--surface); }
 .reasoning-diagnostics h2 { margin: 0; padding: 10px 12px; border-bottom: 1px solid var(--slate-200); font-size: 12px; }
 .reasoning-diagnostics article > div { display: grid; gap: 4px; padding: 8px 11px; border-bottom: 1px solid var(--slate-200); }
 .reasoning-diagnostics article > div strong { font-size: 9px; color: var(--violet); }
@@ -1323,7 +1325,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .experimental-workbench > header span { color: var(--red); font: 9px ui-monospace, monospace; }
 .experimental-workbench h1 { margin: 5px 0; }
 .experimental-workbench > header p { margin: 0; color: var(--slate-500); font-size: 11px; }
-.experimental-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 18px 26px; }
+.experimental-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow-wrap: anywhere; gap: 14px; padding: 18px 26px; }
 .experimental-grid article { border: 1px solid var(--slate-200); background: var(--surface); }
 .experimental-grid h2 { margin: 0; padding: 11px 13px; border-bottom: 1px solid var(--slate-200); font-size: 13px; }
 .experimental-grid article > small, .experimental-grid article > p { display: block; padding: 8px 12px; color: var(--slate-500); }
@@ -1331,7 +1333,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .experimental-grid article > div span { color: var(--slate-500); font-size: 9px; }
 .experimental-grid .experimental-wide { grid-column: 1 / -1; }
 .artifact-details { margin: 14px 26px 24px; border: 1px solid var(--slate-200); background: var(--surface); }
-.validity-summary { display: grid; gap: 3px; padding: 10px 12px; border-bottom: 1px solid var(--slate-200); background: var(--past-w); }
+.validity-summary { display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; gap: 3px; padding: 10px 12px; border-bottom: 1px solid var(--slate-200); background: var(--past-w); }
 .validity-summary strong { color: var(--violet); font-size: 11px; }
 .validity-summary span, .validity-summary small { color: var(--slate-500); font-size: 9px; }
 .validity-summary.unassessed { background: var(--warn-w); }
@@ -1583,11 +1585,10 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   .brand { justify-content: center; padding: 0; }
   .nav-item { justify-content: center; }
   .workspace-grid { grid-template-columns: 270px minmax(430px, 1fr) 280px; }
-  .annotation-layout { grid-template-columns: 250px minmax(430px, 1fr) 280px; }
   .annotation-stats span:nth-child(n+4) { display: none; }
   .validation-cockpit { grid-template-columns: 190px minmax(0, 1fr); }
   .validation-cockpit > div:not(.task-gate-grid) > div:nth-child(n+5) { display: none; }
-  .validation-cockpit > div:not(.task-gate-grid) { grid-template-columns: repeat(4, 1fr); }
+  .validation-cockpit > div:not(.task-gate-grid) { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
   .task-gate-grid { grid-template-columns: repeat(3, 1fr); }
   .observatory { padding: 14px; }
   .observatory-kpis { grid-template-columns: repeat(3, 1fr); }

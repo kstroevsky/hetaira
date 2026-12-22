@@ -4,6 +4,8 @@ import { useMemo, useState } from 'react'
 import { fetchGroupPortrait } from '../../api/client'
 import type { ConversationGraphMessage, GroupPortraitResponse } from '../../api/types'
 import type { SourceDeepLink } from '../../sourceLinkState'
+import { QuoteStrip } from '../ui/QuoteStrip'
+import { useRovingMarks } from '../ui/useRovingMarks'
 import { LargeArchiveFlowChart } from './LargeArchiveFlowChart'
 
 type ExplicitReplyEdge = {
@@ -132,7 +134,6 @@ export function GraphHeroCharts({
 }) {
   const defaultTab = messages.length > 140 ? 'chains' : 'score'
   const [tab, setTab] = useState<'score' | 'chains' | 'flow'>(defaultTab)
-  const [hoveredMsg, setHoveredMsg] = useState<ConversationGraphMessage | null>(null)
 
   const sortedMsgs = useMemo(
     () =>
@@ -248,7 +249,17 @@ export function GraphHeroCharts({
     }
   }, [sortedMsgs, explicitReplies])
 
+  const marks = useRovingMarks(
+    useMemo(
+      () => scoreModel?.visible.filter((m) => scoreModel.xById.has(m.id)).map((m) => m.id) ?? [],
+      [scoreModel],
+    ),
+    onOpenEvidence,
+  )
+
   if (sortedMsgs.length === 0) return null
+
+  const activeMsg = scoreModel?.visible.find((m) => m.id === marks.activeId) ?? null
 
   const maxChainShare = Math.max(
     0.01,
@@ -313,7 +324,7 @@ export function GraphHeroCharts({
             <svg
               viewBox={`0 0 ${scoreModel.W} ${scoreModel.H}`}
               className="hx-score-svg"
-              role="img"
+              role="group"
               aria-label={`Партитура: ${scoreModel.visible.length} сообщений и ${scoreModel.chords.length} явных ответов`}
             >
               <defs>
@@ -381,20 +392,21 @@ export function GraphHeroCharts({
                 if (cx === undefined) return null
                 const cy = scoreModel.yOf(m.sender_id ?? '__unresolved__')
                 const un = m.sender_id === null
-                const isHover = hoveredMsg?.id === m.id
+                const isActive = marks.activeId === m.id
                 return (
                   <circle
                     key={m.id}
                     cx={cx}
                     cy={cy}
-                    r={isHover ? 6.2 : 4.2}
+                    r={isActive ? 6.2 : 4.2}
                     fill={un ? 'url(#hx-graph-hatch)' : 'var(--accent)'}
-                    stroke={isHover ? 'var(--ink)' : un ? 'var(--ink-3)' : 'var(--hole)'}
-                    strokeWidth={isHover ? 2 : 1}
+                    stroke={isActive ? 'var(--ink)' : un ? 'var(--ink-3)' : 'var(--hole)'}
+                    strokeWidth={isActive ? 2 : 1}
                     className="hx-score-dot interactive"
-                    onMouseEnter={() => setHoveredMsg(m)}
-                    onMouseLeave={() => setHoveredMsg(null)}
-                    onClick={() => onOpenEvidence(m.id)}
+                    {...marks.markProps(
+                      m.id,
+                      `№ ${m.external_id}, ${m.sender_name}, ${shortDate(m.sent_at)}. ${m.text.slice(0, 200)}`,
+                    )}
                   >
                     <title>
                       № {m.external_id} · {m.sender_name}: {m.text.slice(0, 120)}
@@ -405,13 +417,20 @@ export function GraphHeroCharts({
             </svg>
           </div>
 
-          {hoveredMsg ? (
-            <div className="hx-chart-hover-strip hx-quote-strip">
-              <b>{hoveredMsg.sender_name}</b> · № {hoveredMsg.external_id} ·{' '}
-              <span>{shortDate(hoveredMsg.sent_at)}</span>
-              <p className="hx-quote-strip-text">{hoveredMsg.text || '(без текста)'}</p>
-            </div>
-          ) : null}
+          <QuoteStrip
+            hint="Наведите на точку или выберите её стрелками, чтобы прочитать реплику."
+            quote={
+              activeMsg && {
+                head: (
+                  <>
+                    <b>{activeMsg.sender_name}</b> · № {activeMsg.external_id} ·{' '}
+                    <span>{shortDate(activeMsg.sent_at)}</span>
+                  </>
+                ),
+                text: activeMsg.text,
+              }
+            }
+          />
 
           <div className="hx-ribbon-key">
             <span>

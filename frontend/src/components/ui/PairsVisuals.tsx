@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
 import { fetchConversationGraph } from '../../api/client'
 import type {
@@ -9,6 +9,8 @@ import type {
   RelationshipParticipantBadge,
 } from '../../api/types'
 import type { SourceDeepLink } from '../../sourceLinkState'
+import { QuoteStrip } from './QuoteStrip'
+import { useRovingMarks } from './useRovingMarks'
 
 const MONTHS_GEN = [
   'января',
@@ -228,7 +230,6 @@ export function ChronologicalLadderSvg({
   hasWorkspaceMessages: boolean
   onOpenSourceAnchor: (link: SourceDeepLink) => void
 }) {
-  const [hoveredTurn, setHoveredTurn] = useState<LadderTurn | null>(null)
   // Fetch conversation-graph optionally to enrich unlabeled explicit replies when snapshot matches
   const graphQuery = useQuery({
     queryKey: ['conversation-graph-for-ladder', corpusId, atlas.snapshot_id],
@@ -402,6 +403,23 @@ export function ChronologicalLadderSvg({
     return { W, H: y + 8, xa, xb, rows, total: sortedTurns.length, hasCon, hasPro, hasCla, hasNone, headline }
   }, [atlas, corpusId, matchingGraph])
 
+  const turnsById = useMemo(
+    () =>
+      new Map(
+        (ladder?.rows ?? []).flatMap((row) =>
+          row.type === 'turn' ? [[row.turn.messageId, row.turn] as const] : [],
+        ),
+      ),
+    [ladder],
+  )
+  const marks = useRovingMarks(
+    useMemo(() => [...turnsById.keys()], [turnsById]),
+    (id) => {
+      const turn = turnsById.get(id)
+      if (turn) onOpenSourceAnchor(turn.sourceAnchor)
+    },
+  )
+
   if (!ladder) {
     return (
       <section className="hx-fig" aria-label="Схема обмена между участниками">
@@ -421,6 +439,12 @@ export function ChronologicalLadderSvg({
     )
   }
 
+  const activeTurn = marks.activeId === null ? undefined : turnsById.get(marks.activeId)
+  const speakerNameOf = (turn: LadderTurn) =>
+    turn.speakerId === atlas.participant_a.id
+      ? atlas.participant_a.display_name
+      : atlas.participant_b.display_name
+
   const colorFor = (kind: LadderKind) => {
     if (kind === 'con') return 'var(--con)'
     if (kind === 'pro') return 'var(--pro)'
@@ -439,7 +463,7 @@ export function ChronologicalLadderSvg({
         <svg
           viewBox={`0 0 ${ladder.W} ${ladder.H}`}
           className="hx-ladder-svg"
-          role="img"
+          role="group"
           aria-label={`Обмен ответами между ${atlas.participant_a.display_name} и ${atlas.participant_b.display_name}: ${ladder.total}`}
         >
           {/* Vertical rails */}
@@ -517,9 +541,10 @@ export function ChronologicalLadderSvg({
               <g
                 key={`turn-${turn.messageId}`}
                 className="hx-ladder-row"
-                onMouseEnter={() => setHoveredTurn(turn)}
-                onMouseLeave={() => setHoveredTurn(null)}
-                onClick={() => onOpenSourceAnchor(turn.sourceAnchor)}
+                {...marks.markProps(
+                  turn.messageId,
+                  `${turn.externalId ? `№ ${turn.externalId}, ` : ''}${speakerNameOf(turn)}, ${formatSessionDateWithYear(turn.sentAt)}. ${turn.label}. ${turn.excerpt.slice(0, 200)}`,
+                )}
               >
                 <rect
                   x={2}
@@ -597,21 +622,24 @@ export function ChronologicalLadderSvg({
         </svg>
       </div>
 
-      {hoveredTurn ? (
-        <div className="hx-chart-hover-strip hx-quote-strip">
-          <div>
-            <b>
-              {hoveredTurn.speakerId === atlas.participant_a.id
-                ? atlas.participant_a.display_name
-                : atlas.participant_b.display_name}
-            </b>
-            {hoveredTurn.externalId ? ` · № ${hoveredTurn.externalId}` : ''} ·{' '}
-            <span>{formatSessionDateWithYear(hoveredTurn.sentAt)}</span> ·{' '}
-            <span className="hx-chip">{hoveredTurn.label}</span>
-          </div>
-          <p className="hx-quote-strip-text">{hoveredTurn.excerpt || '(сообщение без текста)'}</p>
-        </div>
-      ) : null}
+      <QuoteStrip
+        hint="Наведите на строку или выберите её стрелками, чтобы прочитать ответ."
+        quote={
+          activeTurn
+            ? {
+                head: (
+                  <>
+                    <b>{speakerNameOf(activeTurn)}</b>
+                    {activeTurn.externalId ? ` · № ${activeTurn.externalId}` : ''} ·{' '}
+                    <span>{formatSessionDateWithYear(activeTurn.sentAt)}</span> ·{' '}
+                    <span className="hx-chip">{activeTurn.label}</span>
+                  </>
+                ),
+                text: activeTurn.excerpt,
+              }
+            : null
+        }
+      />
 
       <div className="hx-ribbon-key">
         {ladder.hasCon ? (

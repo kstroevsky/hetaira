@@ -11,8 +11,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('keeps similarity provisional while exposing review and chronological identity evidence', async () => {
-  const artifact = {
+function identityArtifact() {
+  return {
     run: {
       id: 'run-identity',
       snapshot_id: 'snapshot-1',
@@ -153,6 +153,10 @@ it('keeps similarity provisional while exposing review and chronological identit
     ],
     guardrails: [],
   }
+}
+
+it('keeps similarity provisional while exposing review and chronological identity evidence', async () => {
+  const artifact = identityArtifact()
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     if (url.endsWith('/api/corpora/c1/semantic-identity')) {
@@ -645,4 +649,55 @@ it('exposes historical runs from empty latest snapshot and resets form/error sta
   )
   expect(await screen.findByLabelText('Embedding feature-set ID')).toHaveValue('')
   expect(await screen.findByRole('alert')).toHaveTextContent(/upstream failure/)
+})
+
+it('counts confirmed groups, not decisions, as human-verified identity', async () => {
+  const artifact = identityArtifact()
+  const review = (id: string, decision: string) => ({
+    id,
+    sequence: 1,
+    reviewer: 'reviewer-a',
+    decision,
+    relation_type: null,
+    evidence: [],
+    reviewed_at: '2026-09-27T07:00:00Z',
+  })
+  const [candidate] = artifact.candidate_pairs
+  const [concept] = artifact.concept_clusters
+  const withReviews = {
+    ...artifact,
+    candidate_pairs: [
+      { ...candidate, id: 'candidate-rejected', reviews: [review('r1', 'REJECTED')] },
+      { ...candidate, id: 'candidate-abstained', reviews: [review('r2', 'ABSTAIN')] },
+      { ...candidate, id: 'candidate-open', reviews: [] },
+    ],
+    // A replaced version of a confirmed group must not count either.
+    concept_clusters: [{ ...concept, is_active: false }],
+  }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/api/corpora/c1/semantic-identity')) {
+        return new Response(JSON.stringify(withReviews), { status: 200 })
+      }
+      if (url.endsWith('/semantic-identity/runs')) {
+        return new Response(JSON.stringify([]), { status: 200 })
+      }
+      return new Response('not found', { status: 404 })
+    }),
+  )
+
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <SemanticIdentityWorkbench corpusId="c1" onOpenEvidence={() => undefined} />
+    </QueryClientProvider>,
+  )
+
+  const verified = (await screen.findByText('Проверено человеком')).closest('.hx-funnel-step')
+  expect(verified).toHaveTextContent('0 групп')
+  expect(verified).toHaveTextContent('отклонено: 1, воздержались: 1')
+  expect(verified).not.toHaveTextContent('подтверждена')
+  // The rejected pair is decided; the abstained one is still open.
+  expect(screen.getByText('2 пары без решения')).toBeVisible()
 })

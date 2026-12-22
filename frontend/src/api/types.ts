@@ -2501,7 +2501,7 @@ export type AnnotationUnit = {
   object_id: string
   revision_id: string
   group_id: string
-  split: 'train' | 'development' | 'test'
+  split: 'pending' | 'train' | 'development' | 'test'
   strata: Record<string, unknown>
   status: string
   sender_id: string | null

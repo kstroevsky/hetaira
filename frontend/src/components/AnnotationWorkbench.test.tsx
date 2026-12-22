@@ -459,3 +459,68 @@ it('connects split policies, signal-blind acquisition, sentinel drift, and chron
   )) as HTMLSelectElement
   await waitFor(() => expect(set2RunSelect.value).toBe('run-foundation-2'))
 })
+
+it('counts progress over the whole set, not only the loaded page of units', async () => {
+  const unit = (ordinal: number, split: string, status: string) => ({
+    id: `unit-${ordinal}`,
+    ordinal,
+    object_type: 'message',
+    object_id: `message-${ordinal}`,
+    revision_id: `revision-${ordinal}`,
+    group_id: `group-${ordinal}`,
+    split,
+    strata: {},
+    status,
+    sender_id: null,
+    sent_at: '2026-01-01T00:00:00Z',
+    text: `Синтетическая реплика ${ordinal}`,
+    text_hash: 'a'.repeat(64),
+    annotations: [],
+  })
+  const set = {
+    id: 'set-1',
+    name: 'Синтетический набор',
+    status: 'draft',
+    target_size: 300,
+    sampling_spec: {},
+    created_at: '2026-01-01T00:00:00Z',
+  }
+  const responses: Array<[RegExp, unknown]> = [
+    [/\/annotation-sets$/, [set]],
+    [/\/units\?limit=200$/, { items: [unit(0, 'train', 'annotated'), unit(1, 'pending', 'pending')], next_ordinal: 2 }],
+    [
+      /\/statistics$/,
+      {
+        total_units: 300,
+        status_counts: { annotated: 40, reviewed: 7, pending: 253 },
+        split_counts: {},
+        confirmed_units: 7,
+        difficult_units: 0,
+        freeze_ready: false,
+        double_annotation: { completed: 0, required: 0 },
+        agreement: { raw_rate: null },
+      },
+    ],
+  ]
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const match = responses.find(([pattern]) => pattern.test(String(input)))
+      return match
+        ? new Response(JSON.stringify(match[1]), { status: 200 })
+        : new Response('not found', { status: 404 })
+    }),
+  )
+
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <TooltipProvider>
+        <AnnotationWorkbench corpusId="c1" />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  )
+
+  expect(await screen.findByText(/Размечено 47 из 300 реплик/)).toBeVisible()
+  expect(screen.getByText(/Ниже показаны первые 2 из 300/)).toBeVisible()
+  expect(screen.getByText(/Ещё не распределены/)).toBeVisible()
+})

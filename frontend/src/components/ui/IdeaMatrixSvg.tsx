@@ -1,7 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
 import type { ContinuingThreadDetail } from '../../api/types'
 import type { SourceDeepLink } from '../../sourceLinkState'
+import { pluralRu } from './pluralRu'
+import { QuoteStrip } from './QuoteStrip'
+import { useRovingMarks } from './useRovingMarks'
 
 const BRANCH_LABELS_RU: Record<string, string> = {
   main: 'основная',
@@ -136,12 +139,6 @@ export function IdeaMatrixSvg({
   detail: ContinuingThreadDetail
   onOpenSourceAnchor: (link: SourceDeepLink) => void
 }) {
-  const [hoveredPt, setHoveredPt] = useState<{
-    speakerFull: string
-    branch: string
-    kindLabel: string
-    text: string
-  } | null>(null)
   const layout = useMemo(() => {
     if (detail.episodes.length === 0) return null
 
@@ -346,7 +343,20 @@ export function IdeaMatrixSvg({
     }
   }, [detail])
 
+  const marks = useRovingMarks(
+    useMemo(() => layout?.points.map((pt) => pt.membershipId) ?? [], [layout]),
+    (id) => {
+      const pt = layout?.points.find((item) => item.membershipId === id)
+      if (pt) onOpenSourceAnchor(pt.sourceAnchor)
+    },
+  )
+
   if (!layout) return null
+
+  const activePt = layout.points.find((pt) => pt.membershipId === marks.activeId) ?? null
+  const kindLabelOf = (kind: string) => TRANSITION_META[kind]?.label ?? kind
+  const turnCount = layout.points.length
+  const episodeCount = detail.episodes.length
 
   return (
     <section className="hx-fig hx-idea-fig" aria-label={`Траектория ветки «${detail.title}»`}>
@@ -362,8 +372,8 @@ export function IdeaMatrixSvg({
         <svg
           viewBox={`0 0 ${layout.W} ${layout.H}`}
           className="hx-idea-svg"
-          role="img"
-          aria-label={`Траектория ветки «${detail.title}»: ${layout.points.length} реплик в ${layout.positionedCols.length} эпизодах`}
+          role="group"
+          aria-label={`Траектория ветки «${detail.title}»: ${turnCount} ${pluralRu(turnCount, 'реплика', 'реплики', 'реплик')}, ${episodeCount} ${pluralRu(episodeCount, 'эпизод', 'эпизода', 'эпизодов')}`}
         >
           {/* Episode columns & gap labels */}
           {layout.positionedCols.map((col) => (
@@ -483,21 +493,15 @@ export function IdeaMatrixSvg({
 
           {/* Semantic turn glyphs */}
           {layout.points.map((pt) => {
-            const kindLabel = TRANSITION_META[pt.kind]?.label ?? pt.kind
+            const kindLabel = kindLabelOf(pt.kind)
             return (
               <g
                 key={pt.membershipId}
                 className="hx-idea-node"
-                onMouseEnter={() =>
-                  setHoveredPt({
-                    speakerFull: pt.speakerFull,
-                    branch: branchLabel(pt.branch),
-                    kindLabel,
-                    text: pt.text,
-                  })
-                }
-                onMouseLeave={() => setHoveredPt(null)}
-                onClick={() => onOpenSourceAnchor(pt.sourceAnchor)}
+                {...marks.markProps(
+                  pt.membershipId,
+                  `${pt.speakerFull}, ветвь «${branchLabel(pt.branch)}». ${kindLabel}. ${pt.text.slice(0, 200)}`,
+                )}
               >
                 <circle cx={pt.x} cy={pt.y} r={13} fill="var(--sunk)" />
                 {renderGlyph(pt.kind, pt.x, pt.y, 9.5)}
@@ -519,15 +523,20 @@ export function IdeaMatrixSvg({
         </svg>
       </div>
 
-      {hoveredPt ? (
-        <div className="hx-chart-hover-strip hx-quote-strip">
-          <div>
-            <b>{hoveredPt.speakerFull}</b> · ветвь «{hoveredPt.branch}» ·{' '}
-            <span className="hx-chip">{hoveredPt.kindLabel}</span>
-          </div>
-          <p className="hx-quote-strip-text">{hoveredPt.text || '(сообщение без текста)'}</p>
-        </div>
-      ) : null}
+      <QuoteStrip
+        hint="Наведите на знак или выберите его стрелками, чтобы прочитать реплику."
+        quote={
+          activePt && {
+            head: (
+              <>
+                <b>{activePt.speakerFull}</b> · ветвь «{branchLabel(activePt.branch)}» ·{' '}
+                <span className="hx-chip">{kindLabelOf(activePt.kind)}</span>
+              </>
+            ),
+            text: activePt.text,
+          }
+        }
+      />
 
       <div className="hx-ribbon-key">
         {layout.hasAcceptedLink ? (

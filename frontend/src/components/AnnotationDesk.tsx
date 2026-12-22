@@ -10,6 +10,7 @@ import type {
 import { MethodPageHeader } from './charts/MethodChrome'
 import { ValidationCockpit } from './ValidationCockpit'
 import { MethodTip } from './MethodTip'
+import { pluralRu } from './ui/pluralRu'
 
 const kinds = [
   ['dialogue_act', 'Диалоговый акт'],
@@ -70,6 +71,7 @@ export function AnnotationDesk(props: AnnotationDeskProps) {
       ['train', 'Обучение'],
       ['development', 'Настройка'],
       ['test', 'Проверка'],
+      ['pending', 'Ещё не распределены'],
     ] as const
   )
     .map(([key, label]) => {
@@ -78,7 +80,12 @@ export function AnnotationDesk(props: AnnotationDeskProps) {
       return { key, label, items, done }
     })
     .filter((s) => s.items.length > 0)
-  const totalDone = splits.reduce((acc, s) => acc + s.done, 0)
+  // The unit list is one page; the set statistics cover every unit.
+  const statusCounts = props.statistics?.status_counts
+  const totalUnits = props.statistics?.total_units ?? props.units.length
+  const totalDone = statusCounts
+    ? (statusCounts.annotated ?? 0) + (statusCounts.reviewed ?? 0)
+    : splits.reduce((acc, s) => acc + s.done, 0)
 
   return (
     <main className="annotation-workbench hx-method-page" aria-label="Рабочее место разметки">
@@ -101,10 +108,14 @@ export function AnnotationDesk(props: AnnotationDeskProps) {
           <section className="hx-fig" aria-label="Прогресс разметки по выборкам">
             <header className="hx-fig-head">
               <h3>
-                Размечено {totalDone} из {props.units.length} реплик
+                Размечено {totalDone} из {totalUnits}{' '}
+                {pluralRu(totalUnits, 'реплики', 'реплик', 'реплик')}
               </h3>
               <p className="hx-fig-sub">
                 Квадрат — реплика. Жирный контур: её независимо размечают двое (слепой A/B-контроль).
+                {totalUnits > props.units.length
+                  ? ` Ниже показаны первые ${props.units.length} из ${totalUnits}.`
+                  : null}
               </p>
             </header>
             <div className="hx-split-units-row">
@@ -117,7 +128,7 @@ export function AnnotationDesk(props: AnnotationDeskProps) {
                     </span>
                   </div>
                   <div className="hx-units sm" aria-hidden="true">
-                    {s.items.slice(0, 80).map((u) => {
+                    {s.items.map((u) => {
                       const isDone = u.status === 'annotated' || u.status === 'reviewed'
                       const isDouble = Boolean(u.judgment_progress?.B)
                       return (

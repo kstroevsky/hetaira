@@ -16,6 +16,7 @@ import { GhostPreviewSvg, MethodPageHeader } from './charts/MethodChrome'
 import { CollectionPagination } from './CollectionPagination'
 import { usePagedItems } from './pagedCollection'
 import { MethodTip } from './MethodTip'
+import { pluralRu } from './ui/pluralRu'
 import { SourceEvidenceButton } from './SourceEvidenceButton'
 
 const relationTypes: SemanticIdentityRelationType[] = [
@@ -288,9 +289,33 @@ function SemanticIdentityWorkbenchInner({
     availableRuns.length > 1 ||
     (availableRuns.length >= 1 && currentRunMissingFromList) ||
     Boolean(selectedRunId)
-  const allClusters = [...artifact.proposition_clusters, ...artifact.concept_clusters]
-  const exactClusterCount = allClusters.filter((c) => c.identity_level === 'EXACT_IDENTITY').length
-  const reviewedCount = candidates.reduce((acc, c) => acc + c.reviews.length, 0)
+  const activeClusters = [...artifact.proposition_clusters, ...artifact.concept_clusters].filter(
+    (c) => c.is_active !== false,
+  )
+  const exactClusterCount = activeClusters.filter((c) => c.identity_level === 'EXACT_IDENTITY').length
+  const reviewedClusterCount = activeClusters.filter(
+    (c) => c.identity_level === 'REVIEWED_SEMANTIC_IDENTITY',
+  ).length
+  const reviews = candidates.flatMap((c) => c.reviews)
+  const reviewSummary = (
+    [
+      ['CONFIRMED', 'связь подтверждена'],
+      ['REJECTED', 'отклонено'],
+      ['DISPUTED', 'оспорено'],
+      ['ABSTAIN', 'воздержались'],
+    ] as const
+  )
+    .map(([decision, label]) => ({
+      label,
+      count: reviews.filter((review) => review.decision === decision).length,
+    }))
+    .filter((item) => item.count > 0)
+    .map((item) => `${item.label}: ${item.count.toLocaleString('ru-RU')}`)
+    .join(', ')
+  // An abstention is a look without a decision, so such a pair is still open.
+  const undecidedCount = candidates.filter((c) =>
+    c.reviews.every((review) => review.decision === 'ABSTAIN'),
+  ).length
   return (
     <main className="semantic-identity-workbench hx-method-page">
       <MethodPageHeader
@@ -312,17 +337,27 @@ function SemanticIdentityWorkbenchInner({
           <div className="hx-identity-funnel">
             <div className="hx-funnel-step solid">
               <b>Точное совпадение</b>
-              <span className="hx-funnel-num">{exactClusterCount.toLocaleString('ru-RU')} кластеров</span>
+              <span className="hx-funnel-num">
+                {exactClusterCount.toLocaleString('ru-RU')}{' '}
+                {pluralRu(exactClusterCount, 'группа', 'группы', 'групп')}
+              </span>
               <p>Один и тот же нормализованный текст (EXACT_IDENTITY)</p>
             </div>
             <div className="hx-funnel-step solid">
               <b>Проверено человеком</b>
-              <span className="hx-funnel-num">{reviewedCount.toLocaleString('ru-RU')} решений</span>
-              <p>Подтверждённая связь с явным типом (REVIEWED_SEMANTIC_IDENTITY)</p>
+              <span className="hx-funnel-num">
+                {reviewedClusterCount.toLocaleString('ru-RU')}{' '}
+                {pluralRu(reviewedClusterCount, 'группа', 'группы', 'групп')}
+              </span>
+              <p>Человек подтвердил, что смысл совпадает (REVIEWED_SEMANTIC_IDENTITY)</p>
+              <p>{reviewSummary ? `Решения людей — ${reviewSummary}` : 'Решений людей пока нет'}</p>
             </div>
             <div className="hx-funnel-step dashed">
               <b>Похоже — не объединяет</b>
-              <span className="hx-funnel-num">{candidates.length.toLocaleString('ru-RU')} пар ждут</span>
+              <span className="hx-funnel-num">
+                {undecidedCount.toLocaleString('ru-RU')}{' '}
+                {pluralRu(undecidedCount, 'пара', 'пары', 'пар')} без решения
+              </span>
               <p>Числовая близость, не передаётся по цепочке (PROVISIONAL)</p>
             </div>
           </div>

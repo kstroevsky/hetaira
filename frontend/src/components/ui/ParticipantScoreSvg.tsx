@@ -1,8 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
 import { fetchConversationGraph } from '../../api/client'
 import type { MessageItem } from '../../api/types'
+import { pluralRu } from './pluralRu'
+import { QuoteStrip } from './QuoteStrip'
+import { useRovingMarks } from './useRovingMarks'
 
 type PartnerEntry = {
   participant_id: string
@@ -49,14 +52,6 @@ function shortenLaneName(name: string): string {
   return compact.length > 18 ? `${compact.slice(0, 17)}…` : compact
 }
 
-function pluralRu(n: number, one: string, few: string, many: string): string {
-  const mod10 = Math.abs(n) % 10
-  const mod100 = Math.abs(n) % 100
-  if (mod10 === 1 && mod100 !== 11) return one
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few
-  return many
-}
-
 type ScoreNode = {
   id: string
   externalId: string
@@ -79,10 +74,6 @@ export function ParticipantScoreSvg({
   topPartners,
   onOpenMessage,
 }: ParticipantScoreSvgProps) {
-  const [hoveredDot, setHoveredDot] = useState<{
-    node: ScoreNode
-    statusLabel: string
-  } | null>(null)
   const hasMessages = Boolean(messages && messages.length > 0)
 
   const graphQuery = useQuery({
@@ -360,7 +351,25 @@ export function ParticipantScoreSvg({
     }
   }, [matchingGraph, messages, participantId, participantName, topPartners])
 
+  const marks = useRovingMarks(
+    useMemo(
+      () => model?.plotNodes.filter((n) => model.xById.has(n.id)).map((n) => n.id) ?? [],
+      [model],
+    ),
+    onOpenMessage,
+  )
+
   if (!model) return null
+
+  const statusLabelOf = (node: ScoreNode): string => {
+    const status = model.nodeStatus.get(node.id)
+    if (node.unresolved) return 'Автор неизвестен'
+    if (status === 'unanswered') return 'Осталась без ответа'
+    if (status === 'unknown') return 'Ответил неустановленный автор'
+    if (node.senderKey === participantId) return 'Получила ответ'
+    return model.hotPartnerMsgIds.has(node.id) ? 'Реплика собеседника' : 'Чужой разговор'
+  }
+  const activeNode = model.plotNodes.find((n) => n.id === marks.activeId) ?? null
 
   const hatchId = `hx-score-hatch-${participantId.replace(/[^a-zA-Z0-9_-]/g, '')}`
 
@@ -378,7 +387,7 @@ export function ParticipantScoreSvg({
         <svg
           viewBox={`0 0 ${model.W} ${model.H}`}
           className="hx-score-svg"
-          role="img"
+          role="group"
           aria-label={`Партитура: ${model.plotNodes.length} сообщений по ${model.lanes.length} дорожкам`}
         >
           <defs>
@@ -482,32 +491,22 @@ export function ParticipantScoreSvg({
                 ? 'var(--ink-2)'
                 : 'var(--hole)'
 
-            const statusLabel = node.unresolved
-              ? 'Автор неизвестен'
-              : status === 'unanswered'
-                ? 'Осталась без ответа'
-                : status === 'unknown'
-                  ? 'Ответил неустановленный автор'
-                  : isOwn
-                    ? 'Получила ответ'
-                    : isPartnerHot
-                      ? 'Реплика собеседника'
-                      : 'Другой обмен'
-
-            const isHovered = hoveredDot?.node.id === node.id
+            const statusLabel = statusLabelOf(node)
+            const isActive = marks.activeId === node.id
             return (
               <circle
                 key={node.id}
                 cx={cx}
                 cy={cy}
-                r={isHovered ? r + 2 : r}
+                r={isActive ? r + 2 : r}
                 fill={fill}
-                stroke={isHovered ? 'var(--ink)' : stroke}
-                strokeWidth={isHovered ? 2.2 : isHollow ? 1.8 : 1}
+                stroke={isActive ? 'var(--ink)' : stroke}
+                strokeWidth={isActive ? 2.2 : isHollow ? 1.8 : 1}
                 className={onOpenMessage ? 'hx-score-dot interactive' : 'hx-score-dot'}
-                onMouseEnter={() => setHoveredDot({ node, statusLabel })}
-                onMouseLeave={() => setHoveredDot(null)}
-                onClick={onOpenMessage ? () => onOpenMessage(node.id) : undefined}
+                {...marks.markProps(
+                  node.id,
+                  `№ ${node.externalId}, ${node.senderName}, ${formatShortSessionDate(node.sentAt)}. ${statusLabel}. ${node.text.slice(0, 200)}`,
+                )}
               >
                 <title>
                   № {node.externalId} · {node.senderName} ({statusLabel})
@@ -519,18 +518,21 @@ export function ParticipantScoreSvg({
         </svg>
       </div>
 
-      {hoveredDot ? (
-        <div className="hx-chart-hover-strip hx-quote-strip">
-          <div>
-            <b>{hoveredDot.node.senderName}</b> · № {hoveredDot.node.externalId} ·{' '}
-            <span>{formatShortSessionDate(hoveredDot.node.sentAt)}</span> ·{' '}
-            <span className="hx-chip">{hoveredDot.statusLabel}</span>
-          </div>
-          <p className="hx-quote-strip-text">
-            {hoveredDot.node.text || '(сообщение без текста)'}
-          </p>
-        </div>
-      ) : null}
+      <QuoteStrip
+        hint="Наведите на точку или выберите её стрелками, чтобы прочитать реплику."
+        quote={
+          activeNode && {
+            head: (
+              <>
+                <b>{activeNode.senderName}</b> · № {activeNode.externalId} ·{' '}
+                <span>{formatShortSessionDate(activeNode.sentAt)}</span> ·{' '}
+                <span className="hx-chip">{statusLabelOf(activeNode)}</span>
+              </>
+            ),
+            text: activeNode.text,
+          }
+        }
+      />
 
       <div className="hx-ribbon-key">
         <span>

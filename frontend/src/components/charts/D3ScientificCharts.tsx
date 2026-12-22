@@ -462,6 +462,8 @@ export type LineSeriesDef = {
   values: number[]
 }
 
+const MIN_LINE_SPAN = 0.05
+
 /**
  * Interactive Multi-Series Line Trajectory Chart built with d3-scale (scalePoint + scaleLinear) & d3-shape (line).
  * Pure SVG + CSS design tokens -> instant Dark/Light reactivity, crosshair hover strip, zero external runtime.
@@ -490,20 +492,25 @@ export function MultiSeriesLineChart({
     const loRaw = min(allVals) ?? 0
     const hiRaw = max(allVals) ?? 1
     const rawSpan = Math.max(0, hiRaw - loRaw)
-    const span = Math.max(0.004, rawSpan)
+    // Never zoom in further than this, or noise around zero would look like a trend.
+    const shownSpan = Math.max(MIN_LINE_SPAN, rawSpan) * 1.28
+    const pad = (shownSpan - rawSpan) / 2
     const x = scalePoint<number>()
       .domain(labels.map((_, i) => i))
       .range([L, W - R])
       .padding(0.25)
     const y = scaleLinear()
-      .domain([loRaw - span * 0.14, hiRaw + span * 0.14])
+      .domain([loRaw - pad, hiRaw + pad])
       .range([H - B, T])
       .nice()
     const pathGen = line<number>()
       .x((_, i) => x(i) ?? L)
       .y((v) => y(v))
-    const yDecimals = rawSpan < 0.05 ? 3 : rawSpan < 0.5 ? 2 : 1
-    return { W, H, L, R, T, B, x, y, yTicks: y.ticks(4), pathGen, yDecimals }
+    const yTicks = y.ticks(4)
+    // As many decimals as the step needs, so two ticks never get the same label.
+    const step = yTicks.length > 1 ? yTicks[1] - yTicks[0] : 1
+    const yDecimals = Math.max(0, -Math.floor(Math.log10(step) + 1e-9))
+    return { W, H, L, R, T, B, x, y, yTicks, pathGen, yDecimals }
   }, [labels, series])
 
   if (labels.length === 0 || series.length === 0) return null

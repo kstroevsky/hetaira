@@ -6,7 +6,9 @@ import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { GhostPreviewSvg, MethodPageHeader } from './charts/MethodChrome'
+import { unitSquares } from './charts/unitSquares'
 import { MethodTip } from './MethodTip'
+import { pluralRu } from './ui/pluralRu'
 
 export function ReasoningGraphWorkbench({ corpusId }: { corpusId: string }) {
   const client = useQueryClient()
@@ -55,23 +57,27 @@ export function ReasoningGraphWorkbench({ corpusId }: { corpusId: string }) {
   const propositions = new Map(graph.data.propositions.map((item) => [item.id, item]))
   const nliTask = graph.data.run.tasks.find((task) => task.task_key === 'nli_challenger')
 
-  const compCounts = graph.data.argument_components.reduce(
-    (acc, item) => {
-      const k = item.component_type.toLowerCase()
-      if (k.includes('claim') || k.includes('thesis')) acc.claims += 1
-      else if (k.includes('premise')) acc.premises += 1
-      else if (k.includes('evidence')) acc.evidence += 1
-      else acc.other += 1
-      return acc
+  // The rules label every fragment without a premise or evidence marker as CLAIM, so CLAIM means
+  // "no marker found", not "a thesis was detected".
+  const countOf = (type: string) =>
+    graph.data.argument_components.filter((item) => item.component_type === type).length
+  const premiseCount = countOf('PREMISE')
+  const evidenceCount = countOf('EVIDENCE')
+  const unmarkedCount = countOf('CLAIM')
+  const totalComp = graph.data.argument_components.length
+  const componentGroups = [
+    { key: 'premise', label: 'Основание', count: premiseCount, square: 'hx-u-pro', mark: 'pro' },
+    { key: 'evidence', label: 'Свидетельство', count: evidenceCount, square: 'hx-u-ink', mark: 'ink' },
+    {
+      key: 'other',
+      label: 'Другой тип',
+      count: totalComp - premiseCount - evidenceCount - unmarkedCount,
+      square: 'u',
+      mark: 'unknown',
     },
-    { claims: 0, premises: 0, evidence: 0, other: 0 },
-  )
-  const totalComp = compCounts.claims + compCounts.premises + compCounts.evidence + compCounts.other
-  const scaleFactor = totalComp > 160 ? 160 / totalComp : 1
-  const sqClaims = Math.round(compCounts.claims * scaleFactor)
-  const sqPremises = Math.round(compCounts.premises * scaleFactor)
-  const sqEvidence = Math.round(compCounts.evidence * scaleFactor)
-  const sqOther = Math.round(compCounts.other * scaleFactor)
+    { key: 'unmarked', label: 'Маркера нет', count: unmarkedCount, square: 'hx-u-hollow', mark: 'hollow' },
+  ].filter((group) => group.count > 0)
+  const units = unitSquares(componentGroups.map((group) => group.count))
   const abstainedCandidates = graph.data.relation_candidates.filter((item) => !item.proposal_eligible)
 
   return (
@@ -101,48 +107,33 @@ export function ReasoningGraphWorkbench({ corpusId }: { corpusId: string }) {
           <section className="hx-fig" aria-label="Состав аргументных компонентов">
             <header className="hx-fig-head">
               <h3>
-                Тезисов {compCounts.claims}, оснований и свидетельств{' '}
-                {compCounts.premises + compCounts.evidence}
+                Основание или свидетельство отмечено в {premiseCount + evidenceCount} из {totalComp}{' '}
+                {pluralRu(totalComp, 'фрагмента', 'фрагментов', 'фрагментов')}
               </h3>
               <p className="hx-fig-sub">
-                {scaleFactor < 1
-                  ? `Масштабированная диаграмма (${totalComp} компонентов). Каждый квадрат соответствует пропорциональной доле.`
-                  : 'Каждый квадрат — фрагмент, похожий на часть аргумента.'}
+                {units.perSquare === 1
+                  ? 'Квадрат — один фрагмент текста.'
+                  : `Квадрат — примерно ${units.perSquare} ${pluralRu(units.perSquare, 'фрагмент', 'фрагмента', 'фрагментов')} текста.`}
               </p>
             </header>
             <div className="hx-units md" aria-hidden="true">
-              {Array.from({ length: sqClaims }).map((_, i) => (
-                <i key={`cl-${i}`} className="hx-u-early" />
-              ))}
-              {Array.from({ length: sqPremises }).map((_, i) => (
-                <i key={`pr-${i}`} className="hx-u-pro" />
-              ))}
-              {Array.from({ length: sqEvidence }).map((_, i) => (
-                <i key={`ev-${i}`} className="hx-u-ink" />
-              ))}
-              {Array.from({ length: sqOther }).map((_, i) => (
-                <i key={`ot-${i}`} className="hx-u-hollow" />
-              ))}
+              {componentGroups.flatMap((group, index) =>
+                Array.from({ length: units.squares[index] }, (_, i) => (
+                  <i key={`${group.key}-${i}`} className={group.square} />
+                )),
+              )}
             </div>
             <div className="hx-legend-key">
-              <span>
-                <i className="hx-mk early" /> Тезис: {compCounts.claims}
-              </span>
-              <span>
-                <i className="hx-mk pro" /> Посылка: {compCounts.premises}
-              </span>
-              <span>
-                <i className="hx-mk ink" /> Свидетельство: {compCounts.evidence}
-              </span>
-              {compCounts.other > 0 ? (
-                <span>
-                  <i className="hx-mk hollow" /> Прочее: {compCounts.other}
+              {componentGroups.map((group) => (
+                <span key={group.key}>
+                  <i className={`hx-mk ${group.mark}`} /> {group.label}: {group.count}
                 </span>
-              ) : null}
+              ))}
             </div>
             <p className="hx-cap">
-              Люди часто не проговаривают основания, а правила ловят только явные обороты. Малое
-              число посылок описывает и речь, и метод.
+              Метод ищет обороты вроде «потому что» и «по данным». Фрагмент без них он по умолчанию
+              записывает как тезис (CLAIM), поэтому «маркера нет» не означает, что тезис найден. Люди
+              часто не проговаривают основания.
             </p>
           </section>
         ) : null}
