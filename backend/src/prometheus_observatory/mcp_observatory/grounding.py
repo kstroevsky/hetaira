@@ -31,20 +31,109 @@ _ISO_MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")
 _ISO_YEAR_RE = re.compile(r"^(\d{4})$")
 _RANGE_SPLIT_RE = re.compile(r"\s*(?:\.\.|—|–|\bдо\b|\bto\b)\s*", re.I | re.U)
 
-_RUSSIAN_MONTHS: dict[str, int] = {
-    "январ": 1,
-    "феврал": 2,
-    "март": 3,
-    "апрел": 4,
-    "ма": 5,
-    "июн": 6,
-    "июл": 7,
-    "август": 8,
-    "сентябр": 9,
-    "октябр": 10,
-    "ноябр": 11,
-    "декабр": 12,
-}
+_RUSSIAN_MONTH_PATTERNS: tuple[tuple[re.Pattern[str], int], ...] = (
+    (re.compile(r"\bянвар(?:ь|я|ю|ём|ем|е)\b", re.I | re.U), 1),
+    (re.compile(r"\bфеврал(?:ь|я|ю|ём|ем|е)\b", re.I | re.U), 2),
+    (re.compile(r"\bмарт(?:а|у|ом|е)?\b", re.I | re.U), 3),
+    (re.compile(r"\bапрел(?:ь|я|ю|ём|ем|е)\b", re.I | re.U), 4),
+    (re.compile(r"\bма(?:й|я|ю|ем|ём|е)\b", re.I | re.U), 5),
+    (re.compile(r"\bиюн(?:ь|я|ю|ём|ем|е)\b", re.I | re.U), 6),
+    (re.compile(r"\bиюл(?:ь|я|ю|ём|ем|е)\b", re.I | re.U), 7),
+    (re.compile(r"\bавгуст(?:а|у|ом|е)?\b", re.I | re.U), 8),
+    (re.compile(r"\bсентябр(?:ь|я|ю|ём|ем|е)\b", re.I | re.U), 9),
+    (re.compile(r"\bоктябр(?:ь|я|ю|ём|ем|е)\b", re.I | re.U), 10),
+    (re.compile(r"\bноябр(?:ь|я|ю|ём|ем|е)\b", re.I | re.U), 11),
+    (re.compile(r"\bдекабр(?:ь|я|ю|ём|ем|е)\b", re.I | re.U), 12),
+)
+
+
+def _match_russian_month(low: str) -> int | None:
+    """Return 1..12 only for exact inflected Russian month words (never 'марафон'/'майнинг')."""
+    for pat, month_num in _RUSSIAN_MONTH_PATTERNS:
+        if pat.search(low):
+            return month_num
+    return None
+
+
+def _resolve_month_subperiod(
+    low: str, raw: str, year: int, month_num: int, *, year_note: str
+) -> TemporalBounds:
+    """Resolve whole month OR counted/ordinal sub-periods inside a named Russian month (R5-2!)."""
+    m_start, m_end = _month_bounds(year, month_num)
+    has_sub_unit = bool(re.search(r"\b(?:недел\w*|дн\w*|день|дня|дней)\b", low))
+    has_leading = bool(re.search(r"\bперв\w*\b", low))
+    has_trailing = bool(re.search(r"\bпоследн\w*\b", low))
+    ord_week_match = re.search(
+        r"\b(втор\w*|трет\w*|четв[её]рт\w*)\s+недел\w*\b", low, re.I | re.U
+    )
+
+    if ord_week_match:
+        ord_tok = ord_week_match.group(1)
+        wk_idx = 2 if ord_tok.startswith("втор") else (3 if ord_tok.startswith("трет") else 4)
+        sub_start = _safe_add(m_start, timedelta(days=(wk_idx - 1) * 7))
+        sub_end = min(_safe_add(m_start, timedelta(days=wk_idx * 7)), m_end)
+        if sub_start >= m_end:
+            sub_start = max(m_start, m_end - timedelta(days=7))
+        end_lbl = (sub_end - timedelta(days=1)).date().isoformat()
+        return TemporalBounds(
+            raw_expr=raw,
+            date_from=sub_start,
+            date_to_exclusive=sub_end,
+            split_at_iso=sub_start.isoformat(),
+            label=f"{sub_start.date().isoformat()}..{end_lbl}",
+            anchor_note=f"{wk_idx}-я неделя {year}-{month_num:02d} ({year_note})",
+        )
+
+    if has_sub_unit and (has_leading or has_trailing):
+        # Honour explicit numeric/word counts ("первые две недели апреля" = 14d,
+        # "первые три дня марта" = 3d, "первые 10 дней марта" = 10d — R5-2 fix!).
+        sub_days: int | None = None
+        for unit_pat, dpu in (
+            (r"(?:дн\w*|день|дня|дней)", 1.0),
+            (r"(?:недел\w*)", 7.0),
+        ):
+            cm = re.search(
+                rf"(?<![\d.,])\b({_COUNT_TOKEN_ALT})\s+{unit_pat}\b", low, re.I | re.U
+            )
+            if cm:
+                mult = _parse_count_token(cm.group(1))
+                if mult <= 0:
+                    raise ValueError(f"Длительность периода должна быть положительной: «{raw}».")
+                sub_days = max(1, round(mult * dpu))
+                break
+        if sub_days is None:
+            if re.search(r"\bнедел\w*\b", low) or re.search(r"\bдни\b", low):
+                sub_days = 7
+            elif re.search(r"\bдень\b", low):
+                sub_days = 1
+            else:
+                raise ValueError(
+                    f"Не удалось определить длительность подпериода внутри месяца в «{raw}»."
+                )
+        if has_leading:
+            sub_start = m_start
+            sub_end = min(_safe_add(m_start, timedelta(days=sub_days)), m_end)
+        else:
+            sub_end = m_end
+            sub_start = max(_safe_sub(m_end, timedelta(days=sub_days)), m_start)
+        end_lbl = (sub_end - timedelta(days=1)).date().isoformat()
+        return TemporalBounds(
+            raw_expr=raw,
+            date_from=sub_start,
+            date_to_exclusive=sub_end,
+            split_at_iso=sub_start.isoformat(),
+            label=f"{sub_start.date().isoformat()}..{end_lbl}",
+            anchor_note=f"подпериод месяца {year}-{month_num:02d} ({year_note})",
+        )
+
+    return TemporalBounds(
+        raw_expr=raw,
+        date_from=m_start,
+        date_to_exclusive=m_end,
+        split_at_iso=m_start.isoformat(),
+        label=f"{year}-{month_num:02d}",
+        anchor_note=f"месяц разрешён для {year}-{month_num:02d} ({year_note})",
+    )
 
 _RUSSIAN_SEASON_PATTERNS: tuple[tuple[re.Pattern[str], tuple[int, int]], ...] = (
     (re.compile(r"\b(?:зима|зимы|зиме|зиму|зимой|зимою)\b", re.I | re.U), (12, 2)),
@@ -525,14 +614,23 @@ def _parse_relative_duration(low: str, raw: str) -> timedelta:
             total_days = max(1, min(round(mult * days_per_unit), int(max_days)))
             return timedelta(days=total_days)
 
-    # 2. Singular unit without multiplier ONLY when preceded by an anchor/singular word
-    #    (never silently downgrade an unrecognized count word like "тысячу дней" to 1 day!)
-    allowed_singular_prefix = (
-        r"(?:последн\w+|перв\w+|прошл\w+|минувш\w+|текущ\w+|этот|эту|это|за|last|past|recent|first)"
+    # 2. Strictly SINGULAR unit without multiplier (never silently guess 1 day for bare plural
+    #    phrases like "первые дни майнинга" or unrecognized counts like "тысячу дней"!)
+    singular_unit_specs: tuple[tuple[str, float], ...] = (
+        (r"(?:день|сутки|day)", 1.0),
+        (r"(?:недел[яюеи]|week)", 7.0),
+        (r"(?:месяц[ае]?|month)", 30.0),
+        (r"(?:квартал[ае]?|quarter)", 90.0),
+        (r"(?:год[ауе]?|year)", 365.0),
     )
-    for unit_pat, days_per_unit, _max_days in unit_specs:
-        if re.search(rf"\b{allowed_singular_prefix}\s+{unit_pat}\b", low, re.I | re.U) or (
-            re.fullmatch(rf"\s*{unit_pat}\s*", low, re.I | re.U)
+    allowed_singular_prefix = (
+        r"(?:последн(?:ий|юю|ее|его|ей)|перв(?:ый|ую|ое|ого|ой)|"
+        r"прошл(?:ый|ую|ое|ого|ой)|минувш(?:ий|ую|ее|его|ей)|"
+        r"текущ(?:ий|ую|ее|его|ей)|этот|эту|это|за|last|past|recent|first)"
+    )
+    for s_pat, days_per_unit in singular_unit_specs:
+        if re.search(rf"\b{allowed_singular_prefix}\s+{s_pat}\b", low, re.I | re.U) or (
+            re.fullmatch(rf"\s*{s_pat}\s*", low, re.I | re.U)
         ):
             return timedelta(days=int(days_per_unit))
 
@@ -658,8 +756,8 @@ def parse_russian_time_expr(
                     label=f"{start_dt.date().isoformat()}..{end_label}",
                     anchor_note=f"Q{q_num} {explicit_year} (UTC)",
                 )
-        # Calendar half-year with explicit year ("в первой/второй половине 2024")
-        if re.search(r"\bполовин\w*\b", low):
+        # Calendar half-year with explicit year ("первой половине / первом полугодии 2024")
+        if re.search(r"\b(?:половин\w*|полугоди\w*)\b", low):
             if re.search(r"\b(?:1|перв\w*)\b", low):
                 start_dt = datetime(explicit_year, 1, 1, tzinfo=UTC)
                 end_dt = datetime(explicit_year, 7, 1, tzinfo=UTC)
@@ -699,17 +797,11 @@ def parse_russian_time_expr(
                     label=f"{start_dt.date().isoformat()}..{end_label}",
                     anchor_note=f"сезон разрешён для года {explicit_year}",
                 )
-        for stem, month_num in _RUSSIAN_MONTHS.items():
-            if re.search(rf"\b{stem}[а-яё]*\b", low):
-                start_dt, end_dt = _month_bounds(explicit_year, month_num)
-                return TemporalBounds(
-                    raw_expr=raw,
-                    date_from=start_dt,
-                    date_to_exclusive=end_dt,
-                    split_at_iso=start_dt.isoformat(),
-                    label=f"{explicit_year}-{month_num:02d}",
-                    anchor_note=f"месяц разрешён для {explicit_year}-{month_num:02d}",
-                )
+        matched_m = _match_russian_month(low)
+        if matched_m is not None:
+            return _resolve_month_subperiod(
+                low, raw, explicit_year, matched_m, year_note=f"явный год {explicit_year}"
+            )
         # Contradictory combinations like "первые два года 2021" must NOT silently guess
         if re.search(r"\b(?:перв\w*|последн\w*|назад)\b", low):
             raise ValueError(
@@ -717,45 +809,30 @@ def parse_russian_time_expr(
                 "Укажите явный диапазон (например, '2021..2022')."
             )
 
-    # 4b. Named Russian month WITHOUT explicit year MUST resolve inside that month
-    #     (e.g. "в первую неделю апреля", "первая неделя января", "в первые дни марта")
-    #     BEFORE falling through to archive_min "первые ..." branch (R4-3 fix!).
-    if max_utc is not None:
-        for stem, month_num in _RUSSIAN_MONTHS.items():
-            if re.search(rf"\b{stem}[а-яё]*\b", low):
-                m_start, m_end = _month_bounds(max_utc.year, month_num)
-                if re.search(r"\bперв\w*\b", low) and re.search(
-                    r"\b(?:недел\w*|дн\w*|день|дня|дней)\b", low
-                ):
-                    sub_days = 7
-                    sub_end = min(_safe_add(m_start, timedelta(days=sub_days)), m_end)
-                    end_lbl = (sub_end - timedelta(days=1)).date().isoformat()
-                    return TemporalBounds(
-                        raw_expr=raw,
-                        date_from=m_start,
-                        date_to_exclusive=sub_end,
-                        split_at_iso=m_start.isoformat(),
-                        label=f"{m_start.date().isoformat()}..{end_lbl}",
-                        anchor_note=(
-                            f"начало месяца {max_utc.year}-{month_num:02d} "
-                            f"(год конца снимка {max_utc.year})"
-                        ),
-                    )
-                return TemporalBounds(
-                    raw_expr=raw,
-                    date_from=m_start,
-                    date_to_exclusive=m_end,
-                    split_at_iso=m_start.isoformat(),
-                    label=f"{max_utc.year}-{month_num:02d}",
-                    anchor_note=f"месяц разрешён для {max_utc.year}-{month_num:02d}",
-                )
-
-    # 5. Reject point-in-time "N <units> назад" instead of silently mapping to [max-N, max] (R3-4!)
+    # 4a. Reject point-in-time "N <units> назад" BEFORE bare-month handling so
+    #     "в марте два года назад" NEVER silently resolves to archive_max.year (R5-1!).
     if re.search(r"\b(?:назад|ago)\b", low):
         raise ValueError(
             f"Выражение «{raw}» указывает на момент в прошлом, а не на интервал. "
             "Укажите конкретный год, месяц или диапазон (например, '2024' или '2024-01..2024-12')."
         )
+
+    # 4b. Named Russian month WITHOUT explicit year — honor relative year qualifiers
+    #     ("в мае прошлого года", "в апреле позапрошлого года") and counted/ordinal
+    #     month sub-periods ("первые две недели апреля", "последнюю неделю января") (R5-1, R5-2!).
+    if max_utc is not None:
+        matched_m = _match_russian_month(low)
+        if matched_m is not None:
+            if re.search(r"\bпозапрошл\w*\s+год\w*\b", low):
+                m_year = max_utc.year - 2
+                y_note = f"позапрошлый год относительно {max_utc.year}"
+            elif re.search(r"\b(?:прошл\w*\s+год\w*|last\s+year)\b", low):
+                m_year = max_utc.year - 1
+                y_note = f"прошлый год относительно {max_utc.year}"
+            else:
+                m_year = max_utc.year
+                y_note = f"год конца снимка {max_utc.year}"
+            return _resolve_month_subperiod(low, raw, m_year, matched_m, year_note=y_note)
 
     # 6. Snapshot-anchored relative intervals
     if min_utc is not None and max_utc is not None and max_utc > min_utc:
@@ -869,17 +946,11 @@ def parse_russian_time_expr(
                     anchor_note=f"сезон разрешён относительно года {target_year}",
                 )
 
-        for stem, month_num in _RUSSIAN_MONTHS.items():
-            if re.search(rf"\b{stem}[а-яё]*\b", low):
-                start_dt, end_dt = _month_bounds(target_year, month_num)
-                return TemporalBounds(
-                    raw_expr=raw,
-                    date_from=start_dt,
-                    date_to_exclusive=end_dt,
-                    split_at_iso=start_dt.isoformat(),
-                    label=f"{target_year}-{month_num:02d}",
-                    anchor_note=f"месяц разрешён для {target_year}-{month_num:02d}",
-                )
+        matched_m = _match_russian_month(low)
+        if matched_m is not None:
+            return _resolve_month_subperiod(
+                low, raw, target_year, matched_m, year_note=f"год конца снимка {target_year}"
+            )
 
     raise ValueError(
         f"Не удалось однозначно разобрать период «{raw}». "

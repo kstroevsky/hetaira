@@ -977,6 +977,23 @@ def test_r2_subprocess_stdio_fuzz_laundering_causal_monthly_and_xs_next_steps(
         assert _extract_time_expr("Что писали в первые три месяца?") == "первые три месяца"
         assert _extract_time_expr("Что было в первые два года 2021?") == "первые два года 2021"
         assert _extract_time_expr("Что изменилось за две недели?") == "за две недели"
+        assert (
+            _extract_time_expr("Что писали про калибровку в первые две недели апреля?")
+            == "первые две недели апреля"
+        )
+        assert (
+            _extract_time_expr("Что писали в последнюю неделю января?")
+            == "последнюю неделю января"
+        )
+        assert (
+            _extract_time_expr("Что писали во вторую неделю апреля?")
+            == "вторую неделю апреля"
+        )
+        assert (
+            _extract_time_expr("Что было в первом полугодии 2024?")
+            == "первом полугодии 2024"
+        )
+        assert _extract_time_expr("Что было в 1 квартале 2024?") == "1 квартале 2024"
 
         # R4-2: read_alias(alias='@H*') MUST work in XS_HARNESS (both ambiguous_stratum & normal)
         tb_xs = ObservatoryToolbox(
