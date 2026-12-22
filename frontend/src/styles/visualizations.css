@@ -1,5 +1,259 @@
 /* Hetaira Observatory — Infographics, Kitagawa, Conversation Health & Redesigned Linguistics */
 
+/* 1:1 Session Reply-Ribbon Hero & 3-Column Kitagawa (Overview) */
+.hx-ribbon-wrap {
+  display: grid;
+  gap: 18px;
+}
+.hx-rib {
+  display: grid;
+  align-items: start;
+  gap: 0;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.hx-rib-ses {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.hx-rib-ticks {
+  display: flex;
+  gap: 2px;
+  height: 110px;
+  align-items: center;
+  position: relative;
+}
+.hx-rib-ticks::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 56px;
+  height: 1px;
+  background: var(--line);
+  pointer-events: none;
+}
+.hx-tick {
+  flex: 1 1 0;
+  min-width: 4px;
+  max-width: 13px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  cursor: pointer;
+  position: relative;
+  z-index: 1;
+  transition: transform 0.1s ease, opacity 0.1s ease;
+}
+.hx-tick:hover {
+  transform: scaleY(1.08);
+  opacity: 0.85;
+}
+.hx-tick.replied-early {
+  height: 54px;
+  align-self: flex-start;
+  margin-top: 2px;
+  background: var(--early);
+}
+.hx-tick.replied-late {
+  height: 54px;
+  align-self: flex-start;
+  margin-top: 2px;
+  background: var(--accent);
+}
+.hx-tick.unanswered {
+  height: 44px;
+  align-self: flex-end;
+  margin-bottom: 6px;
+  background: var(--hole);
+  border: 1.5px solid var(--ctl);
+}
+.hx-tick.unknown {
+  height: 54px;
+  align-self: flex-start;
+  margin-top: 2px;
+  background: var(--hatch);
+  border: 1px solid var(--ink-3);
+}
+.hx-rib-gap {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  height: 58px;
+  font-size: 12.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  background: linear-gradient(90deg, transparent 0 10%, var(--line) 10% 90%, transparent 90%) center / 100% 1px no-repeat;
+}
+.hx-rib-gap span {
+  background: var(--surface);
+  padding: 0 5px;
+}
+.hx-rib-meta {
+  display: grid;
+  gap: 1px;
+  font-size: 13px;
+  line-height: 1.3;
+}
+.hx-rib-meta b {
+  font-weight: 600;
+  color: var(--ink);
+}
+.hx-rib-meta span {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.hx-rib-brackets {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 32px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.hx-rib-bracket p {
+  margin: 0;
+  font-size: 14.5px;
+  color: var(--ink-2);
+}
+.hx-rib-bracket strong {
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+.hx-rib-bracket.late strong {
+  color: var(--accent-2);
+}
+.hx-rib-bracket small {
+  display: block;
+  margin-top: 3px;
+  font-size: 13px;
+  color: var(--ink-3);
+}
+.hx-unk-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+
+/* 3-Column Horizontal Kitagawa Breakdown (1:1 Claude Design Artifact) */
+.hx-kit3-wrap {
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+  display: grid;
+  gap: 16px;
+}
+.hx-kit3-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px 20px;
+  flex-wrap: wrap;
+}
+.hx-kit3-head h3 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.hx-kit3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px 28px;
+}
+.hx-kit3-col {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+.hx-kit3-q {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink);
+  min-height: 38px;
+}
+.hx-kit3-a {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.hx-kit3-val {
+  font-size: 13.5px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.hx-kit3-bar {
+  position: relative;
+  height: 18px;
+  margin-top: 2px;
+}
+.hx-kit3-bar .hx-kit3-zero {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  border-left: 1.5px solid var(--ink-3);
+}
+.hx-kit3-bar i {
+  position: absolute;
+  top: 2px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.hx-kit3-bar i.hatched {
+  background: var(--hatch);
+  border: 1px solid var(--ink-3);
+}
+.hx-kit3-bar i.hollow {
+  width: 8px;
+  background: var(--hole);
+  border: 1.5px solid var(--ctl);
+}
+.hx-dis > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.hx-dis > summary::-webkit-details-marker {
+  display: none;
+}
+.hx-dis > summary::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-right: 1.6px solid var(--ink-3);
+  border-bottom: 1.6px solid var(--ink-3);
+  transform: rotate(-45deg);
+}
+.hx-dis[open] > summary::before {
+  transform: rotate(45deg);
+}
+.hx-dis-body {
+  margin-top: 10px;
+  padding-left: 16px;
+  font-size: 13.5px;
+  color: var(--ink-2);
+  display: grid;
+  gap: 6px;
+}
+
+@media (max-width: 900px) {
+  .hx-kit3,
+  .hx-rib-brackets {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* Question -> Answer -> Common-Scale Bar (Kitagawa & Missingness Bounds) */
 .hx-asks {
   list-style: none;

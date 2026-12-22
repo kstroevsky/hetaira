@@ -6,12 +6,13 @@ import { fetchGroupPortrait } from '../api/client'
 import type {
   EvidenceBasketItem,
   InterpretationLens,
+  MessageItem,
   PortraitTurnCard,
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
 import type { GuideChapterId } from './guide/HowToReadView'
 import { RangeBar } from './ui/EpistemicMarks'
-import { WhyComparisonList, type WhyComparisonRow } from './ui/InfographicCharts'
+import { SessionReplyRibbon, buildRibbonSessions } from './ui/SessionReplyRibbon'
 import { UnresolvedSendersReviewer } from './UnresolvedSendersReviewer'
 
 const LENS_LABELS: Record<InterpretationLens, string> = {
@@ -45,6 +46,9 @@ type GroupPortraitPanelProps = {
   ) => void
   onPinEvidence?: (item: EvidenceBasketItem) => void
   onOpenGuide?: (chapter: GuideChapterId) => void
+  messages?: MessageItem[]
+  onOpenTimeline?: () => void
+  onOpenMessage?: (messageId: string) => void
 }
 
 function fmtInt(value: number | null | undefined): string {
@@ -93,6 +97,9 @@ export function GroupPortraitPanel({
   onNavigatePlacement,
   onPinEvidence,
   onOpenGuide,
+  messages = [],
+  onOpenTimeline,
+  onOpenMessage,
 }: GroupPortraitPanelProps) {
   const [splitDateState, setSplitDateState] = useState<{ corpusId: string; date: string }>({
     corpusId,
@@ -271,98 +278,212 @@ export function GroupPortraitPanel({
           ) : null}
           <p className="muted-note portrait-archive-note">{coverage.archive_bounded_note}</p>
 
-          {/* Period Comparison: Kitagawa + Missingness Bounds + Continuing Cohort */}
-          <article className="portrait-card" aria-label="Сравнение периодов и состав группы">
-            <div className="portrait-card-head">
-              <h3>Сравнение раннего и позднего периодов (Китагава и границы неопределённости)</h3>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                {pc.split_at ? (
-                  <span className="atlas-pill">Граница: {pc.split_at.slice(0, 10)}</span>
-                ) : null}
-                {onOpenGuide ? (
-                  <button
-                    type="button"
-                    className="link-inline"
-                    onClick={() => onOpenGuide('kitagawa')}
-                  >
-                    Как читать Китагаву →
-                  </button>
-                ) : null}
-              </div>
-            </div>
+          {/* Hero Card: 1:1 Session Reply-Ribbon + 3-Column Kitagawa Breakdown */}
+          <article className="hx-fig hx-hero" aria-label="Сравнение периодов и состав группы">
+            {(() => {
+              const ribStats = buildRibbonSessions(
+                messages,
+                pc.split_at,
+                coverage.censor_window_hours,
+              )
+              const hasRibbon = ribStats.sessions.length > 0 && ribStats.early.total > 0 && ribStats.late.total > 0
+              const heroTitle = hasRibbon
+                ? ribStats.early.unanswered - ribStats.late.unanswered >= 5
+                  ? `Реплики реже остаются без ответа: было ${ribStats.early.unanswered} из ${ribStats.early.total}, стало ${ribStats.late.unanswered} из ${ribStats.late.total}`
+                  : `Без ответа остались единицы: было ${ribStats.early.unanswered} из ${ribStats.early.total}, стало ${ribStats.late.unanswered} из ${ribStats.late.total}`
+                : 'Сравнение раннего и позднего периодов (Китагава и границы неопределённости)'
 
-            {!pc.available ? (
-              <div className="search-banner info" role="status">
-                {pc.unavailable_reason ?? 'Сравнение периодов недоступно для этого снимка.'}
-              </div>
-            ) : (
-              <>
-                <WhyComparisonList
-                  rows={([
-                    {
-                      id: 'total',
-                      question: 'Общий сдвиг откликов',
-                      subtitle: `До: ${fmtRatePct(allResult?.pooled_before_pp)} → После: ${fmtRatePct(allResult?.pooled_after_pp)}`,
-                      answer: fmtPp(allResult?.total_change_pp),
-                      kind: typeof allResult?.total_change_pp === 'number' ? 'solid' : 'neutral',
-                      value: allResult?.total_change_pp ?? undefined,
-                    },
-                    {
-                      id: 'within',
-                      question: 'Внутри сопоставимых контекстов',
-                      subtitle: `Вклад состава: ${kit?.status === 'available' ? fmtPp(kit.composition_change_pp) : '—'}`,
-                      answer: kit?.status === 'available' ? fmtPp(kit.within_context_change_pp) : 'недоступно',
-                      kind: kit?.status === 'available' ? 'solid' : 'neutral',
-                      value: kit?.status === 'available' ? (kit.within_context_change_pp ?? undefined) : undefined,
-                    },
-                    {
-                      id: 'bounds',
-                      question: 'Границы с учётом пропусков',
-                      subtitle: bounds?.direction_ambiguous
-                        ? `Пересекает 0 (неразрешённых: ${bounds.decisive_unresolved_count})`
-                        : `Неразрешённых случаев: ${bounds?.decisive_unresolved_count ?? 0}`,
-                      answer: bounds
-                        ? `${fmtPp(bounds.diff_lower_pp)} .. ${fmtPp(bounds.diff_upper_pp)}`
-                        : '—',
-                      kind: bounds ? 'bounds' : 'neutral',
-                      low: bounds?.diff_lower_pp,
-                      high: bounds?.diff_upper_pp,
-                    },
-                    {
-                      id: 'continuing',
-                      question: `Постоянная когорта (${pc.continuing_participants_count})`,
-                      subtitle: `Только рано: ${pc.before_only_participants_count} · Только поздно: ${pc.after_only_participants_count}`,
-                      answer: pc.continuing_participants?.available
-                        ? fmtPp(contResult?.total_change_pp)
-                        : 'нет пересечения',
-                      kind:
-                        pc.continuing_participants?.available &&
-                        typeof contResult?.total_change_pp === 'number'
-                          ? 'solid'
-                          : 'neutral',
-                      value: contResult?.total_change_pp ?? undefined,
-                    },
-                  ] satisfies WhyComparisonRow[])}
-                />
+              const withinVal = kit?.status === 'available' ? (kit.within_context_change_pp ?? 0) : 0
+              const compVal = kit?.status === 'available' ? (kit.composition_change_pp ?? 0) : 0
+              const lowVal = bounds?.diff_lower_pp ?? 0
+              const highVal = bounds?.diff_upper_pp ?? 0
+              const scalePts = [0, withinVal, compVal, lowVal, highVal]
+              const minS = Math.min(...scalePts, 0)
+              const maxS = Math.max(...scalePts, 10)
+              const span = Math.max(maxS - minS, 1)
+              const pctOf = (v: number) => Math.max(0, Math.min(100, ((v - minS) / span) * 100))
+              const zeroPct = pctOf(0)
+              const segStyle = (a: number, b: number) => ({
+                left: `${pctOf(Math.min(a, b))}%`,
+                width: `${Math.max(pctOf(Math.max(a, b)) - pctOf(Math.min(a, b)), 1.5)}%`,
+              })
 
-            {kit?.direction_reversal ? (
-              <div className="search-banner warning" role="status">
-                <AlertTriangle aria-hidden="true" size={16} /> Обнаружен сдвиг состава (парадокс
-                Симпсона): на общей области сдвиг {fmtPp(kit.total_common_change_pp)}, а внутри
-                сопоставимых страт {fmtPp(kit.within_context_change_pp)}.
-              </div>
-            ) : null}
+              return (
+                <>
+                  <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'grid', gap: '4px', flex: '1 1 380px' }}>
+                      <h2>{heroTitle}</h2>
+                      <p>
+                        {hasRibbon
+                          ? 'Одна черта — одна реплика, по порядку. Те, что провалились под линию, остались без ответа.'
+                          : 'Сравнение до и после границы периодов с разделением вклада состава и пропусков.'}
+                      </p>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      {pc.split_at ? (
+                        <span className="atlas-pill">Граница: {pc.split_at.slice(0, 10)}</span>
+                      ) : null}
+                      {onOpenTimeline ? (
+                        <button type="button" className="secondary-small" onClick={onOpenTimeline}>
+                          Открыть ленту
+                        </button>
+                      ) : null}
+                    </div>
+                  </header>
 
-            {pc.reversals_or_notes.length > 0 ? (
-              <ul className="portrait-notes-list">
-                {pc.reversals_or_notes.map((note) => (
-                  <li key={note}>{note}</li>
-                ))}
-              </ul>
-            ) : null}
-          </>
-        )}
-      </article>
+                  {hasRibbon ? (
+                    <SessionReplyRibbon
+                      messages={messages}
+                      splitAtIso={pc.split_at}
+                      censorWindowHours={coverage.censor_window_hours}
+                      onSelectMessage={onOpenMessage}
+                    />
+                  ) : null}
+
+                  {!pc.available ? (
+                    <div className="search-banner info" role="status">
+                      {pc.unavailable_reason ?? 'Сравнение периодов недоступно для этого снимка.'}
+                    </div>
+                  ) : (
+                    <div className="hx-kit3-wrap">
+                      <div className="hx-kit3-head">
+                        <div>
+                          <h3>
+                            {bounds?.direction_ambiguous
+                              ? 'Неизвестные ответы могут отменить эту разницу'
+                              : 'Длина реплик и неизвестные ответы эту разницу не объясняют'}
+                          </h3>
+                          <span className="hx-cap">
+                            Общий сдвиг {fmtPp(allResult?.total_change_pp)} · До:{' '}
+                            {fmtRatePct(allResult?.pooled_before_pp)} → После:{' '}
+                            {fmtRatePct(allResult?.pooled_after_pp)} · Постоянная когорта (
+                            {pc.continuing_participants_count}):{' '}
+                            {pc.continuing_participants?.available
+                              ? fmtPp(contResult?.total_change_pp)
+                              : 'нет пересечения'}
+                          </span>
+                        </div>
+                        {onOpenGuide ? (
+                          <button
+                            type="button"
+                            className="link-inline"
+                            onClick={() => onOpenGuide('kitagawa')}
+                          >
+                            → Как среднее обманывает
+                          </button>
+                        ) : null}
+                      </div>
+
+                      <div className="hx-kit3">
+                        <div className="hx-kit3-col">
+                          <div className="hx-kit3-q">Отвечают чаще при той же длине реплик?</div>
+                          <div className="hx-kit3-a">
+                            {kit?.status !== 'available'
+                              ? 'Недоступно'
+                              : Math.abs(withinVal) < 0.5
+                                ? 'Почти нет'
+                                : withinVal > 0
+                                  ? 'Да'
+                                  : 'Реже'}
+                          </div>
+                          <div className="hx-kit3-val">
+                            {kit?.status === 'available' ? fmtPp(kit.within_context_change_pp) : '—'}
+                          </div>
+                          <div className="hx-kit3-bar" aria-hidden="true">
+                            <span className="hx-kit3-zero" style={{ left: `${zeroPct}%` }} />
+                            {kit?.status === 'available' && Math.abs(withinVal) >= 0.5 ? (
+                              <i style={segStyle(0, withinVal)} />
+                            ) : (
+                              <i className="hollow" style={{ left: `${zeroPct}%` }} />
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="hx-kit3-col">
+                          <div className="hx-kit3-q">Или реплики просто стали другой длины?</div>
+                          <div className="hx-kit3-a">
+                            {kit?.status !== 'available'
+                              ? 'Недоступно'
+                              : Math.abs(compVal) < 0.5
+                                ? 'Нет'
+                                : 'Частично'}
+                          </div>
+                          <div className="hx-kit3-val">
+                            {kit?.status === 'available' ? fmtPp(kit.composition_change_pp) : '—'}
+                          </div>
+                          <div className="hx-kit3-bar" aria-hidden="true">
+                            <span className="hx-kit3-zero" style={{ left: `${zeroPct}%` }} />
+                            {kit?.status === 'available' && Math.abs(compVal) >= 0.5 ? (
+                              <i style={segStyle(0, compVal)} />
+                            ) : (
+                              <i className="hollow" style={{ left: `${zeroPct}%` }} />
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="hx-kit3-col">
+                          <div className="hx-kit3-q">
+                            А если все {bounds?.decisive_unresolved_count ?? 0} неизвестных сложатся
+                            хуже всего?
+                          </div>
+                          <div className="hx-kit3-a">
+                            {!bounds
+                              ? '—'
+                              : bounds.direction_ambiguous
+                                ? 'Может исчезнуть'
+                                : lowVal > 0
+                                  ? 'Рост остаётся'
+                                  : 'Сдвиг остаётся'}
+                          </div>
+                          <div className="hx-kit3-val">
+                            {bounds
+                              ? `от ${fmtPp(bounds.diff_lower_pp)} до ${fmtPp(bounds.diff_upper_pp)}`
+                              : '—'}
+                          </div>
+                          <div className="hx-kit3-bar" aria-hidden="true">
+                            <span className="hx-kit3-zero" style={{ left: `${zeroPct}%` }} />
+                            {bounds ? (
+                              <>
+                                {lowVal > 0 ? <i style={segStyle(0, lowVal)} /> : null}
+                                {highVal < 0 ? <i style={segStyle(highVal, 0)} /> : null}
+                                <i className="hatched" style={segStyle(lowVal, highVal)} />
+                              </>
+                            ) : null}
+                          </div>
+                        </div>
+                      </div>
+
+                      {kit?.direction_reversal ? (
+                        <div className="search-banner warning" role="status">
+                          <AlertTriangle aria-hidden="true" size={16} /> Обнаружен сдвиг состава
+                          (парадокс Симпсона): на общей области сдвиг{' '}
+                          {fmtPp(kit.total_common_change_pp)}, а внутри сопоставимых страт{' '}
+                          {fmtPp(kit.within_context_change_pp)}.
+                        </div>
+                      ) : null}
+
+                      <details className="hx-dis">
+                        <summary>Как посчитали</summary>
+                        <div className="hx-dis-body">
+                          <span>
+                            Считаем долю реплик, на которые ответили: короткие реплики сравниваются
+                            с короткими, длинные с длинными (разложение Китагавы на общей базе).
+                          </span>
+                          <span>
+                            Участники только раннего периода: {pc.before_only_participants_count} ·
+                            только позднего: {pc.after_only_participants_count}.
+                          </span>
+                          {pc.reversals_or_notes.map((note) => (
+                            <span key={note}>{note}</span>
+                          ))}
+                        </div>
+                      </details>
+                    </div>
+                  )}
+                </>
+              )
+            })()}
+          </article>
 
       {/* Discovery Leads */}
       {data.discovery_leads.length > 0 ? (

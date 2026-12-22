@@ -1825,6 +1825,9 @@ function AppWorkspace() {
               onNavigatePlacement={handleNavigatePlacement}
               onPinEvidence={handlePinEvidence}
               onOpenGuide={handleOpenGuide}
+              messages={messages}
+              onOpenTimeline={() => handleNavChange('Корпусы')}
+              onOpenMessage={openEvidence}
             />
             <GroupLiveFindingsStrip
               corpusId={corpus.id}
