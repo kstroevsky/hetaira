@@ -352,6 +352,24 @@ def test_group_portrait_continuing_cohort_unresolved_and_censoring(tmp_path: Pat
     assert pc["after_only_participants_count"] == 1
     assert pc["continuing_participants"]["available"] is True
 
+    # Daily activity is the same measurement as the period comparison, split by day
+    activity = data["reply_activity"]
+    assert {
+        d["date"]: (d["answered"], d["unanswered"], d["outcome_unknown"], d["unresolved_sender"])
+        for d in activity["days"]
+    } == {
+        "2025-03-01": (1, 1, 1, 1),
+        "2025-03-06": (0, 1, 0, 0),
+        "2025-03-11": (1, 1, 0, 0),
+        "2025-03-15": (0, 0, 1, 0),
+    }
+    totals = pc["all_participants"]["result"]["totals"]
+    for field, total_key in (("answered", "confirmed"), ("outcome_unknown", "unresolved")):
+        assert sum(d[field] for d in activity["days"]) == (
+            totals["before"][total_key] + totals["after"][total_key]
+        )
+    assert len(activity["message_outcomes"]) == cov["total_messages"]
+
     # Missingness bounds include both unresolved-sender reply (#3) and right-censored (#8)
     bounds = pc["all_participants"]["result"]["missingness_bounds"]
     assert bounds["decisive_unresolved_count"] == 2
@@ -2543,3 +2561,38 @@ def test_portrait_live_claims_echoes_requested_lens(tmp_path: Path) -> None:
     ).json()
     assert pp["live_claims"]["lens"] == "cultural"
 
+
+
+def test_reply_activity_day_boundary_detail_limit_and_snapshot_isolation(tmp_path: Path) -> None:
+    session = _make_session()
+    client = _make_client(session)
+    corpus = Corpus(name="Reply activity bounds", language="ru")
+    session.add(corpus)
+    session.commit()
+
+    def _msg(i: int, date: str) -> dict:
+        return {
+            "id": i,
+            "type": "message",
+            "date": date,
+            "from": "Анна",
+            "from_id": "u1",
+            "text": f"Синтетическая реплика {i}",
+        }
+
+    first = [_msg(1, "2025-03-01T23:59:59Z"), _msg(2, "2025-03-02T00:00:00Z")]
+    _import_json(session, tmp_path, corpus, first)
+    url = f"/api/corpora/{corpus.id}/group-portrait"
+    s1 = client.get(url).json()
+    assert [d["date"] for d in s1["reply_activity"]["days"]] == ["2025-03-01", "2025-03-02"]
+    assert len(s1["reply_activity"]["message_outcomes"]) == 2
+
+    later = [_msg(i, f"2025-04-01T{i // 60:02d}:{i % 60:02d}:00Z") for i in range(3, 202)]
+    _import_json(session, tmp_path, corpus, first + later)
+    s2 = client.get(url).json()
+    assert s2["snapshot_id"] != s1["snapshot_id"]
+    assert s2["coverage"]["total_messages"] == 201
+    assert s2["reply_activity"]["message_outcomes"] is None  # one message over the limit
+
+    pinned = client.get(url, params={"snapshot_id": s1["snapshot_id"]}).json()
+    assert pinned["reply_activity"] == s1["reply_activity"]

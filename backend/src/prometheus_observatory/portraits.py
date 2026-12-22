@@ -64,6 +64,15 @@ LENGTH_STRATA: tuple[tuple[str, str], ...] = (
 )
 
 
+# Same bound as WorkspaceService.messages(): the by-message view joins these two lists.
+REPLY_ACTIVITY_MESSAGE_DETAIL_LIMIT = 200
+_REPLY_ACTIVITY_STATE = {
+    "confirmed": "answered",
+    "negative": "unanswered",
+    "unresolved": "outcome_unknown",
+}
+
+
 def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=UTC)
@@ -747,6 +756,44 @@ class PortraitService:
                     )
                 )
         return result
+
+    def _build_reply_activity(self, ctx: dict[str, Any]) -> dict[str, Any]:
+        """Reply outcomes per stored calendar day for the whole snapshot.
+
+        Reuses `reply_outcome_by_msg`, so daily sums equal the period_comparison totals.
+        Days without messages are omitted here; the client shows them as gaps.
+        """
+        ordered_ids = ctx["ordered_ids"]
+        with_detail = len(ordered_ids) <= REPLY_ACTIVITY_MESSAGE_DETAIL_LIMIT
+        days: dict[str, dict[str, Any]] = {}
+        message_outcomes: list[dict[str, str]] = []
+        for mid in ordered_ids:
+            msg, _rev, part = ctx["msg_map"][mid]
+            state = (
+                "unresolved_sender"
+                if part is None
+                else _REPLY_ACTIVITY_STATE[ctx["reply_outcome_by_msg"][mid][0]]
+            )
+            day = _as_utc(msg.sent_at).date().isoformat()
+            slot = days.setdefault(
+                day,
+                {
+                    "date": day,
+                    "answered": 0,
+                    "unanswered": 0,
+                    "outcome_unknown": 0,
+                    "unresolved_sender": 0,
+                    "first_message_id": mid,
+                },
+            )
+            slot[state] += 1
+            if with_detail:
+                message_outcomes.append({"message_id": mid, "state": state})
+        return {
+            "day_basis": "stored_sent_at_utc",
+            "days": list(days.values()),
+            "message_outcomes": message_outcomes if with_detail else None,
+        }
 
     def _compute_alignment_summary(
         self,
@@ -1523,6 +1570,7 @@ class PortraitService:
                 ),
             },
             "period_comparison": period_comparison,
+            "reply_activity": self._build_reply_activity(ctx),
             "attention_and_roles": {
                 "participants": participant_rows[:20],
                 "total_active_resolved_participants": len(participant_rows),

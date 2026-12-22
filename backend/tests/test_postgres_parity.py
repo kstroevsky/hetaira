@@ -845,6 +845,13 @@ def test_postgres_group_and_bidirectional_participant_portraits(tmp_path: Path) 
             assert gp_json["coverage"]["total_messages"] == 6
             assert gp_json["coverage"]["unresolved_sender_messages"] == 1
             assert gp_json["period_comparison"]["available"] is True
+            activity = gp_json["reply_activity"]
+            assert len(activity["message_outcomes"]) == 6
+            assert sum(d["unresolved_sender"] for d in activity["days"]) == 1
+            totals = gp_json["period_comparison"]["all_participants"]["result"]["totals"]
+            assert sum(d["answered"] for d in activity["days"]) == (
+                totals["before"]["confirmed"] + totals["after"]["confirmed"]
+            )
             assert len(gp_json["cultural_and_social_entries"]["joint_multi_person_exchanges"]) == 1
 
             pp = client.get(
