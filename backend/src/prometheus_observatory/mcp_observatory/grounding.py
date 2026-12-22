@@ -627,11 +627,61 @@ def parse_russian_time_expr(
     except ValueError:
         pass
 
-    # 4. Explicit calendar season+year or month+year ALWAYS takes priority over relative hints
-    #    so "в течение двух недель в марте 2024" resolves to 2024-03, NEVER archive_max (R3-4!).
+    # 4. Explicit calendar year + season / quarter / half-year / month ALWAYS take priority
+    #    over relative duration phrases (e.g. "в течение двух недель в марте 2024",
+    #    "первый квартал 2024", "в первой половине 2024", "последний квартал 2024") (R3-4, R4-4!).
     explicit_year_match = re.search(r"\b(20\d{2}|19\d{2})\b", low)
     if explicit_year_match:
         explicit_year = int(explicit_year_match.group(1))
+        # Calendar quarters with explicit year ("первый квартал 2024", "последний квартал 2024")
+        if re.search(r"\bквартал\w*\b", low):
+            q_num: int | None = None
+            if re.search(r"\b(?:1|перв\w*|q1)\b", low):
+                q_num = 1
+            elif re.search(r"\b(?:2|втор\w*|q2)\b", low):
+                q_num = 2
+            elif re.search(r"\b(?:3|трет\w*|q3)\b", low):
+                q_num = 3
+            elif re.search(r"\b(?:4|четв[её]рт\w*|последн\w*|q4)\b", low):
+                q_num = 4
+            if q_num is not None:
+                q_start_m = (q_num - 1) * 3 + 1
+                q_end_m = q_start_m + 2
+                start_dt = datetime(explicit_year, q_start_m, 1, tzinfo=UTC)
+                _, end_dt = _month_bounds(explicit_year, q_end_m)
+                end_label = (end_dt - timedelta(days=1)).date().isoformat()
+                return TemporalBounds(
+                    raw_expr=raw,
+                    date_from=start_dt,
+                    date_to_exclusive=end_dt,
+                    split_at_iso=start_dt.isoformat(),
+                    label=f"{start_dt.date().isoformat()}..{end_label}",
+                    anchor_note=f"Q{q_num} {explicit_year} (UTC)",
+                )
+        # Calendar half-year with explicit year ("в первой/второй половине 2024")
+        if re.search(r"\bполовин\w*\b", low):
+            if re.search(r"\b(?:1|перв\w*)\b", low):
+                start_dt = datetime(explicit_year, 1, 1, tzinfo=UTC)
+                end_dt = datetime(explicit_year, 7, 1, tzinfo=UTC)
+                return TemporalBounds(
+                    raw_expr=raw,
+                    date_from=start_dt,
+                    date_to_exclusive=end_dt,
+                    split_at_iso=start_dt.isoformat(),
+                    label=f"{explicit_year}-01-01..{explicit_year}-06-30",
+                    anchor_note=f"первая половина {explicit_year} (UTC)",
+                )
+            if re.search(r"\b(?:2|втор\w*)\b", low):
+                start_dt = datetime(explicit_year, 7, 1, tzinfo=UTC)
+                end_dt = datetime(explicit_year + 1, 1, 1, tzinfo=UTC)
+                return TemporalBounds(
+                    raw_expr=raw,
+                    date_from=start_dt,
+                    date_to_exclusive=end_dt,
+                    split_at_iso=start_dt.isoformat(),
+                    label=f"{explicit_year}-07-01..{explicit_year}-12-31",
+                    anchor_note=f"вторая половина {explicit_year} (UTC)",
+                )
         for pat, (start_m, end_m) in _RUSSIAN_SEASON_PATTERNS:
             if pat.search(low):
                 if start_m == 12:
@@ -666,6 +716,39 @@ def parse_russian_time_expr(
                 f"Неоднозначное сочетание относительного выражения и года в «{raw}». "
                 "Укажите явный диапазон (например, '2021..2022')."
             )
+
+    # 4b. Named Russian month WITHOUT explicit year MUST resolve inside that month
+    #     (e.g. "в первую неделю апреля", "первая неделя января", "в первые дни марта")
+    #     BEFORE falling through to archive_min "первые ..." branch (R4-3 fix!).
+    if max_utc is not None:
+        for stem, month_num in _RUSSIAN_MONTHS.items():
+            if re.search(rf"\b{stem}[а-яё]*\b", low):
+                m_start, m_end = _month_bounds(max_utc.year, month_num)
+                if re.search(r"\bперв\w*\b", low) and re.search(
+                    r"\b(?:недел\w*|дн\w*|день|дня|дней)\b", low
+                ):
+                    sub_days = 7
+                    sub_end = min(_safe_add(m_start, timedelta(days=sub_days)), m_end)
+                    end_lbl = (sub_end - timedelta(days=1)).date().isoformat()
+                    return TemporalBounds(
+                        raw_expr=raw,
+                        date_from=m_start,
+                        date_to_exclusive=sub_end,
+                        split_at_iso=m_start.isoformat(),
+                        label=f"{m_start.date().isoformat()}..{end_lbl}",
+                        anchor_note=(
+                            f"начало месяца {max_utc.year}-{month_num:02d} "
+                            f"(год конца снимка {max_utc.year})"
+                        ),
+                    )
+                return TemporalBounds(
+                    raw_expr=raw,
+                    date_from=m_start,
+                    date_to_exclusive=m_end,
+                    split_at_iso=m_start.isoformat(),
+                    label=f"{max_utc.year}-{month_num:02d}",
+                    anchor_note=f"месяц разрешён для {max_utc.year}-{month_num:02d}",
+                )
 
     # 5. Reject point-in-time "N <units> назад" instead of silently mapping to [max-N, max] (R3-4!)
     if re.search(r"\b(?:назад|ago)\b", low):
@@ -711,11 +794,18 @@ def parse_russian_time_expr(
             anchor_note=f"начальный период привязан к началу снимка {min_utc.date().isoformat()}",
         )
 
-    # 6b. Trailing window anchored strictly to archive_max ONLY with explicit trailing cue (R3-4!)
+    # 6b. Trailing window anchored strictly to archive_max ("последние ...", "за две недели",
+    #     "за месяц", "за год", or standalone "<count> <unit>" like "два года") (R4-4 fix!)
     if max_utc is not None:
+        _unit_re = (
+            r"(?:дн\w*|день|дня|дней|суток|сутки|недел\w*|месяц\w*|квартал\w*|"
+            r"год\w*|лет|day\w*|week\w*|month\w*|quarter\w*|year\w*)"
+        )
         has_trailing_cue = bool(
             re.search(r"\b(?:последн\w*|прошл\w*|минувш\w*|recent|last|past)\b", low)
             or re.fullmatch(r"\s*(?:за\s+)?пол\s*(?:год\w*|месяц\w*)\s*", low)
+            or re.fullmatch(rf"\s*за\s+(?:{_COUNT_TOKEN_ALT}\s+)?{_unit_re}\s*", low, re.I | re.U)
+            or re.fullmatch(rf"\s*{_COUNT_TOKEN_ALT}\s+{_unit_re}\s*", low, re.I | re.U)
         )
         if has_trailing_cue and not any(
             tok in low for tok in ("в прошлом году", "прошлого года", "last year")

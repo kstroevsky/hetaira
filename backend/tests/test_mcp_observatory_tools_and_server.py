@@ -970,11 +970,97 @@ def test_r2_subprocess_stdio_fuzz_laundering_causal_monthly_and_xs_next_steps(
         )
         assert not r_soviet.data.get("blocked")
 
-        # R3-4 harness time extractor preserves month+year and 'первые три месяца'
+        # R3-4 & R4-3/R4-4 harness time extractor keeps month+year, trailing year, 'за две недели'
         from prometheus_observatory.mcp_observatory.harness import _extract_time_expr
 
         assert _extract_time_expr("Что писали в течение двух недель в марте 2025?") == "марте 2025"
         assert _extract_time_expr("Что писали в первые три месяца?") == "первые три месяца"
+        assert _extract_time_expr("Что было в первые два года 2021?") == "первые два года 2021"
+        assert _extract_time_expr("Что изменилось за две недели?") == "за две недели"
+
+        # R4-2: read_alias(alias='@H*') MUST work in XS_HARNESS (both ambiguous_stratum & normal)
+        tb_xs = ObservatoryToolbox(
+            session,
+            corpus_id,
+            snapshot_id=s1_id,
+            profile=ModelProfile.XS_HARNESS,
+            context_tokens=4096,
+        )
+        r_xs_comm = tb_xs.inspect_community(question_focus="period_change")
+        assert r_xs_comm.ok is True
+        if r_xs_comm.handle_id:
+            r_xs_tri = tb_xs.call_tool("read_alias", {"alias": r_xs_comm.handle_id})
+            assert r_xs_tri.ok is True
+            assert "Разбор неопределённых реплик" in r_xs_tri.text
+        r_xs_ev = tb_xs.find_evidence(query="калибровка", limit=4)
+        assert r_xs_ev.ok is True and r_xs_ev.handle_id is not None
+        r_xs_sw = tb_xs.call_tool("read_alias", {"alias": r_xs_ev.handle_id})
+        assert r_xs_sw.ok is True
+        assert "Переключение единицы анализа" in r_xs_sw.text
+
+        # R4-5: S_TIGHT verbalizer MUST attach unverified draft label AND deterministic Fact Card
+        class _SafeStubLLM:
+            model = "mock-14b"
+            is_local = True
+
+            def generate_json(
+                self, *, task: str, prompt: str, output_schema: dict[str, Any]
+            ) -> dict[str, Any]:
+                if task == "compile_intent_slots":
+                    return {
+                        "intent": "period_change",
+                        "person_a": None,
+                        "person_b": None,
+                        "topic": None,
+                        "time_expr": None,
+                    }
+                return {
+                    "answer_ru": (
+                        "В снимке наблюдается изменение доли ответов, при этом границы Мански "
+                        "пересекают 0."
+                    )
+                }
+
+        tb_st = ObservatoryToolbox(
+            session,
+            corpus_id,
+            snapshot_id=s1_id,
+            profile=ModelProfile.S_TIGHT,
+            context_tokens=8192,
+        )
+        h_st = Sub9BHarness(tb_st, local_llm=_SafeStubLLM())
+        ans_st = h_st.answer_question("Правда ли, что группа стала реже отвечать?")
+        assert ans_st.used_llm_verbalizer is True
+        assert "Черновой пересказ локальной модели" in ans_st.final_text
+        assert "[SCOPE:" in ans_st.final_text
+
+        # R4-6: Word-number & short-query handle-summary laundering MUST fail!
+        tb_l = ObservatoryToolbox(
+            session, corpus_id, snapshot_id=s1_id, profile=ModelProfile.M_BALANCED
+        )
+        r_w = tb_l.call_tool("find_evidence", {"query": "вдвое"})
+        assert r_w.ok is True
+        r_w_chk = tb_l.call_tool(
+            "read_and_check",
+            {"action": "check_claim", "target": "Ответов на вопросы стало вдвое меньше."},
+        )
+        assert r_w_chk.data["passed"] is False
+        r_q93 = tb_l.call_tool("find_evidence", {"query": "вывод 93"})
+        assert r_q93.ok is True
+        if r_q93.handle_id:
+            r_sw93 = tb_l.call_tool(
+                "read_and_check", {"action": "switch_unit", "target": r_q93.handle_id}
+            )
+            assert r_sw93.ok is True and r_sw93.data.get("dossier_id")
+            r_chk93 = tb_l.call_tool(
+                "read_and_check",
+                {
+                    "action": "check_claim",
+                    "target": "Доля ответов составила 93%.",
+                    "extra": r_sw93.data["dossier_id"],
+                },
+            )
+            assert r_chk93.data["passed"] is False
     finally:
         session.close()
 
