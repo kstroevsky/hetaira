@@ -223,7 +223,18 @@ _ABBR_G_OR_SM_RE = re.compile(r"\b(?:г|см)\.", re.I | re.U)
 # 2) The entire rest of the line is a closed single-clause stance/reaction predicate (no trailing
 #    clauses after comma/colon/conjunction like ", это его слова" or "и сам это говорил").
 _STANCE_CONJ = r"(?:(?:А|Но|Однако|При\s+этом|Впрочем|а|но|однако|при\s+этом|впрочем)\s+)?"
-_STANCE_SUBJ_CAP = r"(?P<subj>@P\d+|[А-ЯЁA-Z][а-яёa-z-]+(?:\s+[А-ЯЁA-Z][а-яёa-z-]+)?)"
+_STANCE_SUBJ_CAP = (
+    r"(?P<subj>@P\d+|"
+    r"[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]*(?:\s+[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]*)?)"
+)
+_POST_QUOTE_OWNER_LEAD_RE = re.compile(
+    r"^(?:(?:это|вот)\s+)?(?:"
+    r"мысл(?:ь|и)|слова|слово|тезис(?:ы)?|реплик(?:а|у|и)|цитат(?:а|у|ы)|"
+    r"мнени(?:е|я)|позици(?:я|ю|и)|иде(?:я|ю|и)|высказывани(?:е|я)|"
+    r"пост(?:ы)?|сообщени(?:е|я)|фраз(?:а|у|ы)|комментари(?:й|и)|ответ(?:ы)?"
+    r")\s+(@P\d+|[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]+)",
+    re.I | re.U,
+)
 _STANCE_INTRO = r"(?:,\s*(?:однако|напротив|наоборот|кстати),)?\s+"
 _STANCE_PRE_MOD = (
     r"(?:(?:с\s+этим|с\s+ним|с\s+ней|этого|это|об\s+этом|тоже|также|позже|в\s+ответ|"
@@ -694,6 +705,7 @@ def verify_draft_against_skeleton(
 
             right_s = _mask_context_abbrs(right_raw)
             bridge_right = False
+            post_quote_dash_body: str | None = None
             # Case A: Parenthetical standalone signature ("«…»\n(Дима)")
             if _PAREN_SIGNATURE_RE.match(right_s):
                 bridge_right = True
@@ -716,21 +728,37 @@ def verify_draft_against_skeleton(
                     m_stance = _POST_QUOTE_STANCE_COMMENTARY_RE.match(line_body)
                     is_stance_commentary = False
                     if m_stance is not None:
-                        subj_tokens = m_stance.group("subj").split()
-                        if subj_tokens and all(
-                            (
-                                session_state.get_participant(st) is not None
-                                if st.startswith("@P")
-                                else any(
-                                    nf in token_to_pids
-                                    for nf in _ru_normal_forms(st.casefold())
-                                )
-                            )
-                            for st in subj_tokens
-                        ):
+                        subj_str = m_stance.group("subj").strip()
+                        exact_p_names = {
+                            (p.display_name or "").strip().casefold() for p in all_participants
+                        }
+                        if subj_str.casefold() in exact_p_names:
                             is_stance_commentary = True
+                        else:
+                            subj_tokens = subj_str.split()
+                            if subj_tokens and all(
+                                (
+                                    session_state.get_participant(st) is not None
+                                    if st.startswith("@P")
+                                    else all(
+                                        any(
+                                            nf in token_to_pids
+                                            for nf in _ru_normal_forms(part)
+                                        )
+                                        for part in re.findall(
+                                            r"[а-яёa-z0-9]{2,}", st.casefold(), re.U
+                                        )
+                                    )
+                                    and bool(
+                                        re.findall(r"[а-яёa-z0-9]{2,}", st.casefold(), re.U)
+                                    )
+                                )
+                                for st in subj_tokens
+                            ):
+                                is_stance_commentary = True
                     if not is_multi_bullet and not is_stance_commentary:
                         bridge_right = True
+                        post_quote_dash_body = line_body
             if bridge_right:
                 m_nl = re.match(r"^([ \t]*(?:\r?\n[ \t]*(?:>[ \t]*)?){1,2})", right_s)
                 if m_nl:
@@ -790,14 +818,12 @@ def verify_draft_against_skeleton(
                             witness=win_text.strip()[:120],
                         )
                     )
-                elif len(q_pids) > 1:
-                    for pm_own in re.finditer(
-                        r"\b(?:мысл\w*|слов\w*|тезис\w*|реплик\w*|цитат\w*|мнени\w*|"
-                        r"позици\w*|иде\w*|высказывани\w*)\s+"
-                        r"(@P\d+|[А-ЯЁA-Z][а-яёa-z-]+)",
-                        win_text,
-                        re.I | re.U,
-                    ):
+                elif len(q_pids) > 1 and post_quote_dash_body:
+                    # Only on an explicit post-quote dash line anchored at line start
+                    # ("— Мысль Димы поддержала Анна.", "— Пост Димы поддержала Анна."),
+                    # never on pre-quote lead-ins or inline prose (R13-2 + R13-4!).
+                    pm_own = _POST_QUOTE_OWNER_LEAD_RE.match(post_quote_dash_body)
+                    if pm_own is not None:
                         owner_pids = _extract_mentioned_pids(pm_own.group(1))
                         if owner_pids and not (owner_pids & matched_sids):
                             wrong_pid = next(iter(owner_pids))
@@ -816,7 +842,6 @@ def verify_draft_against_skeleton(
                                     witness=win_text.strip()[:120],
                                 )
                             )
-                            break
         else:
             issues.append(
                 VerificationIssue(

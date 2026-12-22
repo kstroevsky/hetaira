@@ -299,27 +299,38 @@ def _has_plur_count_case(word: str, *, pos: str) -> bool:
         and "Surn" not in p.tag
         and (pos != "ADJF" or "Apro" not in p.tag)
         and "plur" in p.tag
-        and ("gent" in p.tag or "loct" in p.tag or (pos == "NOUN" and "datv" in p.tag))
+        and ("gent" in p.tag or "loct" in p.tag)
         for p in parses[:3]
     )
 
 
-def _has_sing_gent_count_noun(word: str) -> bool:
-    if len(word) < 2:
+def _has_sing_gent_count_noun(raw_word: str) -> bool:
+    """Strict 2..4 numeral-governed singular genitive check (R13-3!):
+    Only triggers on lowercase inanimate singular genitive nouns whose top parse is
+    NOUN+inan+sing+gent and which have NO Name/Surn/plur-nomn/plur-accs reading
+    (catches '2022 чата', '2022 билета' while preserving 'Дима', 'Ира', 'Рома',
+    'темы', 'книги', 'встречи', 'собрания', 'цены', 'автора', 'лидера' as years)."""
+    if len(raw_word) < 2 or raw_word[0].isupper():
         return False
-    parses = _get_morph().parse(word)
+    parses = _get_morph().parse(raw_word.casefold())
     if not parses:
         return False
-    if parses[0].tag.POS in ("VERB", "INFN", "PREP", "CONJ", "PRCL", "NPRO"):
+    top = parses[0].tag
+    if not (
+        str(top.POS) == "NOUN"
+        and "inan" in top
+        and "sing" in top
+        and "gent" in top
+        and "Abbr" not in top
+        and "Name" not in top
+        and "Surn" not in top
+    ):
         return False
-    return any(
-        str(p.tag.POS) == "NOUN"
-        and "Abbr" not in p.tag
-        and "Name" not in p.tag
-        and "Surn" not in p.tag
-        and "sing" in p.tag
-        and "gent" in p.tag
-        for p in parses[:2]
+    return not any(
+        "Name" in p.tag
+        or "Surn" in p.tag
+        or ("plur" in p.tag and ("nomn" in p.tag or "accs" in p.tag))
+        for p in parses[:4]
     )
 
 
@@ -327,24 +338,29 @@ def _is_bare_year_actually_count(
     after_text: str, *, num_str: str = "", before_text: str = ""
 ) -> bool:
     """Return True if a bare 4-digit number is followed by currency/unit or a numeral-governed
-    Russian noun (plural gent/loct/datv for 0/5..9/11..14, plus singular gent for numbers
-    ending in 2..4 like 'в 2022 чата'/'за 2022 билета', excluding Apro determiners like
-    'всех участников' and genitive nouns governed by preceding 'сколько' — R11-2/3 + R12-4!)."""
+    Russian noun (plural gent/loct for 0/5..9/11..14, plus strict inanimate singular gent for
+    numbers ending in 2..4 like 'в 2022 чата'/'за 2022 билета', excluding Apro determiners
+    like 'всех участников' and genitive nouns governed by 'сколько' — R11-2/3 + R13-3!)."""
     if not after_text:
         return False
     if _CURRENCY_OR_UNIT_AFTER_NUM_RE.match(after_text):
         return True
     if _SKOLKO_GOVERNS_BEFORE_RE.search(before_text):
         return False
-    m_words = re.match(r"^[ \t]+([а-яё]+)(?:[ \t]+([а-яё]+))?", after_text, re.I | re.U)
+    m_words = re.match(r"^[ \t]+([А-ЯЁа-яё]+)(?:[ \t]+([А-ЯЁа-яё]+))?", after_text, re.U)
     if not m_words:
         return False
-    w1 = m_words.group(1).casefold()
+    raw_w1 = m_words.group(1)
+    w1 = raw_w1.casefold()
     if _has_plur_count_case(w1, pos="NOUN"):
         return True
     if num_str.isdigit():
         n = int(num_str)
-        if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) and _has_sing_gent_count_noun(w1):
+        if (
+            n % 10 in (2, 3, 4)
+            and n % 100 not in (12, 13, 14)
+            and _has_sing_gent_count_noun(raw_w1)
+        ):
             return True
     w2 = m_words.group(2).casefold() if m_words.group(2) else None
     return bool(
