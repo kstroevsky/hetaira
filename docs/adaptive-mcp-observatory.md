@@ -31,8 +31,8 @@ This document describes Hetaira's read-only, immutable-snapshot-pinned **Adaptiv
    - Resolves relative expressions (*«последний месяц»*, *«осенью 2025»*, *«в этом году»*) deterministically against `snapshot.archive_max_sent_at` (UTC-safe across SQLite & PostgreSQL 18).
 4. **Knapsack Lean-Markdown Packer (`packer.py`):**
    - Cyrillic-aware token budgeting (`~2.3 chars/tok` for Cyrillic vs `~3.7` for Latin), explicit untrusted archive framing (`<<< "..." >>>`), reserved counterexample slot, omission ledger, and HATEOAS follow-up calls.
-5. **Best-Effort Model-Free Output Guardrail (`verifier.py`):**
-   - Deterministically checks LLM drafts against an immutable `@D*` Fact Skeleton (producer-only numeric/date whitelist scrubbed of query text and participant display names), bound aliases, live DB `MessageRevision.text_hash`, verbatim excerpts (`«...»`/`"..."`/`„...“` checked strictly against bound excerpts), speaker-to-alias attribution, banned composite/L4 causal overclaims, trend sign consistency, and dropped Manski ambiguity warnings. Treated explicitly as a heuristic lexical guardrail—the deterministic Fact Card rendered alongside prose remains the authoritative source of truth, and failed drafts fall back to the deterministic Fact Card.
+5. **Heuristic Model-Free Lexical Output Filter (`verifier.py`):**
+   - Deterministically screens optional LLM prose drafts against an immutable `@D*` Fact Skeleton (producer-populated numeric/date whitelist scrubbed of queries, raw period arguments, thread titles, and participant display names), bound aliases, live DB `MessageRevision.text_hash`, verbatim excerpts (`«...»`/`"..."`/`„...“`/`‹...›` checked strictly against bound excerpts, with quote-level and multi-alias/anaphoric speaker attribution checks), banned composite/L4 causal overclaims, before→after rate transitions, and dropped Manski ambiguity warnings. Explicitly labeled as an **unverified draft passing a lexical filter**—never semantically verified; the deterministic Fact Card remains the sole authoritative source of truth, and rejected drafts fall back to the deterministic Fact Card.
 
 ---
 

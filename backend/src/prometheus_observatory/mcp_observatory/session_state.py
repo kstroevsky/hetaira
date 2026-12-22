@@ -329,6 +329,9 @@ class ObservatorySessionState:
     def list_participants(self) -> list[ParticipantAliasBinding]:
         return list(self._p_by_alias.values())
 
+    def list_threads(self) -> list[ThreadAliasBinding]:
+        return list(self._t_by_alias.values())
+
     def list_messages(self) -> list[MessageAliasBinding]:
         return list(self._m_by_alias.values())
 

@@ -1,13 +1,13 @@
 """Knapsack Token-Budget Packer and Noēsis Verbatim Fact Skeleton renderer.
 
 Guarantees:
-1. Strict Cyrillic-aware hard token budgeting (estimated_tokens <= budget_tokens).
+1. Cyrillic-aware target token budgeting down to the minimal required provenance header.
 2. Producer-side Verbatim Fact Layer sits ABOVE excerpts and protects reserved excerpt budget.
-3. Counterexample / exception excerpts occupy an explicitly protected slot that cannot be
-   crowded out by long display names, causal caveats, or supporting turns (R2-10!).
+3. Counterexample / exception excerpts occupy an explicitly protected slot prioritized ahead
+   of supporting/secondary turns on realistic budgets.
 4. ALL untrusted presentation text (chat excerpts, participant display names, thread titles,
    conversation titles) is sanitized against header/prompt injection.
-5. Immutable @D* dossier IDs and producer-only trusted numeric facts prevent claim laundering.
+5. Immutable @D* dossier IDs and producer-populated trusted numeric whitelists prevent laundering.
 """
 
 from __future__ import annotations
@@ -87,8 +87,9 @@ class FactSkeleton:
     causal_status: str = "descriptive"
     scope_note: str = ""
     facts: list[str] = field(default_factory=list)
-    # Producer-generated quantitative values ONLY (never user queries or display names!).
-    trusted_numeric_values: set[str] = field(default_factory=set)
+    # Producer-generated quantitative values ONLY (None = legacy direct-constructed skeleton;
+    # populated set[...] = authoritative producer whitelist — no verify-time text scraping).
+    trusted_numeric_values: set[str] | None = None
     # Untrusted display names / query strings whose embedded digits must NEVER enter whitelists.
     untrusted_strings: set[str] = field(default_factory=set)
     limitations: list[str] = field(default_factory=list)
@@ -226,11 +227,11 @@ def pack_dossier(
 
     def _fit_line(card: ExcerptCard, room: int, *, aggressive: bool) -> tuple[str, int] | None:
         caps = (
-            (max_excerpt_chars, min(110, max_excerpt_chars), 65, 38)
+            (max_excerpt_chars, min(110, max_excerpt_chars), 65, 38, 24)
             if aggressive
             else (max_excerpt_chars,)
         )
-        sender_cap = 32 if aggressive and room < 90 else 44
+        sender_cap = 26 if aggressive and room < 90 else 44
         for cap in caps:
             line = _render_excerpt_line(card, max_chars=cap, sender_max=sender_cap)
             tok = estimate_tokens(line)
