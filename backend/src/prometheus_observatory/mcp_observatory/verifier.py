@@ -287,7 +287,7 @@ def _strip_emphasis_preserving_names(text: str, display_names: list[str]) -> str
         {
             dn.strip()
             for dn in display_names
-            if dn and ("*" in dn or "_" in dn) and re.search(r"[^\W_]", dn, re.U)
+            if dn and ("*" in dn or "_" in dn) and re.search(r"[^*_\s]", dn)
         },
         key=len,
         reverse=True,
@@ -748,7 +748,7 @@ def verify_draft_against_skeleton(
         f_low = fragment.casefold()
         for p in all_participants:
             dn = (p.display_name or "").strip().casefold()
-            if len(dn) >= 3 and re.search(r"[^\W_]", dn, re.U) and dn in f_low:
+            if len(dn) >= 3 and re.search(r"[^*_\s]", dn) and dn in f_low:
                 found.add(p.participant_id)
         for tok in re.findall(r"[а-яёa-z]{3,}", f_low, re.U):
             for nf in _ru_normal_forms(tok):
@@ -766,7 +766,7 @@ def verify_draft_against_skeleton(
             for alt_low, keep_underscore in alt_views:
                 for p in all_participants:
                     dn = (p.display_name or "").strip().casefold()
-                    if len(dn) < 3 or not re.search(r"[^\W_]", dn, re.U):
+                    if len(dn) < 3 or not re.search(r"[^*_\s]", dn):
                         continue
                     if "*" in dn or (not keep_underscore and "_" in dn):
                         continue
@@ -983,7 +983,15 @@ def verify_draft_against_skeleton(
                     return None
                 seg = seg_m.group(1)
                 exact_dn_set = {dn.strip().casefold() for dn in all_display_names}
-                tok_matches = list(re.finditer(r"@P\d+|[А-ЯЁа-яёA-Za-z0-9_*-]+", seg, re.U))
+                tok_matches = list(
+                    re.finditer(
+                        r"@P\d+|[А-ЯЁа-яёA-Za-z0-9_*-]+|"
+                        r"[^\sА-ЯЁа-яёA-Za-z0-9()\[\]«»\"'„“—–―‒−/….,!?;:]"
+                        r"[^\s()\[\]«»\"'„“—–―‒−/….,!?;:]*",
+                        seg,
+                        re.U,
+                    )
+                )
                 for idx_t, tok_m in enumerate(tok_matches[:4]):
                     tok = tok_m.group(0)
                     if _OWNER_STOP_PREP_RE.match(tok):
@@ -1187,9 +1195,14 @@ def verify_draft_against_skeleton(
                 )
             )
 
+    # Strip word-edge emphasis (preserving bound names containing '*'/'_') once so Markdown
+    # closing markers like '**Дима много пишет.** В ...' or '**Число вопросов выросло.** ...'
+    # never merge adjacent sentences across Steps 4a, 5, and 6 (R24-3 + R25-3!).
+    draft_unquoted_kept = _strip_emphasis_preserving_names(draft_unquoted, all_display_names)
+
     # 4a. Verify all numbers/percentages against producer-only whitelist + sign polarity
     exact_allowed, negative_magnitudes = _collect_allowed_numbers(skeleton, session_state)
-    for sentence in _SENTENCE_SPLIT_RE.split(draft_unquoted):
+    for sentence in _SENTENCE_SPLIT_RE.split(draft_unquoted_kept):
         dir_probe = _NEGATED_CLAUSE_RE.sub(" ", sentence)
         has_upward = bool(_UPWARD_VERB_RE.search(dir_probe))
         has_downward = bool(_DOWNWARD_VERB_RE.search(dir_probe))
@@ -1287,9 +1300,6 @@ def verify_draft_against_skeleton(
             )
 
     # 5. Speaker-swap & unresolved-sender checks across ALL @M* aliases + anaphora (R3-9)
-    # Strip word-edge emphasis first (preserving bound names containing '*'/'_') so Markdown
-    # closing markers like '**Дима много пишет.** В ...' never merge sentences (R24-3!).
-    draft_unquoted_kept = _strip_emphasis_preserving_names(draft_unquoted, all_display_names)
     prev_sentence_pids: set[str] = set()
     for sentence in _SENTENCE_SPLIT_RE.split(draft_unquoted_kept):
         m_aliases = [
@@ -1415,8 +1425,11 @@ def verify_draft_against_skeleton(
 
     if (
         skeleton.direction_ambiguous
-        and _DEFINITIVE_TREND_RE.search(draft_unquoted)
-        and not _AMBIGUITY_ACK_RE.search(draft_unquoted)
+        and (
+            _DEFINITIVE_TREND_RE.search(draft_unquoted_kept)
+            or _DEFINITIVE_TREND_RE.search(draft_unquoted_flat)
+        )
+        and not _AMBIGUITY_ACK_RE.search(draft_unquoted_kept)
     ):
         policy_violations.append("manski_ambiguity_dropped")
         issues.append(
@@ -1432,10 +1445,13 @@ def verify_draft_against_skeleton(
         )
 
     if skeleton.observed_change_sign is not None:
-        has_ambig_ack = bool(_AMBIGUITY_ACK_RE.search(draft_unquoted))
+        has_ambig_ack = bool(_AMBIGUITY_ACK_RE.search(draft_unquoted_kept))
         if (
             skeleton.observed_change_sign < 0
-            and _DENIED_DOWNWARD_RE.search(draft_unquoted)
+            and (
+                _DENIED_DOWNWARD_RE.search(draft_unquoted_kept)
+                or _DENIED_DOWNWARD_RE.search(draft_unquoted_flat)
+            )
             and not has_ambig_ack
         ):
             policy_violations.append("trend_direction_reversed")
@@ -1449,7 +1465,10 @@ def verify_draft_against_skeleton(
             )
         elif (
             skeleton.observed_change_sign > 0
-            and _DENIED_UPWARD_RE.search(draft_unquoted)
+            and (
+                _DENIED_UPWARD_RE.search(draft_unquoted_kept)
+                or _DENIED_UPWARD_RE.search(draft_unquoted_flat)
+            )
             and not has_ambig_ack
         ):
             policy_violations.append("trend_direction_reversed")
@@ -1462,7 +1481,7 @@ def verify_draft_against_skeleton(
                 )
             )
 
-        dir_all = _NEGATED_CLAUSE_RE.sub(" ", draft_unquoted)
+        dir_all = _NEGATED_CLAUSE_RE.sub(" ", draft_unquoted_flat)
         up_all = bool(_UPWARD_VERB_RE.search(dir_all))
         down_all = bool(_DOWNWARD_VERB_RE.search(dir_all))
         if skeleton.observed_change_sign < 0 and up_all and not down_all:
@@ -1487,7 +1506,7 @@ def verify_draft_against_skeleton(
             )
         else:
             # Clause-level check catches "Доля ответов увеличилась, а число вопросов снизилось."
-            for sentence in _SENTENCE_SPLIT_RE.split(draft_unquoted):
+            for sentence in _SENTENCE_SPLIT_RE.split(draft_unquoted_flat):
                 clauses = _CLAUSE_SPLIT_RE.split(sentence)
                 if len(clauses) < 2:
                     continue
