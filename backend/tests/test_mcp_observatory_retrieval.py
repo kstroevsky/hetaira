@@ -1,0 +1,306 @@
+"""Tests for 4-Channel Routed Retrieval + igraph Bi-Temporal PPR + Isolation (Slice 2)."""
+
+from __future__ import annotations
+
+import io
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+from sqlalchemy.orm import Session
+
+from prometheus_observatory.database import Base, create_configured_engine
+from prometheus_observatory.importers.service import ImportService
+from prometheus_observatory.mcp_observatory import RoutedRetrievalEngine
+from prometheus_observatory.models import Corpus
+from prometheus_observatory.object_store import ContentAddressedStore
+
+
+def _import_payload(
+    session: Session,
+    tmp_path: Path,
+    corpus: Corpus,
+    messages: list[dict],
+    *,
+    chat_id: int = 1001,
+    name: str = "Обсерватория",
+    filename: str = "export.json",
+) -> str:
+    store = ContentAddressedStore(tmp_path / f"store_{corpus.id}")
+    payload = {"id": chat_id, "name": name, "type": "private_supergroup", "messages": messages}
+    obj = store.put_stream(io.BytesIO(json.dumps(payload, ensure_ascii=False).encode("utf-8")))
+    result = ImportService(session).import_object(
+        corpus, obj, filename, "application/json", "telegram"
+    )
+    return result.snapshot_id
+
+
+def _build_rich_archive(tmp_path: Path) -> tuple[Session, str, str, str, str]:
+    engine = create_configured_engine(f"sqlite:///{tmp_path / 'retrieval.db'}")
+    Base.metadata.create_all(engine)
+    session = Session(engine, expire_on_commit=False)
+
+    corpus = Corpus(name="Сообщество методологов", language="ru")
+    foreign = Corpus(name="Другой корпус", language="ru")
+    session.add_all([corpus, foreign])
+    session.commit()
+
+    # Snapshot S1: includes reply chain linking a short reply to its parent via contextualization,
+    # an unresolved sender ("Deleted Account"), Russian е/ё distinction, and early scope condition.
+    s1_messages = [
+        {
+            "id": 1,
+            "type": "message",
+            "date": "2025-01-10T10:00:00+00:00",
+            "from": "Анна",
+            "from_id": "u1",
+            "text": (
+                "Калибровка выборки работает только при условии, "
+                "что размер выборки больше пятидесяти."
+            ),
+        },
+        {
+            "id": 2,
+            "type": "message",
+            "date": "2025-01-10T10:04:00+00:00",
+            "from": "Дима",
+            "from_id": "u2",
+            "reply_to_message_id": 1,
+            "text": "Да, согласен с этой оговоркой, но при малом числе реплик нужен ручной разбор.",
+        },
+        {
+            "id": 3,
+            "type": "message",
+            "date": "2025-01-10T10:08:00+00:00",
+            "from": "Елена",
+            "from_id": "u3",
+            "reply_to_message_id": 2,
+            "text": "При ручном разборе давайте фиксировать точные цитаты и даты.",
+        },
+        {
+            "id": 4,
+            "type": "message",
+            "date": "2025-03-15T14:00:00+00:00",
+            "from": "Анна",
+            "from_id": "u1",
+            "text": (
+                "Помните, раньше мы обсуждали калибровку выборки? "
+                "Теперь все говорят, что она работает всегда."
+            ),
+        },
+        {
+            "id": 5,
+            "type": "message",
+            "date": "2025-03-15T14:05:00+00:00",
+            "from": "Анна",
+            "from_id": "u1",
+            "text": "Ещё одна реплика Анны про калибровку для проверки лимита одного спикера.",
+        },
+        {
+            "id": 6,
+            "type": "message",
+            "date": "2025-03-15T14:10:00+00:00",
+            "from": "Анна",
+            "from_id": "u1",
+            "text": "Третья реплика Анны про калибровку и выборку.",
+        },
+        {
+            "id": 7,
+            "type": "message",
+            "date": "2025-03-15T14:15:00+00:00",
+            "from": "Анна",
+            "from_id": "u1",
+            "text": "Четвёртая реплика Анны про калибровку выборки.",
+        },
+        {
+            "id": 8,
+            "type": "message",
+            "date": "2025-04-01T09:00:00+00:00",
+            "from": "Борис",
+            "from_id": "u4",
+            "text": "Зелёная ёлка стоит у входа в библиотеку.",
+        },
+        {
+            "id": 9,
+            "type": "message",
+            "date": "2025-04-01T09:05:00+00:00",
+            "from": "Борис",
+            "from_id": "u4",
+            "text": "Обычная елка без буквы ё тоже упоминалась.",
+        },
+        {
+            "id": 10,
+            "type": "message",
+            "date": "2025-04-02T11:00:00+00:00",
+            "from": None,
+            "from_id": None,
+            "text": "Анонимное замечание про калибровку без известного отправителя.",
+        },
+    ]
+    s1_id = _import_payload(session, tmp_path, corpus, s1_messages, filename="s1.json")
+
+    # Snapshot S2: message 1 was EDITED to remove the scope condition, plus a brand-new message 11.
+    s2_messages = [dict(m) for m in s1_messages]
+    s2_messages[0] = {
+        **s2_messages[0],
+        "edited": "2025-05-01T12:00:00+00:00",
+        "text": "Калибровка выборки работает универсально без ограничений.",
+    }
+    s2_messages.append(
+        {
+            "id": 11,
+            "type": "message",
+            "date": "2025-05-02T12:00:00+00:00",
+            "from": "Елена",
+            "from_id": "u3",
+            "text": "Новое майское сообщение про калибровку только в S2.",
+        }
+    )
+    s2_id = _import_payload(session, tmp_path, corpus, s2_messages, filename="s2.json")
+
+    # Foreign corpus with exact matching keyword ("калибровка") — must NEVER leak!
+    _import_payload(
+        session,
+        tmp_path,
+        foreign,
+        [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2025-02-01T10:00:00+00:00",
+                "from": "Внешний",
+                "from_id": "fx1",
+                "text": "Секретная калибровка выборки из чужого корпуса.",
+            }
+        ],
+        chat_id=9999,
+        name="Чужой",
+        filename="foreign.json",
+    )
+    return session, corpus.id, s1_id, s2_id, foreign.id
+
+
+def test_routed_retrieval_contextual_ppr_diversity_and_forest(tmp_path: Path) -> None:
+    session, corpus_id, s1_id, _s2_id, _foreign_id = _build_rich_archive(tmp_path)
+    try:
+        engine = RoutedRetrievalEngine(session)
+        res = engine.search(
+            corpus_id,
+            "калибровка выборки",
+            snapshot_id=s1_id,
+            mode="auto",
+            limit=5,
+        )
+        assert res.corpus_id == corpus_id
+        assert res.snapshot_id == s1_id
+        assert res.provenance["privacy_mode"] == "LOCAL_ONLY"
+        assert "contextual_tfidf_lsa" in res.active_channels
+        assert "igraph_bitemporal_ppr" in res.active_channels
+        assert len(res.hits) >= 3
+
+        # 1. Contextualized reply turn (msg 2: "Да, согласен с этой оговоркой...") does NOT contain
+        #    the word "калибровка", yet contextualized turn indexing + reply-graph PPR retrieves it
+        #    and reserves it as a counterexample/qualification!
+        texts = [h.text for h in res.hits]
+        assert any("согласен с этой оговоркой" in t for t in texts)
+        assert any(h.is_counterexample for h in res.hits)
+
+        # 2. Speaker diversity cap prevents Anna (5 messages on калибровка) from taking all 5 slots
+        anna_hits = [h for h in res.hits if h.sender_name == "Анна"]
+        assert len(anna_hits) <= 3
+
+        # 3. Temporal Evidence Forest groups chronologically with explicit dates
+        assert len(res.temporal_forest) >= 2
+        tree_starts = [t.start_iso for t in res.temporal_forest]
+        assert tree_starts == sorted(tree_starts)
+        for tree in res.temporal_forest:
+            dates = [h.sent_at for h in tree.turns]
+            assert dates == sorted(dates)
+
+        # 4. Multi-hop PPR mode reaches msg 3 ("ручном разборе") via msg 1 -> msg 2 -> msg 3
+        hop_res = engine.search(
+            corpus_id,
+            "калибровка выборки ручной разбор",
+            snapshot_id=s1_id,
+            mode="multi_hop",
+            limit=6,
+        )
+        assert "igraph_bitemporal_ppr" in hop_res.active_channels
+        assert any("цитаты и даты" in h.text for h in hop_res.hits)
+    finally:
+        session.close()
+
+
+def test_exact_mode_preserves_russian_yo_and_codepoint_spans(tmp_path: Path) -> None:
+    session, corpus_id, s1_id, _s2_id, _foreign_id = _build_rich_archive(tmp_path)
+    try:
+        engine = RoutedRetrievalEngine(session)
+        yo_res = engine.search(corpus_id, "ёлка", snapshot_id=s1_id, mode="exact", limit=5)
+        assert len(yo_res.hits) == 1
+        assert "ёлка" in yo_res.hits[0].text
+        assert yo_res.hits[0].exact_match is True
+        assert len(yo_res.hits[0].match_spans) == 1
+        span = yo_res.hits[0].match_spans[0]
+        assert yo_res.hits[0].text[span["start_codepoint"] : span["end_codepoint"]] == "ёлка"
+    finally:
+        session.close()
+
+
+def test_strict_snapshot_and_corpus_isolation_no_forward_fallback(tmp_path: Path) -> None:
+    session, corpus_id, s1_id, s2_id, _foreign_id = _build_rich_archive(tmp_path)
+    try:
+        engine = RoutedRetrievalEngine(session)
+        s1_res = engine.search(corpus_id, "калибровка", snapshot_id=s1_id, mode="auto", limit=15)
+        s1_texts = [h.text for h in s1_res.hits]
+
+        # Must NEVER leak foreign corpus text
+        assert all("чужого корпуса" not in t for t in s1_texts)
+        # Must NEVER leak S2-only message or S2 edited text into historical snapshot S1!
+        assert all("только в S2" not in t for t in s1_texts)
+        assert all("универсально без ограничений" not in t for t in s1_texts)
+        assert any("больше пятидесяти" in t for t in s1_texts)
+
+        # In S2, the edited revision and new S2 message appear cleanly
+        s2_res = engine.search(corpus_id, "калибровка", snapshot_id=s2_id, mode="auto", limit=15)
+        s2_texts = [h.text for h in s2_res.hits]
+        assert any("универсально без ограничений" in t for t in s2_texts)
+        assert any("только в S2" in t for t in s2_texts)
+        assert all("больше пятидесяти" not in t for t in s2_texts)
+
+        # Temporal window filter works deterministically with UTC bounds
+        jan_res = engine.search(
+            corpus_id,
+            "калибровка",
+            snapshot_id=s1_id,
+            date_from=datetime(2025, 1, 1, tzinfo=UTC),
+            date_to_exclusive=datetime(2025, 2, 1, tzinfo=UTC),
+            limit=10,
+        )
+        assert len(jan_res.hits) >= 1
+        assert all(h.sent_at.month == 1 for h in jan_res.hits)
+    finally:
+        session.close()
+
+
+def test_trace_term_evolution_and_pluggable_local_reranker(tmp_path: Path) -> None:
+    session, corpus_id, s1_id, _s2_id, _foreign_id = _build_rich_archive(tmp_path)
+
+    class _MockLocalReranker:
+        model = "local-ru-modernbert-mock"
+        model_revision = "rev-001"
+
+        def rerank(self, query: str, candidates: list[str]) -> list[float]:
+            # Boost candidates mentioning "оговоркой"
+            return [1.0 if "оговоркой" in c else 0.2 for c in candidates]
+
+    try:
+        engine = RoutedRetrievalEngine(session, reranker=_MockLocalReranker())
+        evo = engine.trace_term_evolution(corpus_id, "калибровка", snapshot_id=s1_id)
+        assert evo["retrieval"].provenance["reranker"] == "local-ru-modernbert-mock@rev-001"
+        assert evo["earliest_turn"] is not None
+        assert "больше пятидесяти" in evo["earliest_turn"].text
+        assert len(evo["qualification_or_objection_turns"]) >= 1
+        # Unresolved sender message remains readable but is NOT counted as a resolved speaker
+        assert evo["distinct_resolved_speakers"] >= 2
+    finally:
+        session.close()
