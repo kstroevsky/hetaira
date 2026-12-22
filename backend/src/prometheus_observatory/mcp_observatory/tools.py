@@ -13,14 +13,10 @@ isolation and unresolved-sender exclusion from person/dyad aggregates.
 
 from __future__ import annotations
 
-import hashlib
-import math
 import unicodedata
-from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-from fractions import Fraction
 from typing import Any
 
 from sqlalchemy import and_, select
@@ -30,8 +26,6 @@ from sqlalchemy.orm import Session
 from ..atlas import AtlasService
 from ..investigations import compute_comparison_result
 from ..models import (
-    ContinuingThread,
-    ContinuingThreadMembership,
     Conversation,
     Message,
     MessageRevision,
@@ -41,6 +35,7 @@ from ..models import (
 from ..portraits import PortraitService
 from ..selectors import resolve_corpus_snapshot
 from ..source_reader import SourceReaderService, SourceRevisionMismatchError
+from .analytical_views import execute_observatory_view
 from .grounding import (
     as_utc,
     parse_russian_time_expr,
@@ -68,6 +63,34 @@ from .routed_retrieval import (
     RoutedRetrievalEngine,
 )
 from .session_state import ObservatorySessionState
+from .tool_schemas import (
+    TOOL_RETURN_SHAPES as _TOOL_RETURN_SHAPES,
+)
+from .tool_schemas import (
+    all_tool_definitions,
+    list_tool_definitions_for_profile,
+)
+from .tool_schemas import (
+    parse_bool as _parse_bool,
+)
+from .tool_schemas import (
+    parse_int as _parse_int,
+)
+from .tool_schemas import (
+    parse_str as _parse_str,
+)
+from .tool_schemas import (
+    pct as _pct,
+)
+from .tool_schemas import (
+    pp as _pp,
+)
+from .tool_schemas import (
+    sha256_text as _sha256_text,
+)
+from .tool_schemas import (
+    to_float as _to_float,
+)
 from .verifier import verify_draft_against_skeleton
 
 
@@ -81,143 +104,6 @@ class ToolExecutionResult:
     handle_id: str | None = None
     data: dict[str, Any] = field(default_factory=dict)
     is_error: bool = False
-
-
-_TOOL_RETURN_SHAPES: dict[str, str] = {
-    "ask_community": "VerifiedFactCard(facts, @M*, caveats, verification_status, next_steps)",
-    "read_alias": "ScopedSource(@M*, exact_text, text_hash, before[3], after[3], reply_target)",
-    "find_evidence": "LeanMarkdown(routed_hits[@M*], temporal_forest, handle=@H*, next_steps)",
-    "inspect_community": (
-        "LeanMarkdown(period_shift, kitagawa, manski_bounds, cohort, @M*, @H*, next_steps)"
-    ),
-    "inspect_person": (
-        "LeanMarkdown(outgoing, incoming_bounds, slice_compare, rep+atypical @M*, next_steps)"
-    ),
-    "inspect_pair": (
-        "LeanMarkdown(directed_engagement, alignment, baselines, triads, @M*, next_steps)"
-    ),
-    "trace_idea_or_term": (
-        "LeanMarkdown(earliest, qualifications, later_mentions, threads[@T*], @M*, next_steps)"
-    ),
-    "read_and_check": (
-        "ScopedContext(@M*) | UnitCounts(@H*) | TriageUnresolved(@M*) | VerificationReport"
-    ),
-    "combine_handles": "HandleSummary(@H_new, unit_counts, sample @M*)",
-    "query_observatory_views": "TypedViewTable(rows, totals, scope_caveats)",
-}
-
-
-def _to_float(value: Any) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, Fraction):
-        return float(value)
-    if isinstance(value, str):
-        stripped = value.strip()
-        if not stripped:
-            return None
-        try:
-            return float(Fraction(stripped))
-        except ValueError:
-            return float(stripped)
-    return float(value)
-
-
-def _pct(value: Any) -> str:
-    num = _to_float(value)
-    if num is None:
-        return "н/д"
-    return f"{round(num * 100.0, 1):.1f}%"
-
-
-def _pp(value: Any) -> str:
-    num = _to_float(value)
-    if num is None:
-        return "н/д"
-    return f"{num:+.1f} п.п."
-
-
-def _sha256_text(text: str) -> str:
-    return hashlib.sha256(unicodedata.normalize("NFC", text or "").encode("utf-8")).hexdigest()
-
-
-def _parse_str(
-    val: Any,
-    param_name: str,
-    *,
-    required: bool = False,
-    default: str | None = None,
-    max_len: int = 4000,
-) -> str | None:
-    if val is None:
-        if required:
-            raise ValueError(f"Параметр '{param_name}' обязателен и должен быть строкой.")
-        return default
-    if not isinstance(val, str):
-        raise ValueError(f"Параметр '{param_name}' должен быть строкой.")
-    # Reject lone UTF-16 surrogates and NUL bytes safely before DB/UTF-8 encoding
-    try:
-        val.encode("utf-8")
-    except UnicodeEncodeError as error:
-        raise ValueError(
-            f"Параметр '{param_name}' содержит недопустимый символ Unicode (суррогат)."
-        ) from error
-    if "\x00" in val:
-        raise ValueError(f"Параметр '{param_name}' содержит недопустимый NUL-символ.")
-    stripped = val.strip()
-    if len(stripped) > max_len:
-        raise ValueError(f"Параметр '{param_name}' превышает допустимую длину ({max_len}).")
-    if required and not stripped:
-        raise ValueError(f"Параметр '{param_name}' не может быть пустым.")
-    return stripped if stripped else default
-
-
-def _parse_bool(val: Any, param_name: str, *, default: bool = False) -> bool:
-    if val is None:
-        return default
-    if isinstance(val, bool):
-        return val
-    if isinstance(val, str):
-        low = val.strip().lower()
-        if low in {"true", "1", "yes", "да"}:
-            return True
-        if low in {"false", "0", "no", "нет"}:
-            return False
-    raise ValueError(f"Параметр '{param_name}' должен быть булевым значением (true/false).")
-
-
-def _parse_int(
-    val: Any,
-    param_name: str,
-    *,
-    default: int,
-    minimum: int = 1,
-    maximum: int = 100,
-) -> int:
-    if val is None:
-        return default
-    if isinstance(val, bool):
-        raise ValueError(f"Параметр '{param_name}' должен быть целым числом, а не bool.")
-    if isinstance(val, float):
-        if not math.isfinite(val) or not val.is_integer():
-            raise ValueError(f"Параметр '{param_name}' должен быть конечным целым числом.")
-        ival = int(val)
-    elif isinstance(val, int):
-        ival = val
-    elif isinstance(val, str):
-        s = val.strip()
-        if not s or not (s.isdigit() or (s.startswith("-") and s[1:].isdigit())):
-            raise ValueError(f"Параметр '{param_name}' должен быть целым числом.")
-        ival = int(s)
-    else:
-        raise ValueError(f"Параметр '{param_name}' должен быть целым числом.")
-    if not (minimum <= ival <= maximum):
-        raise ValueError(
-            f"Параметр '{param_name}' должен быть в диапазоне [{minimum}, {maximum}]."
-        )
-    return ival
 
 
 class ObservatoryToolbox:
@@ -278,335 +164,10 @@ class ObservatoryToolbox:
     # ------------------------------------------------------------------
 
     def _all_tool_definitions(self) -> dict[str, dict[str, Any]]:
-        return {
-            "ask_community": {
-                "name": "ask_community",
-                "description": (
-                    "Answer a Russian or English community question end-to-end with deterministic "
-                    "grounding, Kitagawa/Manski bounds, verbatim @M* quotes, and verification."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "question": {
-                            "type": "string",
-                            "description": "Natural-language question about the community archive.",
-                        }
-                    },
-                    "required": ["question"],
-                    "additionalProperties": False,
-                },
-            },
-            "read_alias": {
-                "name": "read_alias",
-                "description": (
-                    "Read exact verbatim source context for a message alias (@M1) "
-                    "or inspect unit counts for an evidence handle (@H1)."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "alias": {
-                            "type": "string",
-                            "description": "Short alias like @M1 or @H1.",
-                        }
-                    },
-                    "required": ["alias"],
-                    "additionalProperties": False,
-                },
-            },
-            "find_evidence": {
-                "name": "find_evidence",
-                "description": (
-                    "Search the pinned archive snapshot via 4-channel routed retrieval "
-                    "(exact/morph FTS + contextual semantic + igraph bi-temporal PPR) "
-                    "with counterexample reservation and Temporal Evidence Forests."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "query": {"type": "string", "description": "Search phrase or topic."},
-                        "person": {
-                            "type": "string",
-                            "description": "Optional participant name or @P* alias.",
-                        },
-                        "period": {
-                            "type": "string",
-                            "description": (
-                                "Optional period: YYYY, YYYY-MM, YYYY-MM..YYYY-MM, "
-                                "or Russian relative expression ('последний месяц', 'осенью 2025')."
-                            ),
-                        },
-                        "mode": {
-                            "type": "string",
-                            "enum": ["auto", "exact", "semantic", "multi_hop"],
-                            "default": "auto",
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "default": 6,
-                            "minimum": 1,
-                            "maximum": 25,
-                        },
-                    },
-                    "required": ["query"],
-                    "additionalProperties": False,
-                },
-            },
-            "inspect_community": {
-                "name": "inspect_community",
-                "description": (
-                    "Compute community overview, period shift (Kitagawa + Manski bounds + "
-                    "continuing cohort + leave-one-out sensitivity), welcomes, or unanswered turns."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "question_focus": {
-                            "type": "string",
-                            "enum": [
-                                "overview",
-                                "period_change",
-                                "culture_welcomes",
-                                "unanswered",
-                                "top_topics",
-                            ],
-                            "default": "overview",
-                        },
-                        "split_period": {
-                            "type": "string",
-                            "description": (
-                                "Optional split cutoff date/expression for period_change "
-                                "(e.g. '2025-06-01' or 'осенью 2025')."
-                            ),
-                        },
-                        "exclude_top_speaker": {
-                            "type": "boolean",
-                            "default": False,
-                            "description": (
-                                "Run leave-one-out sensitivity excluding the most prolific "
-                                "resolved participant."
-                            ),
-                        },
-                    },
-                    "required": [],
-                    "additionalProperties": False,
-                },
-            },
-            "inspect_person": {
-                "name": "inspect_person",
-                "description": (
-                    "Inspect a participant's bidirectional portrait (outgoing vs incoming bounds) "
-                    "and optional within-person slice comparison (period/partner/topic/purpose)."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "person": {
-                            "type": "string",
-                            "description": (
-                                "Participant display name (inflections ok) or @P* alias."
-                            ),
-                        },
-                        "compare_by": {
-                            "type": "string",
-                            "enum": ["none", "period", "partner", "topic", "purpose"],
-                            "default": "none",
-                        },
-                        "include_linked_accounts": {
-                            "type": "boolean",
-                            "default": False,
-                        },
-                        "slice_target": {
-                            "type": "string",
-                            "description": "Optional target partner/date/thread for compare_by.",
-                        },
-                    },
-                    "required": ["person"],
-                    "additionalProperties": False,
-                },
-            },
-            "inspect_pair": {
-                "name": "inspect_pair",
-                "description": (
-                    "Inspect directional relationship between two participants, separating "
-                    "directed engagement from expressed agreement, with baselines and triads."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "person_a": {"type": "string", "description": "First participant or @P*."},
-                        "person_b": {"type": "string", "description": "Second participant or @P*."},
-                        "topic": {
-                            "type": "string",
-                            "description": "Optional @T* thread alias or thread key filter.",
-                        },
-                    },
-                    "required": ["person_a", "person_b"],
-                    "additionalProperties": False,
-                },
-            },
-            "trace_idea_or_term": {
-                "name": "trace_idea_or_term",
-                "description": (
-                    "Trace chronological evolution of a concept, phrase, or continuing thread: "
-                    "true earliest mention, qualifications/objections, and later retellings."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "query_or_thread": {
-                            "type": "string",
-                            "description": "Term/phrase to trace or @T* continuing thread alias.",
-                        },
-                        "include_counterevidence": {
-                            "type": "boolean",
-                            "default": True,
-                        },
-                    },
-                    "required": ["query_or_thread"],
-                    "additionalProperties": False,
-                },
-            },
-            "read_and_check": {
-                "name": "read_and_check",
-                "description": (
-                    "Read exact surrounding source context (@M*), switch counting unit (@H*), "
-                    "triage ambiguous unresolved turns (@H*), or verify an answer draft."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "action": {
-                            "type": "string",
-                            "enum": [
-                                "read_context",
-                                "switch_unit",
-                                "triage_ambiguous",
-                                "check_claim",
-                            ],
-                        },
-                        "target": {
-                            "type": "string",
-                            "description": (
-                                "Target @M* alias, @H* handle, or draft text for check_claim."
-                            ),
-                        },
-                        "extra": {
-                            "type": "string",
-                            "description": "Optional context radius (int) or reference @H*.",
-                        },
-                    },
-                    "required": ["action", "target"],
-                    "additionalProperties": False,
-                },
-            },
-            "combine_handles": {
-                "name": "combine_handles",
-                "description": (
-                    "Deterministic server-side set algebra over @H* evidence handles "
-                    "(intersect, union, difference, exclude_participant, filter_period, list)."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "operation": {
-                            "type": "string",
-                            "enum": [
-                                "list",
-                                "intersect",
-                                "union",
-                                "difference",
-                                "exclude_participant",
-                                "filter_period",
-                            ],
-                        },
-                        "left_handle": {"type": "string"},
-                        "right_handle": {"type": "string"},
-                        "filter_value": {
-                            "type": "string",
-                            "description": "Participant name/@P* or period expression.",
-                        },
-                    },
-                    "required": ["operation"],
-                    "additionalProperties": False,
-                },
-            },
-            "query_observatory_views": {
-                "name": "query_observatory_views",
-                "description": (
-                    "Read-only typed analytical views over snapshot-scoped scalar projections "
-                    "(participants_summary, monthly_activity, reply_pairs, threads_catalog, "
-                    "unresolved_audit)."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "view": {
-                            "type": "string",
-                            "enum": [
-                                "participants_summary",
-                                "monthly_activity",
-                                "reply_pairs",
-                                "threads_catalog",
-                                "unresolved_audit",
-                            ],
-                        },
-                        "period": {"type": "string"},
-                        "person": {"type": "string"},
-                        "limit": {
-                            "type": "integer",
-                            "default": 15,
-                            "minimum": 1,
-                            "maximum": 50,
-                        },
-                    },
-                    "required": ["view"],
-                    "additionalProperties": False,
-                },
-            },
-        }
+        return all_tool_definitions()
 
     def list_tool_definitions(self) -> list[dict[str, Any]]:
-        all_defs = self._all_tool_definitions()
-        p = self.profile_config.profile
-        if p == ModelProfile.ZERO_LLM:
-            return []
-        if p == ModelProfile.XS_HARNESS:
-            names = ["ask_community", "read_alias"]
-        elif p == ModelProfile.S_TIGHT:
-            names = [
-                "find_evidence",
-                "inspect_community",
-                "inspect_person",
-                "inspect_pair",
-                "trace_idea_or_term",
-                "read_and_check",
-            ]
-        elif p == ModelProfile.M_BALANCED:
-            names = [
-                "find_evidence",
-                "inspect_community",
-                "inspect_person",
-                "inspect_pair",
-                "trace_idea_or_term",
-                "read_and_check",
-                "combine_handles",
-                "query_observatory_views",
-            ]
-        else:
-            names = [
-                "find_evidence",
-                "inspect_community",
-                "inspect_person",
-                "inspect_pair",
-                "trace_idea_or_term",
-                "read_and_check",
-                "combine_handles",
-                "query_observatory_views",
-                "ask_community",
-            ]
-        return [all_defs[n] for n in names]
+        return list_tool_definitions_for_profile(self.profile_config.profile)
 
     def compact_tool_catalog(self) -> str:
         defs = self.list_tool_definitions()
@@ -2698,401 +2259,27 @@ class ObservatoryToolbox:
         person: str | None = None,
         limit: int = 15,
     ) -> ToolExecutionResult:
-        v = (view or "participants_summary").strip().lower()
-        lim = max(1, min(int(limit), 50))
-        tb = parse_russian_time_expr(
-            period,
-            archive_min=self.window.archive_min,
-            archive_max=self.window.archive_max,
+        out = execute_observatory_view(
+            session=self.session,
+            atlas=self.atlas,
+            corpus_id=self.corpus.id,
+            snapshot_id=self.snapshot.id,
+            window=self.window,
+            state=self.state,
+            bind_message_ids=self._bind_message_ids,
+            view=view,
+            period=period,
+            person=person,
+            limit=limit,
         )
-
-        participant_id: str | None = None
-        if person:
-            pr = resolve_participant_fuzzy(
-                self.session, self.corpus.id, person, session_state=self.state
-            )
-            if pr.status != "resolved":
-                return self._steering_error(
-                    "query_observatory_views", pr.steering_message or "Участник не найден."
-                )
-            participant_id = pr.participant_id
-
-        # Load lightweight snapshot-scoped scalar columns ONLY (never loading MessageRevision.text,
-        # while still joining MessageRevision to enforce composite snapshot/revision integrity).
-        stmt = (
-            select(
-                Message.id,
-                Message.conversation_id,
-                Message.external_id,
-                Message.reply_to_external_id,
-                Message.sender_id,
-                Participant.display_name,
-                Message.sent_at,
-            )
-            .select_from(SnapshotMessageRevision)
-            .join(Message, Message.id == SnapshotMessageRevision.message_id)
-            .join(Conversation, Conversation.id == Message.conversation_id)
-            .join(
-                MessageRevision,
-                and_(
-                    MessageRevision.id == SnapshotMessageRevision.revision_id,
-                    MessageRevision.message_id == Message.id,
-                ),
-            )
-            .outerjoin(
-                Participant,
-                and_(
-                    Participant.id == Message.sender_id,
-                    Participant.corpus_id == self.corpus.id,
-                ),
-            )
-            .where(
-                SnapshotMessageRevision.snapshot_id == self.snapshot.id,
-                Conversation.corpus_id == self.corpus.id,
-                Message.message_type == "message",
-            )
-            .order_by(Message.sent_at.asc(), Message.id.asc())
-        )
-        if participant_id is not None and v != "reply_pairs":
-            stmt = stmt.where(Message.sender_id == participant_id)
-        all_rows = self.session.execute(stmt).all()
-
-        if v == "reply_pairs":
-            # Build lookup over full snapshot for reply target resolution, then filter directed
-            # reply turns strictly by period and participant BEFORE applying limit (F17 fix!).
-            by_conv_ext: dict[tuple[str, str], tuple[str, str | None, str | None]] = {}
-            part_names: dict[str, str] = {}
-            for mid, cid, ext_id, _rep, sid, pname, _dt in all_rows:
-                rsid = sid if pname else None
-                if rsid and pname:
-                    part_names[rsid] = pname
-                if ext_id:
-                    by_conv_ext[(cid, ext_id)] = (mid, rsid, pname)
-
-            pair_counts: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
-            for _mid, cid, _ext, rep_ext, sid, pname, sent_at in all_rows:
-                dt_utc = as_utc(sent_at)
-                assert dt_utc is not None
-                if tb.date_from is not None and dt_utc < tb.date_from:
-                    continue
-                if tb.date_to_exclusive is not None and dt_utc >= tb.date_to_exclusive:
-                    continue
-                src_id = sid if pname else None
-                if src_id is None or not rep_ext:
-                    continue
-                tgt = by_conv_ext.get((cid, rep_ext))
-                if tgt is None or tgt[1] is None or tgt[1] == src_id:
-                    continue
-                tgt_id = tgt[1]
-                if participant_id is not None and participant_id not in {src_id, tgt_id}:
-                    continue
-                a_id, b_id = (src_id, tgt_id) if src_id < tgt_id else (tgt_id, src_id)
-                if src_id == a_id:
-                    pair_counts[(a_id, b_id)][0] += 1
-                else:
-                    pair_counts[(a_id, b_id)][1] += 1
-
-            ranked_pairs = sorted(
-                pair_counts.items(),
-                key=lambda kv: (-(kv[1][0] + kv[1][1]), kv[0][0], kv[0][1]),
-            )
-            total_pairs = len(ranked_pairs)
-            rows_out: list[dict[str, Any]] = []
-            facts = [
-                f"Всего активных направленных пар ({tb.label}): {total_pairs} "
-                f"(показано до {min(lim, total_pairs)})."
-            ]
-            for (a_id, b_id), (ab, ba) in ranked_pairs[:lim]:
-                pa_b = self.state.bind_participant(
-                    corpus_id=self.corpus.id,
-                    participant_id=a_id,
-                    display_name=part_names[a_id],
-                )
-                pb_b = self.state.bind_participant(
-                    corpus_id=self.corpus.id,
-                    participant_id=b_id,
-                    display_name=part_names[b_id],
-                )
-                safe_a = sanitize_inline_label(pa_b.display_name, max_chars=36)
-                safe_b = sanitize_inline_label(pb_b.display_name, max_chars=36)
-                row = {
-                    "a": f"{pa_b.alias} ({safe_a})",
-                    "b": f"{pb_b.alias} ({safe_b})",
-                    "a_to_b": ab,
-                    "b_to_a": ba,
-                    "total": ab + ba,
-                }
-                rows_out.append(row)
-                facts.append(
-                    f"{row['a']} <-> {row['b']}: {ab} / {ba} (всего {ab + ba})"
-                )
-            skeleton = FactSkeleton(
-                title=f"Представление: направленные пары ({tb.label})",
-                corpus_id=self.corpus.id,
-                snapshot_id=self.snapshot.id,
-                facts=facts,
-                limitations=["Только разрешённые участники; вовлечённость ≠ согласие."],
-                verified_summary_rail=facts[0],
-            )
-            return self._pack_and_record(
+        if not out.ok or out.skeleton is None:
+            return self._steering_error(
                 "query_observatory_views",
-                skeleton,
-                data={"rows": rows_out, "total_pairs": total_pairs},
+                out.error_message or "Ошибка построения аналитического представления.",
             )
-
-        if v == "threads_catalog":
-            threads = self.atlas.list_threads(self.corpus.id, snapshot_id=self.snapshot.id)
-            # Filter by period / person using exact snapshot+revision memberships BEFORE limit!
-            allowed_mids: set[str] | None = None
-            if tb.date_from is not None or tb.date_to_exclusive is not None or participant_id:
-                allowed_mids = set()
-                for mid, _cid, _ext, _rep, sid, pname, sent_at in all_rows:
-                    dt_utc = as_utc(sent_at)
-                    assert dt_utc is not None
-                    if tb.date_from is not None and dt_utc < tb.date_from:
-                        continue
-                    if tb.date_to_exclusive is not None and dt_utc >= tb.date_to_exclusive:
-                        continue
-                    rsid = sid if pname else None
-                    if participant_id is not None and rsid != participant_id:
-                        continue
-                    allowed_mids.add(mid)
-
-            filtered_threads: list[tuple[dict[str, Any], int | None]] = []
-            if allowed_mids is None:
-                filtered_threads = [(th, None) for th in threads]
-            else:
-                th_ids = [t["id"] for t in threads]
-                mems_by_th: dict[str, set[str]] = defaultdict(set)
-                if th_ids:
-                    for th_id, mid in self.session.execute(
-                        select(
-                            ContinuingThreadMembership.thread_id,
-                            ContinuingThreadMembership.message_id,
-                        )
-                        .join(
-                            ContinuingThread,
-                            ContinuingThread.id == ContinuingThreadMembership.thread_id,
-                        )
-                        .join(
-                            SnapshotMessageRevision,
-                            and_(
-                                SnapshotMessageRevision.snapshot_id == self.snapshot.id,
-                                SnapshotMessageRevision.message_id
-                                == ContinuingThreadMembership.message_id,
-                                SnapshotMessageRevision.revision_id
-                                == ContinuingThreadMembership.revision_id,
-                            ),
-                        )
-                        .where(
-                            ContinuingThread.corpus_id == self.corpus.id,
-                            ContinuingThread.snapshot_id == self.snapshot.id,
-                            ContinuingThread.id.in_(th_ids),
-                        )
-                    ).all():
-                        mems_by_th[th_id].add(mid)
-                for th in threads:
-                    matched_n = len(mems_by_th[th["id"]] & allowed_mids)
-                    if matched_n > 0:
-                        filtered_threads.append((th, matched_n))
-
-            total_threads = len(filtered_threads)
-            facts = [
-                f"Продолжающихся тем ({tb.label}): {total_threads} "
-                f"(показано до {min(lim, total_threads)})."
-            ]
-            rows_out = []
-            for th, matched_n in filtered_threads[:lim]:
-                tb_bind = self.state.bind_thread(
-                    corpus_id=self.corpus.id,
-                    snapshot_id=self.snapshot.id,
-                    thread_id=th["id"],
-                    thread_key=th["thread_key"],
-                    title=th["title"],
-                )
-                safe_t = sanitize_inline_label(tb_bind.title, max_chars=50)
-                total_members = th.get("member_count", 0)
-                row: dict[str, Any] = {
-                    "alias": tb_bind.alias,
-                    "title": safe_t,
-                    "members": total_members,
-                }
-                if matched_n is not None:
-                    row["matched_members"] = matched_n
-                    facts.append(
-                        f"{tb_bind.alias} «{safe_t}» "
-                        f"(в фильтре {matched_n} из {total_members} репл. темы)"
-                    )
-                else:
-                    facts.append(f"{tb_bind.alias} «{safe_t}» ({total_members} репл.)")
-                rows_out.append(row)
-            skeleton = FactSkeleton(
-                title=f"Представление: каталог тем ({tb.label})",
-                corpus_id=self.corpus.id,
-                snapshot_id=self.snapshot.id,
-                facts=facts,
-                verified_summary_rail=facts[0],
-            )
-            return self._pack_and_record(
-                "query_observatory_views",
-                skeleton,
-                data={"rows": rows_out, "total_threads": total_threads},
-            )
-
-        filtered = []
-        for mid, _cid, _ext, _rep, sid, pname, sent_at in all_rows:
-            dt_utc = as_utc(sent_at)
-            assert dt_utc is not None
-            if tb.date_from is not None and dt_utc < tb.date_from:
-                continue
-            if tb.date_to_exclusive is not None and dt_utc >= tb.date_to_exclusive:
-                continue
-            resolved_sid = sid if pname else None
-            if participant_id is not None and resolved_sid != participant_id:
-                continue
-            filtered.append((mid, resolved_sid, pname, dt_utc))
-
-        if v == "participants_summary":
-            counts: Counter[tuple[str, str]] = Counter()
-            unresolved_cnt = 0
-            for _mid, rsid, pname, _dt in filtered:
-                if rsid is None or not pname:
-                    unresolved_cnt += 1
-                else:
-                    counts[(rsid, pname)] += 1
-            ranked = sorted(
-                counts.items(), key=lambda kv: (-kv[1], kv[0][1].casefold(), kv[0][0])
-            )
-            facts = [
-                f"Сводка участников ({tb.label}): {len(ranked)} разрешённых участников, "
-                f"неразрешённых сообщений исключено: {unresolved_cnt}."
-            ]
-            rows_out = []
-            for (pid, pname), cnt in ranked[:lim]:
-                pb = self.state.bind_participant(
-                    corpus_id=self.corpus.id, participant_id=pid, display_name=pname
-                )
-                safe_p = sanitize_inline_label(pname, max_chars=40)
-                rows_out.append({"alias": pb.alias, "name": safe_p, "messages": cnt})
-                facts.append(f"{pb.alias} {safe_p}: {cnt} сообщений")
-            skeleton = FactSkeleton(
-                title=f"Представление: участники ({tb.label})",
-                corpus_id=self.corpus.id,
-                snapshot_id=self.snapshot.id,
-                facts=facts,
-                limitations=["Неразрешённые отправители исключены из таблицы участников."],
-                verified_summary_rail=facts[0],
-            )
-            return self._pack_and_record(
-                "query_observatory_views",
-                skeleton,
-                data={"rows": rows_out, "total_participants": len(ranked)},
-            )
-
-        if v == "monthly_activity":
-            by_month: dict[str, list[int]] = defaultdict(lambda: [0, 0])
-            month_authors: dict[str, set[str]] = defaultdict(set)
-            for _mid, rsid, _pname, dt_utc in filtered:
-                ym = dt_utc.strftime("%Y-%m")
-                by_month[ym][0] += 1
-                if rsid is not None:
-                    month_authors[ym].add(rsid)
-                else:
-                    by_month[ym][1] += 1
-            ordered_months = sorted(by_month)
-            total_months = len(ordered_months)
-            # Keep the MOST RECENT `lim` months and disclose truncation honestly (R2-9 fix!)
-            shown_months = ordered_months[-lim:] if total_months > lim else ordered_months
-            omitted_months = total_months - len(shown_months)
-            if omitted_months > 0:
-                summary_line = (
-                    f"Помесячная активность ({tb.label}): всего месяцев — {total_months}, "
-                    f"показаны последние {len(shown_months)} "
-                    f"(более ранние {omitted_months} скрыты по лимиту limit={lim})."
-                )
-            else:
-                summary_line = (
-                    f"Помесячная активность ({tb.label}): месяцев с сообщениями — {total_months}."
-                )
-            facts = [summary_line]
-            rows_out = []
-            for ym in shown_months:
-                total_m, unres_m = by_month[ym]
-                authors_n = len(month_authors[ym])
-                rows_out.append(
-                    {
-                        "month": ym,
-                        "messages": total_m,
-                        "resolved_authors": authors_n,
-                        "unresolved_messages": unres_m,
-                    }
-                )
-                facts.append(
-                    f"{ym}: {total_m} сообщ., {authors_n} разреш. авторов, "
-                    f"{unres_m} неразреш. сообщ."
-                )
-            skeleton = FactSkeleton(
-                title=f"Представление: активность по месяцам ({tb.label})",
-                corpus_id=self.corpus.id,
-                snapshot_id=self.snapshot.id,
-                facts=facts,
-                limitations=(
-                    [
-                        f"Показаны последние {len(shown_months)} из {total_months} месяцев; "
-                        "увеличьте limit или сузьте period для просмотра более ранних месяцев."
-                    ]
-                    if omitted_months > 0
-                    else []
-                ),
-                verified_summary_rail=summary_line,
-            )
-            return self._pack_and_record(
-                "query_observatory_views",
-                skeleton,
-                data={
-                    "rows": rows_out,
-                    "total_months": total_months,
-                    "omitted_earlier_months": omitted_months,
-                },
-            )
-
-        if v == "unresolved_audit":
-            unres_ids = [mid for mid, rsid, _p, _dt in filtered if rsid is None]
-            aliases = self._bind_message_ids(unres_ids[:lim])
-            handle_id = None
-            if aliases:
-                handle_id = self.state.create_handle(
-                    source_tool="query_observatory_views",
-                    summary=f"unresolved_audit ({tb.label})",
-                    message_aliases=aliases,
-                    metadata={"kind": "unresolved_senders"},
-                ).handle_id
-            facts = [
-                f"Аудит неразрешённых отправителей ({tb.label}): "
-                f"{len(unres_ids)} из {len(filtered)} сообщений "
-                f"({_pct(len(unres_ids) / max(len(filtered), 1))})."
-            ]
-            skeleton = FactSkeleton(
-                title=f"Представление: аудит неразрешённых отправителей ({tb.label})",
-                corpus_id=self.corpus.id,
-                snapshot_id=self.snapshot.id,
-                facts=facts,
-                limitations=[
-                    "Эти реплики доступны в исходном контексте, но исключены "
-                    "из персональных рейтингов."
-                ],
-                verified_summary_rail=facts[0],
-                handle_id=handle_id,
-            )
-            return self._pack_and_record(
-                "query_observatory_views",
-                skeleton,
-                handle_id=handle_id,
-                data={"unresolved_count": len(unres_ids), "total_count": len(filtered)},
-            )
-
-        return self._steering_error(
+        return self._pack_and_record(
             "query_observatory_views",
-            f"Неизвестное представление '{view}'. Допустимо: participants_summary, "
-            "monthly_activity, reply_pairs, threads_catalog, unresolved_audit.",
+            out.skeleton,
+            handle_id=out.handle_id,
+            data=out.data,
         )

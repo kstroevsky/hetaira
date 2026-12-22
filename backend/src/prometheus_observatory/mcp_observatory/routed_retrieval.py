@@ -19,10 +19,10 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Generic, Protocol, TypeVar
 
 import igraph as ig
 import numpy as np
@@ -48,6 +48,97 @@ from .grounding import _get_morph, as_utc
 _MAX_INDEX_ROWS = 15_000
 _EPISODE_GAP_SECONDS = 4 * 3600
 _RRF_K = 60
+_DEFAULT_TURN_CACHE_SIZE = 8
+_DEFAULT_INDEX_CACHE_SIZE = 16
+
+_K = TypeVar("_K")
+_V = TypeVar("_V")
+
+
+class _LRUCache(Generic[_K, _V]):
+    """Small bounded in-memory LRU cache with hit/miss counters (instance-scoped)."""
+
+    def __init__(self, maxsize: int) -> None:
+        self._maxsize = max(0, int(maxsize))
+        self._data: OrderedDict[_K, _V] = OrderedDict()
+        self.hits = 0
+        self.misses = 0
+
+    def get(self, key: _K) -> _V | None:
+        if self._maxsize <= 0:
+            self.misses += 1
+            return None
+        val = self._data.get(key)
+        if val is None:
+            self.misses += 1
+            return None
+        self._data.move_to_end(key)
+        self.hits += 1
+        return val
+
+    def put(self, key: _K, value: _V) -> None:
+        if self._maxsize <= 0:
+            return
+        self._data[key] = value
+        self._data.move_to_end(key)
+        while len(self._data) > self._maxsize:
+            self._data.popitem(last=False)
+
+    def clear(self) -> None:
+        self._data.clear()
+        self.hits = 0
+        self.misses = 0
+
+    def stats(self) -> dict[str, int]:
+        return {
+            "entries": len(self._data),
+            "hits": self.hits,
+            "misses": self.misses,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class _SnapshotTurnIndex:
+    """Immutable snapshot-scoped turns, episodes, contextual docs, and pymorphy3 lemmas."""
+
+    rows: tuple[_TurnRow, ...]
+    truncated: bool
+    total_eligible: int
+    by_id: dict[str, _TurnRow]
+    parent_by_msg: dict[str, str]
+    ep_by_msg: dict[str, str]
+    contextual_docs: dict[str, str]
+    turn_lemmas: dict[str, tuple[str, ...]]
+    lemma_df: Counter[str]
+
+
+@dataclass(frozen=True, slots=True)
+class _SemanticMatrixIndex:
+    """Cached word/char TF-IDF matrices and TruncatedSVD projection for a snapshot slice."""
+
+    eligible_rows: tuple[_TurnRow, ...]
+    non_empty_idx: tuple[int, ...]
+    word_vec: TfidfVectorizer
+    char_vec: TfidfVectorizer
+    word_mat: Any
+    char_mat: Any
+    svd: TruncatedSVD | None
+    doc_lsa: np.ndarray | None
+    doc_norms: np.ndarray | None
+
+
+@dataclass(frozen=True, slots=True)
+class _BitemporalGraphIndex:
+    """Cached base bi-temporal igraph and lemma-to-vertex lookup for fast PPR."""
+
+    graph: ig.Graph
+    node_index: dict[str, int]
+    msg_vid: dict[str, int]
+    weights: tuple[float, ...]
+    base_bridge_lemmas: frozenset[str]
+    lemma_df: Counter[str]
+    lemma_to_msg_vids: dict[str, tuple[int, ...]]
+    n_msgs: int
 
 _OBJECTION_OR_QUAL_RE = re.compile(
     r"\b(но|однако|не\s+соглас\w*|против|возража\w*|исключени\w*|оговорк\w*|"
@@ -498,6 +589,46 @@ def _load_thread_memberships(
     return out
 
 
+def _build_contextual_turn_data(
+    rows: list[_TurnRow] | tuple[_TurnRow, ...],
+    by_id: dict[str, _TurnRow],
+    parent_by_msg: dict[str, str],
+    *,
+    reuse_docs: dict[str, str] | None = None,
+    reuse_lemmas: dict[str, tuple[str, ...]] | None = None,
+    reuse_parents: dict[str, str] | None = None,
+) -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
+    """Deterministically build contextualized turn texts and pymorphy3 lemmas."""
+    contextual_docs: dict[str, str] = {}
+    turn_lemmas: dict[str, tuple[str, ...]] = {}
+    for r in rows:
+        mid = r.message_id
+        parent_id = parent_by_msg.get(mid)
+        if (
+            reuse_docs is not None
+            and reuse_lemmas is not None
+            and reuse_parents is not None
+            and mid in reuse_docs
+            and mid in reuse_lemmas
+            and reuse_parents.get(mid) == parent_id
+        ):
+            contextual_docs[mid] = reuse_docs[mid]
+            turn_lemmas[mid] = reuse_lemmas[mid]
+            continue
+        parent_ctx = ""
+        if parent_id and parent_id in by_id:
+            p_row = by_id[parent_id]
+            parent_ctx = f" -> {p_row.sender_name}: {_clip(p_row.text, 120)}"
+        header = (
+            f"[{r.conversation_title} | {r.sent_at.date().isoformat()} | "
+            f"{r.sender_name}{parent_ctx}] "
+        )
+        ctx_text = header + r.text
+        contextual_docs[mid] = ctx_text
+        turn_lemmas[mid] = tuple(_lemmatize_text(ctx_text))
+    return contextual_docs, turn_lemmas
+
+
 class RoutedRetrievalEngine:
     """Deterministic, read-only 4-channel routed retriever with igraph bi-temporal PPR."""
 
@@ -507,10 +638,105 @@ class RoutedRetrievalEngine:
         *,
         dense_scorer: LocalDenseScorer | None = None,
         reranker: LocalCrossEncoderReranker | None = None,
+        turn_cache_size: int = _DEFAULT_TURN_CACHE_SIZE,
+        index_cache_size: int = _DEFAULT_INDEX_CACHE_SIZE,
     ) -> None:
         self.session = session
         self.dense_scorer = dense_scorer
         self.reranker = reranker
+        self._turn_cache: _LRUCache[tuple[Any, ...], _SnapshotTurnIndex] = _LRUCache(
+            turn_cache_size
+        )
+        self._semantic_cache: _LRUCache[tuple[Any, ...], _SemanticMatrixIndex] = _LRUCache(
+            index_cache_size
+        )
+        self._graph_cache: _LRUCache[tuple[Any, ...], _BitemporalGraphIndex] = _LRUCache(
+            index_cache_size
+        )
+
+    def clear_cache(self) -> None:
+        """Clear all in-memory snapshot-scoped retrieval caches."""
+        self._turn_cache.clear()
+        self._semantic_cache.clear()
+        self._graph_cache.clear()
+
+    def cache_stats(self) -> dict[str, dict[str, int]]:
+        """Return hit/miss/entry counters for the snapshot-scoped LRU caches."""
+        return {
+            "turns": self._turn_cache.stats(),
+            "semantic": self._semantic_cache.stats(),
+            "graph": self._graph_cache.stats(),
+        }
+
+    def _get_or_build_turn_index(
+        self,
+        *,
+        corpus_id: str,
+        snapshot_id: str,
+        snapshot_manifest_hash: str,
+        date_from: datetime | None,
+        date_to_exclusive: datetime | None,
+        conversation_id: str | None,
+    ) -> tuple[_SnapshotTurnIndex, tuple[Any, ...], bool]:
+        df_utc = as_utc(date_from)
+        dt_utc = as_utc(date_to_exclusive)
+        cap = _MAX_INDEX_ROWS
+        turn_key = (
+            corpus_id,
+            snapshot_id,
+            snapshot_manifest_hash,
+            conversation_id,
+            df_utc.isoformat() if df_utc is not None else None,
+            dt_utc.isoformat() if dt_utc is not None else None,
+            cap,
+        )
+        cached = self._turn_cache.get(turn_key)
+        if cached is not None:
+            return cached, turn_key, True
+
+        loaded_rows, truncated, total_eligible = _load_scoped_turns(
+            self.session,
+            corpus_id,
+            snapshot_id,
+            date_from=date_from,
+            date_to_exclusive=date_to_exclusive,
+            conversation_id=conversation_id,
+            max_rows=cap,
+        )
+        rows_tuple = tuple(loaded_rows)
+        by_id: dict[str, _TurnRow] = {r.message_id: r for r in rows_tuple}
+        by_conv_ext: dict[tuple[str, str], str] = {
+            (r.conversation_id, r.external_id): r.message_id
+            for r in rows_tuple
+            if r.external_id
+        }
+        parent_by_msg: dict[str, str] = {}
+        for r in rows_tuple:
+            if r.reply_to_external_id:
+                parent_id = by_conv_ext.get((r.conversation_id, r.reply_to_external_id))
+                if parent_id and parent_id != r.message_id:
+                    parent_by_msg[r.message_id] = parent_id
+        ep_by_msg = _assign_episodes(loaded_rows)
+        contextual_docs, turn_lemmas = _build_contextual_turn_data(
+            rows_tuple, by_id, parent_by_msg
+        )
+        lemma_df: Counter[str] = Counter()
+        for r in rows_tuple:
+            lemma_df.update(set(turn_lemmas.get(r.message_id, ())))
+
+        entry = _SnapshotTurnIndex(
+            rows=rows_tuple,
+            truncated=truncated,
+            total_eligible=total_eligible,
+            by_id=by_id,
+            parent_by_msg=parent_by_msg,
+            ep_by_msg=ep_by_msg,
+            contextual_docs=contextual_docs,
+            turn_lemmas=turn_lemmas,
+            lemma_df=lemma_df,
+        )
+        self._turn_cache.put(turn_key, entry)
+        return entry, turn_key, False
 
     def search(
         self,
@@ -607,59 +833,89 @@ class RoutedRetrievalEngine:
                 channel_ranks["archive_exact"] = ex_ranks
                 active_channels.append("archive_exact")
 
-        # Load bounded recent snapshot rows for contextual semantic & igraph PPR channels,
-        # always merging full-snapshot Channel 1 matches so exact hits are NEVER dropped!
+        # Load bounded recent snapshot rows (cached per immutable snapshot+window) for
+        # contextual semantic & igraph PPR channels, always merging full-snapshot Channel 1
+        # matches so exact hits are NEVER dropped!
+        turn_cache_hit = False
+        semantic_cache_hit = False
+        graph_cache_hit = False
+        turn_key: tuple[Any, ...] | None = None
+        extra_ids: tuple[str, ...] = ()
+        contextual_docs: dict[str, str] = {}
+        turn_lemmas: dict[str, tuple[str, ...]] = {}
+        cached_lemma_df: Counter[str] | None = None
+
         if normalized_mode == "exact":
-            rows = sorted(ch1_rows.values(), key=lambda r: (r.sent_at, r.message_id))
+            rows: list[_TurnRow] = sorted(
+                ch1_rows.values(), key=lambda r: (r.sent_at, r.message_id)
+            )
             truncated = False
             total_eligible = len(rows)
+            by_id: dict[str, _TurnRow] = {r.message_id: r for r in rows}
+            by_conv_ext: dict[tuple[str, str], str] = {
+                (r.conversation_id, r.external_id): r.message_id
+                for r in rows
+                if r.external_id
+            }
+            parent_by_msg: dict[str, str] = {}
+            for r in rows:
+                if r.reply_to_external_id:
+                    parent_id = by_conv_ext.get((r.conversation_id, r.reply_to_external_id))
+                    if parent_id and parent_id != r.message_id:
+                        parent_by_msg[r.message_id] = parent_id
+            ep_by_msg = _assign_episodes(rows)
         else:
-            rows, truncated, total_eligible = _load_scoped_turns(
-                self.session,
-                corpus_id,
-                snapshot.id,
+            base_index, turn_key, turn_cache_hit = self._get_or_build_turn_index(
+                corpus_id=corpus_id,
+                snapshot_id=snapshot.id,
+                snapshot_manifest_hash=snapshot.manifest_hash,
                 date_from=date_from,
                 date_to_exclusive=date_to_exclusive,
                 conversation_id=conversation_id,
             )
-            existing_ids = {r.message_id for r in rows}
-            extra_ch1 = [r for mid, r in ch1_rows.items() if mid not in existing_ids]
-            if extra_ch1:
-                rows.extend(extra_ch1)
+            extra_ch1 = [r for mid, r in ch1_rows.items() if mid not in base_index.by_id]
+            truncated = base_index.truncated
+            total_eligible = base_index.total_eligible
+            if not extra_ch1:
+                rows = list(base_index.rows)
+                by_id = base_index.by_id
+                parent_by_msg = base_index.parent_by_msg
+                ep_by_msg = base_index.ep_by_msg
+                contextual_docs = base_index.contextual_docs
+                turn_lemmas = base_index.turn_lemmas
+                cached_lemma_df = base_index.lemma_df
+            else:
+                extra_ids = tuple(sorted(r.message_id for r in extra_ch1))
+                rows = list(base_index.rows) + extra_ch1
                 rows.sort(key=lambda r: (r.sent_at, r.message_id))
-
-        by_id: dict[str, _TurnRow] = {r.message_id: r for r in rows}
-        by_conv_ext: dict[tuple[str, str], str] = {
-            (r.conversation_id, r.external_id): r.message_id for r in rows if r.external_id
-        }
-        parent_by_msg: dict[str, str] = {}
-        for r in rows:
-            if r.reply_to_external_id:
-                parent_id = by_conv_ext.get((r.conversation_id, r.reply_to_external_id))
-                if parent_id and parent_id != r.message_id:
-                    parent_by_msg[r.message_id] = parent_id
-        ep_by_msg = _assign_episodes(rows)
+                by_id = {r.message_id: r for r in rows}
+                by_conv_ext = {
+                    (r.conversation_id, r.external_id): r.message_id
+                    for r in rows
+                    if r.external_id
+                }
+                parent_by_msg = {}
+                for r in rows:
+                    if r.reply_to_external_id:
+                        parent_id = by_conv_ext.get(
+                            (r.conversation_id, r.reply_to_external_id)
+                        )
+                        if parent_id and parent_id != r.message_id:
+                            parent_by_msg[r.message_id] = parent_id
+                ep_by_msg = _assign_episodes(rows)
+                contextual_docs, turn_lemmas = _build_contextual_turn_data(
+                    rows,
+                    by_id,
+                    parent_by_msg,
+                    reuse_docs=base_index.contextual_docs,
+                    reuse_lemmas=base_index.turn_lemmas,
+                    reuse_parents=base_index.parent_by_msg,
+                )
 
         # ---- Channel 2: Contextualized Turn + Episode Russian Semantic ----
         query_lemmas = _lemmatize_text(clean_query)
-        contextual_docs: dict[str, str] = {}
-        turn_lemmas: dict[str, list[str]] = {}
         if normalized_mode != "exact" and rows:
-            for r in rows:
-                parent_id = parent_by_msg.get(r.message_id)
-                parent_ctx = ""
-                if parent_id and parent_id in by_id:
-                    p_row = by_id[parent_id]
-                    parent_ctx = f" -> {p_row.sender_name}: {_clip(p_row.text, 120)}"
-                header = (
-                    f"[{r.conversation_title} | {r.sent_at.date().isoformat()} | "
-                    f"{r.sender_name}{parent_ctx}] "
-                )
-                ctx_text = header + r.text
-                contextual_docs[r.message_id] = ctx_text
-                turn_lemmas[r.message_id] = _lemmatize_text(ctx_text)
-
-            ch2_ranks = self._contextual_semantic_ranks(
+            ch2_ranks, semantic_cache_hit = self._contextual_semantic_ranks(
                 rows=rows,
                 contextual_docs=contextual_docs,
                 turn_lemmas=turn_lemmas,
@@ -668,6 +924,9 @@ class RoutedRetrievalEngine:
                 query_lemmas=query_lemmas,
                 participant_id=participant_id,
                 top_k=max(bounded_limit * 5, 30),
+                cache_key=(turn_key, participant_id, extra_ids)
+                if turn_key is not None
+                else None,
             )
             if ch2_ranks:
                 ch2_name = (
@@ -684,17 +943,20 @@ class RoutedRetrievalEngine:
             for ch_map in channel_ranks.values():
                 for mid, rank in list(ch_map.items())[:12]:
                     seed_ids[mid] = seed_ids.get(mid, 0.0) + 1.0 / (5.0 + rank)
-            ch3_ranks = self._igraph_bitemporal_ppr_ranks(
+            ch3_ranks, graph_cache_hit = self._igraph_bitemporal_ppr_ranks(
                 corpus_id=corpus_id,
                 snapshot_id=snapshot.id,
                 rows=rows,
                 parent_by_msg=parent_by_msg,
                 ep_by_msg=ep_by_msg,
                 turn_lemmas=turn_lemmas,
+                cached_lemma_df=cached_lemma_df,
                 query_lemmas=query_lemmas,
                 seed_msg_weights=seed_ids,
                 participant_id=participant_id,
                 top_k=max(bounded_limit * 5, 30),
+                turn_key=turn_key,
+                extra_ids=extra_ids,
             )
             if ch3_ranks:
                 channel_ranks["igraph_bitemporal_ppr"] = ch3_ranks
@@ -818,6 +1080,11 @@ class RoutedRetrievalEngine:
                 "indexed_messages": len(rows),
                 "total_eligible_messages": total_eligible,
                 "truncated_index": truncated,
+                "cache_hits": {
+                    "turns": turn_cache_hit,
+                    "semantic": semantic_cache_hit,
+                    "graph": graph_cache_hit,
+                },
             },
             total_candidates=len(ordered_pool),
             hits=tuple(hits),
@@ -832,20 +1099,20 @@ class RoutedRetrievalEngine:
         *,
         rows: list[_TurnRow],
         contextual_docs: dict[str, str],
-        turn_lemmas: dict[str, list[str]],
+        turn_lemmas: dict[str, tuple[str, ...]],
         ep_by_msg: dict[str, str],
         query: str,
         query_lemmas: list[str],
         participant_id: str | None,
         top_k: int,
-    ) -> dict[str, int]:
-        eligible_rows = [
-            r for r in rows if participant_id is None or r.sender_id == participant_id
-        ]
-        if not eligible_rows:
-            return {}
-
+        cache_key: tuple[Any, ...] | None = None,
+    ) -> tuple[dict[str, int], bool]:
         if self.dense_scorer is not None:
+            eligible_rows = [
+                r for r in rows if participant_id is None or r.sender_id == participant_id
+            ]
+            if not eligible_rows:
+                return {}, False
             docs = [contextual_docs[r.message_id] for r in eligible_rows]
             scores = self.dense_scorer.score_documents(query, docs)
             if len(scores) != len(eligible_rows):
@@ -854,57 +1121,100 @@ class RoutedRetrievalEngine:
                 zip(eligible_rows, scores, strict=True),
                 key=lambda item: (-float(item[1]), item[0].sent_at, item[0].message_id),
             )
-            return {
-                row.message_id: rank
-                for rank, (row, score) in enumerate(ranked[:top_k], start=1)
-                if float(score) > 0.0
-            }
+            return (
+                {
+                    row.message_id: rank
+                    for rank, (row, score) in enumerate(ranked[:top_k], start=1)
+                    if float(score) > 0.0
+                },
+                False,
+            )
 
-        lemma_docs = [" ".join(turn_lemmas.get(r.message_id, [])) for r in eligible_rows]
-        non_empty_idx = [i for i, doc in enumerate(lemma_docs) if doc.strip()]
-        if not non_empty_idx:
-            return {}
+        sem_index: _SemanticMatrixIndex | None = None
+        cache_hit = False
+        if cache_key is not None:
+            sem_index = self._semantic_cache.get(cache_key)
+            cache_hit = sem_index is not None
+
+        if sem_index is None:
+            eligible_tuple = tuple(
+                r for r in rows if participant_id is None or r.sender_id == participant_id
+            )
+            if not eligible_tuple:
+                return {}, False
+
+            lemma_docs = [" ".join(turn_lemmas.get(r.message_id, ())) for r in eligible_tuple]
+            non_empty_idx = tuple(i for i, doc in enumerate(lemma_docs) if doc.strip())
+            if not non_empty_idx:
+                return {}, False
+
+            active_docs = [lemma_docs[i] for i in non_empty_idx]
+            word_vec = TfidfVectorizer(
+                ngram_range=(1, 2),
+                max_features=20_000,
+                sublinear_tf=True,
+                token_pattern=r"(?u)\b\w+\b",
+            )
+            char_vec = TfidfVectorizer(
+                analyzer="char_wb",
+                ngram_range=(3, 5),
+                max_features=20_000,
+                sublinear_tf=True,
+            )
+            word_mat = word_vec.fit_transform(active_docs)
+            char_mat = char_vec.fit_transform(active_docs)
+
+            svd: TruncatedSVD | None = None
+            doc_lsa: np.ndarray | None = None
+            doc_norms: np.ndarray | None = None
+            n_docs, n_feats = word_mat.shape
+            if n_docs >= 40 and n_feats >= 12:
+                n_comp = min(48, n_docs - 1, n_feats - 1)
+                if n_comp >= 4:
+                    svd = TruncatedSVD(n_components=n_comp, random_state=42)
+                    doc_lsa = svd.fit_transform(word_mat)
+                    doc_norms = np.linalg.norm(doc_lsa, axis=1) + 1e-9
+
+            sem_index = _SemanticMatrixIndex(
+                eligible_rows=eligible_tuple,
+                non_empty_idx=non_empty_idx,
+                word_vec=word_vec,
+                char_vec=char_vec,
+                word_mat=word_mat,
+                char_mat=char_mat,
+                svd=svd,
+                doc_lsa=doc_lsa,
+                doc_norms=doc_norms,
+            )
+            if cache_key is not None:
+                self._semantic_cache.put(cache_key, sem_index)
 
         q_doc = " ".join(query_lemmas) if query_lemmas else query.casefold()
-        active_docs = [lemma_docs[i] for i in non_empty_idx]
+        q_word = sem_index.word_vec.transform([q_doc])
+        q_char = sem_index.char_vec.transform([q_doc])
 
-        word_vec = TfidfVectorizer(
-            ngram_range=(1, 2),
-            max_features=20_000,
-            sublinear_tf=True,
-            token_pattern=r"(?u)\b\w+\b",
-        )
-        char_vec = TfidfVectorizer(
-            analyzer="char_wb",
-            ngram_range=(3, 5),
-            max_features=20_000,
-            sublinear_tf=True,
-        )
-        word_mat = word_vec.fit_transform(active_docs)
-        char_mat = char_vec.fit_transform(active_docs)
-        q_word = word_vec.transform([q_doc])
-        q_char = char_vec.transform([q_doc])
-
-        word_scores = (word_mat @ q_word.T).toarray().ravel()
-        char_scores = (char_mat @ q_char.T).toarray().ravel()
+        word_scores = (sem_index.word_mat @ q_word.T).toarray().ravel()
+        char_scores = (sem_index.char_mat @ q_char.T).toarray().ravel()
         combined = 0.65 * word_scores + 0.35 * char_scores
 
-        n_docs, n_feats = word_mat.shape
-        if n_docs >= 40 and n_feats >= 12:
-            n_comp = min(48, n_docs - 1, n_feats - 1)
-            if n_comp >= 4:
-                svd = TruncatedSVD(n_components=n_comp, random_state=42)
-                doc_lsa = svd.fit_transform(word_mat)
-                q_lsa = svd.transform(q_word)
-                doc_norms = np.linalg.norm(doc_lsa, axis=1) + 1e-9
-                q_norm = float(np.linalg.norm(q_lsa)) + 1e-9
-                lsa_scores = np.clip((doc_lsa @ q_lsa.ravel()) / (doc_norms * q_norm), 0.0, 1.0)
-                combined = 0.72 * combined + 0.28 * lsa_scores
+        if (
+            sem_index.svd is not None
+            and sem_index.doc_lsa is not None
+            and sem_index.doc_norms is not None
+        ):
+            q_lsa = sem_index.svd.transform(q_word)
+            q_norm = float(np.linalg.norm(q_lsa)) + 1e-9
+            lsa_scores = np.clip(
+                (sem_index.doc_lsa @ q_lsa.ravel()) / (sem_index.doc_norms * q_norm),
+                0.0,
+                1.0,
+            )
+            combined = 0.72 * combined + 0.28 * lsa_scores
 
         ep_max_score: dict[str, float] = defaultdict(float)
         turn_score: dict[str, float] = {}
-        for local_pos, row_idx in enumerate(non_empty_idx):
-            mid = eligible_rows[row_idx].message_id
+        for local_pos, row_idx in enumerate(sem_index.non_empty_idx):
+            mid = sem_index.eligible_rows[row_idx].message_id
             sc = float(combined[local_pos])
             turn_score[mid] = sc
             ep = ep_by_msg.get(mid, "")
@@ -912,7 +1222,7 @@ class RoutedRetrievalEngine:
                 ep_max_score[ep] = sc
 
         scored_rows: list[tuple[float, _TurnRow]] = []
-        for row in eligible_rows:
+        for row in sem_index.eligible_rows:
             base_sc = turn_score.get(row.message_id, 0.0)
             ep_sc = ep_max_score.get(ep_by_msg.get(row.message_id, ""), 0.0)
             final_sc = 0.82 * base_sc + 0.18 * ep_sc
@@ -920,12 +1230,15 @@ class RoutedRetrievalEngine:
                 scored_rows.append((final_sc, row))
 
         scored_rows.sort(key=lambda item: (-item[0], item[1].sent_at, item[1].message_id))
-        return {
-            row.message_id: rank
-            for rank, (_sc, row) in enumerate(scored_rows[:top_k], start=1)
-        }
+        return (
+            {
+                row.message_id: rank
+                for rank, (_sc, row) in enumerate(scored_rows[:top_k], start=1)
+            },
+            cache_hit,
+        )
 
-    def _igraph_bitemporal_ppr_ranks(
+    def _get_or_build_bitemporal_graph(
         self,
         *,
         corpus_id: str,
@@ -933,36 +1246,40 @@ class RoutedRetrievalEngine:
         rows: list[_TurnRow],
         parent_by_msg: dict[str, str],
         ep_by_msg: dict[str, str],
-        turn_lemmas: dict[str, list[str]],
-        query_lemmas: list[str],
-        seed_msg_weights: dict[str, float],
-        participant_id: str | None,
-        top_k: int,
-    ) -> dict[str, int]:
-        """Run Personalized PageRank over the heterogeneous bi-temporal igraph."""
-        if not rows:
-            return {}
-
-        lemma_df: Counter[str] = Counter()
-        for r in rows:
-            lemmas = turn_lemmas.get(r.message_id)
-            if lemmas is None:
-                lemmas = _lemmatize_text(r.text)
-                turn_lemmas[r.message_id] = lemmas
-            lemma_df.update(set(lemmas))
-
-        n_msgs = len(rows)
-        max_df = max(3, int(n_msgs * 0.45))
-        query_lemma_set = set(query_lemmas)
-        bridge_lemmas = {
-            lem
-            for lem, df in lemma_df.items()
-            if (2 <= df <= max_df) or (lem in query_lemma_set and df >= 1)
-        }
-
+        turn_lemmas: dict[str, tuple[str, ...]],
+        cached_lemma_df: Counter[str] | None,
+        turn_key: tuple[Any, ...] | None,
+        extra_ids: tuple[str, ...],
+    ) -> tuple[_BitemporalGraphIndex, bool]:
         allowed_msg_rev = {r.message_id: r.revision_id for r in rows}
         threads_by_msg = _load_thread_memberships(
             self.session, corpus_id, snapshot_id, allowed_msg_rev
+        )
+        thread_fp = tuple(
+            (mid, tuple(sorted(set(tids))))
+            for mid, tids in sorted(threads_by_msg.items())
+        )
+        graph_key = (turn_key, thread_fp, extra_ids) if turn_key is not None else None
+        if graph_key is not None:
+            cached_graph = self._graph_cache.get(graph_key)
+            if cached_graph is not None:
+                return cached_graph, True
+
+        if cached_lemma_df is not None:
+            lemma_df = cached_lemma_df
+        else:
+            lemma_df = Counter()
+            for r in rows:
+                lemmas = turn_lemmas.get(r.message_id)
+                if lemmas is None:
+                    lemmas = tuple(_lemmatize_text(r.text))
+                    turn_lemmas[r.message_id] = lemmas
+                lemma_df.update(set(lemmas))
+
+        n_msgs = len(rows)
+        max_df = max(3, int(n_msgs * 0.45))
+        base_bridge_lemmas = frozenset(
+            lem for lem, df in lemma_df.items() if 2 <= df <= max_df
         )
 
         node_index: dict[str, int] = {}
@@ -976,11 +1293,11 @@ class RoutedRetrievalEngine:
 
         edges: list[tuple[int, int]] = []
         weights: list[float] = []
-
         msg_vid: dict[str, int] = {}
         for r in rows:
             msg_vid[r.message_id] = _vid(f"m:{r.message_id}")
 
+        lemma_to_mvs_mut: dict[str, list[int]] = defaultdict(list)
         for r in rows:
             mv = msg_vid[r.message_id]
             parent_id = parent_by_msg.get(r.message_id)
@@ -995,19 +1312,101 @@ class RoutedRetrievalEngine:
             if r.sender_id is not None:
                 edges.append((mv, _vid(f"p:{r.sender_id}")))
                 weights.append(0.9)
-            for lem in sorted(set(turn_lemmas.get(r.message_id, [])) & bridge_lemmas):
-                idf = math.log(1.0 + n_msgs / (1.0 + lemma_df[lem]))
-                edges.append((mv, _vid(f"l:{lem}")))
-                weights.append(max(0.35, min(2.2, idf)))
+            unique_lemmas = sorted(set(turn_lemmas.get(r.message_id, ())))
+            for lem in unique_lemmas:
+                if lem in base_bridge_lemmas:
+                    idf = math.log(1.0 + n_msgs / (1.0 + lemma_df[lem]))
+                    edges.append((mv, _vid(f"l:{lem}")))
+                    weights.append(max(0.35, min(2.2, idf)))
+                else:
+                    lemma_to_mvs_mut[lem].append(mv)
             for tid in sorted(set(threads_by_msg.get(r.message_id, []))):
                 edges.append((mv, _vid(f"t:{tid}")))
                 weights.append(2.5)
 
-        if not edges:
-            return {}
-
         g = ig.Graph(n=len(node_index), edges=edges, directed=False)
-        reset = [0.0] * len(node_index)
+        entry = _BitemporalGraphIndex(
+            graph=g,
+            node_index=node_index,
+            msg_vid=msg_vid,
+            weights=tuple(weights),
+            base_bridge_lemmas=base_bridge_lemmas,
+            lemma_df=lemma_df,
+            lemma_to_msg_vids={lem: tuple(vids) for lem, vids in lemma_to_mvs_mut.items()},
+            n_msgs=n_msgs,
+        )
+        if graph_key is not None:
+            self._graph_cache.put(graph_key, entry)
+        return entry, False
+
+    def _igraph_bitemporal_ppr_ranks(
+        self,
+        *,
+        corpus_id: str,
+        snapshot_id: str,
+        rows: list[_TurnRow],
+        parent_by_msg: dict[str, str],
+        ep_by_msg: dict[str, str],
+        turn_lemmas: dict[str, tuple[str, ...]],
+        cached_lemma_df: Counter[str] | None,
+        query_lemmas: list[str],
+        seed_msg_weights: dict[str, float],
+        participant_id: str | None,
+        top_k: int,
+        turn_key: tuple[Any, ...] | None = None,
+        extra_ids: tuple[str, ...] = (),
+    ) -> tuple[dict[str, int], bool]:
+        """Run Personalized PageRank over the cached heterogeneous bi-temporal igraph."""
+        if not rows:
+            return {}, False
+
+        g_idx, cache_hit = self._get_or_build_bitemporal_graph(
+            corpus_id=corpus_id,
+            snapshot_id=snapshot_id,
+            rows=rows,
+            parent_by_msg=parent_by_msg,
+            ep_by_msg=ep_by_msg,
+            turn_lemmas=turn_lemmas,
+            cached_lemma_df=cached_lemma_df,
+            turn_key=turn_key,
+            extra_ids=extra_ids,
+        )
+        query_lemma_set = set(query_lemmas)
+        extra_q_lemmas = sorted(
+            lem
+            for lem in query_lemma_set
+            if lem not in g_idx.base_bridge_lemmas and lem in g_idx.lemma_to_msg_vids
+        )
+
+        if not extra_q_lemmas:
+            if g_idx.graph.ecount() == 0:
+                return {}, cache_hit
+            g = g_idx.graph
+            node_index = g_idx.node_index
+            weights: list[float] = list(g_idx.weights)
+        else:
+            g = g_idx.graph.copy()
+            node_index = dict(g_idx.node_index)
+            extra_edges: list[tuple[int, int]] = []
+            extra_weights: list[float] = []
+            base_n = g.vcount()
+            g.add_vertices(len(extra_q_lemmas))
+            for offset, lem in enumerate(extra_q_lemmas):
+                lvid = base_n + offset
+                node_index[f"l:{lem}"] = lvid
+                idf = math.log(1.0 + g_idx.n_msgs / (1.0 + g_idx.lemma_df[lem]))
+                w = max(0.35, min(2.2, idf))
+                for mv in g_idx.lemma_to_msg_vids[lem]:
+                    extra_edges.append((mv, lvid))
+                    extra_weights.append(w)
+            if extra_edges:
+                g.add_edges(extra_edges)
+            weights = [*g_idx.weights, *extra_weights]
+            if g.ecount() == 0:
+                return {}, cache_hit
+
+        msg_vid = g_idx.msg_vid
+        reset = [0.0] * g.vcount()
 
         for mid, w in seed_msg_weights.items():
             if mid in msg_vid:
@@ -1021,7 +1420,7 @@ class RoutedRetrievalEngine:
 
         total_reset = sum(reset)
         if total_reset <= 0.0:
-            return {}
+            return {}, cache_hit
         reset = [val / total_reset for val in reset]
 
         ppr_scores = g.personalized_pagerank(
@@ -1039,10 +1438,13 @@ class RoutedRetrievalEngine:
                 scored.append((sc, r))
 
         scored.sort(key=lambda item: (-item[0], item[1].sent_at, item[1].message_id))
-        return {
-            row.message_id: rank
-            for rank, (_sc, row) in enumerate(scored[:top_k], start=1)
-        }
+        return (
+            {
+                row.message_id: rank
+                for rank, (_sc, row) in enumerate(scored[:top_k], start=1)
+            },
+            cache_hit,
+        )
 
     def _select_diverse_with_counterexample(
         self,
