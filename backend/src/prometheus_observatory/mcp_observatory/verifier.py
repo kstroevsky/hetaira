@@ -1004,16 +1004,16 @@ def verify_draft_against_skeleton(
                 # ('🔥Li', '`🔥Li`', '@Li', '🔥 🔥', '🌸 ✨', '_🌸_', '*✨*', '-☆-', '__🔥__',
                 # '🔥Kate', 'Kate🌸', '$$$', ':)))') stay intact as single tokens (R27-1/R27-2!).
                 dn_to_pids: dict[str, set[str]] = {}
-                raw_dn_samples: dict[str, str] = {}
+                raw_dn_to_key: dict[str, str] = {}
                 for p in all_participants:
                     dn_clean = (p.display_name or "").strip()
                     if len(dn_clean) >= 3 and _is_meaningful_display_name(dn_clean):
                         dn_key = dn_clean.casefold()
                         dn_to_pids.setdefault(dn_key, set()).add(p.participant_id)
-                        raw_dn_samples.setdefault(dn_key, dn_clean)
+                        raw_dn_to_key[dn_clean] = dn_key
                 bound_spans: list[tuple[int, int, str, set[str]]] = []
-                for dn_key, dn_raw in sorted(
-                    raw_dn_samples.items(), key=lambda kv: len(kv[1]), reverse=True
+                for dn_raw, dn_key in sorted(
+                    raw_dn_to_key.items(), key=lambda kv: len(kv[0]), reverse=True
                 ):
                     prefix_b = (
                         r"(?<![А-ЯЁа-яёA-Za-z0-9_])"
