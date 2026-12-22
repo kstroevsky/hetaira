@@ -77,6 +77,9 @@ export function EvidenceChain({ microscope }: EvidenceChainProps) {
         items={microscope.counterexamples}
         tone="counter"
       />
+      <p className="hx-cap" style={{ marginTop: '10px' }}>
+        Цепочка L0 → L3 неизменяема (append-only). Вывод нельзя оторвать от исходной ревизии.
+      </p>
     </aside>
   )
 }

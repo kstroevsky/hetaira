@@ -12,7 +12,9 @@ import {
 import type { LinguisticAnnotation, MessageItem } from '../api/types'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
+import { WordReadingStrip } from './linguistics/WordReadingStrip'
 import { MethodTip } from './MethodTip'
+import { ValiditySteps } from './ui/EpistemicMarks'
 
 type LinguisticWorkbenchProps = {
   corpusId: string
@@ -246,6 +248,16 @@ export function LinguisticWorkbench({
           ))}
         </aside>
         <section className="linguistic-analysis-pane">
+          {features?.tokens ? (
+            <WordReadingStrip
+              key={effectiveMessageId}
+              tokens={features.tokens}
+              messageAuthor={selectedMessage?.sender_name}
+              messageExternalId={selectedMessage?.external_id}
+              onOpenSource={() => onOpenEvidence(effectiveMessageId)}
+            />
+          ) : null}
+
           <article className="linguistic-source">
             <header>
               <strong>{selectedMessage?.sender_name}</strong>
@@ -369,6 +381,25 @@ export function LinguisticWorkbench({
               <pre>{JSON.stringify(parser.value, null, 2)}</pre>
             </section>
           ) : null}
+          <ValiditySteps
+            steps={[
+              {
+                label: 'Расчёт',
+                detail: `pymorphy3 и правила отработали (${analysis.run.status})`,
+                state: analysis.run.status === 'completed' ? 'done' : 'provisional',
+              },
+              {
+                label: 'Проверка источника',
+                detail: 'Догадки и выбор омонимов не проверены вручную',
+                state: 'provisional',
+              },
+              {
+                label: 'Научная валидность',
+                detail: 'Доля ошибок разбора в этом корпусе неизвестна',
+                state: 'pending',
+              },
+            ]}
+          />
           <ArtifactDetails value={analysis} />
         </section>
       </div>

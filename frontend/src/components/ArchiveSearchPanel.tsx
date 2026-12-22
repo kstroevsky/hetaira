@@ -143,6 +143,37 @@ export function ArchiveSearchPanel({
       <div className="pane-heading">
         <h2>Поиск по архиву</h2>
         <div className="search-pane-head-actions">
+          <div className="hx-seg" role="group" aria-label="Быстрое переключение режима поиска">
+            <button
+              type="button"
+              aria-pressed={!semanticOpen && filters.mode === 'lexical'}
+              onClick={() => {
+                setSemanticOpen(false)
+                onFiltersChange({ ...filters, mode: 'lexical' })
+              }}
+            >
+              Формы слов
+            </button>
+            <button
+              type="button"
+              aria-pressed={!semanticOpen && filters.mode === 'phrase'}
+              onClick={() => {
+                setSemanticOpen(false)
+                onFiltersChange({ ...filters, mode: 'phrase' })
+              }}
+            >
+              Точная фраза
+            </button>
+            {corpusId ? (
+              <button
+                type="button"
+                aria-pressed={semanticOpen}
+                onClick={() => setSemanticOpen(true)}
+              >
+                По смыслу
+              </button>
+            ) : null}
+          </div>
           {corpusId ? (
             <button
               type="button"
@@ -247,6 +278,13 @@ export function ArchiveSearchPanel({
                           <strong>{hit.sender_name}</strong>
                           <span className="atlas-pill">
                             сходство {Math.round(hit.score * 100)}%
+                          </span>
+                          <span
+                            className="hx-rng"
+                            style={{ width: '56px', height: '8px', flexShrink: 0 }}
+                            aria-hidden="true"
+                          >
+                            <i style={{ left: 0, width: `${Math.max(4, Math.min(100, Math.round(hit.score * 100)))}%` }} />
                           </span>
                           <time>{dateTimeFormatter.format(new Date(hit.sent_at))}</time>
                           {hit.matched_lemmas.length > 0 ? (

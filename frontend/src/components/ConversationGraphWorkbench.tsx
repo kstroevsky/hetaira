@@ -22,6 +22,7 @@ import type {
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
+import { CollapsibleFold, EpistemicMark, ValiditySteps } from './ui/EpistemicMarks'
 
 type ConversationGraphWorkbenchProps = {
   corpusId: string
@@ -85,6 +86,49 @@ function CandidateFeatures({ edge }: { edge: ResponseCandidate }) {
         ))}
       </div>
     </details>
+  )
+}
+
+function GraphModeComparisonTable() {
+  return (
+    <div style={{ overflowX: 'auto', width: '100%' }}>
+      <table className="hx-clean-table" aria-label="Сравнение режимов расчёта графа диалога">
+        <thead>
+          <tr>
+            <th>Что сравниваем</th>
+            <th>Полный граф</th>
+            <th>Потоковый проход (100k+)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Явные ответы</strong> (из источника)</td>
+            <td><EpistemicMark kind="solid" showLabel={true} label="Есть" /></td>
+            <td><EpistemicMark kind="solid" showLabel={true} label="Есть" /></td>
+          </tr>
+          <tr>
+            <td><strong>Согласие, возражение, уточнение</strong></td>
+            <td><EpistemicMark kind="dashed" showLabel={true} label="Есть, на проверку" /></td>
+            <td><EpistemicMark kind="dashed" showLabel={true} label="Есть, на проверку" /></td>
+          </tr>
+          <tr>
+            <td><strong>Догадки о неотмеченных ответах</strong></td>
+            <td><EpistemicMark kind="dashed" showLabel={true} label="Есть, на проверку" /></td>
+            <td><EpistemicMark kind="hollow" showLabel={true} label="Не ищет" /></td>
+          </tr>
+          <tr>
+            <td><strong>Сравнений на одну реплику</strong></td>
+            <td>До 40 предыдущих реплик</td>
+            <td>1 (только явный адресат)</td>
+          </tr>
+          <tr>
+            <td><strong>Размер архива</strong></td>
+            <td>До 10 000 сообщений</td>
+            <td>100 000+ пачками по 2 000</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
   )
 }
 
@@ -187,6 +231,13 @@ export function ConversationGraphWorkbench({
           дискурсивные связи останутся отдельными и будут привязаны к ревизиям сообщений.
         </p>
         <AnalysisPreflight corpusId={corpusId} runType="conversation-graph" includeEncoder />
+        <section className="hx-fig" style={{ width: '100%', maxWidth: '820px', textAlign: 'left' }}>
+          <header>
+            <h2>Полный граф добавляет догадки, потоковый проход снимает предел размера</h2>
+            <p>Оба способа выполняются локально и сохраняют разделение фактов и гипотез.</p>
+          </header>
+          <GraphModeComparisonTable />
+        </section>
         {activeRun ? (
           <section className="graph-run-card" aria-label="Прогресс графового анализа">
             <strong>{activeRun.status}</strong>
@@ -402,6 +453,37 @@ export function ConversationGraphWorkbench({
             <strong>{task.task_key}</strong><span>{task.status} · {Math.round(task.progress * 100)}%</span>
             {task.error ? <small>{task.error}</small> : null}
           </article>)}
+        </div>
+      </section>
+      <section className="graph-section">
+        <CollapsibleFold
+          title="Полный граф vs потоковый проход (100k+)"
+          takeaway="Сравнение возможностей и пределов двух режимов расчёта"
+        >
+          <GraphModeComparisonTable />
+        </CollapsibleFold>
+        <div style={{ marginTop: '14px' }}>
+          <ValiditySteps
+            steps={[
+              {
+                label: 'Расчёт',
+                detail: `Явные ответы и правила дискурса построены (${run.status})`,
+                state: run.status === 'completed' ? 'done' : 'provisional',
+              },
+              {
+                label: 'Проверка источника',
+                detail: 'Кандидаты и дискурсивные связи предварительные — требуют ручной проверки',
+                state: 'provisional',
+              },
+              {
+                label: 'Научная валидность',
+                detail: graphReference?.status === 'frozen'
+                  ? 'Эталон заморожен'
+                  : 'Эталонный набор ответов ещё не заморожен',
+                state: graphReference?.status === 'frozen' ? 'done' : 'pending',
+              },
+            ]}
+          />
         </div>
       </section>
       <ArtifactDetails value={graphQuery.data} />
