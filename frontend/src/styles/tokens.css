@@ -78,6 +78,10 @@
   /* Legacy CSS variable mappings (keeps all existing components harmonized) */
   --navy: var(--rail);
   --navy-active: var(--wash);
+  --navy-950: var(--rail);
+  --navy-900: var(--sunk-2);
+  --navy-800: var(--line-2);
+  --navy-700: var(--accent-2);
   --slate-50: var(--sunk);
   --slate-100: var(--sunk-2);
   --slate-200: var(--line);
@@ -86,11 +90,16 @@
   --slate-600: var(--ink-2);
   --slate-700: var(--ink-2);
   --slate-900: var(--ink);
+  --surface-bg: var(--paper);
+  --teal: var(--accent);
+  --cyan: var(--accent-2);
   --blue: var(--accent);
   --blue-soft: var(--wash);
+  --violet: var(--past);
   --amber: var(--warn);
   --green: var(--ok);
   --green-soft: var(--ok-w);
+  --red: var(--err);
   --surface-tint: var(--paper);
 }
 
