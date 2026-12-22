@@ -78,12 +78,17 @@ import { NetworkSequenceWorkbench } from './components/NetworkSequenceWorkbench'
 import { StatisticalSynthesisWorkbench } from './components/StatisticalSynthesisWorkbench'
 import { ExperimentalDynamicsWorkbench } from './components/ExperimentalDynamicsWorkbench'
 import { InteractionDynamicsWorkbench } from './components/InteractionDynamicsWorkbench'
+import { EvidenceBasketTray } from './components/EvidenceBasketTray'
+import { MobileNavigation } from './components/MobileNavigation'
 import { ObservatoryOverview } from './components/ObservatoryOverview'
 import { RunStrip } from './components/RunStrip'
 import { ScopeBar } from './components/ScopeBar'
 import { type NavigationMode, Sidebar } from './components/Sidebar'
 import { Topbar } from './components/Topbar'
+import { HetairaLogo } from './components/ui/HetairaLogo'
 import { selectDefaultCorpus } from './corpusSelection'
+import { useIsMobile } from './hooks/useIsMobile'
+import { useTheme } from './hooks/useTheme'
 
 const NAV_MODE_STORAGE_KEY = 'hetaira.navMode'
 const PILOT_ONLY_NAVS = new Set(['Обзор', 'Участники', 'Отношения', 'Идеи и споры'])
@@ -271,6 +276,8 @@ export default function App() {
 
 function AppWorkspace() {
   const queryClient = useQueryClient()
+  const { theme, toggleTheme } = useTheme()
+  const isMobile = useIsMobile()
   const initialDeepLinkRef = useRef<SourceDeepLink | null | undefined>(undefined)
   if (initialDeepLinkRef.current === undefined) {
     initialDeepLinkRef.current = readSourceDeepLinkFromLocation()
@@ -1083,7 +1090,9 @@ function AppWorkspace() {
   if (corporaQuery.isLoading || workspaceQuery.isLoading || !workspaceQuery.data) {
     return (
       <div className="loading-screen">
-        <div className="loading-mark">P</div>
+        <div className="loading-mark">
+          <HetairaLogo size={32} />
+        </div>
         <p>Открываем обсерваторию…</p>
       </div>
     )
@@ -1366,107 +1375,115 @@ function AppWorkspace() {
     )
   }
 
+  const corpusBasketItems = evidenceBasket.filter((item) => item.corpus_id === corpus.id)
+
+  const handleToggleNavMode = () => {
+    setOriginScope(null)
+    const nextMode: NavigationMode = navMode === 'pilot' ? 'legacy' : 'pilot'
+    setNavMode(nextMode)
+    writeSavedNavMode(nextMode)
+    if (nextMode === 'legacy' && PILOT_ONLY_NAVS.has(activeNav)) {
+      setActiveNav('Корпусы')
+      stripInvestigationViewParamsInPlace()
+    } else if (
+      nextMode === 'pilot' &&
+      activeNav === 'Корпусы' &&
+      !searchActive &&
+      !activeSourceLink
+    ) {
+      setActiveNav('Обзор')
+      writeInvestigationViewToHistory(
+        {
+          view: 'group',
+          corpus: corpus.id,
+          scopeSnapshot: validatedScopeSnapshotId,
+          lens: selectedLens,
+        },
+        true,
+      )
+    }
+  }
+
+  const handleNavChange = (nextNav: string) => {
+    setOriginScope(null)
+    setActiveNav(nextNav)
+    if (nextNav !== 'Корпусы') {
+      setSearchActive(false)
+      setFiltersOpen(false)
+    }
+    if (nextNav === 'Участники') {
+      setActiveSourceLink(null)
+      writeInvestigationViewToHistory(
+        {
+          view: 'people',
+          corpus: corpus.id,
+          scopeSnapshot: validatedScopeSnapshotId,
+          subject: selectedPeopleSubjectId,
+          lens: selectedLens,
+        },
+        false,
+      )
+    } else if (nextNav === 'Отношения') {
+      setActiveSourceLink(null)
+      writeInvestigationViewToHistory(
+        {
+          view: 'relationships',
+          corpus: corpus.id,
+          scopeSnapshot: validatedScopeSnapshotId,
+          pair: selectedPairKey,
+          topic: selectedPairTopic,
+          lens: selectedLens,
+        },
+        false,
+      )
+    } else if (nextNav === 'Идеи и споры') {
+      setActiveSourceLink(null)
+      writeInvestigationViewToHistory(
+        {
+          view: 'ideas',
+          corpus: corpus.id,
+          scopeSnapshot: validatedScopeSnapshotId,
+          idea: selectedIdeaKey,
+          version: selectedIdeaVersion,
+          lens: selectedLens,
+        },
+        false,
+      )
+    } else if (nextNav === 'Исследования') {
+      setActiveSourceLink(null)
+      writeInvestigationViewToHistory(
+        {
+          view: 'investigations',
+          corpus: corpus.id,
+          investigation: selectedInvestigationId,
+        },
+        false,
+      )
+    } else if (nextNav === 'Обзор') {
+      setActiveSourceLink(null)
+      writeInvestigationViewToHistory(
+        {
+          view: 'group',
+          corpus: corpus.id,
+          scopeSnapshot: validatedScopeSnapshotId,
+          lens: selectedLens,
+        },
+        false,
+      )
+    } else {
+      stripInvestigationViewParamsInPlace()
+    }
+  }
+
   return (
     <div className="app-shell">
       <Sidebar
         active={activeNav}
         navMode={navMode}
-        onToggleNavMode={() => {
-          setOriginScope(null)
-          const nextMode: NavigationMode = navMode === 'pilot' ? 'legacy' : 'pilot'
-          setNavMode(nextMode)
-          writeSavedNavMode(nextMode)
-          if (nextMode === 'legacy' && PILOT_ONLY_NAVS.has(activeNav)) {
-            setActiveNav('Корпусы')
-            stripInvestigationViewParamsInPlace()
-          } else if (
-            nextMode === 'pilot' &&
-            activeNav === 'Корпусы' &&
-            !searchActive &&
-            !activeSourceLink
-          ) {
-            setActiveNav('Обзор')
-            writeInvestigationViewToHistory(
-              {
-                view: 'group',
-                corpus: corpus.id,
-                scopeSnapshot: validatedScopeSnapshotId,
-                lens: selectedLens,
-              },
-              true,
-            )
-          }
-        }}
-        onChange={(nextNav) => {
-          setOriginScope(null)
-          setActiveNav(nextNav)
-          if (nextNav !== 'Корпусы') {
-            setSearchActive(false)
-            setFiltersOpen(false)
-          }
-          if (nextNav === 'Участники') {
-            setActiveSourceLink(null)
-            writeInvestigationViewToHistory(
-              {
-                view: 'people',
-                corpus: corpus.id,
-                scopeSnapshot: validatedScopeSnapshotId,
-                subject: selectedPeopleSubjectId,
-                lens: selectedLens,
-              },
-              false,
-            )
-          } else if (nextNav === 'Отношения') {
-            setActiveSourceLink(null)
-            writeInvestigationViewToHistory(
-              {
-                view: 'relationships',
-                corpus: corpus.id,
-                scopeSnapshot: validatedScopeSnapshotId,
-                pair: selectedPairKey,
-                topic: selectedPairTopic,
-                lens: selectedLens,
-              },
-              false,
-            )
-          } else if (nextNav === 'Идеи и споры') {
-            setActiveSourceLink(null)
-            writeInvestigationViewToHistory(
-              {
-                view: 'ideas',
-                corpus: corpus.id,
-                scopeSnapshot: validatedScopeSnapshotId,
-                idea: selectedIdeaKey,
-                version: selectedIdeaVersion,
-                lens: selectedLens,
-              },
-              false,
-            )
-          } else if (nextNav === 'Исследования') {
-            setActiveSourceLink(null)
-            writeInvestigationViewToHistory(
-              {
-                view: 'investigations',
-                corpus: corpus.id,
-                investigation: selectedInvestigationId,
-              },
-              false,
-            )
-          } else if (nextNav === 'Обзор') {
-            setActiveSourceLink(null)
-            writeInvestigationViewToHistory(
-              {
-                view: 'group',
-                corpus: corpus.id,
-                scopeSnapshot: validatedScopeSnapshotId,
-                lens: selectedLens,
-              },
-              false,
-            )
-          } else {
-            stripInvestigationViewParamsInPlace()
-          }
-        }}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onToggleNavMode={handleToggleNavMode}
+        onChange={handleNavChange}
       />
       <div className="app-main">
         <Topbar
@@ -1658,7 +1675,8 @@ function AppWorkspace() {
                 ? { label: originScope.label, onReturn: handleReturnToOrigin }
                 : null
             }
-            basketCount={evidenceBasket.filter((item) => item.corpus_id === corpus.id).length}
+            basketCount={corpusBasketItems.length}
+            hideBasketActions={true}
             onOpenComposer={() => setComposerOpen(true)}
             onOpenThreadComposer={() => setThreadComposerOpen(true)}
           />
@@ -2145,11 +2163,27 @@ function AppWorkspace() {
             {microscope ? <EvidenceChain microscope={microscope} /> : <aside className="evidence-pane" aria-label="Цепочка доказательств" />}
           </main>
         )}
+        <EvidenceBasketTray
+          items={corpusBasketItems}
+          onOpenComposer={() => setComposerOpen(true)}
+          onOpenThreadComposer={() => setThreadComposerOpen(true)}
+        />
         <RunStrip
           run={workspaceQuery.data.run}
           messageCount={workspaceQuery.data.overview.message_count}
+          manifestHash={workspaceQuery.data.overview.snapshot_manifest_hash}
         />
       </div>
+      {isMobile ? (
+        <MobileNavigation
+          active={activeNav}
+          navMode={navMode}
+          theme={theme}
+          onNavigate={handleNavChange}
+          onToggleTheme={toggleTheme}
+          onToggleNavMode={handleToggleNavMode}
+        />
+      ) : null}
       <ImportDialog
         key={`import-${corpus.id}`}
         open={importOpen}

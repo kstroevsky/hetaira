@@ -1,0 +1,190 @@
+/* Hetaira Observatory Design System Tokens (Light & Dark Themes)
+ * Unified epistemic mark grammar:
+ * - Solid fill  = observed
+ * - Hollow      = observed absence
+ * - Hatching    = unknown / missing / unmeasured
+ * - Dashed      = unconfirmed / provisional / guessed
+ */
+
+:root,
+:root[data-theme='light'] {
+  color-scheme: light;
+  --paper: #fbfcfc;
+  --rail: #eef2f2;
+  --surface: #ffffff;
+  --sunk: #f1f4f4;
+  --sunk-2: #e6ebeb;
+  --hover: #e2e8e8;
+  --hole: #ffffff;
+  --ink: #15232b;
+  --ink-2: #3f4f59;
+  --ink-3: #586771;
+  --line: #d8dfe1;
+  --line-2: #aebac0;
+  --ctl: #75848d;
+  --accent: #0a6a72;
+  --accent-2: #07525a;
+  --wash: #e0f0ef;
+  --wash-2: #c3e1e0;
+  --early: #7b8a94;
+  --late: #0a6a72;
+  --mute: #c4cdd1;
+  --pro: #2660b4;
+  --pro-w: #e6eefa;
+  --con: #a64504;
+  --con-w: #fdeee2;
+  --clar: #5c6b75;
+  --warn: #754700;
+  --warn-w: #fff4d8;
+  --warn-l: #dfa93c;
+  --demo-2: #fbe6b4;
+  --err: #9f1f18;
+  --err-w: #fdeceb;
+  --err-l: #dc8b85;
+  --err-h: #7f1711;
+  --past: #523d7c;
+  --past-w: #efeaf7;
+  --past-l: #a897cc;
+  --ok: #1d6b43;
+  --ok-w: #e3f3ea;
+  --on: #ffffff;
+  --on-ink: #ffffff;
+  --tray: #15232b;
+  --tray-2: #2b3b45;
+  --tray-l: #8b9aa3;
+  --hit: #ffe7a3;
+  --deep: #15232b;
+  --lem: #6cc3c4;
+  --lem-2: #c3ced3;
+  --on-early: #15232b;
+  --lay-2: #e9f4f3;
+  --lay-1: #f3f6f6;
+  --sh: rgb(21 35 43 / 0.14);
+  --sh-2: rgb(21 35 43 / 0.18);
+  --sh-3: rgb(21 35 43 / 0.32);
+  --scrim: rgb(21 35 43 / 0.5);
+
+  --hatch: repeating-linear-gradient(135deg, var(--ink-3) 0 1.5px, var(--hole) 1.5px 4.5px);
+  --hatch-soft: repeating-linear-gradient(135deg, var(--line-2) 0 1px, transparent 1px 6px);
+  --sans: 'Golos Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --serif: 'Literata', Georgia, 'Times New Roman', serif;
+  --mono: 'IBM Plex Mono', ui-monospace, Menlo, monospace;
+
+  /* Layout metrics */
+  --sidebar-width: 232px;
+  --topbar-height: 60px;
+  --footer-height: 36px;
+
+  /* Legacy CSS variable mappings (keeps all existing components harmonized) */
+  --navy: var(--rail);
+  --navy-active: var(--wash);
+  --slate-50: var(--sunk);
+  --slate-100: var(--sunk-2);
+  --slate-200: var(--line);
+  --slate-300: var(--line-2);
+  --slate-500: var(--ink-3);
+  --slate-600: var(--ink-2);
+  --slate-700: var(--ink-2);
+  --slate-900: var(--ink);
+  --blue: var(--accent);
+  --blue-soft: var(--wash);
+  --amber: var(--warn);
+  --green: var(--ok);
+  --green-soft: var(--ok-w);
+  --surface-tint: var(--paper);
+}
+
+@media screen {
+  :root[data-theme='dark'] {
+    color-scheme: dark;
+    --paper: #111b21;
+    --rail: #0c1419;
+    --surface: #18242b;
+    --sunk: #1f2d35;
+    --sunk-2: #293943;
+    --hover: #1b2830;
+    --hole: #111b21;
+    --ink: #e4ecee;
+    --ink-2: #bac7cd;
+    --ink-3: #9badb6;
+    --line: #2e3f49;
+    --line-2: #50636e;
+    --ctl: #7d909a;
+    --accent: #3fa9ab;
+    --accent-2: #83d6d5;
+    --wash: #15343a;
+    --wash-2: #1f5056;
+    --early: #667883;
+    --late: #3fa9ab;
+    --mute: #3f515b;
+    --pro: #639af0;
+    --pro-w: #182a44;
+    --con: #e07f42;
+    --con-w: #38231a;
+    --clar: #b9c6cc;
+    --warn: #f2c66d;
+    --warn-w: #362b12;
+    --warn-l: #8d6d27;
+    --demo-2: #463815;
+    --err: #f79f97;
+    --err-w: #43201f;
+    --err-l: #94504b;
+    --err-h: #ffb9b3;
+    --past: #c6b5ef;
+    --past-w: #2c2544;
+    --past-l: #6f5f9e;
+    --ok: #84d3a6;
+    --ok-w: #173629;
+    --on: #08191c;
+    --on-ink: #111b21;
+    --tray: #2b3c46;
+    --tray-2: #3a4d58;
+    --tray-l: #8b9aa3;
+    --hit: #5f4c12;
+    --deep: #080d10;
+    --lem: #6cc3c4;
+    --lem-2: #c3ced3;
+    --on-early: #ffffff;
+    --lay-2: #15303a;
+    --lay-1: #1d2a32;
+    --sh: rgb(0 0 0 / 0.5);
+    --sh-2: rgb(0 0 0 / 0.55);
+    --sh-3: rgb(0 0 0 / 0.7);
+    --scrim: rgb(3 8 11 / 0.68);
+  }
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 14.5px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+code,
+pre,
+.mono,
+.run-id-chip {
+  font-family: var(--mono);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.serif,
+.hx-quote-text {
+  font-family: var(--serif);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}

@@ -29,6 +29,7 @@ type ScopeBarProps = {
   basketCount: number
   onOpenComposer: () => void
   onOpenThreadComposer: () => void
+  hideBasketActions?: boolean
 }
 
 export function ScopeBar({
@@ -49,6 +50,7 @@ export function ScopeBar({
   basketCount,
   onOpenComposer,
   onOpenThreadComposer,
+  hideBasketActions = false,
 }: ScopeBarProps) {
   const activeSnapObj =
     snapshots.find((s) => s.id === effectiveSnapshotId) ??
@@ -182,7 +184,7 @@ export function ScopeBar({
         ) : null}
       </div>
 
-      {basketCount > 0 ? (
+      {!hideBasketActions && basketCount > 0 ? (
         <div className="basket-strip-actions">
           <button type="button" className="basket-strip-btn" onClick={onOpenComposer}>
             Корзина доказательств ({basketCount}) · Собрать исследование

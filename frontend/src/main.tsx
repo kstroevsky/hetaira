@@ -3,7 +3,13 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import App from './App'
+import './styles/fonts.css'
+import './styles/tokens.css'
 import './styles.css'
+import './styles/primitives.css'
+import './styles/shell.css'
+import './styles/visualizations.css'
+import './styles/legacy-bridge.css'
 
 const queryClient = new QueryClient({
   defaultOptions: {
