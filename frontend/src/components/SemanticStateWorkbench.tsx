@@ -1,11 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, Play } from 'lucide-react'
+import { Play } from 'lucide-react'
 import { useState } from 'react'
 
 import { buildSemanticState, fetchSemanticState } from '../api/client'
 import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
+import { InteractiveHeatmapGrid } from './charts/D3ScientificCharts'
+import { GhostPreviewSvg, MethodPageHeader } from './charts/MethodChrome'
 import { MethodTip } from './MethodTip'
 
 export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
@@ -116,18 +118,130 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
     </button>
     {build.error ? <strong className="annotation-error">{String(build.error)}</strong> : null}
   </div>
-  if (state.error && !state.data) return (
-    <main className="state-empty" aria-label="Семантика и состояния"><Activity /><h1>Динамические модели ещё не рассчитаны</h1>
-      {buildControls}</main>
-  )
+  if (state.error && !state.data)
+    return (
+      <main className="state-empty hx-method-page" aria-label="Семантика и состояния">
+        <div className="hx-ghost-empty">
+          <div className="hx-ghost-empty-copy">
+            <h1>Динамические модели ещё не рассчитаны</h1>
+            <p>
+              Построит конкурирующие тематические модели (NMF и LDA), проверит сдвиги слов между
+              месяцами и оценит точки изменения с сохранением пустых месяцев.
+            </p>
+            {buildControls}
+          </div>
+          <figure className="hx-ghost-empty-preview">
+            <GhostPreviewSvg kind="states" />
+            <figcaption>Конкурирующие темы и скрытые состояния по календарным месяцам.</figcaption>
+          </figure>
+        </div>
+      </main>
+    )
   if (!state.data) return <main className="state-empty">Загружаем модели…</main>
   const data = state.data
   const topicReliability = data.topic_challengers.reliability
   const changeInference = data.change_points.search_aware_inference
   const stateReliability = data.conversation_states.reliability
-  return <main className="state-workbench" aria-label="Семантика и состояния">
-    <header><div><span>PROVISIONAL · MULTI-METHOD</span><h1>Семантика и состояния</h1><p>{data.guardrail}</p><small>Зависимость: {data.resolved_dependencies?.representation ?? 'legacy_unresolved'}</small>{data.temporal_scope ? <small> · Временной режим: {data.temporal_scope.mode}{data.temporal_scope.prediction_time ? ` @ ${data.temporal_scope.prediction_time}` : ''}</small> : null}</div>{buildControls}</header>
-    <section className="state-grid">
+
+  // Build calendar months (including calendar gaps as null!) and NMF / LDA heatmaps
+  const calendarMonths =
+    data.change_points.calendar_timeline && data.change_points.calendar_timeline.length > 0
+      ? data.change_points.calendar_timeline.map((item) => ({
+          month: item.month,
+          isGap: item.status === 'calendar_gap',
+        }))
+      : Array.from(
+          new Set(
+            Object.values(data.topic_challengers.models).flatMap((m) =>
+              (m.topics ?? []).flatMap((t) => t.trajectory.map((pt) => pt.month)),
+            ),
+          ),
+        )
+          .sort()
+          .map((month) => ({ month, isGap: false }))
+
+  const buildTopicMatrix = (modelKey: string) => {
+    const model = data.topic_challengers.models[modelKey]
+    if (!model?.topics?.length || calendarMonths.length === 0) return null
+    const rows = model.topics.slice(0, 8).map((t) => t.terms.slice(0, 4).join(', '))
+    const values = model.topics.slice(0, 8).map((t) => {
+      const byMonth = new Map(t.trajectory.map((pt) => [pt.month, Math.round(pt.share * 100)]))
+      return calendarMonths.map((cm) => (cm.isGap ? null : (byMonth.get(cm.month) ?? 0)))
+    })
+    return { rows, cols: calendarMonths.map((cm) => cm.month.slice(2)), values }
+  }
+
+  const nmfMat = buildTopicMatrix('nmf')
+  const ldaMat = buildTopicMatrix('lda')
+
+  return (
+    <main className="state-workbench hx-method-page" aria-label="Семантика и состояния">
+      <MethodPageHeader
+        title="Семантика и состояния"
+        lead="Меняется ли то, о чём говорят. Темы, сдвиги и скрытые состояния — конкурирующие описания, которые должен проверить человек."
+        statusBadge={
+          <span className="hx-chip">
+            {data.resolved_dependencies?.representation ?? 'legacy_unresolved'}
+            {data.temporal_scope ? ` · ${data.temporal_scope.mode}` : ''}
+          </span>
+        }
+      />
+      <div className="hx-method-body">
+        <p className="hx-cap" style={{ margin: 0 }}>
+          Зависимость: {data.resolved_dependencies?.representation ?? 'legacy_unresolved'}
+          {data.temporal_scope
+            ? ` · Временной режим: ${data.temporal_scope.mode}${data.temporal_scope.prediction_time ? ` @ ${data.temporal_scope.prediction_time}` : ''}`
+            : ''}
+        </p>
+
+        {nmfMat || ldaMat ? (
+          <section className="hx-fig" aria-label="Сравнение тематических моделей NMF и LDA">
+            <header className="hx-fig-head">
+              <h3>
+                Две модели делят архив на темы по-разному (ARI:{' '}
+                {data.topic_challengers.agreement?.adjusted_rand_index.toFixed(3) ?? '—'})
+              </h3>
+              <p className="hx-fig-sub">
+                Доля темы в месяце (%). Штриховка — пустые календарные месяцы без сообщений.
+              </p>
+            </header>
+            <div className="hx-people-grid-2">
+              {nmfMat ? (
+                <div className="hx-people-col">
+                  <h4 style={{ margin: 0, fontSize: '15px' }}>Модель NMF</h4>
+                  <InteractiveHeatmapGrid
+                    rows={nmfMat.rows}
+                    cols={nmfMat.cols}
+                    values={nmfMat.values}
+                    tone="accent"
+                    formatCell={(v) => `${v}%`}
+                    ariaLabel="Матрица долей тем NMF по месяцам"
+                  />
+                </div>
+              ) : null}
+              {ldaMat ? (
+                <div className="hx-people-col">
+                  <h4 style={{ margin: 0, fontSize: '15px' }}>Модель LDA</h4>
+                  <InteractiveHeatmapGrid
+                    rows={ldaMat.rows}
+                    cols={ldaMat.cols}
+                    values={ldaMat.values}
+                    tone="pro"
+                    formatCell={(v) => `${v}%`}
+                    ariaLabel="Матрица долей тем LDA по месяцам"
+                  />
+                </div>
+              ) : null}
+            </div>
+          </section>
+        ) : null}
+
+        <details className="hx-kit-details">
+          <summary>Параметры пересчёта моделей</summary>
+          <div style={{ paddingTop: '12px' }}>{buildControls}</div>
+        </details>
+
+        <section className="state-grid">
       <article><h2 className="method-heading">Тематические challengers <MethodTip tip="topicChallengers" /></h2>{Object.entries(data.topic_challengers.models).map(([name, model]) => <div key={name}><strong>{name.toUpperCase()}</strong><span>{model.status} · {model.topic_count ?? model.reason}</span></div>)}
         <p>ARI: {data.topic_challengers.agreement?.adjusted_rand_index.toFixed(3) ?? '—'} · disagreement = uncertainty</p>
         {topicReliability ? <>
@@ -212,6 +326,9 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
         <pre>{JSON.stringify({ features: data.conversation_states.features, transition_matrix: data.conversation_states.transition_matrix, state_means_standardized: data.conversation_states.state_means_standardized, fit_eligibility: data.conversation_states.fit_eligibility, reliability: data.conversation_states.reliability }, null, 2)}</pre>
       </article>
     </section>
+    <p className="hx-cap">{data.guardrail}</p>
     <ArtifactDetails value={data} />
+    </div>
   </main>
+  )
 }

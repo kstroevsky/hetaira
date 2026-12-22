@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react'
 import { createStanceTrajectoryRun, fetchStanceTrajectories } from '../api/client'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
+import { GhostPreviewSvg, MethodPageHeader } from './charts/MethodChrome'
 import { CollectionPagination } from './CollectionPagination'
 import { usePagedItems } from './pagedCollection'
 import { MethodTip } from './MethodTip'
@@ -69,59 +70,98 @@ export function StanceTrajectoryWorkbench({
 
   if (stanceQuery.error || !stanceQuery.data) {
     return (
-      <main className="stance-workbench stance-empty">
-        <header>
-          <div>
-            <span>DOM-02 · TARGET-AWARE STANCE</span>
+      <main className="stance-workbench stance-empty hx-method-page">
+        <div className="hx-ghost-empty">
+          <div className="hx-ghost-empty-copy">
             <h1>Позиции и agreement trajectories</h1>
             <p>
-              Запуска ещё нет. Временное окно agreement намеренно не имеет значения по
-              умолчанию: его можно задать как отдельную спецификацию или оставить unavailable.
+              Запуска ещё нет. Временное окно agreement намеренно не имеет значения по умолчанию: его
+              можно задать как отдельную спецификацию или оставить unavailable.
             </p>
+            <div className="stance-build-controls">
+              <label>
+                Max observation gap, seconds (optional)
+                <input
+                  inputMode="numeric"
+                  min="0"
+                  onChange={(event) => setTimeSupport(event.target.value)}
+                  placeholder="undeclared"
+                  type="number"
+                  value={timeSupport}
+                />
+              </label>
+              <button
+                className="primary-btn"
+                disabled={createMutation.isPending}
+                onClick={() => createMutation.mutate()}
+                type="button"
+              >
+                {createMutation.isPending ? 'Строим…' : 'Построить trajectories'}
+              </button>
+            </div>
+            {createMutation.error ? <p>{String(createMutation.error)}</p> : null}
           </div>
-          <MethodTip tip="stanceTrajectories" />
-        </header>
-        <AnalysisPreflight corpusId={corpusId} runType="stance-trajectories" />
-        <div className="stance-build-controls">
-          <label>
-            Max observation gap, seconds (optional)
-            <input
-              inputMode="numeric"
-              min="0"
-              onChange={(event) => setTimeSupport(event.target.value)}
-              placeholder="undeclared"
-              type="number"
-              value={timeSupport}
-            />
-          </label>
-          <button
-            disabled={createMutation.isPending}
-            onClick={() => createMutation.mutate()}
-            type="button"
-          >
-            {createMutation.isPending ? 'Строим…' : 'Построить trajectories'}
-          </button>
+          <figure className="hx-ghost-empty-preview">
+            <GhostPreviewSvg kind="stances" />
+            <figcaption>Точка — высказанная позиция. Пустое место — о цели не говорили.</figcaption>
+          </figure>
         </div>
-        {createMutation.error ? <p>{String(createMutation.error)}</p> : null}
+        <div className="hx-method-body">
+          <AnalysisPreflight corpusId={corpusId} runType="stance-trajectories" />
+        </div>
       </main>
     )
   }
 
   const artifact = stanceQuery.data
   const validityReasons = artifact.validity_report.unavailable_reasons ?? []
+  const miss = artifact.agreement_graph.missingness
   return (
-    <main className="stance-workbench">
-      <header>
-        <div>
-          <span>DOM-02 · {artifact.analysis_version}</span>
-          <h1>Позиции и agreement trajectories</h1>
-          <p>
-            Только наблюдаемые позиции по точным target versions. Пропуски остаются пропусками;
-            отсутствие наблюдения не превращается в neutral и не переносится вперёд во времени.
-          </p>
-        </div>
-        <MethodTip tip="stanceTrajectories" />
-      </header>
+    <main className="stance-workbench hx-method-page">
+      <MethodPageHeader
+        title="Позиции и agreement trajectories"
+        lead="Только наблюдаемые позиции по точным target versions. Пропуски остаются пропусками; отсутствие наблюдения не превращается в neutral и не переносится вперёд во времени."
+        statusBadge={<span className="hx-chip">DOM-02 · {artifact.analysis_version}</span>}
+        actions={<MethodTip tip="stanceTrajectories" />}
+      />
+
+      <div className="hx-method-body" style={{ paddingBottom: 0 }}>
+        <section className="hx-fig" aria-label="Сводка наблюдений позиций и пропусков">
+          <header className="hx-fig-head">
+            <h3>
+              Наблюдаемых позиций: {miss.eligible_stance_observations}, спорных или неразрешённых:{' '}
+              {miss.unresolved_or_disputed_stance_observations}
+            </h3>
+            <p className="hx-fig-sub">
+              Перенос последней позиции вперёд запрещён ({artifact.state_specification.carry_forward_policy}).
+            </p>
+          </header>
+          <div className="hx-align-isotype-rows">
+            {(
+              [
+                ['Пригодные позиции', miss.eligible_stance_observations, 'accent'],
+                ['Спорные / ABSTAIN', miss.unresolved_or_disputed_stance_observations, 'hollow'],
+                ['Без знака (unsigned)', miss.observed_unsigned_position_observations ?? 0, 'ink'],
+                ['Пары с общей целью', miss.shared_target_candidate_pairs, 'pro'],
+              ] as const
+            ).map(([label, count, tone]) => (
+              <div className="hx-align-iso-row" key={label}>
+                <span className="hx-align-iso-lbl">{label}</span>
+                <span className="hx-units sm" aria-hidden="true">
+                  {count > 0 ? (
+                    Array.from({ length: Math.min(count, 28) }).map((_, i) => (
+                      <i key={i} className={`hx-u-${tone}`} />
+                    ))
+                  ) : (
+                    <span className="hx-align-iso-none">нет</span>
+                  )}
+                </span>
+                <b className="hx-num">{count}</b>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
 
       <section className="stance-contract" aria-label="Stance contract">
         <strong>Evidence boundary</strong>

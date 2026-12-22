@@ -1,12 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Play } from 'lucide-react'
-import { useCallback } from 'react'
 
 import { buildExperimentalDynamics, fetchExperimentalDynamics } from '../api/client'
 import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
-import { EChartCanvas, type ChartThemeTokens } from './charts/EChartCanvas'
+import { MultiSeriesLineChart } from './charts/D3ScientificCharts'
 import { GhostPreviewSvg, MethodPageHeader } from './charts/MethodChrome'
 import { MethodTip } from './MethodTip'
 
@@ -25,55 +24,6 @@ export function ExperimentalDynamicsWorkbench({ corpusId }: { corpusId: string }
   })
 
   const trajectory = query.data?.linguistic_affect_dynamics.monthly_trajectory ?? []
-  const buildAffectOption = useCallback(
-    (t: ChartThemeTokens) => ({
-      backgroundColor: 'transparent',
-      tooltip: {
-        trigger: 'axis',
-        backgroundColor: t.surface,
-        borderColor: t.line2,
-        textStyle: { color: t.ink, fontSize: 13 },
-      },
-      legend: {
-        top: 0,
-        right: 0,
-        textStyle: { color: t.ink2, fontSize: 12 },
-      },
-      grid: { left: 48, right: 16, top: 32, bottom: 28 },
-      xAxis: {
-        type: 'category',
-        data: trajectory.map((item) => String(item.month)),
-        axisLine: { lineStyle: { color: t.line2 } },
-        axisLabel: { color: t.ink3, fontSize: 11.5 },
-      },
-      yAxis: {
-        type: 'value',
-        splitLine: { lineStyle: { color: t.line } },
-        axisLabel: { color: t.ink3, fontSize: 11.5 },
-      },
-      series: [
-        {
-          name: 'Валентность (valence)',
-          type: 'line',
-          smooth: false,
-          symbolSize: 7,
-          itemStyle: { color: t.accent },
-          lineStyle: { color: t.accent, width: 2.5 },
-          data: trajectory.map((item) => Number(item.valence)),
-        },
-        {
-          name: 'Возбуждение (arousal)',
-          type: 'line',
-          smooth: false,
-          symbolSize: 6,
-          itemStyle: { color: t.con },
-          lineStyle: { color: t.con, width: 2, type: 'dashed' },
-          data: trajectory.map((item) => Number(item.arousal)),
-        },
-      ],
-    }),
-    [trajectory],
-  )
 
   if (query.error && !query.data)
     return (
@@ -135,9 +85,23 @@ export function ExperimentalDynamicsWorkbench({ corpusId }: { corpusId: string }
               </h3>
               <p className="hx-fig-sub">{data.linguistic_affect_dynamics.interpretation}</p>
             </header>
-            <EChartCanvas
-              buildOption={buildAffectOption}
-              height={230}
+            <MultiSeriesLineChart
+              labels={trajectory.map((item) => String(item.month))}
+              series={[
+                {
+                  id: 'valence',
+                  label: 'Валентность (valence)',
+                  tone: 'accent',
+                  values: trajectory.map((item) => Number(item.valence)),
+                },
+                {
+                  id: 'arousal',
+                  label: 'Возбуждение (arousal)',
+                  tone: 'con',
+                  dashed: true,
+                  values: trajectory.map((item) => Number(item.arousal)),
+                },
+              ]}
               ariaLabel="Интерактивный график валентности и возбуждения по месяцам"
             />
           </section>

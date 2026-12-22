@@ -1,5 +1,5 @@
-import { max } from 'd3-array'
-import { scaleLinear } from 'd3-scale'
+import { max, min } from 'd3-array'
+import { scaleLinear, scalePoint } from 'd3-scale'
 import { area, curveStepAfter, line } from 'd3-shape'
 import { useMemo, useState } from 'react'
 
@@ -450,6 +450,208 @@ export function InteractiveHeatmapGrid({
               : hoverCell.v}
         </div>
       ) : null}
+    </div>
+  )
+}
+
+export type LineSeriesDef = {
+  id: string
+  label: string
+  tone: 'accent' | 'con' | 'pro' | 'ink'
+  dashed?: boolean
+  values: number[]
+}
+
+/**
+ * Interactive Multi-Series Line Trajectory Chart built with d3-scale (scalePoint + scaleLinear) & d3-shape (line).
+ * Pure SVG + CSS design tokens -> instant Dark/Light reactivity, crosshair hover strip, zero external runtime.
+ */
+export function MultiSeriesLineChart({
+  labels,
+  series,
+  ariaLabel,
+  yUnit,
+}: {
+  labels: string[]
+  series: LineSeriesDef[]
+  ariaLabel: string
+  yUnit?: string
+}) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
+
+  const chart = useMemo(() => {
+    const W = 740
+    const H = 224
+    const L = 52
+    const R = 18
+    const T = 20
+    const B = 36
+    const allVals = series.flatMap((s) => s.values).filter((v) => Number.isFinite(v))
+    const loRaw = min(allVals) ?? 0
+    const hiRaw = max(allVals) ?? 1
+    const span = Math.max(0.05, hiRaw - loRaw)
+    const x = scalePoint<number>()
+      .domain(labels.map((_, i) => i))
+      .range([L, W - R])
+      .padding(0.25)
+    const y = scaleLinear()
+      .domain([loRaw - span * 0.14, hiRaw + span * 0.14])
+      .range([H - B, T])
+      .nice()
+    const pathGen = line<number>()
+      .x((_, i) => x(i) ?? L)
+      .y((v) => y(v))
+    return { W, H, L, R, T, B, x, y, yTicks: y.ticks(4), pathGen }
+  }, [labels, series])
+
+  if (labels.length === 0 || series.length === 0) return null
+
+  const toneColor = (tone: LineSeriesDef['tone']) => {
+    if (tone === 'con') return 'var(--con)'
+    if (tone === 'pro') return 'var(--pro)'
+    if (tone === 'ink') return 'var(--ink)'
+    return 'var(--accent)'
+  }
+
+  const labelStep = Math.max(1, Math.ceil(labels.length / 8))
+  const activeIdx = hoverIdx ?? labels.length - 1
+
+  return (
+    <div className="hx-d3-chart">
+      <div className="hx-line-legend">
+        {series.map((s) => (
+          <span key={s.id} className="hx-line-legend-item">
+            <i
+              style={{
+                borderTop: `2.5px ${s.dashed ? 'dashed' : 'solid'} ${toneColor(s.tone)}`,
+              }}
+            />
+            {s.label}
+          </span>
+        ))}
+      </div>
+
+      <svg
+        viewBox={`0 0 ${chart.W} ${chart.H}`}
+        className="hx-d3-svg"
+        role="img"
+        aria-label={ariaLabel}
+      >
+        {chart.yTicks.map((tick) => {
+          const py = chart.y(tick)
+          return (
+            <g key={tick}>
+              <line
+                x1={chart.L}
+                x2={chart.W - chart.R}
+                y1={py}
+                y2={py}
+                stroke={tick === 0 ? 'var(--line-2)' : 'var(--line)'}
+                strokeDasharray={tick === 0 ? undefined : '2 3'}
+              />
+              <text
+                x={chart.L - 8}
+                y={py + 4}
+                textAnchor="end"
+                fontSize="11.5"
+                fill="var(--ink-3)"
+                style={{ fontVariantNumeric: 'tabular-nums' }}
+              >
+                {tick.toFixed(2)}
+              </text>
+            </g>
+          )
+        })}
+
+        {yUnit ? (
+          <text x={chart.L} y={12} fontSize="11.5" fill="var(--ink-3)">
+            {yUnit}
+          </text>
+        ) : null}
+
+        {hoverIdx !== null && chart.x(hoverIdx) !== undefined ? (
+          <line
+            x1={chart.x(hoverIdx)}
+            x2={chart.x(hoverIdx)}
+            y1={chart.T}
+            y2={chart.H - chart.B}
+            stroke="var(--line-2)"
+            strokeDasharray="3 3"
+          />
+        ) : null}
+
+        {series.map((s) => {
+          const d = chart.pathGen(s.values) ?? ''
+          const color = toneColor(s.tone)
+          return (
+            <g key={s.id}>
+              <path
+                d={d}
+                fill="none"
+                stroke={color}
+                strokeWidth={s.dashed ? 2 : 2.5}
+                strokeDasharray={s.dashed ? '6 4' : undefined}
+              />
+              {s.values.map((v, idx) => {
+                const cx = chart.x(idx) ?? chart.L
+                const cy = chart.y(v)
+                const isHover = hoverIdx === idx
+                return (
+                  <circle
+                    key={`${s.id}-${idx}`}
+                    cx={cx}
+                    cy={cy}
+                    r={isHover ? 5.5 : 3.5}
+                    fill={isHover ? color : 'var(--surface)'}
+                    stroke={color}
+                    strokeWidth="2"
+                  />
+                )
+              })}
+            </g>
+          )
+        })}
+
+        {labels.map((lbl, idx) => {
+          const cx = chart.x(idx) ?? chart.L
+          const colW = labels.length > 1 ? (chart.W - chart.L - chart.R) / labels.length : chart.W - chart.L - chart.R
+          return (
+            <g key={`${lbl}-${idx}`}>
+              {idx % labelStep === 0 || idx === labels.length - 1 ? (
+                <text
+                  x={cx}
+                  y={chart.H - 12}
+                  textAnchor="middle"
+                  fontSize="11.5"
+                  fill="var(--ink-3)"
+                >
+                  {lbl}
+                </text>
+              ) : null}
+              <rect
+                x={cx - colW / 2}
+                y={chart.T}
+                width={Math.max(16, colW)}
+                height={chart.H - chart.T - chart.B}
+                fill="transparent"
+                style={{ cursor: 'crosshair' }}
+                onMouseEnter={() => setHoverIdx(idx)}
+                onMouseLeave={() => setHoverIdx(null)}
+              />
+            </g>
+          )
+        })}
+      </svg>
+
+      <div className="hx-chart-hover-strip" role="status">
+        <b>{labels[activeIdx]}</b>
+        {series.map((s) => (
+          <span key={s.id}>
+            {' · '}
+            {s.label}: <b className="hx-num">{s.values[activeIdx]?.toFixed(3) ?? '—'}</b>
+          </span>
+        ))}
+      </div>
     </div>
   )
 }

@@ -16,6 +16,8 @@ import type {
 } from '../api/types'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
+import { InteractiveHeatmapGrid } from './charts/D3ScientificCharts'
+import { GhostPreviewSvg, MethodPageHeader } from './charts/MethodChrome'
 import { CollectionPagination } from './CollectionPagination'
 import { usePagedItems } from './pagedCollection'
 import { MethodTip } from './MethodTip'
@@ -458,92 +460,96 @@ function KnowledgeFlowWorkbenchInner({
       selectedRunId && !availableRuns.some((item) => item.id === selectedRunId),
     )
     return (
-      <main className="knowledge-workbench knowledge-empty">
-        <header>
-          <div>
-            <span>DOM-04 · EVIDENCE-BASED KNOWLEDGE FLOW</span>
+      <main className="knowledge-workbench knowledge-empty hx-method-page">
+        <div className="hx-ghost-empty">
+          <div className="hx-ghost-empty-copy">
             <h1>Потоки знаний и exposure</h1>
             <p>
               {selectedRunId
                 ? 'Выбранный исторический запуск недоступен.'
                 : 'Запуск ещё не создан. Он закрепляет semantic identity, segmentation и opportunity provenance; reply-связи не превращаются в read receipts.'}
             </p>
+            {outcomeRunsQuery.data && outcomeRunsQuery.data.length > 0 ? (
+              <label>
+                Связанный outcome run (опционально)
+                <select
+                  aria-label="Связанный outcome run"
+                  value={emptyOutcomeRunId}
+                  onChange={(event) => setSelectedOutcomeRunOverride(event.target.value)}
+                >
+                  <option value="">Без привязки outcome run</option>
+                  {(outcomeRunsQuery.data ?? []).map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.id.slice(0, 8)} · снимок {item.snapshot_id.slice(0, 8)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            <button
+              className="primary-btn"
+              disabled={createMutation.isPending}
+              onClick={() =>
+                createMutation.mutate({
+                  corpusId,
+                  outcomeRunId: emptyOutcomeRunId,
+                  pinReturnedRun: false,
+                })
+              }
+              type="button"
+            >
+              {createMutation.isPending ? 'Строим…' : 'Построить knowledge-flow run'}
+            </button>
           </div>
-          <MethodTip tip="knowledgeFlow" />
-        </header>
-        {knowledgeQuery.error &&
-        (selectedRunId || !/not found|has not been built/i.test(String(knowledgeQuery.error))) ? (
-          <p role="alert">{String(knowledgeQuery.error)}</p>
-        ) : null}
-        {runsQuery.error ? <p role="alert">{String(runsQuery.error)}</p> : null}
-        {outcomeRunsQuery.error ? <p role="alert">{String(outcomeRunsQuery.error)}</p> : null}
-        {showEmptyRunSelector ? (
-          <label>
-            Запуск knowledge-flow
-            <select
-              aria-label="Запуск knowledge-flow"
-              value={selectedRunId}
-              onChange={(event) => {
-                setSelectedRunId(event.target.value)
+          <figure className="hx-ghost-empty-preview">
+            <GhostPreviewSvg kind="knowledge" />
+            <figcaption>Матрица свидетельств присутствия и повторного упоминания мыслей.</figcaption>
+          </figure>
+        </div>
+        <div className="hx-method-body">
+          {knowledgeQuery.error &&
+          (selectedRunId || !/not found|has not been built/i.test(String(knowledgeQuery.error))) ? (
+            <p role="alert">{String(knowledgeQuery.error)}</p>
+          ) : null}
+          {runsQuery.error ? <p role="alert">{String(runsQuery.error)}</p> : null}
+          {outcomeRunsQuery.error ? <p role="alert">{String(outcomeRunsQuery.error)}</p> : null}
+          {showEmptyRunSelector ? (
+            <label>
+              Запуск knowledge-flow
+              <select
+                aria-label="Запуск knowledge-flow"
+                value={selectedRunId}
+                onChange={(event) => {
+                  setSelectedRunId(event.target.value)
+                  setSelectedOutcomeRunOverride(null)
+                }}
+              >
+                <option value="">Последний снимок (не построен)</option>
+                {missingSelectedInList ? (
+                  <option value={selectedRunId}>{selectedRunId.slice(0, 8)} · выбран</option>
+                ) : null}
+                {availableRuns.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.id.slice(0, 8)} · снимок {item.snapshot_id.slice(0, 8)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          {selectedRunId ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedRunId('')
                 setSelectedOutcomeRunOverride(null)
               }}
             >
-              <option value="">Последний снимок (не построен)</option>
-              {missingSelectedInList ? (
-                <option value={selectedRunId}>{selectedRunId.slice(0, 8)} · выбран</option>
-              ) : null}
-              {availableRuns.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.id.slice(0, 8)} · снимок {item.snapshot_id.slice(0, 8)}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-        {selectedRunId ? (
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedRunId('')
-              setSelectedOutcomeRunOverride(null)
-            }}
-          >
-            Вернуться к последнему запуску
-          </button>
-        ) : null}
-        <AnalysisPreflight corpusId={corpusId} runType="knowledge-flow" />
-        {(outcomeRunsQuery.data?.length ?? 0) > 0 ? (
-          <label>
-            Связанный outcome run (опционально)
-            <select
-              aria-label="Связанный outcome run"
-              value={emptyOutcomeRunId}
-              onChange={(event) => setSelectedOutcomeRunOverride(event.target.value)}
-            >
-              <option value="">Без привязки outcome run</option>
-              {(outcomeRunsQuery.data ?? []).map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.id.slice(0, 8)} · снимок {item.snapshot_id.slice(0, 8)}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-        <button
-          className="primary-button"
-          disabled={createMutation.isPending}
-          onClick={() =>
-            createMutation.mutate({
-              corpusId,
-              outcomeRunId: emptyOutcomeRunId,
-              pinReturnedRun: false,
-            })
-          }
-          type="button"
-        >
-          {createMutation.isPending ? 'Строим…' : 'Построить knowledge-flow run'}
-        </button>
-        {createMutation.error ? <p role="alert">{String(createMutation.error)}</p> : null}
+              Вернуться к последнему запуску
+            </button>
+          ) : null}
+          <AnalysisPreflight corpusId={corpusId} runType="knowledge-flow" />
+          {createMutation.error ? <p role="alert">{String(createMutation.error)}</p> : null}
+        </div>
       </main>
     )
   }
@@ -564,20 +570,58 @@ function KnowledgeFlowWorkbenchInner({
     availableRuns.length > 1 ||
     (availableRuns.length >= 1 && currentRunMissingFromList) ||
     Boolean(selectedRunId)
+  // Build Exposure Matrix (traces × participants)
+  const traceSample = artifact.traces.slice(0, 6)
+  const exposureActors = Array.from(
+    new Set(
+      traceSample.flatMap((t) => [
+        ...t.opportunities_and_exposure.map((e) => e.participant_id),
+        ...t.events.map((e) => e.actor_id).filter((x): x is string => Boolean(x)),
+      ]),
+    ),
+  ).slice(0, 8)
+  const exposureMatrix = traceSample.map((t) =>
+    exposureActors.map((pid) => {
+      const evs = t.opportunities_and_exposure.filter((e) => e.participant_id === pid)
+      if (evs.some((e) => e.concept_exposure_level === 'OBSERVED')) return 3
+      if (evs.some((e) => e.concept_exposure_level === 'LIKELY')) return 2
+      if (evs.some((e) => e.concept_exposure_level === 'POTENTIAL')) return 1
+      if (t.events.some((e) => e.actor_id === pid)) return 4
+      return null
+    }),
+  )
+  const exposureLabels = (v: number) =>
+    v === 4 ? 'событие' : v === 3 ? 'ответ' : v === 2 ? 'вероятно' : 'возможно'
+
   return (
-    <main className="knowledge-workbench">
-      <header>
-        <div>
-          <span>DOM-04 · {artifact.analysis_version}</span>
-          <h1>Потоки знаний и exposure</h1>
-          <p>
-            События knowledge flow независимы друг от друга. Reuse может существовать при UNKNOWN
-            exposure; acknowledgment не означает endorsement; transmission и decision incorporation
-            требуют отдельного evidence.
-          </p>
+    <main className="knowledge-workbench hx-method-page">
+      <MethodPageHeader
+        title="Потоки знаний и exposure"
+        lead="События knowledge flow независимы друг от друга. Reuse может существовать при UNKNOWN exposure; acknowledgment не означает endorsement; transmission и decision incorporation требуют отдельного evidence."
+        statusBadge={<span className="hx-chip">DOM-04 · {artifact.analysis_version}</span>}
+        actions={<MethodTip tip="knowledgeFlow" />}
+      />
+
+      {traceSample.length > 0 && exposureActors.length > 0 ? (
+        <div className="hx-method-body" style={{ paddingBottom: 0 }}>
+          <section className="hx-fig" aria-label="Матрица потенциального контакта с мыслями">
+            <header className="hx-fig-head">
+              <h3>Кто мог увидеть мысль: уровни свидетельства по участникам</h3>
+              <p className="hx-fig-sub">
+                Штриховка — нет данных о контакте. Косвенные прокси присутствия не являются отметкой о
+                прочтении.
+              </p>
+            </header>
+            <InteractiveHeatmapGrid
+              rows={traceSample.map((t) => identityLabel(t.identity_reference))}
+              cols={exposureActors.map((id) => short(id, 8))}
+              values={exposureMatrix}
+              formatCell={exposureLabels}
+              ariaLabel="Уровни экспозиции мыслей по участникам"
+            />
+          </section>
         </div>
-        <MethodTip tip="knowledgeFlow" />
-      </header>
+      ) : null}
 
       <section className="knowledge-contract" aria-label="Knowledge flow evidence boundary">
         <strong>Evidence boundary</strong>

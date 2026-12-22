@@ -7,9 +7,6 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules/echarts') || id.includes('node_modules/zrender')) {
-            return 'echarts-vendor'
-          }
           if (id.includes('node_modules/d3-')) {
             return 'd3-vendor'
           }

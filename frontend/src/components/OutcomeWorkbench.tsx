@@ -12,6 +12,7 @@ import {
 import type { OutcomeObject } from '../api/types'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
+import { GhostPreviewSvg, MethodPageHeader } from './charts/MethodChrome'
 import { CollectionPagination } from './CollectionPagination'
 import { usePagedItems } from './pagedCollection'
 import { MethodTip } from './MethodTip'
@@ -265,68 +266,73 @@ function OutcomeWorkbenchInner({
       selectedRunId && !availableRuns.some((item) => item.id === selectedRunId),
     )
     return (
-      <main className="outcome-workbench outcome-empty">
-        <header>
-          <div>
-            <span>DOM-03 · EXPLICIT OUTCOMES</span>
+      <main className="outcome-workbench outcome-empty hx-method-page">
+        <div className="hx-ghost-empty">
+          <div className="hx-ghost-empty-copy">
             <h1>Исходы и цели эпизодов</h1>
             <p>
               {selectedRunId
                 ? 'Выбранный исторический запуск недоступен.'
                 : 'Запуска ещё нет. Детерминированные правила создают только кандидатов; terminal outcome state появляется только после явного review evidence.'}
             </p>
+            <button
+              className="primary-btn"
+              disabled={buildMutation.isPending}
+              onClick={() => buildMutation.mutate({ corpusId })}
+              type="button"
+            >
+              {buildMutation.isPending ? 'Строим…' : 'Построить outcome candidates'}
+            </button>
           </div>
-          <MethodTip tip="outcomes" />
-        </header>
-        {outcomeQuery.error &&
-        (selectedRunId || !/not found|has not been built/i.test(String(outcomeQuery.error))) ? (
-          <p role="alert">{String(outcomeQuery.error)}</p>
-        ) : null}
-        {runsQuery.error ? <p role="alert">{String(runsQuery.error)}</p> : null}
-        {showEmptyRunSelector ? (
-          <label>
-            Запуск outcome-events
-            <select
-              aria-label="Запуск outcome-events"
-              value={selectedRunId}
-              onChange={(event) => {
-                const nextRunId = event.target.value
-                setSelectedRunId(nextRunId)
-                setSelectedObjectState({ runId: nextRunId, objectId: '' })
+          <figure className="hx-ghost-empty-preview">
+            <GhostPreviewSvg kind="outcomes" />
+            <figcaption>Каждая строка — путь одного вопроса, предложения или решения.</figcaption>
+          </figure>
+        </div>
+        <div className="hx-method-body">
+          {outcomeQuery.error &&
+          (selectedRunId || !/not found|has not been built/i.test(String(outcomeQuery.error))) ? (
+            <p role="alert">{String(outcomeQuery.error)}</p>
+          ) : null}
+          {runsQuery.error ? <p role="alert">{String(runsQuery.error)}</p> : null}
+          {showEmptyRunSelector ? (
+            <label>
+              Запуск outcome-events
+              <select
+                aria-label="Запуск outcome-events"
+                value={selectedRunId}
+                onChange={(event) => {
+                  const nextRunId = event.target.value
+                  setSelectedRunId(nextRunId)
+                  setSelectedObjectState({ runId: nextRunId, objectId: '' })
+                }}
+              >
+                <option value="">Последний снимок (не построен)</option>
+                {missingSelectedInList ? (
+                  <option value={selectedRunId}>{selectedRunId.slice(0, 8)} · выбран</option>
+                ) : null}
+                {availableRuns.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.id.slice(0, 8)} · снимок {item.snapshot_id.slice(0, 8)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          {selectedRunId ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedRunId('')
+                setSelectedObjectState({ runId: '', objectId: '' })
               }}
             >
-              <option value="">Последний снимок (не построен)</option>
-              {missingSelectedInList ? (
-                <option value={selectedRunId}>{selectedRunId.slice(0, 8)} · выбран</option>
-              ) : null}
-              {availableRuns.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.id.slice(0, 8)} · снимок {item.snapshot_id.slice(0, 8)}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-        {selectedRunId ? (
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedRunId('')
-              setSelectedObjectState({ runId: '', objectId: '' })
-            }}
-          >
-            Вернуться к последнему запуску
-          </button>
-        ) : null}
-        <AnalysisPreflight corpusId={corpusId} runType="outcome-events" />
-        <button
-          disabled={buildMutation.isPending}
-          onClick={() => buildMutation.mutate({ corpusId })}
-          type="button"
-        >
-          {buildMutation.isPending ? 'Строим…' : 'Построить outcome candidates'}
-        </button>
-        {buildMutation.error ? <p role="alert">{String(buildMutation.error)}</p> : null}
+              Вернуться к последнему запуску
+            </button>
+          ) : null}
+          <AnalysisPreflight corpusId={corpusId} runType="outcome-events" />
+          {buildMutation.error ? <p role="alert">{String(buildMutation.error)}</p> : null}
+        </div>
       </main>
     )
   }
@@ -344,19 +350,52 @@ function OutcomeWorkbenchInner({
     (availableRuns.length >= 1 && currentRunMissingFromList) ||
     Boolean(selectedRunId)
 
+  const confirmedCount = artifact.objects.filter((o) => Boolean(o.accepted_status)).length
+  const candidateOnlyCount = artifact.objects.length - confirmedCount
+
   return (
-    <main className="outcome-workbench">
-      <header>
-        <div>
-          <span>DOM-03 · {artifact.analysis_version}</span>
-          <h1>Исходы и цели эпизодов</h1>
-          <p>
-            Candidate state и accepted state показаны отдельно. Reply, silence, ANSWERS/ACCEPTS и
-            topic change не закрывают вопрос, предложение или commitment автоматически.
-          </p>
-        </div>
-        <MethodTip tip="outcomes" />
-      </header>
+    <main className="outcome-workbench hx-method-page">
+      <MethodPageHeader
+        title="Исходы и цели эпизодов"
+        lead="Candidate state и accepted state показаны отдельно. Reply, silence, ANSWERS/ACCEPTS и topic change не закрывают вопрос, предложение или commitment автоматически."
+        statusBadge={<span className="hx-chip">DOM-03 · {artifact.analysis_version}</span>}
+        actions={<MethodTip tip="outcomes" />}
+      />
+
+      <div className="hx-method-body" style={{ paddingBottom: 0 }}>
+        <section className="hx-fig" aria-label="Сводка кандидатов и подтверждённых исходов">
+          <header className="hx-fig-head">
+            <h3>
+              {artifact.objects.length} кандидатов, подтверждено человеком: {confirmedCount}
+            </h3>
+            <p className="hx-fig-sub">
+              Контур — найдено правилами. Заливка появляется только после явной проверки со ссылкой
+              на реплику.
+            </p>
+          </header>
+          <div className="hx-people-grid-2" style={{ alignItems: 'center' }}>
+            <div className="hx-units md" aria-hidden="true">
+              {Array.from({ length: Math.min(confirmedCount, 40) }).map((_, i) => (
+                <i key={`c-${i}`} className="hx-u-accent" />
+              ))}
+              {Array.from({ length: Math.min(candidateOnlyCount, 40) }).map((_, i) => (
+                <i key={`u-${i}`} className="hx-u-hollow" />
+              ))}
+            </div>
+            <ul className="hx-ineq-list">
+              <li>
+                <b>Ответили</b> <span aria-hidden="true">≠</span> <span>решено</span>
+              </li>
+              <li>
+                <b>Замолчали</b> <span aria-hidden="true">≠</span> <span>согласились</span>
+              </li>
+              <li>
+                <b>Сменили тему</b> <span aria-hidden="true">≠</span> <span>закрыли вопрос</span>
+              </li>
+            </ul>
+          </div>
+        </section>
+      </div>
 
       <section className="outcome-contract" aria-label="Outcome contract">
         <strong>Evidence boundary</strong>

@@ -1,11 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Network, Play } from 'lucide-react'
+import { Play } from 'lucide-react'
 import { useState } from 'react'
 
 import { buildNetworkSequence, fetchNetworkSequence } from '../api/client'
 import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
+import { DotCiForestChart, InteractiveHeatmapGrid } from './charts/D3ScientificCharts'
+import { GhostPreviewSvg, MethodPageHeader } from './charts/MethodChrome'
 import { MethodTip } from './MethodTip'
 
 export function NetworkSequenceWorkbench({ corpusId }: { corpusId: string }) {
@@ -32,7 +34,25 @@ export function NetworkSequenceWorkbench({ corpusId }: { corpusId: string }) {
     <AnalysisPreflight corpusId={corpusId} runType="network-sequence-dynamics" />
     <button type="button" onClick={() => build.mutate()} disabled={build.isPending || blockedByPreflight}><Play />{build.isPending ? 'Строим…' : 'Построить модели'}</button>
   </div>
-  if (query.error && !query.data) return <main className="network-empty" aria-label="Сети и последовательности"><Network /><h1>Сетевые модели ещё не рассчитаны</h1>{buildControls}</main>
+  if (query.error && !query.data)
+    return (
+      <main className="network-empty hx-method-page" aria-label="Сети и последовательности">
+        <div className="hx-ghost-empty">
+          <div className="hx-ghost-empty-copy">
+            <h1>Сетевые модели ещё не рассчитаны</h1>
+            <p>
+              Построит многослойные сообщества, матрицу переходов диалоговых актов и проверку
+              мотивов против случайного выбора.
+            </p>
+            {buildControls}
+          </div>
+          <figure className="hx-ghost-empty-preview">
+            <GhostPreviewSvg kind="networks" />
+            <figcaption>Слои общения, переходы речевых актов и мотивы против случайного выбора.</figcaption>
+          </figure>
+        </div>
+      </main>
+    )
   if (!query.data) return <main className="network-empty">Загружаем сетевые модели…</main>
   const data = query.data
   const currentExcitation = data.excitation_moment_baseline
@@ -40,10 +60,104 @@ export function NetworkSequenceWorkbench({ corpusId }: { corpusId: string }) {
   const lineage = data.multilayer_communities.community_lineage
   const receiverGof = data.receiver_choice_gof
   const sequenceTests = Object.values(data.dialogue_sequences.held_out_tests ?? {})
-  if (!excitation) return <main className="network-empty">Версия сетевого результата не поддерживается интерфейсом.</main>
-  return <main className="network-workbench" aria-label="Сети и последовательности">
-    <header><div><span>PROVISIONAL · ASSOCIATIONAL</span><h1>Сети и последовательности</h1><p>{data.guardrail}</p>{data.segmentation_dependency ? <small>segmentation {data.segmentation_dependency.run_id.slice(0, 8)}… · {data.segmentation_dependency.algorithm}</small> : null}</div>{buildControls}</header>
-    <section className="network-grid">
+  if (!excitation)
+    return (
+      <main className="network-empty">Версия сетевого результата не поддерживается интерфейсом.</main>
+    )
+
+  // Build Dialogue Act Transition Matrix from dialogue_sequences.transitions
+  const actNames = Array.from(
+    new Set(data.dialogue_sequences.transitions.flatMap((tr) => [tr.from, tr.to])),
+  ).slice(0, 7)
+  const actMatrix = actNames.map((r) =>
+    actNames.map((c) => {
+      const found = data.dialogue_sequences.transitions.find((tr) => tr.from === r && tr.to === c)
+      return found ? found.count : 0
+    }),
+  )
+
+  const gofRows = receiverGof
+    ? Object.entries(receiverGof.metrics)
+        .filter(([, item]) => item.status !== 'unavailable' && typeof item.standardized_departure === 'number')
+        .map(([name, item]) => ({
+          id: name,
+          label: name,
+          sublabel: `${item.observed ?? '—'} vs ${typeof item.null_mean === 'number' ? item.null_mean.toFixed(1) : '—'}`,
+          value: item.standardized_departure ?? 0,
+          valueText: `${(item.standardized_departure ?? 0) >= 0 ? '+' : ''}${(item.standardized_departure ?? 0).toFixed(2)}`,
+          tone: 'ink' as const,
+          detail: typeof item.adjusted_p === 'number' ? `adj p = ${item.adjusted_p.toFixed(3)}` : undefined,
+        }))
+    : []
+
+  return (
+    <main className="network-workbench hx-method-page" aria-label="Сети и последовательности">
+      <MethodPageHeader
+        title="Сети и последовательности"
+        lead="Кто с кем чаще общается и что обычно идёт за чем. Структура не означает влияния или коалиции."
+        statusBadge={
+          <span className="hx-chip">
+            PROVISIONAL · ASSOCIATIONAL
+            {data.segmentation_dependency ? ` · seg ${data.segmentation_dependency.run_id.slice(0, 8)}…` : ''}
+          </span>
+        }
+      />
+
+      <div className="hx-method-body">
+        {data.segmentation_dependency ? (
+          <p className="hx-cap" style={{ margin: 0 }}>
+            segmentation {data.segmentation_dependency.run_id.slice(0, 8)}… ·{' '}
+            {data.segmentation_dependency.algorithm}
+          </p>
+        ) : null}
+
+        {actNames.length >= 2 ? (
+          <section className="hx-fig" aria-label="Матрица переходов диалоговых актов">
+            <header className="hx-fig-head">
+              <h3>Матрица переходов речевых актов (строка → столбец)</h3>
+              <p className="hx-fig-sub">
+                Что сказали сначала (строка) и какой акт пришёл в ответ (столбец).
+              </p>
+            </header>
+            <InteractiveHeatmapGrid
+              rows={actNames}
+              cols={actNames}
+              values={actMatrix}
+              ariaLabel="Переходы между типами диалоговых актов"
+            />
+          </section>
+        ) : null}
+
+        {gofRows.length > 0 ? (
+          <section className="hx-fig" aria-label="Отклонение сети от случайного выбора">
+            <header className="hx-fig-head">
+              <h3>Проверка структуры против случайного выбора адресата (z-отклонение)</h3>
+              <p className="hx-fig-sub">
+                Ноль — ровно как при случайном выборе. Наведите на строку для p-значения с поправкой Холма.
+              </p>
+            </header>
+            <DotCiForestChart
+              rows={gofRows}
+              minValue={-3.5}
+              maxValue={3.5}
+              zeroValue={0}
+              solidWithoutCi={true}
+              axisTicks={[
+                { value: -2, label: '−2σ' },
+                { value: 0, label: '0' },
+                { value: 2, label: '+2σ' },
+              ]}
+              ariaLabel="Стандартизованные отклонения сетевых характеристик от null-модели"
+            />
+          </section>
+        ) : null}
+
+        <details className="hx-kit-details">
+          <summary>Параметры пересчёта сетевых моделей</summary>
+          <div style={{ paddingTop: '12px' }}>{buildControls}</div>
+        </details>
+
+        <section className="network-grid">
       <article><h2 className="method-heading">Слои сообществ <MethodTip tip="networkLayers" /></h2>{Object.entries(data.multilayer_communities.layers).map(([name, layer]) => <div key={name}><strong>{name}</strong><span>{layer.status} · {layer.communities.length}</span></div>)}</article>
       <article><h2 className="method-heading">Exponential excitation moment baseline <MethodTip tip="hawkes" /></h2><div><strong>{excitation.status}</strong><span>{excitation.method ?? excitation.reason}</span></div>
         {currentExcitation?.fit_eligibility ? <small>
@@ -77,6 +191,9 @@ export function NetworkSequenceWorkbench({ corpusId }: { corpusId: string }) {
         {data.multilayer_communities.stance ? <div><strong>stance</strong><span>{data.multilayer_communities.stance.reason}</span></div> : null}</article>
       <article><h2 className="method-heading">Переходы диалоговых актов <MethodTip tip="sequences" /></h2>{data.dialogue_sequences.transitions.slice(0, 12).map((item) => <div key={`${item.from}:${item.to}`}><strong>{item.from} → {item.to}</strong><span>{item.count}</span></div>)}</article>
     </section>
+    <p className="hx-cap">{data.guardrail}</p>
     <ArtifactDetails value={data} />
+    </div>
   </main>
+  )
 }
