@@ -84,14 +84,16 @@ it('keeps deterministic reply features inspectable and unavailable dependencies 
     </QueryClientProvider>,
   )
 
-  const summary = await screen.findByText(
-    'Challenger features · reply-candidate-features@0.1.0 · ranking effect none',
+  fireEvent.click(await screen.findByText('Как посчитаны эти догадки'))
+  expect(screen.getByText(/влияние на порядок:/)).toHaveTextContent(
+    'Признаки reply-candidate-features@0.1.0, влияние на порядок: none',
   )
-  fireEvent.click(summary)
   expect(screen.getByText('time_gap')).toBeVisible()
   expect(screen.getByText('topic_context_similarity')).toBeVisible()
   expect(screen.getByText('pinned_per_message_topic_feature_contract_not_defined')).toBeVisible()
-  expect(screen.getByText(/uncertainty PROVISIONAL · endpoint NO_LINK_ALLOWED/)).toBeVisible()
+  expect(screen.getByText(/предложена как связь/)).toHaveTextContent(
+    /uncertainty PROVISIONAL, endpoint NO_LINK_ALLOWED, probability unavailable, sampling unavailable/,
+  )
 })
 
 it('creates a durable graph run before execution and exposes live progress', async () => {
@@ -158,8 +160,8 @@ it('creates a durable graph run before execution and exposes live progress', asy
 
   fireEvent.click(await screen.findByRole('button', { name: /Построить граф/ }))
   const progress = await screen.findByRole('region', { name: 'Прогресс графового анализа' })
-  expect(progress).toHaveTextContent('running')
-  expect(progress).toHaveTextContent('60%')
+  expect(progress).toHaveTextContent('Считаем')
+  expect(progress).toHaveTextContent(/60\s%/)
   expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/graph-run-ops/resume'))).toBe(true)
 })
 

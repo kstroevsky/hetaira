@@ -71,3 +71,11 @@ export const SPLITS: Record<AnnotationUnit['split'], string> = {
 export const SET_STATUS: Record<string, string> = { draft: 'черновик', frozen: 'заморожен' }
 export const isMarked = (unit: AnnotationUnit) =>
   unit.status === 'annotated' || unit.status === 'reviewed'
+
+const DECISIONS: Record<string, string> = {
+  confirmed: 'Подтверждено',
+  disputed: 'Оспорено',
+  rejected: 'Отклонено',
+}
+export const decisionRu = (review: { decision: string; reviewer: string }) =>
+  `${DECISIONS[review.decision] ?? review.decision}, ${review.reviewer}`

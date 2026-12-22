@@ -1,5 +1,3 @@
-import type { ReactNode } from 'react'
-
 export type GhostKind =
   | 'graph'
   | 'dynamics'
@@ -14,39 +12,6 @@ export type GhostKind =
   | 'identity'
   | 'statistics'
   | 'experiments'
-
-/**
- * Calm editorial workbench header matching Claude Design Artifact (`s-methods.js: page()`).
- */
-export function MethodPageHeader({
-  title,
-  crumb,
-  lead,
-  statusBadge,
-  actions,
-}: {
-  title: string
-  crumb?: string
-  lead: string
-  statusBadge?: ReactNode
-  actions?: ReactNode
-}) {
-  return (
-    <header className="hx-method-head">
-      <div className="hx-method-head-copy">
-        <div className="hx-method-crumb">
-          <span>Методы и проверка</span>
-          <span aria-hidden="true">/</span>
-          <span>{crumb ?? title}</span>
-          {statusBadge}
-        </div>
-        <h1>{title}</h1>
-        <p className="hx-method-lead">{lead}</p>
-      </div>
-      {actions ? <div className="hx-method-head-actions">{actions}</div> : null}
-    </header>
-  )
-}
 
 /**
  * Dashed-outline preview illustration for uncomputed method empty states (`viz.js: ghost()`).

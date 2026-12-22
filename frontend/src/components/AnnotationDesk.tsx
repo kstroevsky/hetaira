@@ -1,4 +1,4 @@
-import { Check, Pause, Plus, Snowflake, X } from 'lucide-react'
+import { Plus, Snowflake } from 'lucide-react'
 import { useRef, type ReactNode } from 'react'
 
 import type {
@@ -12,9 +12,10 @@ import type {
 import { CollectionPagination } from './CollectionPagination'
 import { MethodTip } from './MethodTip'
 import { usePagedItems } from './pagedCollection'
-import { isMarked, kindRu, labelsOf, SET_STATUS, SPLITS, valueRu } from './ui/annotationLabels'
+import { decisionRu, isMarked, kindRu, labelsOf, SET_STATUS, SPLITS, valueRu } from './ui/annotationLabels'
 import { countRu, dateTimeRu, intRu, shareRu } from './ui/formatRu'
 import { MethodFigure } from './ui/MethodFrame'
+import { ReviewButtons } from './ui/ReviewButtons'
 import { revealCard } from './ui/revealCard'
 
 const ROLES = {
@@ -30,11 +31,6 @@ const ANSWERS = {
   NOT_ANNOTATED: 'Ещё не решено',
 } as const
 const SLOTS = { A: 'Аннотатор A', B: 'Аннотатор B', FINAL: 'Итог' } as const
-const DECISIONS: Record<string, string> = {
-  confirmed: 'Подтверждено',
-  disputed: 'Оспорено',
-  rejected: 'Отклонено',
-}
 const isDouble = (unit: AnnotationUnit) =>
   Boolean(unit.judgment_progress?.B || unit.strata.double_annotation_required)
 
@@ -472,32 +468,12 @@ function ReviewPanel(props: AnnotationDeskProps) {
               <b>{kindRu(annotation.kind)}</b>
               <span>{valueRu(annotation.kind, annotation.value)}</span>
               {annotation.review ? (
-                <small>
-                  {DECISIONS[annotation.review.decision] ?? annotation.review.decision},{' '}
-                  {annotation.review.reviewer}
-                </small>
+                <small>{decisionRu(annotation.review)}</small>
               ) : (
-                <span className="vw-acts">
-                  {(
-                    [
-                      ['confirmed', 'Подтвердить', Check],
-                      ['disputed', 'Оспорить', Pause],
-                      ['rejected', 'Отклонить', X],
-                    ] as const
-                  ).map(([decision, name, Icon]) => (
-                    <button
-                      key={decision}
-                      type="button"
-                      className="vw-btn sm"
-                      aria-label={name}
-                      title={name}
-                      disabled={props.reviewPending}
-                      onClick={() => props.onReview(annotation.id, decision)}
-                    >
-                      <Icon size={15} aria-hidden="true" />
-                    </button>
-                  ))}
-                </span>
+                <ReviewButtons
+                  disabled={props.reviewPending}
+                  onDecide={(decision) => props.onReview(annotation.id, decision)}
+                />
               )}
             </li>
           ))}

@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react'
 import { fetchGroupPortrait } from '../../api/client'
 import type { ConversationGraphMessage, GroupPortraitResponse } from '../../api/types'
 import type { SourceDeepLink } from '../../sourceLinkState'
+import { countRu } from '../ui/formatRu'
 import { QuoteStrip } from '../ui/QuoteStrip'
 import { useRovingMarks } from '../ui/useRovingMarks'
 import { LargeArchiveFlowChart } from './LargeArchiveFlowChart'
@@ -122,6 +123,7 @@ export function GraphHeroCharts({
   snapshotId,
   messages,
   explicitReplies,
+  partial,
   onOpenEvidence,
   onOpenSourceAnchor,
 }: {
@@ -129,6 +131,8 @@ export function GraphHeroCharts({
   snapshotId: string
   messages: ConversationGraphMessage[]
   explicitReplies: ExplicitReplyEdge[]
+  /** The server sent only the first links. */
+  partial: boolean
   onOpenEvidence: (messageId: string) => void
   onOpenSourceAnchor?: (link: SourceDeepLink) => void
 }) {
@@ -273,26 +277,25 @@ export function GraphHeroCharts({
     <section className="hx-fig hx-graph-hero" aria-label="Визуальный обзор графа диалога">
       <header className="hx-fig-head hx-graph-hero-head">
         <div>
-          <h3>
-            {explicitReplies.length.toLocaleString('ru-RU')} явных ответов связывают{' '}
-            {sortedMsgs.length.toLocaleString('ru-RU')} реплик в{' '}
-            {chainStats.totalChains.toLocaleString('ru-RU')} цепочек
-          </h3>
-          <p className="hx-fig-sub">
+          <h2>
+            {explicitReplies.length
+              ? `${partial ? 'Загружено не всё: ' : ''}${countRu(explicitReplies.length, 'явный ответ связывает', 'явных ответа связывают', 'явных ответов связывают')} ${countRu(sortedMsgs.length, 'реплику', 'реплики', 'реплик')} в ${countRu(chainStats.totalChains, 'цепочку', 'цепочки', 'цепочек')}`
+              : 'Явных ответов в источнике нет'}
+          </h2>
+          <p>
             {tab === 'score'
-              ? 'Дорожка — участник, точка — реплика, линия — явный ответ из источника. Наведите на точку или нажмите, чтобы открыть реплику.'
+              ? 'Дорожка — участник, точка — реплика, линия — ответ на более раннюю реплику.'
               : tab === 'chains'
-                ? 'Слева — доля цепочек данной длины, справа — какая доля всех сообщений в них сосредоточена.'
-                : 'Весь снимок по дням: вверх — реплики с ответом, вниз контуром — без ответа. Кнопки меняют масштаб, стрелки выбирают период.'}
+                ? 'Слева доля цепочек такой длины, справа доля реплик, которые в них попали.'
+                : 'Весь снимок по дням: вверх реплики с ответом, вниз контуром без ответа.'}
           </p>
         </div>
 
-        <div className="hx-seg-inline" role="tablist" aria-label="Вид графика графа диалога">
+        <div className="vw-seg" role="tablist" aria-label="Вид графика графа диалога">
           <button
             type="button"
             role="tab"
             aria-selected={tab === 'score'}
-            className={tab === 'score' ? 'active' : ''}
             onClick={() => setTab('score')}
           >
             Партитура
@@ -301,7 +304,6 @@ export function GraphHeroCharts({
             type="button"
             role="tab"
             aria-selected={tab === 'chains'}
-            className={tab === 'chains' ? 'active' : ''}
             onClick={() => setTab('chains')}
           >
             Длины цепочек
@@ -310,7 +312,6 @@ export function GraphHeroCharts({
             type="button"
             role="tab"
             aria-selected={tab === 'flow'}
-            className={tab === 'flow' ? 'active' : ''}
             onClick={() => setTab('flow')}
           >
             Лента по дням
@@ -350,7 +351,7 @@ export function GraphHeroCharts({
                     stroke="var(--line)"
                   />
                   {scoreModel.heads.length <= 8 || i % Math.ceil(scoreModel.heads.length / 7) === 0 ? (
-                    <text x={h.x - 3} y={16} fontSize="12" fontWeight="600" fill="var(--ink)">
+                    <text x={h.x - 3} y={16} fontSize="13" fontWeight="600" fill="var(--ink)">
                       {h.label}
                     </text>
                   ) : null}
@@ -366,7 +367,7 @@ export function GraphHeroCharts({
                       x={scoreModel.L - 10}
                       y={y + 4}
                       textAnchor="end"
-                      fontSize="12"
+                      fontSize="13"
                       fill="var(--ink-2)"
                     >
                       {shorten(lane.name)}
@@ -418,12 +419,12 @@ export function GraphHeroCharts({
           </div>
 
           <QuoteStrip
-            hint="Наведите на точку или выберите её стрелками, чтобы прочитать реплику."
+            floating
             quote={
               activeMsg && {
                 head: (
                   <>
-                    <b>{activeMsg.sender_name}</b> · № {activeMsg.external_id} ·{' '}
+                    <b>{activeMsg.sender_name}</b>, № {activeMsg.external_id},{' '}
                     <span>{shortDate(activeMsg.sent_at)}</span>
                   </>
                 ),
@@ -443,14 +444,18 @@ export function GraphHeroCharts({
               <i className="hx-mk hx-mk-line" /> Явный ответ
             </span>
             <span>
-              <i className="hx-mk hx-mk-dashline" /> Ответ неустановленного / неустановленному
+              <i className="hx-mk hx-mk-dashline" /> Автор одной из реплик неизвестен
+            </span>
+            <span className="hx-key-hint">
+              Наведите на точку, чтобы прочитать реплику, нажмите, чтобы открыть
             </span>
             {scoreModel.truncated ? (
               <span className="hx-key-hint">
-                Показано окно из 160 реплик — переключитесь на «Длины цепочек» или «Лента по дням» для полной выборки
+                Здесь первые 160 реплик. Все реплики — на вкладке «Лента по дням».
               </span>
             ) : null}
           </div>
+          <p className="hx-cap">Если линии нет, это не значит, что реплику никто не прочёл.</p>
         </>
       ) : tab === 'chains' ? (
         <>
@@ -482,9 +487,9 @@ export function GraphHeroCharts({
               )
             })}
           </div>
-          <p className="hx-people-col-foot">
-            Одиночных реплик без явного адресата и без ответа: {chainStats.singletons}. Отсутствие
-            линии не означает, что реплику не прочли.
+          <p className="hx-cap">
+            Реплик без адресата и без ответа: {chainStats.singletons}. Это не значит, что их никто не
+            прочёл.
           </p>
         </>
       ) : (
@@ -508,21 +513,21 @@ function GraphReplyActivity({
   query: UseQueryResult<GroupPortraitResponse | null>
   onOpenMessage?: (messageId: string) => void
 }) {
-  if (query.isPending) return <p className="muted-note">Считаю ответы по дням…</p>
+  if (query.isPending) return <p role="status">Считаем ответы по дням…</p>
   if (query.isError) {
     return (
-      <div className="search-banner error" role="alert">
-        Не удалось загрузить ответы по дням.{' '}
-        <button type="button" className="secondary-small" onClick={() => void query.refetch()}>
+      <div className="mt-error" role="alert">
+        Ответы по дням не загрузились.{' '}
+        <button type="button" className="vw-btn sm" onClick={() => void query.refetch()}>
           Повторить
         </button>
       </div>
     )
   }
   const activity = query.data?.reply_activity
-  if (!activity) return <p className="muted-note">Ответы по дням для этого снимка недоступны.</p>
+  if (!activity) return <p>Для этого снимка ответов по дням нет.</p>
   if (activity.days.length === 0) {
-    return <p className="muted-note">В этом снимке нет сообщений.</p>
+    return <p>В этом снимке нет сообщений.</p>
   }
   return (
     <LargeArchiveFlowChart

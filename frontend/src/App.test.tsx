@@ -274,13 +274,17 @@ describe('Prometheus workbench', () => {
     )
 
     await openMethod('Граф диалога')
-    expect(await screen.findByText('Исходные ответы')).toBeVisible()
-    expect(screen.getByText('Кандидаты ответа')).toBeVisible()
-    expect(screen.getByText('Дискурсивные отношения')).toBeVisible()
-    expect(screen.getAllByText('REPLIES_TO').length).toBeGreaterThan(0)
-    expect(screen.getByText('отвечает')).toBeVisible()
-    expect(screen.getByText('relation candidate')).toBeVisible()
-    fireEvent.click(screen.getAllByLabelText('Подтвердить связь')[0])
+    const section = async (name: RegExp) =>
+      (await screen.findByRole('heading', { name })).closest('section') as HTMLElement
+    const source = await section(/^Явные ответы из источника/)
+    const guesses = await section(/^Догадки программы/)
+    const relations = await section(/^Как реплика относится к предыдущей/)
+    expect(within(source).getByRole('row', { name: /Да, проверим\..*Проверим\?/ })).toBeVisible()
+    // What the source says is not up for review
+    expect(within(source).queryByRole('button', { name: /Подтвердить/ })).not.toBeInTheDocument()
+    expect(within(guesses).getByText('на неё и ответили')).toBeVisible()
+    expect(within(relations).getByText('Отвечает на вопрос')).toHaveClass('dash')
+    fireEvent.click(within(guesses).getByRole('button', { name: 'Подтвердить: № 1 → № 0' }))
     await waitFor(() => expect(
       calls.some((call) => call.url.includes('/annotations/annotation-1/reviews')),
     ).toBe(true))

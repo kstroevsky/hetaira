@@ -1063,6 +1063,120 @@
   }
 }
 
+/* Граф диалога */
+.hx-graph-hero-head > div:first-child {
+  display: grid;
+  gap: 5px;
+}
+.mt-review {
+  display: inline-flex;
+  gap: 4px;
+}
+.mt-page progress {
+  width: 100%;
+  max-width: 420px;
+  accent-color: var(--accent);
+}
+.gr-who label {
+  max-width: 240px;
+}
+.gr-reply {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mt-page .gr-reply small {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-3);
+}
+.gr-reply span {
+  font: 400 15px/1.45 var(--serif);
+  overflow-wrap: anywhere;
+}
+@media (hover: hover) {
+  .gr-reply:hover span {
+    text-decoration: underline;
+    text-decoration-color: var(--line-2);
+    text-underline-offset: 3px;
+  }
+}
+.gr-guesses,
+.gr-guesses ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.gr-guesses > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+  gap: 14px 32px;
+  padding: 18px 0;
+  border-top: 1px solid var(--line);
+}
+.gr-guesses .mt-quote {
+  align-content: start;
+}
+.gr-guesses ol > li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto auto;
+  gap: 6px 12px;
+  align-items: center;
+  padding: 8px 0;
+}
+.gr-guesses ol > li + li {
+  border-top: 1px solid var(--line);
+}
+.gr-guess {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+}
+.gr-guess .gr-reply span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.gr-score {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.gr-check {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+}
+.gr-tech {
+  display: grid;
+  gap: 8px;
+}
+.gr-tech code {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 900px) {
+  .gr-guesses > li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 700px) {
+  .gr-guesses ol > li {
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+  }
+  .gr-guesses .gr-check {
+    grid-column: 2 / -1;
+    justify-items: start;
+  }
+}
+
 @media (max-width: 700px) {
   /* Every month fits a phone: a cut-off table would hide the later ones */
   .st-grid {
