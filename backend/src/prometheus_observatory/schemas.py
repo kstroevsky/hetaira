@@ -1427,6 +1427,75 @@ class UnresolvedSenderLinkRead(BaseModel):
     idempotent_replay: bool = False
 
 
+class ParticipantAccountLinkCreate(BaseModel):
+    participant_a_id: str = Field(min_length=1)
+    participant_b_id: str = Field(min_length=1)
+    relation_kind: Literal["same_person_confirmed", "same_person_suspected"] = (
+        "same_person_confirmed"
+    )
+    reason: str = Field(min_length=1, max_length=1000)
+    actor: str = Field(default="operator", min_length=1, max_length=120)
+    snapshot_id: str | None = None
+
+
+class ParticipantAccountLinkRevoke(BaseModel):
+    reason: str = Field(min_length=1, max_length=1000)
+    actor: str = Field(default="operator", min_length=1, max_length=120)
+    snapshot_id: str | None = None
+
+
+class ParticipantAccountLinkRead(BaseModel):
+    id: str
+    corpus_id: str
+    participant_a_id: str
+    participant_a_name: str
+    participant_a_message_count: int
+    participant_b_id: str
+    participant_b_name: str
+    participant_b_message_count: int
+    other_participant_id: str | None = None
+    other_display_name: str | None = None
+    other_message_count: int | None = None
+    relation_kind: str
+    status: str
+    reason: str
+    actor: str
+    revoked_reason: str | None = None
+    revoked_by: str | None = None
+    revoked_at: str | None = None
+    created_at: str | None = None
+
+
+class CorpusAccountLinksRead(BaseModel):
+    corpus_id: str
+    snapshot_id: str | None = None
+    links: list[ParticipantAccountLinkRead] = Field(default_factory=list)
+
+
+class LinkedClusterAccountRead(BaseModel):
+    id: str
+    display_name: str
+    snapshot_message_count: int
+    is_current: bool
+    confirmed_connected: bool
+
+
+class ParticipantAccountLinksRead(BaseModel):
+    corpus_id: str
+    snapshot_id: str | None = None
+    participant_id: str
+    participant_display_name: str
+    participant_message_count: int
+    links: list[ParticipantAccountLinkRead] = Field(default_factory=list)
+    revoked_links: list[ParticipantAccountLinkRead] = Field(default_factory=list)
+    cluster_accounts: list[LinkedClusterAccountRead] = Field(default_factory=list)
+    cluster_total_messages: int
+    confirmed_cluster_total_messages: int
+    available_participants: list[UnresolvedSenderParticipantOptionRead] = Field(
+        default_factory=list
+    )
+
+
 class SavedInvestigationCreate(BaseModel):
     title: str = Field(min_length=1, max_length=240)
     question: str = Field(min_length=1)

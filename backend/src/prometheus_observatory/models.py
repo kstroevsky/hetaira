@@ -131,6 +131,35 @@ class ParticipantIdentity(Base, Timestamped):
     )
 
 
+class ParticipantAccountLink(Base, Timestamped):
+    """Auditable, reversible non-destructive link marking two accounts as related to one person."""
+
+    __tablename__ = "participant_account_links"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(ForeignKey("corpora.id", ondelete="CASCADE"), index=True)
+    participant_a_id: Mapped[str] = mapped_column(
+        ForeignKey("participants.id", ondelete="CASCADE"), index=True
+    )
+    participant_b_id: Mapped[str] = mapped_column(
+        ForeignKey("participants.id", ondelete="CASCADE"), index=True
+    )
+    relation_kind: Mapped[str] = mapped_column(String(32), default="same_person_confirmed")
+    status: Mapped[str] = mapped_column(String(24), default="active", index=True)
+    reason: Mapped[str] = mapped_column(Text)
+    actor: Mapped[str] = mapped_column(String(120), default="operator")
+    revoked_reason: Mapped[str | None] = mapped_column(Text)
+    revoked_by: Mapped[str | None] = mapped_column(String(120))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        Index(
+            "ix_account_link_corpus_pair",
+            "corpus_id",
+            "participant_a_id",
+            "participant_b_id",
+        ),
+    )
+
+
 class Conversation(Base, Timestamped):
     __tablename__ = "conversations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)

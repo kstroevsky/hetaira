@@ -106,6 +106,7 @@ from .schemas import (
     ContinuingThreadCreate,
     ContinuingThreadLinkReviewRequest,
     ConversationGraphRunCreate,
+    CorpusAccountLinksRead,
     CorpusCreate,
     CorpusDateSliceCreate,
     CorpusDateSlicePreviewRead,
@@ -144,6 +145,10 @@ from .schemas import (
     OutcomeEventCreate,
     OutcomeObjectCreate,
     OutcomeRunCreate,
+    ParticipantAccountLinkCreate,
+    ParticipantAccountLinkRead,
+    ParticipantAccountLinkRevoke,
+    ParticipantAccountLinksRead,
     ParticipantIdentityCorrectionCreate,
     PopulationManifestCreate,
     PopulationManifestRead,
@@ -3438,6 +3443,112 @@ def link_unresolved_sender(
                 actor=payload.actor,
                 snapshot_id=payload.snapshot_id,
                 idempotency_key=payload.idempotency_key,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get(
+    "/corpora/{corpus_id}/account-links",
+    response_model=CorpusAccountLinksRead,
+)
+def list_corpus_account_links(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    include_revoked: bool = False,
+    session: Session = Depends(get_session),
+) -> CorpusAccountLinksRead:
+    try:
+        return CorpusAccountLinksRead(
+            **ParticipantIdentityService(session).list_corpus_account_links(
+                corpus_id,
+                snapshot_id=snapshot_id,
+                include_revoked=include_revoked,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get(
+    "/corpora/{corpus_id}/participants/{participant_id}/account-links",
+    response_model=ParticipantAccountLinksRead,
+)
+def list_participant_account_links(
+    corpus_id: str,
+    participant_id: str,
+    snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> ParticipantAccountLinksRead:
+    try:
+        return ParticipantAccountLinksRead(
+            **ParticipantIdentityService(session).list_participant_account_links(
+                corpus_id,
+                participant_id,
+                snapshot_id=snapshot_id,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post(
+    "/corpora/{corpus_id}/account-links",
+    status_code=201,
+    response_model=ParticipantAccountLinkRead,
+)
+def create_account_link(
+    corpus_id: str,
+    payload: ParticipantAccountLinkCreate,
+    session: Session = Depends(get_session),
+) -> ParticipantAccountLinkRead:
+    try:
+        return ParticipantAccountLinkRead(
+            **ParticipantIdentityService(session).create_account_link(
+                corpus_id,
+                participant_a_id=payload.participant_a_id,
+                participant_b_id=payload.participant_b_id,
+                relation_kind=payload.relation_kind,
+                reason=payload.reason,
+                actor=payload.actor,
+                snapshot_id=payload.snapshot_id,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post(
+    "/corpora/{corpus_id}/account-links/{link_id}/revoke",
+    response_model=ParticipantAccountLinkRead,
+)
+def revoke_account_link(
+    corpus_id: str,
+    link_id: str,
+    payload: ParticipantAccountLinkRevoke,
+    session: Session = Depends(get_session),
+) -> ParticipantAccountLinkRead:
+    try:
+        return ParticipantAccountLinkRead(
+            **ParticipantIdentityService(session).revoke_account_link(
+                corpus_id,
+                link_id,
+                reason=payload.reason,
+                actor=payload.actor,
+                snapshot_id=payload.snapshot_id,
             )
         )
     except LookupError as error:

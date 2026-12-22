@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections import Counter
+from collections import Counter, deque
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -19,6 +19,7 @@ from .investigations import (
 )
 from .models import (
     Conversation,
+    Corpus,
     DependencyInvalidation,
     EvidenceSet,
     InterpretationPlacement,
@@ -26,12 +27,15 @@ from .models import (
     Message,
     MessageRevision,
     Participant,
+    ParticipantAccountLink,
     ParticipantIdentity,
     SnapshotMessageRevision,
     new_id,
     now_utc,
 )
 from .selectors import resolve_corpus_snapshot
+
+VALID_ACCOUNT_LINK_KINDS = frozenset({"same_person_confirmed", "same_person_suspected"})
 
 _PLACEHOLDER_SENDER_NAMES = frozenset(
     {
@@ -547,6 +551,407 @@ class ParticipantIdentityService:
             "affected_placement_count": len(stale_placements),
             "idempotent_replay": False,
         }
+
+    # ------------------------------------------------------------------
+    # Auditable, reversible related-account annotations (same person)
+    # ------------------------------------------------------------------
+
+    def _snapshot_message_counts(
+        self, corpus_id: str, snapshot_id: str | None
+    ) -> tuple[str | None, dict[str, int]]:
+        try:
+            _, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
+        except LookupError:
+            if snapshot_id is not None:
+                raise
+            return None, {}
+        rows = self.session.execute(
+            select(Message.sender_id, func.count(Message.id))
+            .select_from(SnapshotMessageRevision)
+            .join(Message, Message.id == SnapshotMessageRevision.message_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                SnapshotMessageRevision.snapshot_id == snapshot.id,
+                Conversation.corpus_id == corpus_id,
+                Message.sender_id.is_not(None),
+            )
+            .group_by(Message.sender_id)
+        ).all()
+        return snapshot.id, {str(sid): int(cnt) for sid, cnt in rows if sid}
+
+    def _serialize_account_link(
+        self,
+        link: ParticipantAccountLink,
+        part_by_id: dict[str, Participant],
+        msg_counts: dict[str, int],
+        *,
+        perspective_participant_id: str | None = None,
+    ) -> dict[str, Any]:
+        pa = part_by_id.get(link.participant_a_id)
+        pb = part_by_id.get(link.participant_b_id)
+        other_id: str | None = None
+        other_name: str | None = None
+        other_count: int | None = None
+        if perspective_participant_id is not None:
+            other_id = (
+                link.participant_b_id
+                if link.participant_a_id == perspective_participant_id
+                else link.participant_a_id
+            )
+            other_part = part_by_id.get(other_id)
+            other_name = other_part.display_name if other_part else other_id
+            other_count = msg_counts.get(other_id, 0)
+        return {
+            "id": link.id,
+            "corpus_id": link.corpus_id,
+            "participant_a_id": link.participant_a_id,
+            "participant_a_name": pa.display_name if pa else link.participant_a_id,
+            "participant_a_message_count": msg_counts.get(link.participant_a_id, 0),
+            "participant_b_id": link.participant_b_id,
+            "participant_b_name": pb.display_name if pb else link.participant_b_id,
+            "participant_b_message_count": msg_counts.get(link.participant_b_id, 0),
+            "other_participant_id": other_id,
+            "other_display_name": other_name,
+            "other_message_count": other_count,
+            "relation_kind": link.relation_kind,
+            "status": link.status,
+            "reason": link.reason,
+            "actor": link.actor,
+            "revoked_reason": link.revoked_reason,
+            "revoked_by": link.revoked_by,
+            "revoked_at": _format_dt(link.revoked_at),
+            "created_at": _format_dt(link.created_at),
+        }
+
+    def list_corpus_account_links(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        include_revoked: bool = False,
+    ) -> dict[str, Any]:
+        if self.session.get(Corpus, corpus_id) is None:
+            raise InvestigationNotFoundError(f"Corpus '{corpus_id}' was not found.")
+        resolved_snap_id, msg_counts = self._snapshot_message_counts(corpus_id, snapshot_id)
+        participants = list(
+            self.session.scalars(
+                select(Participant).where(Participant.corpus_id == corpus_id)
+            )
+        )
+        part_by_id = {p.id: p for p in participants}
+        stmt = select(ParticipantAccountLink).where(
+            ParticipantAccountLink.corpus_id == corpus_id
+        )
+        if not include_revoked:
+            stmt = stmt.where(ParticipantAccountLink.status == "active")
+        links = list(
+            self.session.scalars(
+                stmt.order_by(
+                    ParticipantAccountLink.created_at.desc(),
+                    ParticipantAccountLink.id.desc(),
+                )
+            )
+        )
+        return {
+            "corpus_id": corpus_id,
+            "snapshot_id": resolved_snap_id,
+            "links": [
+                self._serialize_account_link(link, part_by_id, msg_counts) for link in links
+            ],
+        }
+
+    def list_participant_account_links(
+        self,
+        corpus_id: str,
+        participant_id: str,
+        *,
+        snapshot_id: str | None = None,
+    ) -> dict[str, Any]:
+        if self.session.get(Corpus, corpus_id) is None:
+            raise InvestigationNotFoundError(f"Corpus '{corpus_id}' was not found.")
+        participant = self.session.scalar(
+            select(Participant).where(
+                Participant.id == participant_id,
+                Participant.corpus_id == corpus_id,
+            )
+        )
+        if participant is None:
+            raise InvestigationNotFoundError(
+                f"Participant '{participant_id}' was not found in corpus '{corpus_id}'."
+            )
+
+        resolved_snap_id, msg_counts = self._snapshot_message_counts(corpus_id, snapshot_id)
+        participants = list(
+            self.session.scalars(
+                select(Participant)
+                .where(Participant.corpus_id == corpus_id)
+                .order_by(Participant.display_name.asc(), Participant.id.asc())
+            )
+        )
+        part_by_id = {p.id: p for p in participants}
+
+        all_active_links = list(
+            self.session.scalars(
+                select(ParticipantAccountLink)
+                .where(
+                    ParticipantAccountLink.corpus_id == corpus_id,
+                    ParticipantAccountLink.status == "active",
+                )
+                .order_by(
+                    ParticipantAccountLink.created_at.desc(),
+                    ParticipantAccountLink.id.desc(),
+                )
+            )
+        )
+        revoked_links = list(
+            self.session.scalars(
+                select(ParticipantAccountLink)
+                .where(
+                    ParticipantAccountLink.corpus_id == corpus_id,
+                    ParticipantAccountLink.status == "revoked",
+                    or_(
+                        ParticipantAccountLink.participant_a_id == participant_id,
+                        ParticipantAccountLink.participant_b_id == participant_id,
+                    ),
+                )
+                .order_by(
+                    ParticipantAccountLink.revoked_at.desc(),
+                    ParticipantAccountLink.id.desc(),
+                )
+            )
+        )
+
+        # Build adjacency graphs for all active links and confirmed-only links
+        adj_all: dict[str, list[tuple[str, str]]] = {}
+        adj_confirmed: dict[str, list[str]] = {}
+        direct_links: list[ParticipantAccountLink] = []
+        direct_neighbor_ids: set[str] = set()
+        for link in all_active_links:
+            a, b = link.participant_a_id, link.participant_b_id
+            adj_all.setdefault(a, []).append((b, link.relation_kind))
+            adj_all.setdefault(b, []).append((a, link.relation_kind))
+            if link.relation_kind == "same_person_confirmed":
+                adj_confirmed.setdefault(a, []).append(b)
+                adj_confirmed.setdefault(b, []).append(a)
+            if a == participant_id or b == participant_id:
+                direct_links.append(link)
+                direct_neighbor_ids.add(b if a == participant_id else a)
+
+        def _bfs_component(
+            start: str, graph: dict[str, list[str]]
+        ) -> set[str]:
+            visited = {start}
+            q: deque[str] = deque([start])
+            while q:
+                curr = q.popleft()
+                for nxt in graph.get(curr, []):
+                    if nxt not in visited:
+                        visited.add(nxt)
+                        q.append(nxt)
+            return visited
+
+        all_graph = {node: [n for n, _ in edges] for node, edges in adj_all.items()}
+        cluster_ids = _bfs_component(participant_id, all_graph)
+        confirmed_ids = _bfs_component(participant_id, adj_confirmed)
+
+        cluster_accounts = sorted(
+            [
+                {
+                    "id": pid,
+                    "display_name": part_by_id[pid].display_name if pid in part_by_id else pid,
+                    "snapshot_message_count": msg_counts.get(pid, 0),
+                    "is_current": pid == participant_id,
+                    "confirmed_connected": pid in confirmed_ids,
+                }
+                for pid in cluster_ids
+                if pid in part_by_id
+            ],
+            key=lambda item: (
+                not item["is_current"],
+                -item["snapshot_message_count"],
+                item["display_name"].casefold(),
+            ),
+        )
+        cluster_total_messages = sum(a["snapshot_message_count"] for a in cluster_accounts)
+        confirmed_cluster_total_messages = sum(
+            a["snapshot_message_count"] for a in cluster_accounts if a["confirmed_connected"]
+        )
+
+        available_participants = sorted(
+            [
+                {
+                    "id": p.id,
+                    "display_name": p.display_name,
+                    "snapshot_message_count": msg_counts.get(p.id, 0),
+                }
+                for p in participants
+                if p.id != participant_id and p.id not in direct_neighbor_ids
+            ],
+            key=lambda item: (-item["snapshot_message_count"], item["display_name"].casefold()),
+        )
+
+        return {
+            "corpus_id": corpus_id,
+            "snapshot_id": resolved_snap_id,
+            "participant_id": participant.id,
+            "participant_display_name": participant.display_name,
+            "participant_message_count": msg_counts.get(participant.id, 0),
+            "links": [
+                self._serialize_account_link(
+                    link,
+                    part_by_id,
+                    msg_counts,
+                    perspective_participant_id=participant.id,
+                )
+                for link in direct_links
+            ],
+            "revoked_links": [
+                self._serialize_account_link(
+                    link,
+                    part_by_id,
+                    msg_counts,
+                    perspective_participant_id=participant.id,
+                )
+                for link in revoked_links
+            ],
+            "cluster_accounts": cluster_accounts,
+            "cluster_total_messages": cluster_total_messages,
+            "confirmed_cluster_total_messages": confirmed_cluster_total_messages,
+            "available_participants": available_participants,
+        }
+
+    def create_account_link(
+        self,
+        corpus_id: str,
+        *,
+        participant_a_id: str,
+        participant_b_id: str,
+        relation_kind: str = "same_person_confirmed",
+        reason: str,
+        actor: str = "operator",
+        snapshot_id: str | None = None,
+    ) -> dict[str, Any]:
+        if self.session.get(Corpus, corpus_id) is None:
+            raise InvestigationNotFoundError(f"Corpus '{corpus_id}' was not found.")
+        if participant_a_id == participant_b_id:
+            raise InvestigationValidationError(
+                "Нельзя связать аккаунт с самим собой — выберите два разных аккаунта."
+            )
+        if relation_kind not in VALID_ACCOUNT_LINK_KINDS:
+            raise InvestigationValidationError(
+                f"Unsupported relation_kind '{relation_kind}'."
+            )
+        clean_reason = unicodedata.normalize("NFC", reason).strip()
+        if not clean_reason or len(clean_reason) > 1000:
+            raise InvestigationValidationError(
+                "Укажите обоснование связи аккаунтов (от 1 до 1000 символов)."
+            )
+        clean_actor = unicodedata.normalize("NFC", actor).strip() or "operator"
+
+        pa = self.session.scalar(
+            select(Participant).where(
+                Participant.id == participant_a_id,
+                Participant.corpus_id == corpus_id,
+            )
+        )
+        pb = self.session.scalar(
+            select(Participant).where(
+                Participant.id == participant_b_id,
+                Participant.corpus_id == corpus_id,
+            )
+        )
+        if pa is None or pb is None:
+            raise InvestigationNotFoundError(
+                "Один или оба выбранных аккаунта не найдены в этом корпусе."
+            )
+
+        lo, hi = sorted((pa.id, pb.id))
+        existing_active = self.session.scalar(
+            select(ParticipantAccountLink).where(
+                ParticipantAccountLink.corpus_id == corpus_id,
+                ParticipantAccountLink.participant_a_id == lo,
+                ParticipantAccountLink.participant_b_id == hi,
+                ParticipantAccountLink.status == "active",
+            )
+        )
+        if existing_active is not None:
+            raise InvestigationConflictError(
+                "account_link_already_active",
+                "Активная связь между этими двумя аккаунтами уже существует. "
+                "Чтобы изменить тип связи, сначала снимите текущую.",
+            )
+
+        link = ParticipantAccountLink(
+            id=new_id(),
+            corpus_id=corpus_id,
+            participant_a_id=lo,
+            participant_b_id=hi,
+            relation_kind=relation_kind,
+            status="active",
+            reason=clean_reason,
+            actor=clean_actor,
+        )
+        self.session.add(link)
+        self.session.commit()
+        self.session.refresh(link)
+
+        _, msg_counts = self._snapshot_message_counts(corpus_id, snapshot_id)
+        part_by_id = {pa.id: pa, pb.id: pb}
+        return self._serialize_account_link(
+            link, part_by_id, msg_counts, perspective_participant_id=participant_a_id
+        )
+
+    def revoke_account_link(
+        self,
+        corpus_id: str,
+        link_id: str,
+        *,
+        reason: str,
+        actor: str = "operator",
+        snapshot_id: str | None = None,
+    ) -> dict[str, Any]:
+        if self.session.get(Corpus, corpus_id) is None:
+            raise InvestigationNotFoundError(f"Corpus '{corpus_id}' was not found.")
+        link = self.session.scalar(
+            select(ParticipantAccountLink).where(
+                ParticipantAccountLink.id == link_id,
+                ParticipantAccountLink.corpus_id == corpus_id,
+            )
+        )
+        if link is None:
+            raise InvestigationNotFoundError(
+                f"Account link '{link_id}' was not found in corpus '{corpus_id}'."
+            )
+        if link.status != "active":
+            raise InvestigationConflictError(
+                "account_link_already_revoked",
+                "Эта связь аккаунтов уже снята.",
+            )
+        clean_reason = unicodedata.normalize("NFC", reason).strip()
+        if not clean_reason or len(clean_reason) > 1000:
+            raise InvestigationValidationError(
+                "Укажите причину снятия связи (от 1 до 1000 символов)."
+            )
+        clean_actor = unicodedata.normalize("NFC", actor).strip() or "operator"
+
+        link.status = "revoked"
+        link.revoked_reason = clean_reason
+        link.revoked_by = clean_actor
+        link.revoked_at = now_utc()
+        self.session.commit()
+        self.session.refresh(link)
+
+        _, msg_counts = self._snapshot_message_counts(corpus_id, snapshot_id)
+        parts = list(
+            self.session.scalars(
+                select(Participant).where(
+                    Participant.corpus_id == corpus_id,
+                    Participant.id.in_([link.participant_a_id, link.participant_b_id]),
+                )
+            )
+        )
+        part_by_id = {p.id: p for p in parts}
+        return self._serialize_account_link(link, part_by_id, msg_counts)
 
     def profile(self, participant_id: str) -> dict[str, Any]:
         participant = self.session.get(Participant, participant_id)
