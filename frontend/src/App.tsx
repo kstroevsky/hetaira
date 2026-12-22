@@ -50,6 +50,7 @@ import { CapabilitiesWorkbench } from './components/CapabilitiesWorkbench'
 import { ConversationGraphWorkbench } from './components/ConversationGraphWorkbench'
 import { EvidenceChain } from './components/EvidenceChain'
 import { GroupPortraitPanel } from './components/GroupPortraitPanel'
+import { RecalculationBanner } from './components/RecalculationBanner'
 import { ImportDialog } from './components/ImportDialog'
 import { InvestigationComposerModal } from './components/InvestigationComposerModal'
 import { ThreadComposerModal } from './components/ThreadComposerModal'
@@ -1647,6 +1648,7 @@ function AppWorkspace() {
             onOpenComposer={() => setComposerOpen(true)}
             onOpenThreadComposer={() => setThreadComposerOpen(true)}
           />
+          <RecalculationBanner corpusId={corpus.id} snapshotId={effectiveScopeSnapshotId} />
         </div>
         {(activeNav === 'Обзор' ||
           activeNav === 'Участники' ||

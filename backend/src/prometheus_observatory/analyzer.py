@@ -32,6 +32,7 @@ from .models import (
     Span,
     StanceObservation,
     Utterance,
+    new_id,
 )
 from .ontology import CausalStatus, EpistemicLevel, RunStatus
 from .selectors import resolve_corpus_snapshot
@@ -68,7 +69,13 @@ class DeterministicAnalyzer:
         self.session = session
         self.settings = get_settings()
 
-    def analyze(self, corpus_id: str, *, snapshot_id: str | None = None) -> AnalysisRun:
+    def analyze(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        force: bool = False,
+    ) -> AnalysisRun:
         corpus, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
         codebook_release, codebook_hash = release_identity(
             self.session, "foundational-conversation-ru", "0.1.0"
@@ -84,29 +91,39 @@ class DeterministicAnalyzer:
             "model_runtime": f"deterministic:{self.model_name}",
             "measurement_definitions": "participation-share@1,reply-reciprocity@1",
         }
+        if force:
+            dependencies["recalculation_nonce"] = new_id()
         idempotency_key = hashlib.sha256(
             "\n".join(f"{key}={value}" for key, value in sorted(dependencies.items())).encode()
         ).hexdigest()
-        existing_completed = next(
-            (
-                candidate
-                for candidate in self.session.scalars(
-                    select(AnalysisRun)
-                    .where(
-                        AnalysisRun.snapshot_id == snapshot.id,
-                        AnalysisRun.run_type == "deterministic-foundation",
-                        AnalysisRun.status == RunStatus.COMPLETED,
+        existing_completed = (
+            None
+            if force
+            else next(
+                (
+                    candidate
+                    for candidate in self.session.scalars(
+                        select(AnalysisRun)
+                        .where(
+                            AnalysisRun.snapshot_id == snapshot.id,
+                            AnalysisRun.run_type == "deterministic-foundation",
+                            AnalysisRun.status == RunStatus.COMPLETED,
+                        )
+                        .order_by(AnalysisRun.created_at.desc(), AnalysisRun.id.desc())
                     )
-                    .order_by(AnalysisRun.created_at.desc(), AnalysisRun.id.desc())
-                )
-                if candidate.configuration.get("fingerprint") == idempotency_key
-            ),
-            None,
+                    if candidate.configuration.get("fingerprint") == idempotency_key
+                ),
+                None,
+            )
         )
         if existing_completed is not None:
             return existing_completed
-        existing_task = self.session.scalar(
-            select(AnalysisTask).where(AnalysisTask.idempotency_key == idempotency_key)
+        existing_task = (
+            None
+            if force
+            else self.session.scalar(
+                select(AnalysisTask).where(AnalysisTask.idempotency_key == idempotency_key)
+            )
         )
         if existing_task is not None:
             existing_run = self.session.get(AnalysisRun, existing_task.run_id)

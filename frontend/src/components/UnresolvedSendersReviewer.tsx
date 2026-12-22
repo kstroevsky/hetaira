@@ -198,6 +198,7 @@ export function UnresolvedSendersReviewer({
     void queryClient.invalidateQueries({ queryKey: ['live-claims', corpusId] })
     void queryClient.invalidateQueries({ queryKey: ['workspace'] })
     void queryClient.invalidateQueries({ queryKey: ['observatory', corpusId] })
+    void queryClient.invalidateQueries({ queryKey: ['recalculation-status', corpusId] })
   }
 
   return (

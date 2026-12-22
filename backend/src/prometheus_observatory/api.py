@@ -77,6 +77,7 @@ from .outcomes import OutcomeService
 from .populations import PopulationManifestService
 from .portraits import PortraitService
 from .reasoning_graph import ReasoningGraphService
+from .recalculation import RecalculationService
 from .recovery_lab import RecoveryLabService
 from .reference_acquisition import (
     ACTIVE_LEARNING_SELECTOR,
@@ -155,6 +156,8 @@ from .schemas import (
     PopulationPageRead,
     PublicBenchmarkSanityCheckCreate,
     ReasoningRunCreate,
+    RecalculationStatusRead,
+    RecalculationTriggerCreate,
     RecoveryContractCreate,
     RecoveryHeldOutManifestCreate,
     RecoveryLabRunCreate,
@@ -3386,7 +3389,7 @@ def correct_participant_identity(
     session: Session = Depends(get_session),
 ) -> dict:
     try:
-        return InvestigationService(session).correct_participant_identity(
+        result = InvestigationService(session).correct_participant_identity(
             corpus_id,
             participant_id,
             display_name=payload.display_name,
@@ -3394,6 +3397,11 @@ def correct_participant_identity(
             actor=payload.actor,
             idempotency_key=payload.idempotency_key,
         )
+        RecalculationService(session).trigger_after_structural_change(
+            corpus_id,
+            trigger_reason="participant_identity_correction",
+        )
+        return result
     except Exception as error:
         _handle_investigation_error(error)
         raise
@@ -3434,17 +3442,22 @@ def link_unresolved_sender(
     session: Session = Depends(get_session),
 ) -> UnresolvedSenderLinkRead:
     try:
-        return UnresolvedSenderLinkRead(
-            **ParticipantIdentityService(session).link_unresolved_sender(
-                corpus_id,
-                source_sender_name=payload.source_sender_name,
-                target_participant_id=payload.target_participant_id,
-                reason=payload.reason,
-                actor=payload.actor,
-                snapshot_id=payload.snapshot_id,
-                idempotency_key=payload.idempotency_key,
-            )
+        result = ParticipantIdentityService(session).link_unresolved_sender(
+            corpus_id,
+            source_sender_name=payload.source_sender_name,
+            target_participant_id=payload.target_participant_id,
+            reason=payload.reason,
+            actor=payload.actor,
+            snapshot_id=payload.snapshot_id,
+            idempotency_key=payload.idempotency_key,
         )
+        if not result.get("idempotent_replay"):
+            RecalculationService(session).trigger_after_structural_change(
+                corpus_id,
+                snapshot_id=result.get("snapshot_id"),
+                trigger_reason="unresolved_sender_link",
+            )
+        return UnresolvedSenderLinkRead(**result)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except Exception as error:
@@ -3513,17 +3526,21 @@ def create_account_link(
     session: Session = Depends(get_session),
 ) -> ParticipantAccountLinkRead:
     try:
-        return ParticipantAccountLinkRead(
-            **ParticipantIdentityService(session).create_account_link(
-                corpus_id,
-                participant_a_id=payload.participant_a_id,
-                participant_b_id=payload.participant_b_id,
-                relation_kind=payload.relation_kind,
-                reason=payload.reason,
-                actor=payload.actor,
-                snapshot_id=payload.snapshot_id,
-            )
+        result = ParticipantIdentityService(session).create_account_link(
+            corpus_id,
+            participant_a_id=payload.participant_a_id,
+            participant_b_id=payload.participant_b_id,
+            relation_kind=payload.relation_kind,
+            reason=payload.reason,
+            actor=payload.actor,
+            snapshot_id=payload.snapshot_id,
         )
+        RecalculationService(session).trigger_after_structural_change(
+            corpus_id,
+            snapshot_id=payload.snapshot_id,
+            trigger_reason="account_link_created",
+        )
+        return ParticipantAccountLinkRead(**result)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except Exception as error:
@@ -3542,20 +3559,73 @@ def revoke_account_link(
     session: Session = Depends(get_session),
 ) -> ParticipantAccountLinkRead:
     try:
-        return ParticipantAccountLinkRead(
-            **ParticipantIdentityService(session).revoke_account_link(
-                corpus_id,
-                link_id,
-                reason=payload.reason,
-                actor=payload.actor,
-                snapshot_id=payload.snapshot_id,
-            )
+        result = ParticipantIdentityService(session).revoke_account_link(
+            corpus_id,
+            link_id,
+            reason=payload.reason,
+            actor=payload.actor,
+            snapshot_id=payload.snapshot_id,
         )
+        RecalculationService(session).trigger_after_structural_change(
+            corpus_id,
+            snapshot_id=payload.snapshot_id,
+            trigger_reason="account_link_revoked",
+        )
+        return ParticipantAccountLinkRead(**result)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except Exception as error:
         _handle_investigation_error(error)
         raise
+
+
+@router.get(
+    "/corpora/{corpus_id}/recalculation-status",
+    response_model=RecalculationStatusRead,
+)
+def get_recalculation_status(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> RecalculationStatusRead:
+    try:
+        return RecalculationStatusRead(
+            **RecalculationService(session).status(corpus_id, snapshot_id=snapshot_id)
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/recalculate",
+    response_model=RecalculationStatusRead,
+)
+def trigger_recalculation(
+    corpus_id: str,
+    payload: RecalculationTriggerCreate | None = None,
+    session: Session = Depends(get_session),
+) -> RecalculationStatusRead:
+    spec = payload or RecalculationTriggerCreate()
+    try:
+        service = RecalculationService(session)
+        if spec.sync:
+            return RecalculationStatusRead(
+                **service.recalculate_sync(
+                    corpus_id,
+                    snapshot_id=spec.snapshot_id,
+                    trigger_reason=spec.reason,
+                )
+            )
+        service.trigger_after_structural_change(
+            corpus_id,
+            snapshot_id=spec.snapshot_id,
+            trigger_reason=spec.reason,
+        )
+        return RecalculationStatusRead(
+            **service.status(corpus_id, snapshot_id=spec.snapshot_id)
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
 
 
 @router.get("/corpora/{corpus_id}/live-claims")

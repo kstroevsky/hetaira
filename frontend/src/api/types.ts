@@ -4428,3 +4428,20 @@ export type ParticipantAccountLinkRevokePayload = {
   actor?: string
   snapshot_id?: string | null
 }
+
+export type RecalculationStatus = {
+  corpus_id: string
+  snapshot_id: string | null
+  calculated_run_types: string[]
+  stale_run_types: string[]
+  last_structural_change_at: string | null
+  latest_run_completed_at: Record<string, string | null>
+  status: 'idle' | 'running' | 'completed' | 'error'
+  trigger_reason: string | null
+  queued_run_types: string[]
+  current_run_type: string | null
+  completed_run_types: string[]
+  failed_run_types: Record<string, string>
+  started_at: string | null
+  finished_at: string | null
+}

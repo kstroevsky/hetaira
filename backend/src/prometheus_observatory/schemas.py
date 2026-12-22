@@ -1496,6 +1496,29 @@ class ParticipantAccountLinksRead(BaseModel):
     )
 
 
+class RecalculationStatusRead(BaseModel):
+    corpus_id: str
+    snapshot_id: str | None = None
+    calculated_run_types: list[str] = Field(default_factory=list)
+    stale_run_types: list[str] = Field(default_factory=list)
+    last_structural_change_at: str | None = None
+    latest_run_completed_at: dict[str, str | None] = Field(default_factory=dict)
+    status: str = "idle"
+    trigger_reason: str | None = None
+    queued_run_types: list[str] = Field(default_factory=list)
+    current_run_type: str | None = None
+    completed_run_types: list[str] = Field(default_factory=list)
+    failed_run_types: dict[str, str] = Field(default_factory=dict)
+    started_at: str | None = None
+    finished_at: str | None = None
+
+
+class RecalculationTriggerCreate(BaseModel):
+    snapshot_id: str | None = None
+    sync: bool = False
+    reason: str = Field(default="manual_recalculation", max_length=200)
+
+
 class SavedInvestigationCreate(BaseModel):
     title: str = Field(min_length=1, max_length=240)
     question: str = Field(min_length=1)

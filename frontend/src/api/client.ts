@@ -35,6 +35,7 @@ import type {
   ParticipantAccountLinkRevokePayload,
   ParticipantAccountLinksResponse,
   ParticipantIdentityCorrectionResult,
+  RecalculationStatus,
   UnresolvedSenderLinkPayload,
   UnresolvedSenderLinkResult,
   UnresolvedSendersResponse,
@@ -241,6 +242,45 @@ export function revokeParticipantAccountLink(
       body: JSON.stringify(payload),
     },
   )
+}
+
+export async function fetchRecalculationStatus(
+  corpusId: string,
+  snapshotId?: string,
+  signal?: AbortSignal,
+): Promise<RecalculationStatus | null> {
+  const query = new URLSearchParams()
+  if (snapshotId) query.set('snapshot_id', snapshotId)
+  const suffix = query.size ? `?${query}` : ''
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/recalculation-status${suffix}`,
+    { signal },
+  )
+  if (!response.ok) {
+    if (response.status === 404) return null
+    return null
+  }
+  const parsed = (await response.json()) as unknown
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    !('calculated_run_types' in parsed) ||
+    !Array.isArray((parsed as RecalculationStatus).calculated_run_types)
+  ) {
+    return null
+  }
+  return parsed as RecalculationStatus
+}
+
+export function triggerCorpusRecalculation(
+  corpusId: string,
+  payload: { snapshot_id?: string | null; sync?: boolean; reason?: string } = {},
+): Promise<RecalculationStatus> {
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/recalculate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
 }
 
 export function fetchRecoveryLabTemplates(): Promise<RecoveryLabTemplate[]> {

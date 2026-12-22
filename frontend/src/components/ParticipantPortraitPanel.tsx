@@ -259,6 +259,7 @@ export function ParticipantPortraitPanel({
     onSuccess: async (result, vars) => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['participant-portrait', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['recalculation-status', vars.corpusId] }),
         queryClient.invalidateQueries({ queryKey: ['participant-slice-compare', vars.corpusId] }),
         queryClient.invalidateQueries({ queryKey: ['group-portrait', vars.corpusId] }),
         queryClient.invalidateQueries({ queryKey: ['live-claims', vars.corpusId] }),
