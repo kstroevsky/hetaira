@@ -274,11 +274,15 @@ _MD_EMPHASIS_STRIP_RE = re.compile(
     re.U,
 )
 _INITIAL_OR_ELLIPSIS_RE = re.compile(r"\b[А-ЯЁA-Z]\.|\.{2,}", re.U)
+# Match display names with at least one letter, digit, emoji, or non-dash/non-ellipsis symbol,
+# skipping marker-only ('__', '*', '___') and punctuation/dash-only ('...', '---', '!!!', '———',
+# '^_^', '->>') names so ordinary punctuation never triggers false matches (R25-1/R26-2).
+_MEANINGFUL_NAME_CHAR_RE = re.compile(r"[A-Za-z0-9]|[^\x00-\x7f\s…‒–—―−]")
 
 
 def _strip_emphasis_preserving_names(text: str, display_names: list[str]) -> str:
-    """Mask bound display names containing '*'/'_' (skipping marker-only names like '__'/'*'),
-    strip word-edge Markdown emphasis, and restore exact display names (R22-2 + R23-1/R23-4!)."""
+    """Mask bound display names containing '*'/'_' (skipping marker/punctuation-only names),
+    strip word-edge Markdown emphasis, and restore exact display names (R22-2..R26-2!)."""
     if "*" not in text and "_" not in text:
         return text
     placeholders: list[tuple[str, str]] = []
@@ -287,7 +291,7 @@ def _strip_emphasis_preserving_names(text: str, display_names: list[str]) -> str
         {
             dn.strip()
             for dn in display_names
-            if dn and ("*" in dn or "_" in dn) and re.search(r"[^*_\s]", dn)
+            if dn and ("*" in dn or "_" in dn) and _MEANINGFUL_NAME_CHAR_RE.search(dn)
         },
         key=len,
         reverse=True,
@@ -748,7 +752,7 @@ def verify_draft_against_skeleton(
         f_low = fragment.casefold()
         for p in all_participants:
             dn = (p.display_name or "").strip().casefold()
-            if len(dn) >= 3 and re.search(r"[^*_\s]", dn) and dn in f_low:
+            if len(dn) >= 3 and _MEANINGFUL_NAME_CHAR_RE.search(dn) and dn in f_low:
                 found.add(p.participant_id)
         for tok in re.findall(r"[а-яёa-z]{3,}", f_low, re.U):
             for nf in _ru_normal_forms(tok):
@@ -766,7 +770,7 @@ def verify_draft_against_skeleton(
             for alt_low, keep_underscore in alt_views:
                 for p in all_participants:
                     dn = (p.display_name or "").strip().casefold()
-                    if len(dn) < 3 or not re.search(r"[^*_\s]", dn):
+                    if len(dn) < 3 or not _MEANINGFUL_NAME_CHAR_RE.search(dn):
                         continue
                     if "*" in dn or (not keep_underscore and "_" in dn):
                         continue
@@ -983,15 +987,18 @@ def verify_draft_against_skeleton(
                     return None
                 seg = seg_m.group(1)
                 exact_dn_set = {dn.strip().casefold() for dn in all_display_names}
-                tok_matches = list(
-                    re.finditer(
+                tok_matches = [
+                    tm
+                    for tm in re.finditer(
                         r"@P\d+|[А-ЯЁа-яёA-Za-z0-9_*-]+|"
-                        r"[^\sА-ЯЁа-яёA-Za-z0-9()\[\]«»\"'„“—–―‒−/….,!?;:]"
-                        r"[^\s()\[\]«»\"'„“—–―‒−/….,!?;:]*",
+                        r"[^\sА-ЯЁа-яёA-Za-z0-9_*()\[\]«»\"'„“—–―‒−/….,!?;:-]"
+                        r"[^\sА-ЯЁа-яёA-Za-z0-9()\[\]«»\"'„“—–―‒−/….,!?;:]*",
                         seg,
                         re.U,
                     )
-                )
+                    if re.search(r"[А-ЯЁа-яёA-Za-z0-9]", tm.group(0))
+                    or _extract_mentioned_pids(tm.group(0))
+                ]
                 for idx_t, tok_m in enumerate(tok_matches[:4]):
                     tok = tok_m.group(0)
                     if _OWNER_STOP_PREP_RE.match(tok):
@@ -1423,13 +1430,17 @@ def verify_draft_against_skeleton(
                 )
                 break
 
+    has_ambig_ack = bool(
+        _AMBIGUITY_ACK_RE.search(draft_unquoted_kept)
+        or _AMBIGUITY_ACK_RE.search(draft_unquoted_flat)
+    )
     if (
         skeleton.direction_ambiguous
         and (
             _DEFINITIVE_TREND_RE.search(draft_unquoted_kept)
             or _DEFINITIVE_TREND_RE.search(draft_unquoted_flat)
         )
-        and not _AMBIGUITY_ACK_RE.search(draft_unquoted_kept)
+        and not has_ambig_ack
     ):
         policy_violations.append("manski_ambiguity_dropped")
         issues.append(
@@ -1445,7 +1456,6 @@ def verify_draft_against_skeleton(
         )
 
     if skeleton.observed_change_sign is not None:
-        has_ambig_ack = bool(_AMBIGUITY_ACK_RE.search(draft_unquoted_kept))
         if (
             skeleton.observed_change_sign < 0
             and (

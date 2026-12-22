@@ -1812,17 +1812,71 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             "В чате ___обсуждали___ токсичные отходы.", r3_skeleton, state, session=None
         )
         assert rep_marker_ok.passed is True, rep_marker_ok.issues
-        # Trailing Unicode ellipsis after owner name MUST NOT hide genitive misattribution!
-        rep_ell = verify_draft_against_skeleton(
-            "«Мы обсуждали калибровку выборки и протоколы.» "
-            "— это слова Димы…, с чем согласна Анна.",
-            r3_skeleton,
-            state,
-            session=None,
-        )
-        assert rep_ell.passed is False
+        # Trailing Unicode ellipsis & leading symbol prefixes/punctuation before owner name
+        # MUST NOT hide genitive misattribution or consume token slots (R26-1)!
+        for bad_r26_1 in (
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова Димы…, с чем согласна Анна."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова `Димы`, с чем согласна Анна."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.»\n"
+                "— это слова `Димы`, с чем согласна Анна."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова ‘Димы’, с чем согласна Анна."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова @Димы, с чем согласна Анна."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова 🔥Димы, с чем согласна Анна."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова нашего коллеги & друга Димы, с чем согласна Анна."
+            ),
+        ):
+            rep_r26_1 = verify_draft_against_skeleton(
+                bad_r26_1, r3_skeleton, state, session=None
+            )
+            assert rep_r26_1.passed is False, f"Expected R26-1 FAIL for: {bad_r26_1}"
 
-        # R25-3 & R25-5: Step 4a Markdown sentence split & emphasized Manski/trend-denial guards!
+        # R26-2: ASCII/dash punctuation-only bystander names MUST NOT trigger false rejections!
+        for pid_punc, dname_punc in (
+            ("p_punc1", "..."),
+            ("p_punc2", "---"),
+            ("p_punc3", "!!!"),
+            ("p_punc4", "???"),
+            ("p_punc5", "———"),
+            ("p_punc6", "^_^"),
+            ("p_punc7", "->>"),
+        ):
+            state.bind_participant(
+                corpus_id=corpus_id, participant_id=pid_punc, display_name=dname_punc
+            )
+        for ok_r26_2 in (
+            f"В {m1.alias} обсуждали калибровку...",
+            f"---\nВ {m1.alias} обсуждали калибровку.",
+            f"В {m1.alias} обсуждали калибровку!!!",
+            f"В {m1.alias} обсуждали калибровку???",
+            f"———\nВ {m1.alias} обсуждали калибровку.",
+            f"В {m1.alias} ^_^ обсуждали калибровку.",
+            f"В {m1.alias} ->> обсуждали калибровку.",
+        ):
+            rep_r26_2 = verify_draft_against_skeleton(
+                ok_r26_2, r3_skeleton, state, session=None
+            )
+            assert rep_r26_2.passed is True, (ok_r26_2, rep_r26_2.issues)
+
+        # R25-3 & R25-5 & R26-3: Step 4a Markdown split & emphasized Manski/trend-denial guards!
         r25_num_skel = FactSkeleton(
             title="Сдвиг",
             corpus_id=corpus_id,
@@ -1857,13 +1911,14 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
                 bad_r25_5, r25_manski_skel, state, session=None
             )
             assert rep_m5.passed is False, f"Expected R25-5 FAIL for: {bad_r25_5}"
-        rep_m5_ok = verify_draft_against_skeleton(
+        for ok_m5 in (
             "Доля **снизилась** на -10.0 п.п., но **направление неоднозначно**.",
-            r25_manski_skel,
-            state,
-            session=None,
-        )
-        assert rep_m5_ok.passed is True, rep_m5_ok.issues
+            "Доля **однозначно** снизилась, но итог не**однозначен**.",
+        ):
+            rep_m5_ok = verify_draft_against_skeleton(
+                ok_m5, r25_manski_skel, state, session=None
+            )
+            assert rep_m5_ok.passed is True, (ok_m5, rep_m5_ok.issues)
 
         # R5-1 & R5-2: exact month forms, relative year qualifiers, counted/ordinal sub-periods
         a5_min = datetime(2022, 1, 1, 0, 0, tzinfo=UTC)
