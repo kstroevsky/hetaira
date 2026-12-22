@@ -79,6 +79,8 @@ import { StatisticalSynthesisWorkbench } from './components/StatisticalSynthesis
 import { ExperimentalDynamicsWorkbench } from './components/ExperimentalDynamicsWorkbench'
 import { InteractionDynamicsWorkbench } from './components/InteractionDynamicsWorkbench'
 import { EvidenceBasketTray } from './components/EvidenceBasketTray'
+import { type GuideChapterId, HowToReadView } from './components/guide/HowToReadView'
+import { MethodsHubView } from './components/MethodsHubView'
 import { MobileNavigation } from './components/MobileNavigation'
 import { ObservatoryOverview } from './components/ObservatoryOverview'
 import { RunStrip } from './components/RunStrip'
@@ -130,9 +132,27 @@ const INVESTIGATION_VIEW_PARAMS = [
   'idea',
   'version',
   'idea_snapshot',
+  'chapter',
 ] as const
 
-type InvestigationViewName = 'group' | 'people' | 'relationships' | 'ideas' | 'investigations' | ''
+const VALID_GUIDE_CHAPTERS = new Set<GuideChapterId>([
+  'signs',
+  'chain',
+  'kitagawa',
+  'snapshots',
+  'authors',
+  'protocols',
+])
+
+type InvestigationViewName =
+  | 'group'
+  | 'people'
+  | 'relationships'
+  | 'ideas'
+  | 'investigations'
+  | 'methods'
+  | 'guide'
+  | ''
 
 function readInvestigationViewFromLocation(): {
   view: InvestigationViewName
@@ -146,6 +166,7 @@ function readInvestigationViewFromLocation(): {
   idea: string
   version: number | null
   ideaSnapshot: string
+  chapter: GuideChapterId
 } {
   const params = new URLSearchParams(window.location.search)
   const rawView = params.get('view')
@@ -154,7 +175,9 @@ function readInvestigationViewFromLocation(): {
     rawView === 'people' ||
     rawView === 'relationships' ||
     rawView === 'ideas' ||
-    rawView === 'investigations'
+    rawView === 'investigations' ||
+    rawView === 'methods' ||
+    rawView === 'guide'
       ? rawView
       : ''
   const corpus = view ? (params.get('corpus') ?? '') : ''
@@ -172,6 +195,10 @@ function readInvestigationViewFromLocation(): {
   const rawVersion = params.get('version')
   const parsedVersion = rawVersion && /^\d+$/.test(rawVersion) ? Number.parseInt(rawVersion, 10) : null
   const version = parsedVersion && parsedVersion >= 1 ? parsedVersion : null
+  const rawChapter = params.get('chapter') ?? ''
+  const chapter: GuideChapterId = VALID_GUIDE_CHAPTERS.has(rawChapter as GuideChapterId)
+    ? (rawChapter as GuideChapterId)
+    : 'signs'
   return {
     view,
     corpus,
@@ -184,6 +211,7 @@ function readInvestigationViewFromLocation(): {
     idea,
     version,
     ideaSnapshot,
+    chapter,
   }
 }
 
@@ -217,6 +245,7 @@ function writeInvestigationViewToHistory(
     idea?: string
     version?: number | null
     ideaSnapshot?: string
+    chapter?: GuideChapterId
   },
   replace = false,
 ) {
@@ -261,6 +290,9 @@ function writeInvestigationViewToHistory(
   }
   if (params.view === 'investigations' && params.investigation) {
     url.searchParams.set('investigation', params.investigation)
+  }
+  if (params.view === 'guide' && params.chapter) {
+    url.searchParams.set('chapter', params.chapter)
   }
   const next = `${url.pathname}${url.search}${url.hash}`
   if (replace) {
@@ -311,9 +343,12 @@ function AppWorkspace() {
     if (initialInvView.view === 'relationships') return 'Отношения'
     if (initialInvView.view === 'ideas') return 'Идеи и споры'
     if (initialInvView.view === 'investigations') return 'Исследования'
+    if (initialInvView.view === 'methods') return 'Методы и проверка'
+    if (initialInvView.view === 'guide') return 'Как читать'
     if (initialInvView.view === 'group') return 'Обзор'
     return readSavedNavMode() === 'legacy' ? 'Корпусы' : 'Обзор'
   })
+  const [guideChapter, setGuideChapter] = useState<GuideChapterId>(initialInvView.chapter)
   const [selectedPeopleSubjectId, setSelectedPeopleSubjectId] = useState(initialInvView.subject)
   const [selectedPairKey, setSelectedPairKey] = useState(initialInvView.pair)
   const [selectedPairTopic, setSelectedPairTopic] = useState(initialInvView.topic)
@@ -666,6 +701,11 @@ function AppWorkspace() {
           setSelectedIdeaKey('')
           setSelectedIdeaVersion(null)
           setSelectedLens('')
+        } else if (invView.view === 'methods') {
+          setActiveNav('Методы и проверка')
+        } else if (invView.view === 'guide') {
+          setActiveNav('Как читать')
+          setGuideChapter(invView.chapter)
         } else if (invView.view === 'group') {
           setNavMode('pilot')
           setActiveNav('Обзор')
@@ -1470,9 +1510,34 @@ function AppWorkspace() {
         },
         false,
       )
+    } else if (nextNav === 'Методы и проверка') {
+      setActiveSourceLink(null)
+      writeInvestigationViewToHistory(
+        { view: 'methods', corpus: corpus.id },
+        false,
+      )
+    } else if (nextNav === 'Как читать') {
+      setActiveSourceLink(null)
+      writeInvestigationViewToHistory(
+        { view: 'guide', corpus: corpus.id, chapter: guideChapter },
+        false,
+      )
     } else {
       stripInvestigationViewParamsInPlace()
     }
+  }
+
+  const handleOpenGuide = (chapter: GuideChapterId = 'signs') => {
+    setOriginScope(null)
+    setActiveSourceLink(null)
+    setSearchActive(false)
+    setFiltersOpen(false)
+    setGuideChapter(chapter)
+    setActiveNav('Как читать')
+    writeInvestigationViewToHistory(
+      { view: 'guide', corpus: corpus.id, chapter },
+      false,
+    )
   }
 
   return (
@@ -1921,6 +1986,25 @@ function AppWorkspace() {
             onNavigatePlacement={handleNavigatePlacement}
             basketCount={evidenceBasket.filter((item) => item.corpus_id === corpus.id).length}
             onOpenComposer={() => setComposerOpen(true)}
+          />
+        ) : activeNav === 'Методы и проверка' ? (
+          <MethodsHubView
+            corpusId={corpus.id}
+            snapshotId={effectiveScopeSnapshotId || undefined}
+            onOpenMethod={handleNavChange}
+            onOpenGuide={() => handleOpenGuide('signs')}
+          />
+        ) : activeNav === 'Как читать' ? (
+          <HowToReadView
+            chapter={guideChapter}
+            onSelectChapter={(nextChapter) => {
+              setGuideChapter(nextChapter)
+              writeInvestigationViewToHistory(
+                { view: 'guide', corpus: corpus.id, chapter: nextChapter },
+                true,
+              )
+            }}
+            onNavigate={handleNavChange}
           />
         ) : activeNav === 'Разметка' ? (
           <AnnotationWorkbench

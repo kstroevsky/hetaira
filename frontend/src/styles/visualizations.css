@@ -231,14 +231,13 @@
   gap: 6px;
 }
 .hx-method-card {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
+  display: grid;
+  gap: 8px;
+  align-content: space-between;
   width: 100%;
   text-align: left;
-  padding: 11px 13px;
-  border-radius: 8px;
+  padding: 14px 16px;
+  border-radius: 9px;
   border: 1px solid var(--line);
   background: var(--paper);
   color: var(--ink);
@@ -249,16 +248,60 @@
   border-color: var(--accent);
   background: var(--wash);
 }
-.hx-method-card strong {
-  display: block;
-  font-size: 14.5px;
-  color: var(--ink);
-  margin-bottom: 2px;
+.hx-method-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
-.hx-method-card span {
-  display: block;
-  font-size: 13px;
+.hx-method-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  color: var(--ink);
+}
+.hx-method-desc {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.45;
   color: var(--ink-2);
+}
+.hx-method-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+}
+.hx-method-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--accent-2);
+}
+
+/* Clean data table for explainers & comparisons */
+.hx-clean-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.hx-clean-table th,
+.hx-clean-table td {
+  text-align: left;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.hx-clean-table th {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+  border-bottom-color: var(--line-2);
 }
 
 /* Visual Glossary & Interactive Explainers */
@@ -313,7 +356,8 @@
 .hx-core-stack > li.l2 { background: var(--lay-2); border-bottom: 1px solid var(--wash-2); }
 .hx-core-stack > li.l1 { background: var(--lay-1); border-bottom: 1px solid var(--line-2); }
 .hx-core-stack > li.l0 { background: var(--deep); color: #ffffff; }
-.hx-core-stack .hx-core-label {
+.hx-core-stack .hx-core-label,
+.hx-core-stack .hx-core-meta {
   padding: 18px 20px;
   display: grid;
   gap: 6px;
