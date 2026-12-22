@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Calculator, Play } from 'lucide-react'
 
 import { buildStatisticalSynthesis, fetchStatisticalSynthesis } from '../api/client'
+import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
@@ -9,8 +10,10 @@ import { MethodTip } from './MethodTip'
 export function StatisticalSynthesisWorkbench({ corpusId }: { corpusId: string }) {
   const client = useQueryClient()
   const query = useQuery({ queryKey: ['statistical-synthesis', corpusId], queryFn: () => fetchStatisticalSynthesis(corpusId), retry: false })
+  const preflight = useAnalysisPreflight({ corpusId, runType: 'statistical-synthesis' })
+  const blockedByPreflight = preflight.data ? !preflight.data.allowed : false
   const build = useMutation({ mutationFn: () => buildStatisticalSynthesis(corpusId), onSuccess: () => client.invalidateQueries({ queryKey: ['statistical-synthesis', corpusId] }) })
-  if (query.error && !query.data) return <main className="statistics-empty" aria-label="Статистический синтез"><Calculator /><h1>Статистический синтез ещё не рассчитан</h1><AnalysisPreflight corpusId={corpusId} runType="statistical-synthesis" /><button type="button" onClick={() => build.mutate()}><Play />Рассчитать модели</button></main>
+  if (query.error && !query.data) return <main className="statistics-empty" aria-label="Статистический синтез"><Calculator /><h1>Статистический синтез ещё не рассчитан</h1><AnalysisPreflight corpusId={corpusId} runType="statistical-synthesis" /><button type="button" onClick={() => build.mutate()} disabled={build.isPending || blockedByPreflight}><Play />{build.isPending ? 'Рассчитываем…' : 'Рассчитать модели'}</button></main>
   if (!query.data) return <main className="statistics-empty">Загружаем статистику…</main>
   const data = query.data
   const currentReplyModel = data.regularized_group_effects_reply_model

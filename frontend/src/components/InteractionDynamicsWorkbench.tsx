@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, Play } from 'lucide-react'
 
 import { buildInteractionDynamics, fetchInteractionDynamics } from '../api/client'
+import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
@@ -13,6 +14,8 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
     queryFn: () => fetchInteractionDynamics(corpusId),
     retry: false,
   })
+  const preflight = useAnalysisPreflight({ corpusId, runType: 'interaction-dynamics' })
+  const blockedByPreflight = preflight.data ? !preflight.data.allowed : false
   const build = useMutation({
     mutationFn: () => buildInteractionDynamics(corpusId),
     onSuccess: () => client.invalidateQueries({ queryKey: ['interaction-dynamics', corpusId] }),
@@ -21,7 +24,7 @@ export function InteractionDynamicsWorkbench({ corpusId }: { corpusId: string })
     <main className="interaction-empty" aria-label="Динамика взаимодействия">
       <Activity /><h1>Динамика взаимодействия ещё не рассчитана</h1>
       <AnalysisPreflight corpusId={corpusId} runType="interaction-dynamics" />
-      <button type="button" onClick={() => build.mutate()} disabled={build.isPending}>
+      <button type="button" onClick={() => build.mutate()} disabled={build.isPending || blockedByPreflight}>
         <Play />{build.isPending ? 'Рассчитываем…' : 'Рассчитать динамику'}
       </button>
     </main>

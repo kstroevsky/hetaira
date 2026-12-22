@@ -15,6 +15,7 @@ import {
 
 import { buildObservatory, fetchObservatory } from '../api/client'
 import type { ObservatoryOverview } from '../api/types'
+import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { MetricTip } from './MetricTip'
 import { ParticipantIdentityPopover } from './ParticipantIdentityPopover'
@@ -145,6 +146,10 @@ export function ObservatoryOverview({ corpusId, onOpenEvidence }: ObservatoryOve
     queryFn: () => fetchObservatory(corpusId),
     retry: false,
   })
+  const preflightQuery = useAnalysisPreflight({
+    corpusId,
+    runType: 'observatory-overview',
+  })
   const buildMutation = useMutation({
     mutationFn: () => buildObservatory(corpusId),
     onSuccess: (overview) => {
@@ -156,6 +161,7 @@ export function ObservatoryOverview({ corpusId, onOpenEvidence }: ObservatoryOve
   }
   const overview = overviewQuery.data
   if (!overview) {
+    const blockedByPreflight = preflightQuery.data ? !preflightQuery.data.allowed : false
     return (
       <main className="observatory-empty">
         <BarChart3 aria-hidden="true" />
@@ -168,7 +174,7 @@ export function ObservatoryOverview({ corpusId, onOpenEvidence }: ObservatoryOve
         <button
           type="button"
           onClick={() => buildMutation.mutate()}
-          disabled={buildMutation.isPending}
+          disabled={buildMutation.isPending || blockedByPreflight}
         >
           <RefreshCw /> {buildMutation.isPending ? 'Рассчитываем…' : 'Построить обзор'}
         </button>
@@ -193,6 +199,19 @@ function OverviewContent({
   const source = dimensions.source
   const health = dimensions.health_primitives
   const unresolvedSenders = numeric(source.unresolved_sender_messages)
+  const missingReplyTargets = numeric(reply.missing_reply_targets)
+  const missingnessBounds =
+    reply.missingness_bounds && typeof reply.missingness_bounds === 'object'
+      ? (reply.missingness_bounds as Record<string, unknown>)
+      : null
+  const replyBoundsNote =
+    missingnessBounds && missingReplyTargets > 0
+      ? ` · границы доли: ${percent.format(numeric(missingnessBounds.resolved_reply_rate_lower))}..${percent.format(numeric(missingnessBounds.resolved_reply_rate_upper))}`
+      : ''
+  const reciprocityValue =
+    missingnessBounds && missingReplyTargets > 0
+      ? `${percent.format(numeric(health.dyadic_reciprocity))} [${percent.format(numeric(missingnessBounds.dyadic_reciprocity_lower))}..${percent.format(numeric(missingnessBounds.dyadic_reciprocity_upper))}]`
+      : percent.format(numeric(health.dyadic_reciprocity))
   return (
     <main className="observatory" aria-label="Многомерный обзор корпуса">
       <header className="observatory-header">
@@ -212,7 +231,7 @@ function OverviewContent({
       <section className="observatory-kpis" aria-label="Ключевые показатели">
         <KpiCard icon={Activity} label="Сообщения" value={number.format(overview.snapshot.message_count)} note={`${numeric(source.sessions_8h)} сессий по границе 8ч`} tip="Число сообщений и системных событий в выбранной неизменяемой ревизии корпуса. Сессия начинается после паузы более восьми часов." />
         <KpiCard icon={Users} label="Участники" value={number.format(numeric(source.participants))} note={`баланс ${percent.format(dimensions.participation.normalized_entropy)}${unresolvedSenders ? ` · ${compact.format(unresolvedSenders)} без ID` : ''}`} tip={`Количество подтверждённых отправителей по source ID или login. Баланс — нормированная энтропия Шеннона: 100% означает равномерный объём сообщений, а не равное влияние.${unresolvedSenders ? ` Ещё ${number.format(unresolvedSenders)} сообщений не имеют стабильного ID в экспорте: имя отображается в ленте, но они не объединяются в вымышленного участника.` : ''}`} />
-        <KpiCard icon={GitBranch} label="Разрешённые ответы" value={number.format(numeric(reply.resolved_reply_relations))} note={`${percent.format(numeric(reply.target_resolution_rate))} известных целей`} tip="Явные reply-ссылки, для которых исходное сообщение присутствует в экспорте. Отсутствующие цели остаются пропусками и не восстанавливаются догадкой." />
+        <KpiCard icon={GitBranch} label="Разрешённые ответы" value={number.format(numeric(reply.resolved_reply_relations))} note={`${percent.format(numeric(reply.target_resolution_rate))} известных целей${replyBoundsNote}`} tip={`Явные reply-ссылки, для которых исходное сообщение присутствует в экспорте. Отсутствующие цели (${number.format(missingReplyTargets)}) не восстанавливаются догадкой, а учитываются через строгие границы с учётом пропусков.`} />
         <KpiCard icon={Network} label="Направленные диады" value={number.format(dimensions.network.directed_dyads)} note={`${dimensions.network.interaction_communities.length} сообществ взаимодействия`} tip="Число уникальных направленных пар «кто кому отвечал». A→B и B→A — разные диады. Это структура взаимодействия, не коалиции позиций." />
         <KpiCard icon={SearchCheck} label="Медиана ответа" value={`${Math.round(numeric(reply.median_response_minutes))} мин`} note={`p90 ${Math.round(numeric(reply.p90_response_minutes))} мин`} tip="Медианное время от сообщения-цели до явного ответа. p90 — время, быстрее которого пришли 90% валидных ответов; отрицательные и более 30 дней исключены." />
       </section>
@@ -350,7 +369,7 @@ function OverviewContent({
         <div>
           <Metric label="Баланс участия" value={percent.format(numeric(health.participation_balance))} tip="Нормированная энтропия распределения сообщений. Высокое значение означает более равномерный объём, но не равенство власти или качества вклада." />
           <Metric label="Разрешение reply-целей" value={percent.format(numeric(health.reply_target_resolution))} tip="Доля reply-маркеров, для которых сообщение-цель присутствует в экспорте. Это прежде всего показатель полноты структуры данных." />
-          <Metric label="Диадическая взаимность" value={percent.format(numeric(health.dyadic_reciprocity))} tip="Доля направленных ответов, у которых наблюдается обратный поток ответов в той же паре участников, с учётом количества событий." />
+          <Metric label="Диадическая взаимность" value={reciprocityValue} tip="Доля направленных ответов с обратным потоком в той же паре. В квадратных скобках — строгие границы с учётом пропусков (если отсутствующие цели ответов не взаимны vs. максимально взаимны)." />
           <Metric label="Медиана ответа" value={`${Math.round(numeric(health.median_response_minutes))} мин`} tip="Медианное время явного ответа по валидным временным парам. Быстрый ответ сам по себе не означает понимание или согласие." />
         </div>
         <p>Пока отсутствуют: {Array.isArray(health.missing_dimensions) ? health.missing_dimensions.map((item) => missingDimensionTranslations[String(item)] ?? String(item)).join(' · ') : 'семантические измерения'}</p>

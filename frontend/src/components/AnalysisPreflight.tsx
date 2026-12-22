@@ -1,8 +1,7 @@
-import { useQuery } from '@tanstack/react-query'
 import { Gauge } from 'lucide-react'
 
-import { fetchAnalysisPreflight } from '../api/client'
 import type { AnalysisPreflight as AnalysisPreflightValue } from '../api/types'
+import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
 
 const integer = new Intl.NumberFormat('ru-RU')
 const bytes = new Intl.NumberFormat('ru-RU', {
@@ -10,17 +9,43 @@ const bytes = new Intl.NumberFormat('ru-RU', {
   maximumFractionDigits: 1,
 })
 
+const EXECUTION_CLASS_LABELS: Record<string, string> = {
+  STREAMING: 'Потоковый режим · STREAMING',
+  MATRIX: 'Матричный режим · MATRIX',
+  'SMALL-N RESEARCH': 'Исследовательский лимит · SMALL-N RESEARCH',
+}
+
+const CAP_LABELS: Record<string, string> = {
+  max_input_messages: 'макс. сообщений',
+  max_input_units: 'макс. единиц',
+  max_matrix_messages: 'макс. сообщений (матрица)',
+  max_matrix_units: 'макс. единиц (матрица)',
+  max_batch_messages: 'пакет',
+  max_rss_mib: 'лимит ОЗУ (МиБ)',
+  max_elapsed_seconds: 'лимит времени (с)',
+  max_result_bytes: 'лимит вывода (Б)',
+  lexical_vocab_max: 'словарь',
+  latency_reservoir_max: 'выборка пауз',
+  semantic_windows_max: 'окна тем',
+  mention_history: 'окно упоминаний',
+  local_parser_batch: 'пакет парсера',
+  candidate_history_max: 'окно кандидатов',
+}
+
 function capSummary(caps: Record<string, number>) {
   return Object.entries(caps)
-    .map(([key, value]) => `${key.replaceAll('_', ' ')}: ${integer.format(value)}`)
+    .map(([key, value]) => `${CAP_LABELS[key] ?? key.replaceAll('_', ' ')}: ${integer.format(value)}`)
     .join(' · ')
 }
 
 export function AnalysisPreflightDetails({ preflight }: { preflight: AnalysisPreflightValue }) {
   const inputCount = preflight.estimated_input.messages ?? preflight.estimated_input.units
-  const inputLabel = preflight.estimated_input.unit === 'messages'
-    ? 'сообщений'
-    : preflight.estimated_input.unit.replaceAll('_', ' ')
+  const inputLabel =
+    preflight.estimated_input.unit === 'messages'
+      ? 'сообщений'
+      : preflight.estimated_input.unit.replaceAll('_', ' ')
+  const classLabel =
+    EXECUTION_CLASS_LABELS[preflight.execution_class] ?? preflight.execution_class
   return (
     <aside
       className={`analysis-preflight ${preflight.allowed ? '' : 'blocked'}`}
@@ -28,15 +53,20 @@ export function AnalysisPreflightDetails({ preflight }: { preflight: AnalysisPre
     >
       <Gauge aria-hidden="true" />
       <div>
-        <strong>{preflight.execution_class}</strong>
+        <strong>{classLabel}</strong>
         <span>
           {integer.format(inputCount)} {inputLabel} · вход ≤{' '}
-          {bytes.format(preflight.estimated_input.text_bytes_upper_bound)} B · выход ≈{' '}
+          {bytes.format(preflight.estimated_input.text_bytes_upper_bound)} Б · выход ≈{' '}
           {integer.format(preflight.estimated_output.rows)} строк /{' '}
-          {bytes.format(preflight.estimated_output.bytes)} B
+          {bytes.format(preflight.estimated_output.bytes)} Б
         </span>
-        <small>{preflight.peak_memory_strategy}</small>
         <small>Лимиты: {capSummary(preflight.configured_resource_caps)}</small>
+        {!preflight.allowed ? (
+          <small>
+            Запуск заблокирован защитой от перегрузки памяти: объём выборки превышает безопасный
+            предел этого режима.
+          </small>
+        ) : null}
         {preflight.refusal_reason ? <em>{preflight.refusal_reason}</em> : null}
       </div>
     </aside>
@@ -54,9 +84,11 @@ export function AnalysisPreflight({
   includeEncoder?: boolean
   selectedMessages?: number
 }) {
-  const query = useQuery({
-    queryKey: ['analysis-preflight', corpusId, runType, includeEncoder, selectedMessages],
-    queryFn: () => fetchAnalysisPreflight(corpusId, runType, includeEncoder, selectedMessages),
+  const query = useAnalysisPreflight({
+    corpusId,
+    runType,
+    includeEncoder,
+    selectedMessages,
   })
   if (!query.data?.estimated_input || !query.data.estimated_output) return null
   return <AnalysisPreflightDetails preflight={query.data} />

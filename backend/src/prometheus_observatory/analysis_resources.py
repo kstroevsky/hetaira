@@ -55,7 +55,20 @@ PROFILES: dict[str, ResourceProfile] = {
     "network-sequence-dynamics": SMALL_N_PROFILE,
     "statistical-synthesis": SMALL_N_PROFILE,
     "experimental-information-affect": SMALL_N_PROFILE,
-    "observatory-overview": SMALL_N_PROFILE,
+    "observatory-overview": ResourceProfile(
+        execution_class=ExecutionClass.STREAMING,
+        peak_memory_strategy=(
+            "Streamed frozen-snapshot SQL scans (yield_per=1000) with bounded lexical vocabulary "
+            "(50,000), deterministic latency reservoir (20,000), and bounded episode-window "
+            "sampling (1,500 windows)."
+        ),
+        output_rows_per_input_estimate=1,
+        bounded_state={
+            "lexical_vocab_max": 50_000,
+            "latency_reservoir_max": 20_000,
+            "semantic_windows_max": 1_500,
+        },
+    ),
     "stance-trajectories": SMALL_N_PROFILE,
     "outcome-events": SMALL_N_PROFILE,
     "knowledge-flow": SMALL_N_PROFILE,

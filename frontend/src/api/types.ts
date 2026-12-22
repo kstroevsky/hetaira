@@ -2760,7 +2760,7 @@ export type ObservatoryOverview = {
       }>
       interpretation_guardrail: string
     }
-    reply_structure: Record<string, number | null>
+    reply_structure: Record<string, unknown>
     network: {
       participants: number
       directed_dyads: number

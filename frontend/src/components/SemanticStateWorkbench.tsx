@@ -3,6 +3,7 @@ import { Activity, Play } from 'lucide-react'
 import { useState } from 'react'
 
 import { buildSemanticState, fetchSemanticState } from '../api/client'
+import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
@@ -19,6 +20,8 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
   const [rollingWindowMonths, setRollingWindowMonths] = useState('')
   const [occurrenceTarget, setOccurrenceTarget] = useState('')
   const state = useQuery({ queryKey: ['semantic-state', corpusId], queryFn: () => fetchSemanticState(corpusId), retry: false })
+  const preflight = useAnalysisPreflight({ corpusId, runType: 'semantic-state-dynamics' })
+  const blockedByPreflight = preflight.data ? !preflight.data.allowed : false
   const build = useMutation({
     mutationFn: () => {
       const windowSensitivity = {
@@ -108,7 +111,7 @@ export function SemanticStateWorkbench({ corpusId }: { corpusId: string }) {
     </label>
     <small>Пустое поле оставляет соответствующую sensitivity-спецификацию unavailable; автоматического fallback нет.</small>
     <AnalysisPreflight corpusId={corpusId} runType="semantic-state-dynamics" />
-    <button type="button" onClick={() => build.mutate()} disabled={build.isPending}>
+    <button type="button" onClick={() => build.mutate()} disabled={build.isPending || blockedByPreflight}>
       <Play />{build.isPending ? 'Анализируем…' : 'Построить модели'}
     </button>
     {build.error ? <strong className="annotation-error">{String(build.error)}</strong> : null}

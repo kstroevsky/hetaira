@@ -154,3 +154,71 @@ def test_observatory_discovers_episode_themes_with_source_evidence(
         for theme in semantic["themes"]
         for participant in theme["top_participants"]
     } == {"Анна", "Борис"}
+
+
+def test_observatory_streaming_missingness_bounds_with_missing_reply_targets(
+    db_session: Session, tmp_path: Path
+) -> None:
+    """Reply missingness bounds enclose exact worst/best cases for deleted reply targets."""
+    from prometheus_observatory.analysis_resources import AnalysisResourceService
+
+    corpus = Corpus(name="Missing targets", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    messages = [
+        {
+            "id": 10,
+            "type": "message",
+            "date": "2025-02-01T10:00:00+00:00",
+            "from": "Анна",
+            "from_id": "user-a",
+            "text": "Исходная реплика.",
+        },
+        {
+            "id": 11,
+            "type": "message",
+            "date": "2025-02-01T10:02:00+00:00",
+            "from": "Борис",
+            "from_id": "user-b",
+            "reply_to_message_id": 10,
+            "text": "Явный ответ Анне.",
+        },
+        {
+            "id": 12,
+            "type": "message",
+            "date": "2025-02-01T10:05:00+00:00",
+            "from": "Анна",
+            "from_id": "user-a",
+            "reply_to_message_id": 99999,  # deleted pre-export
+            "text": "Ответ на сообщение, удалённое до экспорта.",
+        },
+    ]
+    encoded = json.dumps(
+        {"name": "Bounds chat", "id": "bounds-chat", "messages": messages},
+        ensure_ascii=False,
+    ).encode()
+    stored = ContentAddressedStore(tmp_path / "objects").put_stream(BytesIO(encoded))
+    imported = ImportService(db_session).import_object(
+        corpus, stored, "bounds.json", "application/json", "telegram"
+    )
+    from prometheus_observatory.models import CorpusSnapshot
+
+    snapshot = db_session.get(CorpusSnapshot, imported.snapshot_id)
+    assert snapshot is not None
+    preflight = AnalysisResourceService(db_session).preflight(snapshot, "observatory-overview")
+    assert preflight["execution_class"] == "STREAMING"
+    assert preflight["allowed"] is True
+
+    artifact = ObservatoryBuilder(db_session).build(corpus.id)
+    reply = artifact.payload["dimensions"]["reply_structure"]
+    bounds = reply["missingness_bounds"]
+    assert bounds["missing_reply_targets"] == 1
+    assert bounds["resolved_reply_rate_lower"] == 1 / 3
+    assert bounds["resolved_reply_rate_upper"] == 2 / 3
+    # 1 resolved directed edge (B->A, unreciprocated: R=0, D=1) + 1 missing reply (M=1):
+    # worst case R/(D+M)=0.0, best case missing edge reciprocates B->A => 2/(1+1)=1.0
+    assert bounds["dyadic_reciprocity_lower"] == 0.0
+    assert bounds["dyadic_reciprocity_upper"] == 1.0
+    assert bounds["dyadic_reciprocity_lower"] <= reply["weighted_dyadic_reciprocity"]
+    assert reply["weighted_dyadic_reciprocity"] <= bounds["dyadic_reciprocity_upper"]
+
