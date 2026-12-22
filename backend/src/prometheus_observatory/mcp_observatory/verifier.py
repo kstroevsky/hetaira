@@ -760,16 +760,17 @@ def verify_draft_against_skeleton(
             dn_to_pids.setdefault(dn_key, set()).add(p.participant_id)
             raw_dn_to_key[dn_clean] = dn_key
     sorted_raw_dns = sorted(raw_dn_to_key.items(), key=lambda kv: len(kv[0]), reverse=True)
+    hspace_cls = r"[ \t\u00a0\u2007\u2009\u202f]"
 
     def _compile_name_re(dn_raw: str, *, allow_underscore_edge: bool) -> re.Pattern[str]:
         edge = r"[А-ЯЁа-яёA-Za-z0-9]" if allow_underscore_edge else r"[А-ЯЁа-яёA-Za-z0-9_]"
         prefix_b = rf"(?<!{edge})" if re.match(r"[А-ЯЁа-яёA-Za-z0-9]", dn_raw) else ""
         suffix_b = rf"(?!{edge})" if re.search(r"[А-ЯЁа-яёA-Za-z0-9]$", dn_raw) else ""
-        parts = re.split(r"[ \t\u00a0\u202f]+", dn_raw)
+        parts = re.split(rf"{hspace_cls}+|(?<=\.)(?=[А-ЯЁа-яёA-Za-z])", dn_raw)
         if len(parts) > 1:
             pieces = [re.escape(parts[0])]
             for prev_p, cur_p in zip(parts, parts[1:], strict=False):
-                sep = r"[ \t\u00a0\u202f]*" if prev_p.endswith(".") else r"[ \t\u00a0\u202f]+"
+                sep = f"{hspace_cls}*" if prev_p.endswith(".") else f"{hspace_cls}+"
                 pieces.append(sep + re.escape(cur_p))
             body = "".join(pieces)
         else:
@@ -799,7 +800,7 @@ def verify_draft_against_skeleton(
                 if pb is not None:
                     found.add(pb.participant_id)
         f_low = fragment.casefold()
-        f_low_ws = re.sub(r"[ \t\u00a0\u202f]+", " ", f_low)
+        f_low_ws = re.sub(rf"{hspace_cls}+", " ", f_low)
         for p in all_participants:
             dn = (p.display_name or "").strip().casefold()
             if len(dn) >= 3 and _is_meaningful_display_name(dn) and (
@@ -909,7 +910,8 @@ def verify_draft_against_skeleton(
                             if raw_s[idx_c] not in ".!?":
                                 continue
                             if idx_c == bm.end() - 1 and re.match(
-                                r"^[ \t\u00a0\u202f]+[А-ЯЁA-Z]", raw_s[bm.end() :]
+                                rf"^(?:[^\w\r\n]|_)*?{hspace_cls}(?:[^\w\r\n—–-]|_)*[А-ЯЁA-Z]",
+                                raw_s[bm.end() :],
                             ):
                                 trailing_name_punct_ends.add(idx_c)
                                 continue
@@ -961,7 +963,7 @@ def verify_draft_against_skeleton(
                             re.fullmatch(r"@P\d+", cand)
                             and session_state.get_participant(cand) is not None
                         )
-                        or re.sub(r"[ \t\u00a0\u202f]+", " ", cand).casefold() in dn_to_pids
+                        or re.sub(rf"{hspace_cls}+", " ", cand).casefold() in dn_to_pids
                         or any(
                             pat_re.fullmatch(cand) is not None
                             for _dn_raw, _dn_key, pat_re in punct_name_regexes
