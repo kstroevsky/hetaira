@@ -69,8 +69,9 @@ export function EvidenceChain({ microscope, onOpenGuide }: EvidenceChainProps) {
                   <strong>{stage.title}</strong>
                   {stage.items.length > 1 ? <span>{stage.items.length}</span> : null}
                 </div>
-                {visibleItems.map((item) => (
-                  <p className="hx-chain-item" key={itemKey(stage, item)}>
+                {/* Two observations may share a kind and a label, so the place in the list tells them apart */}
+                {visibleItems.map((item, place) => (
+                  <p className="hx-chain-item" key={`${itemKey(stage, item)}:${place}`}>
                     {itemText(stage, item)}
                   </p>
                 ))}
