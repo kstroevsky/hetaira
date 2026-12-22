@@ -928,6 +928,13 @@ class TaskJudgmentSubmit(BaseModel):
     annotations: list[JudgmentAnnotationCreate] = Field(default_factory=list)
 
 
+class MessageAttachmentSummaryRead(BaseModel):
+    media_type: str | None = None
+    label: str
+    included: bool = True
+    caption: str | None = None
+
+
 class MessageListItem(BaseModel):
     id: str
     external_id: str
@@ -938,6 +945,7 @@ class MessageListItem(BaseModel):
     text: str
     reply_count: int = 0
     selected: bool = False
+    attachments: list[MessageAttachmentSummaryRead] = Field(default_factory=list)
 
 
 class MicroscopeSection(BaseModel):
@@ -1141,6 +1149,7 @@ class ScopedSourceTurnRead(BaseModel):
     text: str
     text_hash: str
     reply_to_external_id: str | None = None
+    attachments: list[MessageAttachmentSummaryRead] = Field(default_factory=list)
 
 
 class ScopedSourceSpanRead(BaseModel):

@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Copy, GitCompareArrows } from 'lucide-react'
+import { ChevronDown, ChevronRight, Copy, GitCompareArrows, Paperclip } from 'lucide-react'
 import { useMemo, useState } from 'react'
 
 import type { Annotation, Microscope } from '../api/types'
@@ -63,7 +63,44 @@ function EvidenceText({ microscope }: { microscope: Microscope }) {
       )
   }, [microscope])
   const text = microscope.message.text
-  if (!ranges.length) return <p>{text}</p>
+  const attachments = microscope.message.attachments ?? []
+  if (!text.trim()) {
+    return attachments.length > 0 ? (
+      <div className="attachment-pill-row">
+        {attachments.map((att, idx) => (
+          <span
+            key={`${att.label}:${idx}`}
+            className={att.included ? 'attachment-pill' : 'attachment-pill missing'}
+          >
+            <Paperclip aria-hidden="true" size={11} />
+            {att.label}
+          </span>
+        ))}
+      </div>
+    ) : (
+      <p className="empty-media-note">(сообщение без текста)</p>
+    )
+  }
+  if (!ranges.length) {
+    return (
+      <>
+        <p>{text}</p>
+        {attachments.length > 0 ? (
+          <div className="attachment-pill-row">
+            {attachments.map((att, idx) => (
+              <span
+                key={`${att.label}:${idx}`}
+                className={att.included ? 'attachment-pill' : 'attachment-pill missing'}
+              >
+                <Paperclip aria-hidden="true" size={11} />
+                {att.label}
+              </span>
+            ))}
+          </div>
+        ) : null}
+      </>
+    )
+  }
   const codepoints = Array.from(text)
   const parts: React.ReactNode[] = []
   let cursor = 0

@@ -2331,7 +2331,11 @@ class InvestigationService:
             base_stmt = base_stmt.where(InterpretationPlacement.subject_key == subject_id)
 
         all_subject_placements = self.session.scalars(base_stmt).all()
-        available_lenses = sorted({p.lens for p in all_subject_placements})
+        lens_counts: dict[str, int] = {}
+        for placement in all_subject_placements:
+            if placement.lens:
+                lens_counts[placement.lens] = lens_counts.get(placement.lens, 0) + 1
+        available_lenses = sorted(lens_counts.keys())
 
         filtered_placements = [
             p for p in all_subject_placements if lens is None or p.lens == lens
@@ -2355,6 +2359,7 @@ class InvestigationService:
             "subject_id": subject_id,
             "lens": lens,
             "available_lenses": available_lenses,
+            "lens_counts": lens_counts,
             "all_lenses": [
                 "intellectual",
                 "social",

@@ -119,7 +119,8 @@ export function GroupLiveFindingsStrip({
             Все линзы
           </button>
           {ALL_LENSES.map((item) => {
-            const hasClaims = (data?.available_lenses ?? []).includes(item)
+            const count = data?.lens_counts?.[item] ?? 0
+            const hasClaims = count > 0 || (data?.available_lenses ?? []).includes(item)
             return (
               <button
                 key={item}
@@ -128,6 +129,11 @@ export function GroupLiveFindingsStrip({
                 onClick={() => onLensChange(item)}
               >
                 {LENS_LABELS[item]}
+                {data ? (
+                  <span className="lens-count-badge" aria-hidden="true">
+                    {count}
+                  </span>
+                ) : null}
               </button>
             )
           })}
@@ -330,7 +336,8 @@ export function PeopleInvestigationsView({
               Все линзы
             </button>
             {ALL_LENSES.map((item) => {
-              const hasClaims = (data?.available_lenses ?? []).includes(item)
+              const count = data?.lens_counts?.[item] ?? 0
+              const hasClaims = count > 0 || (data?.available_lenses ?? []).includes(item)
               return (
                 <button
                   key={item}
@@ -339,11 +346,24 @@ export function PeopleInvestigationsView({
                   onClick={() => onLensChange(item)}
                 >
                   {LENS_LABELS[item]}
+                  {data ? (
+                    <span className="lens-count-badge" aria-hidden="true">
+                      {count}
+                    </span>
+                  ) : null}
                 </button>
               )
             })}
           </div>
         </div>
+
+        {lens && data && data.items.length === 0 ? (
+          <p className="lens-empty-inline-note" role="status">
+            Линзы фильтруют сохранённые выводы: в линзе «{LENS_LABELS[lens]}» пока 0 выводов,
+            поэтому описательный портрет ниже остаётся полным. Добавить вывод можно через кнопку «+
+            Новый вывод» в верхней панели.
+          </p>
+        ) : null}
 
         {claimsQuery.isError ? (
           <div className="search-banner error" role="alert">

@@ -1,10 +1,11 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, ArrowLeft, BookmarkPlus, Check, Copy, Link2, Reply, X } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, BookmarkPlus, Check, Copy, Link2, Paperclip, Reply, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { reviewManualAnnotation } from '../api/client'
 import type {
   EvidenceBasketItem,
+  MessageAttachmentSummary,
   ScopedSource,
   ScopedSourceSpan,
   ScopedSourceTurn,
@@ -35,6 +36,49 @@ const reviewStatusLabels: Record<string, string> = {
   confirmed: 'Подтверждено',
   disputed: 'Оспорено',
   rejected: 'Отклонено',
+}
+
+function AttachmentBadges({ attachments }: { attachments?: MessageAttachmentSummary[] }) {
+  if (!attachments || attachments.length === 0) return null
+  return (
+    <div className="attachment-pill-row">
+      {attachments.map((att, idx) => (
+        <span
+          key={`${att.label}:${idx}`}
+          className={att.included ? 'attachment-pill' : 'attachment-pill missing'}
+        >
+          <Paperclip aria-hidden="true" size={11} />
+          {att.label}
+        </span>
+      ))}
+    </div>
+  )
+}
+
+function TurnBodyContent({
+  text,
+  attachments,
+  span,
+}: {
+  text: string
+  attachments?: MessageAttachmentSummary[]
+  span?: ScopedSourceSpan | null
+}) {
+  const hasText = text.trim().length > 0
+  return (
+    <>
+      {hasText ? (
+        span ? (
+          <SpanHighlightedText text={text} span={span} />
+        ) : (
+          <p className="source-turn-text">{text}</p>
+        )
+      ) : !attachments || attachments.length === 0 ? (
+        <p className="source-turn-text empty-media-note">(сообщение без текста)</p>
+      ) : null}
+      <AttachmentBadges attachments={attachments} />
+    </>
+  )
 }
 
 function SpanHighlightedText({
@@ -237,7 +281,10 @@ export function SourceContextReader({
                   rev {source.reply_target.revision_id.slice(0, 8)}
                 </span>
               </div>
-              <p className="source-turn-text">{source.reply_target.text}</p>
+              <TurnBodyContent
+                text={source.reply_target.text}
+                attachments={source.reply_target.attachments}
+              />
             </div>
           ) : source.reply_target_status === 'missing_in_snapshot' ? (
             <div className="search-banner info" role="status">
@@ -259,7 +306,7 @@ export function SourceContextReader({
                   <TurnIdentityChip status={turn.sender_identity_status} />
                   <time>{dateTimeFormatter.format(new Date(turn.sent_at))}</time>
                 </div>
-                <p className="source-turn-text">{turn.text}</p>
+                <TurnBodyContent text={turn.text} attachments={turn.attachments} />
               </button>
             ))}
 
@@ -294,7 +341,11 @@ export function SourceContextReader({
                   </button>
                 ) : null}
               </div>
-              <SpanHighlightedText text={source.anchor.text} span={source.selected_span} />
+              <TurnBodyContent
+                text={source.anchor.text}
+                attachments={source.anchor.attachments}
+                span={source.selected_span}
+              />
               {source.selected_span ? (
                 <div className="source-span-verified">
                   {source.selected_span.verified
@@ -317,7 +368,7 @@ export function SourceContextReader({
                   <TurnIdentityChip status={turn.sender_identity_status} />
                   <time>{dateTimeFormatter.format(new Date(turn.sent_at))}</time>
                 </div>
-                <p className="source-turn-text">{turn.text}</p>
+                <TurnBodyContent text={turn.text} attachments={turn.attachments} />
               </button>
             ))}
           </div>

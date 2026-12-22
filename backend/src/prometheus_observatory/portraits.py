@@ -602,13 +602,12 @@ class PortraitService:
             for item in live_claims_all_lenses.get("items", [])
             if item.get("revision", {}).get("snapshot_id") in allowed_snaps
         ]
-        available_lenses = sorted(
-            {
-                item.get("lens") or item.get("revision", {}).get("lens")
-                for item in scoped_all
-                if item.get("lens") or item.get("revision", {}).get("lens")
-            }
-        )
+        lens_counts: dict[str, int] = {}
+        for item in scoped_all:
+            item_lens = item.get("lens") or item.get("revision", {}).get("lens")
+            if item_lens:
+                lens_counts[item_lens] = lens_counts.get(item_lens, 0) + 1
+        available_lenses = sorted(lens_counts.keys())
         if lens is not None:
             filtered_items = [
                 item
@@ -623,6 +622,7 @@ class PortraitService:
             "lens": lens,
             "items": filtered_items,
             "available_lenses": available_lenses,
+            "lens_counts": lens_counts,
         }
 
     def _split_chronological(
@@ -1471,6 +1471,11 @@ class PortraitService:
                 }
             )
 
+        lead_lens_counts: dict[str, int] = {}
+        for lead in discovery_leads:
+            lead_lens = lead.get("lens")
+            if lead_lens:
+                lead_lens_counts[lead_lens] = lead_lens_counts.get(lead_lens, 0) + 1
         if lens is not None:
             discovery_leads = [lead for lead in discovery_leads if lead["lens"] == lens]
 
@@ -1521,6 +1526,7 @@ class PortraitService:
             "continuing_threads_preview": threads_preview,
             "active_pairs_preview": pairs_preview,
             "discovery_leads": discovery_leads[:6],
+            "lead_lens_counts": lead_lens_counts,
             "live_claims": live_claims,
         }
 
@@ -1744,8 +1750,13 @@ class PortraitService:
                     )
                 )
             remaining = [mid for mid in person_ids if mid not in used_rep_ids]
-            if remaining:
-                shortest = min(remaining, key=lambda mid: (len(msg_map[mid][1].text.strip()), mid))
+            non_empty_remaining = [mid for mid in remaining if msg_map[mid][1].text.strip()]
+            brief_candidates = non_empty_remaining or remaining
+            if brief_candidates:
+                shortest = min(
+                    brief_candidates,
+                    key=lambda mid: (len(msg_map[mid][1].text.strip()), mid),
+                )
                 m, r, p = msg_map[shortest]
                 atypical_turns.append(
                     _make_turn_card(

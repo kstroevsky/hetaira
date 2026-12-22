@@ -25,6 +25,7 @@ from .models import (
     SourceArtifact,
 )
 from .schemas import (
+    MessageAttachmentSummaryRead,
     ScopedSourceLinkReviewRead,
     ScopedSourceProposedLinkRead,
     ScopedSourceProvenanceRead,
@@ -33,7 +34,7 @@ from .schemas import (
     ScopedSourceTurnRead,
 )
 from .text import initials
-from .workspace import sender_display_name
+from .workspace import load_attachment_summaries, sender_display_name
 
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 SPAN_HASH_ALGORITHM = "sha256-utf8-stored-revision-v1"
@@ -61,6 +62,7 @@ def _turn_read(
     message: Message,
     revision: MessageRevision,
     participant: Participant | None,
+    attachments: list[MessageAttachmentSummaryRead] | None = None,
 ) -> ScopedSourceTurnRead:
     name = sender_display_name(message, participant)
     return ScopedSourceTurnRead(
@@ -78,6 +80,7 @@ def _turn_read(
         text=revision.text,
         text_hash=revision.text_hash,
         reply_to_external_id=message.reply_to_external_id,
+        attachments=list(attachments or []),
     )
 
 
@@ -163,7 +166,7 @@ class SourceReaderService:
                 verified=span_hash is not None,
             )
 
-        neighbors_before: list[ScopedSourceTurnRead] = []
+        before_raw: list[tuple[Message, MessageRevision, Participant | None]] = []
         if context_before > 0:
             before_rows = self.session.execute(
                 self._scoped_turn_query(corpus_id, snapshot.id)
@@ -177,11 +180,9 @@ class SourceReaderService:
                 .order_by(Message.sent_at.desc(), Message.id.desc())
                 .limit(context_before)
             ).all()
-            neighbors_before = [
-                _turn_read(m, r, p) for m, r, p, _c in reversed(before_rows)
-            ]
+            before_raw = [(m, r, p) for m, r, p, _c in reversed(before_rows)]
 
-        neighbors_after: list[ScopedSourceTurnRead] = []
+        after_raw: list[tuple[Message, MessageRevision, Participant | None]] = []
         if context_after > 0:
             after_rows = self.session.execute(
                 self._scoped_turn_query(corpus_id, snapshot.id)
@@ -195,9 +196,9 @@ class SourceReaderService:
                 .order_by(Message.sent_at.asc(), Message.id.asc())
                 .limit(context_after)
             ).all()
-            neighbors_after = [_turn_read(m, r, p) for m, r, p, _c in after_rows]
+            after_raw = [(m, r, p) for m, r, p, _c in after_rows]
 
-        reply_target: ScopedSourceTurnRead | None = None
+        reply_raw: tuple[Message, MessageRevision, Participant | None] | None = None
         if message.reply_to_external_id is None:
             reply_target_status = "not_applicable"
         else:
@@ -209,9 +210,33 @@ class SourceReaderService:
             ).one_or_none()
             if reply_row is not None:
                 reply_target_status = "resolved_in_snapshot"
-                reply_target = _turn_read(reply_row[0], reply_row[1], reply_row[2])
+                reply_raw = (reply_row[0], reply_row[1], reply_row[2])
             else:
                 reply_target_status = "missing_in_snapshot"
+
+        turn_msg_ids = (
+            [message.id]
+            + [m.id for m, _r, _p in before_raw]
+            + [m.id for m, _r, _p in after_raw]
+            + ([reply_raw[0].id] if reply_raw is not None else [])
+        )
+        attachments_by_msg = load_attachment_summaries(self.session, turn_msg_ids)
+        neighbors_before = [
+            _turn_read(m, r, p, attachments_by_msg.get(m.id)) for m, r, p in before_raw
+        ]
+        neighbors_after = [
+            _turn_read(m, r, p, attachments_by_msg.get(m.id)) for m, r, p in after_raw
+        ]
+        reply_target: ScopedSourceTurnRead | None = (
+            _turn_read(
+                reply_raw[0],
+                reply_raw[1],
+                reply_raw[2],
+                attachments_by_msg.get(reply_raw[0].id),
+            )
+            if reply_raw is not None
+            else None
+        )
 
         latest_snapshot = self.session.scalar(
             select(CorpusSnapshot)
@@ -254,7 +279,7 @@ class SourceReaderService:
             conversation_id=conversation.id,
             conversation_title=conversation.title,
             conversation_platform=conversation.platform,
-            anchor=_turn_read(message, revision, participant),
+            anchor=_turn_read(message, revision, participant, attachments_by_msg.get(message.id)),
             selected_span=selected_span,
             reply_target_status=reply_target_status,
             reply_target_external_id=message.reply_to_external_id,

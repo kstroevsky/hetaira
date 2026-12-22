@@ -164,28 +164,48 @@ export function GroupPortraitPanel({
       </div>
 
       {onLensChange ? (
-        <div className="lens-switcher" role="tablist" aria-label="Линзы портрета группы">
-          <button
-            type="button"
-            className={lens === '' ? 'lens-pill active' : 'lens-pill'}
-            onClick={() => onLensChange('')}
-          >
-            Все линзы
-          </button>
-          {ALL_LENSES.map((item) => {
-            const hasClaims = (data?.live_claims.available_lenses ?? []).includes(item)
-            return (
-              <button
-                key={item}
-                type="button"
-                className={`${lens === item ? 'lens-pill active' : 'lens-pill'}${hasClaims ? ' has-data' : ''}`}
-                onClick={() => onLensChange(item)}
-              >
-                {LENS_LABELS[item]}
-              </button>
-            )
-          })}
-        </div>
+        <>
+          <div className="lens-switcher" role="tablist" aria-label="Линзы портрета группы">
+            <button
+              type="button"
+              className={lens === '' ? 'lens-pill active' : 'lens-pill'}
+              onClick={() => onLensChange('')}
+            >
+              Все линзы
+            </button>
+            {ALL_LENSES.map((item) => {
+              const claimCount = data?.live_claims.lens_counts?.[item] ?? 0
+              const leadCount = data?.lead_lens_counts?.[item] ?? 0
+              const count = claimCount + leadCount
+              const hasData =
+                count > 0 || (data?.live_claims.available_lenses ?? []).includes(item)
+              return (
+                <button
+                  key={item}
+                  type="button"
+                  className={`${lens === item ? 'lens-pill active' : 'lens-pill'}${hasData ? ' has-data' : ''}`}
+                  onClick={() => onLensChange(item)}
+                >
+                  {LENS_LABELS[item]}
+                  {data ? (
+                    <span className="lens-count-badge" aria-hidden="true">
+                      {count}
+                    </span>
+                  ) : null}
+                </button>
+              )
+            })}
+          </div>
+          {lens &&
+          data &&
+          (data.live_claims.lens_counts?.[lens] ?? 0) === 0 &&
+          data.discovery_leads.length === 0 ? (
+            <p className="lens-empty-inline-note" role="status">
+              Линзы фильтруют сохранённые выводы и точки входа: в линзе «{LENS_LABELS[lens]}» их
+              пока 0, поэтому ниже показана общая описательная сводка снимка.
+            </p>
+          ) : null}
+        </>
       ) : null}
 
       {portraitQuery.isError ? (

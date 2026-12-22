@@ -19,6 +19,13 @@ export type CorpusSnapshotSummary = {
   created_at: string
 }
 
+export type MessageAttachmentSummary = {
+  media_type?: string | null
+  label: string
+  included: boolean
+  caption?: string | null
+}
+
 export type MessageItem = {
   id: string
   external_id: string
@@ -29,6 +36,7 @@ export type MessageItem = {
   text: string
   reply_count: number
   selected: boolean
+  attachments?: MessageAttachmentSummary[]
 }
 
 export type Annotation = {
@@ -2356,6 +2364,7 @@ export type ScopedSourceTurn = {
   text: string
   text_hash: string
   reply_to_external_id: string | null
+  attachments?: MessageAttachmentSummary[]
 }
 
 export type ScopedSourceSpan = {
@@ -3252,6 +3261,7 @@ export type LiveClaimsResponse = {
   subject_id: string | null
   lens: InterpretationLens | null
   available_lenses: InterpretationLens[]
+  lens_counts?: Record<string, number>
   all_lenses: InterpretationLens[]
   participants: Array<{
     id: string
@@ -3745,6 +3755,7 @@ export type GroupPortraitResponse = {
   continuing_threads_preview: ContinuingThreadSummary[]
   active_pairs_preview: RelationshipPairSummary[]
   discovery_leads: GroupDiscoveryLead[]
+  lead_lens_counts?: Record<string, number>
   live_claims: LiveClaimsResponse
 }
 

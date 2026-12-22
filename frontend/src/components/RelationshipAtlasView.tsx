@@ -383,21 +383,36 @@ export function RelationshipAtlasView({
                   >
                     Все линзы
                   </button>
-                  {ALL_LENSES.map((item) => (
-                    <button
-                      key={item}
-                      type="button"
-                      className={`${lens === item ? 'lens-pill active' : 'lens-pill'}${
-                        atlas.live_claims.available_lenses.includes(item) ? ' has-data' : ''
-                      }`}
-                      onClick={() => onLensChange(item, effectivePairKey)}
-                    >
-                      {LENS_LABELS[item]}
-                    </button>
-                  ))}
+                  {ALL_LENSES.map((item) => {
+                    const count = atlas.live_claims.lens_counts?.[item] ?? 0
+                    const hasData =
+                      count > 0 || atlas.live_claims.available_lenses.includes(item)
+                    return (
+                      <button
+                        key={item}
+                        type="button"
+                        className={`${lens === item ? 'lens-pill active' : 'lens-pill'}${
+                          hasData ? ' has-data' : ''
+                        }`}
+                        onClick={() => onLensChange(item, effectivePairKey)}
+                      >
+                        {LENS_LABELS[item]}
+                        <span className="lens-count-badge" aria-hidden="true">
+                          {count}
+                        </span>
+                      </button>
+                    )
+                  })}
                 </div>
               </div>
             </div>
+
+            {lens && atlas.live_claims.items.length === 0 ? (
+              <p className="lens-empty-inline-note" role="status">
+                Линзы фильтруют сохранённые выводы: в линзе «{LENS_LABELS[lens]}» для этой пары
+                пока 0 выводов, поэтому описательные метрики ниже не скрываются.
+              </p>
+            ) : null}
 
             <div
               className={`search-banner ${atlas.interaction_status === 'observed' ? 'info' : 'partial'}`}

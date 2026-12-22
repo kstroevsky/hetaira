@@ -1,4 +1,4 @@
-import { Reply } from 'lucide-react'
+import { Paperclip, Reply } from 'lucide-react'
 
 import type { MessageItem } from '../api/types'
 import { MethodTip } from './MethodTip'
@@ -88,7 +88,24 @@ export function MessageTimeline({
                       </span>
                     ) : null}
                   </div>
-                  <p>{message.text}</p>
+                  {message.text.trim() ? (
+                    <p>{message.text}</p>
+                  ) : !message.attachments?.length ? (
+                    <p className="empty-media-note">(сообщение без текста)</p>
+                  ) : null}
+                  {message.attachments && message.attachments.length > 0 ? (
+                    <div className="attachment-pill-row">
+                      {message.attachments.map((att, attIdx) => (
+                        <span
+                          key={`${att.label}:${attIdx}`}
+                          className={att.included ? 'attachment-pill' : 'attachment-pill missing'}
+                        >
+                          <Paperclip aria-hidden="true" size={11} />
+                          {att.label}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               </button>
             </div>
