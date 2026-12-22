@@ -248,7 +248,8 @@ _OWNER_HEAD_PREFIX_RE = re.compile(
     re.I | re.U,
 )
 _OWNER_STOP_PREP_RE = re.compile(
-    r"^(?:на|от|о|об|про|для|к|с|со|из|по|в|во|у|без|при)$", re.I | re.U
+    r"^(?:на|от|о|об|про|для|к|с|со|из|по|в|во|у|без|при|после|перед|до|через|против)$",
+    re.I | re.U,
 )
 _PRE_QUOTE_SPEECH_ATTR_RE = re.compile(
     r"\b(?:написал\w*|писал\w*|пишет|сказал\w*|ответил\w*|отвеча\w*|спросил\w*|"
@@ -263,16 +264,18 @@ _EXPLICIT_FROM_IMMEDIATE_RE = re.compile(
     r"(?:[ \t]+[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]+)?)",
     re.U,
 )
-# Structural person + composite-stem rule (R19-1 + R19-2 + R19-5!):
-# Any sentence that names a bound participant or @P alias AND contains any gated
-# composite adjective/adverb/comparative stem is rejected regardless of punctuation,
-# Markdown formatting, parentheses, or 'менее'/'нежели' phrasing.
+# Shared Unicode dash set across both own-line and same-line quote signatures (R20-4!).
+_QUOTE_DASH_CHARS = "—–―‒−"
+# Structural person + composite-stem rule (R19-1 + R19-2 + R19-5 + R20-1/2/3!):
+# Any sentence (after stripping */_ Markdown emphasis and masking abbreviations like 'см.')
+# that names a bound participant or @P alias AND contains any gated composite stem fails.
 _PERSON_COMPOSITE_STEM_RE = re.compile(
-    r"\b(?:токсичн\w*|токсичен|токсичнее|"
+    r"\b(?:токсичн\w*|токсичен|токсичнее|токсик(?:а|у|ом|е|и|ов|ам|ами|ах)?|"
     r"агрессивн\w*|агрессивен|агрессивнее|"
     r"влиятельн\w*|влиятелен|влиятельнее|"
     r"авторитетн\w*|авторитетен|авторитетнее|"
-    r"убедительн\w*|убедителен|убедительнее)\b",
+    r"убедительн\w*|убедителен|убедительнее|"
+    r"манипулятор\w*|манипулятивн\w*)\b",
     re.I | re.U,
 )
 # Closed set of truthful same-line continuation predicates after a quote that is ALREADY
@@ -786,7 +789,8 @@ def verify_draft_against_skeleton(
                 # (never authorship/speech verbs unless explicitly negated like "не говорил")
                 # or multi-item bullet lists ("- Дима\n- Иван") (R11-1 + R11-5 fix!).
                 dash_line_m = re.match(
-                    r"^([ \t]*(?:\r?\n[ \t]*(?:>[ \t]*)?){1,2})[*_]*([—–~]|--|-)[ \t]*([^\r\n]+)",
+                    rf"^([ \t]*(?:\r?\n[ \t]*(?:>[ \t]*)?){{1,2}})[*_]*"
+                    rf"([{_QUOTE_DASH_CHARS}~]|--|-)[ \t]*([^\r\n]+)",
                     right_s,
                 )
                 if dash_line_m is not None:
@@ -855,11 +859,12 @@ def verify_draft_against_skeleton(
             )
             def _extract_owner_lead(lead_text: str) -> tuple[str, set[str], str] | None:
                 """Match '<owner noun> [up to 3 modifier/role words] <genitive participant>'
-                stopping at punctuation or prepositions (closes R19-3 without role deny-lists)."""
-                m_head = _OWNER_HEAD_PREFIX_RE.match(lead_text)
+                stopping at punctuation or prepositions, stripping */_ emphasis (R19-3 + R20-2!)."""
+                clean_lead = re.sub(r"[*_]+", "", lead_text)
+                m_head = _OWNER_HEAD_PREFIX_RE.match(clean_lead)
                 if m_head is None:
                     return None
-                rest_after_head = lead_text[m_head.end() :]
+                rest_after_head = clean_lead[m_head.end() :]
                 # Stop before clause punctuation (",", ".", ";", "!", "?")
                 seg_m = re.match(r"^[ \t]+([^.,!?;:\r\n]+)", rest_after_head)
                 if seg_m is None:
@@ -875,7 +880,7 @@ def verify_draft_against_skeleton(
                         if not _is_genitive_owner_token(tok):
                             return None
                         after_pos = m_head.end() + seg_m.start(1) + tok_m.end()
-                        return (tok, pids, lead_text[after_pos:].lstrip())
+                        return (tok, pids, clean_lead[after_pos:].lstrip())
                 return None
 
             matched_sids = {sid for sid, _sname in matched_sources}
@@ -955,7 +960,8 @@ def verify_draft_against_skeleton(
                 and not post_quote_dash_body
             ):
                 m_same_dash = re.match(
-                    r"^[ \t]*[.,]?[ \t]*(?:[—–―‒−]|-{1,2})[ \t]*([^\r\n]+)", right_raw
+                    rf"^[ \t]*[.,]?[ \t]*(?:[{_QUOTE_DASH_CHARS}]|-{{1,2}})[ \t]*([^\r\n]+)",
+                    right_raw,
                 )
                 same_body: str | None = None
                 if m_same_dash is not None:
@@ -1209,8 +1215,12 @@ def verify_draft_against_skeleton(
                 )
 
     # 6. Epistemic overclaim, trend reversal (whole + clause + direct denial), and Manski checks
+    # Strip Markdown */_ emphasis before overclaim matching so '__токсичен__' / '_агрессивен_'
+    # never defeats \b word boundaries, and mask abbreviations ('см.', 'т.е.', 'напр.', ...)
+    # before sentence splitting so '(см. @M1)' never splits a participant from a stem (R20-1/2!).
+    draft_unquoted_plain = re.sub(r"[*_]+", "", draft_unquoted)
     for code, pattern in _FORBIDDEN_OVERCLAIM_PATTERNS:
-        hit = pattern.search(draft_unquoted)
+        hit = pattern.search(draft_unquoted_plain)
         if hit:
             policy_violations.append(code)
             issues.append(
@@ -1222,7 +1232,16 @@ def verify_draft_against_skeleton(
                 )
             )
     if "gated_composite_overclaim" not in policy_violations:
-        for sent_u in _SENTENCE_SPLIT_RE.split(draft_unquoted):
+        masked_for_comp = _ABBR_NEVER_FINAL_RE.sub(
+            lambda m: m.group(0).replace(".", " "), draft_unquoted_plain
+        )
+        masked_for_comp = _ABBR_SENT_END_RE.sub(
+            lambda m: m.group(0).replace(".", " "), masked_for_comp
+        )
+        masked_for_comp = _ABBR_G_OR_SM_RE.sub(
+            lambda m: m.group(0).replace(".", " "), masked_for_comp
+        )
+        for sent_u in _SENTENCE_SPLIT_RE.split(masked_for_comp):
             comp_hit = _PERSON_COMPOSITE_STEM_RE.search(sent_u)
             if comp_hit and _extract_mentioned_pids(sent_u):
                 policy_violations.append("gated_composite_overclaim")
