@@ -2,11 +2,8 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import {
-  type LinguisticToken,
-  WordReadingStrip,
-  classifyTokenOrigin,
-} from './linguistics/WordReadingStrip'
+import { classifyTokenOrigin, type LinguisticToken } from './linguistics/tokens'
+import { WordReadingStrip } from './linguistics/WordReadingStrip'
 
 afterEach(() => {
   cleanup()
@@ -120,21 +117,21 @@ describe('Slice 4: Redesigned Word-Once Linguistics Strip', () => {
     )
 
     expect(screen.getByText('1 слово из 3 прочитано по догадке')).toBeVisible()
-    expect(screen.getByText('+1 вар.')).toBeVisible()
-    expect(screen.getByText(/Прочитано неверно:/i)).toBeVisible()
+    expect(screen.getByText('или замокнуть')).toBeVisible()
+    expect(screen.getByText(/неверные, неизвестно: вручную никто не проверял/)).toBeVisible()
 
     const detail = screen.getByRole('region', { name: 'Разборы выбранного слова' })
     expect(detail).toHaveTextContent('моки')
-    expect(detail).toHaveTextContent(/KnownSuffixAnalyzer/)
+    expect(detail).toHaveTextContent('Похоже на слова с таким же концом')
 
     // Clicking the ambiguous dictionary word reveals all competing readings in the fixed strip
     fireEvent.click(screen.getByRole('button', { name: /замок/i }))
-    expect(detail).toHaveTextContent('замокнуть')
+    expect(detail).toHaveTextContent('замокнуть, глаг.')
 
     // Clicking the unparsed English token updates the fixed strip cleanly
     fireEvent.click(screen.getByRole('button', { name: /UI/i }))
     expect(detail).toHaveTextContent('разбора нет')
-    expect(detail).toHaveTextContent(/Маршрут ENGLISH/)
+    expect(detail).toHaveTextContent('цифры или латиница')
 
     fireEvent.click(screen.getByRole('button', { name: 'Открыть источник' }))
     expect(onOpenSource).toHaveBeenCalledTimes(1)

@@ -1,7 +1,7 @@
 import { useRef, useState, type KeyboardEvent } from 'react'
 
 /**
- * Pointer and keyboard access to the marks of an SVG chart. The whole chart is one Tab stop;
+ * Pointer and keyboard access to the marks of a chart. The whole chart is one Tab stop;
  * arrows, Home and End move between marks, Enter or Space opens one.
  * `ids` must be in reading order.
  */
@@ -9,7 +9,7 @@ export function useRovingMarks(ids: string[], onOpen?: (id: string) => void) {
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const [focusedId, setFocusedId] = useState<string | null>(null)
   const [lastId, setLastId] = useState<string | null>(null)
-  const elements = useRef(new Map<string, SVGElement>())
+  const elements = useRef(new Map<string, HTMLElement | SVGElement>())
   const tabStopId = lastId !== null && ids.includes(lastId) ? lastId : ids[0]
 
   const onKeyDown = (event: KeyboardEvent, id: string) => {
@@ -36,7 +36,7 @@ export function useRovingMarks(ids: string[], onOpen?: (id: string) => void) {
   return {
     activeId: hoveredId ?? focusedId,
     markProps: (id: string, label: string) => ({
-      ref: (element: SVGElement | null) => {
+      ref: (element: HTMLElement | SVGElement | null) => {
         if (element) elements.current.set(id, element)
         else elements.current.delete(id)
       },

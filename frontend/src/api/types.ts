@@ -386,6 +386,7 @@ export type LinguisticAnalysis = {
   revision_id: string
   annotations: LinguisticAnnotation[]
   guardrail: string
+  validity_report?: ValidityReport
 }
 
 export type ReasoningGraph = {

@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import type { MessageItem } from '../api/types'
+import { techValue } from '../test/tech'
 import { LinguisticWorkbench } from './LinguisticWorkbench'
 
 afterEach(() => {
@@ -57,14 +58,20 @@ it('shows heuristic language routing and inspectable morphology alternatives', a
     </QueryClientProvider>,
   )
 
-  expect(await screen.findByText('MIXED')).toBeVisible()
-  expect(screen.getByText('heuristic_only_not_validated')).toBeVisible()
-  expect(screen.getAllByText('ENGLISH').length).toBeGreaterThan(0)
-  expect(screen.getAllByText(/HEURISTIC_UNVALIDATED/).length).toBeGreaterThan(0)
-  const ambiguity = screen.getByText('замок · selected #0')
-  fireEvent.click(ambiguity)
-  expect(screen.getByText('pymorphy_rank_score_not_calibrated_probability')).toBeVisible()
-  expect(screen.getByText(/замокнуть/)).toBeVisible()
+  // The reading itself is in words; codes stay in the technical fold
+  expect(await screen.findByRole('heading', { name: 'Программа не разобрала 1 слово из 3' })).toBeVisible()
+  expect(screen.getByRole('button', { name: /замок.*или замокнуть/ })).toBeVisible()
+  expect(screen.getByText(/неизвестно: нужен локальный парсер/)).toBeVisible()
+
+  fireEvent.click(screen.getByText('Технические сведения'))
+  expect(techValue('Язык реплики')).toBe('MIXED')
+  expect(techValue('Проверка языка')).toBe('heuristic_only_not_validated')
+  expect(techValue('Вес разбора')).toBe('pymorphy_rank_score_not_calibrated_probability')
+  fireEvent.click(screen.getByText(/^Язык каждого слова(?! определён)/))
+  expect(screen.getByRole('row', { name: /hello ENGLISH.*HEURISTIC_UNVALIDATED/ })).toBeVisible()
+  fireEvent.click(screen.getByText(/^Все разборы слов с весами: 1/))
+  expect(screen.getByRole('row', { name: /^замок, выбран замок .*0,43/ })).toBeVisible()
+  expect(screen.getByRole('row', { name: /^замок замокнуть .*0,14/ })).toBeVisible()
 })
 
 it('starts a durable run before execution and exposes live progress controls', async () => {
@@ -127,9 +134,49 @@ it('starts a durable run before execution and exposes live progress controls', a
     </QueryClientProvider>,
   )
 
-  fireEvent.click(await screen.findByRole('button', { name: /Запустить анализ/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /Разобрать слова/ }))
   const progress = await screen.findByRole('region', { name: 'Прогресс лингвистического анализа' })
-  expect(progress).toHaveTextContent('running')
-  expect(progress).toHaveTextContent('45%')
+  expect(progress).toHaveTextContent('Считаем')
+  expect(progress).toHaveTextContent(/45\s%/)
   expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/run-ops/resume'))).toBe(true)
+})
+
+it('sums the guesses over the archive and opens the reply behind a bar', async () => {
+  const message = (id: string, sentAt: string): MessageItem => ({
+    id, external_id: id, sender_id: 'p1', sender_name: 'Анна', sender_initials: 'А',
+    sent_at: sentAt, text: `Слово ${id}`, reply_count: 0, selected: false,
+  })
+  const messages = [message('1', '2026-01-01T10:00:00Z'), message('2', '2026-01-05T10:00:00Z')]
+  const summary = {
+    corpus_id: 'c1', snapshot_id: 's1', run_id: 'r1',
+    totals: { messages_analyzed: 2, total_words: 9, dict_count: 7, guessed_count: 2, unparsed_count: 0 },
+    messages: [
+      { message_id: '1', external_id: '1', word_count: 4, dict_count: 4, guessed_count: 0, unparsed_count: 0 },
+      { message_id: '2', external_id: '2', word_count: 5, dict_count: 3, guessed_count: 2, unparsed_count: 0 },
+    ],
+    guesses: [{ surface: 'моки', lemma: 'мока', upos: 'NOUN', methods: ['KnownSuffixAnalyzer'], count: 2, message_ids: ['2'], external_ids: ['2'] }],
+  }
+  const analysis = {
+    run: { id: 'r1', snapshot_id: 's1', run_type: 'linguistic-analysis', status: 'completed', progress: 1, configuration: {}, started_at: null, completed_at: null, error: null, tasks: [] },
+    message_id: '1', revision_id: 'rev', guardrail: '', validity_report: {}, annotations: [],
+  }
+  const urls: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    urls.push(String(input))
+    return new Response(JSON.stringify(String(input).endsWith('/summary') ? summary : analysis), { status: 200 })
+  }))
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <LinguisticWorkbench corpusId="c1" messages={messages} initialMessageId="1" onOpenEvidence={() => undefined} />
+    </QueryClientProvider>,
+  )
+  expect(
+    await screen.findByRole('heading', {
+      name: 'Во всём архиве по догадке прочитано 2 слова из 9, из них 2 в разговоре 5 января',
+    }),
+  ).toBeVisible()
+  expect(screen.getByRole('row', { name: /^моки мока ?, сущ\. Похоже на слова с таким же концом № 2$/ })).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: '№ 2: 5 слов, догадок 2' }))
+  expect(await screen.findByText(/^Реплика № 2, Анна/)).toBeVisible()
+  expect(urls.some((url) => url.includes('/messages/2/linguistics'))).toBe(true)
 })

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { techValue } from './test/tech'
 import App from './App'
 
 const workspace = {
@@ -351,7 +352,8 @@ describe('Prometheus workbench', () => {
     await openMethod('Лингвистика')
     expect(await screen.findByLabelText('Токены и морфология')).toHaveTextContent('давать')
     expect(screen.getAllByText('Иван').length).toBeGreaterThan(0)
-    expect(screen.getByText('unavailable_without_local_parser')).toBeVisible()
+    expect(screen.getByText(/неизвестно: нужен локальный парсер/)).toBeVisible()
+    expect(techValue('dependencies')).toBe('unavailable_without_local_parser')
   })
 
   it('shows full-set gold-ru-v1 validation statistics', async () => {
