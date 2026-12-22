@@ -30,6 +30,14 @@ from .profiles import (
     compile_compact_tool_catalog,
     resolve_profile,
 )
+from .routed_retrieval import (
+    LocalCrossEncoderReranker,
+    LocalDenseScorer,
+    RoutedHit,
+    RoutedRetrievalEngine,
+    RoutedRetrievalResult,
+    TemporalEvidenceTree,
+)
 from .session_state import (
     EvidenceHandle,
     MessageAliasBinding,
@@ -48,6 +56,8 @@ __all__ = [
     "EvidenceHandle",
     "ExcerptCard",
     "FactSkeleton",
+    "LocalCrossEncoderReranker",
+    "LocalDenseScorer",
     "MessageAliasBinding",
     "ModelProfile",
     "NextStepOption",
@@ -57,8 +67,12 @@ __all__ = [
     "ParticipantCandidate",
     "ParticipantResolution",
     "ProfileConfig",
+    "RoutedHit",
+    "RoutedRetrievalEngine",
+    "RoutedRetrievalResult",
     "SnapshotWindow",
     "TemporalBounds",
+    "TemporalEvidenceTree",
     "ThreadAliasBinding",
     "VerificationIssue",
     "VerificationReport",
