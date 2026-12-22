@@ -29,7 +29,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from ..models import Conversation, Message, MessageRevision, SnapshotMessageRevision
-from .grounding import _ru_normal_forms
+from .grounding import _get_morph, _ru_normal_forms
 from .packer import FactSkeleton, pack_dossier
 from .session_state import ObservatorySessionState
 
@@ -210,16 +210,17 @@ _ABBR_NEVER_FINAL_RE = re.compile(
     re.I | re.U,
 )
 _ABBR_SENT_END_RE = re.compile(
-    r"\b(?i:и\s+т\.д\.|и\s+т\.п\.|и\s+др\.|т\.д\.|т\.п\.|п\.п\.|гг\.)(?!\s+[А-ЯЁA-Z])",
+    r"\b(?i:и\s+т\.\s*д\.|и\s+т\.\s*п\.|и\s+др\.|т\.\s*д\.|т\.\s*п\.|п\.\s*п\.|гг\.)"
+    r"(?!\s+[А-ЯЁA-Z])",
     re.U,
 )
 _ABBR_G_OR_SM_RE = re.compile(r"\b(?:г|см)\.", re.I | re.U)
 
-# Commentary / counter-claim predicate on a post-quote dash line ("— Дима с этим не согласился.",
-# "— Дима этого не говорил.") so we NEVER mistake commentary for a quote signature (R8-4 + R9-2!).
-_COMMENTARY_NEGATION_RE = re.compile(
-    r"\b(?:не\s+(?:говорил\w*|писал\w*|соглас\w*|поддерж\w*|утвержд\w*|упоминал\w*|участвовал\w*)|"
-    r"возразил\w*|оспорил\w*|прокомментир\w*|с\s+этим\s+не|этого\s+не)\b",
+# Explicit attribution lead-ins on a post-quote dash line ("— Автор: Дима", "— Так писал Дима.")
+# without negation (R9-2 + R10-3!).
+_EXPLICIT_ATTR_LEADIN_RE = re.compile(
+    r"^\s*(?:(?:автор|источник)\s*:|"
+    r"(?:так\s+)?(?:писал\w*|написал\w*|говорил\w*|сказал\w*|отмечал\w*|утверждал\w*)\b)",
     re.I | re.U,
 )
 _PAREN_SIGNATURE_RE = re.compile(
@@ -227,6 +228,23 @@ _PAREN_SIGNATURE_RE = re.compile(
     r"[*_]*(?:@P\d+|[А-ЯЁA-Z][а-яёa-z-]+(?:[ \t]+[А-ЯЁA-Z][а-яёa-z-]+){0,2})[*_]*"
     r"(?:,[ \t]*[^)\n]{1,30})?[ \t]*\)[ \t.,!?;:]*(?:\r?\n|$)"
 )
+
+
+def _has_finite_ru_verb(text: str) -> bool:
+    """Return True iff text (outside parentheticals) contains a finite Russian verb (POS=VERB).
+
+    Structurally distinguishes post-quote commentary clauses ("— Дима поддержал эту мысль.",
+    "— Дима возражает.", "— Дима считает это спорным.", "— Дима с этим не согласился.") from
+    decorated attribution signatures ("— Дима, участник чата", "— Дима, этого не скрывая")
+    without any brittle open-ended verb list (R10-3 fix!).
+    """
+    outside_parens = re.sub(r"\([^)\n]*\)", " ", text)
+    morph = _get_morph()
+    for tok in re.findall(r"[а-яё]{3,}", outside_parens.casefold(), re.U):
+        parses = morph.parse(tok)
+        if parses and parses[0].tag.POS == "VERB":
+            return True
+    return False
 _EXPLICIT_TWO_PARTY_REPLY_RE = re.compile(
     r"(->|→|ответил\w*|отвечает|адресован\w*|обратил\w*|replied\s+to)",
     re.I | re.U,
@@ -671,10 +689,11 @@ def verify_draft_against_skeleton(
             if _PAREN_SIGNATURE_RE.match(right_s):
                 bridge_right = True
             else:
-                # Case B: Dash attribution line immediately after quote (allowing blank line
-                # and blockquote "> «Q»\n>\n> — Дима", "-- Дима", "— Дима, участник чата",
-                # "— Так писал Дима.", "— Автор: Дима"), EXCLUDING negated commentary clauses
-                # ("— Дима с этим не согласился.") and multi-item bullet lists ("- Дима\n- Иван")!
+                # Case B: Dash attribution signature immediately after quote — either an explicit
+                # attribution lead-in ("— Автор: Дима", "— Так писал Дима.") OR a verbless
+                # signature shape ("— Дима, участник чата", "— Дима, этого не скрывая"), NEVER
+                # finite-verb commentary ("— Дима поддержал эту мысль.", "— Дима возражает.")
+                # and NEVER a multi-item bullet list ("- Дима\n- Иван") (R9-2 + R10-3 fix!).
                 dash_line_m = re.match(
                     r"^([ \t]*(?:\r?\n[ \t]*(?:>[ \t]*)?){1,2})[*_]*([—–~]|--|-)[ \t]*([^\r\n]+)",
                     right_s,
@@ -686,7 +705,10 @@ def verify_draft_against_skeleton(
                     is_multi_bullet = dash_sym == "-" and bool(
                         re.match(r"^[ \t]*\r?\n[ \t]*-[ \t]+\S", after_line)
                     )
-                    if not is_multi_bullet and not _COMMENTARY_NEGATION_RE.search(line_body):
+                    if not is_multi_bullet and (
+                        bool(_EXPLICIT_ATTR_LEADIN_RE.search(line_body))
+                        or not _has_finite_ru_verb(line_body)
+                    ):
                         bridge_right = True
             if bridge_right:
                 m_nl = re.match(r"^([ \t]*(?:\r?\n[ \t]*(?:>[ \t]*)?){1,2})", right_s)
