@@ -1,11 +1,13 @@
 """Knapsack Token-Budget Packer and Noēsis Verbatim Fact Skeleton renderer.
 
 Guarantees:
-1. Strict Cyrillic-aware token budgeting across 4k..128k+ contexts.
-2. Producer-side Verbatim Fact Layer sits ABOVE excerpts and cannot be pruned before prose.
-3. Counterexample / exception excerpts occupy a reserved slot and cannot be crowded out.
-4. Untrusted archive text is explicitly framed and sanitized against prompt/markdown injection.
-5. HATEOAS follow-up menu gives 7B-14B models valid pre-filled next calls.
+1. Strict Cyrillic-aware hard token budgeting (estimated_tokens <= budget_tokens).
+2. Producer-side Verbatim Fact Layer sits ABOVE excerpts and protects reserved excerpt budget.
+3. Counterexample / exception excerpts occupy a reserved slot that cannot be crowded out
+   by long fact lists or supporting turns.
+4. ALL untrusted presentation text (chat excerpts, participant display names, thread titles,
+   conversation titles) is sanitized against header/prompt injection.
+5. HATEOAS follow-up menu gives 7B-14B models valid pre-filled next calls within budget.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from typing import Any
 
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _CYRILLIC_RE = re.compile(r"[а-яёА-ЯЁ]")
+_INJECT_PREFIX_RE = re.compile(r"^[#>\-*]+\s*")
 
 
 def estimate_tokens(text: str) -> int:
@@ -29,11 +32,27 @@ def estimate_tokens(text: str) -> int:
     return max(1, math.ceil(cyr / 2.3 + other / 3.7))
 
 
+def sanitize_inline_label(text: str, *, max_chars: int = 90) -> str:
+    """Sanitize untrusted names/titles so they cannot inject Markdown headers or directives."""
+    clean = unicodedata.normalize("NFC", text or "")
+    clean = _CONTROL_RE.sub(" ", clean)
+    clean = clean.replace("\r", " ").replace("\n", " ")
+    clean = clean.replace("```", "'''").replace("<<<", "«").replace(">>>", "»")
+    clean = clean.replace("##", " ").replace("[SCOPE:", "(").replace("[LIMITS:", "(")
+    clean = clean.replace("[NOTE:", "(").replace("SYSTEM:", "sys:")
+    clean = " ".join(clean.split())
+    clean = _INJECT_PREFIX_RE.sub("", clean)
+    if len(clean) > max_chars:
+        return f"{clean[: max(8, max_chars - 1)].rstrip()}…"
+    return clean
+
+
 def sanitize_archive_excerpt(text: str, *, max_chars: int = 220) -> str:
     """Sanitize untrusted chat text so it cannot break Lean Markdown or inject headers."""
     clean = unicodedata.normalize("NFC", text or "")
     clean = _CONTROL_RE.sub(" ", clean)
     clean = clean.replace("```", "'''").replace("<<<", "«").replace(">>>", "»")
+    clean = clean.replace("##", " ")
     clean = " ".join(clean.split())
     if len(clean) > max_chars:
         return f"{clean[: max(10, max_chars - 1)].rstrip()}…"
@@ -75,6 +94,7 @@ class FactSkeleton:
     total_available_excerpts: int = 0
     next_steps: list[NextStepOption] = field(default_factory=list)
     direction_ambiguous: bool = False
+    observed_change_sign: int | None = None  # -1 negative, 0 flat, +1 positive
     extra_allowed_numbers: set[str] = field(default_factory=set)
     structured_payload: dict[str, Any] = field(default_factory=dict)
 
@@ -92,11 +112,21 @@ class PackedDossier:
 
 def _render_excerpt_line(card: ExcerptCard, *, max_chars: int) -> str:
     safe = sanitize_archive_excerpt(card.text, max_chars=max_chars)
-    reply_part = f" -> {card.reply_to_label}" if card.reply_to_label else ""
-    tag = f"COUNTEREXAMPLE:{card.role_tag}" if card.is_counterexample else card.role_tag
-    channel = f" [{card.channel_note}]" if card.channel_note else ""
+    safe_sender = sanitize_inline_label(card.sender_label, max_chars=64)
+    safe_reply = (
+        f" -> {sanitize_inline_label(card.reply_to_label, max_chars=48)}"
+        if card.reply_to_label
+        else ""
+    )
+    safe_role = sanitize_inline_label(card.role_tag, max_chars=36)
+    tag = f"COUNTEREXAMPLE:{safe_role}" if card.is_counterexample else safe_role
+    channel = (
+        f" [{sanitize_inline_label(card.channel_note, max_chars=40)}]"
+        if card.channel_note
+        else ""
+    )
     return (
-        f"- [{card.alias} | {card.sent_at_date} | {card.sender_label}{reply_part} | {tag}]"
+        f"- [{card.alias} | {card.sent_at_date} | {safe_sender}{safe_reply} | {tag}]"
         f'{channel}: <<< "{safe}" >>>'
     )
 
@@ -110,32 +140,52 @@ def pack_dossier(
 ) -> PackedDossier:
     """Greedily pack a FactSkeleton into Lean Markdown under a hard token budget.
 
-    Priority order:
-      1. Scope/Epistemic Banner & Mandatory Limitations (pinned).
-      2. Producer-side Verbatim Facts & Verified Summary Rail (pinned).
-      3. Reserved Counterexample / Exception Excerpt Slot (pinned before normal excerpts 2..N).
-      4. Supporting Excerpts (knapsack-packed by priority until budget).
-      5. Omission Ledger & HATEOAS Next Steps.
+    Guarantees:
+      - Reserves excerpt budget BEFORE secondary facts so counterexamples cannot be starved.
+      - Enforces estimated_tokens <= budget_tokens cleanly.
+      - Sanitizes all untrusted titles/names/excerpts against header/directive injection.
     """
     budget = max(250, int(budget_tokens))
 
+    safe_title = sanitize_inline_label(skeleton.title, max_chars=110)
     header_lines = [
         f"[SCOPE: corpus={skeleton.corpus_id} | snap={skeleton.snapshot_id[:12]} "
         f"| {skeleton.epistemic_level} | {skeleton.causal_status}]"
     ]
     if skeleton.scope_note:
-        header_lines.append(f"[NOTE: {skeleton.scope_note}]")
+        header_lines.append(f"[NOTE: {sanitize_inline_label(skeleton.scope_note, max_chars=180)}]")
     if skeleton.limitations:
-        header_lines.append(f"[LIMITS: {' ; '.join(skeleton.limitations[:3])}]")
-
-    fact_lines = [f"## {skeleton.title}"]
-    for fact in skeleton.facts:
-        fact_lines.append(f"- {fact}")
+        lim_text = " ; ".join(
+            sanitize_inline_label(lim, max_chars=160) for lim in skeleton.limitations[:3]
+        )
+        header_lines.append(f"[LIMITS: {lim_text}]")
 
     rail_lines: list[str] = []
     if skeleton.verified_summary_rail:
         rail_lines.append("## Verified Summary Rail (preserve caveats)")
-        rail_lines.append(skeleton.verified_summary_rail)
+        rail_lines.append(sanitize_inline_label(skeleton.verified_summary_rail, max_chars=260))
+
+    # Reserve protected slice for excerpts (at least 1 supporting + 1 counterexample when present)
+    has_excerpts = bool(skeleton.excerpts)
+    protected_excerpt_reserve = min(220, max(120, budget // 3)) if has_excerpts else 0
+    footer_reserve = 30 if (skeleton.handle_id or skeleton.total_available_excerpts) else 0
+    fact_budget_ceiling = max(120, budget - protected_excerpt_reserve - footer_reserve)
+
+    fact_lines = [f"## {safe_title}"]
+    omitted_facts = 0
+    for idx, raw_fact in enumerate(skeleton.facts):
+        safe_fact = sanitize_inline_label(raw_fact, max_chars=260)
+        cand_fact = f"- {safe_fact}"
+        probe_parts = header_lines + [""] + fact_lines + [cand_fact]
+        if rail_lines:
+            probe_parts.extend(["", *rail_lines])
+        # Always keep at least the first 2 primary facts; budget subsequent facts strictly
+        if idx >= 2 and estimate_tokens("\n".join(probe_parts)) > fact_budget_ceiling:
+            omitted_facts += 1
+            continue
+        fact_lines.append(cand_fact)
+    if omitted_facts > 0:
+        fact_lines.append(f"- (+{omitted_facts} доп. строк фактов скрыто по лимиту бюджета)")
 
     base_parts = header_lines + [""] + fact_lines
     if rail_lines:
@@ -143,18 +193,16 @@ def pack_dossier(
     base_text = "\n".join(base_parts)
     used_tokens = estimate_tokens(base_text)
 
-    # Reserve ~15% (at least 65 tok) for footer (omission ledger + HATEOAS) if requested.
-    footer_reserve = min(130, max(65, budget // 7)) if include_hateoas else 35
-    excerpt_budget = max(0, budget - used_tokens - footer_reserve)
+    remaining = max(0, budget - used_tokens)
+    hateoas_reserve = min(85, remaining // 4) if (include_hateoas and remaining >= 140) else 0
+    ledger_reserve = 24 if (skeleton.handle_id or skeleton.total_available_excerpts) else 0
+    excerpt_budget = max(0, remaining - hateoas_reserve - ledger_reserve)
 
-    # Split excerpts into counterexamples (reserved slot!) and supporting turns
     counters = [c for c in skeleton.excerpts if c.is_counterexample]
     normals = [c for c in skeleton.excerpts if not c.is_counterexample]
     counters.sort(key=lambda c: (-c.priority, c.sent_at_date, c.alias))
     normals.sort(key=lambda c: (-c.priority, c.sent_at_date, c.alias))
 
-    # Interleave: first normal turn (if any), then first counterexample (guaranteed slot!),
-    # then remaining normals, then remaining counterexamples.
     ordered_candidates: list[ExcerptCard] = []
     if normals:
         ordered_candidates.append(normals[0])
@@ -173,14 +221,14 @@ def pack_dossier(
         char_cap = max_excerpt_chars
         line = _render_excerpt_line(card, max_chars=char_cap)
         tok = estimate_tokens(line)
-        # Try harder (shorter clip) to preserve the 1st supporting turn and 1st counterexample
-        if excerpt_tokens + tok > excerpt_budget and idx < 2 and excerpt_budget >= 45:
-            char_cap = max(60, min(110, max_excerpt_chars // 2))
-            line = _render_excerpt_line(card, max_chars=char_cap)
-            tok = estimate_tokens(line)
-        if excerpt_tokens + tok <= excerpt_budget or (
-            idx == 0 and not excerpt_lines and excerpt_budget >= 35
-        ):
+        # Try progressively tighter clip on the 1st supporting turn and 1st counterexample
+        if excerpt_tokens + tok > excerpt_budget and idx < 2:
+            for tighter in (max(55, max_excerpt_chars // 2), 45):
+                line = _render_excerpt_line(card, max_chars=tighter)
+                tok = estimate_tokens(line)
+                if excerpt_tokens + tok <= excerpt_budget:
+                    break
+        if excerpt_tokens + tok <= excerpt_budget:
             excerpt_lines.append(line)
             included_aliases.append(card.alias)
             if card.is_counterexample:
@@ -197,17 +245,25 @@ def pack_dossier(
     footer_lines: list[str] = []
     if omitted > 0 or skeleton.handle_id:
         handle_part = f" in {skeleton.handle_id}" if skeleton.handle_id else ""
-        footer_lines.append(
+        ledger_line = (
             f"[OMISSION_LEDGER: shown={len(included_aliases)} / total={total_pool}; "
             f"omitted={omitted}{handle_part}]"
         )
+        if estimate_tokens("\n\n".join(sections + [ledger_line])) <= budget:
+            footer_lines.append(ledger_line)
+
     if include_hateoas and skeleton.next_steps:
-        footer_lines.append("## Next Steps")
+        step_lines: list[str] = []
         for i, step in enumerate(skeleton.next_steps[:3], start=1):
-            candidate_line = f"{i}. `{step.tool_call}` — {step.reason}"
-            probe_text = "\n".join(sections + footer_lines + [candidate_line])
-            if estimate_tokens(probe_text) <= budget + 25:
-                footer_lines.append(candidate_line)
+            candidate_line = (
+                f"{i}. `{sanitize_inline_label(step.tool_call, max_chars=110)}` — "
+                f"{sanitize_inline_label(step.reason, max_chars=80)}"
+            )
+            probe_footer = footer_lines + ["## Next Steps", *step_lines, candidate_line]
+            if estimate_tokens("\n\n".join(sections + ["\n".join(probe_footer)])) <= budget:
+                step_lines.append(candidate_line)
+        if step_lines:
+            footer_lines.extend(["## Next Steps", *step_lines])
 
     if footer_lines:
         sections.append("\n".join(footer_lines))

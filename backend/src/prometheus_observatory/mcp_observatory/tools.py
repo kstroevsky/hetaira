@@ -1,18 +1,20 @@
 """Adaptive MCP tool surface over Hetaira's deterministic observatory services.
 
 Exposes scale-adaptive tool surfaces over one immutable-snapshot-pinned session:
+- ZERO_LLM (0B): 0 MCP tools (deterministic Fact Cards directly)
 - XS_HARNESS (1B-4B, 4k-8k): 2 ultra-flat tools (ask_community, read_alias)
 - S_TIGHT (7B-14B, 4k-16k): 6 flat compound dossier tools (<=5 scalar params each)
 - M_BALANCED (24B-32B, 16k-32k): 8 tools (+ combine_handles, query_observatory_views)
 - L_DEEP (70B+, 64k-128k+): 9 tools (+ ask_community one-shot dossier/verifier)
 
-Strictly read-only over immutable snapshots, LOCAL_ONLY, with composite corpus/snapshot
+Strictly READ-ONLY over immutable snapshots, LOCAL_ONLY, with composite corpus/snapshot
 isolation and unresolved-sender exclusion from person/dyad aggregates.
 """
 
 from __future__ import annotations
 
 import hashlib
+import math
 import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable
@@ -22,11 +24,20 @@ from fractions import Fraction
 from typing import Any
 
 from sqlalchemy import and_, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ..atlas import AtlasService
-from ..investigations import StratumInput, compute_comparison_result
-from ..models import Conversation, Message, MessageRevision, Participant, SnapshotMessageRevision
+from ..investigations import compute_comparison_result
+from ..models import (
+    ContinuingThread,
+    ContinuingThreadMembership,
+    Conversation,
+    Message,
+    MessageRevision,
+    Participant,
+    SnapshotMessageRevision,
+)
 from ..portraits import PortraitService
 from ..selectors import resolve_corpus_snapshot
 from ..source_reader import SourceReaderService, SourceRevisionMismatchError
@@ -36,7 +47,14 @@ from .grounding import (
     resolve_participant_fuzzy,
     resolve_snapshot_window,
 )
-from .packer import ExcerptCard, FactSkeleton, NextStepOption, PackedDossier, pack_dossier
+from .packer import (
+    ExcerptCard,
+    FactSkeleton,
+    NextStepOption,
+    PackedDossier,
+    pack_dossier,
+    sanitize_inline_label,
+)
 from .profiles import (
     ModelProfile,
     ProfileConfig,
@@ -125,13 +143,81 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(unicodedata.normalize("NFC", text or "").encode("utf-8")).hexdigest()
 
 
-def _length_stratum_key(text: str) -> tuple[str, str]:
-    n = len((text or "").strip())
-    if n < 50:
-        return ("short_lt50", "Короткие (<50 симв.)")
-    if n < 200:
-        return ("medium_50_199", "Средние (50-199 симв.)")
-    return ("long_ge200", "Развёрнутые (>=200 симв.)")
+def _parse_str(
+    val: Any,
+    param_name: str,
+    *,
+    required: bool = False,
+    default: str | None = None,
+    max_len: int = 4000,
+) -> str | None:
+    if val is None:
+        if required:
+            raise ValueError(f"Параметр '{param_name}' обязателен и должен быть строкой.")
+        return default
+    if not isinstance(val, str):
+        raise ValueError(f"Параметр '{param_name}' должен быть строкой.")
+    # Reject lone UTF-16 surrogates and NUL bytes safely before DB/UTF-8 encoding
+    try:
+        val.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ValueError(
+            f"Параметр '{param_name}' содержит недопустимый символ Unicode (суррогат)."
+        ) from error
+    if "\x00" in val:
+        raise ValueError(f"Параметр '{param_name}' содержит недопустимый NUL-символ.")
+    stripped = val.strip()
+    if len(stripped) > max_len:
+        raise ValueError(f"Параметр '{param_name}' превышает допустимую длину ({max_len}).")
+    if required and not stripped:
+        raise ValueError(f"Параметр '{param_name}' не может быть пустым.")
+    return stripped if stripped else default
+
+
+def _parse_bool(val: Any, param_name: str, *, default: bool = False) -> bool:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in {"true", "1", "yes", "да"}:
+            return True
+        if low in {"false", "0", "no", "нет"}:
+            return False
+    raise ValueError(f"Параметр '{param_name}' должен быть булевым значением (true/false).")
+
+
+def _parse_int(
+    val: Any,
+    param_name: str,
+    *,
+    default: int,
+    minimum: int = 1,
+    maximum: int = 100,
+) -> int:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        raise ValueError(f"Параметр '{param_name}' должен быть целым числом, а не bool.")
+    if isinstance(val, float):
+        if not math.isfinite(val) or not val.is_integer():
+            raise ValueError(f"Параметр '{param_name}' должен быть конечным целым числом.")
+        ival = int(val)
+    elif isinstance(val, int):
+        ival = val
+    elif isinstance(val, str):
+        s = val.strip()
+        if not s or not (s.isdigit() or (s.startswith("-") and s[1:].isdigit())):
+            raise ValueError(f"Параметр '{param_name}' должен быть целым числом.")
+        ival = int(s)
+    else:
+        raise ValueError(f"Параметр '{param_name}' должен быть целым числом.")
+    if not (minimum <= ival <= maximum):
+        raise ValueError(
+            f"Параметр '{param_name}' должен быть в диапазоне [{minimum}, {maximum}]."
+        )
+    return ival
 
 
 class ObservatoryToolbox:
@@ -333,7 +419,7 @@ class ObservatoryToolbox:
                         },
                         "slice_target": {
                             "type": "string",
-                            "description": ("Optional target partner/date/thread for compare_by."),
+                            "description": "Optional target partner/date/thread for compare_by.",
                         },
                     },
                     "required": ["person"],
@@ -364,7 +450,7 @@ class ObservatoryToolbox:
                 "name": "trace_idea_or_term",
                 "description": (
                     "Trace chronological evolution of a concept, phrase, or continuing thread: "
-                    "earliest turn, qualifications/objections, and later retellings."
+                    "true earliest mention, qualifications/objections, and later retellings."
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -524,35 +610,42 @@ class ObservatoryToolbox:
 
     def compact_tool_catalog(self) -> str:
         defs = self.list_tool_definitions()
-        shapes = _TOOL_RETURN_SHAPES if self.profile_config.require_return_shape_hints else None
+        shapes = (
+            _TOOL_RETURN_SHAPES if self.profile_config.require_return_shape_hints else None
+        )
         return compile_compact_tool_catalog(defs, return_shapes=shapes)
 
     # ------------------------------------------------------------------
-    # Unified Dispatch
+    # Unified Dispatch with Strict Profile & Type Validation
     # ------------------------------------------------------------------
 
-    def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> ToolExecutionResult:
+    def call_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        strict_profile: bool = True,
+    ) -> ToolExecutionResult:
+        if not isinstance(name, str) or not name.strip():
+            return self._steering_error("unknown", "Имя инструмента должно быть строкой.")
+        if arguments is not None and not isinstance(arguments, dict):
+            return self._steering_error(name, "Аргументы инструмента должны быть JSON-объектом.")
         args = dict(arguments or {})
+
         allowed_names = {d["name"] for d in self.list_tool_definitions()}
-        # Allow programmatic calls to core tools even in ZERO_LLM mode, while enforcing
-        # strict tool-name validation for MCP calls.
         all_known = set(self._all_tool_definitions().keys())
-        if name not in all_known:
-            return ToolExecutionResult(
-                ok=False,
-                tool_name=name,
-                text=(
-                    f"Неизвестный инструмент '{name}'. "
-                    f"Доступные инструменты: {', '.join(sorted(allowed_names))}."
-                ),
-                is_error=True,
+        if name not in all_known or (strict_profile and name not in allowed_names):
+            avail = ", ".join(sorted(allowed_names)) or "(нет MCP-инструментов в профиле zero_llm)"
+            return self._steering_error(
+                name,
+                f"Инструмент '{name}' недоступен в активном профиле "
+                f"'{self.profile_config.profile.value}'. Доступные инструменты: {avail}.",
             )
 
         try:
             if name == "ask_community":
-                question = str(args.get("question", "")).strip()
-                if not question:
-                    return self._steering_error(name, "Параметр 'question' обязателен.")
+                question = _parse_str(args.get("question"), "question", required=True)
+                assert question is not None
                 if self._ask_handler is None:
                     return self._steering_error(
                         name, "ask_community handler не привязан к этой сессии."
@@ -560,74 +653,128 @@ class ObservatoryToolbox:
                 return self._ask_handler(question)
 
             if name == "read_alias":
-                alias = str(args.get("alias", "")).strip()
+                alias = _parse_str(args.get("alias"), "alias", required=True)
+                assert alias is not None
                 if alias.startswith("@H"):
                     return self.read_and_check(action="switch_unit", target=alias)
                 return self.read_and_check(action="read_context", target=alias)
 
             if name == "find_evidence":
+                query = _parse_str(args.get("query"), "query", required=True)
+                assert query is not None
                 return self.find_evidence(
-                    query=str(args.get("query", "")),
-                    person=args.get("person"),
-                    period=args.get("period"),
-                    mode=str(args.get("mode", "auto")),
-                    limit=int(args.get("limit", self.profile_config.max_excerpts)),
+                    query=query,
+                    person=_parse_str(args.get("person"), "person"),
+                    period=_parse_str(args.get("period"), "period"),
+                    mode=_parse_str(args.get("mode"), "mode", default="auto") or "auto",
+                    limit=_parse_int(
+                        args.get("limit"),
+                        "limit",
+                        default=self.profile_config.max_excerpts,
+                        minimum=1,
+                        maximum=25,
+                    ),
                 )
 
             if name == "inspect_community":
                 return self.inspect_community(
-                    question_focus=str(args.get("question_focus", "overview")),
-                    split_period=args.get("split_period"),
-                    exclude_top_speaker=bool(args.get("exclude_top_speaker", False)),
+                    question_focus=(
+                        _parse_str(
+                            args.get("question_focus"), "question_focus", default="overview"
+                        )
+                        or "overview"
+                    ),
+                    split_period=_parse_str(args.get("split_period"), "split_period"),
+                    exclude_top_speaker=_parse_bool(
+                        args.get("exclude_top_speaker"), "exclude_top_speaker", default=False
+                    ),
                 )
 
             if name == "inspect_person":
+                person = _parse_str(args.get("person"), "person", required=True)
+                assert person is not None
                 return self.inspect_person(
-                    person=str(args.get("person", "")),
-                    compare_by=str(args.get("compare_by", "none")),
-                    include_linked_accounts=bool(args.get("include_linked_accounts", False)),
-                    slice_target=args.get("slice_target"),
+                    person=person,
+                    compare_by=_parse_str(args.get("compare_by"), "compare_by", default="none")
+                    or "none",
+                    include_linked_accounts=_parse_bool(
+                        args.get("include_linked_accounts"),
+                        "include_linked_accounts",
+                        default=False,
+                    ),
+                    slice_target=_parse_str(args.get("slice_target"), "slice_target"),
                 )
 
             if name == "inspect_pair":
+                person_a = _parse_str(args.get("person_a"), "person_a", required=True)
+                person_b = _parse_str(args.get("person_b"), "person_b", required=True)
+                assert person_a is not None and person_b is not None
                 return self.inspect_pair(
-                    person_a=str(args.get("person_a", "")),
-                    person_b=str(args.get("person_b", "")),
-                    topic=args.get("topic"),
+                    person_a=person_a,
+                    person_b=person_b,
+                    topic=_parse_str(args.get("topic"), "topic"),
                 )
 
             if name == "trace_idea_or_term":
+                qot = _parse_str(
+                    args.get("query_or_thread"), "query_or_thread", required=True
+                )
+                assert qot is not None
                 return self.trace_idea_or_term(
-                    query_or_thread=str(args.get("query_or_thread", "")),
-                    include_counterevidence=bool(args.get("include_counterevidence", True)),
+                    query_or_thread=qot,
+                    include_counterevidence=_parse_bool(
+                        args.get("include_counterevidence"),
+                        "include_counterevidence",
+                        default=True,
+                    ),
                 )
 
             if name == "read_and_check":
+                action = _parse_str(args.get("action"), "action", required=True)
+                target = _parse_str(args.get("target"), "target", required=True)
+                assert action is not None and target is not None
                 return self.read_and_check(
-                    action=str(args.get("action", "")),
-                    target=str(args.get("target", "")),
-                    extra=args.get("extra"),
+                    action=action,
+                    target=target,
+                    extra=_parse_str(args.get("extra"), "extra"),
                 )
 
             if name == "combine_handles":
                 return self.combine_handles(
-                    operation=str(args.get("operation", "list")),
-                    left_handle=args.get("left_handle"),
-                    right_handle=args.get("right_handle"),
-                    filter_value=args.get("filter_value"),
+                    operation=_parse_str(args.get("operation"), "operation", default="list")
+                    or "list",
+                    left_handle=_parse_str(args.get("left_handle"), "left_handle"),
+                    right_handle=_parse_str(args.get("right_handle"), "right_handle"),
+                    filter_value=_parse_str(args.get("filter_value"), "filter_value"),
                 )
 
             if name == "query_observatory_views":
                 return self.query_observatory_views(
-                    view=str(args.get("view", "participants_summary")),
-                    period=args.get("period"),
-                    person=args.get("person"),
-                    limit=int(args.get("limit", 15)),
+                    view=(
+                        _parse_str(args.get("view"), "view", default="participants_summary")
+                        or "participants_summary"
+                    ),
+                    period=_parse_str(args.get("period"), "period"),
+                    person=_parse_str(args.get("person"), "person"),
+                    limit=_parse_int(
+                        args.get("limit"), "limit", default=15, minimum=1, maximum=50
+                    ),
                 )
 
             return self._steering_error(name, f"Неподдерживаемый инструмент '{name}'.")
-        except (ValueError, LookupError, SourceRevisionMismatchError) as error:
-            return self._steering_error(name, str(error))
+        except (
+            ValueError,
+            LookupError,
+            TypeError,
+            OverflowError,
+            SourceRevisionMismatchError,
+        ) as e:
+            return self._steering_error(name, str(e))
+        except SQLAlchemyError as db_err:
+            self.session.rollback()
+            return self._steering_error(
+                name, f"Ошибка чтения базы данных ({type(db_err).__name__}); транзакция откачена."
+            )
 
     # ------------------------------------------------------------------
     # Internal Helpers
@@ -637,7 +784,10 @@ class ObservatoryToolbox:
         return ToolExecutionResult(
             ok=False,
             tool_name=tool_name,
-            text=f"[STEERING_ERROR tool={tool_name}]: {message}",
+            text=(
+                f"[STEERING_ERROR tool={tool_name}]: "
+                f"{sanitize_inline_label(message, max_chars=260)}"
+            ),
             is_error=True,
         )
 
@@ -648,8 +798,10 @@ class ObservatoryToolbox:
         *,
         handle_id: str | None = None,
         data: dict[str, Any] | None = None,
+        record_as_last_skeleton: bool = True,
     ) -> ToolExecutionResult:
-        self.last_skeleton = skeleton
+        if record_as_last_skeleton:
+            self.last_skeleton = skeleton
         packed = pack_dossier(
             skeleton,
             budget_tokens=self.profile_config.default_budget_tokens,
@@ -674,25 +826,40 @@ class ObservatoryToolbox:
         is_counterexample: bool = False,
         priority: float = 1.0,
     ) -> ExcerptCard | None:
-        msg_id = turn.get("message_id")
-        rev_id = turn.get("revision_id")
-        if not msg_id or not rev_id:
+        """Bind a turn/episode dict using authoritative DB snapshot truth (never losing sender_id!).
+
+        Accepts heterogeneous Hetaira payloads:
+          - standard turn cards (`message_id`, `revision_id`)
+          - pair engagement episodes (`anchor_message_id`, `anchor_revision_id`)
+          - pair alignment episodes (`message_id`, `speaker_id`, `speaker_name`)
+          - nested `source_anchor` (`source_anchor.message_id`, `source_anchor.revision_id`)
+        """
+        anchor = turn.get("source_anchor") if isinstance(turn.get("source_anchor"), dict) else {}
+        msg_id = (
+            turn.get("message_id")
+            or turn.get("anchor_message_id")
+            or anchor.get("message_id")
+        )
+        rev_id = (
+            turn.get("revision_id")
+            or turn.get("anchor_revision_id")
+            or anchor.get("revision_id")
+        )
+        if not msg_id:
             return None
-        text = str(turn.get("text") or turn.get("excerpt") or "")
-        sender_id = turn.get("sender_id")
-        sender_name = str(turn.get("sender_name") or "Неизвестный отправитель")
-        sender_label = sender_name
-        if sender_id:
-            pb = self.state.bind_participant(
-                corpus_id=self.corpus.id,
-                participant_id=str(sender_id),
-                display_name=sender_name,
+
+        stmt = (
+            select(
+                Message.id,
+                MessageRevision.id,
+                Message.conversation_id,
+                Message.sender_id,
+                Participant.display_name,
+                Message.message_type,
+                Message.sent_at,
+                MessageRevision.text,
+                MessageRevision.text_hash,
             )
-            sender_label = f"{pb.alias} ({pb.display_name})"
-        sent_at = str(turn.get("sent_at") or "")
-        # Look up exact stored text_hash for immutable DB verification
-        stored_hash = self.session.scalar(
-            select(MessageRevision.text_hash)
             .select_from(SnapshotMessageRevision)
             .join(Message, Message.id == SnapshotMessageRevision.message_id)
             .join(Conversation, Conversation.id == Message.conversation_id)
@@ -703,40 +870,73 @@ class ObservatoryToolbox:
                     MessageRevision.message_id == Message.id,
                 ),
             )
+            .outerjoin(
+                Participant,
+                and_(
+                    Participant.id == Message.sender_id,
+                    Participant.corpus_id == self.corpus.id,
+                ),
+            )
             .where(
                 SnapshotMessageRevision.snapshot_id == self.snapshot.id,
                 Conversation.corpus_id == self.corpus.id,
-                Message.id == msg_id,
-                MessageRevision.id == rev_id,
+                Message.id == str(msg_id),
             )
         )
-        if stored_hash is None:
+        if rev_id:
+            stmt = stmt.where(MessageRevision.id == str(rev_id))
+        row = self.session.execute(stmt).one_or_none()
+        if row is None:
             return None
-        conv_id = str(turn.get("conversation_id") or "")
-        if not conv_id:
-            conv_id = str(
-                self.session.scalar(select(Message.conversation_id).where(Message.id == msg_id))
-                or ""
+
+        (
+            db_mid,
+            db_rev_id,
+            db_conv_id,
+            db_sender_id,
+            db_part_name,
+            db_msg_type,
+            db_sent_at,
+            db_text,
+            db_text_hash,
+        ) = row
+        resolved_sid = db_sender_id if db_part_name is not None else None
+        if db_part_name is not None:
+            sender_name = db_part_name
+            identity_status = "resolved"
+            pb = self.state.bind_participant(
+                corpus_id=self.corpus.id,
+                participant_id=str(resolved_sid),
+                display_name=sender_name,
             )
+            sender_label = f"{pb.alias} ({sanitize_inline_label(pb.display_name, max_chars=48)})"
+        else:
+            sender_name = "Система" if db_msg_type == "service" else "Неизвестный отправитель"
+            identity_status = "service" if db_msg_type == "service" else "unresolved"
+            sender_label = sender_name
+
+        dt_utc = as_utc(db_sent_at)
+        sent_iso = dt_utc.isoformat() if dt_utc is not None else ""
+        text_nfc = unicodedata.normalize("NFC", db_text or "")
         mb = self.state.bind_message(
             corpus_id=self.corpus.id,
             snapshot_id=self.snapshot.id,
-            message_id=str(msg_id),
-            revision_id=str(rev_id),
-            conversation_id=conv_id,
-            sender_id=str(sender_id) if sender_id else None,
+            message_id=db_mid,
+            revision_id=db_rev_id,
+            conversation_id=db_conv_id,
+            sender_id=resolved_sid,
             sender_name=sender_name,
-            sender_identity_status="resolved" if sender_id else "unresolved",
-            sent_at_iso=sent_at,
-            text_hash=stored_hash,
-            excerpt=text[:240],
+            sender_identity_status=identity_status,
+            sent_at_iso=sent_iso,
+            text_hash=db_text_hash or _sha256_text(text_nfc),
+            excerpt=text_nfc[:240],
         )
         return ExcerptCard(
             alias=mb.alias,
-            sent_at_date=sent_at[:10] or "unknown",
+            sent_at_date=sent_iso[:10] or "unknown",
             sender_label=sender_label,
             role_tag=role_tag,
-            text=text,
+            text=text_nfc,
             is_counterexample=is_counterexample,
             priority=priority,
         )
@@ -822,7 +1022,7 @@ class ObservatoryToolbox:
             facts=[gate.reason_ru or "Запрошенная метрика заблокирована."],
             limitations=[
                 "Hetaira не вычисляет неподтверждённые композитные индексы "
-                "(влияние, власть, токсичность, убеждение, коалиции)."
+                "(влияние, власть, авторитет, токсичность, убеждение, коалиции)."
             ],
             verified_summary_rail=(
                 "Композитный рейтинг не вычисляется; вместо этого используйте "
@@ -838,6 +1038,16 @@ class ObservatoryToolbox:
             skeleton,
             data={"policy_code": gate.policy_code, "blocked": True},
         )
+
+    def _apply_causal_caution(self, skeleton: FactSkeleton, query_text: str) -> None:
+        """Attach visible DEFER-CAUSAL caveat whenever a query asks for causal proof."""
+        gate = check_epistemic_preflight(query_text)
+        if gate.status == "causal_caution" and gate.reason_ru:
+            skeleton.limitations.insert(0, gate.reason_ru)
+            if "DEFER-CAUSAL" not in skeleton.scope_note:
+                skeleton.scope_note = (
+                    f"{gate.policy_code}: наблюдательный архив (L1/L2), не L4-причинность."
+                )
 
     # ------------------------------------------------------------------
     # Tool 1: find_evidence
@@ -867,7 +1077,10 @@ class ObservatoryToolbox:
                     "find_evidence", res.steering_message or f"Участник '{person}' не найден."
                 )
             participant_id = res.participant_id
-            person_note = f", участник={res.alias} ({res.display_name})"
+            person_note = (
+                f", участник={res.alias} "
+                f"({sanitize_inline_label(res.display_name or '', max_chars=40)})"
+            )
 
         tb = parse_russian_time_expr(
             period,
@@ -888,14 +1101,15 @@ class ObservatoryToolbox:
         excerpts: list[ExcerptCard] = []
         bound_aliases: list[str] = []
         for idx, hit in enumerate(result.hits):
-            sender_label = hit.sender_name
+            sender_label = sanitize_inline_label(hit.sender_name, max_chars=48)
             if hit.sender_id:
                 pb = self.state.bind_participant(
                     corpus_id=self.corpus.id,
                     participant_id=hit.sender_id,
                     display_name=hit.sender_name,
                 )
-                sender_label = f"{pb.alias} ({pb.display_name})"
+                safe_dn = sanitize_inline_label(pb.display_name, max_chars=48)
+                sender_label = f"{pb.alias} ({safe_dn})"
             mb = self.state.bind_message(
                 corpus_id=self.corpus.id,
                 snapshot_id=self.snapshot.id,
@@ -929,7 +1143,7 @@ class ObservatoryToolbox:
         if bound_aliases:
             handle = self.state.create_handle(
                 source_tool="find_evidence",
-                summary=f"query='{result.query}' ({tb.label})",
+                summary=f"query='{sanitize_inline_label(result.query, max_chars=40)}' ({tb.label})",
                 message_aliases=bound_aliases,
                 metadata={"mode": result.effective_mode, "channels": list(result.active_channels)},
             )
@@ -961,11 +1175,15 @@ class ObservatoryToolbox:
             )
 
         limitations = [
-            "Поиск ограничен текущим снимком архива (LOCAL_ONLY; без внешнего контекста)."
+            "Поиск строго только для чтения в текущем снимке "
+            "(LOCAL_ONLY; без записи запросов в БД)."
         ]
         if result.truncated_index:
+            indexed_n = result.provenance.get("indexed_messages", 0)
             limitations.append(
-                "Локальный семантический индекс ограничен потолком сканирования снимка."
+                f"Семантический/графовый индекс охватил {indexed_n} новейших реплик из "
+                f"{result.total_snapshot_messages}; точный/лексический поиск "
+                "охватывает весь снимок."
             )
 
         next_steps: list[NextStepOption] = []
@@ -985,13 +1203,16 @@ class ObservatoryToolbox:
             )
         next_steps.append(
             NextStepOption(
-                f"trace_idea_or_term(query_or_thread='{result.query[:40]}')",
+                (
+                    "trace_idea_or_term(query_or_thread="
+                    f"'{sanitize_inline_label(result.query, max_chars=40)}')"
+                ),
                 "Проследить эволюцию и оговорки во времени",
             )
         )
 
         skeleton = FactSkeleton(
-            title=f"Поиск свидетельств: «{result.query}»",
+            title=f"Поиск свидетельств: «{sanitize_inline_label(result.query, max_chars=60)}»",
             corpus_id=self.corpus.id,
             snapshot_id=self.snapshot.id,
             epistemic_level="L1_OBSERVATION",
@@ -1000,13 +1221,15 @@ class ObservatoryToolbox:
             limitations=limitations,
             excerpts=excerpts,
             verified_summary_rail=(
-                f"По запросу «{result.query}» найдено {result.total_candidates} кандидатов "
-                f"в снимке; отобрано {len(result.hits)} реплик ({handle_id or 'без выборки'})."
+                f"По запросу «{sanitize_inline_label(result.query, max_chars=60)}» найдено "
+                f"{result.total_candidates} кандидатов; отобрано {len(result.hits)} реплик "
+                f"({handle_id or 'без выборки'})."
             ),
             handle_id=handle_id,
             total_available_excerpts=result.total_candidates,
             next_steps=next_steps,
         )
+        self._apply_causal_caution(skeleton, query)
         return self._pack_and_record(
             "find_evidence",
             skeleton,
@@ -1024,6 +1247,7 @@ class ObservatoryToolbox:
         question_focus: str = "overview",
         split_period: str | None = None,
         exclude_top_speaker: bool = False,
+        causal_query: str | None = None,
     ) -> ToolExecutionResult:
         focus = (question_focus or "overview").strip().lower()
         if focus not in {
@@ -1058,7 +1282,6 @@ class ObservatoryToolbox:
         att = gp["attention_and_roles"]
         cult = gp["cultural_and_social_entries"]
 
-        # Bind top participants so aliases @P1..@P5 are ready for follow-up calls
         top_part_aliases: list[str] = []
         top_speaker_id: str | None = None
         top_speaker_name: str | None = None
@@ -1072,8 +1295,9 @@ class ObservatoryToolbox:
                 top_speaker_id = prow["participant_id"]
                 top_speaker_name = prow["display_name"]
             msg_cnt = prow.get("messages_sent", prow.get("messages_count", 0))
+            safe_dn = sanitize_inline_label(pb.display_name, max_chars=40)
             top_part_aliases.append(
-                f"{pb.alias} {pb.display_name}: {msg_cnt} репл. "
+                f"{pb.alias} {safe_dn}: {msg_cnt} репл. "
                 f"(ответов получено {_pct(prow.get('incoming_reply_rate_confirmed'))})"
             )
 
@@ -1093,6 +1317,7 @@ class ObservatoryToolbox:
         ]
 
         direction_ambiguous = False
+        observed_change_sign: int | None = None
         decisive_handle_id: str | None = None
         summary_rail_parts: list[str] = []
 
@@ -1101,16 +1326,21 @@ class ObservatoryToolbox:
             kit = res.get("kitagawa_decomposition") or {}
             bounds = res.get("missingness_bounds") or {}
             direction_ambiguous = bool(bounds.get("direction_ambiguous"))
+            tot_pp = _to_float(res.get("total_change_pp"))
+            if tot_pp is not None:
+                observed_change_sign = -1 if tot_pp < 0 else (1 if tot_pp > 0 else 0)
             facts.append(
                 f"Сдвиг доли подтверждённых ответов (отсечка {pc['split_at']}): "
                 f"{_pct(res.get('pooled_before'))} -> {_pct(res.get('pooled_after'))} "
                 f"({_pp(res.get('total_change_pp'))})."
             )
             if kit.get("status") == "available":
+                # Exact keys emitted by investigations.compute_comparison_result (F1 fix!)
+                within_pp = kit.get("within_context_change_pp")
+                comp_pp = kit.get("composition_change_pp")
                 facts.append(
                     f"Разложение Китагавы (общая опора): внутри страт "
-                    f"{_pp(kit.get('rate_effect_pp'))}, сдвиг состава "
-                    f"{_pp(kit.get('composition_effect_pp'))}"
+                    f"{_pp(within_pp)}, сдвиг состава {_pp(comp_pp)}"
                     + (
                         " [ОБРАЩЕНИЕ ЗНАКА / ПАРАДОКС СИМПСОНА]"
                         if kit.get("direction_reversal")
@@ -1151,14 +1381,16 @@ class ObservatoryToolbox:
                                     f"{top_dec.get('stratum_key')}"
                                 ),
                                 message_aliases=dec_aliases,
-                                metadata={"stratum": top_dec},
+                                metadata={"kind": "ambiguous_stratum", "stratum": top_dec},
                             )
                             decisive_handle_id = dec_h.handle_id
+                    # Exact key emitted by investigations.compute_comparison_result (F1 fix!)
+                    swing_pp = top_dec.get("max_rate_swing_pp")
                     facts.append(
                         f"Решающая страта неопределённости: {top_dec.get('period')}/"
                         f"{top_dec.get('stratum_key')} (неразрешённых: "
                         f"{top_dec.get('unresolved')}, макс. размах "
-                        f"{_pp(top_dec.get('max_swing_pp'))})"
+                        f"{_pp(swing_pp)})"
                         + (f" -> {decisive_handle_id}." if decisive_handle_id else ".")
                     )
             for note in pc.get("reversals_or_notes", []):
@@ -1176,25 +1408,31 @@ class ObservatoryToolbox:
         elif pc.get("unavailable_reason"):
             facts.append(f"Сравнение периодов недоступно: {pc['unavailable_reason']}")
 
-        # Leave-one-out sensitivity excluding top resolved speaker
+        loo_payload: dict[str, Any] | None = None
         if exclude_top_speaker and top_speaker_id is not None and pc.get("available"):
-            loo = self._leave_one_out_period_shift(
+            loo_payload = self._leave_one_out_period_shift(
                 exclude_participant_id=top_speaker_id,
                 split_at_iso=pc["split_at"],
             )
-            if loo is not None:
+            if loo_payload is not None:
+                loo_bounds = loo_payload.get("missingness_bounds") or {}
+                safe_top = sanitize_inline_label(top_speaker_name or "", max_chars=40)
                 facts.append(
-                    f"Проверка устойчивости без самого активного участника ({top_speaker_name}): "
-                    f"{_pct(loo.get('pooled_before'))} -> {_pct(loo.get('pooled_after'))} "
-                    f"({_pp(loo.get('total_change_pp'))})."
+                    f"Проверка устойчивости без самого активного участника ({safe_top}): "
+                    f"{_pct(loo_payload.get('pooled_before'))} -> "
+                    f"{_pct(loo_payload.get('pooled_after'))} "
+                    f"({_pp(loo_payload.get('total_change_pp'))}), границы Мански "
+                    f"[{_pp(loo_bounds.get('diff_lower_pp'))}, "
+                    f"{_pp(loo_bounds.get('diff_upper_pp'))}]."
                 )
 
         if focus in {"overview", "top_topics"} and top_part_aliases:
             facts.append(
-                "Топ разрешённых участников по активности: " + "; ".join(top_part_aliases[:4]) + "."
+                "Топ разрешённых участников по активности: "
+                + "; ".join(top_part_aliases[:4])
+                + "."
             )
 
-        # Bind focus-relevant excerpts + counterexamples
         excerpts: list[ExcerptCard] = []
         welcomes = cult.get("first_observed_welcomes", [])
         unanswered = cult.get("unanswered_questions", [])
@@ -1264,8 +1502,9 @@ class ObservatoryToolbox:
                         thread_key=th["thread_key"],
                         title=th["title"],
                     )
+                    safe_tt = sanitize_inline_label(tb_bind.title, max_chars=50)
                     t_labels.append(
-                        f"{tb_bind.alias} «{tb_bind.title}» ({th.get('member_count', 0)} репл.)"
+                        f"{tb_bind.alias} «{safe_tt}» ({th.get('member_count', 0)} репл.)"
                     )
                 facts.append("Продолжающиеся темы: " + "; ".join(t_labels) + ".")
             else:
@@ -1289,7 +1528,10 @@ class ObservatoryToolbox:
             next_steps.append(
                 NextStepOption(
                     f"inspect_community(question_focus='{focus}', exclude_top_speaker=true)",
-                    f"Проверить устойчивость без самого активного спикера ({top_speaker_name})",
+                    (
+                        "Проверить устойчивость без "
+                        f"{sanitize_inline_label(top_speaker_name, max_chars=30)}"
+                    ),
                 )
             )
         if excerpts:
@@ -1314,12 +1556,20 @@ class ObservatoryToolbox:
             total_available_excerpts=len(excerpts),
             next_steps=next_steps,
             direction_ambiguous=direction_ambiguous,
+            observed_change_sign=observed_change_sign,
         )
+        if causal_query:
+            self._apply_causal_caution(skeleton, causal_query)
         return self._pack_and_record(
             "inspect_community",
             skeleton,
             handle_id=decisive_handle_id,
-            data={"overview": ov, "direction_ambiguous": direction_ambiguous},
+            data={
+                "coverage": ov,
+                "period_comparison": pc,
+                "leave_one_out": loo_payload,
+                "direction_ambiguous": direction_ambiguous,
+            },
         )
 
     def _leave_one_out_period_shift(
@@ -1327,92 +1577,31 @@ class ObservatoryToolbox:
         *,
         exclude_participant_id: str,
         split_at_iso: str,
+        censor_window_hours: float = 24.0,
     ) -> dict[str, Any] | None:
-        """Deterministically recompute period reply shift excluding one participant."""
-        cutoff = as_utc(datetime.fromisoformat(split_at_iso.replace("Z", "+00:00")))
-        if cutoff is None:
-            return None
-        rows = self.session.execute(
-            select(
-                Message.id,
-                Message.conversation_id,
-                Message.external_id,
-                Message.reply_to_external_id,
-                Message.sender_id,
-                Participant.display_name,
-                Message.sent_at,
-                MessageRevision.text,
-            )
-            .select_from(SnapshotMessageRevision)
-            .join(Message, Message.id == SnapshotMessageRevision.message_id)
-            .join(Conversation, Conversation.id == Message.conversation_id)
-            .join(
-                MessageRevision,
-                and_(
-                    MessageRevision.id == SnapshotMessageRevision.revision_id,
-                    MessageRevision.message_id == Message.id,
-                ),
-            )
-            .outerjoin(
-                Participant,
-                and_(
-                    Participant.id == Message.sender_id,
-                    Participant.corpus_id == self.corpus.id,
-                ),
-            )
-            .where(
-                SnapshotMessageRevision.snapshot_id == self.snapshot.id,
-                Conversation.corpus_id == self.corpus.id,
-                Message.message_type == "message",
-            )
-        ).all()
-        by_conv_ext: dict[tuple[str, str], str] = {}
-        msg_sender: dict[str, str | None] = {}
-        for mid, cid, ext_id, _rep, sid, pname, _dt, _txt in rows:
-            if ext_id:
-                by_conv_ext[(cid, ext_id)] = mid
-            msg_sender[mid] = sid if pname else None
+        """Recompute period shift excluding one participant using PortraitService's exact context.
 
-        replied_by_other: set[str] = set()
-        for mid, cid, _ext, rep_ext, _sid, _pname, _dt, _txt in rows:
-            if not rep_ext:
-                continue
-            tgt = by_conv_ext.get((cid, rep_ext))
-            if (
-                tgt
-                and tgt != mid
-                and msg_sender.get(mid) is not None
-                and msg_sender.get(mid) != msg_sender.get(tgt)
-            ):
-                replied_by_other.add(tgt)
-
-        buckets: dict[str, dict[str, list[int]]] = {
-            "before": defaultdict(lambda: [0, 0]),
-            "after": defaultdict(lambda: [0, 0]),
-        }
-        for mid, _cid, _ext, _rep, sid, pname, sent_at, txt in rows:
-            resolved_sid = sid if pname else None
-            if resolved_sid is None or resolved_sid == exclude_participant_id:
-                continue
-            dt_utc = as_utc(sent_at)
-            assert dt_utc is not None
-            period = "before" if dt_utc < cutoff else "after"
-            skey, _ = _length_stratum_key(txt or "")
-            buckets[period][skey][0] += 1
-            if mid in replied_by_other:
-                buckets[period][skey][1] += 1
-
-        if not buckets["before"] or not buckets["after"]:
-            return None
-        b_strata = [
-            StratumInput(stratum_key=k, label=k, eligible=v[0], confirmed=v[1], unresolved=0)
-            for k, v in sorted(buckets["before"].items())
+        Preserves ResponseRelation edges, right-censoring, missing reply targets, and
+        unresolved-sender reply bounds identically to PortraitService.get_group_portrait (F9 fix!).
+        """
+        ctx = self.portraits._load_snapshot_context(
+            self.corpus.id, self.snapshot, censor_window_hours=censor_window_hours
+        )
+        msg_map = ctx["msg_map"]
+        ordered_ids = ctx["ordered_ids"]
+        eligible_ids = [
+            mid
+            for mid in ordered_ids
+            if msg_map[mid][2] is not None and msg_map[mid][2].id != exclude_participant_id
         ]
-        a_strata = [
-            StratumInput(stratum_key=k, label=k, eligible=v[0], confirmed=v[1], unresolved=0)
-            for k, v in sorted(buckets["after"].items())
-        ]
-        comp, _ = compute_comparison_result(b_strata, a_strata)
+        before_ids, after_ids, _resolved_split, _strategy, split_reason = (
+            self.portraits._split_chronological(eligible_ids, msg_map, split_at=split_at_iso)
+        )
+        if split_reason is not None or not before_ids or not after_ids:
+            return None
+        before_strata = self.portraits._build_length_strata(before_ids, ctx)
+        after_strata = self.portraits._build_length_strata(after_ids, ctx)
+        comp, _ = compute_comparison_result(before_strata, after_strata)
         return comp
 
     # ------------------------------------------------------------------
@@ -1444,10 +1633,11 @@ class ObservatoryToolbox:
         out = pp["outgoing_contributions"]
         inc = pp["incoming_reception"]
         base = out["group_baseline"]
+        safe_dn = sanitize_inline_label(res.display_name or "", max_chars=48)
 
         facts: list[str] = [
             (
-                f"Участник {res.alias} ({res.display_name}): {out['messages_sent']} сообщений "
+                f"Участник {res.alias} ({safe_dn}): {out['messages_sent']} сообщений "
                 f"(вопросов {_pct(out.get('question_rate'))} vs база других "
                 f"{_pct(base.get('question_rate'))}; содержательных "
                 f"{_pct(out.get('substantive_rate'))} vs база "
@@ -1475,7 +1665,7 @@ class ObservatoryToolbox:
                     display_name=tp["display_name"],
                 )
                 partner_parts.append(
-                    f"{pb.alias} {pb.display_name} "
+                    f"{pb.alias} {sanitize_inline_label(pb.display_name, max_chars=36)} "
                     f"(отправил {tp.get('sent_to_partner', 0)}, "
                     f"получил {tp.get('received_from_partner', 0)})"
                 )
@@ -1494,6 +1684,7 @@ class ObservatoryToolbox:
                 excerpts.append(card)
 
         direction_ambiguous = False
+        observed_change_sign: int | None = None
         dim = (compare_by or "none").strip().lower()
         if dim != "none":
             slice_a_arg: str | None = None
@@ -1534,6 +1725,9 @@ class ObservatoryToolbox:
                 comp = sc["reply_rate_comparison"]["result"]
                 bounds = comp.get("missingness_bounds") or {}
                 direction_ambiguous = bool(bounds.get("direction_ambiguous"))
+                tot_pp = _to_float(comp.get("total_change_pp"))
+                if tot_pp is not None:
+                    observed_change_sign = -1 if tot_pp < 0 else (1 if tot_pp > 0 else 0)
                 facts.append(
                     f"Сдвиг между срезами: {_pp(comp.get('total_change_pp'))}; "
                     f"границы Мански [{_pp(bounds.get('diff_lower_pp'))}, "
@@ -1553,7 +1747,10 @@ class ObservatoryToolbox:
                 next_steps.append(
                     NextStepOption(
                         f"inspect_pair(person_a='{res.alias}', person_b='{p0.alias}')",
-                        f"Разобрать направленную пару {res.display_name} <-> {p0.display_name}",
+                        (
+                            f"Разобрать пару {safe_dn} <-> "
+                            f"{sanitize_inline_label(p0.display_name, max_chars=30)}"
+                        ),
                     )
                 )
         if dim == "none":
@@ -1572,7 +1769,7 @@ class ObservatoryToolbox:
             )
 
         skeleton = FactSkeleton(
-            title=f"Двунаправленный портрет: {res.alias} ({res.display_name})",
+            title=f"Двунаправленный портрет: {res.alias} ({safe_dn})",
             corpus_id=self.corpus.id,
             snapshot_id=self.snapshot.id,
             epistemic_level="L2_MEASUREMENT",
@@ -1587,6 +1784,7 @@ class ObservatoryToolbox:
             total_available_excerpts=len(excerpts),
             next_steps=next_steps,
             direction_ambiguous=direction_ambiguous,
+            observed_change_sign=observed_change_sign,
         )
         return self._pack_and_record(
             "inspect_person",
@@ -1636,8 +1834,6 @@ class ObservatoryToolbox:
             snapshot_id=self.snapshot.id,
             topic_thread_key=topic_key,
         )
-        # Preserve exact canonical A/B orientation returned by AtlasService so directional
-        # counts and shares can NEVER be accidentally swapped.
         pa_bind = self.state.bind_participant(
             corpus_id=self.corpus.id,
             participant_id=pa["participant_a"]["id"],
@@ -1648,6 +1844,8 @@ class ObservatoryToolbox:
             participant_id=pa["participant_b"]["id"],
             display_name=pa["participant_b"]["display_name"],
         )
+        safe_a = sanitize_inline_label(pa_bind.display_name, max_chars=40)
+        safe_b = sanitize_inline_label(pb_bind.display_name, max_chars=40)
         de = pa["engagement"]
         al = pa["expressed_alignment"]
         bl = pa["baseline"]
@@ -1655,8 +1853,8 @@ class ObservatoryToolbox:
 
         facts: list[str] = [
             (
-                f"Направленное взаимодействие {pa_bind.alias} ({pa_bind.display_name}) <-> "
-                f"{pb_bind.alias} ({pb_bind.display_name}): "
+                f"Направленное взаимодействие {pa_bind.alias} ({safe_a}) <-> "
+                f"{pb_bind.alias} ({safe_b}): "
                 f"{pa_bind.alias}->{pb_bind.alias} ответов: {de['a_to_b_replies']}, "
                 f"{pb_bind.alias}->{pa_bind.alias} ответов: {de['b_to_a_replies']}, "
                 f"устойчивых обменов: {de['sustained_exchange_count']}."
@@ -1676,36 +1874,41 @@ class ObservatoryToolbox:
             f"Трёхсторонние эпизоды с участием третьих лиц: {len(triads)}.",
         ]
 
+        # Bind BOTH alignment episodes (speaker_id/message_id) AND engagement episodes
+        # (anchor_message_id/anchor_revision_id) through authoritative DB lookup (F2 fix!).
         excerpts: list[ExcerptCard] = []
+        seen_aliases: set[str] = set()
         for idx, ep in enumerate((al.get("agreeing_episodes") or [])[:2]):
             card = self._bind_turn_dict(ep, role_tag="agreeing_exchange", priority=8.5 - idx)
-            if card:
+            if card and card.alias not in seen_aliases:
                 excerpts.append(card)
+                seen_aliases.add(card.alias)
         for idx, ep in enumerate((al.get("disagreeing_episodes") or [])[:2]):
             card = self._bind_turn_dict(
                 ep, role_tag="disagreeing_exchange", is_counterexample=True, priority=8.0 - idx
             )
-            if card:
+            if card and card.alias not in seen_aliases:
                 excerpts.append(card)
+                seen_aliases.add(card.alias)
         if not excerpts:
             for idx, ep in enumerate((de.get("episodes") or [])[:4]):
-                turn = ep.get("opening_turn") or ep
                 card = self._bind_turn_dict(
-                    turn,
+                    ep,
                     role_tag="directed_exchange",
                     is_counterexample=(idx == 1),
                     priority=8.0 - idx,
                 )
-                if card:
+                if card and card.alias not in seen_aliases:
                     excerpts.append(card)
+                    seen_aliases.add(card.alias)
 
         next_steps = [
             NextStepOption(
                 (
-                    f"inspect_person(person='{ra.alias}', compare_by='partner', "
-                    f"slice_target='{rb.alias}')"
+                    f"inspect_person(person='{pa_bind.alias}', compare_by='partner', "
+                    f"slice_target='{pb_bind.alias}')"
                 ),
-                f"Сравнить стиль {ra.display_name} с {rb.display_name} vs остальные",
+                f"Сравнить стиль {safe_a} с {safe_b} vs остальные",
             ),
         ]
         if excerpts:
@@ -1717,7 +1920,7 @@ class ObservatoryToolbox:
             )
 
         skeleton = FactSkeleton(
-            title=f"Атлас пары: {ra.alias} ({ra.display_name}) <-> {rb.alias} ({rb.display_name})",
+            title=f"Атлас пары: {pa_bind.alias} ({safe_a}) <-> {pb_bind.alias} ({safe_b})",
             corpus_id=self.corpus.id,
             snapshot_id=self.snapshot.id,
             epistemic_level="L2_MEASUREMENT",
@@ -1735,7 +1938,7 @@ class ObservatoryToolbox:
         return self._pack_and_record(
             "inspect_pair",
             skeleton,
-            data={"pair_key": pa.get("pair_key")},
+            data={"pair_key": pa.get("pair_key"), "excerpts_count": len(excerpts)},
         )
 
     # ------------------------------------------------------------------
@@ -1761,7 +1964,6 @@ class ObservatoryToolbox:
         excerpts: list[ExcerptCard] = []
         bound_aliases: list[str] = []
 
-        # 1. Check snapshot-scoped ContinuingThreads first
         matched_thread: dict[str, Any] | None = None
         bound_t = self.state.get_thread(raw)
         threads = self.atlas.list_threads(self.corpus.id, snapshot_id=self.snapshot.id)
@@ -1788,7 +1990,8 @@ class ObservatoryToolbox:
             turns = matched_thread.get("turns") or []
             branches = matched_thread.get("branches") or []
             facts.append(
-                f"Сохранённая продолжающаяся тема {tb.alias} «{tb.title}»: "
+                f"Сохранённая продолжающаяся тема {tb.alias} "
+                f"«{sanitize_inline_label(tb.title, max_chars=50)}»: "
                 f"{len(turns)} реплик, веток: {len(branches)}."
             )
             for idx, turn in enumerate(turns[:5]):
@@ -1804,7 +2007,6 @@ class ObservatoryToolbox:
                     excerpts.append(card)
                     bound_aliases.append(card.alias)
 
-        # 2. Trace term evolution via 4-channel routed retrieval
         query_str = matched_thread["title"] if matched_thread is not None else raw
         evo = self.retriever.trace_term_evolution(
             self.corpus.id,
@@ -1816,26 +2018,30 @@ class ObservatoryToolbox:
         earliest = evo["earliest_turn"]
         latest = evo["latest_turn"]
         quals = evo["qualification_or_objection_turns"]
+        total_direct = evo.get("total_direct_matches", len(chrono))
 
+        safe_q = sanitize_inline_label(query_str, max_chars=60)
         facts.append(
-            f"Хронологическая трассировка «{query_str}»: найдено {len(chrono)} релевантных реплик "
-            f"в {evo['distinct_episodes']} эпизодах от {evo['distinct_resolved_speakers']} "
-            f"разрешённых участников."
+            f"Хронологическая трассировка «{safe_q}»: прямых совпадений в снимке — "
+            f"{total_direct}, в {evo['distinct_episodes']} эпизодах от "
+            f"{evo['distinct_resolved_speakers']} разрешённых участников."
         )
         if earliest is not None:
             facts.append(
                 f"Первое наблюдаемое упоминание в снимке: {earliest.sent_at.date().isoformat()} "
-                f"({earliest.sender_name})."
+                f"({sanitize_inline_label(earliest.sender_name, max_chars=40)})."
             )
-        if latest is not None and latest.message_id != earliest.message_id:
+        if latest is not None and earliest is not None and latest.message_id != earliest.message_id:
             facts.append(
                 f"Последнее наблюдаемое упоминание: {latest.sent_at.date().isoformat()} "
-                f"({latest.sender_name})."
+                f"({sanitize_inline_label(latest.sender_name, max_chars=40)})."
             )
         facts.append(f"Реплик с оговорками, уточнениями или возражениями: {len(quals)}.")
 
         existing_ids = {
-            self.state.get_message(a).message_id for a in bound_aliases if self.state.get_message(a)
+            mb.message_id
+            for a in bound_aliases
+            if (mb := self.state.get_message(a)) is not None
         }
         selected_for_cards = []
         if earliest is not None:
@@ -1852,14 +2058,15 @@ class ObservatoryToolbox:
             if hit.message_id in existing_ids:
                 continue
             existing_ids.add(hit.message_id)
-            sender_label = hit.sender_name
+            sender_label = sanitize_inline_label(hit.sender_name, max_chars=48)
             if hit.sender_id:
                 pb = self.state.bind_participant(
                     corpus_id=self.corpus.id,
                     participant_id=hit.sender_id,
                     display_name=hit.sender_name,
                 )
-                sender_label = f"{pb.alias} ({pb.display_name})"
+                safe_dn = sanitize_inline_label(pb.display_name, max_chars=48)
+                sender_label = f"{pb.alias} ({safe_dn})"
             mb = self.state.bind_message(
                 corpus_id=self.corpus.id,
                 snapshot_id=self.snapshot.id,
@@ -1891,7 +2098,7 @@ class ObservatoryToolbox:
         if bound_aliases:
             handle = self.state.create_handle(
                 source_tool="trace_idea_or_term",
-                summary=f"evolution of '{query_str[:32]}'",
+                summary=f"evolution of '{safe_q[:32]}'",
                 message_aliases=bound_aliases,
             )
             handle_id = handle.handle_id
@@ -1913,7 +2120,7 @@ class ObservatoryToolbox:
             )
 
         skeleton = FactSkeleton(
-            title=f"Трассировка идеи / термина: «{query_str}»",
+            title=f"Трассировка идеи / термина: «{safe_q}»",
             corpus_id=self.corpus.id,
             snapshot_id=self.snapshot.id,
             epistemic_level="L1_OBSERVATION",
@@ -1926,10 +2133,20 @@ class ObservatoryToolbox:
             excerpts=excerpts,
             verified_summary_rail=facts[0],
             handle_id=handle_id,
-            total_available_excerpts=len(excerpts),
+            total_available_excerpts=max(total_direct, len(excerpts)),
             next_steps=next_steps,
         )
-        return self._pack_and_record("trace_idea_or_term", skeleton, handle_id=handle_id)
+        self._apply_causal_caution(skeleton, raw)
+        return self._pack_and_record(
+            "trace_idea_or_term",
+            skeleton,
+            handle_id=handle_id,
+            data={
+                "total_direct_matches": total_direct,
+                "earliest_date": earliest.sent_at.date().isoformat() if earliest else None,
+                "earliest_sender": earliest.sender_name if earliest else None,
+            },
+        )
 
     # ------------------------------------------------------------------
     # Tool 6: read_and_check
@@ -1965,10 +2182,13 @@ class ObservatoryToolbox:
                 context_after=radius,
             )
             anchor = scoped.anchor
+            anchor_dt_utc = as_utc(anchor.sent_at)
+            anchor_iso = anchor_dt_utc.isoformat() if anchor_dt_utc else ""
+            safe_sender = sanitize_inline_label(anchor.sender_name, max_chars=48)
             facts = [
                 (
-                    f"Точная реплика {binding.alias}: отправитель={anchor.sender_name} "
-                    f"(статус={anchor.sender_identity_status}), дата={anchor.sent_at.isoformat()}, "
+                    f"Точная реплика {binding.alias}: отправитель={safe_sender} "
+                    f"(статус={anchor.sender_identity_status}), дата={anchor_iso}, "
                     f"ревизия=#{anchor.revision_number} ({anchor.revision_kind}), "
                     f"sha256={anchor.text_hash[:16]}…."
                 ),
@@ -1987,15 +2207,16 @@ class ObservatoryToolbox:
                 )
                 if c:
                     excerpts.append(c)
-            anchor_card = ExcerptCard(
-                alias=binding.alias,
-                sent_at_date=anchor.sent_at.date().isoformat(),
-                sender_label=anchor.sender_name,
-                role_tag="ANCHOR_EXACT",
-                text=anchor.text,
-                priority=10.0,
+            excerpts.append(
+                ExcerptCard(
+                    alias=binding.alias,
+                    sent_at_date=anchor_iso[:10] or "unknown",
+                    sender_label=safe_sender,
+                    role_tag="ANCHOR_EXACT",
+                    text=anchor.text,
+                    priority=10.0,
+                )
             )
-            excerpts.append(anchor_card)
             for turn in scoped.neighbors_after:
                 c = self._bind_turn_dict(
                     turn.model_dump(mode="json"), role_tag="context_after", priority=6.0
@@ -2024,10 +2245,14 @@ class ObservatoryToolbox:
         if act == "switch_unit":
             units = self.state.unit_counts(tgt)
             top_str = ", ".join(
-                f"{item['contributor']}: {item['messages']}" for item in units["top_contributors"]
+                f"{sanitize_inline_label(item['contributor'], max_chars=40)}: {item['messages']}"
+                for item in units["top_contributors"]
             )
             facts = [
-                f"Выборка {units['handle_id']} ({units['summary']}):",
+                (
+                    f"Выборка {units['handle_id']} "
+                    f"({sanitize_inline_label(units['summary'], max_chars=60)}):"
+                ),
                 (
                     f"Сообщений: {units['message_count']} | "
                     f"Диалогов: {units['distinct_conversations']} | "
@@ -2035,8 +2260,10 @@ class ObservatoryToolbox:
                     f"{units['distinct_resolved_contributors']} | Неразрешённых реплик: "
                     f"{units['unresolved_sender_messages']}."
                 ),
-                f"Доля самого частого разрешённого автора: "
-                f"{_pct(units['dominant_contributor_share'])}.",
+                (
+                    f"Доля самого частого разрешённого автора: "
+                    f"{_pct(units['dominant_contributor_share'])}."
+                ),
             ]
             if top_str:
                 facts.append(f"Топ авторов в выборке: {top_str}.")
@@ -2060,8 +2287,23 @@ class ObservatoryToolbox:
                 return self._steering_error(
                     "read_and_check", f"Выборка '{tgt}' не найдена в сессии."
                 )
+            # Verify genuine unresolved/right-censored outcome status from snapshot context (F18!)
+            ctx = self.portraits._load_snapshot_context(
+                self.corpus.id, self.snapshot, censor_window_hours=24.0
+            )
+            outcomes = ctx["reply_outcome_by_msg"]
+            unresolved_aliases: list[tuple[str, str]] = []
+            for alias in handle.message_aliases:
+                mb = self.state.get_message(alias)
+                if mb is None:
+                    continue
+                state_lbl, reason = outcomes.get(mb.message_id, ("negative", None))
+                if state_lbl == "unresolved" or mb.sender_id is None:
+                    tag = reason or ("unresolved_sender" if mb.sender_id is None else "unresolved")
+                    unresolved_aliases.append((alias, tag))
+
             excerpts = []
-            for idx, alias in enumerate(handle.message_aliases[:5]):
+            for idx, (alias, reason_tag) in enumerate(unresolved_aliases[:5]):
                 mb = self.state.get_message(alias)
                 if mb is None:
                     continue
@@ -2069,43 +2311,55 @@ class ObservatoryToolbox:
                     ExcerptCard(
                         alias=mb.alias,
                         sent_at_date=mb.sent_at_iso[:10],
-                        sender_label=mb.sender_name,
-                        role_tag="ambiguous_unresolved",
+                        sender_label=sanitize_inline_label(mb.sender_name, max_chars=48),
+                        role_tag=f"unresolved:{reason_tag}",
                         text=mb.excerpt,
                         is_counterexample=(idx == 0),
                         priority=9.0 - idx,
                     )
                 )
+            if not unresolved_aliases:
+                facts = [
+                    f"В выборке {handle.handle_id} ({len(handle.message_aliases)} реплик) "
+                    "нет неразрешённых или право-цензурированных реплик (все имеют подтверждённый "
+                    "или отрицательный исход в снимке)."
+                ]
+            else:
+                facts = [
+                    f"Выборка {handle.handle_id}: найдено {len(unresolved_aliases)} "
+                    f"неразрешённых/право-цензурированных реплик из {len(handle.message_aliases)}; "
+                    f"показано {len(excerpts)}."
+                ]
             skeleton = FactSkeleton(
                 title=f"Разбор неопределённых реплик ({handle.handle_id})",
                 corpus_id=self.corpus.id,
                 snapshot_id=self.snapshot.id,
                 epistemic_level="L1_OBSERVATION",
                 causal_status="observed",
-                facts=[
-                    f"Выборка {handle.handle_id} ({handle.summary}): показано {len(excerpts)} "
-                    f"из {len(handle.message_aliases)} неразрешённых/цензурированных реплик."
-                ],
+                facts=facts,
                 limitations=[
-                    "Ручной просмотр помогает оценить, могли ли пропущенные "
-                    "ответы изменить знак сдвига."
+                    "Показаны исключительно реплики со статусом unresolved/right_censored "
+                    "или без разрешённого отправителя."
                 ],
                 excerpts=excerpts,
-                verified_summary_rail=(
-                    f"Показано {len(excerpts)} неразрешённых реплик из {handle.handle_id}."
-                ),
+                verified_summary_rail=facts[0],
                 handle_id=handle.handle_id,
-                total_available_excerpts=len(handle.message_aliases),
+                total_available_excerpts=len(unresolved_aliases),
                 next_steps=[
                     NextStepOption(
                         f"read_and_check(action='read_context', target='{excerpts[0].alias}')",
-                        "Открыть контекст первой реплики",
+                        "Открыть контекст первой неопределённой реплики",
                     )
                 ]
                 if excerpts
                 else [],
             )
-            return self._pack_and_record("read_and_check", skeleton, handle_id=handle.handle_id)
+            return self._pack_and_record(
+                "read_and_check",
+                skeleton,
+                handle_id=handle.handle_id,
+                data={"unresolved_count": len(unresolved_aliases)},
+            )
 
         if act == "check_claim":
             ref_skeleton = self.last_skeleton
@@ -2138,6 +2392,9 @@ class ObservatoryToolbox:
                 facts.append(
                     "Нарушения эпистемической политики: " + ", ".join(report.policy_violations)
                 )
+            for issue in report.issues:
+                if issue.code == "fabricated_quote":
+                    facts.append(f"Выдуманная цитата: {issue.witness[:80]}")
             skeleton = FactSkeleton(
                 title="Детерминированная проверка утверждения",
                 corpus_id=self.corpus.id,
@@ -2147,9 +2404,11 @@ class ObservatoryToolbox:
                 facts=facts,
                 verified_summary_rail=facts[0],
             )
+            # CRITICAL (F4 fix): NEVER overwrite self.last_skeleton with the check_claim report!
             return self._pack_and_record(
                 "read_and_check",
                 skeleton,
+                record_as_last_skeleton=False,
                 data={
                     "passed": report.passed,
                     "issues": [i.code for i in report.issues],
@@ -2180,7 +2439,10 @@ class ObservatoryToolbox:
             handles = self.state.list_handles()
             facts = [f"Активных выборок в сессии: {len(handles)}."]
             for h in handles:
-                facts.append(f"{h.handle_id}: {len(h.message_aliases)} репл. ({h.summary})")
+                facts.append(
+                    f"{h.handle_id}: {len(h.message_aliases)} репл. "
+                    f"({sanitize_inline_label(h.summary, max_chars=50)})"
+                )
             skeleton = FactSkeleton(
                 title="Реестр выборок (@H*)",
                 corpus_id=self.corpus.id,
@@ -2190,7 +2452,9 @@ class ObservatoryToolbox:
                 facts=facts,
                 verified_summary_rail=facts[0],
             )
-            return self._pack_and_record("combine_handles", skeleton)
+            return self._pack_and_record(
+                "combine_handles", skeleton, record_as_last_skeleton=False
+            )
 
         if not left_handle:
             return self._steering_error("combine_handles", "Укажите left_handle (например, @H1).")
@@ -2237,14 +2501,17 @@ class ObservatoryToolbox:
                     ExcerptCard(
                         alias=mb.alias,
                         sent_at_date=mb.sent_at_iso[:10],
-                        sender_label=mb.sender_name,
+                        sender_label=sanitize_inline_label(mb.sender_name, max_chars=48),
                         role_tag="combined_handle",
                         text=mb.excerpt,
                         priority=8.0 - idx,
                     )
                 )
         skeleton = FactSkeleton(
-            title=f"Алгебра выборок: {new_h.handle_id} = {new_h.summary}",
+            title=(
+                f"Алгебра выборок: {new_h.handle_id} = "
+                f"{sanitize_inline_label(new_h.summary, max_chars=50)}"
+            ),
             corpus_id=self.corpus.id,
             snapshot_id=self.snapshot.id,
             epistemic_level="L2_MEASUREMENT",
@@ -2296,84 +2563,13 @@ class ObservatoryToolbox:
                 )
             participant_id = pr.participant_id
 
-        if v == "reply_pairs":
-            pairs = self.atlas.list_pairs(self.corpus.id, snapshot_id=self.snapshot.id, limit=lim)
-            rows_out: list[dict[str, Any]] = []
-            facts = [f"Всего активных направленных пар в снимке: {len(pairs['pairs'])}."]
-            for item in pairs["pairs"][:lim]:
-                pa_b = self.state.bind_participant(
-                    corpus_id=self.corpus.id,
-                    participant_id=item["participant_a"]["id"],
-                    display_name=item["participant_a"]["display_name"],
-                )
-                pb_b = self.state.bind_participant(
-                    corpus_id=self.corpus.id,
-                    participant_id=item["participant_b"]["id"],
-                    display_name=item["participant_b"]["display_name"],
-                )
-                if participant_id and participant_id not in {
-                    pa_b.participant_id,
-                    pb_b.participant_id,
-                }:
-                    continue
-                row = {
-                    "a": f"{pa_b.alias} ({pa_b.display_name})",
-                    "b": f"{pb_b.alias} ({pb_b.display_name})",
-                    "a_to_b": item["a_to_b_replies"],
-                    "b_to_a": item["b_to_a_replies"],
-                    "total": item["total_directed_replies"],
-                }
-                rows_out.append(row)
-                facts.append(
-                    f"{row['a']} <-> {row['b']}: {row['a_to_b']} / {row['b_to_a']} "
-                    f"(всего {row['total']})"
-                )
-            skeleton = FactSkeleton(
-                title="Представление: направленные пары (reply_pairs)",
-                corpus_id=self.corpus.id,
-                snapshot_id=self.snapshot.id,
-                facts=facts,
-                limitations=["Только разрешённые участники; вовлечённость ≠ согласие."],
-                verified_summary_rail=facts[0],
-            )
-            return self._pack_and_record(
-                "query_observatory_views", skeleton, data={"rows": rows_out}
-            )
-
-        if v == "threads_catalog":
-            threads = self.atlas.list_threads(self.corpus.id, snapshot_id=self.snapshot.id)
-            facts = [f"Продолжающихся тем в снимке: {len(threads)}."]
-            rows_out = []
-            for th in threads[:lim]:
-                tb_bind = self.state.bind_thread(
-                    corpus_id=self.corpus.id,
-                    snapshot_id=self.snapshot.id,
-                    thread_id=th["id"],
-                    thread_key=th["thread_key"],
-                    title=th["title"],
-                )
-                row = {
-                    "alias": tb_bind.alias,
-                    "title": tb_bind.title,
-                    "members": th.get("member_count", 0),
-                }
-                rows_out.append(row)
-                facts.append(f"{tb_bind.alias} «{tb_bind.title}» ({row['members']} репл.)")
-            skeleton = FactSkeleton(
-                title="Представление: каталог тем (threads_catalog)",
-                corpus_id=self.corpus.id,
-                snapshot_id=self.snapshot.id,
-                facts=facts,
-                verified_summary_rail=facts[0],
-            )
-            return self._pack_and_record(
-                "query_observatory_views", skeleton, data={"rows": rows_out}
-            )
-
-        # Scalar-tuple query for participants_summary / monthly_activity / unresolved_audit
+        # Load snapshot-scoped scalar rows once for consistent period+person filtering (F17 fix!)
         stmt = (
             select(
                 Message.id,
+                Message.conversation_id,
+                Message.external_id,
+                Message.reply_to_external_id,
                 Message.sender_id,
                 Participant.display_name,
                 Message.sent_at,
@@ -2403,9 +2599,172 @@ class ObservatoryToolbox:
             )
             .order_by(Message.sent_at.asc(), Message.id.asc())
         )
-        raw_rows = self.session.execute(stmt).all()
+        all_rows = self.session.execute(stmt).all()
+
+        if v == "reply_pairs":
+            # Build lookup over full snapshot for reply target resolution, then filter directed
+            # reply turns strictly by period and participant BEFORE applying limit (F17 fix!).
+            by_conv_ext: dict[tuple[str, str], tuple[str, str | None, str | None]] = {}
+            part_names: dict[str, str] = {}
+            for mid, cid, ext_id, _rep, sid, pname, _dt, _txt in all_rows:
+                rsid = sid if pname else None
+                if rsid and pname:
+                    part_names[rsid] = pname
+                if ext_id:
+                    by_conv_ext[(cid, ext_id)] = (mid, rsid, pname)
+
+            pair_counts: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
+            for _mid, cid, _ext, rep_ext, sid, pname, sent_at, _txt in all_rows:
+                dt_utc = as_utc(sent_at)
+                assert dt_utc is not None
+                if tb.date_from is not None and dt_utc < tb.date_from:
+                    continue
+                if tb.date_to_exclusive is not None and dt_utc >= tb.date_to_exclusive:
+                    continue
+                src_id = sid if pname else None
+                if src_id is None or not rep_ext:
+                    continue
+                tgt = by_conv_ext.get((cid, rep_ext))
+                if tgt is None or tgt[1] is None or tgt[1] == src_id:
+                    continue
+                tgt_id = tgt[1]
+                if participant_id is not None and participant_id not in {src_id, tgt_id}:
+                    continue
+                a_id, b_id = (src_id, tgt_id) if src_id < tgt_id else (tgt_id, src_id)
+                if src_id == a_id:
+                    pair_counts[(a_id, b_id)][0] += 1
+                else:
+                    pair_counts[(a_id, b_id)][1] += 1
+
+            ranked_pairs = sorted(
+                pair_counts.items(),
+                key=lambda kv: (-(kv[1][0] + kv[1][1]), kv[0][0], kv[0][1]),
+            )
+            total_pairs = len(ranked_pairs)
+            rows_out: list[dict[str, Any]] = []
+            facts = [
+                f"Всего активных направленных пар ({tb.label}): {total_pairs} "
+                f"(показано до {min(lim, total_pairs)})."
+            ]
+            for (a_id, b_id), (ab, ba) in ranked_pairs[:lim]:
+                pa_b = self.state.bind_participant(
+                    corpus_id=self.corpus.id,
+                    participant_id=a_id,
+                    display_name=part_names[a_id],
+                )
+                pb_b = self.state.bind_participant(
+                    corpus_id=self.corpus.id,
+                    participant_id=b_id,
+                    display_name=part_names[b_id],
+                )
+                safe_a = sanitize_inline_label(pa_b.display_name, max_chars=36)
+                safe_b = sanitize_inline_label(pb_b.display_name, max_chars=36)
+                row = {
+                    "a": f"{pa_b.alias} ({safe_a})",
+                    "b": f"{pb_b.alias} ({safe_b})",
+                    "a_to_b": ab,
+                    "b_to_a": ba,
+                    "total": ab + ba,
+                }
+                rows_out.append(row)
+                facts.append(
+                    f"{row['a']} <-> {row['b']}: {ab} / {ba} (всего {ab + ba})"
+                )
+            skeleton = FactSkeleton(
+                title=f"Представление: направленные пары ({tb.label})",
+                corpus_id=self.corpus.id,
+                snapshot_id=self.snapshot.id,
+                facts=facts,
+                limitations=["Только разрешённые участники; вовлечённость ≠ согласие."],
+                verified_summary_rail=facts[0],
+            )
+            return self._pack_and_record(
+                "query_observatory_views",
+                skeleton,
+                data={"rows": rows_out, "total_pairs": total_pairs},
+            )
+
+        if v == "threads_catalog":
+            threads = self.atlas.list_threads(self.corpus.id, snapshot_id=self.snapshot.id)
+            # Filter by period / person using actual snapshot memberships BEFORE limit (F17 fix!)
+            allowed_mids: set[str] | None = None
+            if tb.date_from is not None or tb.date_to_exclusive is not None or participant_id:
+                allowed_mids = set()
+                for mid, _cid, _ext, _rep, sid, pname, sent_at, _txt in all_rows:
+                    dt_utc = as_utc(sent_at)
+                    assert dt_utc is not None
+                    if tb.date_from is not None and dt_utc < tb.date_from:
+                        continue
+                    if tb.date_to_exclusive is not None and dt_utc >= tb.date_to_exclusive:
+                        continue
+                    rsid = sid if pname else None
+                    if participant_id is not None and rsid != participant_id:
+                        continue
+                    allowed_mids.add(mid)
+
+            filtered_threads: list[dict[str, Any]] = []
+            if allowed_mids is None:
+                filtered_threads = list(threads)
+            else:
+                th_ids = [t["id"] for t in threads]
+                mems_by_th: dict[str, set[str]] = defaultdict(set)
+                if th_ids:
+                    for th_id, mid in self.session.execute(
+                        select(
+                            ContinuingThreadMembership.thread_id,
+                            ContinuingThreadMembership.message_id,
+                        )
+                        .join(
+                            ContinuingThread,
+                            ContinuingThread.id == ContinuingThreadMembership.thread_id,
+                        )
+                        .where(
+                            ContinuingThread.corpus_id == self.corpus.id,
+                            ContinuingThread.id.in_(th_ids),
+                        )
+                    ).all():
+                        mems_by_th[th_id].add(mid)
+                for th in threads:
+                    if mems_by_th[th["id"]] & allowed_mids:
+                        filtered_threads.append(th)
+
+            total_threads = len(filtered_threads)
+            facts = [
+                f"Продолжающихся тем ({tb.label}): {total_threads} "
+                f"(показано до {min(lim, total_threads)})."
+            ]
+            rows_out = []
+            for th in filtered_threads[:lim]:
+                tb_bind = self.state.bind_thread(
+                    corpus_id=self.corpus.id,
+                    snapshot_id=self.snapshot.id,
+                    thread_id=th["id"],
+                    thread_key=th["thread_key"],
+                    title=th["title"],
+                )
+                safe_t = sanitize_inline_label(tb_bind.title, max_chars=50)
+                row = {
+                    "alias": tb_bind.alias,
+                    "title": safe_t,
+                    "members": th.get("member_count", 0),
+                }
+                rows_out.append(row)
+                facts.append(f"{tb_bind.alias} «{safe_t}» ({row['members']} репл.)")
+            skeleton = FactSkeleton(
+                title=f"Представление: каталог тем ({tb.label})",
+                corpus_id=self.corpus.id,
+                snapshot_id=self.snapshot.id,
+                facts=facts,
+                verified_summary_rail=facts[0],
+            )
+            return self._pack_and_record(
+                "query_observatory_views",
+                skeleton,
+                data={"rows": rows_out, "total_threads": total_threads},
+            )
+
         filtered = []
-        for mid, sid, pname, sent_at, txt in raw_rows:
+        for mid, _cid, _ext, _rep, sid, pname, sent_at, txt in all_rows:
             dt_utc = as_utc(sent_at)
             assert dt_utc is not None
             if tb.date_from is not None and dt_utc < tb.date_from:
@@ -2425,7 +2784,9 @@ class ObservatoryToolbox:
                     unresolved_cnt += 1
                 else:
                     counts[(rsid, pname)] += 1
-            ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0][1].casefold(), kv[0][0]))
+            ranked = sorted(
+                counts.items(), key=lambda kv: (-kv[1], kv[0][1].casefold(), kv[0][0])
+            )
             facts = [
                 f"Сводка участников ({tb.label}): {len(ranked)} разрешённых участников, "
                 f"неразрешённых сообщений исключено: {unresolved_cnt}."
@@ -2435,8 +2796,9 @@ class ObservatoryToolbox:
                 pb = self.state.bind_participant(
                     corpus_id=self.corpus.id, participant_id=pid, display_name=pname
                 )
-                rows_out.append({"alias": pb.alias, "name": pname, "messages": cnt})
-                facts.append(f"{pb.alias} {pname}: {cnt} сообщений")
+                safe_p = sanitize_inline_label(pname, max_chars=40)
+                rows_out.append({"alias": pb.alias, "name": safe_p, "messages": cnt})
+                facts.append(f"{pb.alias} {safe_p}: {cnt} сообщений")
             skeleton = FactSkeleton(
                 title=f"Представление: участники ({tb.label})",
                 corpus_id=self.corpus.id,
@@ -2446,7 +2808,9 @@ class ObservatoryToolbox:
                 verified_summary_rail=facts[0],
             )
             return self._pack_and_record(
-                "query_observatory_views", skeleton, data={"rows": rows_out}
+                "query_observatory_views",
+                skeleton,
+                data={"rows": rows_out, "total_participants": len(ranked)},
             )
 
         if v == "monthly_activity":
@@ -2498,6 +2862,7 @@ class ObservatoryToolbox:
                     source_tool="query_observatory_views",
                     summary=f"unresolved_audit ({tb.label})",
                     message_aliases=aliases,
+                    metadata={"kind": "unresolved_senders"},
                 ).handle_id
             facts = [
                 f"Аудит неразрешённых отправителей ({tb.label}): "

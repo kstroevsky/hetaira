@@ -68,6 +68,8 @@ This document describes Hetaira's read-only, immutable-snapshot-pinned **Adaptiv
 
 ## 4. Running the Zero-Dependency Stdio MCP Server
 
+> **LOCAL_ONLY Stdio Host Boundary:** The MCP server itself is strictly read-only (zero DB writes, zero query logging, zero external HTTP egress) and restricts optional `--local-llm-url` adapters to literal loopback IPs (`127.0.0.1` / `[::1]`, no URL credentials). However, stdio MCP transmits archive excerpts to whichever MCP host attaches to its stdin/stdout pipe—under `LOCAL_ONLY`, operators **must** attach only local-model clients (never cloud-backed LLM hosts).
+
 ```bash
 # 7B-14B local model on 8k context (6 flat compound tools, Lean Markdown <= 1.4k tok)
 PYTHONPATH=backend/src backend/.venv/bin/python -m prometheus_observatory.mcp_observatory \

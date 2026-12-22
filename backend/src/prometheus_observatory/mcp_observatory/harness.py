@@ -10,7 +10,8 @@ Implements the Keel (arXiv:2612.27703) + Noēsis (arXiv:2609.07663) architecture
   5. Single-shot grounded verbalizer (or split-rendered deterministic Fact Card).
   6. Model-Free Deterministic Output Verifier (Keel Layer 6) with 1 retry and safe fallback.
 
-Strict LOCAL_ONLY boundary: loopback-only adapters (`127.0.0.1`, `localhost`, `::1`).
+Strict LOCAL_ONLY boundary: delegates directly to Hetaira's LocalOpenAICompatibleAdapter
+(literal loopback 127.0.0.1 / [::1], no credentials in URL, follow_redirects=False).
 """
 
 from __future__ import annotations
@@ -20,7 +21,6 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Protocol
-from urllib.parse import urlparse
 
 import jsonschema
 from sqlalchemy import select
@@ -28,18 +28,17 @@ from sqlalchemy import select
 from ..model_gateway import (
     EvidenceBundle,
     EvidenceItem,
+    LocalOpenAICompatibleAdapter,
     ModelCapabilities,
     ModelPolicy,
-    OpenAICompatibleAdapter,
 )
 from ..models import Participant
 from ..ontology import PrivacyPolicy
-from .packer import pack_dossier
+from .grounding import _name_token_forms, _ru_normal_forms
+from .packer import pack_dossier, sanitize_archive_excerpt, sanitize_inline_label
 from .profiles import ModelProfile, check_epistemic_preflight
 from .tools import ObservatoryToolbox, ToolExecutionResult
 from .verifier import VerificationReport, verify_draft_against_skeleton
-
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 INTENT_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -104,7 +103,7 @@ class LocalStructuredLLM(Protocol):
 
 
 class LoopbackOpenAIAdapter:
-    """Strictly loopback-only wrapper around Hetaira's OpenAICompatibleAdapter."""
+    """Wrapper around LocalOpenAICompatibleAdapter (literal loopback IP only, no creds)."""
 
     def __init__(
         self,
@@ -115,26 +114,22 @@ class LoopbackOpenAIAdapter:
         native_json_schema: bool = True,
         timeout_seconds: float = 60.0,
     ) -> None:
-        parsed = urlparse(base_url)
-        host = (parsed.hostname or "").lower()
-        if parsed.scheme != "http" or host not in _LOOPBACK_HOSTS:
-            raise PermissionError(
-                f"LOCAL_ONLY forbids non-loopback model endpoint '{base_url}'. "
-                "Use http://127.0.0.1:<port>/v1 or http://localhost:<port>/v1."
-            )
         self.model = model
         self.is_local = True
-        self._adapter = OpenAICompatibleAdapter(
-            base_url=base_url,
-            model=model,
-            provider="loopback-local-llm",
-            capabilities=ModelCapabilities(
-                native_json_schema=native_json_schema,
-                context_window=context_window,
-            ),
-            timeout_seconds=timeout_seconds,
-            is_local=True,
-        )
+        try:
+            self._adapter = LocalOpenAICompatibleAdapter(
+                base_url=base_url,
+                model=model,
+                capabilities=ModelCapabilities(
+                    native_json_schema=native_json_schema,
+                    context_window=context_window,
+                ),
+                timeout_seconds=timeout_seconds,
+            )
+        except ValueError as error:
+            raise PermissionError(
+                f"LOCAL_ONLY forbids non-loopback or credentialed model endpoint: {error}"
+            ) from error
         self._policy = ModelPolicy(
             privacy_policy=PrivacyPolicy.LOCAL_ONLY,
             max_cost=0.0,
@@ -183,13 +178,17 @@ class HarnessAnswer:
 _TIME_EXTRACT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(20\d{2}-\d{2}(?:-\d{2})?\s*\.\.\s*20\d{2}-\d{2}(?:-\d{2})?)\b"),
     re.compile(r"\b(20\d{2}-\d{2}-\d{2}|20\d{2}-\d{2})\b"),
-    re.compile(r"\b((?:весной|летом|осенью|зимой|весна|лето|осень|зима)\s+20\d{2})\b", re.I | re.U),
     re.compile(
-        r"\b((?:за\s+)?последн\w+\s+(?:\d+\s+)?(?:дн\w+|недел\w+|месяц\w+|квартал\w*|год\w*))\b",
+        r"\b((?:за\s+)?последн\w+\s+(?:\d+\s+)?(?:дн\w+|недел\w+|месяц\w+|квартал\w*|год\w*|лет))\b",
         re.I | re.U,
     ),
     re.compile(
-        r"\b(в\s+этом\s+году|в\s+прошлом\s+году|первая\s+половина|вторая\s+половина)\b", re.I | re.U
+        r"\b((?:весной|летом|осенью|зимой|весна|лето|осень|зима)\s+20\d{2})\b",
+        re.I | re.U,
+    ),
+    re.compile(
+        r"\b(в\s+этом\s+году|в\s+прошлом\s+году|первая\s+половина|вторая\s+половина)\b",
+        re.I | re.U,
     ),
     re.compile(r"\b(20\d{2})\b"),
 )
@@ -207,7 +206,6 @@ def _extract_quoted_or_topic(question: str) -> str | None:
     quoted = re.search(r"[«\"']([^«»\"']{2,80})[»\"']", question)
     if quoted:
         return quoted.group(1).strip()
-    # Strip boilerplate question prefixes for search/tracing
     cleaned = re.sub(
         r"^(кто|что|как|когда|где|почему|правда\s+ли,?\s*что|покажи|найди|проследи|"
         r"расскажи\s+про|что\s+говорили\s+про|эволюция\s+термина|история\s+идеи)\s+",
@@ -219,12 +217,22 @@ def _extract_quoted_or_topic(question: str) -> str | None:
 
 
 def _find_mentioned_participants(toolbox: ObservatoryToolbox, question: str) -> list[str]:
-    """Deterministically detect corpus participants mentioned in a Russian question."""
+    """Detect distinct participant mentions in a Russian question without collapsing ambiguity.
+
+    Groups matches by query token span so ONE ambiguous first-name mention ("Анну" matching
+    both "Анна Петрова" and "Анна Иванова") stays ONE mention (surfacing disambiguation),
+    NEVER erroneously fabricating a 2-person pair_relation (F15 fix!).
+    """
     q_cf = unicodedata.normalize("NFC", question).casefold()
-    # Also check @P* aliases explicitly
-    found: list[tuple[int, str]] = []
+    mentions: list[tuple[int, str]] = []
+    occupied_spans: list[tuple[int, int]] = []
+
+    def _overlaps(start: int, end: int) -> bool:
+        return any(not (end <= s or start >= e) for s, e in occupied_spans)
+
     for m in re.finditer(r"@P\d+\b", question):
-        found.append((m.start(), m.group(0)))
+        mentions.append((m.start(), m.group(0)))
+        occupied_spans.append((m.start(), m.end()))
 
     participants = list(
         toolbox.session.scalars(
@@ -233,27 +241,48 @@ def _find_mentioned_participants(toolbox: ObservatoryToolbox, question: str) -> 
             .order_by(Participant.display_name.asc(), Participant.id.asc())
         )
     )
-    from .grounding import _name_token_forms, _ru_normal_forms
+    if not participants:
+        return [name for _pos, name in sorted(mentions)][:2]
 
-    q_tokens = list(re.finditer(r"[а-яёa-z0-9]{3,}", q_cf, re.I | re.U))
-    token_forms: list[tuple[int, frozenset[str]]] = [
-        (m.start(), _ru_normal_forms(m.group(0))) for m in q_tokens
-    ]
-    seen_names: set[str] = set()
-    for p in participants:
+    # 1. Exact full display_name matches first (longest names first)
+    by_len = sorted(participants, key=lambda p: (-len(p.display_name or ""), p.id))
+    for p in by_len:
         dn = (p.display_name or "").strip()
         if len(dn) < 3:
             continue
-        p_forms = _name_token_forms(dn)
-        for pos, tf in token_forms:
-            if tf & p_forms:
-                if dn not in seen_names:
-                    seen_names.add(dn)
-                    found.append((pos, dn))
-                break
+        idx = q_cf.find(dn.casefold())
+        if idx != -1 and not _overlaps(idx, idx + len(dn)):
+            mentions.append((idx, dn))
+            occupied_spans.append((idx, idx + len(dn)))
 
-    found.sort(key=lambda item: item[0])
-    return [name for _pos, name in found[:2]]
+    # 2. Token-level morphological match grouped strictly by query token position!
+    p_form_table = [
+        (p.display_name.strip(), _name_token_forms(p.display_name))
+        for p in participants
+        if len((p.display_name or "").strip()) >= 3
+    ]
+    for m in re.finditer(r"[а-яёa-z0-9]{3,}", question, re.I | re.U):
+        if _overlaps(m.start(), m.end()):
+            continue
+        tok = m.group(0)
+        tf = _ru_normal_forms(tok)
+        matched_dns = [dn for dn, pf in p_form_table if tf & pf]
+        if not matched_dns:
+            continue
+        occupied_spans.append((m.start(), m.end()))
+        if len(matched_dns) == 1:
+            mentions.append((m.start(), matched_dns[0]))
+        else:
+            # Ambiguous single-token mention -> pass surface token so resolve_participant_fuzzy
+            # surfaces crisp disambiguation choices rather than misrouting to pair_relation!
+            mentions.append((m.start(), tok))
+
+    mentions.sort(key=lambda item: item[0])
+    deduped: list[str] = []
+    for _pos, val in mentions:
+        if val not in deduped:
+            deduped.append(val)
+    return deduped[:2]
 
 
 class Sub9BHarness:
@@ -329,7 +358,6 @@ class Sub9BHarness:
                     compiler_source=f"local_llm:{self.local_llm.model}",
                 )
             except Exception:
-                # Deterministic fallback if tiny LLM emits invalid schema or is unavailable
                 pass
 
         return self._compile_intent_deterministic(clean)
@@ -364,7 +392,8 @@ class Sub9BHarness:
 
         if any(k in low for k in ("без ответа", "не отвечают", "игнор", "unanswered")):
             if any(
-                k in low for k in ("стал", "измен", "раньше", "реже", "чаще", "сравн", "динамик")
+                k in low
+                for k in ("стал", "измен", "раньше", "реже", "чаще", "сравн", "динамик")
             ):
                 return CompiledIntent(intent="period_change", time_expr=time_expr)
             return CompiledIntent(intent="unanswered_questions", time_expr=time_expr)
@@ -405,6 +434,7 @@ class Sub9BHarness:
                 "стал",
                 "изменил",
                 "сдвиг",
+                "спад",
                 "тренд",
                 "жёстче",
                 "жестче",
@@ -434,18 +464,23 @@ class Sub9BHarness:
             blocked = self.toolbox._preflight_block_result("ask_community", question)
             if blocked is not None:
                 return blocked
-            return self.toolbox.inspect_community(question_focus="overview")
+            return self.toolbox.inspect_community(question_focus="overview", causal_query=question)
         if it == "community_overview":
-            return self.toolbox.inspect_community(question_focus="overview")
+            return self.toolbox.inspect_community(question_focus="overview", causal_query=question)
         if it == "period_change":
             return self.toolbox.inspect_community(
                 question_focus="period_change",
                 split_period=compiled.time_expr,
+                causal_query=question,
             )
         if it == "culture_welcomes":
-            return self.toolbox.inspect_community(question_focus="culture_welcomes")
+            return self.toolbox.inspect_community(
+                question_focus="culture_welcomes", causal_query=question
+            )
         if it == "unanswered_questions":
-            return self.toolbox.inspect_community(question_focus="unanswered")
+            return self.toolbox.inspect_community(
+                question_focus="unanswered", causal_query=question
+            )
         if it == "person_profile" and compiled.person_a:
             return self.toolbox.inspect_person(person=compiled.person_a, compare_by="none")
         if it == "person_compare" and compiled.person_a:
@@ -464,20 +499,35 @@ class Sub9BHarness:
                 query_or_thread=compiled.topic or question,
                 include_counterevidence=True,
             )
-        return self.toolbox.find_evidence(
+        res = self.toolbox.find_evidence(
             query=compiled.topic or question,
             person=compiled.person_a,
             period=compiled.time_expr,
             mode="auto",
             limit=self.toolbox.profile_config.max_excerpts,
         )
+        # Ensure causal_caution from original question is preserved even if topic was stripped
+        if res.ok and res.skeleton is not None:
+            gate = check_epistemic_preflight(question)
+            if (
+                gate.status == "causal_caution"
+                and gate.reason_ru
+                and gate.reason_ru not in res.skeleton.limitations
+            ):
+                self.toolbox._apply_causal_caution(res.skeleton, question)
+                return self.toolbox._pack_and_record(
+                    res.tool_name,
+                    res.skeleton,
+                    handle_id=res.handle_id,
+                    data=res.data,
+                )
+        return res
 
     def answer_question(self, question: str) -> HarnessAnswer:
         """Execute full inverted control loop with deterministic verification and safe fallback."""
         compiled = self.compile_intent(question)
         tool_res = self._execute_compiled_intent(question, compiled)
 
-        # 0B / no-LLM / steering-error path: return deterministic verified Fact Card directly
         if (
             self.local_llm is None
             or self.toolbox.profile_config.profile == ModelProfile.ZERO_LLM
@@ -493,7 +543,6 @@ class Sub9BHarness:
                 used_llm_verbalizer=False,
             )
 
-        # XS_HARNESS verbalization over razor-thin Fact Skeleton + Model-Free Verifier + 1 retry
         skeleton = tool_res.skeleton
         packed = pack_dossier(
             skeleton,
@@ -503,8 +552,8 @@ class Sub9BHarness:
         )
         base_prompt = (
             "Write a concise 2-4 sentence Russian answer strictly grounded ONLY in the verified "
-            "facts and @M* excerpts below. Do NOT invent any numbers, dates, or @M* aliases. "
-            "Preserve all uncertainty and Manski bounds honestly.\n\n"
+            "facts and @M* excerpts below. Do NOT invent any numbers, dates, quotes, or @M* "
+            "aliases. Preserve all uncertainty and Manski bounds honestly.\n\n"
             f"Question: {question}\n\n{packed.text}"
         )
 
@@ -517,7 +566,8 @@ class Sub9BHarness:
                 err_notes = "; ".join(f"{i.code}: {i.detail}" for i in last_report.issues[:4])
                 prompt = (
                     f"{base_prompt}\n\nPrevious draft failed deterministic verification "
-                    f"({err_notes}). Rewrite strictly using ONLY verified numbers and aliases."
+                    f"({err_notes}). Rewrite strictly using ONLY verified numbers, verbatim "
+                    "quotes, and aliases."
                 )
             try:
                 out = self.local_llm.generate_json(
@@ -573,10 +623,7 @@ class Sub9BHarness:
         instruction: str = "Classify the tone/usage of this single turn.",
         max_items: int = 30,
     ) -> dict[str, Any]:
-        """Isolated 1-turn-per-call micro-classification with deterministic Python tallying.
-
-        Prevents 1B-9B models from losing track of counts across 20+ messages in long context.
-        """
+        """Isolated 1-turn-per-call micro-classification with deterministic Python tallying."""
         if self.local_llm is None:
             raise ValueError("micro_classify_handle requires a configured LOCAL_ONLY local_llm")
         handle = self.toolbox.state.get_handle(handle_id)
@@ -603,12 +650,14 @@ class Sub9BHarness:
             if mb is None:
                 continue
             processed += 1
+            safe_sender = sanitize_inline_label(mb.sender_name, max_chars=48)
+            safe_excerpt = sanitize_archive_excerpt(mb.excerpt, max_chars=240)
             prompt = (
-                f"Task: {instruction}\n"
+                f"Task: {sanitize_inline_label(instruction, max_chars=180)}\n"
                 f"Allowed categories: {', '.join(allowed_cats)}\n"
                 f"Single untrusted archive turn "
-                f"[{mb.alias} | {mb.sent_at_iso[:10]} | {mb.sender_name}]:\n"
-                f'<<< "{mb.excerpt}" >>>'
+                f"[{mb.alias} | {mb.sent_at_iso[:10]} | {safe_sender}]:\n"
+                f'<<< "{safe_excerpt}" >>>'
             )
             try:
                 res = self.local_llm.generate_json(
@@ -618,7 +667,7 @@ class Sub9BHarness:
                 )
                 jsonschema.validate(res, schema)
                 cat = str(res["category"])
-                cue = str(res.get("cue_quote", ""))[:120]
+                cue = sanitize_inline_label(str(res.get("cue_quote", "")), max_chars=120)
             except Exception:
                 cat = "unclear" if "unclear" in allowed_cats else allowed_cats[-1]
                 cue = ""

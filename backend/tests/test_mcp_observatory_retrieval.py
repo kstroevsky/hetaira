@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import io
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from sqlalchemy.orm import Session
 
+import prometheus_observatory.mcp_observatory.routed_retrieval as rr_mod
 from prometheus_observatory.database import Base, create_configured_engine
 from prometheus_observatory.importers.service import ImportService
 from prometheus_observatory.mcp_observatory import RoutedRetrievalEngine
-from prometheus_observatory.models import Corpus
+from prometheus_observatory.models import Corpus, RetrievalTrace
 from prometheus_observatory.object_store import ContentAddressedStore
 
 
@@ -300,7 +302,88 @@ def test_trace_term_evolution_and_pluggable_local_reranker(tmp_path: Path) -> No
         assert evo["earliest_turn"] is not None
         assert "больше пятидесяти" in evo["earliest_turn"].text
         assert len(evo["qualification_or_objection_turns"]) >= 1
-        # Unresolved sender message remains readable but is NOT counted as a resolved speaker
-        assert evo["distinct_resolved_speakers"] >= 2
+        # Only Анна directly wrote "калибровка" in S1 (msg 10 is unresolved and excluded;
+        # Дима's msg 2 is a contextual qualification without the literal term).
+        assert evo["distinct_resolved_speakers"] == 1
+        # F7 read-only guarantee: zero rows written to retrieval_traces!
+        assert session.query(RetrievalTrace).count() == 0
+    finally:
+        session.close()
+
+
+def test_f8_true_earliest_mention_and_f11_row_cap_exact_resilience(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify F8 (true earliest mention across 61 occurrences) and F11 (no newest-row drop)."""
+    engine_db = create_configured_engine(f"sqlite:///{tmp_path / 'f8_f11.db'}")
+    Base.metadata.create_all(engine_db)
+    session = Session(engine_db, expire_on_commit=False)
+    try:
+        corpus = Corpus(name="Large Term Corpus", language="ru")
+        session.add(corpus)
+        session.commit()
+
+        base = datetime(2025, 1, 1, 9, 0, tzinfo=UTC)
+        msgs: list[dict] = [
+            {
+                "id": 1,
+                "type": "message",
+                "date": base.isoformat(),
+                "from": "Анна",
+                "from_id": "u_anna",
+                "text": "Первая заметка про фотосинтез и хлорофилл.",
+            }
+        ]
+        for i in range(2, 62):
+            msgs.append(
+                {
+                    "id": i,
+                    "type": "message",
+                    "date": (base + timedelta(days=1, minutes=i)).isoformat(),
+                    "from": "Борис",
+                    "from_id": "u_boris",
+                    "text": f"Повторяю про фотосинтез сообщение номер {i}.",
+                }
+            )
+        msgs.append(
+            {
+                "id": 62,
+                "type": "message",
+                "date": (base + timedelta(days=5)).isoformat(),
+                "from": "Елена",
+                "from_id": "u_elena",
+                "text": "Новейшая уникальная метка: биолюминесценция.",
+            }
+        )
+        snap_id = _import_payload(session, tmp_path, corpus, msgs, filename="f8.json")
+        ret = RoutedRetrievalEngine(session)
+
+        # F8: true earliest mention across 61 occurrences MUST be Анна on 2025-01-01
+        evo = ret.trace_term_evolution(corpus.id, "фотосинтез", snapshot_id=snap_id)
+        assert evo["total_direct_matches"] == 61
+        assert evo["earliest_turn"] is not None
+        assert evo["earliest_turn"].sender_name == "Анна"
+        assert evo["earliest_turn"].sent_at.date().isoformat() == "2025-01-01"
+        assert evo["latest_turn"] is not None
+        assert evo["latest_turn"].sender_name == "Борис"
+
+        # F11: even with semantic/PPR cap lowered to 20 rows, exact & auto search finds BOTH
+        # the newest message (#62) AND the oldest message (#1), and discloses truncation!
+        monkeypatch.setattr(rr_mod, "_MAX_INDEX_ROWS", 20)
+        res_newest = ret.search(
+            corpus.id, "биолюминесценция", snapshot_id=snap_id, mode="exact", limit=5
+        )
+        assert len(res_newest.hits) == 1
+        assert "биолюминесценция" in res_newest.hits[0].text
+
+        res_oldest = ret.search(
+            corpus.id, "хлорофилл", snapshot_id=snap_id, mode="auto", limit=5
+        )
+        assert len(res_oldest.hits) >= 1
+        assert any("хлорофилл" in h.text for h in res_oldest.hits)
+        assert res_oldest.truncated_index is True
+        assert res_oldest.total_snapshot_messages == 62
+        # Read-only invariant still holds
+        assert session.query(RetrievalTrace).count() == 0
     finally:
         session.close()

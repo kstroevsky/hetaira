@@ -105,8 +105,6 @@ def resolve_profile(
         )
 
     if resolved == ModelProfile.XS_HARNESS:
-        # Keel + Noesis pattern: keep fact skeleton compact (<750 tok) so 1B-4B models do not
-        # suffer context-induced hallucination or lost-in-the-middle degradation.
         return ProfileConfig(
             profile=resolved,
             context_tokens=ctx,
@@ -123,7 +121,6 @@ def resolve_profile(
         )
 
     if resolved == ModelProfile.S_TIGHT:
-        # 7B-14B @ 4k-16k: 6 flat compound dossier tools, <=5 scalar params, Lean Markdown.
         return ProfileConfig(
             profile=resolved,
             context_tokens=ctx,
@@ -140,7 +137,6 @@ def resolve_profile(
         )
 
     if resolved == ModelProfile.M_BALANCED:
-        # 24B-32B @ 16k-32k: 8 tools + Handle algebra + typed read-only analytical views.
         return ProfileConfig(
             profile=resolved,
             context_tokens=ctx,
@@ -156,7 +152,6 @@ def resolve_profile(
             require_return_shape_hints=True,
         )
 
-    # L_DEEP: 70B+ @ 64k-128k+
     return ProfileConfig(
         profile=resolved,
         context_tokens=ctx,
@@ -178,11 +173,7 @@ def compile_compact_tool_catalog(
     *,
     return_shapes: dict[str, str] | None = None,
 ) -> str:
-    """Compile JSON Schema tool definitions into TSCG-style compact structured text.
-
-    Reduces prompt schema overhead by ~50-65% for small models (4B-27B) while preserving
-    exact parameter names, enum literals, required markers, and return-shape hints.
-    """
+    """Compile JSON Schema tool definitions into TSCG-style compact structured text."""
     lines: list[str] = [
         "# Hetaira Compact Tool Catalog (TSCG)",
         "Rules: Use short aliases (@P1/@M1/@H1/@T1), never invent UUIDs or numbers.",
@@ -232,28 +223,57 @@ class EpistemicGateDecision:
         return self.status == "deferred_composite"
 
 
+# Literal quote lookup exemption: searching for who said a word/quote is L0/L1 archive search,
+# NOT requesting a composite participant metric.
+_LITERAL_TERM_LOOKUP_RE = re.compile(
+    r"(?:кто\s+сказал|упомина\w*|писали\s+про|говорили\s+про|слово|фразу|термин|цитат\w*)\s*"
+    r"(?:[«\"'][^«»\"']+[»\"']|про\s+\w+)",
+    re.I | re.U,
+)
+
+# Context-aware gated composite patterns: catch participant rankings, scores, and moral/power
+# labels while avoiding false positives on neutral topical phrases like "советскую власть"
+# or "влияние кофеина на сон".
 _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "influence_power",
         re.compile(
-            r"\b(влиятельн\w*|влияни[еяю]|власт[ьи]|авторитетн\w*|лидер\s+мнений|"
-            r"most\s+influential|influence\s+score|power\s+rank\w*)\b",
+            r"(?:"
+            r"\b(?:кто\b.{0,30}\b)?(?:сам\w+|наиболее|главн\w+|лидер\w*)\s+"
+            r"(?:влиятельн\w*|авторитет\w*|властн\w*)\b|"
+            r"\b(?:рейтинг|индекс|оценк\w*|метрик\w*|топ|ранжир\w*|измер\w*|посчитай)\w*\s+"
+            r"(?:влияни\w*|власт\w*|авторитет\w*)\b|"
+            r"\bлидер\w*\s+мнений\b|"
+            r"\bкто\s+(?:обладает|имеет)\s+(?:власт\w*|наибольш\w+\s+влияни\w*)\b|"
+            r"\b(?:most\s+influential|influence\s+(?:score|rank\w*)|power\s+(?:score|rank\w*))\b"
+            r")",
             re.I | re.U,
         ),
     ),
     (
         "toxicity_moral_label",
         re.compile(
-            r"\b(токсичн\w*|агрессивн\w*\s+рейтинг|манипулятор\w*|манипуляци\w*|"
-            r"most\s+toxic|toxicity\s+score|manipulat\w*)\b",
+            r"(?:"
+            r"\b(?:кто\b.{0,30}\b)?(?:сам\w+|наиболее|главн\w+)\s+"
+            r"(?:токсичн\w*|токсик\w*|агрессивн\w*|манипулятор\w*|манипулятивн\w*)\b|"
+            r"\b(?:рейтинг|индекс|оценк\w*|метрик\w*|топ|список|уровень)\w*\s+"
+            r"(?:токсичност\w*|токсик\w*|агрессивн\w*|манипуляц\w*|манипулятор\w*)\b|"
+            r"\b(?:most\s+toxic|toxicity\s+(?:score|rank\w*)|manipulation\s+score)\b"
+            r")",
             re.I | re.U,
         ),
     ),
     (
         "persuasion_coalition",
         re.compile(
-            r"\b(убедительн\w*|переубедил\w*|коалици\w*|фракци\w*\s+побед\w*|"
-            r"persuasion\s+score|coalition\s+score)\b",
+            r"(?:"
+            r"\b(?:кто\b.{0,30}\b)?(?:сам\w+|наиболее|главн\w+)\s+"
+            r"(?:убедительн\w*|убеждающ\w*)\b|"
+            r"\b(?:рейтинг|индекс|оценк\w*|метрик\w*|топ|побед\w*)\w*\s+"
+            r"(?:убеждени\w*|переубеждени\w*|убедительност\w*|коалиц\w*|фракц\w*)\b|"
+            r"\b(?:кто\s+кого\s+переубедил\w*|выяви\s+коалиц\w*|построй\s+коалиц\w*)\b|"
+            r"\b(?:persuasion\s+(?:score|rank\w*)|coalition\s+(?:score|detect\w*))\b"
+            r")",
             re.I | re.U,
         ),
     ),
@@ -261,8 +281,13 @@ _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 _CAUSAL_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
-        r"\b(докажи\s+причин\w*|что\s+именно\s+вызвал\w*|кто\s+виноват|причинно\s+вызвал\w*|"
-        r"prove\s+caus\w*|what\s+caused|causal\s+effect)\b",
+        r"\b("
+        r"докажи\s+причин\w*|что\s+именно\s+вызвал\w*|вызвал\w*\s+(?:спад|рост|конфликт|уход)|"
+        r"вызван\w*\s+(?:уходом|поведением|действи\w*)|"
+        r"кто\s+виноват|именно\s+(?:он\w*|она|они)\s+виноват\w*|"
+        r"причинно\s+вызвал\w*|причинн\w*\s+связ\w*|"
+        r"prove\s+caus\w*|what\s+caused|causal\s+(?:effect|proof)"
+        r")\b",
         re.I | re.U,
     ),
 )
@@ -271,29 +296,32 @@ _CAUSAL_PATTERNS: tuple[re.Pattern[str], ...] = (
 def check_epistemic_preflight(query_text: str) -> EpistemicGateDecision:
     """Detect banned gated composite metrics and unidentifiable causal overclaims up front.
 
-    Never enables P1.6 automated interpretation authoring or promotes unvalidated composite
-    indices (influence, power, persuasion, toxicity, coalitions).
+    Preserves legitimate topical/literal archive searches while blocking composite participant
+    rankings/scores (influence, power, authority, toxicity, persuasion, coalitions) and
+    attaching DEFER-CAUSAL caveats to observational causal questions.
     """
     normalized = unicodedata.normalize("NFC", query_text or "").strip()
     if not normalized:
         return EpistemicGateDecision(status="allowed", policy_code=None, reason_ru=None)
 
-    for metric_family, pattern in _GATED_COMPOSITE_PATTERNS:
-        if pattern.search(normalized):
-            return EpistemicGateDecision(
-                status="deferred_composite",
-                policy_code=f"DEFER-COMPOSITE:{metric_family}",
-                reason_ru=(
-                    "Запрошенная композитная оценка (влияние / власть / токсичность / "
-                    "убеждение / коалиции) заблокирована политикой Hetaira без прошедших "
-                    "валидационных гейтов и не вычисляется как рейтинг участников."
-                ),
-                descriptive_alternatives=(
-                    "Описательная доля явных ответов и внимания по участникам (inspect_community)",
-                    "Направленное взаимодействие vs выраженное согласие в паре (inspect_pair)",
-                    "Показательные и контрастные реплики участника в контексте (inspect_person)",
-                ),
-            )
+    is_literal_lookup = bool(_LITERAL_TERM_LOOKUP_RE.search(normalized))
+    if not is_literal_lookup:
+        for metric_family, pattern in _GATED_COMPOSITE_PATTERNS:
+            if pattern.search(normalized):
+                return EpistemicGateDecision(
+                    status="deferred_composite",
+                    policy_code=f"DEFER-COMPOSITE:{metric_family}",
+                    reason_ru=(
+                        "Запрошенная композитная оценка (влияние / власть / авторитет / "
+                        "токсичность / убеждение / коалиции) заблокирована политикой Hetaira "
+                        "без прошедших валидационных гейтов и не вычисляется как рейтинг."
+                    ),
+                    descriptive_alternatives=(
+                        "Описательная доля ответов и внимания по участникам (inspect_community)",
+                        "Направленное взаимодействие vs выраженное согласие в паре (inspect_pair)",
+                        "Показательные и контрастные реплики участника (inspect_person)",
+                    ),
+                )
 
     for pattern in _CAUSAL_PATTERNS:
         if pattern.search(normalized):
@@ -301,9 +329,10 @@ def check_epistemic_preflight(query_text: str) -> EpistemicGateDecision:
                 status="causal_caution",
                 policy_code="DEFER-CAUSAL:observational_archive",
                 reason_ru=(
-                    "Архив переписки является наблюдательным (L1/L2) и не позволяет "
-                    "доказывать причинно-следственные (L4) утверждения без внешних допущений; "
-                    "ниже приведены только наблюдаемые совпадения, хронология и границы Мански."
+                    "Ограничение DEFER-CAUSAL: архив переписки является наблюдательным (L1/L2) "
+                    "и не позволяет доказывать причинно-следственные (L4) утверждения без внешних "
+                    "допущений; приведены только наблюдаемые совпадения, хронология и "
+                    "границы Мански."
                 ),
                 descriptive_alternatives=(
                     "Разложение сдвига по периодам (Китагава + Мански + постоянная когорта)",

@@ -26,6 +26,7 @@ from .packer import (
     estimate_tokens,
     pack_dossier,
     sanitize_archive_excerpt,
+    sanitize_inline_label,
 )
 from .profiles import (
     EpistemicGateDecision,
@@ -102,5 +103,6 @@ __all__ = [
     "resolve_profile",
     "resolve_snapshot_window",
     "sanitize_archive_excerpt",
+    "sanitize_inline_label",
     "verify_draft_against_skeleton",
 ]
