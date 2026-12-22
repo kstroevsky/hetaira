@@ -82,17 +82,45 @@ _RU_WORD_COUNTS: dict[str, float] = {
     "девяти": 9.0,
     "десять": 10.0,
     "десяти": 10.0,
+    "одиннадцать": 11.0,
+    "одиннадцати": 11.0,
     "двенадцать": 12.0,
     "двенадцати": 12.0,
+    "тринадцать": 13.0,
+    "четырнадцать": 14.0,
+    "пятнадцать": 15.0,
+    "пятнадцати": 15.0,
+    "шестнадцать": 16.0,
+    "семнадцать": 17.0,
+    "восемнадцать": 18.0,
+    "девятнадцать": 19.0,
+    "двадцать": 20.0,
+    "двадцати": 20.0,
+    "тридцать": 30.0,
+    "тридцати": 30.0,
+    "сорок": 40.0,
+    "сорока": 40.0,
+    "пятьдесят": 50.0,
+    "шестьдесят": 60.0,
+    "семьдесят": 70.0,
+    "восемьдесят": 80.0,
+    "девяносто": 90.0,
+    "сто": 100.0,
+    "ста": 100.0,
     "one": 1.0,
     "two": 2.0,
     "three": 3.0,
     "four": 4.0,
     "five": 5.0,
     "six": 6.0,
+    "ten": 10.0,
+    "twenty": 20.0,
+    "thirty": 30.0,
 }
 _COUNT_TOKEN_ALT = (
-    r"(?:\d+|" + "|".join(sorted(_RU_WORD_COUNTS.keys(), key=len, reverse=True)) + r")"
+    r"(?:\d+(?:[.,]\d+)?|"
+    + "|".join(sorted(_RU_WORD_COUNTS.keys(), key=len, reverse=True))
+    + r")"
 )
 
 _MORPH_ANALYZER: Any | None = None
@@ -141,10 +169,14 @@ def _name_token_forms(value: str) -> set[str]:
 def _parse_count_token(token: str | None) -> float:
     if not token:
         return 1.0
-    low = token.strip().casefold()
-    if low.isdigit():
-        return float(int(low))
-    return _RU_WORD_COUNTS.get(low, 1.0)
+    low = token.strip().casefold().replace(",", ".")
+    try:
+        return float(low)
+    except ValueError:
+        pass
+    if low in _RU_WORD_COUNTS:
+        return _RU_WORD_COUNTS[low]
+    raise ValueError(f"Неизвестное числовое значение «{token}» в периоде.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -461,15 +493,15 @@ def _parse_single_point(text: str) -> tuple[datetime, datetime, str] | None:
 
 
 def _parse_relative_duration(low: str, raw: str) -> timedelta:
-    """Parse relative Russian/English duration including word multipliers and half-year (R2-5!)."""
+    """Parse relative Russian/English duration including decimals, word counts, and half-year."""
     if re.search(r"\b(?:несколько|пару|нескольк\w+)\b", low):
         raise ValueError(
             f"Неопределённое число единиц в «{raw}». Укажите точное число "
             "(например, «последние 2 года», «последние полгода») или диапазон YYYY..YYYY."
         )
-    if re.search(r"\bполгод\w*\b", low):
+    if re.search(r"\bпол\s*год\w*\b", low):
         return timedelta(days=182)
-    if re.search(r"\bполмесяц\w*\b", low):
+    if re.search(r"\bпол\s*месяц\w*\b", low):
         return timedelta(days=15)
 
     unit_specs: tuple[tuple[str, float, float], ...] = (
@@ -479,23 +511,35 @@ def _parse_relative_duration(low: str, raw: str) -> timedelta:
         (r"(?:квартал\w*|quarter\w*)", 90.0, 3650.0),
         (r"(?:год\w*|лет|year\w*)", 365.0, 10_950.0),
     )
-    # 1. Explicit numeric or word multiplier + unit ("три года", "полтора года", "две недели")
+    # 1. Explicit numeric/decimal or word multiplier + unit ("2,5 года", "двадцать дней")
     for unit_pat, days_per_unit, max_days in unit_specs:
-        m = re.search(rf"\b({_COUNT_TOKEN_ALT})\s+{unit_pat}\b", low, re.I | re.U)
+        m = re.search(
+            rf"(?<![\d.,])\b({_COUNT_TOKEN_ALT})\s+{unit_pat}\b",
+            low,
+            re.I | re.U,
+        )
         if m:
             mult = _parse_count_token(m.group(1))
+            if mult <= 0:
+                raise ValueError(f"Длительность периода должна быть положительной: «{raw}».")
             total_days = max(1, min(round(mult * days_per_unit), int(max_days)))
             return timedelta(days=total_days)
 
-    # 2. Singular unit without multiplier ("последний месяц", "последнюю неделю", "последний год")
-    #    Strict word boundaries so "дн" NEVER matches inside "послеДНие"!
+    # 2. Singular unit without multiplier ONLY when preceded by an anchor/singular word
+    #    (never silently downgrade an unrecognized count word like "тысячу дней" to 1 day!)
+    allowed_singular_prefix = (
+        r"(?:последн\w+|перв\w+|прошл\w+|минувш\w+|текущ\w+|этот|эту|это|за|last|past|recent|first)"
+    )
     for unit_pat, days_per_unit, _max_days in unit_specs:
-        if re.search(rf"\b{unit_pat}\b", low, re.I | re.U):
+        if re.search(rf"\b{allowed_singular_prefix}\s+{unit_pat}\b", low, re.I | re.U) or (
+            re.fullmatch(rf"\s*{unit_pat}\s*", low, re.I | re.U)
+        ):
             return timedelta(days=int(days_per_unit))
 
     raise ValueError(
-        f"Не удалось распознать единицу времени в «{raw}». "
-        "Укажите дни, недели, месяцы, кварталы, полгода или годы."
+        f"Не удалось однозначно разобрать длительность периода в «{raw}». "
+        "Укажите число и единицу (например, «последние 30 дней», «последние полгода») "
+        "или диапазон YYYY..YYYY."
     )
 
 
@@ -583,26 +627,109 @@ def parse_russian_time_expr(
     except ValueError:
         pass
 
-    # 4. Relative expressions anchored strictly to archive_max
-    if max_utc is not None:
-        if (
-            any(tok in low for tok in ("последн", "recent", "last"))
-            or re.search(r"\b(?:полгод\w*|полмесяц\w*)\b", low)
-            or re.search(
-                rf"\b{_COUNT_TOKEN_ALT}\s+"
-                r"(?:дн\w*|день|дня|дней|недел\w*|месяц\w*|квартал\w*|год\w*|лет)\b",
-                low,
+    # 4. Explicit calendar season+year or month+year ALWAYS takes priority over relative hints
+    #    so "в течение двух недель в марте 2024" resolves to 2024-03, NEVER archive_max (R3-4!).
+    explicit_year_match = re.search(r"\b(20\d{2}|19\d{2})\b", low)
+    if explicit_year_match:
+        explicit_year = int(explicit_year_match.group(1))
+        for pat, (start_m, end_m) in _RUSSIAN_SEASON_PATTERNS:
+            if pat.search(low):
+                if start_m == 12:
+                    start_dt = datetime(explicit_year - 1, 12, 1, tzinfo=UTC)
+                    _, end_dt = _month_bounds(explicit_year, 2)
+                else:
+                    start_dt = datetime(explicit_year, start_m, 1, tzinfo=UTC)
+                    _, end_dt = _month_bounds(explicit_year, end_m)
+                end_label = (end_dt - timedelta(days=1)).date().isoformat()
+                return TemporalBounds(
+                    raw_expr=raw,
+                    date_from=start_dt,
+                    date_to_exclusive=end_dt,
+                    split_at_iso=start_dt.isoformat(),
+                    label=f"{start_dt.date().isoformat()}..{end_label}",
+                    anchor_note=f"сезон разрешён для года {explicit_year}",
+                )
+        for stem, month_num in _RUSSIAN_MONTHS.items():
+            if re.search(rf"\b{stem}[а-яё]*\b", low):
+                start_dt, end_dt = _month_bounds(explicit_year, month_num)
+                return TemporalBounds(
+                    raw_expr=raw,
+                    date_from=start_dt,
+                    date_to_exclusive=end_dt,
+                    split_at_iso=start_dt.isoformat(),
+                    label=f"{explicit_year}-{month_num:02d}",
+                    anchor_note=f"месяц разрешён для {explicit_year}-{month_num:02d}",
+                )
+        # Contradictory combinations like "первые два года 2021" must NOT silently guess
+        if re.search(r"\b(?:перв\w*|последн\w*|назад)\b", low):
+            raise ValueError(
+                f"Неоднозначное сочетание относительного выражения и года в «{raw}». "
+                "Укажите явный диапазон (например, '2021..2022')."
             )
+
+    # 5. Reject point-in-time "N <units> назад" instead of silently mapping to [max-N, max] (R3-4!)
+    if re.search(r"\b(?:назад|ago)\b", low):
+        raise ValueError(
+            f"Выражение «{raw}» указывает на момент в прошлом, а не на интервал. "
+            "Укажите конкретный год, месяц или диапазон (например, '2024' или '2024-01..2024-12')."
+        )
+
+    # 6. Snapshot-anchored relative intervals
+    if min_utc is not None and max_utc is not None and max_utc > min_utc:
+        midpoint = min_utc + (max_utc - min_utc) / 2
+        if "перв" in low and "половин" in low:
+            return TemporalBounds(
+                raw_expr=raw,
+                date_from=min_utc,
+                date_to_exclusive=midpoint,
+                split_at_iso=midpoint.isoformat(),
+                label=f"{min_utc.date().isoformat()}..{midpoint.date().isoformat()}",
+                anchor_note="первая половина хронологического диапазона снимка",
+            )
+        if "втор" in low and "половин" in low:
+            return TemporalBounds(
+                raw_expr=raw,
+                date_from=midpoint,
+                date_to_exclusive=_safe_add(max_utc, timedelta(seconds=1)),
+                split_at_iso=midpoint.isoformat(),
+                label=f"{midpoint.date().isoformat()}..{max_utc.date().isoformat()}",
+                anchor_note="вторая половина хронологического диапазона снимка",
+            )
+
+    # 6a. Leading window: "первые N <units>" anchored strictly to archive_min (R3-4 fix!)
+    if min_utc is not None and re.search(r"\b(?:перв\w+|first)\b", low):
+        delta = _parse_relative_duration(low, raw)
+        end_dt = _safe_add(min_utc, delta)
+        if max_utc is not None and end_dt > _safe_add(max_utc, timedelta(seconds=1)):
+            end_dt = _safe_add(max_utc, timedelta(seconds=1))
+        return TemporalBounds(
+            raw_expr=raw,
+            date_from=min_utc,
+            date_to_exclusive=end_dt,
+            split_at_iso=end_dt.isoformat(),
+            label=f"{min_utc.date().isoformat()}..{end_dt.date().isoformat()}",
+            anchor_note=f"начальный период привязан к началу снимка {min_utc.date().isoformat()}",
+        )
+
+    # 6b. Trailing window anchored strictly to archive_max ONLY with explicit trailing cue (R3-4!)
+    if max_utc is not None:
+        has_trailing_cue = bool(
+            re.search(r"\b(?:последн\w*|прошл\w*|минувш\w*|recent|last|past)\b", low)
+            or re.fullmatch(r"\s*(?:за\s+)?пол\s*(?:год\w*|месяц\w*)\s*", low)
+        )
+        if has_trailing_cue and not any(
+            tok in low for tok in ("в прошлом году", "прошлого года", "last year")
         ):
             delta = _parse_relative_duration(low, raw)
             start_dt = _safe_sub(max_utc, delta)
             end_dt = _safe_add(max_utc, timedelta(seconds=1))
+            # Label uses ONLY resolved UTC dates (never echoing raw user digits -> prevents R3-5!)
             return TemporalBounds(
                 raw_expr=raw,
                 date_from=start_dt,
                 date_to_exclusive=end_dt,
                 split_at_iso=start_dt.isoformat(),
-                label=f"{raw} (от {start_dt.date().isoformat()} до {max_utc.date().isoformat()})",
+                label=f"{start_dt.date().isoformat()}..{max_utc.date().isoformat()}",
                 anchor_note=f"относительный период привязан к концу снимка {anchor_iso}",
             )
 
@@ -631,30 +758,8 @@ def parse_russian_time_expr(
                 anchor_note=f"«в прошлом году» привязано к {yr} от конца снимка ({max_utc.year})",
             )
 
-        if min_utc is not None and max_utc > min_utc:
-            midpoint = min_utc + (max_utc - min_utc) / 2
-            if "перв" in low and "половин" in low:
-                return TemporalBounds(
-                    raw_expr=raw,
-                    date_from=min_utc,
-                    date_to_exclusive=midpoint,
-                    split_at_iso=midpoint.isoformat(),
-                    label=f"первая половина (до {midpoint.date().isoformat()})",
-                    anchor_note="середина хронологического диапазона снимка",
-                )
-            if "втор" in low and "половин" in low:
-                return TemporalBounds(
-                    raw_expr=raw,
-                    date_from=midpoint,
-                    date_to_exclusive=_safe_add(max_utc, timedelta(seconds=1)),
-                    split_at_iso=midpoint.isoformat(),
-                    label=f"вторая половина (с {midpoint.date().isoformat()})",
-                    anchor_note="середина хронологического диапазона снимка",
-                )
-
-    # 5. Russian season + optional year
-    year_match = re.search(r"\b(20\d{2}|19\d{2})\b", low)
-    target_year = int(year_match.group(1)) if year_match else (max_utc.year if max_utc else None)
+    # 7. Bare Russian season or month without explicit year (anchored to archive_max.year)
+    target_year = max_utc.year if max_utc is not None else None
     if target_year is not None:
         for pat, (start_m, end_m) in _RUSSIAN_SEASON_PATTERNS:
             if pat.search(low):
@@ -670,11 +775,10 @@ def parse_russian_time_expr(
                     date_from=start_dt,
                     date_to_exclusive=end_dt,
                     split_at_iso=start_dt.isoformat(),
-                    label=f"{raw} ({start_dt.date().isoformat()}..{end_label})",
+                    label=f"{start_dt.date().isoformat()}..{end_label}",
                     anchor_note=f"сезон разрешён относительно года {target_year}",
                 )
 
-        # 6. Russian month + optional year
         for stem, month_num in _RUSSIAN_MONTHS.items():
             if re.search(rf"\b{stem}[а-яё]*\b", low):
                 start_dt, end_dt = _month_bounds(target_year, month_num)

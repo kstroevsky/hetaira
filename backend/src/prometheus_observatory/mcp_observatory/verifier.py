@@ -55,25 +55,45 @@ _NUMBER_RE = re.compile(
 _ISO_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?\n])\s+")
 _QUOTED_SPAN_RE = re.compile(
-    r"«([^»]{6,400})»|\"([^\"]{6,400})\"|“([^”]{6,400})”|„([^“”\"]{6,400})[“”\"]"
+    r"«([^»]{6,})»|"
+    r"\"([^\"]{6,})\"|"
+    r"“([^”]{6,})”|"
+    r"„([^“”\"]{6,})[“”\"]|"
+    r"‹([^›]{6,})›|"
+    r"'(?=[^'\n]*\s)([^'\n]{12,})'"
 )
-_FROM_TO_PCT_RE = re.compile(
-    r"\b(?:с|от|from)\s+(\d+(?:[.,]\d+)?)\s*%?\s+(?:до|к|to)\s+(\d+(?:[.,]\d+)?)\s*%",
-    re.I | re.U,
+_RATE_TRANSITION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:с|от|from)\s+(\d+(?:[.,]\d+)?)\s*%?\s+(?:до|на|к|to)\s+(\d+(?:[.,]\d+)?)\s*%",
+        re.I | re.U,
+    ),
+    re.compile(
+        r"\b(?:было|раньше|до)\s+(\d+(?:[.,]\d+)?)\s*%[^.!?\n]{0,30}"
+        r"\b(?:стало|теперь|после)\s+(\d+(?:[.,]\d+)?)\s*%",
+        re.I | re.U,
+    ),
+    re.compile(
+        r"(\d+(?:[.,]\d+)?)\s*%\s*(?:->|→|=>)\s*(\d+(?:[.,]\d+)?)\s*%",
+        re.I | re.U,
+    ),
 )
 
 _RUSSIAN_WORD_NUMBER_RE = re.compile(
     r"\b("
-    r"(?:десят\w*|одиннадцат\w*|двенадцат\w*|тринадцат\w*|четырнадцат\w*|"
+    r"(?:двадцат\w*|тридцат\w*|сорок\w*|пятьдесят\w*|шестьдесят\w*|"
+    r"семьдесят\w*|восемьдесят\w*|девяност\w*)"
+    r"(?:\s+(?:один|одна|два|две|три|четыре|пять|шесть|семь|восемь|девять))?\s+процент\w*|"
+    r"(?:один|одна|два|две|три|четыре|пять|шесть|семь|восемь|девять|"
+    r"десят\w*|одиннадцат\w*|двенадцат\w*|тринадцат\w*|четырнадцат\w*|"
     r"пятнадцат\w*|шестнадцат\w*|семнадцат\w*|восемнадцат\w*|девятнадцат\w*|"
-    r"двадцат\w*|тридцат\w*|сорок\w*|пятьдесят\w*|шестьдесят\w*|"
-    r"семьдесят\w*|восемьдесят\w*|девяност\w*|сто|сотн\w*)\s+процент\w*|"
+    r"сто|сотн\w*)\s+процент\w*|"
     r"вдвое|втрое|вчетверо|"
-    r"в\s+(?:два|три|четыре|пять|шесть|семь|восемь|девять|десять)\s+раз\w*|"
+    r"в\s+(?:полтора|полторы|два\s+с\s+половиной|"
+    r"два|три|четыре|пять|шесть|семь|восемь|девять|десять)\s+раз\w*|"
     r"кажд\w+\s+(?:втор\w+|трет\w+|четв[её]рт\w+|пят\w+)\s+"
     r"(?:вопрос\w*|сообщени\w*|реплик\w*|участник\w*|ответ\w*)|"
-    r"половина\s+(?:сообщений|реплик|участников|ответов)|"
-    r"треть\s+(?:сообщений|реплик|участников|ответов)"
+    r"(?:половина|треть|четверть)\s+(?:сообщений|реплик|участников|ответов|вопросов)|"
+    r"две\s+трети|три\s+четверти"
     r")\b",
     re.I | re.U,
 )
@@ -83,10 +103,13 @@ _FORBIDDEN_OVERCLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "gated_composite_overclaim",
         re.compile(
             r"\b("
-            r"(?:сам\w+|наиболее|главн\w+)\s+"
+            r"(?:сам\w+|наиболее|главн\w+)\s+(?:[а-яёa-z]+\s+и\s+)?"
             r"(?:влиятельн\w*|токсичн\w*|токсик\w*|авторитет\w*|убедительн\w*|"
             r"убеждающ\w*|манипулятивн\w*)|"
-            r"(?:влиятельнее|токсичнее|убедительнее|авторитетнее)\s+(?:всех|остальных|других)|"
+            r"(?:влиятельнее|токсичнее|убедительнее|авторитетнее)\s+"
+            r"(?:всех|остальных|других|[а-яёa-z]{3,})|"
+            r"всех\s+(?:влиятельнее|токсичнее|убедительнее|авторитетнее)|"
+            r"лидер\w*\s+мнений|"
             r"(?:рейтинг|индекс|оценка)\s+(?:влиян\w*|токсичност\w*|токсик\w*|власт\w*|убежден\w*)|"
             r"most\s+(?:influential|toxic)|(?:influence|toxicity|persuasion)\s+score"
             r")\b",
@@ -99,10 +122,15 @@ _FORBIDDEN_OVERCLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"\b("
             r"это\s+доказывает,?\s+что\s+причина|причинно\s+вызвал\w*|"
             r"однозначно\s+стало\s+причиной|"
-            r"вызвал\w*\s+(?:спад|рост|снижен\w*|конфликт|уход)|"
+            r"вызвал\w*\s+(?:спад|рост|снижен\w*|конфликт|уход|падени\w*)|"
             r"вызван\w*\s+(?:уходом|действи\w*|поведени\w*)|"
             r"из-за\s+[а-яёa-z]+\s+.{0,40}\b(?:упал\w*|снизил\w*|вырос\w*|возрос\w*)|"
-            r"причиной\s+(?:спада|роста|конфликта|ухода|снижения)\s+стал\w*|"
+            r"(?:упал\w*|снизил\w*|вырос\w*|возрос\w*|спад\w*|падени\w*)\s+.{0,40}\b"
+            r"из-за\s+[а-яёa-z]+|"
+            r"стал[аои]?\s+причиной\s+(?:спада|роста|конфликта|ухода|снижения|падения)|"
+            r"причиной\s+(?:спада|роста|конфликта|ухода|снижения|падения)\s+стал\w*|"
+            r"по\s+вине\s+[а-яёa-z]+|"
+            r"прив[её]л\w*\s+к\s+(?:спаду|падени\w*|росту|снижени\w*|конфликт\w*|уходу)|"
             r"именно\s+(?:он\w*|она|они)\s+виноват\w*|"
             r"proves\s+that\s+.+?\s+caused|causal\s+proof"
             r")\b",
@@ -122,9 +150,13 @@ _AMBIGUITY_ACK_RE = re.compile(
     r"ambiguous|crosses\s+zero|bounds|интервал\w*)\b",
     re.I | re.U,
 )
+# Exact upward verb/noun forms — NEVER use loose `рос\w*` (matches Россия/Ростов) or
+# transitive `поднял\w*` (matches "подняла вопрос") (R3-6 fix!).
 _UPWARD_VERB_RE = re.compile(
     r"\b("
-    r"вырос\w*|возрос\w*|раст[её]т|рос\w*|увеличи\w*|повыси\w*|поднял\w*|прибави\w*|"
+    r"вырос\w*|возрос\w*|раст[её]т|рос|росла|росло|росли|"
+    r"увеличи\w*|увеличени\w*|повыси\w*|повышени\w*|"
+    r"поднял(?:ся|ась|ось|ись)|подскочи\w*|взлете\w*|прибави\w*|прирост\w*|"
     r"стал[аои]?\s+(?:заметно\s+|существенно\s+|значительно\s+)?выше|"
     r"rose|increased|grew|higher"
     r")\b",
@@ -132,15 +164,31 @@ _UPWARD_VERB_RE = re.compile(
 )
 _DOWNWARD_VERB_RE = re.compile(
     r"\b("
-    r"снизи\w*|упа\w*|уменьши\w*|сократи\w*|просел\w*|"
+    r"снизи\w*|снижени\w*|упа\w*|падени\w*|уменьши\w*|уменьшени\w*|"
+    r"сократи\w*|сокращени\w*|просел\w*|"
     r"стал[аои]?\s+(?:заметно\s+|существенно\s+|значительно\s+)?ниже|"
     r"dropped|decreased|fell|lower"
     r")\b",
     re.I | re.U,
 )
+_DENIED_DOWNWARD_RE = re.compile(
+    r"\bне\s+(?:снизи\w*|упа\w*|уменьши\w*|сократи\w*|просел\w*)\b",
+    re.I | re.U,
+)
+_DENIED_UPWARD_RE = re.compile(
+    r"\bне\s+(?:вырос\w*|возрос\w*|увеличи\w*|повыси\w*|подскочи\w*)\b",
+    re.I | re.U,
+)
 _NEGATED_CLAUSE_RE = re.compile(
     r"\b(?:а\s+)?не\s+(?:упа\w*|снизи\w*|уменьши\w*|сократи\w*|вырос\w*|возрос\w*|увеличи\w*)",
     re.I | re.U,
+)
+_CLAUSE_SPLIT_RE = re.compile(r",\s*(?:а|но|однако|при\s+этом)\s+", re.I | re.U)
+_CONCESSIVE_START_RE = re.compile(
+    r"^\s*(?:хотя|несмотря\s+на|при\s+том\s+что|даже\s+если)\b", re.I | re.U
+)
+_ANAPHORIC_START_RE = re.compile(
+    r"^\s*(?:это|он|она|его|её|та|тот|именно\s+это|речь\s+про)\b", re.I | re.U
 )
 _EXPLICIT_TWO_PARTY_REPLY_RE = re.compile(
     r"(->|→|ответил\w*|отвечает|адресован\w*|обратил\w*|replied\s+to)",
@@ -259,7 +307,7 @@ def _collect_allowed_numbers(
             if abs(fval).is_integer():
                 negative_magnitudes.add(str(int(abs(fval))))
 
-    if skeleton.trusted_numeric_values:
+    if skeleton.trusted_numeric_values is not None:
         for raw in skeleton.trusted_numeric_values:
             parsed = _normalize_number_token(raw)
             if parsed is not None:
@@ -460,16 +508,55 @@ def verify_draft_against_skeleton(
             else:
                 verified_aliases.append(alias)
 
+    # Build participant lookup tables once for both quote attribution and @M* speaker checks
+    all_participants = session_state.list_participants()
+    pid_to_name = {p.participant_id: p.display_name for p in all_participants}
+    token_to_pids: dict[str, set[str]] = {}
+    for p in all_participants:
+        for tok in re.findall(r"[а-яёa-z]{3,}", (p.display_name or "").casefold(), re.U):
+            for nf in _ru_normal_forms(tok):
+                token_to_pids.setdefault(nf, set()).add(p.participant_id)
+
+    def _extract_mentioned_pids(fragment: str) -> set[str]:
+        found: set[str] = set()
+        for pm in _ALIAS_RE.finditer(fragment):
+            if pm.group(1).startswith("P"):
+                pb = session_state.get_participant(f"@{pm.group(1)}")
+                if pb is not None:
+                    found.add(pb.participant_id)
+        f_low = fragment.casefold()
+        for p in all_participants:
+            dn = (p.display_name or "").strip().casefold()
+            if len(dn) >= 3 and dn in f_low:
+                found.add(p.participant_id)
+        for tok in re.findall(r"[а-яёa-z]{3,}", f_low, re.U):
+            for nf in _ru_normal_forms(tok):
+                pids = token_to_pids.get(nf)
+                if pids and len(pids) == 1:
+                    found.update(pids)
+        return found
+
     # 2. Verify verbatim quoted spans STRICTLY against archive excerpts (NEVER facts/queries!),
-    #    and mask VERIFIED quotes out of draft_for_numeric_checks so quoted numbers pass (R2-8!).
-    verified_quote_corpus = [
-        _normalize_for_quote_match(card.text) for card in skeleton.excerpts
-    ]
+    #    verify quote-level speaker attribution even without @M* aliases (R3-9!), and mask
+    #    VERIFIED quotes out of draft_unquoted so legitimate quoted numbers pass (R2-8!).
+    quote_sources: list[tuple[str, str | None, str]] = []
+    seen_q_src: set[tuple[str, str | None]] = set()
+    for card in skeleton.excerpts:
+        mb = session_state.get_message(card.alias)
+        sid = mb.sender_id if mb is not None else None
+        sname = mb.sender_name if mb is not None else card.sender_label
+        norm_src = _normalize_for_quote_match(card.text)
+        if norm_src and (norm_src, sid) not in seen_q_src:
+            seen_q_src.add((norm_src, sid))
+            quote_sources.append((norm_src, sid, sname))
     for alias in verified_aliases:
         if alias.startswith("@M"):
             mb = session_state.get_message(alias)
             if mb is not None:
-                verified_quote_corpus.append(_normalize_for_quote_match(mb.excerpt))
+                norm_src = _normalize_for_quote_match(mb.excerpt)
+                if norm_src and (norm_src, mb.sender_id) not in seen_q_src:
+                    seen_q_src.add((norm_src, mb.sender_id))
+                    quote_sources.append((norm_src, mb.sender_id, mb.sender_name))
 
     verified_quote_spans: list[tuple[int, int]] = []
     for qm in _QUOTED_SPAN_RE.finditer(clean_draft):
@@ -477,8 +564,70 @@ def verify_draft_against_skeleton(
         quote_norm = _normalize_for_quote_match(quote_raw)
         if not quote_norm:
             continue
-        if any(quote_norm in src for src in verified_quote_corpus):
+        matched_sources = [
+            (sid, sname) for src, sid, sname in quote_sources if quote_norm in src
+        ]
+        if matched_sources:
             verified_quote_spans.append((qm.start(), qm.end()))
+            # Check speaker attribution in the sentence surrounding this verbatim quote (R3-9!)
+            sent_start = max(
+                clean_draft.rfind("\n", 0, qm.start()),
+                clean_draft.rfind(".", 0, qm.start()),
+                clean_draft.rfind("!", 0, qm.start()),
+                clean_draft.rfind("?", 0, qm.start()),
+            )
+            sent_end_candidates = [
+                pos
+                for pos in (
+                    clean_draft.find("\n", qm.end()),
+                    clean_draft.find(".", qm.end()),
+                    clean_draft.find("!", qm.end()),
+                    clean_draft.find("?", qm.end()),
+                )
+                if pos != -1
+            ]
+            sent_end = min(sent_end_candidates) if sent_end_candidates else len(clean_draft)
+            surrounding = (
+                clean_draft[sent_start + 1 : qm.start()]
+                + " "
+                + clean_draft[qm.end() : sent_end]
+            )
+            q_pids = _extract_mentioned_pids(surrounding)
+            if q_pids:
+                matched_sids = {sid for sid, _sname in matched_sources}
+                if matched_sids == {None}:
+                    wrong_pid = next(iter(q_pids))
+                    wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
+                    mismatch = (
+                        "Verbatim quote comes from an unresolved sender (sender_id IS NULL), "
+                        f"but draft attributes it to '{wrong_name}'"
+                    )
+                    speaker_mismatches.append(mismatch)
+                    issues.append(
+                        VerificationIssue(
+                            code="unresolved_sender_misattributed",
+                            severity="error",
+                            detail=mismatch,
+                            witness=surrounding.strip()[:120],
+                        )
+                    )
+                elif not (q_pids & matched_sids):
+                    wrong_pid = next(iter(q_pids))
+                    wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
+                    actual_name = matched_sources[0][1]
+                    mismatch = (
+                        f"Verbatim quote attributed to '{wrong_name}', "
+                        f"actual sender: '{actual_name}'"
+                    )
+                    speaker_mismatches.append(mismatch)
+                    issues.append(
+                        VerificationIssue(
+                            code="speaker_attribution_mismatch",
+                            severity="error",
+                            detail=mismatch,
+                            witness=surrounding.strip()[:120],
+                        )
+                    )
         else:
             issues.append(
                 VerificationIssue(
@@ -516,43 +665,43 @@ def verify_draft_against_skeleton(
     # 4a. Verify all numbers/percentages against producer-only whitelist + sign polarity
     exact_allowed, negative_magnitudes = _collect_allowed_numbers(skeleton, session_state)
     for sentence in _SENTENCE_SPLIT_RE.split(draft_unquoted):
-        # Strip negated clauses ("а не упала") before testing upward/downward direction
         dir_probe = _NEGATED_CLAUSE_RE.sub(" ", sentence)
         has_upward = bool(_UPWARD_VERB_RE.search(dir_probe))
         has_downward = bool(_DOWNWARD_VERB_RE.search(dir_probe))
 
-        # Check explicit "с X% до Y%" rate-order reversal against observed_change_sign
+        # Check ALL explicit before->after percentage transition patterns (R3-2 fix!)
         if skeleton.observed_change_sign is not None:
-            for ft in _FROM_TO_PCT_RE.finditer(sentence):
-                p_from = _normalize_number_token(ft.group(1))
-                p_to = _normalize_number_token(ft.group(2))
-                if p_from and p_to:
-                    if skeleton.observed_change_sign < 0 and p_to[1] > p_from[1]:
-                        policy_violations.append("trend_direction_reversed")
-                        issues.append(
-                            VerificationIssue(
-                                code="trend_direction_reversed",
-                                severity="error",
-                                detail=(
-                                    "Draft reversed from->to rate order relative "
-                                    "to observed decline."
-                                ),
-                                witness=ft.group(0),
+            for trans_re in _RATE_TRANSITION_PATTERNS:
+                for ft in trans_re.finditer(sentence):
+                    p_from = _normalize_number_token(ft.group(1))
+                    p_to = _normalize_number_token(ft.group(2))
+                    if p_from and p_to:
+                        if skeleton.observed_change_sign < 0 and p_to[1] > p_from[1]:
+                            policy_violations.append("trend_direction_reversed")
+                            issues.append(
+                                VerificationIssue(
+                                    code="trend_direction_reversed",
+                                    severity="error",
+                                    detail=(
+                                        "Draft reversed before->after rate order relative "
+                                        "to observed decline."
+                                    ),
+                                    witness=ft.group(0),
+                                )
                             )
-                        )
-                    elif skeleton.observed_change_sign > 0 and p_to[1] < p_from[1]:
-                        policy_violations.append("trend_direction_reversed")
-                        issues.append(
-                            VerificationIssue(
-                                code="trend_direction_reversed",
-                                severity="error",
-                                detail=(
-                                    "Draft reversed from->to rate order relative "
-                                    "to observed rise."
-                                ),
-                                witness=ft.group(0),
+                        elif skeleton.observed_change_sign > 0 and p_to[1] < p_from[1]:
+                            policy_violations.append("trend_direction_reversed")
+                            issues.append(
+                                VerificationIssue(
+                                    code="trend_direction_reversed",
+                                    severity="error",
+                                    detail=(
+                                        "Draft reversed before->after rate order relative "
+                                        "to observed rise."
+                                    ),
+                                    witness=ft.group(0),
+                                )
                             )
-                        )
 
         for norm, fval, signed, _unit, witness in _extract_numbers_from_text(
             sentence, ignore_list_markers=True
@@ -610,95 +759,78 @@ def verify_draft_against_skeleton(
                 )
             )
 
-    # 5. Speaker-swap & unresolved-sender attribution check per sentence
-    all_participants = session_state.list_participants()
-    pid_to_name = {p.participant_id: p.display_name for p in all_participants}
-    token_to_pids: dict[str, set[str]] = {}
-    for p in all_participants:
-        for tok in re.findall(r"[а-яёa-z]{3,}", (p.display_name or "").casefold(), re.U):
-            for nf in _ru_normal_forms(tok):
-                token_to_pids.setdefault(nf, set()).add(p.participant_id)
-
+    # 5. Speaker-swap & unresolved-sender checks across ALL @M* aliases + anaphora (R3-9)
+    prev_sentence_pids: set[str] = set()
     for sentence in _SENTENCE_SPLIT_RE.split(draft_unquoted):
         m_aliases = [
             f"@{m.group(1)}"
             for m in _ALIAS_RE.finditer(sentence)
             if m.group(1).startswith("M")
         ]
-        if len(m_aliases) != 1:
-            continue
-        mb = session_state.get_message(m_aliases[0])
-        if mb is None:
-            continue
-
-        # Collect ALL participant IDs mentioned via @P* alias OR name/token in this sentence
-        p_aliases = [
-            f"@{m.group(1)}"
-            for m in _ALIAS_RE.finditer(sentence)
-            if m.group(1).startswith("P")
-        ]
-        mentioned_pids: set[str] = set()
-        for pa in p_aliases:
-            pb = session_state.get_participant(pa)
-            if pb is not None:
-                mentioned_pids.add(pb.participant_id)
-        s_low = sentence.casefold()
-        for p in all_participants:
-            dn = (p.display_name or "").strip().casefold()
-            if len(dn) >= 3 and dn in s_low:
-                mentioned_pids.add(p.participant_id)
-        for tok in re.findall(r"[а-яёa-z]{3,}", s_low, re.U):
-            for nf in _ru_normal_forms(tok):
-                pids = token_to_pids.get(nf)
-                if pids and len(pids) == 1:
-                    mentioned_pids.update(pids)
-
-        # Unresolved sender (sender_id IS NULL) MUST NEVER be attributed to any named participant!
-        if mb.sender_id is None and mentioned_pids:
-            wrong_pid = next(iter(mentioned_pids))
-            wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
-            mismatch = (
-                f"{m_aliases[0]} has unresolved sender (sender_id IS NULL), "
-                f"but draft attributes it to '{wrong_name}'"
-            )
-            speaker_mismatches.append(mismatch)
-            issues.append(
-                VerificationIssue(
-                    code="unresolved_sender_misattributed",
-                    severity="error",
-                    detail=mismatch,
-                    witness=sentence[:120],
-                )
-            )
-            continue
-
-        # Exempt two-party reply phrasing ONLY when the true sender is among those named!
+        mentioned_pids = _extract_mentioned_pids(sentence)
+        effective_pids = mentioned_pids
         if (
-            mb.sender_id is not None
-            and mb.sender_id in mentioned_pids
-            and len(mentioned_pids) >= 2
-            and _EXPLICIT_TWO_PARTY_REPLY_RE.search(sentence)
+            m_aliases
+            and not effective_pids
+            and prev_sentence_pids
+            and _ANAPHORIC_START_RE.match(sentence)
         ):
+            effective_pids = set(prev_sentence_pids)
+        prev_sentence_pids = set(mentioned_pids) if mentioned_pids else set()
+
+        if not m_aliases or not effective_pids:
             continue
 
-        if mb.sender_id is not None and mentioned_pids and mb.sender_id not in mentioned_pids:
-            wrong_pid = next(iter(mentioned_pids))
-            wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
-            mismatch = (
-                f"{m_aliases[0]} attributed to '{wrong_name}', "
-                f"actual sender: '{mb.sender_name}'"
-            )
-            speaker_mismatches.append(mismatch)
-            issues.append(
-                VerificationIssue(
-                    code="speaker_attribution_mismatch",
-                    severity="error",
-                    detail=mismatch,
-                    witness=sentence[:120],
-                )
-            )
+        for m_alias in m_aliases:
+            mb = session_state.get_message(m_alias)
+            if mb is None:
+                continue
 
-    # 6. Epistemic overclaim, trend reversal, and Manski ambiguity checks
+            # Unresolved sender (sender_id IS NULL) MUST NEVER be attributed to a named participant!
+            if mb.sender_id is None:
+                wrong_pid = next(iter(effective_pids))
+                wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
+                mismatch = (
+                    f"{m_alias} has unresolved sender (sender_id IS NULL), "
+                    f"but draft attributes it to '{wrong_name}'"
+                )
+                speaker_mismatches.append(mismatch)
+                issues.append(
+                    VerificationIssue(
+                        code="unresolved_sender_misattributed",
+                        severity="error",
+                        detail=mismatch,
+                        witness=sentence[:120],
+                    )
+                )
+                continue
+
+            # Exempt two-party reply phrasing ONLY when the true sender is among those named!
+            if (
+                mb.sender_id in effective_pids
+                and len(effective_pids) >= 2
+                and _EXPLICIT_TWO_PARTY_REPLY_RE.search(sentence)
+            ):
+                continue
+
+            if mb.sender_id not in effective_pids:
+                wrong_pid = next(iter(effective_pids))
+                wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
+                mismatch = (
+                    f"{m_alias} attributed to '{wrong_name}', "
+                    f"actual sender: '{mb.sender_name}'"
+                )
+                speaker_mismatches.append(mismatch)
+                issues.append(
+                    VerificationIssue(
+                        code="speaker_attribution_mismatch",
+                        severity="error",
+                        detail=mismatch,
+                        witness=sentence[:120],
+                    )
+                )
+
+    # 6. Epistemic overclaim, trend reversal (whole + clause + direct denial), and Manski checks
     for code, pattern in _FORBIDDEN_OVERCLAIM_PATTERNS:
         hit = pattern.search(draft_unquoted)
         if hit:
@@ -731,6 +863,36 @@ def verify_draft_against_skeleton(
         )
 
     if skeleton.observed_change_sign is not None:
+        has_ambig_ack = bool(_AMBIGUITY_ACK_RE.search(draft_unquoted))
+        if (
+            skeleton.observed_change_sign < 0
+            and _DENIED_DOWNWARD_RE.search(draft_unquoted)
+            and not has_ambig_ack
+        ):
+            policy_violations.append("trend_direction_reversed")
+            issues.append(
+                VerificationIssue(
+                    code="trend_direction_reversed",
+                    severity="error",
+                    detail="Draft directly denies an observed decline without uncertainty framing.",
+                    witness=draft_unquoted[:120],
+                )
+            )
+        elif (
+            skeleton.observed_change_sign > 0
+            and _DENIED_UPWARD_RE.search(draft_unquoted)
+            and not has_ambig_ack
+        ):
+            policy_violations.append("trend_direction_reversed")
+            issues.append(
+                VerificationIssue(
+                    code="trend_direction_reversed",
+                    severity="error",
+                    detail="Draft directly denies an observed rise without uncertainty framing.",
+                    witness=draft_unquoted[:120],
+                )
+            )
+
         dir_all = _NEGATED_CLAUSE_RE.sub(" ", draft_unquoted)
         up_all = bool(_UPWARD_VERB_RE.search(dir_all))
         down_all = bool(_DOWNWARD_VERB_RE.search(dir_all))
@@ -754,6 +916,38 @@ def verify_draft_against_skeleton(
                     witness=draft_unquoted[:120],
                 )
             )
+        else:
+            # Clause-level check catches "Доля ответов увеличилась, а число вопросов снизилось."
+            for sentence in _SENTENCE_SPLIT_RE.split(draft_unquoted):
+                clauses = _CLAUSE_SPLIT_RE.split(sentence)
+                if len(clauses) < 2:
+                    continue
+                primary = clauses[0]
+                if _CONCESSIVE_START_RE.match(primary):
+                    continue
+                p_clean = _NEGATED_CLAUSE_RE.sub(" ", primary)
+                p_up = bool(_UPWARD_VERB_RE.search(p_clean))
+                p_down = bool(_DOWNWARD_VERB_RE.search(p_clean))
+                if skeleton.observed_change_sign < 0 and p_up and not p_down:
+                    policy_violations.append("trend_direction_reversed")
+                    issues.append(
+                        VerificationIssue(
+                            code="trend_direction_reversed",
+                            severity="error",
+                            detail="Primary clause describes negative shift as upward growth.",
+                            witness=primary[:120],
+                        )
+                    )
+                elif skeleton.observed_change_sign > 0 and p_down and not p_up:
+                    policy_violations.append("trend_direction_reversed")
+                    issues.append(
+                        VerificationIssue(
+                            code="trend_direction_reversed",
+                            severity="error",
+                            detail="Primary clause describes positive shift as a decline.",
+                            witness=primary[:120],
+                        )
+                    )
 
     has_errors = any(issue.severity == "error" for issue in issues)
     appended_caveats: list[str] = []

@@ -828,6 +828,39 @@ class ObservatoryToolbox:
                     )
         return adapted
 
+    def _populate_trusted_numeric_values(self, skeleton: FactSkeleton) -> None:
+        """Freeze producer-only numeric whitelist on every emitted FactSkeleton (R3-5 fix!).
+
+        Strips all untrusted strings (queries, raw period inputs, display names, thread titles,
+        and quoted spans) once at emission time so verify_draft_against_skeleton NEVER scrapes
+        raw text or launders user/model arguments into verified statistics.
+        """
+        from .verifier import _extract_numbers_from_text, _strip_untrusted_text
+
+        extra_untrusted: set[str] = set(skeleton.untrusted_strings)
+        for p in self.state.list_participants():
+            if p.display_name and len(p.display_name.strip()) >= 2:
+                extra_untrusted.add(p.display_name.strip())
+                extra_untrusted.add(sanitize_inline_label(p.display_name, max_chars=48))
+                extra_untrusted.add(sanitize_inline_label(p.display_name, max_chars=40))
+        for th in self.state.list_threads():
+            if th.title and len(th.title.strip()) >= 2:
+                extra_untrusted.add(th.title.strip())
+                extra_untrusted.add(sanitize_inline_label(th.title, max_chars=50))
+        skeleton.untrusted_strings = extra_untrusted
+
+        trusted: set[str] = set(skeleton.trusted_numeric_values or set())
+        trusted.add("0")
+        for txt in [*skeleton.facts, skeleton.verified_summary_rail, *skeleton.limitations]:
+            scrubbed = _strip_untrusted_text(txt, skeleton, self.state)
+            for norm, _fval, _signed, _unit, _witness in _extract_numbers_from_text(
+                scrubbed, ignore_list_markers=False
+            ):
+                trusted.add(norm)
+        for extra_n in skeleton.extra_allowed_numbers:
+            trusted.add(extra_n)
+        skeleton.trusted_numeric_values = trusted
+
     def _pack_and_record(
         self,
         tool_name: str,
@@ -838,11 +871,19 @@ class ObservatoryToolbox:
         record_as_last_skeleton: bool = True,
     ) -> ToolExecutionResult:
         skeleton.next_steps = self._adapt_next_steps_for_profile(skeleton.next_steps)
+        self._populate_trusted_numeric_values(skeleton)
         if record_as_last_skeleton:
             self.state.bind_dossier(skeleton, is_analytical=True)
             self.last_skeleton = skeleton
-        elif tool_name != "read_and_check" or skeleton.epistemic_level == "L0_SOURCE":
-            self.state.bind_dossier(skeleton, is_analytical=False)
+        elif tool_name != "read_and_check" or skeleton.epistemic_level in (
+            "L0_SOURCE",
+            "L1_OBSERVATION",
+            "L2_MEASUREMENT",
+        ):
+            # Bind immutable @D* for explicit inspection without clobbering the latest
+            # analytical dossier (preserves observed_change_sign & Manski guards — R3-1!).
+            if skeleton.title != "Детерминированная проверка утверждения":
+                self.state.bind_dossier(skeleton, is_analytical=False)
         packed = pack_dossier(
             skeleton,
             budget_tokens=self.profile_config.default_budget_tokens,
@@ -2327,7 +2368,13 @@ class ObservatoryToolbox:
                 ],
                 verified_summary_rail=facts[1],
             )
-            return self._pack_and_record("read_and_check", skeleton, handle_id=tgt, data=units)
+            return self._pack_and_record(
+                "read_and_check",
+                skeleton,
+                handle_id=tgt,
+                data=units,
+                record_as_last_skeleton=False,
+            )
 
         if act == "triage_ambiguous":
             handle = self.state.get_handle(tgt)
@@ -2407,6 +2454,7 @@ class ObservatoryToolbox:
                 skeleton,
                 handle_id=handle.handle_id,
                 data={"unresolved_count": len(unresolved_aliases)},
+                record_as_last_skeleton=False,
             )
 
         if act == "check_claim":
@@ -2434,7 +2482,10 @@ class ObservatoryToolbox:
                 fallback_budget_tokens=self.profile_config.default_budget_tokens,
             )
             facts = [
-                f"Статус проверки: {'PASSED' if report.passed else 'FAILED'}.",
+                (
+                    f"Статус эвристического фильтра: {'PASSED' if report.passed else 'FAILED'} "
+                    "(лексическая проверка; авторитетный источник истины — карточка фактов)."
+                ),
                 f"Подтверждённые алиасы: {', '.join(report.verified_aliases) or 'нет'}.",
             ]
             if report.unverified_aliases:

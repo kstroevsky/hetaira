@@ -176,30 +176,38 @@ class HarnessAnswer:
 
 
 _WORD_COUNT_ALT = (
-    r"(?:\d+|полтора|полторы|полутора|один|одна|одну|два|две|двух|"
+    r"(?:\d+(?:[.,]\d+)?|полтора|полторы|полутора|один|одна|одну|два|две|двух|"
     r"три|трёх|трех|четыре|четырёх|четырех|пять|пяти|шесть|шести|"
-    r"семь|семи|восемь|восьми|девять|девяти|десять|десяти|двенадцать|двенадцати)"
+    r"семь|семи|восемь|восьми|девять|девяти|десять|десяти|"
+    r"двенадцать|двенадцати|пятнадцать|двадцать|тридцать|сорок|пятьдесят|сто)"
 )
 
 _TIME_EXTRACT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # 1. Explicit ISO ranges & dates/months
     re.compile(r"\b(20\d{2}-\d{2}(?:-\d{2})?\s*\.\.\s*20\d{2}-\d{2}(?:-\d{2})?)\b"),
     re.compile(r"\b(20\d{2}-\d{2}-\d{2}|20\d{2}-\d{2})\b"),
+    # 2. Explicit Russian month+year or season+year BEFORE relative durations (R3-4 fix!)
     re.compile(
-        r"\b((?:за\s+)?последн\w+\s+(?:полгод\w*|полмесяц\w*)|"
-        r"(?:за\s+)?(?:полгод\w*|полмесяц\w*))\b",
-        re.I | re.U,
-    ),
-    re.compile(
-        rf"\b((?:за\s+)?последн\w+\s+(?:{_WORD_COUNT_ALT}\s+)?"
-        r"(?:дн\w*|день|дня|дней|недел\w*|месяц\w*|квартал\w*|год\w*|лет)|"
-        rf"(?:за\s+)?{_WORD_COUNT_ALT}\s+"
-        r"(?:дн\w*|день|дня|дней|недел\w*|месяц\w*|квартал\w*|год\w*|лет))\b",
+        r"\b((?:январ|феврал|март|апрел|ма[йяе]|июн|июл|август|"
+        r"сентябр|октябр|ноябр|декабр)[а-яё]*\s+20\d{2})\b",
         re.I | re.U,
     ),
     re.compile(
         r"\b((?:весной|летом|осенью|зимой|весна|лето|осень|зима)\s+20\d{2})\b",
         re.I | re.U,
     ),
+    # 3. Anchored leading/trailing relative periods (keep "первые", skip bare "две недели")
+    re.compile(
+        r"\b((?:за\s+)?(?:последн\w+|перв\w+)\s+(?:пол\s*год\w*|пол\s*месяц\w*)|"
+        r"за\s+(?:пол\s*год\w*|пол\s*месяц\w*))\b",
+        re.I | re.U,
+    ),
+    re.compile(
+        rf"\b((?:за\s+)?(?:последн\w+|перв\w+)\s+(?:{_WORD_COUNT_ALT}\s+)?"
+        r"(?:дн\w*|день|дня|дней|недел\w*|месяц\w*|квартал\w*|год\w*|лет))\b",
+        re.I | re.U,
+    ),
+    # 4. Calendar shortcuts & standalone year
     re.compile(
         r"\b(в\s+этом\s+году|в\s+прошлом\s+году|первая\s+половина|вторая\s+половина)\b",
         re.I | re.U,
@@ -605,11 +613,13 @@ class Sub9BHarness:
             )
             last_report = report
             if report.passed:
-                # Split-rendering for tiny models: honest best-effort gate label + Fact Card
+                # Split-rendering for tiny models: honest unverified draft label (NO "проверен"!)
+                # with the deterministic Fact Card explicitly marked as sole source of truth.
                 if self.toolbox.profile_config.split_render_fact_card:
                     final = (
-                        "## Краткий вывод (проверен эвристическим гейтом; "
-                        "источник истины — карточка фактов ниже)\n"
+                        "## Черновой пересказ локальной модели "
+                        "(эвристический лексический фильтр пройден; НЕ семантическая проверка — "
+                        "авторитетный источник истины в карточке фактов ниже)\n"
                         f"{report.safe_output}\n\n{tool_res.text}"
                     )
                 else:

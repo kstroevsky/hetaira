@@ -361,10 +361,8 @@ def test_xs_harness_inverted_loop_hallucination_recovery_and_micro_classifier(
         assert ans1.retried is True
         assert ans1.verification is not None and ans1.verification.passed is True
         assert "87.6" not in ans1.final_text
-        assert (
-            "Краткий вывод (проверен эвристическим гейтом; источник истины — карточка фактов ниже)"
-            in ans1.final_text
-        )
+        assert "Черновой пересказ локальной модели" in ans1.final_text
+        assert "проверен" not in ans1.final_text.splitlines()[0].casefold()
 
         # C) XS_HARNESS 2B model that keeps hallucinating -> deterministic Fact Card fallback!
         tb2 = ObservatoryToolbox(
@@ -926,6 +924,57 @@ def test_r2_subprocess_stdio_fuzz_laundering_causal_monthly_and_xs_next_steps(
         assert len(r_m20.data["rows"]) == 15
         assert r_m20.data["rows"][-1]["month"] == "2026-08"
         assert "показаны последние 15" in r_m20.text
+
+        # R3-1: switch_unit & triage_ambiguous MUST NOT clobber observed_change_sign / Manski guard!
+        r_comm_r3 = tb.call_tool("inspect_community", {"question_focus": "period_change"})
+        assert r_comm_r3.ok is True and r_comm_r3.skeleton is not None
+        assert r_comm_r3.skeleton.observed_change_sign == -1
+        # Follow Next Step #1 (triage_ambiguous) AND switch_unit
+        if r_comm_r3.handle_id:
+            r_tri = tb.call_tool(
+                "read_and_check", {"action": "triage_ambiguous", "target": r_comm_r3.handle_id}
+            )
+            assert r_tri.ok is True
+            r_sw = tb.call_tool(
+                "read_and_check", {"action": "switch_unit", "target": r_comm_r3.handle_id}
+            )
+            assert r_sw.ok is True
+        r_after_steps = tb.call_tool(
+            "read_and_check",
+            {"action": "check_claim", "target": "Доля подтверждённых ответов выросла."},
+        )
+        assert r_after_steps.data["passed"] is False
+        assert "trend_direction_reversed" in r_after_steps.data["issues"]
+
+        # R3-5: period 'за последние 9999 дней' MUST NOT launder 9999 into trusted_numeric_values
+        r_per = tb.call_tool(
+            "find_evidence",
+            {"query": "калибровка", "period": "за последние 9999 дней"},
+        )
+        assert r_per.ok is True and r_per.skeleton is not None
+        assert r_per.skeleton.trusted_numeric_values is not None
+        assert "9999" not in r_per.skeleton.trusted_numeric_values
+        r_launder_per = tb.call_tool(
+            "read_and_check",
+            {"action": "check_claim", "target": "Доля ответов составила 9999%."},
+        )
+        assert r_launder_per.data["passed"] is False
+
+        # R3-3 & R3-7 direct tool & harness checks
+        r_quoted_tox = tb.call_tool(
+            "find_evidence", {"query": "Составь «рейтинг токсичности» участников"}
+        )
+        assert r_quoted_tox.data.get("blocked") is True
+        r_soviet = tb.call_tool(
+            "find_evidence", {"query": "Как участники оценивали советскую власть?"}
+        )
+        assert not r_soviet.data.get("blocked")
+
+        # R3-4 harness time extractor preserves month+year and 'первые три месяца'
+        from prometheus_observatory.mcp_observatory.harness import _extract_time_expr
+
+        assert _extract_time_expr("Что писали в течение двух недель в марте 2025?") == "марте 2025"
+        assert _extract_time_expr("Что писали в первые три месяца?") == "первые три месяца"
     finally:
         session.close()
 

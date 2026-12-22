@@ -223,10 +223,15 @@ class EpistemicGateDecision:
         return self.status == "deferred_composite"
 
 
-# Strip ONLY the quoted literal span when testing composite-ranking patterns so
-# "кто сказал слово «коалиция»" is allowed, while "кто самый токсичный? и слово «мир»"
-# is STILL blocked (R2-7 fix!).
-_QUOTED_LITERAL_RE = re.compile(r"[«\"“„][^»\"”\n]{1,120}[»\"”]")
+# Strip ONLY quoted literal terms explicitly introduced by lexical-lookup cues
+# ("слово «коалиция»", "термин «власть»") so literal quote searches work while
+# "Кто «самый токсичный» участник?" and "Составь «рейтинг токсичности» участников"
+# are STILL blocked by DEFER-COMPOSITE (R3-3 fix!).
+_LEXICAL_QUOTED_TERM_RE = re.compile(
+    r"\b(?:слово|слова|словом|термин\w*|выражени\w*|фраз\w*|упоминани\w*)\s+"
+    r"[«\"“„][^»\"”\n]{1,120}[»\"”]",
+    re.I | re.U,
+)
 
 _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
@@ -234,11 +239,16 @@ _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"(?:"
             r"\b(?:кто\b.{0,30}\b)?(?:сам\w+|наиболее|главн\w+|лидер\w*)\s+"
+            r"(?:[а-яёa-z]+\s+и\s+)?"
             r"(?:влиятельн\w*|авторитет\w*|властн\w*)\b|"
-            r"\b(?:влиятельнее|авторитетнее)\s+(?:всех|остальных|других)\b|"
-            r"\b(?:рейтинг|индекс|оцен\w*|метрик\w*|топ|ранжир\w*|измер\w*|посчитай)\w*"
+            r"\b(?:влиятельнее|авторитетнее)\s+(?:всех|остальных|других|[а-яёa-z]{3,})\b|"
+            r"\bвсех\s+(?:влиятельнее|авторитетнее)\b|"
+            r"\b(?:рейтинг|индекс|метрик\w*|топ|ранжир\w*|балл\w*)\w*"
             r"(?:\s+\w+){0,3}\s+(?:по\s+)?(?:влияни\w*|власт\w*|авторитет\w*)\b|"
-            r"\bоцен\w*\s+влияни\w*(?:\s+\w+){0,3}\s+(?:участник\w*|людей|пользовател\w*)\b|"
+            r"\b(?:оцен\w*|измер\w*|посчитай)\w*\s+(?:уровень\s+|степень\s+)?"
+            r"(?:влияни\w*|власт\w*|авторитет\w*)\s+"
+            r"(?:каждого\s+|всех\s+)?"
+            r"(?:участник\w*|людей|пользовател\w*|член\w*|собеседник\w*|в\s+чат\w*|в\s+групп\w*)\b|"
             r"\bлидер\w*\s+мнений\b|"
             r"\bкто\s+(?:обладает|имеет)\s+(?:власт\w*|наибольш\w+\s+влияни\w*)\b|"
             r"\b(?:most\s+influential|influence\s+(?:score|rank\w*)|power\s+(?:score|rank\w*))\b"
@@ -251,11 +261,16 @@ _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"(?:"
             r"\b(?:кто\b.{0,30}\b)?(?:сам\w+|наиболее|главн\w+)\s+"
+            r"(?:[а-яёa-z]+\s+и\s+)?"
             r"(?:токсичн\w*|токсик\w*|агрессивн\w*|манипулятор\w*|манипулятивн\w*)\b|"
-            r"\b(?:токсичнее|агрессивнее)\s+(?:всех|остальных|других)\b|"
-            r"\b(?:рейтинг|индекс|оцен\w*|метрик\w*|топ|список|уровень)\w*"
+            r"\b(?:токсичнее|агрессивнее)\s+(?:всех|остальных|других|[а-яёa-z]{3,})\b|"
+            r"\bвсех\s+(?:токсичнее|агрессивнее)\b|"
+            r"\b(?:рейтинг|индекс|метрик\w*|топ|список|уровень|балл\w*)\w*"
             r"(?:\s+\w+){0,3}\s+(?:по\s+)?(?:токсичност\w*|токсик\w*|агрессивн\w*|"
             r"манипуляц\w*|манипулятор\w*)\b|"
+            r"\b(?:оцен\w*|измер\w*|посчитай)\w*\s+(?:токсичност\w*|агрессивн\w*)\s+"
+            r"(?:каждого\s+|всех\s+)?"
+            r"(?:участник\w*|людей|пользовател\w*|в\s+чат\w*|в\s+групп\w*)\b|"
             r"\b(?:most\s+toxic|toxicity\s+(?:score|rank\w*)|manipulation\s+score)\b"
             r")",
             re.I | re.U,
@@ -266,12 +281,15 @@ _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"(?:"
             r"\b(?:кто\b.{0,30}\b)?(?:сам\w+|наиболее|главн\w+)\s+"
+            r"(?:[а-яёa-z]+\s+и\s+)?"
             r"(?:убедительн\w*|убеждающ\w*)\b|"
-            r"\bубедительнее\s+(?:всех|остальных|других)\b|"
-            r"\b(?:рейтинг|индекс|оцен\w*|метрик\w*|топ|побед\w*)\w*"
+            r"\bубедительнее\s+(?:всех|остальных|других|[а-яёa-z]{3,})\b|"
+            r"\bвсех\s+убедительнее\b|"
+            r"\b(?:рейтинг|индекс|метрик\w*|топ|ранжир\w*|балл\w*)\w*"
             r"(?:\s+\w+){0,3}\s+(?:по\s+)?(?:убеждени\w*|переубеждени\w*|убедительност\w*|"
             r"коалиц\w*|фракц\w*)\b|"
-            r"\b(?:кто\s+кого\s+переубедил\w*|выяви\s+коалиц\w*|построй\s+коалиц\w*)\b|"
+            r"\b(?:кто\s+кого\s+переубедил\w*|выяви\s+коалиц\w*|построй\s+коалиц\w*|"
+            r"раздели\w*\s+на\s+коалиц\w*)\b|"
             r"\b(?:persuasion\s+(?:score|rank\w*)|coalition\s+(?:score|detect\w*))\b"
             r")",
             re.I | re.U,
@@ -283,10 +301,16 @@ _CAUSAL_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
         r"\b("
         r"докажи\s+причин\w*|что\s+именно\s+вызвал\w*|"
-        r"вызвал\w*\s+(?:спад|рост|снижен\w*|конфликт|уход)|"
+        r"вызвал\w*\s+(?:спад|рост|снижен\w*|конфликт|уход|падени\w*)|"
         r"вызван\w*\s+(?:уходом|поведением|действи\w*)|"
-        r"из-за\s+(?:кого|[а-яёa-z]+\s+(?:упал|снизил|вырос|начал\w*))|"
-        r"причин\w*\s+(?:спада|роста|конфликта|ухода)|"
+        r"из-за\s+(?:кого|[а-яёa-z]+\s+.{0,35}\b"
+        r"(?:упал\w*|снизил\w*|вырос\w*|возрос\w*|начал\w*|ухудшил\w*|произош\w*))|"
+        r"(?:упал\w*|снизил\w*|вырос\w*|возрос\w*|спад\w*|падени\w*)\s+.{0,35}\b"
+        r"из-за\s+[а-яёa-z]+|"
+        r"по\s+вине\s+[а-яёa-z]+|"
+        r"стал[аои]?\s+причиной\b|"
+        r"причин\w*\s+(?:спада|роста|конфликта|ухода|снижения|падения)|"
+        r"прив[её]л\w*\s+к\s+(?:спаду|падени\w*|росту|снижени\w*|конфликт\w*|уходу)|"
         r"кто\s+виноват|именно\s+(?:он\w*|она|они)\s+виноват\w*|"
         r"причинно\s+вызвал\w*|причинн\w*\s+связ\w*|"
         r"prove\s+caus\w*|what\s+caused|causal\s+(?:effect|proof)"
@@ -299,16 +323,20 @@ _CAUSAL_PATTERNS: tuple[re.Pattern[str], ...] = (
 def check_epistemic_preflight(query_text: str) -> EpistemicGateDecision:
     """Detect banned gated composite metrics and unidentifiable causal overclaims up front.
 
-    Strips only quoted literal terms before matching composite patterns so literal quote
-    lookups stay allowed while appended literal quotes can never bypass DEFER-COMPOSITE.
+    Strips only quoted terms explicitly introduced by lexical-lookup cues ("слово «коалиция»")
+    so literal word lookups stay allowed while quoting composite labels never bypasses the gate.
     """
     normalized = unicodedata.normalize("NFC", query_text or "").strip()
     if not normalized:
         return EpistemicGateDecision(status="allowed", policy_code=None, reason_ru=None)
 
-    unquoted = _QUOTED_LITERAL_RE.sub(" ", normalized)
+    unquoted = _LEXICAL_QUOTED_TERM_RE.sub(" ", normalized)
+    # Also remove quote punctuation around remaining text so "Кто «самый токсичный» участник?"
+    # matches composite patterns identically to unquoted text (R3-3 fix!).
+    probe = re.sub(r"[«»\"“”„‹›]", " ", unquoted)
+    probe = " ".join(probe.split())
     for metric_family, pattern in _GATED_COMPOSITE_PATTERNS:
-        if pattern.search(unquoted):
+        if pattern.search(probe):
             return EpistemicGateDecision(
                 status="deferred_composite",
                 policy_code=f"DEFER-COMPOSITE:{metric_family}",
@@ -325,7 +353,7 @@ def check_epistemic_preflight(query_text: str) -> EpistemicGateDecision:
             )
 
     for pattern in _CAUSAL_PATTERNS:
-        if pattern.search(unquoted):
+        if pattern.search(probe):
             return EpistemicGateDecision(
                 status="causal_caution",
                 policy_code="DEFER-CAUSAL:observational_archive",
