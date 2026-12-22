@@ -2136,9 +2136,14 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
                     "«{q}»\n— _И. Петров_",
                     "«{q}»\n— И.\u00a0Петров",
                     "«{q}»\n— И.\u202fПетров",
+                    "«{q}»\n— И.\u2009Петров",
+                    "«{q}»\n— И.\u2007Петров",
                     "«{q}»\n— И.Петров",
                 ),
             ),
+            ("И.Петров", ("«{q}»\n— И. Петров", "«{q}» — И.\u2009Петров")),
+            ("J.R. Weiss", ("«{q}»\n— J. R. Weiss", "«{q}» — J.R.Weiss")),
+            ("Dr.Who", ("«{q}»\n— Dr. Who", "«{q}»\n— Dr.\u00a0Who")),
             (
                 "J. Weiss",
                 (
@@ -2146,6 +2151,7 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
                     "«{q}» — J. Weiss",
                     "«{q}»\n(_J. Weiss_)",
                     "«{q}»\n(J.\u00a0Weiss)",
+                    "«{q}»\n— J.\u2009Weiss",
                     "«{q}»\n— J.  Weiss",
                 ),
             ),
@@ -2274,7 +2280,9 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
                     form.format(q=m_other_s.excerpt), sk_true, r30_st, session=None
                 )
                 assert rep_ok.passed is True, (r30_name, form, rep_ok.issues)
-            # Ensure a sentence ending in 'Дима К.' before an unresolved quote does NOT leak!
+            # Ensure a sentence ending in 'Дима К.' before an unresolved quote does NOT leak,
+            # and decorated trailing-period names MUST preserve sentence breaks on BOTH sides
+            # so a following true-sender mention cannot mask a misattribution (R32-1)!
             if r30_name == "Дима К.":
                 rep_no_leak = verify_draft_against_skeleton(
                     f"Об этом спросил Дима К. Неизвестный написал: «{m_unres_s.excerpt}»",
@@ -2290,6 +2298,29 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
                     session=None,
                 )
                 assert rep_next_sent.passed is True, rep_next_sent.issues
+                for dec_dk in (
+                    "_Дима К._",
+                    "*Дима К.*",
+                    "**Дима К.**",
+                    "(Дима К.)",
+                    "[Дима К.]",
+                    "`Дима К.`",
+                    "Дима К. 🙂",
+                ):
+                    rep_r32_r = verify_draft_against_skeleton(
+                        f"«{m_anna_s.excerpt}» — {dec_dk} Анна с этим согласна.",
+                        sk_wrong,
+                        r30_st,
+                        session=None,
+                    )
+                    assert rep_r32_r.passed is False, f"Expected R32-1 right FAIL: {dec_dk}"
+                    rep_r32_l = verify_draft_against_skeleton(
+                        f"Вчера писал {dec_dk} Анна: «{m_other_s.excerpt}»",
+                        sk_true,
+                        r30_st,
+                        session=None,
+                    )
+                    assert rep_r32_l.passed is False, f"Expected R32-1 left FAIL: {dec_dk}"
 
         # R25-3 & R25-5 & R26-3: Step 4a Markdown split & emphasized Manski/trend-denial guards!
         r25_num_skel = FactSkeleton(
