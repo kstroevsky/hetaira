@@ -42,6 +42,11 @@ type GroupPortraitPanelProps = {
   onPinEvidence?: (item: EvidenceBasketItem) => void
 }
 
+function fmtInt(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '—'
+  return value.toLocaleString('ru-RU')
+}
+
 function fmtPct(value: number | null | undefined): string {
   if (value === null || value === undefined) return '—'
   return `${(value * 100).toFixed(1)}%`
@@ -192,26 +197,26 @@ export function GroupPortraitPanel({
         <>
           <div className="portrait-coverage-strip" role="region" aria-label="Покрытие снимка">
             <span>
-              Сообщений: <strong>{coverage.total_messages}</strong> (установленных авторов:{' '}
-              {coverage.resolved_sender_messages})
+              Сообщений: <strong>{fmtInt(coverage.total_messages)}</strong> (установленных авторов:{' '}
+              {fmtInt(coverage.resolved_sender_messages)})
             </span>
             <span>
-              Участников в снимке: <strong>{coverage.resolved_participants_count}</strong>
+              Участников в снимке: <strong>{fmtInt(coverage.resolved_participants_count)}</strong>
             </span>
             <span>
-              Явных ответов: <strong>{coverage.explicit_replies_in_snapshot}</strong>
+              Явных ответов: <strong>{fmtInt(coverage.explicit_replies_in_snapshot)}</strong>
             </span>
             <span>
-              Ненайденных целей ответа: <strong>{coverage.missing_reply_targets_count}</strong>
+              Ненайденных целей ответа: <strong>{fmtInt(coverage.missing_reply_targets_count)}</strong>
             </span>
             <span>
               Цензурировано на хвосте ({coverage.censor_window_hours}ч):{' '}
-              <strong>{coverage.right_censored_messages_count}</strong>
+              <strong>{fmtInt(coverage.right_censored_messages_count)}</strong>
             </span>
             {coverage.unresolved_sender_messages > 0 ? (
               <span className="portrait-warn-badge">
                 <AlertTriangle aria-hidden="true" size={14} /> Без установленного автора:{' '}
-                {coverage.unresolved_sender_messages} (исключены из персональных таблиц)
+                {fmtInt(coverage.unresolved_sender_messages)} (исключены из персональных таблиц)
               </span>
             ) : null}
           </div>
@@ -366,8 +371,7 @@ export function GroupPortraitPanel({
                 <div key={w.opening_turn.message_id} className="portrait-turn-snippet">
                   <div className="portrait-turn-meta">
                     <strong>{w.participant_name}</strong>
-                    <span>откликов: {w.replies_count}</span>
-                    <span className="atlas-pill">в границах снимка</span>
+                    <span className="atlas-pill">откликов: {w.replies_count}</span>
                   </div>
                   <p>{w.opening_turn.excerpt}</p>
                   <div className="portrait-turn-actions">
@@ -476,10 +480,10 @@ export function GroupPortraitPanel({
                 <thead>
                   <tr>
                     <th>Участник</th>
-                    <th>Сообщ.</th>
-                    <th>Вопр.</th>
-                    <th>Исх. / Вх. ответы</th>
-                    <th>Доля отклика</th>
+                    <th className="num-cell">Сообщ.</th>
+                    <th className="num-cell">Вопр.</th>
+                    <th className="num-cell">Исх. / Вх. ответы</th>
+                    <th className="num-cell">Доля отклика</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -488,7 +492,7 @@ export function GroupPortraitPanel({
                       <td>
                         <button
                           type="button"
-                          className="link-inline"
+                          className="table-name-link"
                           onClick={() =>
                             onNavigatePlacement('participant', row.participant_id, lens)
                           }
@@ -496,12 +500,12 @@ export function GroupPortraitPanel({
                           {row.display_name}
                         </button>
                       </td>
-                      <td>{row.messages_sent}</td>
-                      <td>{row.questions_asked}</td>
-                      <td>
-                        {row.replies_sent} / {row.replies_received}
+                      <td className="num-cell">{fmtInt(row.messages_sent)}</td>
+                      <td className="num-cell">{fmtInt(row.questions_asked)}</td>
+                      <td className="num-cell">
+                        {fmtInt(row.replies_sent)} / {fmtInt(row.replies_received)}
                       </td>
-                      <td>
+                      <td className="num-cell">
                         {fmtPct(row.incoming_reply_rate_confirmed)}
                         {row.unresolved_outcome_messages > 0
                           ? ` .. ${fmtPct(row.incoming_reply_rate_upper_bound)}`

@@ -110,9 +110,11 @@ export function ScopeBar({
               </select>
             </label>
           ) : (
-            <span>
-              Снимок {displaySnapId.slice(0, 8)}
-              {displayManifest ? ` · manifest ${displayManifest.slice(0, 12)}…` : ''}
+            <span className="scope-snapshot-chip" title={displayManifest ? `manifest ${displayManifest}` : undefined}>
+              <span className="scope-snapshot-id">Снимок {displaySnapId.slice(0, 8)}</span>
+              {displayManifest ? (
+                <span className="scope-manifest-hint"> · manifest {displayManifest.slice(0, 12)}…</span>
+              ) : null}
             </span>
           )}
           {isHistoricalSnapshot ? (

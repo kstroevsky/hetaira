@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { ExternalLink, Handshake, Scale, Users } from 'lucide-react'
+import { ExternalLink, Handshake, Scale, Search, Users, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
 
 import { fetchRelationshipPairAtlas, fetchRelationshipPairs } from '../api/client'
@@ -79,6 +79,7 @@ export function RelationshipAtlasView({
   basketItems = [],
   onRemoveBasketItems,
 }: RelationshipAtlasViewProps) {
+  const [pairFilter, setPairFilter] = useState('')
   const [manualDraft, setManualDraft] = useState<{ corpusId: string; a: string; b: string }>({
     corpusId,
     a: '',
@@ -92,6 +93,15 @@ export function RelationshipAtlasView({
   })
 
   const pairs = useMemo(() => listQuery.data?.pairs ?? [], [listQuery.data?.pairs])
+  const filteredPairs = useMemo(() => {
+    const q = pairFilter.trim().toLowerCase()
+    if (!q) return pairs
+    return pairs.filter(
+      (pair) =>
+        pair.participant_a.display_name.toLowerCase().includes(q) ||
+        pair.participant_b.display_name.toLowerCase().includes(q),
+    )
+  }, [pairs, pairFilter])
   const participants = useMemo(
     () => listQuery.data?.participants ?? [],
     [listQuery.data?.participants],
@@ -214,7 +224,7 @@ export function RelationshipAtlasView({
             </select>
             <button
               type="button"
-              className="evidence-jump-btn"
+              className="primary-btn manual-pair-submit"
               disabled={!manualA || !manualB || manualA === manualB}
               onClick={() => {
                 if (!manualA || !manualB || manualA === manualB) return
@@ -227,18 +237,43 @@ export function RelationshipAtlasView({
           </div>
         ) : null}
 
+        {pairs.length > 8 ? (
+          <div className="sidebar-filter-box">
+            <Search aria-hidden="true" size={14} />
+            <input
+              type="search"
+              aria-label="Фильтр пар"
+              placeholder="Поиск пары…"
+              value={pairFilter}
+              onChange={(e) => setPairFilter(e.target.value)}
+            />
+            {pairFilter ? (
+              <button
+                type="button"
+                className="plain-icon"
+                aria-label="Очистить фильтр пар"
+                onClick={() => setPairFilter('')}
+              >
+                <X aria-hidden="true" size={13} />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
         {pairs.length === 0 && !listQuery.isLoading && !listQuery.isError ? (
           <p className="muted-note">
             В выбранном снимке пока нет активных направленных пар. Выберите двух участников выше
             или загрузите переписку.
           </p>
+        ) : filteredPairs.length === 0 ? (
+          <p className="muted-note">Пары по запросу «{pairFilter}» не найдены.</p>
         ) : (
           <div
             className="participant-selector-list"
             role="listbox"
             aria-label="Выбор пары участников"
           >
-            {pairs.map((pair) => (
+            {filteredPairs.map((pair) => (
               <button
                 key={pair.pair_key}
                 type="button"
@@ -538,20 +573,22 @@ export function RelationshipAtlasView({
                         </span>
                       </div>
                       <p className="atlas-episode-excerpt">«{tr.excerpt}»</p>
-                      <button
-                        type="button"
-                        className="evidence-jump-btn"
-                        onClick={() =>
-                          onOpenSourceAnchor({
-                            corpusId: tr.source_anchor.corpus_id,
-                            snapshotId: tr.source_anchor.snapshot_id,
-                            messageId: tr.source_anchor.message_id,
-                            revisionId: tr.source_anchor.revision_id,
-                          })
-                        }
-                      >
-                        <ExternalLink aria-hidden="true" size={13} /> Открыть эпизод в контексте
-                      </button>
+                      <div className="atlas-episode-actions">
+                        <button
+                          type="button"
+                          className="evidence-jump-btn"
+                          onClick={() =>
+                            onOpenSourceAnchor({
+                              corpusId: tr.source_anchor.corpus_id,
+                              snapshotId: tr.source_anchor.snapshot_id,
+                              messageId: tr.source_anchor.message_id,
+                              revisionId: tr.source_anchor.revision_id,
+                            })
+                          }
+                        >
+                          <ExternalLink aria-hidden="true" size={13} /> Открыть эпизод в контексте
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>

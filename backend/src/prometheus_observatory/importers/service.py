@@ -488,8 +488,27 @@ class ImportService:
         if external_id is None:
             return None, False
         identity_key = external_id or display_name
+        placeholder_names_cf = {
+            "deleted account",
+            "удаленный аккаунт",
+            "удалённый аккаунт",
+            "системное сообщение",
+            "неизвестный отправитель",
+            "unknown sender",
+            "",
+        }
+        cleaned_name = (display_name or "").strip()
+        is_placeholder = cleaned_name.casefold() in placeholder_names_cf
+        distinct_placeholder = (
+            f"Удалённый аккаунт · {hashlib.sha256(identity_key.encode('utf-8')).hexdigest()[:4]}"
+        )
+        effective_display_name = distinct_placeholder if is_placeholder else cleaned_name
+
         if identity_key in cache:
-            return cache[identity_key], False
+            cached = cache[identity_key]
+            if not is_placeholder and cached.display_name.startswith("Удалённый аккаунт · "):
+                cached.display_name = effective_display_name
+            return cached, False
         identity = self.session.scalar(
             select(ParticipantIdentity).where(
                 ParticipantIdentity.corpus_id == corpus.id,
@@ -502,13 +521,16 @@ class ImportService:
             participant = self.session.get(Participant, identity.participant_id)
             if participant is None:
                 raise RuntimeError("participant identity points to a missing participant")
+            if not is_placeholder and participant.display_name.startswith("Удалённый аккаунт · "):
+                participant.display_name = effective_display_name
+                identity.display_name = effective_display_name
             cache[identity_key] = participant
             return participant, False
         participant_sequence[0] += 1
         participant = Participant(
             id=new_id(),
             corpus_id=corpus.id,
-            display_name=display_name,
+            display_name=effective_display_name,
             pseudonym=f"Участник {participant_sequence[0]}",
         )
         self.session.add(participant)
@@ -520,7 +542,7 @@ class ImportService:
                 platform=platform,
                 source_namespace=source_namespace,
                 external_id=identity_key,
-                display_name=display_name,
+                display_name=effective_display_name,
             )
         )
         cache[identity_key] = participant

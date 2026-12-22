@@ -54,7 +54,7 @@ class TelegramHTMLParser:
         )
 
     def iter_messages(self, path: Path) -> Iterator[NormalizedMessage]:
-        source_directory = self._source_identity_directory(path)
+        source_directory, tswift_packed = self._scan_export_identity_context(path)
         last_sender_name = "Системное сообщение"
         last_sender_id: str | None = None
         last_sender_source_name = "Системное сообщение"
@@ -126,6 +126,7 @@ class TelegramHTMLParser:
                         photo_sources,
                         profile_links,
                         source_directory,
+                        tswift_packed=tswift_packed,
                     )
                     last_sender_name = last_sender_source_name
                     last_sender_run_id = (
@@ -237,16 +238,42 @@ class TelegramHTMLParser:
             return None
 
     @staticmethod
+    def _decode_author_photo_id(raw_digits: str, *, tswift_packed: bool) -> str:
+        """Decode Telegram HTML author_<N> avatar IDs, including TelegramSwift 64-bit PeerIds.
+
+        Telegram for macOS (`TelegramSwift`) writes `PeerId._internalGetInt64Value()` into
+        `photos/author_<N>.jpg`, packing the 3-bit namespace (`0=user`, `1=chat`, `2=channel`)
+        in bits 32..34 and user-ID bits >= 2^32 in bits 35+. Unpacking aligns HTML identities
+        1:1 with Telegram Desktop JSON `from_id` values (`user<id>` / `channel<id>`).
+        """
+        raw = int(raw_digits)
+        high_bits = raw >> 35
+        namespace = (raw >> 32) & 0x7
+        low32 = raw & 0xFFFFFFFF
+        if high_bits >= 1 or (tswift_packed and namespace in {1, 2}):
+            bare = (high_bits << 32) | low32
+            prefix = {0: "user", 1: "chat", 2: "channel"}.get(namespace, "user")
+            return f"{prefix}{bare}"
+        return f"user{raw}"
+
+    @staticmethod
     def _sender_identity(
         name: str,
         photo_sources: list[str],
         profile_links: list[str],
         source_directory: dict[str, str],
+        *,
+        tswift_packed: bool = False,
     ) -> tuple[str | None, str]:
         if photo_sources:
             match = re.search(r"author_(\d+)", photo_sources[0])
             if match:
-                return f"user{match.group(1)}", "telegram_user_id"
+                return (
+                    TelegramHTMLParser._decode_author_photo_id(
+                        match.group(1), tswift_packed=tswift_packed
+                    ),
+                    "telegram_user_id",
+                )
         for link in profile_links:
             match = re.match(r"https?://t\.me/([A-Za-z0-9_]{5,})/?$", link)
             if match:
@@ -256,10 +283,20 @@ class TelegramHTMLParser:
             return f"user{mapped_id}", "source_directory_mapping"
         return None, "unresolved_sender_run"
 
-    def _source_identity_directory(self, path: Path) -> dict[str, str]:
+    def _scan_export_identity_context(self, path: Path) -> tuple[dict[str, str], bool]:
         candidates: defaultdict[str, set[str]] = defaultdict(set)
+        tswift_packed = False
         for _page_name, page in self._pages(path):
             root = self._parse(page)
+            if not tswift_packed:
+                for src in root.xpath(
+                    "//div[contains(concat(' ', normalize-space(@class), ' '), ' userpic_wrap ')]"
+                    "//img/@src"
+                ):
+                    match = re.search(r"author_(\d+)", src)
+                    if match and (int(match.group(1)) >> 35) >= 1:
+                        tswift_packed = True
+                        break
             text_nodes = root.xpath(
                 "//div[contains(concat(' ', normalize-space(@class), ' '), ' text ') "
                 "and count(.//code) >= 3]"
@@ -276,11 +313,16 @@ class TelegramHTMLParser:
                     name = compact_text(match.group("name"))
                     if name:
                         candidates[name.casefold()].add(match.group("user_id"))
-        return {
+        directory = {
             name: next(iter(user_ids))
             for name, user_ids in candidates.items()
             if len(user_ids) == 1
         }
+        return directory, tswift_packed
+
+    def _source_identity_directory(self, path: Path) -> dict[str, str]:
+        directory, _ = self._scan_export_identity_context(path)
+        return directory
 
     @staticmethod
     def _reply_target(value: str) -> str | None:

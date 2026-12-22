@@ -1999,6 +1999,9 @@ function AppWorkspace() {
               <MessageTimeline
                 messages={messages}
                 selectedId={effectiveMessageId}
+                corpusName={corpus.name}
+                sourceType={corpus.source_type}
+                totalMessageCount={workspaceQuery.data.overview.message_count}
                 onSelect={(id) => {
                   setActiveSourceLink(null)
                   setCommittedSnapshotId('')

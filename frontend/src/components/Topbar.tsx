@@ -120,9 +120,6 @@ export function Topbar({
         <Upload aria-hidden="true" />
         Импорт
       </button>
-      <div className="profile" aria-label="Профиль пользователя">
-        AK
-      </div>
     </header>
   )
 }

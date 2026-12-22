@@ -61,9 +61,17 @@ class TelegramParser:
 
     def _message(self, raw: dict[str, Any], index: int) -> NormalizedMessage:
         external_id = str(raw.get("id", index + 1))
-        sender_name = str(raw.get("from") or raw.get("actor") or "Системное сообщение")
         sender_external = raw.get("from_id") or raw.get("actor_id")
         message_type = str(raw.get("type", "message"))
+        raw_sender_name = raw.get("from") or raw.get("actor")
+        if raw_sender_name:
+            sender_name = str(raw_sender_name)
+        elif message_type == "service":
+            sender_name = "Системное сообщение"
+        elif sender_external:
+            sender_name = "Deleted Account"
+        else:
+            sender_name = "Неизвестный отправитель"
         text = normalize_text(_text_value(raw.get("text", "")))
         if not text and raw.get("caption"):
             text = normalize_text(str(raw["caption"]))
