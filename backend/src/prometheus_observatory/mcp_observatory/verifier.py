@@ -29,7 +29,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from ..models import Conversation, Message, MessageRevision, SnapshotMessageRevision
-from .grounding import _ru_normal_forms
+from .grounding import _get_morph, _ru_normal_forms
 from .packer import FactSkeleton, pack_dossier
 from .session_state import ObservatorySessionState
 
@@ -108,9 +108,11 @@ _FORBIDDEN_OVERCLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"(?:сам\w+|наиболее|главн\w+|более)\s+(?:[а-яёa-z]+\s+и\s+)?"
             r"(?:влиятельн\w*|токсичн\w*|токсик\w*|авторитет\w*|убедительн\w*|"
             r"убеждающ\w*|манипулятивн\w*)|"
-            r"(?:влиятельнее|токсичнее|убедительнее|авторитетнее)\s+"
+            r"(?:влиятельнее|токсичнее|убедительнее|авторитетнее|агрессивнее)\s+"
             r"(?:всех|остальных|других|[а-яёa-z]{3,})|"
-            r"всех\s+(?:влиятельнее|токсичнее|убедительнее|авторитетнее)|"
+            r"всех\s+(?:влиятельнее|токсичнее|убедительнее|авторитетнее|агрессивнее)|"
+            r"по\s+(?:убывани\w*|возрастани\w*)\s+"
+            r"(?:влиян\w*|токсичност\w*|токсик\w*|власт\w*|убедительност\w*|агрессивност\w*)|"
             r"лидер\w*\s+мнений|"
             r"(?:рейтинг|индекс|оценка)\s+(?:влиян\w*|токсичност\w*|токсик\w*|власт\w*|убежден\w*)|"
             r"most\s+(?:influential|toxic)|(?:influence|toxicity|persuasion)\s+score"
@@ -228,13 +230,33 @@ _STANCE_SUBJ_CAP = (
     r"[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]*(?:\s+[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]*)?)"
 )
 _POST_QUOTE_OWNER_LEAD_RE = re.compile(
-    r"^(?:(?:это|вот)\s+)?(?:"
+    r"^(?:(?:а|но|однако|и)\s+)?(?:(?:это|вот|эт(?:у|а|от|и))\s+)?(?:"
     r"мысл(?:ь|и)|слова|слово|тезис(?:ы)?|реплик(?:а|у|и)|цитат(?:а|у|ы)|"
     r"мнени(?:е|я)|позици(?:я|ю|и)|иде(?:я|ю|и)|высказывани(?:е|я)|"
     r"пост(?:ы)?|сообщени(?:е|я)|фраз(?:а|у|ы)|комментари(?:й|и)|ответ(?:ы)?"
     r")\s+(@P\d+|[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]+)",
     re.I | re.U,
 )
+
+
+def _is_genitive_owner_token(tok: str) -> bool:
+    """Return True iff tok is @P* or a Cyrillic name in genitive case (NEVER dative recipient
+    like 'Ответ Диме от Анны' or nominative 'Ответ Дима получил от Анны' — R14-3 fix!)."""
+    if tok.startswith("@P"):
+        return True
+    if not re.search(r"[А-ЯЁа-яё]", tok):
+        return False
+    parses = _get_morph().parse(tok.casefold())[:3]
+    if not parses:
+        return False
+    top = parses[0].tag
+    if (
+        str(top.POS) == "NOUN"
+        and ("nomn" in top or "datv" in top)
+        and "gent" not in top
+    ):
+        return False
+    return any(str(p.tag.POS) == "NOUN" and "gent" in p.tag for p in parses)
 _STANCE_INTRO = r"(?:,\s*(?:однако|напротив|наоборот|кстати),)?\s+"
 _STANCE_PRE_MOD = (
     r"(?:(?:с\s+этим|с\s+ним|с\s+ней|этого|это|об\s+этом|тоже|также|позже|в\s+ответ|"
@@ -818,30 +840,45 @@ def verify_draft_against_skeleton(
                             witness=win_text.strip()[:120],
                         )
                     )
-                elif len(q_pids) > 1 and post_quote_dash_body:
-                    # Only on an explicit post-quote dash line anchored at line start
-                    # ("— Мысль Димы поддержала Анна.", "— Пост Димы поддержала Анна."),
-                    # never on pre-quote lead-ins or inline prose (R13-2 + R13-4!).
-                    pm_own = _POST_QUOTE_OWNER_LEAD_RE.match(post_quote_dash_body)
-                    if pm_own is not None:
-                        owner_pids = _extract_mentioned_pids(pm_own.group(1))
-                        if owner_pids and not (owner_pids & matched_sids):
-                            wrong_pid = next(iter(owner_pids))
-                            wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
-                            actual_name = matched_sources[0][1]
-                            mismatch = (
-                                f"Verbatim quote attributed to '{wrong_name}', "
-                                f"actual sender: '{actual_name}'"
+                elif len(q_pids) > 1:
+                    # Only on a bridged post-quote dash line OR immediate same-line em-dash
+                    # attribution ("«Q» — это слова Димы, ..."), anchored at line/dash head,
+                    # requiring a genitive owner token (never dative/nominative — R14-3 + R14-4!).
+                    owner_lead_candidate = post_quote_dash_body
+                    if not owner_lead_candidate:
+                        m_same_dash = re.match(r"^[ \t]*[—–][ \t]*([^\r\n]+)", right_raw)
+                        if m_same_dash is not None:
+                            owner_lead_candidate = m_same_dash.group(1).strip()
+                    if owner_lead_candidate:
+                        pm_own = _POST_QUOTE_OWNER_LEAD_RE.match(owner_lead_candidate)
+                        if pm_own is not None and _is_genitive_owner_token(pm_own.group(1)):
+                            after_owner = owner_lead_candidate[pm_own.end() :]
+                            has_explicit_true_from = bool(
+                                re.match(r"^[ \t]+от[ \t]+", after_owner, re.I)
+                                and (_extract_mentioned_pids(after_owner) & matched_sids)
                             )
-                            speaker_mismatches.append(mismatch)
-                            issues.append(
-                                VerificationIssue(
-                                    code="speaker_attribution_mismatch",
-                                    severity="error",
-                                    detail=mismatch,
-                                    witness=win_text.strip()[:120],
+                            owner_pids = _extract_mentioned_pids(pm_own.group(1))
+                            if (
+                                not has_explicit_true_from
+                                and owner_pids
+                                and not (owner_pids & matched_sids)
+                            ):
+                                wrong_pid = next(iter(owner_pids))
+                                wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
+                                actual_name = matched_sources[0][1]
+                                mismatch = (
+                                    f"Verbatim quote attributed to '{wrong_name}', "
+                                    f"actual sender: '{actual_name}'"
                                 )
-                            )
+                                speaker_mismatches.append(mismatch)
+                                issues.append(
+                                    VerificationIssue(
+                                        code="speaker_attribution_mismatch",
+                                        severity="error",
+                                        detail=mismatch,
+                                        witness=win_text.strip()[:120],
+                                    )
+                                )
         else:
             issues.append(
                 VerificationIssue(

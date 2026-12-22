@@ -330,8 +330,9 @@ _COMPLEMENT_NON_TOPICAL_START_RE = re.compile(
     r"по\s+(?:убывани\w*|возрастани\w*)|"
     r"в\s+(?:20\d{2}|19\d{2}|прошл\w*|эт\w*|январ|феврал|март|апрел|"
     r"ма[ей]|июн|июл|август|сентябр|октябр|ноябр|декабр|"
-    r"течение\b|последн\w*|перв\w*|целом\b|среднем\b|итоге\b|порядке\b|основном\b|принципе\b)|"
-    r"во\s+вс[её]м\b|на\s+(?:этой|сегодня))",
+    r"течение\b|последн\w*|перв\w*|целом\b|среднем\b|итоге\b|порядке\b|основном\b|принципе\b|"
+    r"действительности\b|реальности\b|конце\s+концов\b|данном\s+случае\b)|"
+    r"во\s+вс[её]м\b|на\s+(?:этой|сегодня|самом\s+деле|практике|первый\s+взгляд|деле\b))",
     re.I | re.U,
 )
 
@@ -364,6 +365,85 @@ def _complement_contains_person_name(clause_rest: str) -> bool:
     return False
 
 
+_COMPLEMENT_IMPERATIVE_RE = re.compile(
+    r"\b(?:состав\w*|покаж\w*|назов\w*|ранжир\w*|проранжир\w*|отсортир\w*|сортир\w*|"
+    r"вывед\w*|выбер\w*|определ\w*|оцен\w*|сравн\w*|расстав\w*|выстав\w*|дай\b)\b",
+    re.I | re.U,
+)
+_TOXICITY_BEHAVIOR_NOUN_RE = re.compile(
+    r"\b(?:тон(?:а|у|ом|е)?|стил(?:ь|я|ю|ем|е)|манер(?:а|ы|е|у|ой)?)\b",
+    re.I | re.U,
+)
+_POLITICAL_OFFICE_GEN_RE = re.compile(
+    r"^(?:президент\w*|премьер\w*|губернатор\w*|мэр\w*|монарх\w*|корол\w*|император\w*|судь\w*)\b",
+    re.I | re.U,
+)
+
+
+def _has_positive_topical_head(metric_word: str, clause_rest: str) -> bool:
+    """Require a recognized positive Russian topical grammar head (R14-2 structural fix!):
+    - Rejects dashes, second imperatives, filler adverbs/particles ('пожалуйста', 'подробно',
+      'поимённо', 'тут', 'лично'), instrumental lists ('списком'), non-topical prepositions
+      ('по именам', 'у ребят'), and animate person groups ('ребят', 'сотрудников', 'друзей').
+    - Allows ONLY:
+      (1) Preposition 'на'/'в'/'во'/'над' + inanimate NP ('на общество', 'на ЦБ', 'в СССР',
+          'на отдельные отрасли', 'на стиль жизни'),
+      (2) Genitive inanimate NP '[ADJF gent]? + NOUN inan gent' ('санкций на экономику',
+          'выхлопов', 'тяжёлых металлов', 'пластика'), plus 'по власти <political office>',
+      (3) Adjectival 'агрессивной/...' modifying an inanimate NP ('маркетинговой стратегии').
+    """
+    if "—" in clause_rest or "–" in clause_rest:
+        return False
+    if _COMPLEMENT_IMPERATIVE_RE.search(clause_rest):
+        return False
+    m_low = metric_word.casefold()
+    if (
+        m_low.startswith(("токсичн", "агрессивн"))
+        and _TOXICITY_BEHAVIOR_NOUN_RE.search(clause_rest)
+    ):
+        return False
+    words = re.findall(r"[А-ЯЁа-яё]+", clause_rest, re.U)
+    if not words:
+        return False
+    morph = _get_profiles_morph()
+    w0 = words[0].casefold()
+
+    # Case 1: Preposition на / в / во / над + inanimate noun phrase
+    if w0 in ("на", "в", "во", "над"):
+        if len(words) < 2:
+            return False
+        p1 = morph.parse(words[1].casefold())[:3]
+        if any(str(p.tag.POS) == "NOUN" and "inan" in p.tag for p in p1):
+            return True
+        if len(words) >= 3 and any(str(p.tag.POS) == "ADJF" for p in p1):
+            p2 = morph.parse(words[2].casefold())[:3]
+            return any(str(p.tag.POS) == "NOUN" and "inan" in p.tag for p in p2)
+        return False
+
+    # Case 2: Adjectival "по агрессивной ..." modifying a following inanimate topical NP
+    if m_low.startswith("агрессивн") and not m_low.startswith("агрессивност"):
+        p0 = morph.parse(w0)[:3]
+        if any(str(p.tag.POS) == "NOUN" and "inan" in p.tag for p in p0):
+            return True
+        if len(words) >= 2 and any(str(p.tag.POS) == "ADJF" for p in p0):
+            p1 = morph.parse(words[1].casefold())[:3]
+            return any(str(p.tag.POS) == "NOUN" and "inan" in p.tag for p in p1)
+        return False
+
+    # Case 3: Genitive inanimate NP "[ADJF gent]? + NOUN inan gent" (or "власти президента")
+    if m_low.startswith("власт") and _POLITICAL_OFFICE_GEN_RE.match(clause_rest):
+        return True
+    p0 = morph.parse(w0)[:2]
+    if not p0 or p0[0].tag.POS in ("PRCL", "ADVB", "PREP", "VERB", "INFN", "NPRO", "CONJ"):
+        return False
+    if any(str(p.tag.POS) == "NOUN" and "inan" in p.tag and "gent" in p.tag for p in p0):
+        return True
+    if len(words) >= 2 and any(str(p.tag.POS) == "ADJF" and "gent" in p.tag for p in p0):
+        p1 = morph.parse(words[1].casefold())[:2]
+        return any(str(p.tag.POS) == "NOUN" and "inan" in p.tag and "gent" in p.tag for p in p1)
+    return False
+
+
 def _strip_topical_discourse_clause(probe: str) -> str:
     """Strip ONLY genuine topical discourse head from probe before composite matching."""
     m = _DISCOURSE_HEAD_RE.search(probe)
@@ -386,8 +466,7 @@ def _strip_topical_discourse_clause(probe: str) -> str:
         return probe
     if _complement_contains_person_name(clause_rest):
         return probe
-    # Must contain at least one substantive 2+ letter topical word (e.g. "на ЦБ", "выхлопов")
-    if not re.search(r"[А-ЯЁа-яё]{2,}", clause_rest):
+    if not _has_positive_topical_head(m.group(1), clause_rest):
         return probe
     # Strip ONLY the discourse head up to the end of the metric word, leaving tail intact!
     return probe[: m.start()] + " " + probe[m.end() :]
