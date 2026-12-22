@@ -751,6 +751,20 @@ def verify_draft_against_skeleton(
     all_participants = session_state.list_participants()
     all_display_names = [p.display_name for p in all_participants if p.display_name]
     pid_to_name = {p.participant_id: p.display_name for p in all_participants}
+    dn_to_pids: dict[str, set[str]] = {}
+    raw_dn_to_key: dict[str, str] = {}
+    for p in all_participants:
+        dn_clean = (p.display_name or "").strip()
+        if len(dn_clean) >= 3 and _is_meaningful_display_name(dn_clean):
+            dn_key = dn_clean.casefold()
+            dn_to_pids.setdefault(dn_key, set()).add(p.participant_id)
+            raw_dn_to_key[dn_clean] = dn_key
+    sorted_raw_dns = sorted(raw_dn_to_key.items(), key=lambda kv: len(kv[0]), reverse=True)
+    punct_raw_dns = [
+        (dn_raw, dn_key)
+        for dn_raw, dn_key in sorted_raw_dns
+        if any(ch in dn_raw for ch in ".!?")
+    ]
     token_to_pids: dict[str, set[str]] = {}
     for p in all_participants:
         for tok in re.findall(r"[а-яёa-z]{3,}", (p.display_name or "").casefold(), re.U):
@@ -837,7 +851,7 @@ def verify_draft_against_skeleton(
             left_raw = clean_draft[: qm.start()]
             right_raw = clean_draft[qm.end() :]
 
-            def _mask_context_abbrs(raw_s: str) -> str:
+            def _mask_context_abbrs(raw_s: str) -> tuple[str, set[int]]:
                 s1 = _ABBR_NEVER_FINAL_RE.sub(lambda m: " " * len(m.group(0)), raw_s)
                 s2 = _ABBR_SENT_END_RE.sub(lambda m: " " * len(m.group(0)), s1)
                 chars_s = list(s2)
@@ -859,9 +873,36 @@ def verify_draft_against_skeleton(
                     if not is_sentence_break:
                         for idx_c in range(gm.start(), gm.end()):
                             chars_s[idx_c] = " "
-                return "".join(chars_s)
+                # Also mask '.', '!', '?' inside exact bound display names ('И. Петров',
+                # 'J. Weiss', 'Dr. Who', 'Дима К.') while preserving a real sentence break
+                # after a trailing period followed by whitespace + uppercase (R30-1!).
+                trailing_name_punct_ends: set[int] = set()
+                for dn_raw, _ in punct_raw_dns:
+                    prefix_b = (
+                        r"(?<![А-ЯЁа-яёA-Za-z0-9_])"
+                        if re.match(r"[А-ЯЁа-яёA-Za-z0-9]", dn_raw)
+                        else ""
+                    )
+                    suffix_b = (
+                        r"(?![А-ЯЁа-яёA-Za-z0-9_])"
+                        if re.search(r"[А-ЯЁа-яёA-Za-z0-9]$", dn_raw)
+                        else ""
+                    )
+                    for bm in re.finditer(
+                        prefix_b + re.escape(dn_raw) + suffix_b, raw_s, re.I | re.U
+                    ):
+                        for idx_c in range(bm.start(), bm.end()):
+                            if raw_s[idx_c] not in ".!?":
+                                continue
+                            if idx_c == bm.end() - 1 and re.match(
+                                r"^[ \t]+[А-ЯЁA-Z]", raw_s[bm.end() :]
+                            ):
+                                trailing_name_punct_ends.add(idx_c)
+                                continue
+                            chars_s[idx_c] = " "
+                return "".join(chars_s), trailing_name_punct_ends
 
-            left_s = _mask_context_abbrs(left_raw)
+            left_s, _ = _mask_context_abbrs(left_raw)
             stripped_tail = re.sub(r"(?:[>\-*•\s]|[*_])+$", "", left_s)
             if stripped_tail and (
                 stripped_tail[-1] in (":", "—", "–")
@@ -879,13 +920,39 @@ def verify_draft_against_skeleton(
                 left_s.rfind("?"),
             )
 
-            right_s = _mask_context_abbrs(right_raw)
+            right_s, right_trailing_punct = _mask_context_abbrs(right_raw)
             bridge_right = False
             post_quote_dash_body: str | None = None
-            # Case A: Parenthetical standalone signature ("«…»\n(Дима)")
+            # Case A: Parenthetical standalone signature ("«…»\n(Дима)", "«…»\n(ivan_petrov)",
+            # "«…»\n(Дима К.)", "«…»\n(🔥Дима)" — R30-1!).
             if _PAREN_SIGNATURE_RE.match(right_s):
                 bridge_right = True
             else:
+                m_paren_line = re.match(
+                    r"^[ \t]*(?:\r?\n[ \t]*){1,2}(?:>[ \t]*)?\([ \t]*([^\r\n]+?)[ \t]*\)"
+                    r"[ \t.,!?;:]*(?:\r?\n|$)",
+                    right_raw,
+                )
+                if m_paren_line is not None:
+                    paren_body = _strip_emphasis_preserving_names(
+                        m_paren_line.group(1).strip(), all_display_names
+                    ).strip()
+                    paren_cands = [paren_body]
+                    if "," in paren_body:
+                        head_c, tail_c = paren_body.split(",", 1)
+                        if len(tail_c.strip()) <= 30:
+                            paren_cands.append(head_c.strip())
+                    if any(
+                        (
+                            re.fullmatch(r"@P\d+", cand)
+                            and session_state.get_participant(cand) is not None
+                        )
+                        or cand.casefold() in dn_to_pids
+                        or any(cand.lower() == dn_raw.lower() for dn_raw, _ in sorted_raw_dns)
+                        for cand in paren_cands
+                    ):
+                        bridge_right = True
+            if not bridge_right:
                 # Case B: Post-quote dash lines default to ATTRIBUTION (fail-closed — R11-1!),
                 # treating a line as commentary ONLY for narrow stance/reaction constructions
                 # (never authorship/speech verbs unless explicitly negated like "не говорил")
@@ -897,7 +964,7 @@ def verify_draft_against_skeleton(
                 )
                 if dash_line_m is not None:
                     dash_sym = dash_line_m.group(2)
-                    line_body = dash_line_m.group(3).strip()
+                    line_body = right_raw[dash_line_m.start(3) : dash_line_m.end(3)].strip()
                     after_line = right_s[dash_line_m.end() :]
                     is_multi_bullet = dash_sym == "-" and bool(
                         re.match(r"^[ \t]*\r?\n[ \t]*-[ \t]+\S", after_line)
@@ -955,7 +1022,13 @@ def verify_draft_against_skeleton(
                 )
                 if pos != -1
             ]
-            s_end = qm.end() + (min(r_cuts) if r_cuts else len(right_raw))
+            if r_cuts:
+                first_cut = min(r_cuts)
+                if first_cut in right_trailing_punct:
+                    first_cut += 1
+                s_end = qm.end() + first_cut
+            else:
+                s_end = qm.end() + len(right_raw)
             win_text = (
                 clean_draft[s_start + 1 : qm.start()] + " " + clean_draft[qm.end() : s_end]
             )
@@ -1003,18 +1076,8 @@ def verify_draft_against_skeleton(
                 # non-overlapping) so symbol-decorated / multi-symbol / ASCII-symbol names
                 # ('🔥Li', '`🔥Li`', '@Li', '🔥 🔥', '🌸 ✨', '_🌸_', '*✨*', '-☆-', '__🔥__',
                 # '🔥Kate', 'Kate🌸', '$$$', ':)))') stay intact as single tokens (R27-1/R27-2!).
-                dn_to_pids: dict[str, set[str]] = {}
-                raw_dn_to_key: dict[str, str] = {}
-                for p in all_participants:
-                    dn_clean = (p.display_name or "").strip()
-                    if len(dn_clean) >= 3 and _is_meaningful_display_name(dn_clean):
-                        dn_key = dn_clean.casefold()
-                        dn_to_pids.setdefault(dn_key, set()).add(p.participant_id)
-                        raw_dn_to_key[dn_clean] = dn_key
                 bound_spans: list[tuple[int, int, str, set[str]]] = []
-                for dn_raw, dn_key in sorted(
-                    raw_dn_to_key.items(), key=lambda kv: len(kv[0]), reverse=True
-                ):
+                for dn_raw, dn_key in sorted_raw_dns:
                     prefix_b = (
                         r"(?<![А-ЯЁа-яёA-Za-z0-9_])"
                         if re.match(r"[А-ЯЁа-яёA-Za-z0-9]", dn_raw)

@@ -2060,44 +2060,203 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             )
             assert rep_r28.passed is False, f"Expected R28 FAIL for: {bad_r28}"
 
-        # R29-1: casefold-colliding bound names MUST ALL be searched regardless of binding order!
-        for pid_r29, dname_r29 in (
-            ("p_r29_1", "Anna Maria Weiß"),
-            ("p_r29_2", "Anna Maria Weiss"),
-            ("p_r29_3", "🔥Weiß"),
-            ("p_r29_4", "🔥Weiss"),
-            ("p_r29_5", "Hans Weiss"),
-            ("p_r29_6", "Hans Weiß"),
-            ("p_r29_7", "fiona"),
-            ("p_r29_8", "Weiss"),
+        # R29-1 & R30-2: isolated fresh session per casefold-colliding pair in BOTH binding
+        # orders (so fallback names cannot mask a missing raw spelling — fails on c6963f9!).
+        for name_a, name_b in (
+            ("Anna Maria Weiß", "Anna Maria Weiss"),
+            ("🔥Weiß", "🔥Weiss"),
+            ("Hans Weiss", "Hans Weiß"),
+            ("fiona", "\ufb01ona"),
+            ("Weiss", "Weiß"),
         ):
-            state.bind_participant(
-                corpus_id=corpus_id, participant_id=pid_r29, display_name=dname_r29
-            )
-        for bad_r29_name in (
-            "Anna Maria Weiß",
-            "Anna Maria Weiss",
-            "🔥Weiß",
-            "🔥Weiss",
-            "Hans Weiss",
-            "Hans Weiß",
-            "fiona",
-            "\ufb01ona",
-            "Weiss",
-            "Weiß",
-        ):
-            for bad_r29_draft in (
-                f"«Мы обсуждали калибровку выборки и протоколы.» "
-                f"— это слова {bad_r29_name}, с чем согласна Анна.",
-                f"«Мы обсуждали калибровку выборки и протоколы.»\n"
-                f"— это слова {bad_r29_name}, с чем согласна Анна.",
-                f"«Мы обсуждали калибровку выборки и протоколы.» "
-                f"(это слова {bad_r29_name}, с чем согласна Анна).",
-            ):
-                rep_r29 = verify_draft_against_skeleton(
-                    bad_r29_draft, r3_skeleton, state, session=None
+            for order in ((name_a, name_b), (name_b, name_a)):
+                iso_state = ObservatorySessionState(
+                    corpus_id=corpus_id,
+                    corpus_name="Изоляция",
+                    snapshot_id=snapshot_id,
+                    snapshot_manifest_hash="mhash",
                 )
-                assert rep_r29.passed is False, f"Expected R29-1 FAIL for: {bad_r29_draft}"
+                iso_state.bind_participant(
+                    corpus_id=corpus_id, participant_id="p_sender", display_name="Анна"
+                )
+                iso_state.bind_participant(
+                    corpus_id=corpus_id, participant_id="p_c1", display_name=order[0]
+                )
+                iso_state.bind_participant(
+                    corpus_id=corpus_id, participant_id="p_c2", display_name=order[1]
+                )
+                iso_m = iso_state.bind_message(
+                    corpus_id=corpus_id,
+                    snapshot_id=snapshot_id,
+                    message_id="iso-m1",
+                    revision_id="iso-r1",
+                    conversation_id="iso-conv",
+                    sender_id="p_sender",
+                    sender_name="Анна",
+                    sender_identity_status="resolved",
+                    sent_at_iso="2025-02-10T10:00:00+00:00",
+                    text_hash="h_iso",
+                    excerpt="Мы обсуждали калибровку выборки и протоколы.",
+                )
+                iso_skel = FactSkeleton(
+                    title="Коллизия",
+                    corpus_id=corpus_id,
+                    snapshot_id=snapshot_id,
+                    facts=["1 реплика."],
+                    excerpts=[
+                        ExcerptCard(
+                            alias=iso_m.alias,
+                            sent_at_date="2025-02-10",
+                            sender_label="Анна",
+                            role_tag="supporting",
+                            text=iso_m.excerpt,
+                        )
+                    ],
+                )
+                for target_name in (name_a, name_b):
+                    for bad_iso_draft in (
+                        f"«{iso_m.excerpt}» — это слова {target_name}, с чем согласна Анна.",
+                        f"«{iso_m.excerpt}»\n— это слова {target_name}, с чем согласна Анна.",
+                        f"«{iso_m.excerpt}» (это слова {target_name}, с чем согласна Анна).",
+                    ):
+                        rep_iso = verify_draft_against_skeleton(
+                            bad_iso_draft, iso_skel, iso_state, session=None
+                        )
+                        assert rep_iso.passed is False, (order, bad_iso_draft)
+
+        # R30-1: dotted/initialed names & parenthesized handles in quote signatures MUST FAIL
+        # when misattributed and PASS when attributed to the true sender!
+        for r30_name, r30_forms in (
+            ("И. Петров", ("«{q}»\n— И. Петров", "«{q}» — И. Петров")),
+            ("J. Weiss", ("«{q}»\n— J. Weiss", "«{q}» — J. Weiss")),
+            ("Dr. Who", ("«{q}»\n— Dr. Who", "«{q}» — Dr. Who")),
+            ("Dr. Weiss", ("«{q}»\n— это слова Dr. Weiss, с чем согласна Анна.",)),
+            ("Дима К.", ("«{q}»\n(Дима К.)", "«{q}»\n— Дима К.", "«{q}» — Дима К. Это спорно.")),
+            ("ivan_petrov", ("«{q}»\n(ivan_petrov)",)),
+            ("🔥Дима", ("«{q}»\n(🔥Дима)",)),
+        ):
+            r30_st = ObservatorySessionState(
+                corpus_id=corpus_id,
+                corpus_name="Подписи",
+                snapshot_id=snapshot_id,
+                snapshot_manifest_hash="mhash",
+            )
+            r30_st.bind_participant(
+                corpus_id=corpus_id, participant_id="p_anna_s", display_name="Анна"
+            )
+            r30_st.bind_participant(
+                corpus_id=corpus_id, participant_id="p_other_s", display_name=r30_name
+            )
+            q_txt = "Мы обсуждали калибровку выборки и протоколы."
+            m_anna_s = r30_st.bind_message(
+                corpus_id=corpus_id,
+                snapshot_id=snapshot_id,
+                message_id="r30-m-anna",
+                revision_id="r30-r-anna",
+                conversation_id="r30-conv",
+                sender_id="p_anna_s",
+                sender_name="Анна",
+                sender_identity_status="resolved",
+                sent_at_iso="2025-02-10T10:00:00+00:00",
+                text_hash="h_r30_a",
+                excerpt=q_txt,
+            )
+            m_other_s = r30_st.bind_message(
+                corpus_id=corpus_id,
+                snapshot_id=snapshot_id,
+                message_id="r30-m-other",
+                revision_id="r30-r-other",
+                conversation_id="r30-conv",
+                sender_id="p_other_s",
+                sender_name=r30_name,
+                sender_identity_status="resolved",
+                sent_at_iso="2025-02-11T10:00:00+00:00",
+                text_hash="h_r30_o",
+                excerpt="Вторая реплика от подписанного автора про выборку и протоколы.",
+            )
+            m_unres_s = r30_st.bind_message(
+                corpus_id=corpus_id,
+                snapshot_id=snapshot_id,
+                message_id="r30-m-unres",
+                revision_id="r30-r-unres",
+                conversation_id="r30-conv",
+                sender_id=None,
+                sender_name="Deleted Account",
+                sender_identity_status="unresolved",
+                sent_at_iso="2025-02-12T10:00:00+00:00",
+                text_hash="h_r30_u",
+                excerpt="Реплика от удалённого аккаунта про выборку и протоколы.",
+            )
+            sk_wrong = FactSkeleton(
+                title="R30-wrong",
+                corpus_id=corpus_id,
+                snapshot_id=snapshot_id,
+                facts=["1 реплика."],
+                excerpts=[
+                    ExcerptCard(
+                        alias=m_anna_s.alias,
+                        sent_at_date="2025-02-10",
+                        sender_label="Анна",
+                        role_tag="supporting",
+                        text=m_anna_s.excerpt,
+                    )
+                ],
+            )
+            sk_true = FactSkeleton(
+                title="R30-true",
+                corpus_id=corpus_id,
+                snapshot_id=snapshot_id,
+                facts=["1 реплика."],
+                excerpts=[
+                    ExcerptCard(
+                        alias=m_other_s.alias,
+                        sent_at_date="2025-02-11",
+                        sender_label=r30_name,
+                        role_tag="supporting",
+                        text=m_other_s.excerpt,
+                    )
+                ],
+            )
+            sk_unres = FactSkeleton(
+                title="R30-unres",
+                corpus_id=corpus_id,
+                snapshot_id=snapshot_id,
+                facts=["1 реплика."],
+                excerpts=[
+                    ExcerptCard(
+                        alias=m_unres_s.alias,
+                        sent_at_date="2025-02-12",
+                        sender_label="Deleted Account",
+                        role_tag="supporting",
+                        text=m_unres_s.excerpt,
+                    )
+                ],
+            )
+            for form in r30_forms:
+                rep_bad = verify_draft_against_skeleton(
+                    form.format(q=m_anna_s.excerpt), sk_wrong, r30_st, session=None
+                )
+                assert rep_bad.passed is False, f"Expected R30-1 FAIL for: {r30_name} / {form}"
+                rep_ok = verify_draft_against_skeleton(
+                    form.format(q=m_other_s.excerpt), sk_true, r30_st, session=None
+                )
+                assert rep_ok.passed is True, (r30_name, form, rep_ok.issues)
+            # Ensure a sentence ending in 'Дима К.' before an unresolved quote does NOT leak!
+            if r30_name == "Дима К.":
+                rep_no_leak = verify_draft_against_skeleton(
+                    f"Об этом спросил Дима К. Неизвестный написал: «{m_unres_s.excerpt}»",
+                    sk_unres,
+                    r30_st,
+                    session=None,
+                )
+                assert rep_no_leak.passed is True, rep_no_leak.issues
+                rep_next_sent = verify_draft_against_skeleton(
+                    f"«{m_other_s.excerpt}» — Дима К. Анна не согласна.",
+                    sk_true,
+                    r30_st,
+                    session=None,
+                )
+                assert rep_next_sent.passed is True, rep_next_sent.issues
 
         # R25-3 & R25-5 & R26-3: Step 4a Markdown split & emphasized Manski/trend-denial guards!
         r25_num_skel = FactSkeleton(
