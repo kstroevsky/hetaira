@@ -268,6 +268,57 @@ def test_postgres18_adaptive_mcp_observatory_parity(tmp_path: Path) -> None:
             assert resp is not None
             assert resp["result"]["isError"] is False
             assert "Первое наблюдаемое упоминание" in resp["result"]["content"][0]["text"]
+
+            # 8. Live PG18 vs SQLite lexical OR-parity on multi-word inflected Russian queries
+            #    (regression guard: PG plainto_tsquery AND must never drop single-term matches!)
+            from prometheus_observatory.database import Base as SqlBase
+            from prometheus_observatory.mcp_observatory.routed_retrieval import (
+                _readonly_sql_search,
+            )
+
+            sq_engine = create_configured_engine(f"sqlite:///{tmp_path / 'parity_sq.db'}")
+            SqlBase.metadata.create_all(sq_engine)
+            try:
+                with Session(sq_engine, expire_on_commit=False) as sq_db:
+                    sq_corpus = Corpus(name="SQ Parity Mirror", language="ru")
+                    sq_db.add(sq_corpus)
+                    sq_db.commit()
+                    sq_store = ContentAddressedStore(tmp_path / "sq_objects")
+                    sq_obj = sq_store.put_stream(
+                        io.BytesIO(
+                            json.dumps(
+                                {"id": 777, "name": "PG Клуб", "messages": s1_messages},
+                                ensure_ascii=False,
+                            ).encode("utf-8")
+                        )
+                    )
+                    sq_s1 = ImportService(sq_db).import_object(
+                        sq_corpus, sq_obj, "sq_s1.json", "application/json", "telegram"
+                    ).snapshot_id
+
+                    for multi_q in ("калибровкой выборки", "калибровку дрейфом", "ёлка выборкой"):
+                        pg_hits = _readonly_sql_search(
+                            db,
+                            corpus_id=corpus.id,
+                            snapshot_id=s1_id,
+                            query=multi_q,
+                            mode="lexical",
+                            limit=20,
+                        )
+                        sq_hits = _readonly_sql_search(
+                            sq_db,
+                            corpus_id=sq_corpus.id,
+                            snapshot_id=sq_s1,
+                            query=multi_q,
+                            mode="lexical",
+                            limit=20,
+                        )
+                        assert [r[0].text for r in pg_hits] == [
+                            r[0].text for r in sq_hits
+                        ], f"PG18/SQLite lexical parity mismatch for {multi_q!r}"
+                        assert len(pg_hits) >= 2
+            finally:
+                sq_engine.dispose()
     finally:
         engine.dispose()
         _cleanup_corpora(url)

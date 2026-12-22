@@ -1328,3 +1328,303 @@ def test_r2_subprocess_stdio_fuzz_laundering_causal_monthly_and_xs_next_steps(
     assert len(lines) == 7
     assert lines[0]["error"]["code"] == -32700
     assert lines[-1] == {"jsonrpc": "2.0", "id": 5, "result": {}}
+
+
+def test_audit_hardening_harness_views_handles_grounding_packer_and_stdio(
+    tmp_path: Path,
+) -> None:
+    """Regression suite covering whole-package audit hardening fixes:
+    - Bare 4-digit counts/error codes never hijack time_expr while marked years still resolve.
+    - Short participant names ('Ира') never false-route topical substrings ('пиратство').
+    - Sub9BHarness catches temporal/slot errors cleanly and backfills incomplete local_llm slots.
+    - Sub9BHarness routes leave-one-out, linked-accounts, and Manski triage curated questions.
+    - inspect_person validates compare_by & partner/topic slice_target without crashing.
+    - query_observatory_views(threads_catalog) enforces exact snapshot+revision membership.
+    - combine_handles uses @P* alias (never raw internal UUID) in summary & title.
+    - resolve_participant_fuzzy binds only resolved winner (never weak discarded candidates).
+    - pack_dossier strictly enforces estimated_tokens <= budget_tokens even at 250 tokens.
+    - serve_stdio enforces bounded line reading without buffering oversized lines into RAM.
+    """
+    import re
+
+    from prometheus_observatory.mcp_observatory.grounding import resolve_participant_fuzzy
+    from prometheus_observatory.mcp_observatory.harness import (
+        _extract_time_expr,
+        _find_mentioned_participants,
+    )
+    from prometheus_observatory.mcp_observatory.packer import FactSkeleton, pack_dossier
+    from prometheus_observatory.mcp_observatory.server import MAX_REQUEST_LINE_BYTES
+    from prometheus_observatory.models import (
+        ContinuingThread,
+        ContinuingThreadMembership,
+        Message,
+        MessageRevision,
+    )
+
+    engine = create_configured_engine(f"sqlite:///{tmp_path / 'audit_hardening.db'}")
+    Base.metadata.create_all(engine)
+    session = Session(engine, expire_on_commit=False)
+    try:
+        corpus = Corpus(name="Audit Hardening Corpus", language="ru")
+        session.add(corpus)
+        session.commit()
+        t0 = datetime(2024, 5, 1, 10, 0, tzinfo=UTC)
+        payload_s1 = {
+            "id": 9101,
+            "name": "Аудит Чат",
+            "messages": [
+                {
+                    "id": 1,
+                    "type": "message",
+                    "date": (t0 + timedelta(hours=0)).isoformat(),
+                    "from": "Ира",
+                    "from_id": "u_ira",
+                    "text": "Обсуждали калибровку модели и ошибку 2004 в системе.",
+                },
+                {
+                    "id": 2,
+                    "type": "message",
+                    "date": (t0 + timedelta(hours=1)).isoformat(),
+                    "from": "Анна Петрова",
+                    "from_id": "u_ap",
+                    "reply_to_message_id": 1,
+                    "text": "Да, калибровка важна, это стоило 2000 рублей.",
+                },
+                {
+                    "id": 3,
+                    "type": "message",
+                    "date": (t0 + timedelta(hours=2)).isoformat(),
+                    "from": "Дима",
+                    "from_id": "u_dima",
+                    "reply_to_message_id": 2,
+                    "text": "Согласен по поводу выборки.",
+                },
+                {
+                    "id": 4,
+                    "type": "message",
+                    "date": (t0 + timedelta(hours=3)).isoformat(),
+                    "from": "Анна Иванова",
+                    "from_id": "u_ai",
+                    "reply_to_message_id": 1,
+                    "text": "Надо проверить пиратство в архивах.",
+                },
+                {
+                    "id": 5,
+                    "type": "message",
+                    "date": (t0 + timedelta(hours=40)).isoformat(),
+                    "from": "Ира",
+                    "from_id": "u_ira",
+                    "reply_to_message_id": 3,
+                    "text": "Ещё одна реплика про калибровку спустя два дня.",
+                },
+                {
+                    "id": 6,
+                    "type": "message",
+                    "date": (t0 + timedelta(hours=41)).isoformat(),
+                    "from": "Дима",
+                    "from_id": "u_dima",
+                    "reply_to_message_id": 5,
+                    "text": "Ответил Ире через два дня.",
+                },
+            ],
+        }
+        store = ContentAddressedStore(tmp_path / "obj_audit")
+        obj1 = store.put_stream(
+            io.BytesIO(json.dumps(payload_s1, ensure_ascii=False).encode("utf-8"))
+        )
+        s1_id = ImportService(session).import_object(
+            corpus, obj1, "s1.json", "application/json", "telegram"
+        ).snapshot_id
+
+        # S2 edits message 1 so message 1 has a revision NOT belonging to S1
+        payload_s2 = json.loads(json.dumps(payload_s1))
+        payload_s2["messages"][0]["edited"] = (t0 + timedelta(hours=100)).isoformat()
+        payload_s2["messages"][0]["text"] = "Отредактированная реплика в S2."
+        obj2 = store.put_stream(
+            io.BytesIO(json.dumps(payload_s2, ensure_ascii=False).encode("utf-8"))
+        )
+        ImportService(session).import_object(
+            corpus, obj2, "s2.json", "application/json", "telegram"
+        )
+
+        # Thread pointing to stale S2 revision + valid S1 revision on message 2
+        m1 = session.query(Message).filter(Message.external_id == "1").one()
+        m2 = session.query(Message).filter(Message.external_id == "2").one()
+        stale_rev = [
+            r
+            for r in session.query(MessageRevision).filter(MessageRevision.message_id == m1.id)
+            if "Отредактированная" in r.text
+        ][0]
+        valid_m2_rev = (
+            session.query(MessageRevision).filter(MessageRevision.message_id == m2.id).one()
+        )
+
+        th_stale = ContinuingThread(
+            corpus_id=corpus.id,
+            snapshot_id=s1_id,
+            thread_key="tk-stale",
+            version=1,
+            title="Устаревшая ревизия",
+            membership_hash="h_stale_1",
+            content_hash="h_stale_2",
+        )
+        th_valid = ContinuingThread(
+            corpus_id=corpus.id,
+            snapshot_id=s1_id,
+            thread_key="tk-valid",
+            version=1,
+            title="Актуальная тема",
+            membership_hash="h_valid_1",
+            content_hash="h_valid_2",
+        )
+        session.add_all([th_stale, th_valid])
+        session.flush()
+        session.add_all(
+            [
+                ContinuingThreadMembership(
+                    thread_id=th_stale.id, message_id=m1.id, revision_id=stale_rev.id
+                ),
+                ContinuingThreadMembership(
+                    thread_id=th_valid.id, message_id=m2.id, revision_id=valid_m2_rev.id
+                ),
+            ]
+        )
+        session.commit()
+
+        tb = ObservatoryToolbox(
+            session, corpus.id, snapshot_id=s1_id, profile=ModelProfile.M_BALANCED
+        )
+        h = Sub9BHarness(tb)
+
+        # 1. Bare 4-digit counts / error codes never hijack time_expr
+        assert _extract_time_expr("Что говорили про 2000 рублей?") is None
+        assert _extract_time_expr("Найди сообщения про ошибку 2004") is None
+        assert _extract_time_expr("Кто спорил про 2020 участников?") is None
+        assert _extract_time_expr("Что говорили про 2000 рублей в 2024 году?") == "2024"
+        assert _extract_time_expr("Что обсуждали в 2024 году?") == "2024"
+
+        # 2. Substring participant false-routing blocked ('Ира' inside 'пиратство')
+        assert _find_mentioned_participants(tb, "Что писали про пиратство?") == []
+        assert h.compile_intent("Что писали про пиратство?").intent == "quote_search"
+        assert _find_mentioned_participants(tb, "Что писали про Иру?") == ["Ира"]
+
+        # 3. Invalid point-in-time query in Sub9BHarness returns clean steering error (no crash)
+        ans_bad_time = h.answer_question("Что обсуждали в марте два года назад?")
+        assert ans_bad_time.tool_result.ok is False
+        assert ans_bad_time.tool_result.is_error is True
+        assert "[STEERING_ERROR" in ans_bad_time.final_text
+
+        # 4. Incomplete local_llm slots backfill cleanly from deterministic parser
+        class _IncompleteSlotLLM:
+            model = "stub-1b"
+            is_local = True
+
+            def generate_json(self, *, task: str, prompt: str, output_schema: dict) -> dict:
+                if task == "compile_intent_slots":
+                    return {"intent": "person_profile", "person_a": None}
+                return {"answer_ru": "ok"}
+
+        h_llm = Sub9BHarness(tb, local_llm=_IncompleteSlotLLM())
+        ci_filled = h_llm.compile_intent("Как обычно пишет Ира?")
+        assert ci_filled.intent == "person_profile"
+        assert ci_filled.person_a == "Ира"
+
+        # 5. Curated questions route to leave-one-out, linked-accounts, and Manski triage
+        ci_loo = h.compile_intent(
+            "Не держится ли этот сдвиг только на одном самом активном участнике?"
+        )
+        assert ci_loo.intent == "period_change" and ci_loo.exclude_top_speaker is True
+        ci_lnk = h.compile_intent(
+            "Что меняется, если объединить подтверждённые связанные аккаунты Иры?"
+        )
+        assert (
+            ci_lnk.intent == "person_profile"
+            and ci_lnk.person_a == "Ира"
+            and ci_lnk.include_linked_accounts is True
+        )
+        ci_tri = h.compile_intent(
+            "Какие неразрешённые реплики могут перевернуть знак сдвига в решающей страте Мански?"
+        )
+        assert ci_tri.intent == "triage_manski"
+
+        # 6. inspect_person validates compare_by & partner/topic slice_target without crashing
+        for kwargs in (
+            {"person": "Ира", "compare_by": "invalid_dim"},
+            {"person": "Ира", "compare_by": "partner"},
+            {"person": "Ира", "compare_by": "partner", "slice_target": "Анна"},
+            {"person": "Ира", "compare_by": "partner", "slice_target": "НетТакого"},
+            {"person": "Ира", "compare_by": "partner", "slice_target": "Ира"},
+            {"person": "Ира", "compare_by": "topic"},
+            {"person": "Ира", "compare_by": "topic", "slice_target": "missing-thread"},
+        ):
+            r_err = tb.inspect_person(**kwargs)
+            assert r_err.ok is False and r_err.is_error is True
+
+        # 7. threads_catalog enforces exact snapshot+revision membership and reports matched count
+        r_th_ira = tb.query_observatory_views(view="threads_catalog", person="Ира")
+        assert r_th_ira.ok is True
+        assert r_th_ira.data["total_threads"] == 0
+        r_th_ap = tb.query_observatory_views(view="threads_catalog", person="Анна Петрова")
+        assert r_th_ap.ok is True
+        assert r_th_ap.data["total_threads"] == 1
+        assert r_th_ap.data["rows"][0]["matched_members"] == 1
+
+        # 8. combine_handles uses @P* alias (zero raw 36-char UUID leak)
+        ev = tb.find_evidence(query="калибровка", mode="auto")
+        assert ev.handle_id is not None
+        ch = tb.combine_handles(
+            operation="exclude_participant", left_handle=ev.handle_id, filter_value="Ира"
+        )
+        assert ch.ok is True and ch.skeleton is not None
+        assert "excluding @P" in ch.skeleton.title
+        assert not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-", ch.skeleton.title)
+
+        # 9. resolve_participant_fuzzy binds only resolved winner (no side-effect pollution)
+        tb_clean = ObservatoryToolbox(
+            session, corpus.id, snapshot_id=s1_id, profile=ModelProfile.S_TIGHT
+        )
+        pr = resolve_participant_fuzzy(
+            session, corpus.id, "Анна Петрова", session_state=tb_clean.state
+        )
+        assert pr.status == "resolved"
+        assert [
+            (p.alias, p.display_name) for p in tb_clean.state.list_participants()
+        ] == [("@P1", "Анна Петрова")]
+
+        # 10. pack_dossier strictly enforces estimated_tokens <= budget_tokens even at 250 tokens
+        sk = FactSkeleton(
+            title="Очень длинный заголовок досье про сообщество и его сдвиги за весь период",
+            corpus_id="c-audit-1234567890",
+            snapshot_id="s-audit-1234567890abcdef",
+            scope_note=(
+                "Подробное описание области и временного периода анализа 2024-01-01..2025-12-31"
+            ),
+            limitations=[
+                "Первое ограничение с подробным описанием цензурирования",
+                "Второе ограничение про неразрешённых отправителей",
+                "Третье ограничение про границы Мански",
+            ],
+            facts=[
+                "Очень длинный первичный факт с подробным описанием сдвига, декомпозиции "
+                "Китагавы, границ Мански и подтверждённой доли ответов в периодах."
+            ],
+            verified_summary_rail=(
+                "Длинная строка верифицированного резюме с сохранением всех оговорок "
+                "о цензурировании и смещении состава."
+            ),
+        )
+        packed = pack_dossier(sk, budget_tokens=250)
+        assert packed.estimated_tokens <= packed.budget_tokens
+
+        # 11. serve_stdio rejects oversized line without crashing & keeps serving next valid line
+        srv = ObservatoryMCPServer(tb, harness=h)
+        oversized = "a" * (MAX_REQUEST_LINE_BYTES + 128_000) + "\n"
+        ping = json.dumps({"jsonrpc": "2.0", "id": 99, "method": "ping"}) + "\n"
+        out_buf = io.StringIO()
+        srv.serve_stdio(stdin=io.StringIO(oversized + ping), stdout=out_buf)
+        resps = [json.loads(ln) for ln in out_buf.getvalue().splitlines() if ln.strip()]
+        assert len(resps) == 2
+        assert resps[0]["error"]["code"] == -32600
+        assert resps[1] == {"jsonrpc": "2.0", "id": 99, "result": {}}
+    finally:
+        session.close()

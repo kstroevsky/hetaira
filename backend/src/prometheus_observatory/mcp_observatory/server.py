@@ -379,6 +379,44 @@ class ObservatoryMCPServer:
         if resp is not None:
             self._safe_write_json(out_stream, resp)
 
+    def _iter_bounded_byte_lines(
+        self, byte_stream: Any, max_bytes: int
+    ) -> Any:
+        """Yield (raw_bytes, oversized) chunks without ever buffering >max_bytes+1 in RAM."""
+        while True:
+            chunk = byte_stream.readline(max_bytes + 1)
+            if not chunk:
+                break
+            if len(chunk) > max_bytes and not chunk.endswith(b"\n"):
+                while True:
+                    drain = byte_stream.readline(65536)
+                    if not drain or drain.endswith(b"\n"):
+                        break
+                yield (b"", True)
+            elif len(chunk) > max_bytes:
+                yield (b"", True)
+            else:
+                yield (chunk, False)
+
+    def _iter_bounded_text_lines(
+        self, text_stream: TextIO, max_chars: int
+    ) -> Any:
+        """Yield (raw_line, oversized) chunks with bounded memory on text streams too."""
+        while True:
+            chunk = text_stream.readline(max_chars + 1)
+            if not chunk:
+                break
+            if len(chunk) > max_chars and not chunk.endswith("\n"):
+                while True:
+                    drain = text_stream.readline(65536)
+                    if not drain or drain.endswith("\n"):
+                        break
+                yield ("", True)
+            elif len(chunk) > max_chars:
+                yield ("", True)
+            else:
+                yield (chunk, False)
+
     def serve_stdio(
         self,
         *,
@@ -387,13 +425,16 @@ class ObservatoryMCPServer:
     ) -> None:
         """Serve newline-delimited JSON-RPC 2.0 requests until EOF without crashing.
 
-        When reading from real sys.stdin, consumes raw bytes via sys.stdin.buffer so invalid
+        Reads with bounded line limits (MAX_REQUEST_LINE_BYTES) so oversized lines cannot
+        exhaust memory before rejection, and consumes raw bytes from sys.stdin.buffer so invalid
         UTF-8 bytes (e.g. 0xFF) emit a JSON-RPC -32700 Parse error instead of killing the server.
         """
         out_stream = stdout or sys.stdout
         if stdin is None and hasattr(sys.stdin, "buffer"):
-            for raw_bytes in sys.stdin.buffer:
-                if len(raw_bytes) > MAX_REQUEST_LINE_BYTES:
+            for raw_bytes, oversized in self._iter_bounded_byte_lines(
+                sys.stdin.buffer, MAX_REQUEST_LINE_BYTES
+            ):
+                if oversized:
                     self._safe_write_json(
                         out_stream,
                         self._error_response(None, -32600, "Invalid Request: message too large"),
@@ -411,5 +452,13 @@ class ObservatoryMCPServer:
             return
 
         in_stream = stdin or sys.stdin
-        for raw_line in in_stream:
+        for raw_line, oversized in self._iter_bounded_text_lines(
+            in_stream, MAX_REQUEST_LINE_BYTES
+        ):
+            if oversized:
+                self._safe_write_json(
+                    out_stream,
+                    self._error_response(None, -32600, "Invalid Request: message too large"),
+                )
+                continue
             self._process_raw_line(raw_line, out_stream)

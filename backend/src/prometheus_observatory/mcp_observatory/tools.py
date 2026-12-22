@@ -1777,33 +1777,67 @@ class ObservatoryToolbox:
         direction_ambiguous = False
         observed_change_sign: int | None = None
         dim = (compare_by or "none").strip().lower()
+        if dim not in {"none", "period", "partner", "topic", "purpose"}:
+            return self._steering_error(
+                "inspect_person",
+                f"Неизвестный режим compare_by='{compare_by}'. "
+                "Допустимо: none, period, partner, topic, purpose.",
+            )
         if dim != "none":
             slice_a_arg: str | None = None
-            if slice_target:
-                if dim == "partner":
-                    pr = resolve_participant_fuzzy(
-                        self.session, self.corpus.id, slice_target, session_state=self.state
+            if dim == "partner":
+                if not slice_target:
+                    hint = ""
+                    if top_partners:
+                        p0 = self.state.get_participant(top_partners[0]["participant_id"])
+                        if p0:
+                            hint = f" Например, slice_target='{p0.alias}'."
+                    return self._steering_error(
+                        "inspect_person",
+                        f"Для compare_by='partner' укажите собеседника в slice_target.{hint}",
                     )
-                    if pr.status == "resolved":
-                        slice_a_arg = pr.participant_id
-                elif dim == "period":
+                pr = resolve_participant_fuzzy(
+                    self.session, self.corpus.id, slice_target, session_state=self.state
+                )
+                if pr.status != "resolved" or pr.participant_id is None:
+                    return self._steering_error(
+                        "inspect_person",
+                        pr.steering_message or f"Собеседник '{slice_target}' не найден.",
+                    )
+                if pr.participant_id == res.participant_id:
+                    return self._steering_error(
+                        "inspect_person",
+                        "Для compare_by='partner' укажите другого собеседника, "
+                        "отличного от самого участника.",
+                    )
+                slice_a_arg = pr.participant_id
+            elif dim == "period":
+                if slice_target:
                     tb = parse_russian_time_expr(
                         slice_target,
                         archive_min=self.window.archive_min,
                         archive_max=self.window.archive_max,
                     )
                     slice_a_arg = tb.split_at_iso
-                else:
-                    th = self.state.get_thread(slice_target)
-                    slice_a_arg = th.thread_key if th else slice_target
+            elif dim == "topic":
+                if not slice_target:
+                    return self._steering_error(
+                        "inspect_person",
+                        "Для compare_by='topic' укажите slice_target (@T* или ключ темы).",
+                    )
+                th = self.state.get_thread(slice_target)
+                slice_a_arg = th.thread_key if th else slice_target
 
-            sc = self.portraits.compare_participant_slices(
-                self.corpus.id,
-                res.participant_id,
-                dimension=dim,
-                snapshot_id=self.snapshot.id,
-                slice_a=slice_a_arg,
-            )
+            try:
+                sc = self.portraits.compare_participant_slices(
+                    self.corpus.id,
+                    res.participant_id,
+                    dimension=dim,
+                    snapshot_id=self.snapshot.id,
+                    slice_a=slice_a_arg,
+                )
+            except (ValueError, LookupError) as exc:
+                return self._steering_error("inspect_person", str(exc))
             sa = sc["slice_a"]
             sb = sc["slice_b"]
             facts.append(
@@ -2577,6 +2611,7 @@ class ObservatoryToolbox:
             return self._steering_error("combine_handles", "Укажите left_handle (например, @H1).")
 
         exclude_pid: str | None = None
+        exclude_label: str | None = None
         date_from: datetime | None = None
         date_to_exclusive: datetime | None = None
         if op == "exclude_participant":
@@ -2592,6 +2627,7 @@ class ObservatoryToolbox:
                     "combine_handles", pr.steering_message or "Участник не найден."
                 )
             exclude_pid = pr.participant_id
+            exclude_label = pr.alias
         elif op == "filter_period":
             tb = parse_russian_time_expr(
                 filter_value,
@@ -2606,6 +2642,7 @@ class ObservatoryToolbox:
             left_handle_id=left_handle,
             right_handle_id=right_handle,
             exclude_participant_id=exclude_pid,
+            exclude_label=exclude_label,
             date_from=date_from,
             date_to_exclusive=date_to_exclusive,
         )
@@ -2680,7 +2717,8 @@ class ObservatoryToolbox:
                 )
             participant_id = pr.participant_id
 
-        # Load snapshot-scoped scalar rows once for consistent period+person filtering (F17 fix!)
+        # Load lightweight snapshot-scoped scalar columns ONLY (never loading MessageRevision.text,
+        # while still joining MessageRevision to enforce composite snapshot/revision integrity).
         stmt = (
             select(
                 Message.id,
@@ -2690,7 +2728,6 @@ class ObservatoryToolbox:
                 Message.sender_id,
                 Participant.display_name,
                 Message.sent_at,
-                MessageRevision.text,
             )
             .select_from(SnapshotMessageRevision)
             .join(Message, Message.id == SnapshotMessageRevision.message_id)
@@ -2716,6 +2753,8 @@ class ObservatoryToolbox:
             )
             .order_by(Message.sent_at.asc(), Message.id.asc())
         )
+        if participant_id is not None and v != "reply_pairs":
+            stmt = stmt.where(Message.sender_id == participant_id)
         all_rows = self.session.execute(stmt).all()
 
         if v == "reply_pairs":
@@ -2723,7 +2762,7 @@ class ObservatoryToolbox:
             # reply turns strictly by period and participant BEFORE applying limit (F17 fix!).
             by_conv_ext: dict[tuple[str, str], tuple[str, str | None, str | None]] = {}
             part_names: dict[str, str] = {}
-            for mid, cid, ext_id, _rep, sid, pname, _dt, _txt in all_rows:
+            for mid, cid, ext_id, _rep, sid, pname, _dt in all_rows:
                 rsid = sid if pname else None
                 if rsid and pname:
                     part_names[rsid] = pname
@@ -2731,7 +2770,7 @@ class ObservatoryToolbox:
                     by_conv_ext[(cid, ext_id)] = (mid, rsid, pname)
 
             pair_counts: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
-            for _mid, cid, _ext, rep_ext, sid, pname, sent_at, _txt in all_rows:
+            for _mid, cid, _ext, rep_ext, sid, pname, sent_at in all_rows:
                 dt_utc = as_utc(sent_at)
                 assert dt_utc is not None
                 if tb.date_from is not None and dt_utc < tb.date_from:
@@ -2803,11 +2842,11 @@ class ObservatoryToolbox:
 
         if v == "threads_catalog":
             threads = self.atlas.list_threads(self.corpus.id, snapshot_id=self.snapshot.id)
-            # Filter by period / person using actual snapshot memberships BEFORE limit (F17 fix!)
+            # Filter by period / person using exact snapshot+revision memberships BEFORE limit!
             allowed_mids: set[str] | None = None
             if tb.date_from is not None or tb.date_to_exclusive is not None or participant_id:
                 allowed_mids = set()
-                for mid, _cid, _ext, _rep, sid, pname, sent_at, _txt in all_rows:
+                for mid, _cid, _ext, _rep, sid, pname, sent_at in all_rows:
                     dt_utc = as_utc(sent_at)
                     assert dt_utc is not None
                     if tb.date_from is not None and dt_utc < tb.date_from:
@@ -2819,9 +2858,9 @@ class ObservatoryToolbox:
                         continue
                     allowed_mids.add(mid)
 
-            filtered_threads: list[dict[str, Any]] = []
+            filtered_threads: list[tuple[dict[str, Any], int | None]] = []
             if allowed_mids is None:
-                filtered_threads = list(threads)
+                filtered_threads = [(th, None) for th in threads]
             else:
                 th_ids = [t["id"] for t in threads]
                 mems_by_th: dict[str, set[str]] = defaultdict(set)
@@ -2835,15 +2874,27 @@ class ObservatoryToolbox:
                             ContinuingThread,
                             ContinuingThread.id == ContinuingThreadMembership.thread_id,
                         )
+                        .join(
+                            SnapshotMessageRevision,
+                            and_(
+                                SnapshotMessageRevision.snapshot_id == self.snapshot.id,
+                                SnapshotMessageRevision.message_id
+                                == ContinuingThreadMembership.message_id,
+                                SnapshotMessageRevision.revision_id
+                                == ContinuingThreadMembership.revision_id,
+                            ),
+                        )
                         .where(
                             ContinuingThread.corpus_id == self.corpus.id,
+                            ContinuingThread.snapshot_id == self.snapshot.id,
                             ContinuingThread.id.in_(th_ids),
                         )
                     ).all():
                         mems_by_th[th_id].add(mid)
                 for th in threads:
-                    if mems_by_th[th["id"]] & allowed_mids:
-                        filtered_threads.append(th)
+                    matched_n = len(mems_by_th[th["id"]] & allowed_mids)
+                    if matched_n > 0:
+                        filtered_threads.append((th, matched_n))
 
             total_threads = len(filtered_threads)
             facts = [
@@ -2851,7 +2902,7 @@ class ObservatoryToolbox:
                 f"(показано до {min(lim, total_threads)})."
             ]
             rows_out = []
-            for th in filtered_threads[:lim]:
+            for th, matched_n in filtered_threads[:lim]:
                 tb_bind = self.state.bind_thread(
                     corpus_id=self.corpus.id,
                     snapshot_id=self.snapshot.id,
@@ -2860,13 +2911,21 @@ class ObservatoryToolbox:
                     title=th["title"],
                 )
                 safe_t = sanitize_inline_label(tb_bind.title, max_chars=50)
-                row = {
+                total_members = th.get("member_count", 0)
+                row: dict[str, Any] = {
                     "alias": tb_bind.alias,
                     "title": safe_t,
-                    "members": th.get("member_count", 0),
+                    "members": total_members,
                 }
+                if matched_n is not None:
+                    row["matched_members"] = matched_n
+                    facts.append(
+                        f"{tb_bind.alias} «{safe_t}» "
+                        f"(в фильтре {matched_n} из {total_members} репл. темы)"
+                    )
+                else:
+                    facts.append(f"{tb_bind.alias} «{safe_t}» ({total_members} репл.)")
                 rows_out.append(row)
-                facts.append(f"{tb_bind.alias} «{safe_t}» ({row['members']} репл.)")
             skeleton = FactSkeleton(
                 title=f"Представление: каталог тем ({tb.label})",
                 corpus_id=self.corpus.id,
@@ -2881,7 +2940,7 @@ class ObservatoryToolbox:
             )
 
         filtered = []
-        for mid, _cid, _ext, _rep, sid, pname, sent_at, txt in all_rows:
+        for mid, _cid, _ext, _rep, sid, pname, sent_at in all_rows:
             dt_utc = as_utc(sent_at)
             assert dt_utc is not None
             if tb.date_from is not None and dt_utc < tb.date_from:
@@ -2891,12 +2950,12 @@ class ObservatoryToolbox:
             resolved_sid = sid if pname else None
             if participant_id is not None and resolved_sid != participant_id:
                 continue
-            filtered.append((mid, resolved_sid, pname, dt_utc, txt or ""))
+            filtered.append((mid, resolved_sid, pname, dt_utc))
 
         if v == "participants_summary":
             counts: Counter[tuple[str, str]] = Counter()
             unresolved_cnt = 0
-            for _mid, rsid, pname, _dt, _txt in filtered:
+            for _mid, rsid, pname, _dt in filtered:
                 if rsid is None or not pname:
                     unresolved_cnt += 1
                 else:
@@ -2933,7 +2992,7 @@ class ObservatoryToolbox:
         if v == "monthly_activity":
             by_month: dict[str, list[int]] = defaultdict(lambda: [0, 0])
             month_authors: dict[str, set[str]] = defaultdict(set)
-            for _mid, rsid, _pname, dt_utc, _txt in filtered:
+            for _mid, rsid, _pname, dt_utc in filtered:
                 ym = dt_utc.strftime("%Y-%m")
                 by_month[ym][0] += 1
                 if rsid is not None:
@@ -2998,7 +3057,7 @@ class ObservatoryToolbox:
             )
 
         if v == "unresolved_audit":
-            unres_ids = [mid for mid, rsid, _p, _dt, _t in filtered if rsid is None]
+            unres_ids = [mid for mid, rsid, _p, _dt in filtered if rsid is None]
             aliases = self._bind_message_ids(unres_ids[:lim])
             handle_id = None
             if aliases:
