@@ -994,6 +994,48 @@ def test_r2_subprocess_stdio_fuzz_laundering_causal_monthly_and_xs_next_steps(
             == "первом полугодии 2024"
         )
         assert _extract_time_expr("Что было в 1 квартале 2024?") == "1 квартале 2024"
+        # R6-3: season+relative year & year stated before/after month sub-period preserved intact!
+        from prometheus_observatory.mcp_observatory.grounding import parse_russian_time_expr
+
+        a6_min = datetime(2022, 1, 1, 0, 0, tzinfo=UTC)
+        a6_max = datetime(2025, 4, 10, 0, 0, tzinfo=UTC)
+        for q_text, exp_start, exp_end in (
+            (
+                "Что писали летом позапрошлого года?",
+                datetime(2023, 6, 1, 0, 0, tzinfo=UTC),
+                datetime(2023, 9, 1, 0, 0, tzinfo=UTC),
+            ),
+            (
+                "Что писали весной прошлого года?",
+                datetime(2024, 3, 1, 0, 0, tzinfo=UTC),
+                datetime(2024, 6, 1, 0, 0, tzinfo=UTC),
+            ),
+            (
+                "Что писали в 2024 году в первые две недели апреля?",
+                datetime(2024, 4, 1, 0, 0, tzinfo=UTC),
+                datetime(2024, 4, 15, 0, 0, tzinfo=UTC),
+            ),
+            (
+                "Что писали в прошлом году в первые две недели апреля?",
+                datetime(2024, 4, 1, 0, 0, tzinfo=UTC),
+                datetime(2024, 4, 15, 0, 0, tzinfo=UTC),
+            ),
+            (
+                "Что писали в первые две недели апреля в прошлом году?",
+                datetime(2024, 4, 1, 0, 0, tzinfo=UTC),
+                datetime(2024, 4, 15, 0, 0, tzinfo=UTC),
+            ),
+            (
+                "Что писали в 2024 году в последнюю неделю января?",
+                datetime(2024, 1, 25, 0, 0, tzinfo=UTC),
+                datetime(2024, 2, 1, 0, 0, tzinfo=UTC),
+            ),
+        ):
+            ext = _extract_time_expr(q_text)
+            assert ext is not None, q_text
+            tb_q = parse_russian_time_expr(ext, archive_min=a6_min, archive_max=a6_max)
+            assert tb_q.date_from == exp_start, (q_text, ext, tb_q)
+            assert tb_q.date_to_exclusive == exp_end, (q_text, ext, tb_q)
 
         # R4-2: read_alias(alias='@H*') MUST work in XS_HARNESS (both ambiguous_stratum & normal)
         tb_xs = ObservatoryToolbox(

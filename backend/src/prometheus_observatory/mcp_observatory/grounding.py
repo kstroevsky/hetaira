@@ -817,22 +817,55 @@ def parse_russian_time_expr(
             "Укажите конкретный год, месяц или диапазон (например, '2024' или '2024-01..2024-12')."
         )
 
-    # 4b. Named Russian month WITHOUT explicit year — honor relative year qualifiers
-    #     ("в мае прошлого года", "в апреле позапрошлого года") and counted/ordinal
-    #     month sub-periods ("первые две недели апреля", "последнюю неделю января") (R5-1, R5-2!).
+    # 4b. Named Russian month or season WITHOUT explicit year — honor relative year qualifiers
+    #     ("в мае прошлого года", "летом позапрошлого года", "весной прошлого года") BEFORE
+    #     whole-year fallback (R5-1, R5-2, R6-3!).
     if max_utc is not None:
+        rel_year_offset: int | None = None
+        rel_year_note: str | None = None
+        if re.search(r"\bпозапрошл\w*\s+год\w*\b", low):
+            rel_year_offset = -2
+            rel_year_note = f"позапрошлый год относительно {max_utc.year}"
+        elif re.search(r"\b(?:прошл\w*|минувш\w*)\s+год\w*\b|\blast\s+year\b", low):
+            rel_year_offset = -1
+            rel_year_note = f"прошлый год относительно {max_utc.year}"
+        elif re.search(r"\b(?:этом|этого|текущ\w*)\s+год\w*\b|\bthis\s+year\b", low):
+            rel_year_offset = 0
+            rel_year_note = f"год конца снимка {max_utc.year}"
+
         matched_m = _match_russian_month(low)
         if matched_m is not None:
-            if re.search(r"\bпозапрошл\w*\s+год\w*\b", low):
-                m_year = max_utc.year - 2
-                y_note = f"позапрошлый год относительно {max_utc.year}"
-            elif re.search(r"\b(?:прошл\w*\s+год\w*|last\s+year)\b", low):
+            if rel_year_offset is not None:
+                m_year = max_utc.year + rel_year_offset
+                y_note = rel_year_note or f"год конца снимка {max_utc.year}"
+            elif re.search(r"\bпрошл\w*\s+", low):
                 m_year = max_utc.year - 1
                 y_note = f"прошлый год относительно {max_utc.year}"
             else:
                 m_year = max_utc.year
                 y_note = f"год конца снимка {max_utc.year}"
             return _resolve_month_subperiod(low, raw, m_year, matched_m, year_note=y_note)
+
+        # Season + explicit relative year ("весной прошлого года", "летом позапрошлого года")
+        if rel_year_offset is not None:
+            s_year = max_utc.year + rel_year_offset
+            for pat, (start_m, end_m) in _RUSSIAN_SEASON_PATTERNS:
+                if pat.search(low):
+                    if start_m == 12:
+                        start_dt = datetime(s_year - 1, 12, 1, tzinfo=UTC)
+                        _, end_dt = _month_bounds(s_year, 2)
+                    else:
+                        start_dt = datetime(s_year, start_m, 1, tzinfo=UTC)
+                        _, end_dt = _month_bounds(s_year, end_m)
+                    end_label = (end_dt - timedelta(days=1)).date().isoformat()
+                    return TemporalBounds(
+                        raw_expr=raw,
+                        date_from=start_dt,
+                        date_to_exclusive=end_dt,
+                        split_at_iso=start_dt.isoformat(),
+                        label=f"{start_dt.date().isoformat()}..{end_label}",
+                        anchor_note=f"сезон {s_year} ({rel_year_note})",
+                    )
 
     # 6. Snapshot-anchored relative intervals
     if min_utc is not None and max_utc is not None and max_utc > min_utc:
@@ -912,7 +945,22 @@ def parse_russian_time_expr(
                 anchor_note=f"«в этом году» привязано к году конца снимка ({max_utc.year})",
             )
 
-        if any(tok in low for tok in ("в прошлом году", "прошлого года", "last year")):
+        if re.search(r"\bпозапрошл\w*\s+год\w*\b", low):
+            yr = max_utc.year - 2
+            start_dt = datetime(yr, 1, 1, tzinfo=UTC)
+            end_dt = datetime(yr + 1, 1, 1, tzinfo=UTC)
+            return TemporalBounds(
+                raw_expr=raw,
+                date_from=start_dt,
+                date_to_exclusive=end_dt,
+                split_at_iso=start_dt.isoformat(),
+                label=str(yr),
+                anchor_note=(
+                    f"«в позапрошлом году» привязано к {yr} от конца снимка ({max_utc.year})"
+                ),
+            )
+
+        if re.search(r"\b(?:прошл\w*|минувш\w*)\s+год\w*\b|\blast\s+year\b", low):
             yr = max_utc.year - 1
             start_dt = datetime(yr, 1, 1, tzinfo=UTC)
             end_dt = datetime(yr + 1, 1, 1, tzinfo=UTC)
