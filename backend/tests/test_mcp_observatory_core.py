@@ -2060,6 +2060,45 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             )
             assert rep_r28.passed is False, f"Expected R28 FAIL for: {bad_r28}"
 
+        # R29-1: casefold-colliding bound names MUST ALL be searched regardless of binding order!
+        for pid_r29, dname_r29 in (
+            ("p_r29_1", "Anna Maria Weiß"),
+            ("p_r29_2", "Anna Maria Weiss"),
+            ("p_r29_3", "🔥Weiß"),
+            ("p_r29_4", "🔥Weiss"),
+            ("p_r29_5", "Hans Weiss"),
+            ("p_r29_6", "Hans Weiß"),
+            ("p_r29_7", "fiona"),
+            ("p_r29_8", "Weiss"),
+        ):
+            state.bind_participant(
+                corpus_id=corpus_id, participant_id=pid_r29, display_name=dname_r29
+            )
+        for bad_r29_name in (
+            "Anna Maria Weiß",
+            "Anna Maria Weiss",
+            "🔥Weiß",
+            "🔥Weiss",
+            "Hans Weiss",
+            "Hans Weiß",
+            "fiona",
+            "\ufb01ona",
+            "Weiss",
+            "Weiß",
+        ):
+            for bad_r29_draft in (
+                f"«Мы обсуждали калибровку выборки и протоколы.» "
+                f"— это слова {bad_r29_name}, с чем согласна Анна.",
+                f"«Мы обсуждали калибровку выборки и протоколы.»\n"
+                f"— это слова {bad_r29_name}, с чем согласна Анна.",
+                f"«Мы обсуждали калибровку выборки и протоколы.» "
+                f"(это слова {bad_r29_name}, с чем согласна Анна).",
+            ):
+                rep_r29 = verify_draft_against_skeleton(
+                    bad_r29_draft, r3_skeleton, state, session=None
+                )
+                assert rep_r29.passed is False, f"Expected R29-1 FAIL for: {bad_r29_draft}"
+
         # R25-3 & R25-5 & R26-3: Step 4a Markdown split & emphasized Manski/trend-denial guards!
         r25_num_skel = FactSkeleton(
             title="Сдвиг",
