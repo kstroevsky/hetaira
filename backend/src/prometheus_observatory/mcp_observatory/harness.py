@@ -246,15 +246,16 @@ _TIME_EXTRACT_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
-# Morphology-backed year vs count/currency disambiguation (R8-2 + R9-1 + R9-4 + R10-4!):
-# - Unmarked "за YYYY" (without "год") is NEVER a calendar year in Russian ("за 2000 руб./usd").
+# Morphology-backed year vs count/currency disambiguation (R8-2 + R9-1 + R9-4 + R10-4 + R11-2/3!):
 # - Marked years ("в 2024 году", "в 2024 г.", "в 2024-м", "Год 2024:", "за 2024 год", "весь 2024-й",
 #   "(2024)") are ALWAYS calendar years.
-# - Bare "в YYYY" or ", YYYY" checks the following token morphologically via pymorphy3:
-#   oblique-case nouns ("в 2024 сообщениях" [loct], "в 2000 анкет" [gent], "2000 подписчиков"),
-#   "2000 лайков" [gent], "2000 ответов" [gent]), currencies ("₽", "$", "usd", "тенге"), and unit
-#   abbreviations ("руб.", "р.", "км") are NEVER treated as calendar years, whereas nominative
-#   subjects ("в 2024 участники писали"), verbs, prepositions, or punctuation ARE calendar years!
+# - Bare "в YYYY", "за YYYY", or ", YYYY" checks the following token(s) via exact Russian numeral
+#   government using pymorphy3: currency/unit tokens ("₽", "$", "usd", "руб.", "км", "миллиграмм",
+#   oblique "рубля"/"доллара"/"раза") OR a plural genitive/locative noun (optionally preceded by a
+#   plural genitive/locative adjective, e.g. "в 2000 новых сообщениях", "в 2000 человек",
+#   "в 2000 раз", "в 2000 байт", "в 2000 грамм") are counts, NEVER calendar years, whereas
+#   nominative subjects ("в 2024 участники"), singular oblique words ("в 2024 Диме", "в 2024 всей
+#   группой", "в 2024 клубе"), verbs, prepositions ("за 2024 в ..."), or punctuation ARE years!
 _REALISTIC_YEAR = r"(?:199\d|20[0-3]\d)"
 _MARKED_EXPLICIT_YEAR_RE = re.compile(
     r"(?:"
@@ -266,12 +267,14 @@ _MARKED_EXPLICIT_YEAR_RE = re.compile(
     re.I | re.U,
 )
 _BARE_EXPLICIT_YEAR_RE = re.compile(
-    rf"(?:\bв\s+({_REALISTIC_YEAR})\b|,\s*({_REALISTIC_YEAR})\b)",
+    rf"(?:\b(?:в|за)\s+({_REALISTIC_YEAR})\b|,\s*({_REALISTIC_YEAR})\b)",
     re.I | re.U,
 )
 _CURRENCY_OR_UNIT_AFTER_NUM_RE = re.compile(
     r"^(?:\s*[$€₽£¥₴₸]|"
-    r"\s+(?:usd|eur|rub|uah|kzt|gbp|тенге|евро|руб\.?|р\.|коп\.?|км|кг|гб|мб|кб|шт\.?|тыс\.?)"
+    r"\s+(?:usd|eur|rub|uah|kzt|gbp|тенге|евро|руб\.?|р\.|коп\.?|"
+    r"рубл(?:я|ей|ях)|доллар(?:а|ов|ах)|юан(?:я|ей|ях)|фунт(?:а|ов|ах)|"
+    r"км|кг|мг|мл|мкг|гб|мб|кб|шт\.?|тыс\.?|миллиграмм\w*|раза)"
     r"(?![а-яёa-z]))",
     re.I | re.U,
 )
@@ -284,38 +287,41 @@ _HAS_YEAR_IN_EXPR_RE = re.compile(
 )
 
 
+def _has_plur_gent_or_loct(word: str, *, pos: str) -> bool:
+    parses = _get_morph().parse(word)
+    if not parses:
+        return False
+    if parses[0].tag.POS in ("VERB", "INFN", "PREP", "CONJ", "PRCL", "NPRO"):
+        return False
+    return any(
+        str(p.tag.POS) == pos
+        and "Surn" not in p.tag
+        and "plur" in p.tag
+        and ("gent" in p.tag or "loct" in p.tag)
+        for p in parses[:3]
+    )
+
+
 def _is_bare_year_actually_count(after_text: str) -> bool:
-    """Return True if a bare 4-digit number is followed by currency, unit abbr, or oblique noun."""
+    """Return True if a bare 4-digit number is followed by currency/unit or a plural
+    genitive/locative Russian noun (optionally preceded by a plural gent/loct adjective):
+    catches zero-ending 'человек'/'раз'/'байт'/'грамм', 'сообщениях', 'новых сообщениях',
+    'анкет', 'лайков', 'подписчиков', 'ответов', while keeping 'участники' [nomn], 'Диме'
+    [datv sing], 'всей' [sing], 'клубе' [loct sing], 'в' [PREP] as calendar years — R11-2/3!"""
     if not after_text:
         return False
     if _CURRENCY_OR_UNIT_AFTER_NUM_RE.match(after_text):
         return True
-    m_word = re.match(r"^[ \t]+([а-яё]+)", after_text, re.I | re.U)
-    if not m_word:
+    m_words = re.match(r"^[ \t]+([а-яё]+)(?:[ \t]+([а-яё]+))?", after_text, re.I | re.U)
+    if not m_words:
         return False
-    word = m_word.group(1).casefold()
-    # Prepositions, conjunctions, verbs, pronouns -> NOT a counted noun!
-    parses = _get_morph().parse(word)
-    if not parses:
-        return False
-    # Check top parses directly (handles pymorphy3 0.5/0.5 ties like "лайков" = ADJS | NOUN gent,
-    # and ignores fake surname guesses like Surn nomn for -ов/-ев genitive plurals!).
-    if any(
-        p.tag.POS in ("VERB", "INFN", "PREP", "CONJ", "PRCL", "NPRO", "ADVB")
-        for p in parses[:2]
-    ):
-        return False
-    has_nomn = any(
-        p.tag.POS in ("NOUN", "ADJF") and "nomn" in p.tag and "Surn" not in p.tag
-        for p in parses[:3]
+    w1 = m_words.group(1).casefold()
+    if _has_plur_gent_or_loct(w1, pos="NOUN"):
+        return True
+    w2 = m_words.group(2).casefold() if m_words.group(2) else None
+    return bool(
+        w2 and _has_plur_gent_or_loct(w1, pos="ADJF") and _has_plur_gent_or_loct(w2, pos="NOUN")
     )
-    has_oblique = any(
-        p.tag.POS in ("NOUN", "ADJF")
-        and "Surn" not in p.tag
-        and any(c in p.tag for c in ("gent", "loct", "datv", "ablt"))
-        for p in parses[:3]
-    )
-    return has_oblique and not has_nomn
 
 
 def _extract_time_expr(question: str) -> str | None:
