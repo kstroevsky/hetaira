@@ -670,17 +670,17 @@ async function run() {
     // Flow 10: CLOSE-01 CapabilitiesWorkbench & CLOSE-07 ReferenceReliabilityPanel
     // ------------------------------------------------------------------
     await page.getByRole('button', { name: 'Возможности', exact: true }).click()
-    await page.getByText('Реестр возможностей и научной зрелости').waitFor({ state: 'visible' })
-    await page.getByText('39 / 39').waitFor({ state: 'visible' })
-    await page.getByText('0 / 40 promoted').waitFor({ state: 'visible' })
-    await page.getByText('40 / 40').waitFor({ state: 'visible' })
+    await page.getByRole('heading', { name: /Реализовано 40 из 40, научно подтверждено 0/ }).waitFor({ state: 'visible' })
+    await page.getByText(/Пунктов плана закрыто: 39 из 39/).waitFor({ state: 'visible' })
+    await page.getByText('0 из 40').first().waitFor({ state: 'visible' })
+    await page.getByText(/связано с записями: 40 из 40/).waitFor({ state: 'visible' })
 
-    await page.getByLabel('Фильтр по траншу').selectOption('F')
+    await page.getByLabel('Транш').selectOption('F')
     await page.getByText('DOM-04-D1', { exact: true }).waitFor({ state: 'visible' })
-    await page.getByRole('tab', { name: /Исторические стадии \(1\)/ }).click()
+    await page.getByRole('button', { name: 'Исторические (1)' }).click()
     await page.getByText('FIX-03-A', { exact: true }).waitFor({ state: 'visible' })
-    await page.getByRole('tab', { name: /Отложенные \(25\)/ }).click()
-    await page.getByLabel('Поиск по реестру возможностей').fill('DEFER-LLM')
+    await page.getByRole('button', { name: 'Отложенные (25)' }).click()
+    await page.getByLabel('Найти', { exact: true }).fill('DEFER-LLM')
     await page.getByText('DEFER-LLM', { exact: true }).waitFor({ state: 'visible' })
 
     // Open Разметка (AnnotationWorkbench) with a live PG18 reference set and verify ReferenceReliabilityPanel

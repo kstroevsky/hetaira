@@ -216,13 +216,16 @@ describe('CapabilitiesWorkbench', () => {
       </QueryClientProvider>,
     )
 
-    expect(await screen.findByText(/Реестр возможностей и научной зрелости/)).toBeVisible()
-    // Explicit denominators separate breadth, delivery, scientific maturity, and historical stages
-    expect(screen.getByText('11 / 22')).toBeVisible()
-    expect(screen.getByText('39 / 39')).toBeVisible()
-    expect(screen.getByText('1 / 3 ref-eval')).toBeVisible()
-    expect(screen.getByText('0 / 3 promoted')).toBeVisible()
-    expect(screen.getByText('40 / 40')).toBeVisible()
+    expect(
+      await screen.findByRole('heading', { name: /Реализовано 3 из 3, научно подтверждено 0/ }),
+    ).toBeVisible()
+    // Breadth, delivery and scientific maturity keep separate denominators
+    expect(screen.getByText(/Пунктов плана закрыто: 39 из 39/)).toHaveTextContent(
+      /Охват областей: 11 из 22, это ширина архитектуры.*аудита связано с записями: 40 из 40/,
+    )
+    const shares = screen.getAllByRole('listitem').map((item) => item.textContent)
+    expect(shares).toContain('Сверено с эталоном1 из 3')
+    expect(shares).toContain('Повышено до вывода0 из 3')
 
     // Pagination keeps page bounded to 2 items and reaches page 2 cleanly
     expect(screen.getByText('OBS-03-B1')).toBeVisible()
@@ -230,39 +233,44 @@ describe('CapabilitiesWorkbench', () => {
     expect(screen.queryByText('FIX-03-C1')).not.toBeInTheDocument()
     expect(screen.queryByText('FIX-03-A')).not.toBeInTheDocument()
 
-    // Drill-through reveals commit, evidence, and tests
-    fireEvent.click(screen.getAllByRole('button', { name: 'Показать доказательства' })[0])
-    expect(await screen.findByText(/availability\.py; outcomes\.py/)).toBeVisible()
-    expect(screen.getByText('94ce70c')).toBeVisible()
+    // Drill-through reveals the registry's own wording, commit, evidence, and tests
+    const row = screen.getByText('OBS-03-B1').closest('tr')!
+    expect(within(row).getByText('94ce70c')).not.toBeVisible()
+    fireEvent.click(within(row).getByText(/^Какие данные уже существовали/))
+    expect(within(row).getByText('availability.py, outcomes.py')).toBeVisible()
+    expect(within(row).getByText('94ce70c')).toBeVisible()
+    expect(within(row).getByText(/Propagate as-of availability/)).toBeVisible()
 
     // Next page reveals FIX-03-C1
-    fireEvent.click(screen.getByRole('button', { name: 'Next capabilities page' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Дальше' }))
     expect(await screen.findByText('FIX-03-C1')).toBeVisible()
+    expect(screen.getByText('сверено')).toBeVisible()
 
     // Filter by Tranche F shows DOM-04-D1 with implementation chronology D
-    fireEvent.change(screen.getByLabelText('Фильтр по траншу'), { target: { value: 'F' } })
+    fireEvent.change(screen.getByLabelText('Транш'), { target: { value: 'F' } })
     await waitFor(() => {
       expect(screen.getByText('DOM-04-D1')).toBeVisible()
-      expect(screen.getByText(/Транш F \(реализация: D\)/)).toBeVisible()
+      expect(screen.getByText('F (сделано в D)')).toBeInTheDocument()
     })
 
     // Historical tab displays FIX-03-A separately from current active obligations
-    fireEvent.click(screen.getByRole('tab', { name: /Исторические стадии \(1\)/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Исторические (1)' }))
     expect(await screen.findByText('FIX-03-A')).toBeVisible()
-    expect(screen.getByText(/Историческая стадия · заменена FIX-03-C1/)).toBeVisible()
+    expect(screen.getByText('FIX-03-C1')).toBeVisible()
+    expect(screen.getByText(/Историческая стадия/)).toBeVisible()
 
     // Deferred tab displays exact deferral reason and unlock condition inside the record list
-    fireEvent.click(screen.getByRole('tab', { name: /Отложенные \(1\)/ }))
-    const listRegion = screen.getByLabelText('Список записей реестра')
-    expect(await within(listRegion).findByText('DEFER-LLM')).toBeVisible()
-    expect(within(listRegion).getByText(/Out of non-generative measurement scope\./)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Отложенные (1)' }))
+    const list = screen.getByRole('region', { name: 'Записи реестра' })
+    expect(await within(list).findByText('DEFER-LLM')).toBeVisible()
+    fireEvent.click(within(list).getByText(/^Генеративные модели/))
+    expect(within(list).getByText(/Out of non-generative measurement scope\./)).toBeVisible()
     expect(
-      within(listRegion).getByText(
-        /Preserved scientific gates pass plus explicit accepted scope decision\./,
-      ),
+      within(list).getByText(/Preserved scientific gates pass plus explicit accepted scope/),
     ).toBeVisible()
 
     // Complete raw JSON technical payload remains inspectable
-    expect(screen.getByText(/Полный технический JSON реестра/)).toBeVisible()
+    fireEvent.click(screen.getByText('Реестр целиком'))
+    expect(screen.getByRole('button', { name: 'Полный технический результат' })).toBeVisible()
   })
 })

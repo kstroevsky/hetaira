@@ -208,6 +208,7 @@ export function MethodTrust({
   value,
   report,
   completedAt,
+  run,
   limits,
   tech = [],
   children,
@@ -215,6 +216,8 @@ export function MethodTrust({
   value: unknown
   report?: ValidityReport
   completedAt?: string | null
+  /** For a page that sums up many runs instead of one. */
+  run?: { text: string; done: boolean }
   limits: string[]
   tech?: Array<[string, ReactNode]>
   children?: ReactNode
@@ -224,8 +227,9 @@ export function MethodTrust({
   const steps = [
     {
       name: 'Расчёт',
-      text: `${EXECUTION[execution] ?? 'Не оценён'}${execution === 'completed' && completedAt ? ` ${dateRu(completedAt)}` : ''}`,
-      done: execution === 'completed',
+      done: run ? run.done : execution === 'completed',
+      text:
+        run?.text ?? `${EXECUTION[execution] ?? 'Не оценён'}${execution === 'completed' && completedAt ? ` ${dateRu(completedAt)}` : ''}`,
     },
     {
       name: 'Проверка источника',

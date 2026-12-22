@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { techValue } from '../test/tech'
 import { RecoveryLabWorkbench } from './RecoveryLabWorkbench'
 
 afterEach(() => cleanup())
@@ -120,25 +121,23 @@ it('shows recovery boundaries and keeps held-out execution contract-gated', asyn
     </QueryClientProvider>,
   )
 
-  expect(await screen.findByText('hmm-two-state-weak')).toBeVisible()
-  expect(screen.getByText(/Production fit gate не меняется автоматически/)).toBeVisible()
-  expect(screen.getAllByText(/held-out abcdef123456/)).toHaveLength(2)
-  expect(screen.getByLabelText('Оценка ресурсов анализа')).toHaveTextContent(
-    '288 synthetic work units',
-  )
-  expect(screen.getByRole('button', { name: /Held-out manifest один раз/ })).toBeEnabled()
-  expect(screen.getByText(/development grid partial · held-out abcdef123456/)).toBeVisible()
-  expect(screen.getByText(/state_recovery_accuracy_mean/)).toBeVisible()
-  expect(screen.getByText(/production gate updated: no/)).toBeVisible()
-  expect(screen.getByText('semantic-change-window-family@0.1.0')).toBeVisible()
-  expect(screen.getByText(/bound 1 · unavailable 1/)).toBeVisible()
-  expect(screen.getByText('forbidden')).toBeVisible()
+  expect(await screen.findByRole('row', { name: /^hmm-two-state-weak Скрытые состояния слабый эффект 288, повторов 8/ })).toBeVisible()
+  expect(screen.getByRole('row', { name: 'Скрытые состояния Сценарий есть, не запускался' })).toBeVisible()
+  expect(screen.getByText('Хеш контрольного набора: abcdef123456')).toBeVisible()
+  expect(screen.getByText(/Допусков: 1. Требований к данным: 1. При разработке пройдены не все сценарии/)).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Провести контрольный прогон' })).toBeEnabled()
+  expect(screen.getByText(/Рабочий порог не менялся/)).toBeVisible()
+  fireEvent.click(screen.getByText('Все показатели: 2'))
+  expect(screen.getByRole('row', { name: 'state_recovery_accuracy_mean 0,810' })).toBeVisible()
+  expect(screen.getByText('Окна для семантического сдвига')).toBeVisible()
+  expect(screen.getByText(/Посчитано вариантов: 1 из 2. Недоступно: 1/)).toBeVisible()
+  expect(screen.getByText(/Ни один метод пока не прошёл контрольную проверку/)).toBeVisible()
+  fireEvent.click(screen.getByText('Технические сведения'))
+  expect(techValue('semantic-change-window-family@0.1.0')).toMatch(/выбор лучшего: forbidden/)
   expect(screen.getByText('Валидность: не оценена')).toBeVisible()
-  expect(
-    screen.getByRole('button', { name: /Полный технический результат лаборатории/i }),
-  ).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Полный технический результат' })).toBeVisible()
 
-  fireEvent.click(screen.getByRole('button', { name: /Development/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Запустить hmm-two-state-weak' }))
   await waitFor(() => {
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/corpora/c1/recovery-lab/runs',
@@ -151,7 +150,7 @@ it('shows recovery boundaries and keeps held-out execution contract-gated', asyn
     manifest_role: 'DEVELOPMENT',
   })
 
-  fireEvent.click(screen.getByRole('button', { name: /Held-out manifest один раз/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Провести контрольный прогон' }))
   await waitFor(() => {
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/corpora/c1/recovery-lab/held-out-manifests',
@@ -196,6 +195,6 @@ it('disables recovery execution when the server preflight blocks the template', 
   )
 
   expect(await screen.findByText('workload exceeds configured cap')).toBeVisible()
-  expect(screen.getByRole('button', { name: /Development/ })).toBeDisabled()
-  expect(screen.queryByRole('button', { name: /Held-out manifest/ })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Запустить hmm-two-state-weak' })).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Провести контрольный прогон' })).not.toBeInTheDocument()
 })
