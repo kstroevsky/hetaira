@@ -878,7 +878,9 @@ def verify_draft_against_skeleton(
             left_raw = clean_draft[: qm.start()]
             right_raw = clean_draft[qm.end() :]
 
-            def _mask_context_abbrs(raw_s: str) -> tuple[str, set[int]]:
+            def _mask_context_abbrs(
+                raw_s: str, *, trailing_mode: Literal["unsplit", "split", "unres"]
+            ) -> tuple[str, set[int]]:
                 s1 = _ABBR_NEVER_FINAL_RE.sub(lambda m: " " * len(m.group(0)), raw_s)
                 s2 = _ABBR_SENT_END_RE.sub(lambda m: " " * len(m.group(0)), s1)
                 chars_s = list(s2)
@@ -901,49 +903,57 @@ def verify_draft_against_skeleton(
                         for idx_c in range(gm.start(), gm.end()):
                             chars_s[idx_c] = " "
                 # Also mask '.', '!', '?' inside exact bound display names ('И. Петров',
-                # 'J. Weiss', 'Dr. Who', 'Дима К.') while preserving a real sentence break
-                # after a trailing period followed by whitespace + uppercase (R30-1!).
+                # 'J. Weiss', 'Dr. Who', 'Дима К.'). For trailing punctuation, 'unsplit'
+                # masks it, 'split' preserves a break before any uppercase/@P* opener, and
+                # 'unres' preserves real sentence breaks while blocking mid-sentence roles
+                # and appositives (R30-1..R34-2!).
                 trailing_name_punct_ends: set[int] = set()
                 for _dn_raw, _dn_key, pat_re in punct_name_regexes:
                     for bm in pat_re.finditer(raw_s):
                         for idx_c in range(bm.start(), bm.end()):
                             if raw_s[idx_c] not in ".!?":
                                 continue
-                            if idx_c == bm.end() - 1 and re.match(
-                                rf"^[*_`~)\]}}»”'’\"]*"
-                                rf"(?:{hspace_cls}+[\u2600-\u27bf\U0001f000-\U0001faff\ufe0f\u200d]+)*"
-                                rf"{hspace_cls}+[*_`~]*[А-ЯЁA-Z]",
-                                raw_s[bm.end() :],
-                            ):
-                                trailing_name_punct_ends.add(idx_c)
-                                continue
+                            if idx_c == bm.end() - 1 and trailing_mode != "unsplit":
+                                tail = raw_s[bm.end() :]
+                                keep_break = False
+                                if trailing_mode == "split":
+                                    keep_break = bool(
+                                        re.match(
+                                            r"^(?:[^\w\r\n]|_)*?(?:[А-ЯЁA-Z]|@P\d+)",
+                                            tail,
+                                        )
+                                    )
+                                else:
+                                    keep_break = bool(
+                                        re.match(
+                                            rf"^(?:[^\w\r\n,/&#@(\[—–\-:;]|_)*"
+                                            rf"{hspace_cls}+[*_`~«\"'„“]*[А-ЯЁA-Z][а-яёa-z]",
+                                            tail,
+                                        )
+                                        or re.match(
+                                            rf"^(?:[*_`~])*?{hspace_cls}*"
+                                            rf"(?:\([^)\r\n]{{1,40}}\)|\[[^\]\r\n]{{1,40}}\])"
+                                            rf"{hspace_cls}+[*_`~«\"'„“]*[А-ЯЁA-Z][а-яёa-z]",
+                                            tail,
+                                        )
+                                        or re.match(
+                                            rf"^(?:[*_`~])*?{hspace_cls}*[—–-]{hspace_cls}+"
+                                            r"(?![^—–\r\n]*[—–])[А-ЯЁ][а-яё]",
+                                            tail,
+                                        )
+                                    )
+                                if keep_break:
+                                    trailing_name_punct_ends.add(idx_c)
+                                    continue
                             chars_s[idx_c] = " "
                 return "".join(chars_s), trailing_name_punct_ends
 
-            left_s, _ = _mask_context_abbrs(left_raw)
-            stripped_tail = re.sub(r"(?:[>\-*•\s]|[*_])+$", "", left_s)
-            if stripped_tail and (
-                stripped_tail[-1] in (":", "—", "–")
-                or re.search(r"\bследующ\w*$", stripped_tail, re.I | re.U)
-            ):
-                bridge_pos = len(stripped_tail)
-                left_s = (
-                    left_s[:bridge_pos]
-                    + left_s[bridge_pos:].replace("\n", " ").replace("\r", " ")
-                )
-            s_start = max(
-                left_s.rfind("\n"),
-                left_s.rfind("."),
-                left_s.rfind("!"),
-                left_s.rfind("?"),
-            )
-
-            right_s, right_trailing_punct = _mask_context_abbrs(right_raw)
+            right_s_base, _ = _mask_context_abbrs(right_raw, trailing_mode="unsplit")
             bridge_right = False
             post_quote_dash_body: str | None = None
             # Case A: Parenthetical standalone signature ("«…»\n(Дима)", "«…»\n(ivan_petrov)",
             # "«…»\n(Дима К.)", "«…»\n(🔥Дима)" — R30-1!).
-            if _PAREN_SIGNATURE_RE.match(right_s):
+            if _PAREN_SIGNATURE_RE.match(right_s_base):
                 bridge_right = True
             else:
                 m_paren_line = re.match(
@@ -982,12 +992,12 @@ def verify_draft_against_skeleton(
                 dash_line_m = re.match(
                     rf"^([ \t]*(?:\r?\n[ \t]*(?:>[ \t]*)?){{1,2}})[*_]*"
                     rf"([{_QUOTE_DASH_CHARS}~]|--|-)[ \t]*([^\r\n]+)",
-                    right_s,
+                    right_s_base,
                 )
                 if dash_line_m is not None:
                     dash_sym = dash_line_m.group(2)
                     line_body = right_raw[dash_line_m.start(3) : dash_line_m.end(3)].strip()
-                    after_line = right_s[dash_line_m.end() :]
+                    after_line = right_s_base[dash_line_m.end() :]
                     is_multi_bullet = dash_sym == "-" and bool(
                         re.match(r"^[ \t]*\r?\n[ \t]*-[ \t]+\S", after_line)
                     )
@@ -1025,35 +1035,76 @@ def verify_draft_against_skeleton(
                     if not is_multi_bullet and not is_stance_commentary:
                         bridge_right = True
                         post_quote_dash_body = line_body
-            if bridge_right:
-                m_nl = re.match(r"^([ \t]*(?:\r?\n[ \t]*(?:>[ \t]*)?){1,2})", right_s)
-                if m_nl:
-                    span_len = len(m_nl.group(1))
-                    right_s = (
-                        right_s[:span_len].replace("\n", " ").replace("\r", " ")
-                        + right_s[span_len:]
-                    )
 
-            r_cuts = [
-                pos
-                for pos in (
-                    right_s.find("\n"),
-                    right_s.find("."),
-                    right_s.find("!"),
-                    right_s.find("?"),
+            def _build_quote_window(
+                trailing_mode: Literal["unsplit", "split", "unres"],
+                *,
+                l_raw: str = left_raw,
+                r_raw: str = right_raw,
+                r_base: str = right_s_base,
+                do_bridge: bool = bridge_right,
+                q_start: int = qm.start(),
+                q_end: int = qm.end(),
+            ) -> tuple[str, int]:
+                left_m, _ = _mask_context_abbrs(l_raw, trailing_mode=trailing_mode)
+                stripped_tail = re.sub(r"(?:[>\-*•\s]|[*_])+$", "", left_m)
+                if stripped_tail and (
+                    stripped_tail[-1] in (":", "—", "–")
+                    or re.search(r"\bследующ\w*$", stripped_tail, re.I | re.U)
+                ):
+                    bridge_pos = len(stripped_tail)
+                    left_m = (
+                        left_m[:bridge_pos]
+                        + left_m[bridge_pos:].replace("\n", " ").replace("\r", " ")
+                    )
+                w_start = max(
+                    left_m.rfind("\n"),
+                    left_m.rfind("."),
+                    left_m.rfind("!"),
+                    left_m.rfind("?"),
                 )
-                if pos != -1
-            ]
-            if r_cuts:
-                first_cut = min(r_cuts)
-                if first_cut in right_trailing_punct:
-                    first_cut += 1
-                s_end = qm.end() + first_cut
+                right_m, r_trailing = (
+                    (r_base, set())
+                    if trailing_mode == "unsplit"
+                    else _mask_context_abbrs(r_raw, trailing_mode=trailing_mode)
+                )
+                if do_bridge:
+                    m_nl = re.match(r"^([ \t]*(?:\r?\n[ \t]*(?:>[ \t]*)?){1,2})", right_m)
+                    if m_nl:
+                        span_len = len(m_nl.group(1))
+                        right_m = (
+                            right_m[:span_len].replace("\n", " ").replace("\r", " ")
+                            + right_m[span_len:]
+                        )
+                r_cuts = [
+                    pos
+                    for pos in (
+                        right_m.find("\n"),
+                        right_m.find("."),
+                        right_m.find("!"),
+                        right_m.find("?"),
+                    )
+                    if pos != -1
+                ]
+                if r_cuts:
+                    first_cut = min(r_cuts)
+                    if first_cut in r_trailing:
+                        first_cut += 1
+                    w_end = q_end + first_cut
+                else:
+                    w_end = q_end + len(r_raw)
+                return (
+                    clean_draft[w_start + 1 : q_start] + " " + clean_draft[q_end:w_end],
+                    w_start,
+                )
+
+            win_unsplit, s_start_unsplit = _build_quote_window("unsplit")
+            if punct_name_regexes:
+                win_split, s_start_split = _build_quote_window("split")
             else:
-                s_end = qm.end() + len(right_raw)
-            win_text = (
-                clean_draft[s_start + 1 : qm.start()] + " " + clean_draft[qm.end() : s_end]
-            )
+                win_split, s_start_split = win_unsplit, s_start_unsplit
+            s_start = s_start_split
+            win_text = win_unsplit
             def _is_genitive_owner_for_pids(tok: str, pids: set[str]) -> bool:
                 """Strip intraword emphasis markers that do not belong to the bound
                 participant's display name before checking genitive vs dative/nominative
@@ -1187,11 +1238,14 @@ def verify_draft_against_skeleton(
                 return False
 
             matched_sids = {sid for sid, _sname in matched_sources}
-            q_pids = _extract_mentioned_pids(win_text)
             quote_flagged_mismatch = False
-            if q_pids:
-                if matched_sids == {None}:
-                    wrong_pid = next(iter(q_pids))
+            if matched_sids == {None}:
+                win_unres = (
+                    _build_quote_window("unres")[0] if punct_name_regexes else win_unsplit
+                )
+                q_pids_unres = _extract_mentioned_pids(win_unres)
+                if q_pids_unres:
+                    wrong_pid = next(iter(q_pids_unres))
                     wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
                     mismatch = (
                         "Verbatim quote comes from an unresolved sender (sender_id IS NULL), "
@@ -1204,11 +1258,26 @@ def verify_draft_against_skeleton(
                             code="unresolved_sender_misattributed",
                             severity="error",
                             detail=mismatch,
-                            witness=win_text.strip()[:120],
+                            witness=win_unres.strip()[:120],
                         )
                     )
-                elif not (q_pids & matched_sids):
-                    wrong_pid = next(iter(q_pids))
+            else:
+                q_pids_split = _extract_mentioned_pids(win_split)
+                q_pids = (
+                    _extract_mentioned_pids(win_unsplit)
+                    if win_unsplit != win_split
+                    else q_pids_split
+                )
+                bad_q_pids: set[str] | None = None
+                bad_win = win_text
+                if q_pids_split and not (q_pids_split & matched_sids):
+                    bad_q_pids = q_pids_split
+                    bad_win = win_split
+                elif q_pids and not (q_pids & matched_sids):
+                    bad_q_pids = q_pids
+                    bad_win = win_unsplit
+                if bad_q_pids:
+                    wrong_pid = next(iter(bad_q_pids))
                     wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
                     actual_name = matched_sources[0][1]
                     mismatch = (
@@ -1222,7 +1291,7 @@ def verify_draft_against_skeleton(
                             code="speaker_attribution_mismatch",
                             severity="error",
                             detail=mismatch,
-                            witness=win_text.strip()[:120],
+                            witness=bad_win.strip()[:120],
                         )
                     )
                 elif len(q_pids) > 1 and post_quote_dash_body:

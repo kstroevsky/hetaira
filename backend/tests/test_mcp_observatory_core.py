@@ -2353,6 +2353,74 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
                         session=None,
                     )
                     assert rep_r33_u.passed is False, f"R33-1 unres FAIL: {r33_left_prefix}"
+                # R34-1, R34-2 & R34-N1: next-sentence openers (alias, parenthetical, bracket,
+                # attached/spaced emoji, symbol, smiley, quote, dash) MUST fail for wrong-speaker
+                # on both sides while keeping truthful unresolved no-leak & bare roles accurate!
+                p_anna_s_alias = r30_st.bind_participant(
+                    corpus_id=corpus_id, participant_id="p_anna_s", display_name="Анна"
+                ).alias
+                for op_name, sep_op in (
+                    ("alias", f" {p_anna_s_alias} "),
+                    ("paren", " (Позже) "),
+                    ("bracket", " [Позже] "),
+                    ("attached-emoji", "🙂 "),
+                    ("star", " ⭐ "),
+                    ("smiley", " ))) "),
+                    ("dash", " — "),
+                ):
+                    who_op = "" if op_name == "alias" else "Анна "
+                    rep_r34_l = verify_draft_against_skeleton(
+                        f"Тему поднял Дима К.{sep_op}{who_op}писала: «{m_other_s.excerpt}»",
+                        sk_true,
+                        r30_st,
+                        session=None,
+                    )
+                    assert rep_r34_l.passed is False, f"R34-1 left FAIL: {op_name}"
+                    rep_r34_r = verify_draft_against_skeleton(
+                        f"«{m_anna_s.excerpt}» — Дима К.{sep_op}{who_op}не согласна.",
+                        sk_wrong,
+                        r30_st,
+                        session=None,
+                    )
+                    assert rep_r34_r.passed is False, f"R34-1 right FAIL: {op_name}"
+                    if op_name != "alias":
+                        rep_r34_u = verify_draft_against_skeleton(
+                            f"Об этом спросил Дима К.{sep_op}"
+                            f"Неизвестный написал: «{m_unres_s.excerpt}»",
+                            sk_unres,
+                            r30_st,
+                            session=None,
+                        )
+                        assert rep_r34_u.passed is True, (op_name, rep_r34_u.issues)
+                for bare_role_pre in (
+                    "Дима К. CTO: ",
+                    "Дима К. **CTO**: ",
+                    "Дима К. Москва, писал: ",
+                    "Дима К. PM писал: ",
+                ):
+                    rep_br = verify_draft_against_skeleton(
+                        f"{bare_role_pre}«{m_anna_s.excerpt}»",
+                        sk_wrong,
+                        r30_st,
+                        session=None,
+                    )
+                    assert rep_br.passed is False, f"R34-N1 FAIL: {bare_role_pre}"
+                rep_br_u = verify_draft_against_skeleton(
+                    f"Дима К. PM писал: «{m_unres_s.excerpt}»",
+                    sk_unres,
+                    r30_st,
+                    session=None,
+                )
+                assert rep_br_u.passed is False
+                # Truthful mid-sentence appositive & lowercase continuation MUST still pass!
+                for ok_r34_true in (
+                    f"Дима К. (PM): «{m_other_s.excerpt}»",
+                    f"Дима К. — коллега Анны — написал: «{m_other_s.excerpt}»",
+                ):
+                    rep_ok_r34 = verify_draft_against_skeleton(
+                        ok_r34_true, sk_true, r30_st, session=None
+                    )
+                    assert rep_ok_r34.passed is True, (ok_r34_true, rep_ok_r34.issues)
 
         # R25-3 & R25-5 & R26-3: Step 4a Markdown split & emphasized Manski/trend-denial guards!
         r25_num_skel = FactSkeleton(
