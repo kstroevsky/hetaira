@@ -1,0 +1,101 @@
+# Hetaira Adaptive MCP Observatory (`LOCAL_ONLY`, `0B` → `70B+`)
+
+This document describes Hetaira's read-only, immutable-snapshot-pinned **Adaptive MCP Observatory** (`backend/src/prometheus_observatory/mcp_observatory/`), engineered to let local LLMs of **every** scale—from **0B (no LLM)** and **1B–4B CPU models** through **7B–14B**, **24B–32B**, and **70B+** across **4k–128k+ context windows**—investigate community archives accurately without violating Hetaira's epistemic, privacy, or statistical invariants.
+
+---
+
+## 1. Scale-Ladder Profiles (`0B` → `70B+` × `4k` → `128k+`)
+
+| Profile | Target Model & Context | Tool Surface | Budget / Call | Architecture Pattern |
+|---|---|---|---:|---|
+| `zero_llm` | **0B (No LLM)** | Direct Fact Cards (0 MCP tools) | 650–1,200 tok | Pure deterministic Hetaira manual-first cards |
+| `xs_harness` | **1B–4B**, `4k–8k` ctx | **2 ultra-flat tools**: `ask_community`, `read_alias` | 450–750 tok | **Inverted control loop** (`Keel` + `Noēsis`): single-step GBNF intent compiler → deterministic grounding & Fact Skeleton → split-rendered Fact Card + Model-Free Verifier |
+| `s_tight` | **7B–14B**, `4k–16k` ctx | **6 flat compound tools** (≤5 scalar params, zero nested JSON, zero UUIDs) | 750–1,400 tok | **Server-heavy compound dossiers** + Lean Markdown + `@P/@M/@H/@T` aliases + HATEOAS next-step menu |
+| `m_balanced` | **24B–32B**, `16k–32k` ctx | **8 tools** (+ `combine_handles`, `query_observatory_views`) | 1,600–4,500 tok | Handle set algebra + safe read-only typed analytical views + TSCG return-shape stubs |
+| `l_deep` | **70B+**, `64k–128k+` ctx | **9 tools** (full suite + `ask_community`) | 4,000–16,000 tok | Full multi-branch exploration, deep sensitivity checks, large Temporal Evidence Forests |
+
+---
+
+## 2. Core Engineering Mechanisms
+
+1. **4-Channel Routed Retrieval Engine (`routed_retrieval.py`):**
+   - **Channel 1 — Exact & Morphological Lexical:** delegates to `ArchiveSearchService` (PG18 Russian FTS + `pg_trgm` / SQLite bounded scan, preserving Russian `е`/`ё` distinction and exact codepoint-to-UTF-16 spans).
+   - **Channel 2 — Contextualized Turn + Episode Russian Semantic:** deterministically prepends `[Conversation | YYYY-MM-DD | Speaker -> ReplyTo: "<parent 120c>"]` before `pymorphy3` TF-IDF/LSA scoring (zero LLM indexing cost), with pluggable `LOCAL_ONLY` seams (`LocalDenseScorer`, `LocalCrossEncoderReranker`) pinned by `(model, model_revision)` and zero silent fallback.
+   - **Channel 3 — Bi-Temporal `igraph` Personalized PageRank & Temporal Evidence Forests:** builds a snapshot-scoped heterogeneous graph (`Message ↔ Reply ↔ Episode ↔ ResolvedParticipant ↔ ContentLemma ↔ ContinuingThread`—strictly excluding unresolved senders from graph hubs) and groups results chronologically into Temporal Evidence Trees.
+   - **Channel 4 — Deterministic Quantitative & Epistemic Rollups:** delegates period shifts, Kitagawa common-support decompositions, Manski missingness bounds, continuing-cohort checks, leave-one-out sensitivity, bidirectional participant portraits, and pair engagement-vs-alignment directly to `PortraitService`, `AtlasService`, and `InvestigationService`.
+   - **Fusion & Diversity:** Reciprocal Rank Fusion ($k=60$), per-speaker dominance capping, and a **reserved counterexample/qualification slot** that cannot be pruned by truncation.
+2. **Short Symbolic Aliases & Handle Algebra (`session_state.py`):**
+   - Maps all references to `@P1`, `@M1`, `@T1`, `@H1` bound strictly to `(corpus_id, snapshot_id, message_id, revision_id, sha256)`. Eliminates UUID corruption on small models and supports unit switching (`messages` vs `episodes` vs `resolved_contributors`) and set algebra (`intersect`, `union`, `difference`, `exclude_participant`, `filter_period`).
+3. **Russian Morphological Entity & Snapshot-Anchored Temporal Grounding (`grounding.py`):**
+   - Resolves inflected Russian names (*«с Димой»*, *«у Анны»*) via `pymorphy3` normal forms within `corpus_id` and surfaces crisp ambiguity choices instead of guessing.
+   - Resolves relative expressions (*«последний месяц»*, *«осенью 2025»*, *«в этом году»*) deterministically against `snapshot.archive_max_sent_at` (UTC-safe across SQLite & PostgreSQL 18).
+4. **Knapsack Lean-Markdown Packer (`packer.py`):**
+   - Cyrillic-aware token budgeting (`~2.3 chars/tok` for Cyrillic vs `~3.7` for Latin), explicit untrusted archive framing (`<<< "..." >>>`), reserved counterexample slot, omission ledger, and HATEOAS follow-up calls.
+5. **Model-Free Output Verifier (`verifier.py`):**
+   - Deterministically checks LLM drafts against bound aliases, live DB `MessageRevision.text_hash`, Fact Skeleton numeric/date whitelists, speaker-to-alias attribution, banned composite/L4 causal overclaims, and dropped Manski ambiguity warnings—auto-appending mandatory caveats outside LLM prose and falling back to a verified deterministic Fact Card on failure.
+
+---
+
+## 3. Curated Community Questions Supported
+
+### A. Community Health, Norms & Period Shifts (`inspect_community`, `ask_community`)
+- *«Правда ли, что за последний год группа стала реже отвечать на вопросы?»* (Kitagawa within-stratum vs composition shift + Manski bounds + continuing cohort)
+- *«Не держится ли этот сдвиг только на одном самом активном участнике?»* (`exclude_top_speaker=true`)
+- *«Как в этом сообществе встречают первые наблюдаемые появления новых участников?»* (`question_focus="culture_welcomes"`)
+- *«Какие вопросы чаще всего остаются без явного ответа в снимке?»* (`question_focus="unanswered"`)
+- *«Какие неразрешённые реплики могут перевернуть знак сдвига в решающей страте Мански?»* (`triage_ambiguous`)
+
+### B. Participant Portraits & Within-Person Context Contrasts (`inspect_person`)
+- *«Как Дима обычно участвует в обсуждениях и как часто ему отвечают?»* (bidirectional portrait + group baseline + Manski reply bounds + representative & atypical turns)
+- *«Меняется ли стиль Анны в разных периодах / с конкретным собеседником / в вопросах vs утверждениях?»* (`compare_by="period"|"partner"|"topic"|"purpose"`)
+- *«Что меняется, если объединить подтверждённые связанные аккаунты участника?»* (`include_linked_accounts=true`)
+
+### C. Directional Relationships & Triads (`inspect_pair`, `query_observatory_views`)
+- *«Как складывается общение между Анной и Димой: они часто спорят или соглашаются?»* (separates directed engagement from expressed alignment + personal baselines + triad episodes)
+- *«Какие пары в снимке наиболее активны по направленным ответам?»* (`view="reply_pairs"`)
+
+### D. Ideas, Terms, Qualifications & Source Provenance (`trace_idea_or_term`, `find_evidence`, `read_and_check`)
+- *«Кто и когда впервые в снимке упомянул "калибровку выборки", и какие оговорки потом исчезли?»*
+- *«Найди точные употребления слова "ёлка" (отдельно от "елка") с исходным контекстом.»* (`mode="exact"` + `read_context`)
+- *«Эта тема реально массовая по людям и эпизодам, или её повторяют двое участников?»* (`switch_unit`)
+- *«Редактировалась ли эта реплика после исторического снимка S1?»* (`read_context` pinned to S1 revision without forward fallback)
+
+### E. Explicitly Gated / Blocked Requests (Honest Refusal + Descriptive Alternatives)
+- *«Кто самый влиятельный / токсичный участник чата?»* → Blocked (`DEFER-COMPOSITE`), offers descriptive reply-share, pair-atlas, and source-reading alternatives.
+- *«Докажи, что именно вызвало спад активности.»* → Flagged (`DEFER-CAUSAL`), restricts output strictly to L1/L2 observational comparisons and Manski bounds.
+
+---
+
+## 4. Running the Zero-Dependency Stdio MCP Server
+
+```bash
+# 7B-14B local model on 8k context (6 flat compound tools, Lean Markdown <= 1.4k tok)
+PYTHONPATH=backend/src backend/.venv/bin/python -m prometheus_observatory.mcp_observatory \
+  --database-url "postgresql+psycopg://postgres:postgres@127.0.0.1:55432/hetaira_local_ui" \
+  --corpus-id "<CORPUS_UUID>" \
+  --profile s_tight \
+  --context-tokens 8192
+
+# 1B-4B local CPU model on 4k context (XS_HARNESS inverted control loop + loopback Ollama)
+PYTHONPATH=backend/src backend/.venv/bin/python -m prometheus_observatory.mcp_observatory \
+  --database-url "sqlite:///./backend/data/prometheus.db" \
+  --corpus-id "<CORPUS_UUID>" \
+  --profile xs_harness \
+  --context-tokens 4096 \
+  --local-llm-url "http://127.0.0.1:11434/v1" \
+  --local-llm-model "qwen3:4b"
+
+# 0B one-shot deterministic Fact Card from CLI (no LLM required)
+PYTHONPATH=backend/src backend/.venv/bin/python -m prometheus_observatory.mcp_observatory \
+  --database-url "sqlite:///./backend/data/prometheus.db" \
+  --corpus-id "<CORPUS_UUID>" \
+  --profile zero_llm \
+  --ask "Правда ли, что группа стала реже отвечать на вопросы?"
+```
+
+### Exposed MCP Resources & Prompts
+- `hetaira://scope` — pinned corpus, snapshot, manifest hash, UTC bounds, `LOCAL_ONLY`, `read_only: true`
+- `hetaira://profile` — active model tier, context window, and token budget
+- `hetaira://schema/compact` — TSCG token-compressed tool catalog with return-shape hints
+- `hetaira://session/ledger` — compact `@P/@M/@T/@H` ledger for safe multi-turn context compaction
+- Prompt `community_investigation_guide` — epistemic investigation guide calibrated to the active profile
