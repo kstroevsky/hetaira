@@ -760,10 +760,30 @@ def verify_draft_against_skeleton(
             dn_to_pids.setdefault(dn_key, set()).add(p.participant_id)
             raw_dn_to_key[dn_clean] = dn_key
     sorted_raw_dns = sorted(raw_dn_to_key.items(), key=lambda kv: len(kv[0]), reverse=True)
-    punct_raw_dns = [
-        (dn_raw, dn_key)
+
+    def _compile_name_re(dn_raw: str, *, allow_underscore_edge: bool) -> re.Pattern[str]:
+        edge = r"[А-ЯЁа-яёA-Za-z0-9]" if allow_underscore_edge else r"[А-ЯЁа-яёA-Za-z0-9_]"
+        prefix_b = rf"(?<!{edge})" if re.match(r"[А-ЯЁа-яёA-Za-z0-9]", dn_raw) else ""
+        suffix_b = rf"(?!{edge})" if re.search(r"[А-ЯЁа-яёA-Za-z0-9]$", dn_raw) else ""
+        parts = re.split(r"[ \t\u00a0\u202f]+", dn_raw)
+        if len(parts) > 1:
+            pieces = [re.escape(parts[0])]
+            for prev_p, cur_p in zip(parts, parts[1:], strict=False):
+                sep = r"[ \t\u00a0\u202f]*" if prev_p.endswith(".") else r"[ \t\u00a0\u202f]+"
+                pieces.append(sep + re.escape(cur_p))
+            body = "".join(pieces)
+        else:
+            body = re.escape(dn_raw)
+        return re.compile(prefix_b + body + suffix_b, re.I | re.U)
+
+    punct_name_regexes = [
+        (dn_raw, dn_key, _compile_name_re(dn_raw, allow_underscore_edge=True))
         for dn_raw, dn_key in sorted_raw_dns
         if any(ch in dn_raw for ch in ".!?")
+    ]
+    owner_name_regexes = [
+        (dn_raw, dn_key, _compile_name_re(dn_raw, allow_underscore_edge=False))
+        for dn_raw, dn_key in sorted_raw_dns
     ]
     token_to_pids: dict[str, set[str]] = {}
     for p in all_participants:
@@ -779,10 +799,16 @@ def verify_draft_against_skeleton(
                 if pb is not None:
                     found.add(pb.participant_id)
         f_low = fragment.casefold()
+        f_low_ws = re.sub(r"[ \t\u00a0\u202f]+", " ", f_low)
         for p in all_participants:
             dn = (p.display_name or "").strip().casefold()
-            if len(dn) >= 3 and _is_meaningful_display_name(dn) and dn in f_low:
+            if len(dn) >= 3 and _is_meaningful_display_name(dn) and (
+                dn in f_low or dn in f_low_ws
+            ):
                 found.add(p.participant_id)
+        for _dn_raw, dn_key, pat_re in punct_name_regexes:
+            if pat_re.search(fragment):
+                found.update(dn_to_pids[dn_key])
         for tok in re.findall(r"[а-яёa-z]{3,}", f_low, re.U):
             for nf in _ru_normal_forms(tok):
                 pids = token_to_pids.get(nf)
@@ -877,25 +903,13 @@ def verify_draft_against_skeleton(
                 # 'J. Weiss', 'Dr. Who', 'Дима К.') while preserving a real sentence break
                 # after a trailing period followed by whitespace + uppercase (R30-1!).
                 trailing_name_punct_ends: set[int] = set()
-                for dn_raw, _ in punct_raw_dns:
-                    prefix_b = (
-                        r"(?<![А-ЯЁа-яёA-Za-z0-9_])"
-                        if re.match(r"[А-ЯЁа-яёA-Za-z0-9]", dn_raw)
-                        else ""
-                    )
-                    suffix_b = (
-                        r"(?![А-ЯЁа-яёA-Za-z0-9_])"
-                        if re.search(r"[А-ЯЁа-яёA-Za-z0-9]$", dn_raw)
-                        else ""
-                    )
-                    for bm in re.finditer(
-                        prefix_b + re.escape(dn_raw) + suffix_b, raw_s, re.I | re.U
-                    ):
+                for _dn_raw, _dn_key, pat_re in punct_name_regexes:
+                    for bm in pat_re.finditer(raw_s):
                         for idx_c in range(bm.start(), bm.end()):
                             if raw_s[idx_c] not in ".!?":
                                 continue
                             if idx_c == bm.end() - 1 and re.match(
-                                r"^[ \t]+[А-ЯЁA-Z]", raw_s[bm.end() :]
+                                r"^[ \t\u00a0\u202f]+[А-ЯЁA-Z]", raw_s[bm.end() :]
                             ):
                                 trailing_name_punct_ends.add(idx_c)
                                 continue
@@ -947,7 +961,11 @@ def verify_draft_against_skeleton(
                             re.fullmatch(r"@P\d+", cand)
                             and session_state.get_participant(cand) is not None
                         )
-                        or cand.casefold() in dn_to_pids
+                        or re.sub(r"[ \t\u00a0\u202f]+", " ", cand).casefold() in dn_to_pids
+                        or any(
+                            pat_re.fullmatch(cand) is not None
+                            for _dn_raw, _dn_key, pat_re in punct_name_regexes
+                        )
                         or any(cand.lower() == dn_raw.lower() for dn_raw, _ in sorted_raw_dns)
                         for cand in paren_cands
                     ):
@@ -1077,20 +1095,8 @@ def verify_draft_against_skeleton(
                 # ('🔥Li', '`🔥Li`', '@Li', '🔥 🔥', '🌸 ✨', '_🌸_', '*✨*', '-☆-', '__🔥__',
                 # '🔥Kate', 'Kate🌸', '$$$', ':)))') stay intact as single tokens (R27-1/R27-2!).
                 bound_spans: list[tuple[int, int, str, set[str]]] = []
-                for dn_raw, dn_key in sorted_raw_dns:
-                    prefix_b = (
-                        r"(?<![А-ЯЁа-яёA-Za-z0-9_])"
-                        if re.match(r"[А-ЯЁа-яёA-Za-z0-9]", dn_raw)
-                        else ""
-                    )
-                    suffix_b = (
-                        r"(?![А-ЯЁа-яёA-Za-z0-9_])"
-                        if re.search(r"[А-ЯЁа-яёA-Za-z0-9]$", dn_raw)
-                        else ""
-                    )
-                    for bm in re.finditer(
-                        prefix_b + re.escape(dn_raw) + suffix_b, line_rest, re.I | re.U
-                    ):
+                for _dn_raw, dn_key, pat_re in owner_name_regexes:
+                    for bm in pat_re.finditer(line_rest):
                         bs, be = bm.start(), bm.end()
                         if any(not (be <= s or bs >= e) for s, e, _, _ in bound_spans):
                             continue

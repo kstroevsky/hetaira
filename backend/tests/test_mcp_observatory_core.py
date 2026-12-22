@@ -2124,13 +2124,46 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
                         )
                         assert rep_iso.passed is False, (order, bad_iso_draft)
 
-        # R30-1: dotted/initialed names & parenthesized handles in quote signatures MUST FAIL
-        # when misattributed and PASS when attributed to the true sender!
+        # R30-1 & R31-1/R31-2: dotted/initialed names (including underscore emphasis, NBSP,
+        # NNBSP, missing/double space after initial) & parenthesized handles MUST FAIL when
+        # misattributed and PASS when attributed to the true sender!
         for r30_name, r30_forms in (
-            ("И. Петров", ("«{q}»\n— И. Петров", "«{q}» — И. Петров")),
-            ("J. Weiss", ("«{q}»\n— J. Weiss", "«{q}» — J. Weiss")),
-            ("Dr. Who", ("«{q}»\n— Dr. Who", "«{q}» — Dr. Who")),
-            ("Dr. Weiss", ("«{q}»\n— это слова Dr. Weiss, с чем согласна Анна.",)),
+            (
+                "И. Петров",
+                (
+                    "«{q}»\n— И. Петров",
+                    "«{q}» — И. Петров",
+                    "«{q}»\n— _И. Петров_",
+                    "«{q}»\n— И.\u00a0Петров",
+                    "«{q}»\n— И.\u202fПетров",
+                    "«{q}»\n— И.Петров",
+                ),
+            ),
+            (
+                "J. Weiss",
+                (
+                    "«{q}»\n— J. Weiss",
+                    "«{q}» — J. Weiss",
+                    "«{q}»\n(_J. Weiss_)",
+                    "«{q}»\n(J.\u00a0Weiss)",
+                    "«{q}»\n— J.  Weiss",
+                ),
+            ),
+            (
+                "Dr. Who",
+                (
+                    "«{q}»\n— Dr. Who",
+                    "«{q}» — Dr. Who",
+                    "«{q}» — __Dr. Who__",
+                ),
+            ),
+            (
+                "Dr. Weiss",
+                (
+                    "«{q}»\n— это слова Dr. Weiss, с чем согласна Анна.",
+                    "«{q}»\n— Dr.\u00a0Weiss",
+                ),
+            ),
             ("Дима К.", ("«{q}»\n(Дима К.)", "«{q}»\n— Дима К.", "«{q}» — Дима К. Это спорно.")),
             ("ivan_petrov", ("«{q}»\n(ivan_petrov)",)),
             ("🔥Дима", ("«{q}»\n(🔥Дима)",)),
