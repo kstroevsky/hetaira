@@ -748,13 +748,36 @@ def verify_draft_against_skeleton(
         f_low = fragment.casefold()
         for p in all_participants:
             dn = (p.display_name or "").strip().casefold()
-            if len(dn) >= 3 and dn in f_low:
+            if len(dn) >= 3 and re.search(r"[^\W_]", dn, re.U) and dn in f_low:
                 found.add(p.participant_id)
         for tok in re.findall(r"[а-яёa-z]{3,}", f_low, re.U):
             for nf in _ru_normal_forms(tok):
                 pids = token_to_pids.get(nf)
                 if pids and len(pids) == 1:
                     found.update(pids)
+        if "*" in f_low or "_" in f_low:
+            # Also check emphasis-stripped views so intraword Markdown ('Ди**ма**',
+            # '**Д**има', '__Ди__ма', 'Ди_ма_', 'iv**an**_petrov', 'Пётр_Сем**ёнов**')
+            # never hides a participant mention in composite or speaker checks (R24-1/R24-2!).
+            alt_views: list[tuple[str, bool]] = []
+            if "*" in f_low:
+                alt_views.append((re.sub(r"\*+", "", f_low), True))
+            alt_views.append((re.sub(r"[*_]+", "", f_low), False))
+            for alt_low, keep_underscore in alt_views:
+                for p in all_participants:
+                    dn = (p.display_name or "").strip().casefold()
+                    if len(dn) < 3 or not re.search(r"[^\W_]", dn, re.U):
+                        continue
+                    if "*" in dn or (not keep_underscore and "_" in dn):
+                        continue
+                    bound = r"[а-яёa-z0-9_]" if keep_underscore else r"[а-яёa-z0-9]"
+                    if re.search(rf"(?<!{bound}){re.escape(dn)}(?!{bound})", alt_low, re.U):
+                        found.add(p.participant_id)
+                for tok in re.findall(r"[а-яёa-z]{3,}", alt_low, re.U):
+                    for nf in _ru_normal_forms(tok):
+                        pids = token_to_pids.get(nf)
+                        if pids and len(pids) == 1:
+                            found.update(pids)
         return found
 
     # 2. Verify verbatim quoted spans STRICTLY against archive excerpts (NEVER facts/queries!),
@@ -917,43 +940,73 @@ def verify_draft_against_skeleton(
             win_text = (
                 clean_draft[s_start + 1 : qm.start()] + " " + clean_draft[qm.end() : s_end]
             )
+            def _is_genitive_owner_for_pids(tok: str, pids: set[str]) -> bool:
+                """Strip intraword emphasis markers that do not belong to the bound
+                participant's display name before checking genitive vs dative/nominative
+                (so 'Ди**мы**' is genitive, 'Ди**ме**'/'Пётр_Сем**ёнову**' stay dative,
+                and 'Саши*К'/'Sam*K'/'Пётр_Семёнова' keep literal '*'/'_' — R24-2!)."""
+                has_star_name = any("*" in (pid_to_name.get(pid) or "") for pid in pids)
+                has_under_name = any("_" in (pid_to_name.get(pid) or "") for pid in pids)
+                check_tok = tok
+                if not has_star_name:
+                    check_tok = check_tok.replace("*", "")
+                if not has_under_name:
+                    check_tok = check_tok.replace("_", "")
+                return _is_genitive_owner_token(check_tok)
+
             def _extract_owner_lead(lead_text: str) -> tuple[str, set[str], str] | None:
                 """Match '<owner noun> [up to 3 modifier/role words] <owner participant>'
                 stopping at punctuation or prepositions, preserving bound display names with
-                '*'/'_' while stripping Markdown emphasis (R19-3 + R20-2 + R22-1/R22-2!)."""
+                '*'/'_' while handling intraword Markdown emphasis on either the head noun
+                or the owner name without mangling trailing 'от <handle>' (R19-3..R24-2!)."""
                 clean_lead = _strip_emphasis_preserving_names(lead_text, all_display_names)
                 m_head = _OWNER_HEAD_PREFIX_RE.match(clean_lead)
-                if m_head is None:
+                if m_head is not None:
+                    head_end = m_head.end()
+                elif "*" in clean_lead or "_" in clean_lead:
+                    orig_indices = [i for i, ch in enumerate(clean_lead) if ch not in "*_"]
+                    flat_lead = "".join(clean_lead[i] for i in orig_indices)
+                    m_head_flat = _OWNER_HEAD_PREFIX_RE.match(flat_lead)
+                    if m_head_flat is None:
+                        return None
+                    head_end = (
+                        orig_indices[m_head_flat.end()]
+                        if m_head_flat.end() < len(orig_indices)
+                        else len(clean_lead)
+                    )
+                else:
                     return None
-                rest_after_head = clean_lead[m_head.end() :]
+                rest_after_head = clean_lead[head_end:]
                 # Stop before clause punctuation (",", ".", ";", "!", "?")
                 seg_m = re.match(r"^[ \t]+([^.,!?;:\r\n]+)", rest_after_head)
                 if seg_m is None:
                     return None
                 seg = seg_m.group(1)
+                exact_dn_set = {dn.strip().casefold() for dn in all_display_names}
                 tok_matches = list(re.finditer(r"@P\d+|[А-ЯЁа-яёA-Za-z0-9_*-]+", seg, re.U))
                 for idx_t, tok_m in enumerate(tok_matches[:4]):
                     tok = tok_m.group(0)
                     if _OWNER_STOP_PREP_RE.match(tok):
                         break
-                    # Check 2-token full display name first (e.g. 'John Smith')
+                    # Check 2-token full display name first (e.g. 'John Smith' / 'Jo**hn** Smith')
                     if idx_t + 1 < len(tok_matches):
                         span2 = seg[tok_m.start() : tok_matches[idx_t + 1].end()]
                         pids2 = _extract_mentioned_pids(span2)
-                        if pids2 and span2.casefold() in {
-                            dn.strip().casefold() for dn in all_display_names
-                        }:
-                            if not _is_genitive_owner_token(span2):
+                        if pids2 and (
+                            span2.casefold() in exact_dn_set
+                            or re.sub(r"[*_]+", "", span2).casefold() in exact_dn_set
+                        ):
+                            if not _is_genitive_owner_for_pids(span2, pids2):
                                 return None
                             after_pos = (
-                                m_head.end() + seg_m.start(1) + tok_matches[idx_t + 1].end()
+                                head_end + seg_m.start(1) + tok_matches[idx_t + 1].end()
                             )
                             return (span2, pids2, clean_lead[after_pos:].lstrip())
                     pids = _extract_mentioned_pids(tok)
                     if pids:
-                        if not _is_genitive_owner_token(tok):
+                        if not _is_genitive_owner_for_pids(tok, pids):
                             return None
-                        after_pos = m_head.end() + seg_m.start(1) + tok_m.end()
+                        after_pos = head_end + seg_m.start(1) + tok_m.end()
                         return (tok, pids, clean_lead[after_pos:].lstrip())
                 return None
 
@@ -1234,8 +1287,11 @@ def verify_draft_against_skeleton(
             )
 
     # 5. Speaker-swap & unresolved-sender checks across ALL @M* aliases + anaphora (R3-9)
+    # Strip word-edge emphasis first (preserving bound names containing '*'/'_') so Markdown
+    # closing markers like '**Дима много пишет.** В ...' never merge sentences (R24-3!).
+    draft_unquoted_kept = _strip_emphasis_preserving_names(draft_unquoted, all_display_names)
     prev_sentence_pids: set[str] = set()
-    for sentence in _SENTENCE_SPLIT_RE.split(draft_unquoted):
+    for sentence in _SENTENCE_SPLIT_RE.split(draft_unquoted_kept):
         m_aliases = [
             f"@{m.group(1)}"
             for m in _ALIAS_RE.finditer(sentence)
@@ -1306,9 +1362,9 @@ def verify_draft_against_skeleton(
 
     # 6. Epistemic overclaim, trend reversal (whole + clause + direct denial), and Manski checks
     # Check overclaim patterns against BOTH name-preserving and fully-stripped prose so intraword
-    # emphasis ('агрессив*ен*', 'токсич**ен**') is always caught while partial/inflected/decorated
-    # names ('Sam*K 🎸', 'Саши*К', 'Kate__M 🌸', 'foo__bar', 'Маши__К') stay matched (R23-1/R23-4!).
-    draft_unquoted_kept = _strip_emphasis_preserving_names(draft_unquoted, all_display_names)
+    # emphasis ('агрессив*ен*', 'токсич**ен**', 'Ди**ма** токсичен') is always caught while
+    # partial/inflected/decorated names ('Sam*K 🎸', 'Саши*К', 'Kate__M 🌸', 'foo__bar',
+    # 'Маши__К') stay matched and word-edge '**' after '.' never merges sentences (R23/R24!).
     draft_unquoted_flat = re.sub(r"[*_]+", "", draft_unquoted)
     for code, pattern in _FORBIDDEN_OVERCLAIM_PATTERNS:
         hit = pattern.search(draft_unquoted_kept) or pattern.search(draft_unquoted_flat)
@@ -1324,7 +1380,7 @@ def verify_draft_against_skeleton(
             )
     if "gated_composite_overclaim" not in policy_violations:
         masked_for_comp = _ABBR_NEVER_FINAL_RE.sub(
-            lambda m: m.group(0).replace(".", " "), draft_unquoted
+            lambda m: m.group(0).replace(".", " "), draft_unquoted_kept
         )
         masked_for_comp = _ABBR_SENT_END_RE.sub(
             lambda m: m.group(0).replace(".", " "), masked_for_comp
@@ -1335,14 +1391,13 @@ def verify_draft_against_skeleton(
         masked_for_comp = _INITIAL_OR_ELLIPSIS_RE.sub(
             lambda m: m.group(0).replace(".", " "), masked_for_comp
         )
-        for sent_raw in _SENTENCE_SPLIT_RE.split(masked_for_comp):
-            sent_kept = _strip_emphasis_preserving_names(sent_raw, all_display_names)
-            sent_flat = re.sub(r"[*_]+", "", sent_raw)
+        for sent_kept in _SENTENCE_SPLIT_RE.split(masked_for_comp):
+            sent_flat = re.sub(r"[*_]+", "", sent_kept)
             comp_hit = _PERSON_COMPOSITE_STEM_RE.search(sent_kept) or (
                 _PERSON_COMPOSITE_STEM_RE.search(sent_flat)
             )
             if comp_hit and (
-                _extract_mentioned_pids(sent_raw) | _extract_mentioned_pids(sent_kept)
+                _extract_mentioned_pids(sent_kept) | _extract_mentioned_pids(sent_flat)
             ):
                 policy_violations.append("gated_composite_overclaim")
                 issues.append(
