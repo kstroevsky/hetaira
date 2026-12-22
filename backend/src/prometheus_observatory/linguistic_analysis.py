@@ -482,13 +482,13 @@ class LinguisticAnalysisService:
         methods = [str(m) for m in (selected.get("analyzer_methods") or [])]
         if not methods:
             return "dict", []
-        is_dict = any(m == "DictionaryAnalyzer" or "dictionary" in m.lower() for m in methods)
+        is_dict = all(m.lower() == "dictionaryanalyzer" for m in methods)
         is_heuristic = any(
             token_hint in m.lower()
             for m in methods
             for token_hint in ("fake", "unknown", "suffix", "prefix")
         )
-        if is_heuristic and "DictionaryAnalyzer" not in methods:
+        if is_heuristic:
             return "guessed", methods
         return ("dict" if is_dict else "guessed"), methods
 

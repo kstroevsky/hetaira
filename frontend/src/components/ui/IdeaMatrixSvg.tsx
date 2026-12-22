@@ -338,7 +338,7 @@ export function IdeaMatrixSvg({
               {col.gapX !== null && col.gapBefore ? (
                 <text
                   x={col.gapX}
-                  y={layout.T + 10}
+                  y={layout.T - 8}
                   textAnchor="middle"
                   fontSize="12.5"
                   fill="var(--ink-3)"

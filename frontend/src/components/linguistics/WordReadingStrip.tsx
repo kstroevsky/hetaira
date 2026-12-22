@@ -74,9 +74,17 @@ export function classifyTokenOrigin(token: LinguisticToken): TokenOriginKind {
     morph.alternatives.find((alt) => alt.index === morph.selected_index) ?? morph.alternatives[0]
   const methods = selected?.analyzer_methods ?? []
   if (methods.length === 0) return 'dict'
-  const isDictionary = methods.some((m) => m === 'DictionaryAnalyzer' || m.toLowerCase().includes('dictionary'))
-  const isFake = methods.some((m) => m.toLowerCase().includes('fake') || m.toLowerCase().includes('unknown') || m.toLowerCase().includes('suffix') || m.toLowerCase().includes('prefix'))
-  if (isFake && !methods.includes('DictionaryAnalyzer')) {
+  const isDictionary = methods.every(
+    (m) => m === 'DictionaryAnalyzer' || m.toLowerCase() === 'dictionaryanalyzer',
+  )
+  const isFake = methods.some(
+    (m) =>
+      m.toLowerCase().includes('fake') ||
+      m.toLowerCase().includes('unknown') ||
+      m.toLowerCase().includes('suffix') ||
+      m.toLowerCase().includes('prefix'),
+  )
+  if (isFake) {
     return 'guessed'
   }
   return isDictionary ? 'dict' : 'guessed'

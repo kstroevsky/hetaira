@@ -1167,23 +1167,23 @@
   border-radius: 3px;
 }
 
-.hx-u-accent {
+.hx-units i.hx-u-accent {
   background: var(--accent);
 }
 
-.hx-u-con {
+.hx-units i.hx-u-con {
   background: var(--con);
 }
 
-.hx-u-pro {
+.hx-units i.hx-u-pro {
   background: var(--pro);
 }
 
-.hx-u-ink {
+.hx-units i.hx-u-ink {
   background: var(--ink);
 }
 
-.hx-u-hollow {
+.hx-units i.hx-u-hollow {
   background: var(--hole);
   border: 1.5px solid var(--ctl);
 }
@@ -1379,10 +1379,47 @@
 
 /* Corpora Editorial Microscope (AnalysisMicroscope) */
 .hx-microscope-editorial {
-  display: grid;
-  gap: 20px;
-  align-content: start;
+  display: flex !important;
+  flex-direction: column !important;
+  grid-template-rows: none !important;
+  gap: 18px !important;
   padding: 22px 26px !important;
+  overflow-y: auto !important;
+}
+
+.hx-microscope-editorial > * {
+  flex-shrink: 0;
+}
+
+.hx-evidence-editorial .hx-kit-link {
+  border: 0 !important;
+  background: none !important;
+  padding: 2px 0 !important;
+  justify-self: start;
+}
+
+.investigations-sidebar-col {
+  overflow-y: auto;
+}
+
+.investigations-sidebar-col .participant-selector-list {
+  flex: 0 0 auto;
+  max-height: none;
+  overflow: visible;
+}
+
+/* Smooth horizontal scroll on narrow/tablet screens for SessionReplyRibbon */
+.hx-ribbon-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.hx-rib {
+  min-width: 780px;
+}
+
+.hx-rib-gap {
+  padding: 0 4px;
 }
 
 .hx-microscope-head {
