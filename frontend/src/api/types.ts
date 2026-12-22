@@ -4495,6 +4495,13 @@ export type LocalSemanticSearchResponse = {
   hits: LocalSemanticSearchHit[]
 }
 
+export type ThreadSuggestionMemberRef = {
+  message_id: string
+  revision_id: string
+  snapshot_id: string
+  suggested_transition_kind: ContinuingThreadTransitionKind
+}
+
 export type ThreadSuggestionMember = {
   message_id: string
   revision_id: string
@@ -4517,6 +4524,8 @@ export type ThreadSuggestion = {
   last_sent_at: string
   span_hours: number
   sample_members: ThreadSuggestionMember[]
+  member_refs?: ThreadSuggestionMemberRef[]
+  members_truncated?: boolean
 }
 
 export type ThreadSuggestionsResponse = {

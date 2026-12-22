@@ -179,3 +179,178 @@ def test_local_russian_semantic_search_and_readonly_thread_suggestions(
         )
     )
     assert threads_in_db == 0
+    # Keywords and suggested_title must exclude Russian function/stopwords
+    assert first["keywords"]
+    for stop in ("не", "на", "мы", "по", "за", "но", "новый"):
+        assert stop not in first["keywords"]
+    assert len(first["member_refs"]) == 4
+
+
+def test_thread_suggestions_preserve_all_member_refs_and_merge_cross_episode_chains(
+    db_session: Session,
+) -> None:
+    corpus_id = new_id()
+    db_session.add(
+        Corpus(
+            id=corpus_id,
+            name="Кросс-эпизоды",
+            language="ru",
+            privacy_policy="LOCAL_ONLY",
+        )
+    )
+    db_session.flush()
+    conv_id = new_id()
+    db_session.add(
+        Conversation(
+            id=conv_id,
+            corpus_id=corpus_id,
+            platform="telegram",
+            source_namespace="telegram",
+            external_id="chat-cross",
+            title="Инженерный чат",
+        )
+    )
+    pa = Participant(id=new_id(), corpus_id=corpus_id, display_name="Анна", pseudonym="P01")
+    pb = Participant(id=new_id(), corpus_id=corpus_id, display_name="Борис", pseudonym="P02")
+    db_session.add_all([pa, pb])
+    snap_id = new_id()
+    db_session.add(
+        CorpusSnapshot(
+            id=snap_id,
+            corpus_id=corpus_id,
+            source_hash="src-cross",
+            manifest_hash="man-cross",
+            message_count=10,
+            label="v1",
+        )
+    )
+    db_session.flush()
+
+    ep1 = datetime(2026, 8, 1, 10, 0, tzinfo=UTC)
+    ep2 = datetime(2026, 8, 3, 14, 0, tzinfo=UTC)  # >48h later, same topic!
+    specs = [
+        (
+            "1",
+            pa.id,
+            None,
+            ep1,
+            "Не на мы по за — проблема в таймаутах очереди миграций базы данных.",
+        ),
+        (
+            "2",
+            pb.id,
+            "1",
+            ep1 + timedelta(minutes=3),
+            "Подтверждаю, очередь миграций тормозит релиз и ломает стенд.",
+        ),
+        (
+            "3",
+            pa.id,
+            "2",
+            ep1 + timedelta(minutes=6),
+            "Замерим задержку очереди миграций и проверим квантили стенда.",
+        ),
+        (
+            "4",
+            pb.id,
+            "3",
+            ep1 + timedelta(minutes=9),
+            "Ок, снимем профилирование миграций базы данных к вечеру.",
+        ),
+        (
+            "5",
+            pa.id,
+            "4",
+            ep1 + timedelta(minutes=12),
+            "Фиксируем перенос релиза до стабилизации очереди миграций.",
+        ),
+        # Episode 2 (48h later, separate reply tree on the exact same topic!)
+        (
+            "6",
+            pb.id,
+            None,
+            ep2,
+            "Вернулись к очереди миграций базы данных после замеров стенда.",
+        ),
+        (
+            "7",
+            pa.id,
+            "6",
+            ep2 + timedelta(minutes=4),
+            "Задержка очереди миграций упала вдвое, интеграционный стенд стабилен.",
+        ),
+        (
+            "8",
+            pb.id,
+            "7",
+            ep2 + timedelta(minutes=8),
+            "Значит можно выпускать релиз с миграциями без временных моков.",
+        ),
+        (
+            "9",
+            pa.id,
+            "8",
+            ep2 + timedelta(minutes=12),
+            "Согласна, протокол проверки миграций полностью подтвердился.",
+        ),
+        (
+            "10",
+            pb.id,
+            "9",
+            ep2 + timedelta(minutes=16),
+            "Закрываем инцидент по очереди миграций и сохраняем метрики стенда.",
+        ),
+    ]
+    for ext, sid, reply_to, dt, text in specs:
+        mid = new_id()
+        rid = new_id()
+        db_session.add(
+            Message(
+                id=mid,
+                conversation_id=conv_id,
+                external_id=ext,
+                sender_id=sid,
+                sent_at=dt,
+                source_local_timestamp=dt.isoformat(),
+                source_timezone_assumption="UTC",
+                resolved_timestamp=dt,
+                reply_to_external_id=reply_to,
+                message_type="message",
+                raw_metadata={},
+            )
+        )
+        db_session.flush()
+        db_session.add(
+            MessageRevision(
+                id=rid,
+                message_id=mid,
+                revision_number=1,
+                text=text,
+                text_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            )
+        )
+        db_session.flush()
+        db_session.add(
+            SnapshotMessageRevision(snapshot_id=snap_id, message_id=mid, revision_id=rid)
+        )
+    db_session.commit()
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_session] = lambda: db_session
+    client = TestClient(app)
+
+    res = client.get(f"/api/corpora/{corpus_id}/thread-suggestions")
+    assert res.status_code == 200
+    sugs = res.json()["suggestions"]
+    # Two lexically-linked sessions (>48h apart) merge into one cross-episode thread of 10 turns.
+    assert len(sugs) == 1
+    merged = sugs[0]
+    assert merged["message_count"] == 10
+    assert len(merged["sample_members"]) == 6
+    assert len(merged["member_refs"]) == 10
+    assert merged["members_truncated"] is False
+    assert merged["span_hours"] >= 48.0
+    assert any(k in {"миграция", "очередь", "стенд", "база"} for k in merged["keywords"])
+    for stop in ("не", "на", "мы", "по", "за"):
+        assert stop not in merged["keywords"]

@@ -33,6 +33,18 @@ function formatCorpusOption(corpus: Corpus): string {
   return `${prefix}${corpus.name}${countPart}${rangePart}`
 }
 
+function formatCorpusMeta(corpus: Corpus | null): string {
+  if (!corpus) return ''
+  const parts: string[] = []
+  if (typeof corpus.message_count === 'number' && corpus.message_count > 0) {
+    parts.push(`${corpus.message_count.toLocaleString('ru-RU')} сообщ.`)
+  }
+  if (corpus.min_sent_at && corpus.max_sent_at) {
+    parts.push(`${corpus.min_sent_at.slice(0, 7)}..${corpus.max_sent_at.slice(0, 7)}`)
+  }
+  return parts.join(' · ')
+}
+
 export function Topbar({
   corpora,
   corpusId,
@@ -57,6 +69,7 @@ export function Topbar({
   const [manageError, setManageError] = useState<string | null>(null)
 
   const activeCorpus = corpora.find((c) => c.id === corpusId) ?? null
+  const activeCorpusMeta = formatCorpusMeta(activeCorpus)
   const canManage = Boolean(activeCorpus && (onRenameCorpus || onDeleteCorpus))
 
   useEffect(() => {
@@ -86,6 +99,7 @@ export function Topbar({
           <span className="sr-only">Корпус</span>
           <select
             value={corpusId}
+            title={activeCorpus ? formatCorpusOption(activeCorpus) : undefined}
             onChange={(event) => {
               setManageOpen(false)
               onCorpusChange(event.target.value)
@@ -98,6 +112,19 @@ export function Topbar({
             ))}
           </select>
         </label>
+        {activeCorpusMeta ? (
+          <span
+            className={
+              activeCorpus?.is_date_slice
+                ? 'corpus-meta-badge corpus-meta-slice'
+                : 'corpus-meta-badge'
+            }
+            aria-label="Сводка выбранного корпуса"
+          >
+            {activeCorpus?.is_date_slice ? 'Срез · ' : ''}
+            {activeCorpusMeta}
+          </span>
+        ) : null}
         {canManage ? (
           <button
             type="button"
@@ -161,6 +188,11 @@ export function Topbar({
             ) : null}
             {onDeleteCorpus && corpora.length > 1 ? (
               <div className="corpus-manage-delete">
+                <p className="muted-note corpus-delete-note">
+                  {activeCorpus.is_date_slice
+                    ? 'Удалит только этот срез в базе; исходный корпус и его файлы не затрагиваются.'
+                    : 'Удалит записи корпуса в базе и неиспользуемые копии экспортов из локального хранилища.'}
+                </p>
                 {!activeCorpus.is_date_slice ? (
                   <label className="corpus-delete-confirm">
                     <input

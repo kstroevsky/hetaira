@@ -37,13 +37,15 @@ export function ThreadSuggestionsPanel({
     mutationFn: async (sug: ThreadSuggestion) => {
       const title = (titlesById[sug.suggestion_id] ?? sug.suggested_title).trim() || sug.suggested_title
       const threadKey = `suggested-${sug.suggestion_id}`
+      const fullMembers =
+        sug.member_refs && sug.member_refs.length > 0 ? sug.member_refs : sug.sample_members
       return createContinuingThread(corpusId, {
         snapshot_id: data!.snapshot_id,
         thread_key: threadKey,
         title,
-        topic_summary: `Подтверждено вручную из локального кластера (${sug.message_count} реплик, ключевые леммы: ${sug.keywords.join(', ')})`,
+        topic_summary: `Подтверждено вручную из локального кластера (${fullMembers.length} из ${sug.message_count} реплик, ключевые леммы: ${sug.keywords.join(', ')})`,
         debate_category: sug.suggested_category,
-        memberships: sug.sample_members.map((m, idx) => ({
+        memberships: fullMembers.map((m, idx) => ({
           message_id: m.message_id,
           revision_id: m.revision_id,
           episode_index: idx + 1,
@@ -154,6 +156,17 @@ export function ThreadSuggestionsPanel({
                   </span>
                   {sug.keywords.length > 0 ? (
                     <span className="muted-note">леммы: {sug.keywords.join(', ')}</span>
+                  ) : null}
+                  {sug.message_count > Math.min(4, sug.sample_members.length) ? (
+                    <span className="muted-note">
+                      показаны {Math.min(4, sug.sample_members.length)} примера из{' '}
+                      {sug.message_count} · при принятии будут включены{' '}
+                      {sug.member_refs && sug.member_refs.length > 0
+                        ? sug.members_truncated
+                          ? `первые ${sug.member_refs.length} реплик`
+                          : `все ${sug.member_refs.length} реплик`
+                        : `${sug.sample_members.length} реплик`}
+                    </span>
                   ) : null}
                 </div>
                 <ul className="unresolved-samples-list">

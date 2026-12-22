@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import unicodedata
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select, text
@@ -19,12 +21,14 @@ from .models import (
     CorpusSnapshot,
     Episode,
     EpisodeMessage,
+    ImportRun,
     Message,
     MessageRevision,
     Participant,
     ParticipantIdentity,
     ResponseRelation,
     SnapshotMessageRevision,
+    SourceArtifact,
     new_id,
 )
 from .selectors import resolve_corpus_snapshot
@@ -565,6 +569,27 @@ class CorpusSliceService:
             )
 
         deleted_name = corpus.name
+        # Capture object-store file paths referenced by this corpus BEFORE deleting DB rows.
+        corpus_snapshot_ids = list(
+            self.session.scalars(
+                select(CorpusSnapshot.id).where(CorpusSnapshot.corpus_id == corpus_id)
+            )
+        )
+        candidate_paths: set[str] = set()
+        if corpus_snapshot_ids:
+            for obj_path in self.session.scalars(
+                select(SourceArtifact.object_path).where(
+                    SourceArtifact.snapshot_id.in_(corpus_snapshot_ids)
+                )
+            ):
+                if obj_path:
+                    candidate_paths.add(str(obj_path))
+        for obj_path in self.session.scalars(
+            select(ImportRun.object_path).where(ImportRun.corpus_id == corpus_id)
+        ):
+            if obj_path:
+                candidate_paths.add(str(obj_path))
+
         global_tables = frozenset(
             {
                 "codebook_artifacts",
@@ -572,7 +597,6 @@ class CorpusSliceService:
                 "measurement_definitions",
                 "execution_environment_manifests",
                 "immutable_payload_chunks",
-                "source_artifacts",
             }
         )
 
@@ -622,8 +646,50 @@ class CorpusSliceService:
                 self.session.execute(tbl.delete().where(tbl.c.id.in_(chunk)))
 
         self.session.commit()
+
+        # Remove unreferenced imported export files strictly inside object_store.
+        deleted_artifact_files = 0
+        retained_shared_artifacts = 0
+        if candidate_paths:
+            still_referenced: set[str] = set()
+            path_list = list(candidate_paths)
+            for idx in range(0, len(path_list), 500):
+                chunk = path_list[idx : idx + 500]
+                for ref_path in self.session.scalars(
+                    select(SourceArtifact.object_path).where(
+                        SourceArtifact.object_path.in_(chunk)
+                    )
+                ):
+                    if ref_path:
+                        still_referenced.add(str(ref_path))
+                for ref_path in self.session.scalars(
+                    select(ImportRun.object_path).where(ImportRun.object_path.in_(chunk))
+                ):
+                    if ref_path:
+                        still_referenced.add(str(ref_path))
+
+            store_root = self.settings.object_store.resolve()
+            logger = logging.getLogger(__name__)
+            for raw_path in sorted(candidate_paths):
+                if raw_path in still_referenced:
+                    retained_shared_artifacts += 1
+                    continue
+                try:
+                    resolved = Path(raw_path).resolve()
+                    if not resolved.is_relative_to(store_root):
+                        continue
+                    if resolved.is_file():
+                        resolved.unlink()
+                        deleted_artifact_files += 1
+                except OSError:
+                    logger.warning(
+                        "Failed to remove unreferenced artifact file during corpus delete."
+                    )
+
         return {
             "deleted_corpus_id": corpus_id,
             "deleted_name": deleted_name,
             "is_date_slice": is_slice,
+            "deleted_artifact_files": deleted_artifact_files,
+            "retained_shared_artifacts": retained_shared_artifacts,
         }

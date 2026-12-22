@@ -200,6 +200,12 @@ export function ArchiveSearchPanel({
                 : String(semanticMutation.error)}
             </div>
           ) : null}
+          {!semanticResult && !semanticMutation.isPending && !semanticMutation.isError ? (
+            <p className="muted-note semantic-idle-hint">
+              Введите запрос выше и нажмите «Искать по смыслу» — поиск выполняется локально без
+              изменения лексических результатов.
+            </p>
+          ) : null}
           {semanticResult ? (
             <div className="semantic-results-wrap">
               <p className="muted-note semantic-results-meta">
@@ -370,30 +376,32 @@ export function ArchiveSearchPanel({
         </div>
       ) : null}
 
-      <div className="search-scope-meta" aria-label="Границы и снимок поиска">
-        <span>Снимок {resolvedSnapshotId ? resolvedSnapshotId.slice(0, 8) : '—'}</span>
-        {response ? (
-          <span>
-            Кандидатов: {response.candidate_count} · показано: {hits.length} (стр. {pageCount}) ·
-            в снимке: {response.snapshot_message_count}
-          </span>
-        ) : (
-          <span>Поиск по всему снимку</span>
-        )}
-      </div>
+      {!(semanticOpen && corpusId) ? (
+        <>
+          <div className="search-scope-meta" aria-label="Границы и снимок поиска">
+            <span>Снимок {resolvedSnapshotId ? resolvedSnapshotId.slice(0, 8) : '—'}</span>
+            {response ? (
+              <span>
+                Кандидатов: {response.candidate_count} · показано: {hits.length} (стр. {pageCount}) ·
+                в снимке: {response.snapshot_message_count}
+              </span>
+            ) : (
+              <span>Поиск по всему снимку</span>
+            )}
+          </div>
 
-      {response ? (
-        <div className="search-bounds-meta">
-          <span>
-            Пределы: лексика {response.bounds.lexical_candidate_cap} · фраза{' '}
-            {response.bounds.phrase_candidate_cap}
-            {response.bounds.scan_cap !== null ? ` · скан ${response.bounds.scan_cap}` : ''}
-          </span>
-          <span>{response.strategy}</span>
-        </div>
-      ) : null}
+          {response ? (
+            <div className="search-bounds-meta">
+              <span>
+                Пределы: лексика {response.bounds.lexical_candidate_cap} · фраза{' '}
+                {response.bounds.phrase_candidate_cap}
+                {response.bounds.scan_cap !== null ? ` · скан ${response.bounds.scan_cap}` : ''}
+              </span>
+              <span>{response.strategy}</span>
+            </div>
+          ) : null}
 
-      <div className="search-results-scroll">
+          <div className="search-results-scroll">
         {isHistoricalSnapshot ? (
           <div className="search-banner info" role="status">
             <span>
@@ -562,6 +570,8 @@ export function ArchiveSearchPanel({
           {loadingMore ? 'Загружаем следующую страницу…' : 'Показать ещё результаты'}{' '}
           <ArrowDown aria-hidden="true" />
         </button>
+      ) : null}
+        </>
       ) : null}
     </section>
   )

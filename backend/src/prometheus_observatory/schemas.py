@@ -691,6 +691,8 @@ class CorpusDeleteRead(BaseModel):
     deleted_corpus_id: str
     deleted_name: str
     is_date_slice: bool
+    deleted_artifact_files: int = 0
+    retained_shared_artifacts: int = 0
 
 
 class CorpusSnapshotRead(BaseModel):
@@ -1580,6 +1582,13 @@ class LocalSemanticSearchResponseRead(BaseModel):
     hits: list[LocalSemanticSearchHitRead] = Field(default_factory=list)
 
 
+class ThreadSuggestionMemberRefRead(BaseModel):
+    message_id: str
+    revision_id: str
+    snapshot_id: str
+    suggested_transition_kind: str
+
+
 class ThreadSuggestionMemberRead(BaseModel):
     message_id: str
     revision_id: str
@@ -1602,6 +1611,8 @@ class ThreadSuggestionRead(BaseModel):
     last_sent_at: str
     span_hours: float
     sample_members: list[ThreadSuggestionMemberRead] = Field(default_factory=list)
+    member_refs: list[ThreadSuggestionMemberRefRead] = Field(default_factory=list)
+    members_truncated: bool = False
 
 
 class ThreadSuggestionsResponseRead(BaseModel):

@@ -140,8 +140,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   background: #fff;
 }
 .corpus-selector select {
-  width: 252px;
-  max-width: 300px;
+  width: 230px;
+  max-width: 260px;
   height: 38px;
   border: 1px solid var(--slate-300);
   border-radius: 8px;
@@ -150,6 +150,30 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   color: var(--ink);
   font-size: 13.5px;
   font-weight: 500;
+}
+.corpus-meta-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--slate-200);
+  background: var(--slate-50);
+  color: var(--slate-600);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.corpus-meta-badge.corpus-meta-slice {
+  border-color: #c7d2fe;
+  background: #eef2ff;
+  color: #3730a3;
+}
+.corpus-delete-note {
+  margin: 0 0 6px;
+  font-size: 11.5px;
+  line-height: 1.35;
 }
 .search-field {
   display: flex;
@@ -1621,6 +1645,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   .topbar { min-width: 0; padding: 6px 8px; flex-wrap: wrap; gap: 6px; height: auto; }
   .corpus-selector { min-width: 0; flex: 1 1 140px; }
   .corpus-selector select { width: 100%; min-width: 0; padding: 0 24px 0 9px; }
+  .corpus-meta-badge { display: none; }
   .search-field { flex: 1 1 180px; min-width: 0; max-width: none; height: 36px; }
   .search-field kbd { display: none; }
   .icon-button { height: 36px; }

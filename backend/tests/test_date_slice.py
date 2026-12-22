@@ -181,3 +181,103 @@ def test_date_slice_preview_and_create_preserves_provenance_and_caps(
     remaining = client.get("/api/corpora").json()
     assert [row["id"] for row in remaining] == [corpus.id]
     assert remaining[0]["message_count"] == 4
+
+
+def test_delete_corpus_cleans_unreferenced_object_store_files_and_preserves_shared(
+    db_session: Session,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from prometheus_observatory.models import CorpusSnapshot, ImportRun, SourceArtifact, new_id
+
+    store_dir = tmp_path / "objects"
+    store_dir.mkdir(parents=True, exist_ok=True)
+    exclusive_file = store_dir / "exclusive.json"
+    shared_file = store_dir / "shared.json"
+    exclusive_file.write_text("{}", encoding="utf-8")
+    shared_file.write_text("{}", encoding="utf-8")
+
+    # Corpus A owns both exclusive_file and shared_file; Corpus B also references shared_file.
+    c_a = Corpus(id=new_id(), name="Корпус А", language="ru", privacy_policy="LOCAL_ONLY")
+    c_b = Corpus(id=new_id(), name="Корпус Б", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add_all([c_a, c_b])
+    db_session.flush()
+    s_a = CorpusSnapshot(
+        id=new_id(),
+        corpus_id=c_a.id,
+        source_hash="ha",
+        manifest_hash="ma",
+        message_count=0,
+        label="v1",
+    )
+    s_b = CorpusSnapshot(
+        id=new_id(),
+        corpus_id=c_b.id,
+        source_hash="hb",
+        manifest_hash="mb",
+        message_count=0,
+        label="v1",
+    )
+    db_session.add_all([s_a, s_b])
+    db_session.flush()
+    db_session.add_all(
+        [
+            SourceArtifact(
+                id=new_id(),
+                snapshot_id=s_a.id,
+                sha256="a" * 64,
+                original_name="exclusive.json",
+                media_type="application/json",
+                size_bytes=2,
+                object_path=str(exclusive_file),
+            ),
+            SourceArtifact(
+                id=new_id(),
+                snapshot_id=s_a.id,
+                sha256="b" * 64,
+                original_name="shared.json",
+                media_type="application/json",
+                size_bytes=2,
+                object_path=str(shared_file),
+            ),
+            SourceArtifact(
+                id=new_id(),
+                snapshot_id=s_b.id,
+                sha256="b" * 64,
+                original_name="shared.json",
+                media_type="application/json",
+                size_bytes=2,
+                object_path=str(shared_file),
+            ),
+            ImportRun(
+                id=new_id(),
+                corpus_id=c_a.id,
+                source_hash="a" * 64,
+                platform="telegram",
+                source_namespace="telegram",
+                original_name="exclusive.json",
+                media_type="application/json",
+                object_path=str(exclusive_file),
+                size_bytes=2,
+                snapshot_id=s_a.id,
+                status="completed",
+            ),
+        ]
+    )
+    db_session.commit()
+
+    service = CorpusSliceService(db_session)
+    monkeypatch.setattr(service.settings, "object_store", store_dir)
+    res = service.delete_corpus(c_a.id, confirm=True)
+
+    assert res["deleted_corpus_id"] == c_a.id
+    assert res["deleted_artifact_files"] == 1
+    assert res["retained_shared_artifacts"] == 1
+    assert not exclusive_file.exists()
+    assert shared_file.exists()
+    assert db_session.scalar(
+        select(SourceArtifact).where(SourceArtifact.snapshot_id == s_a.id)
+    ) is None
+    assert db_session.scalar(
+        select(SourceArtifact).where(SourceArtifact.snapshot_id == s_b.id)
+    ) is not None

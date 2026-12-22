@@ -38,6 +38,27 @@ function annotationLabel(annotation: Annotation): string {
   return labelTranslations[label] ?? label
 }
 
+function AttachmentPills({
+  attachments,
+}: {
+  attachments: Microscope['message']['attachments']
+}) {
+  if (!attachments || attachments.length === 0) return null
+  return (
+    <div className="attachment-pill-row">
+      {attachments.map((att, idx) => (
+        <span
+          key={`${att.label}:${idx}`}
+          className={att.included ? 'attachment-pill' : 'attachment-pill missing'}
+        >
+          <Paperclip aria-hidden="true" size={11} />
+          {att.label}
+        </span>
+      ))}
+    </div>
+  )
+}
+
 function EvidenceText({ microscope }: { microscope: Microscope }) {
   const ranges = useMemo(() => {
     const output: Array<{ start: number; end: number; kind: string }> = []
@@ -66,17 +87,7 @@ function EvidenceText({ microscope }: { microscope: Microscope }) {
   const attachments = microscope.message.attachments ?? []
   if (!text.trim()) {
     return attachments.length > 0 ? (
-      <div className="attachment-pill-row">
-        {attachments.map((att, idx) => (
-          <span
-            key={`${att.label}:${idx}`}
-            className={att.included ? 'attachment-pill' : 'attachment-pill missing'}
-          >
-            <Paperclip aria-hidden="true" size={11} />
-            {att.label}
-          </span>
-        ))}
-      </div>
+      <AttachmentPills attachments={attachments} />
     ) : (
       <p className="empty-media-note">(сообщение без текста)</p>
     )
@@ -85,19 +96,7 @@ function EvidenceText({ microscope }: { microscope: Microscope }) {
     return (
       <>
         <p>{text}</p>
-        {attachments.length > 0 ? (
-          <div className="attachment-pill-row">
-            {attachments.map((att, idx) => (
-              <span
-                key={`${att.label}:${idx}`}
-                className={att.included ? 'attachment-pill' : 'attachment-pill missing'}
-              >
-                <Paperclip aria-hidden="true" size={11} />
-                {att.label}
-              </span>
-            ))}
-          </div>
-        ) : null}
+        <AttachmentPills attachments={attachments} />
       </>
     )
   }
@@ -119,7 +118,12 @@ function EvidenceText({ microscope }: { microscope: Microscope }) {
     cursor = end
   }
   if (cursor < codepoints.length) parts.push(codepoints.slice(cursor).join(''))
-  return <p>{parts}</p>
+  return (
+    <>
+      <p>{parts}</p>
+      <AttachmentPills attachments={attachments} />
+    </>
+  )
 }
 
 export function AnalysisMicroscope({ microscope, onShowContext }: AnalysisMicroscopeProps) {

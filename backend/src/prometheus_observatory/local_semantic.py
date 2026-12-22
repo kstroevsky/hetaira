@@ -38,9 +38,56 @@ from .workspace import sender_display_name
 TOKEN_RE = re.compile(r"[а-яёa-z0-9]{2,}", re.I)
 MAX_SEMANTIC_INDEX_DOCS = 25_000
 MIN_SUBSTANTIVE_CHARS = 18
+MAX_SUGGESTION_MEMBER_REFS = 200
+FUNCTION_WORD_POS = frozenset({"PREP", "CONJ", "PRCL", "INTJ", "NPRO", "PRED", "NUMR"})
+TOPIC_PREFERRED_POS = frozenset({"NOUN", "ADJF", "ADJS"})
 
 RUSSIAN_STOPWORDS = frozenset(
     {
+        # Common 2-letter prepositions, particles, pronouns, conjunctions
+        "не",
+        "на",
+        "по",
+        "за",
+        "до",
+        "из",
+        "от",
+        "со",
+        "во",
+        "ко",
+        "об",
+        "мы",
+        "вы",
+        "ты",
+        "он",
+        "ей",
+        "им",
+        "ее",
+        "да",
+        "но",
+        "же",
+        "бы",
+        "ли",
+        "ни",
+        "ну",
+        "то",
+        "ту",
+        "та",
+        "те",
+        "ок",
+        "ага",
+        "угу",
+        "ему",
+        "ней",
+        "ним",
+        "тем",
+        "той",
+        "том",
+        "тех",
+        "тот",
+        "эта",
+        "эти",
+        "эту",
         "что",
         "это",
         "как",
@@ -55,6 +102,7 @@ RUSSIAN_STOPWORDS = frozenset(
         "над",
         "все",
         "всё",
+        "весь",
         "они",
         "она",
         "оно",
@@ -127,6 +175,65 @@ RUSSIAN_STOPWORDS = frozenset(
         "будут",
         "может",
         "могут",
+        "мочь",
+        "самый",
+        "один",
+        "два",
+        "три",
+        "ведь",
+        "раз",
+        "куда",
+        "откуда",
+        "зачем",
+        "почему",
+        "либо",
+        "пока",
+        "хотя",
+        "вроде",
+        "будто",
+        "именно",
+        "вообще",
+        "кстати",
+        "значит",
+        "иначе",
+        "вместо",
+        "более",
+        "менее",
+        "меж",
+        # Conversational filler words that pollute topic titles
+        "давать",
+        "давайте",
+        "хотеть",
+        "сказать",
+        "говорить",
+        "делать",
+        "сделать",
+        "понять",
+        "думать",
+        "казаться",
+        "иметь",
+        "вид",
+        "новый",
+        "хороший",
+        "хорошо",
+        "отлично",
+        "отличный",
+        "привет",
+        "спасибо",
+        "пожалуйста",
+        "коллега",
+        "согласный",
+        "согласен",
+        "согласна",
+        "поддерживать",
+        "точно",
+        "верно",
+        "проверить",
+        "посмотреть",
+        "добавить",
+        "оставить",
+        "взять",
+        "стать",
         "https",
         "http",
         "www",
@@ -146,24 +253,50 @@ def _get_morph() -> pymorphy3.MorphAnalyzer:
 
 
 @lru_cache(maxsize=50_000)
-def _lemmatize_token(token: str) -> str:
+def _lemmatize_token_with_pos(token: str) -> tuple[str, str | None]:
     low = unicodedata.normalize("NFC", token).lower()
     if len(low) < 2:
-        return low
+        return low, None
     if any("а" <= ch <= "я" or ch == "ё" for ch in low):
         parsed = _get_morph().parse(low)
         if parsed:
-            return parsed[0].normal_form
-    return low
+            return parsed[0].normal_form, parsed[0].tag.POS
+    return low, None
 
 
-def _lemmatize_text(text: str) -> list[str]:
+def _lemmatize_token(token: str) -> str:
+    lemma, _pos = _lemmatize_token_with_pos(token)
+    return lemma
+
+
+def _lemmatize_text(text: str, *, topic_only: bool = False) -> list[str]:
     out: list[str] = []
+    min_len = 3 if topic_only else 2
     for match in TOKEN_RE.finditer(text):
-        lemma = _lemmatize_token(match.group(0))
-        if len(lemma) >= 2 and lemma not in RUSSIAN_STOPWORDS:
-            out.append(lemma)
+        lemma, pos = _lemmatize_token_with_pos(match.group(0))
+        if len(lemma) < min_len or lemma in RUSSIAN_STOPWORDS:
+            continue
+        if pos in FUNCTION_WORD_POS:
+            continue
+        if topic_only and lemma.isdigit():
+            continue
+        out.append(lemma)
     return out
+
+
+def _topic_lemma_weights(texts: list[str]) -> Counter[str]:
+    """Count content lemmas weighting nouns/adjectives higher for readable Russian topic titles."""
+    weights: Counter[str] = Counter()
+    for text in texts:
+        for match in TOKEN_RE.finditer(text):
+            lemma, pos = _lemmatize_token_with_pos(match.group(0))
+            if len(lemma) < 3 or lemma in RUSSIAN_STOPWORDS or lemma.isdigit():
+                continue
+            if pos in FUNCTION_WORD_POS:
+                continue
+            boost = 2 if (pos in TOPIC_PREFERRED_POS and len(lemma) >= 4) else 1
+            weights[lemma] += boost
+    return weights
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -543,11 +676,87 @@ class LocalSemanticService:
         for msg_id in edge_nodes:
             components[find(msg_id)].append(msg_id)
 
-        # Rank multi-person, substantive components
-        scored_components: list[tuple[float, list[str], set[str], list[str]]] = []
+        # Build initial reply-tree components and merge cross-episode continuations
+        # when separate sessions share strong Russian content-lemma similarity.
+        raw_components: list[list[str]] = []
         for comp_ids in components.values():
             if len(comp_ids) < 4:
                 continue
+            substantive = [
+                mid for mid in comp_ids if len(msg_info[mid][4]) >= MIN_SUBSTANTIVE_CHARS
+            ]
+            if len(substantive) < 3:
+                continue
+            distinct_senders = {
+                msg_info[mid][2] for mid in comp_ids if msg_info[mid][2] is not None
+            }
+            if len(distinct_senders) < 2:
+                continue
+            comp_ids.sort(key=lambda mid: (msg_info[mid][0], mid))
+            raw_components.append(comp_ids)
+
+        merged_components = raw_components
+        if len(raw_components) >= 2:
+            comp_docs = [
+                " ".join(
+                    _lemmatize_text(
+                        " ".join(msg_info[mid][4] for mid in c[:80]),
+                        topic_only=True,
+                    )
+                )
+                for c in raw_components
+            ]
+            non_empty_indices = [idx for idx, doc in enumerate(comp_docs) if doc.strip()]
+            if len(non_empty_indices) >= 2:
+                c_vec = TfidfVectorizer(
+                    max_features=10_000,
+                    sublinear_tf=True,
+                    token_pattern=r"(?u)\b\w+\b",
+                )
+                c_mat = c_vec.fit_transform([comp_docs[i] for i in non_empty_indices])
+                sim_mat = (c_mat @ c_mat.T).toarray()
+                c_parent = {i: i for i in range(len(raw_components))}
+
+                def c_find(x: int) -> int:
+                    while c_parent[x] != x:
+                        c_parent[x] = c_parent[c_parent[x]]
+                        x = c_parent[x]
+                    return x
+
+                c_sizes = {i: len(raw_components[i]) for i in range(len(raw_components))}
+                pairs: list[tuple[float, int, int]] = []
+                for pos_a in range(len(non_empty_indices)):
+                    for pos_b in range(pos_a + 1, len(non_empty_indices)):
+                        sim = float(sim_mat[pos_a, pos_b])
+                        if sim >= 0.24:
+                            idx_a = non_empty_indices[pos_a]
+                            idx_b = non_empty_indices[pos_b]
+                            # Only merge components separated in time (cross-episode continuations)
+                            t_a_end = msg_info[raw_components[idx_a][-1]][0]
+                            t_b_start = msg_info[raw_components[idx_b][0]][0]
+                            t_b_end = msg_info[raw_components[idx_b][-1]][0]
+                            t_a_start = msg_info[raw_components[idx_a][0]][0]
+                            gap_h = max(
+                                (t_b_start - t_a_end).total_seconds(),
+                                (t_a_start - t_b_end).total_seconds(),
+                            ) / 3600.0
+                            if gap_h >= 4.0:
+                                pairs.append((sim, idx_a, idx_b))
+                pairs.sort(key=lambda item: -item[0])
+                for _sim, idx_a, idx_b in pairs:
+                    ra, rb = c_find(idx_a), c_find(idx_b)
+                    if ra != rb and (c_sizes[ra] + c_sizes[rb]) <= 100:
+                        c_parent[rb] = ra
+                        c_sizes[ra] += c_sizes[rb]
+
+                grouped: dict[int, list[str]] = defaultdict(list)
+                for i, comp in enumerate(raw_components):
+                    grouped[c_find(i)].extend(comp)
+                merged_components = list(grouped.values())
+
+        # Rank multi-person, substantive components
+        scored_components: list[tuple[float, list[str], set[str], list[str]]] = []
+        for comp_ids in merged_components:
             comp_set = set(comp_ids)
             # Skip if already mostly covered by an existing ContinuingThread
             if any(
@@ -566,33 +775,65 @@ class LocalSemanticService:
             if len(distinct_senders) < 2:
                 continue
             total_chars = sum(len(msg_info[mid][4]) for mid in substantive)
-            # Favor rich multi-speaker discussions (avoiding giant mega-chains dominating alone)
+            first_dt_c = min(msg_info[mid][0] for mid in comp_ids)
+            last_dt_c = max(msg_info[mid][0] for mid in comp_ids)
+            cross_episode_bonus = 4.0 if (last_dt_c - first_dt_c).total_seconds() >= 14_400 else 0.0
             score = (
                 len(distinct_senders) * 3.0
                 + min(len(substantive), 40) * 1.2
                 + min(total_chars / 400.0, 20.0)
+                + cross_episode_bonus
             )
             scored_components.append((score, comp_ids, distinct_senders, substantive))
 
         scored_components.sort(key=lambda item: (-item[0], -len(item[1])))
         top_components = scored_components[:bounded_max]
 
-        suggestions: list[dict[str, Any]] = []
-        for _score, comp_ids, distinct_senders, substantive in top_components:
+        # Compute document frequency across top clusters so titles prefer distinctive topic terms
+        cluster_weights: list[Counter[str]] = []
+        cluster_df: Counter[str] = Counter()
+        for _score, comp_ids, _distinct_senders, substantive in top_components:
             comp_ids.sort(key=lambda mid: (msg_info[mid][0], mid))
-            lemma_counts: Counter[str] = Counter()
-            all_texts: list[str] = []
-            for mid in substantive[:80]:
-                txt = msg_info[mid][4]
-                all_texts.append(txt)
-                lemma_counts.update(_lemmatize_text(txt))
+            sub_texts = [msg_info[mid][4] for mid in substantive[:120]]
+            w = _topic_lemma_weights(sub_texts)
+            cluster_weights.append(w)
+            cluster_df.update(w.keys())
 
-            keywords = [word for word, _cnt in lemma_counts.most_common(5)]
+        n_clusters = max(1, len(top_components))
+        suggestions: list[dict[str, Any]] = []
+        for c_idx, (_score, comp_ids, distinct_senders, substantive) in enumerate(top_components):
+            all_texts = [msg_info[mid][4] for mid in substantive[:120]]
+            w = cluster_weights[c_idx]
+            ranked_terms = sorted(
+                w.items(),
+                key=lambda kv: (
+                    -(kv[1] * (1.0 + np.log((n_clusters + 1.0) / (cluster_df[kv[0]] + 0.5)))),
+                    kv[0],
+                ),
+            )
+            keywords = [word for word, _cnt in ranked_terms[:5]]
             first_dt = msg_info[comp_ids[0]][0]
             last_dt = msg_info[comp_ids[-1]][0]
             span_hours = round((last_dt - first_dt).total_seconds() / 3600.0, 1)
 
-            # Pick up to 6 representative chronological substantive turns as starter members
+            # Build full chronological member_refs (bounded at MAX_SUGGESTION_MEMBER_REFS)
+            # so promoting a suggested thread preserves all replies beyond the 6 previews.
+            ordered_members = comp_ids
+            members_truncated = len(ordered_members) > MAX_SUGGESTION_MEMBER_REFS
+            kept_members = ordered_members[:MAX_SUGGESTION_MEMBER_REFS]
+            member_refs = []
+            for idx, mid in enumerate(kept_members):
+                _dt, rev_id, _sid, _sender_lbl, txt = msg_info[mid]
+                member_refs.append(
+                    {
+                        "message_id": mid,
+                        "revision_id": rev_id,
+                        "snapshot_id": snapshot.id,
+                        "suggested_transition_kind": _infer_transition_kind(idx, txt),
+                    }
+                )
+
+            # Pick up to 6 representative chronological substantive turns as preview excerpts
             substantive_sorted = sorted(substantive, key=lambda mid: (msg_info[mid][0], mid))
             if len(substantive_sorted) <= 6:
                 picked = substantive_sorted
@@ -645,6 +886,8 @@ class LocalSemanticService:
                     "last_sent_at": last_dt.isoformat(),
                     "span_hours": span_hours,
                     "sample_members": sample_members,
+                    "member_refs": member_refs,
+                    "members_truncated": members_truncated,
                 }
             )
 
