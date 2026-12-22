@@ -288,15 +288,24 @@ _HAS_YEAR_IN_EXPR_RE = re.compile(
 _SKOLKO_GOVERNS_BEFORE_RE = re.compile(r"\bсколько\s*$", re.I | re.U)
 
 
-def _has_plur_count_case(word: str, *, pos: str) -> bool:
-    parses = _get_morph().parse(word)
+def _has_plur_count_case(raw_word: str, *, pos: str) -> bool:
+    """Return True iff raw_word is a lowercase plural genitive/locative count noun/adj
+    (NEVER a capitalized proper name like 'Максим'/'Майя', Name/Surn top parse, Fixd, or Apro)."""
+    if not raw_word or raw_word[0].isupper():
+        return False
+    parses = _get_morph().parse(raw_word.casefold())
     if not parses:
         return False
-    if parses[0].tag.POS in ("VERB", "INFN", "PREP", "CONJ", "PRCL", "NPRO"):
+    top = parses[0].tag
+    if top.POS in ("VERB", "INFN", "PREP", "CONJ", "PRCL", "NPRO"):
+        return False
+    if "Name" in top or "Surn" in top:
         return False
     return any(
         str(p.tag.POS) == pos
+        and "Name" not in p.tag
         and "Surn" not in p.tag
+        and "Fixd" not in p.tag
         and (pos != "ADJF" or "Apro" not in p.tag)
         and "plur" in p.tag
         and ("gent" in p.tag or "loct" in p.tag)
@@ -339,8 +348,8 @@ def _is_bare_year_actually_count(
 ) -> bool:
     """Return True if a bare 4-digit number is followed by currency/unit or a numeral-governed
     Russian noun (plural gent/loct for 0/5..9/11..14, plus strict inanimate singular gent for
-    numbers ending in 2..4 like 'в 2022 чата'/'за 2022 билета', excluding Apro determiners
-    like 'всех участников' and genitive nouns governed by 'сколько' — R11-2/3 + R13-3!)."""
+    numbers ending in 2..4 like 'в 2022 чата'/'за 2022 билета', excluding capitalized names,
+    Apro determiners like 'всех участников', and nouns governed by 'сколько' — R14-1!)."""
     if not after_text:
         return False
     if _CURRENCY_OR_UNIT_AFTER_NUM_RE.match(after_text):
@@ -351,8 +360,7 @@ def _is_bare_year_actually_count(
     if not m_words:
         return False
     raw_w1 = m_words.group(1)
-    w1 = raw_w1.casefold()
-    if _has_plur_count_case(w1, pos="NOUN"):
+    if _has_plur_count_case(raw_w1, pos="NOUN"):
         return True
     if num_str.isdigit():
         n = int(num_str)
@@ -362,9 +370,11 @@ def _is_bare_year_actually_count(
             and _has_sing_gent_count_noun(raw_w1)
         ):
             return True
-    w2 = m_words.group(2).casefold() if m_words.group(2) else None
+    raw_w2 = m_words.group(2)
     return bool(
-        w2 and _has_plur_count_case(w1, pos="ADJF") and _has_plur_count_case(w2, pos="NOUN")
+        raw_w2
+        and _has_plur_count_case(raw_w1, pos="ADJF")
+        and _has_plur_count_case(raw_w2, pos="NOUN")
     )
 
 
