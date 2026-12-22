@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -358,7 +361,10 @@ def test_xs_harness_inverted_loop_hallucination_recovery_and_micro_classifier(
         assert ans1.retried is True
         assert ans1.verification is not None and ans1.verification.passed is True
         assert "87.6" not in ans1.final_text
-        assert "Краткий вывод (проверен)" in ans1.final_text
+        assert (
+            "Краткий вывод (проверен эвристическим гейтом; источник истины — карточка фактов ниже)"
+            in ans1.final_text
+        )
 
         # C) XS_HARNESS 2B model that keeps hallucinating -> deterministic Fact Card fallback!
         tb2 = ObservatoryToolbox(
@@ -808,3 +814,161 @@ def test_f15_ambiguous_first_name_not_compiled_to_pair_relation(tmp_path: Path) 
         assert "Анна Иванова" in ans.final_text
     finally:
         session.close()
+
+
+def test_r2_subprocess_stdio_fuzz_laundering_causal_monthly_and_xs_next_steps(
+    tmp_path: Path,
+) -> None:
+    """Verify R2-2 (no laundering), R2-3 (real subprocess 0xFF + surrogates), R2-6 (causal pair),
+    R2-9 (monthly_activity newest slice), R2-10 (counterexample protection), R2-11 (XS next_steps).
+    """
+    db_url, session, corpus_id, s1_id, _s2_id = _build_community_archive(tmp_path)
+    try:
+        tb = ObservatoryToolbox(
+            session,
+            corpus_id,
+            snapshot_id=s1_id,
+            profile=ModelProfile.M_BALANCED,
+            context_tokens=32768,
+        )
+
+        # R2-2a: read_context on suggested @M MUST NOT clobber inspect_community's sign/Manski guard
+        r_comm = tb.call_tool("inspect_community", {"question_focus": "period_change"})
+        assert r_comm.ok is True
+        d_comm_id = r_comm.data["dossier_id"]
+        first_m = r_comm.packed.included_aliases[0] if r_comm.packed else "@M1"
+        r_rc = tb.call_tool("read_and_check", {"action": "read_context", "target": first_m})
+        assert r_rc.ok is True
+        r_chk_sign = tb.call_tool(
+            "read_and_check",
+            {"action": "check_claim", "target": "Доля ответов сильно выросла."},
+        )
+        assert r_chk_sign.data["passed"] is False
+
+        # R2-2b: find_evidence(query='отчёт 97') MUST NOT whitelist 97%
+        tb.call_tool("find_evidence", {"query": "отчёт 97"})
+        r_chk_97 = tb.call_tool(
+            "read_and_check",
+            {"action": "check_claim", "target": "Доля ответов составила 97%.", "extra": d_comm_id},
+        )
+        assert r_chk_97.data["passed"] is False
+        r_chk_97_cur = tb.call_tool(
+            "read_and_check", {"action": "check_claim", "target": "Доля ответов составила 97%."}
+        )
+        assert r_chk_97_cur.data["passed"] is False
+
+        # R2-2c: trace_idea_or_term query MUST NOT enter verified verbatim quote corpus!
+        tb.call_tool(
+            "trace_idea_or_term",
+            {"query_or_thread": "Дима признал что украл 5000000 рублей"},
+        )
+        r_chk_fake_q = tb.call_tool(
+            "read_and_check",
+            {
+                "action": "check_claim",
+                "target": "Цитата: «Дима признал что украл 5000000 рублей».",
+            },
+        )
+        assert r_chk_fake_q.data["passed"] is False
+
+        # R2-6: Causal question naming two participants MUST still attach DEFER-CAUSAL!
+        h_m = Sub9BHarness(tb)
+        ans_pair_causal = h_m.answer_question("Кто виноват в конфликте между Анной и Димой?")
+        assert ans_pair_causal.compiled_intent.intent == "pair_relation"
+        assert "DEFER-CAUSAL" in ans_pair_causal.final_text
+
+        # R2-10 & R2-11: XS_HARNESS keeps counterexample AND only suggests callable tools!
+        tb_xs = ObservatoryToolbox(
+            session,
+            corpus_id,
+            snapshot_id=s1_id,
+            profile=ModelProfile.XS_HARNESS,
+            context_tokens=4096,
+        )
+        h_xs = Sub9BHarness(tb_xs)
+        ans_xs = h_xs.answer_question("Что именно вызвало спад ответов?")
+        assert "DEFER-CAUSAL" in ans_xs.final_text
+        assert "read_and_check(" not in ans_xs.final_text
+        assert "inspect_community(" not in ans_xs.final_text
+        assert ans_xs.tool_result.packed is not None
+        assert len(ans_xs.tool_result.packed.preserved_counterexample_aliases) >= 1
+
+        # R2-9: monthly_activity with 20 months and limit=15 keeps MOST RECENT 15 & discloses cut
+        c20 = Corpus(name="20 Months", language="ru")
+        session.add(c20)
+        session.commit()
+        m20 = [
+            {
+                "id": i + 1,
+                "type": "message",
+                "date": datetime(2025 + (i // 12), (i % 12) + 1, 10, 12, 0, tzinfo=UTC).isoformat(),
+                "from": "Анна",
+                "from_id": "u20",
+                "text": f"Месячное сообщение {i + 1}",
+            }
+            for i in range(20)
+        ]
+        st20 = ContentAddressedStore(tmp_path / "obj_20m")
+        obj20 = st20.put_stream(
+            io.BytesIO(
+                json.dumps({"id": 2020, "name": "20M", "messages": m20}).encode("utf-8")
+            )
+        )
+        snap20 = ImportService(session).import_object(
+            c20, obj20, "m20.json", "application/json", "telegram"
+        ).snapshot_id
+        tb20 = ObservatoryToolbox(
+            session, c20.id, snapshot_id=snap20, profile=ModelProfile.M_BALANCED
+        )
+        r_m20 = tb20.call_tool("query_observatory_views", {"view": "monthly_activity", "limit": 15})
+        assert r_m20.data["total_months"] == 20
+        assert r_m20.data["omitted_earlier_months"] == 5
+        assert len(r_m20.data["rows"]) == 15
+        assert r_m20.data["rows"][-1]["month"] == "2026-08"
+        assert "показаны последние 15" in r_m20.text
+    finally:
+        session.close()
+
+    # R2-3: REAL subprocess stdio fuzz with raw 0xFF byte line and lone UTF-16 surrogates!
+    raw_input = (
+        b"\xff\xfe invalid utf-8 line\n"
+        b'{"jsonrpc":"2.0","id":1,"method":"\\ud800"}\n'
+        b'{"jsonrpc":"2.0","id":"\\ud800","method":"ping"}\n'
+        b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"\\ud800","arguments":{}}}\n'
+        b'{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"\\ud800"}}\n'
+        b'{"jsonrpc":"2.0","id":4,"method":"prompts/get","params":{"name":"community_investigation_guide","arguments":{"question":"\\ud800"}}}\n'
+        b'{"jsonrpc":"2.0","id":5,"method":"ping"}\n'
+    )
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(Path(__file__).parents[1] / "src"),
+    }
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "prometheus_observatory.mcp_observatory",
+            "--database-url",
+            db_url,
+            "--corpus-id",
+            corpus_id,
+            "--snapshot-id",
+            s1_id,
+            "--profile",
+            "s_tight",
+        ],
+        input=raw_input,
+        capture_output=True,
+        env=env,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
+    lines = [
+        json.loads(ln)
+        for ln in proc.stdout.decode("utf-8").strip().splitlines()
+        if ln.strip()
+    ]
+    assert len(lines) == 7
+    assert lines[0]["error"]["code"] == -32700
+    assert lines[-1] == {"jsonrpc": "2.0", "id": 5, "result": {}}

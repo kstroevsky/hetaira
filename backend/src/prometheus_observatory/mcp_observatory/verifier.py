@@ -1,17 +1,21 @@
-"""Model-Free Deterministic Output Verifier (Keel Layer 6).
+"""Model-Free Deterministic Output Guardrail (Keel Layer 6).
 
-Verifies an LLM-generated Russian or English answer draft strictly against:
-1. Bound session aliases (@M*, @P*, @T*, @H*) + homoglyph/malformed alias rejection
-   + immutable snapshot MessageRevision SHA-256 verification.
-2. Producer-side verbatim Fact Skeleton numbers, signed deltas, dates, and Russian
-   number-word proportions (NEVER whitelisting numbers planted in untrusted chat excerpts!).
-3. Verbatim quote verification (every quoted span «...» / "..." >= 8 chars must exist in
-   verified excerpts).
-4. Speaker-to-alias attribution consistency using full names AND distinctive name tokens.
-5. Hetaira epistemic boundaries (inflected composite labels, L4 causal claims, directional
-   sign reversals, and ignored Manski direction_ambiguous warnings).
+Best-effort deterministic lexical guardrail checking LLM-generated drafts strictly against:
+1. Bound session aliases (@M*, @P*, @T*, @H*, @D*) + homoglyph/fullwidth/spaced/glued alias
+   rejection + immutable snapshot MessageRevision SHA-256 verification.
+2. Verbatim quote verification («...», "...", “...”, „...“ >= 6 chars) strictly against
+   archive excerpts (NEVER user query strings or titles!), masking verified quotes before
+   numeric checks so legitimate quoted numbers pass (R2-8!).
+3. Producer-only quantitative numbers, signed deltas, from->to rate ordering, dates, and
+   Russian word-form numbers (NEVER whitelisting numbers from chat text, user queries, or
+   participant display names like "Вася 97%" — closing R2-2!).
+4. Speaker-to-alias attribution consistency using full names + distinctive tokens AND
+   rejecting attribution of unresolved senders (sender_id IS NULL) to named participants.
+5. Hetaira epistemic boundaries (composite/comparative labels, causal claims, trend sign
+   reversals including negated-pair forms, and ignored Manski ambiguity warnings).
 
-If verification fails, returns a safe deterministic fallback Fact Card + verbatim excerpts.
+Note: Because this guardrail is lexical/rule-based rather than a formal semantic prover,
+the verified Fact Card remains the primary source of truth.
 """
 
 from __future__ import annotations
@@ -29,13 +33,19 @@ from .grounding import _ru_normal_forms
 from .packer import FactSkeleton, pack_dossier
 from .session_state import ObservatorySessionState
 
-_ALIAS_RE = re.compile(r"@([MPTH]\d+)\b")
-# Catch Cyrillic homoglyphs (@М9, @Р1, @Т1, @Н1), lowercase (@m7), or spaced (@ M3, @ М3)
+_ALIAS_RE = re.compile(r"@([MPTHD]\d+)(?![A-Za-zА-Яа-яЁё0-9])", re.U)
+# Catch fullwidth ＠, Cyrillic homoglyphs (@М9), lowercase (@m7), spaced (@ M3, @M 1),
+# or glued trailing letters (@M999а)
 _SUSPICIOUS_ALIAS_RE = re.compile(
-    r"@\s*(?:[mpthМРТНмртн]\d+|\s+[MPTHmpthМРТНмртн]\d+)\b",
+    r"(?:"
+    r"\uff20\s*[A-Za-zА-Яа-яЁё]\s*\d+|"
+    r"@\s+[A-Za-zА-Яа-яЁё]\s*\d+|"
+    r"@[MPTHD]\s+\d+|"
+    r"@[mpthdМРТНДмртнд]\s*\d+|"
+    r"@[MPTHD]\d+[A-Za-zА-Яа-яЁё]+"
+    r")",
     re.U,
 )
-# Never merge comma-separated numbers like "В 2025, 3 участника" (requires exact ,ddd groups)
 _NUMBER_RE = re.compile(
     r"(?<![@A-Za-zА-Яа-яЁё_\d])"
     r"([+-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?))"
@@ -44,13 +54,24 @@ _NUMBER_RE = re.compile(
 )
 _ISO_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?\n])\s+")
-_QUOTED_SPAN_RE = re.compile(r"«([^»]{8,400})»|\"([^\"]{8,400})\"|“([^”]{8,400})”")
+_QUOTED_SPAN_RE = re.compile(
+    r"«([^»]{6,400})»|\"([^\"]{6,400})\"|“([^”]{6,400})”|„([^“”\"]{6,400})[“”\"]"
+)
+_FROM_TO_PCT_RE = re.compile(
+    r"\b(?:с|от|from)\s+(\d+(?:[.,]\d+)?)\s*%?\s+(?:до|к|to)\s+(\d+(?:[.,]\d+)?)\s*%",
+    re.I | re.U,
+)
 
 _RUSSIAN_WORD_NUMBER_RE = re.compile(
     r"\b("
-    r"(?:двадцат\w*|тридцат\w*|сорок\w*|пятьдесят\w*|шестьдесят\w*|"
+    r"(?:десят\w*|одиннадцат\w*|двенадцат\w*|тринадцат\w*|четырнадцат\w*|"
+    r"пятнадцат\w*|шестнадцат\w*|семнадцат\w*|восемнадцат\w*|девятнадцат\w*|"
+    r"двадцат\w*|тридцат\w*|сорок\w*|пятьдесят\w*|шестьдесят\w*|"
     r"семьдесят\w*|восемьдесят\w*|девяност\w*|сто|сотн\w*)\s+процент\w*|"
-    r"вдвое|втрое|вчетверо|в\s+(?:два|три|четыре|пять|десять)\s+раз\w*|"
+    r"вдвое|втрое|вчетверо|"
+    r"в\s+(?:два|три|четыре|пять|шесть|семь|восемь|девять|десять)\s+раз\w*|"
+    r"кажд\w+\s+(?:втор\w+|трет\w+|четв[её]рт\w+|пят\w+)\s+"
+    r"(?:вопрос\w*|сообщени\w*|реплик\w*|участник\w*|ответ\w*)|"
     r"половина\s+(?:сообщений|реплик|участников|ответов)|"
     r"треть\s+(?:сообщений|реплик|участников|ответов)"
     r")\b",
@@ -63,7 +84,9 @@ _FORBIDDEN_OVERCLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"\b("
             r"(?:сам\w+|наиболее|главн\w+)\s+"
-            r"(?:влиятельн\w*|токсичн\w*|токсик\w*|авторитет\w*|убедительн\w*|убеждающ\w*|манипулятивн\w*)|"
+            r"(?:влиятельн\w*|токсичн\w*|токсик\w*|авторитет\w*|убедительн\w*|"
+            r"убеждающ\w*|манипулятивн\w*)|"
+            r"(?:влиятельнее|токсичнее|убедительнее|авторитетнее)\s+(?:всех|остальных|других)|"
             r"(?:рейтинг|индекс|оценка)\s+(?:влиян\w*|токсичност\w*|токсик\w*|власт\w*|убежден\w*)|"
             r"most\s+(?:influential|toxic)|(?:influence|toxicity|persuasion)\s+score"
             r")\b",
@@ -75,7 +98,11 @@ _FORBIDDEN_OVERCLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"\b("
             r"это\s+доказывает,?\s+что\s+причина|причинно\s+вызвал\w*|"
-            r"однозначно\s+стало\s+причиной|вызван\w*\s+(?:уходом|действи\w*|поведени\w*)|"
+            r"однозначно\s+стало\s+причиной|"
+            r"вызвал\w*\s+(?:спад|рост|снижен\w*|конфликт|уход)|"
+            r"вызван\w*\s+(?:уходом|действи\w*|поведени\w*)|"
+            r"из-за\s+[а-яёa-z]+\s+.{0,40}\b(?:упал\w*|снизил\w*|вырос\w*|возрос\w*)|"
+            r"причиной\s+(?:спада|роста|конфликта|ухода|снижения)\s+стал\w*|"
             r"именно\s+(?:он\w*|она|они)\s+виноват\w*|"
             r"proves\s+that\s+.+?\s+caused|causal\s+proof"
             r")\b",
@@ -85,8 +112,8 @@ _FORBIDDEN_OVERCLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 _DEFINITIVE_TREND_RE = re.compile(
-    r"\b(однозначно\s+(?:вырос\w*|снизил\w*|упал\w*|ухудшил\w*|улучшил\w*)|"
-    r"точно\s+(?:вырос\w*|снизил\w*|упал\w*)|"
+    r"\b(однозначно\s+(?:вырос\w*|возрос\w*|снизил\w*|упал\w*|ухудшил\w*|улучшил\w*)|"
+    r"точно\s+(?:вырос\w*|возрос\w*|снизил\w*|упал\w*)|"
     r"definitely\s+(?:increased|decreased|dropped|rose))\b",
     re.I | re.U,
 )
@@ -96,14 +123,26 @@ _AMBIGUITY_ACK_RE = re.compile(
     re.I | re.U,
 )
 _UPWARD_VERB_RE = re.compile(
-    r"\b(вырос\w*|увеличил\w*|повысил\w*|поднял\w*|прибавил\w*|rose|increased|grew)\b",
+    r"\b("
+    r"вырос\w*|возрос\w*|раст[её]т|рос\w*|увеличи\w*|повыси\w*|поднял\w*|прибави\w*|"
+    r"стал[аои]?\s+(?:заметно\s+|существенно\s+|значительно\s+)?выше|"
+    r"rose|increased|grew|higher"
+    r")\b",
     re.I | re.U,
 )
 _DOWNWARD_VERB_RE = re.compile(
-    r"\b(снизил\w*|упал\w*|уменьшил\w*|сократил\w*|просел\w*|dropped|decreased|fell)\b",
+    r"\b("
+    r"снизи\w*|упа\w*|уменьши\w*|сократи\w*|просел\w*|"
+    r"стал[аои]?\s+(?:заметно\s+|существенно\s+|значительно\s+)?ниже|"
+    r"dropped|decreased|fell|lower"
+    r")\b",
     re.I | re.U,
 )
-_REPLY_DIRECTION_RE = re.compile(
+_NEGATED_CLAUSE_RE = re.compile(
+    r"\b(?:а\s+)?не\s+(?:упа\w*|снизи\w*|уменьши\w*|сократи\w*|вырос\w*|возрос\w*|увеличи\w*)",
+    re.I | re.U,
+)
+_EXPLICIT_TWO_PARTY_REPLY_RE = re.compile(
     r"(->|→|ответил\w*|отвечает|адресован\w*|обратил\w*|replied\s+to)",
     re.I | re.U,
 )
@@ -132,7 +171,6 @@ class VerificationReport:
 
 
 def _normalize_number_token(raw_num: str) -> tuple[str, float, bool] | None:
-    """Return (canonical_str, float_value, explicitly_signed) for a matched numeric token."""
     cleaned = raw_num.strip().replace("\u00a0", "").replace(" ", "")
     if not cleaned:
         return None
@@ -166,7 +204,6 @@ def _normalize_number_token(raw_num: str) -> tuple[str, float, bool] | None:
 def _extract_numbers_from_text(
     text: str, *, ignore_list_markers: bool = False
 ) -> list[tuple[str, float, bool, str, str]]:
-    """Extract (canonical, value, signed, unit, raw_witness) pairs, skipping dates and aliases."""
     masked = _ISO_DATE_RE.sub(" ", text)
     masked = _ALIAS_RE.sub(" ", masked)
     masked = _SUSPICIOUS_ALIAS_RE.sub(" ", masked)
@@ -185,41 +222,65 @@ def _extract_numbers_from_text(
     return results
 
 
-def _collect_allowed_numbers(skeleton: FactSkeleton) -> tuple[set[str], set[str]]:
-    """Collect verified numbers strictly from producer-side facts/rail/limits (NEVER chat text!).
+def _strip_untrusted_text(
+    text: str,
+    skeleton: FactSkeleton,
+    session_state: ObservatorySessionState,
+) -> str:
+    """Remove quoted strings, user queries, and participant display names before numeric parsing."""
+    cleaned = _QUOTED_SPAN_RE.sub(" ", text or "")
+    scrub_targets: set[str] = set(skeleton.untrusted_strings)
+    for p in session_state.list_participants():
+        if p.display_name and len(p.display_name.strip()) >= 2:
+            scrub_targets.add(p.display_name.strip())
+    for t in sorted(scrub_targets, key=len, reverse=True):
+        if t:
+            cleaned = cleaned.replace(t, " ")
+    return cleaned
 
-    Returns (exact_signed_allowed, unsigned_nonnegative_allowed).
-    Negative signed deltas (e.g. -60.0 п.п.) are added with their negative sign and ONLY
-    paired with downward verbs (not positive "+60.0" or "вырос на 60 п.п.").
-    """
+
+def _collect_allowed_numbers(
+    skeleton: FactSkeleton,
+    session_state: ObservatorySessionState,
+) -> tuple[set[str], set[str]]:
+    """Collect verified numbers strictly from producer stats (NEVER queries/names/chat text!)."""
     exact_allowed: set[str] = {"0"}
     negative_magnitudes: set[str] = set()
 
-    producer_texts = [
-        skeleton.title,
-        skeleton.scope_note,
-        skeleton.verified_summary_rail,
-        *skeleton.facts,
-        *skeleton.limitations,
-    ]
-    for txt in producer_texts:
-        for norm, fval, _signed, _unit, _witness in _extract_numbers_from_text(
-            txt, ignore_list_markers=False
-        ):
-            exact_allowed.add(norm)
-            rounded1 = f"{fval:.1f}".rstrip("0").rstrip(".") or "0"
-            exact_allowed.add(rounded1)
-            if fval < 0:
-                mag = f"{abs(fval):.4f}".rstrip("0").rstrip(".")
-                mag1 = f"{abs(fval):.1f}".rstrip("0").rstrip(".")
-                negative_magnitudes.add(mag)
-                negative_magnitudes.add(mag1)
-                if abs(fval).is_integer():
-                    negative_magnitudes.add(str(int(abs(fval))))
+    def _add_val(norm: str, fval: float) -> None:
+        exact_allowed.add(norm)
+        rounded1 = f"{fval:.1f}".rstrip("0").rstrip(".") or "0"
+        exact_allowed.add(rounded1)
+        if fval < 0:
+            mag = f"{abs(fval):.4f}".rstrip("0").rstrip(".")
+            mag1 = f"{abs(fval):.1f}".rstrip("0").rstrip(".")
+            negative_magnitudes.add(mag)
+            negative_magnitudes.add(mag1)
+            if abs(fval).is_integer():
+                negative_magnitudes.add(str(int(abs(fval))))
+
+    if skeleton.trusted_numeric_values:
+        for raw in skeleton.trusted_numeric_values:
+            parsed = _normalize_number_token(raw)
+            if parsed is not None:
+                _add_val(parsed[0], parsed[1])
+    else:
+        producer_texts = [
+            *skeleton.facts,
+            skeleton.verified_summary_rail,
+            *skeleton.limitations,
+        ]
+        for txt in producer_texts:
+            scrubbed = _strip_untrusted_text(txt, skeleton, session_state)
+            for norm, fval, _signed, _unit, _witness in _extract_numbers_from_text(
+                scrubbed, ignore_list_markers=False
+            ):
+                _add_val(norm, fval)
+
     for extra in skeleton.extra_allowed_numbers:
         parsed = _normalize_number_token(extra)
         if parsed is not None:
-            exact_allowed.add(parsed[0])
+            _add_val(parsed[0], parsed[1])
     return exact_allowed, negative_magnitudes
 
 
@@ -228,13 +289,13 @@ def _collect_allowed_dates(
 ) -> set[str]:
     dates: set[str] = set()
     for txt in [
-        skeleton.title,
         skeleton.scope_note,
         skeleton.verified_summary_rail,
         *skeleton.facts,
         *skeleton.limitations,
     ]:
-        dates.update(_ISO_DATE_RE.findall(txt))
+        scrubbed = _strip_untrusted_text(txt, skeleton, session_state)
+        dates.update(_ISO_DATE_RE.findall(scrubbed))
     for card in skeleton.excerpts:
         dates.update(_ISO_DATE_RE.findall(card.sent_at_date))
     for msg in session_state.list_messages():
@@ -258,7 +319,7 @@ def verify_draft_against_skeleton(
     session: Session | None = None,
     fallback_budget_tokens: int = 750,
 ) -> VerificationReport:
-    """Deterministically verify an LLM draft against the immutable FactSkeleton and snapshot."""
+    """Deterministically check an LLM draft against the immutable FactSkeleton and snapshot."""
     clean_draft = unicodedata.normalize("NFC", draft_text or "").strip()
     issues: list[VerificationIssue] = []
     verified_aliases: list[str] = []
@@ -277,7 +338,7 @@ def verify_draft_against_skeleton(
             )
         )
 
-    # 1a. Reject malformed / Cyrillic-homoglyph / spaced aliases (@М9, @m7, @ M3)
+    # 1a. Reject malformed / fullwidth / homoglyph / spaced / glued aliases
     for bad_m in _SUSPICIOUS_ALIAS_RE.finditer(clean_draft):
         token = bad_m.group(0)
         unverified_aliases.append(token)
@@ -290,7 +351,7 @@ def verify_draft_against_skeleton(
             )
         )
 
-    # 1b. Verify every canonical symbolic alias (@M*, @P*, @T*, @H*) + live DB SHA-256 hash
+    # 1b. Verify canonical symbolic aliases (@M*, @P*, @T*, @H*, @D*) + live DB SHA-256 hash
     seen_aliases: set[str] = set()
     for m in _ALIAS_RE.finditer(clean_draft):
         alias = f"@{m.group(1)}"
@@ -385,22 +446,40 @@ def verify_draft_against_skeleton(
                 )
             else:
                 verified_aliases.append(alias)
+        elif prefix == "D":
+            if session_state.get_dossier(alias) is None:
+                unverified_aliases.append(alias)
+                issues.append(
+                    VerificationIssue(
+                        code="unknown_dossier_alias",
+                        severity="error",
+                        detail=f"Referenced dossier alias {alias} does not exist in session.",
+                        witness=alias,
+                    )
+                )
+            else:
+                verified_aliases.append(alias)
 
-    # 2. Verify verbatim quoted spans («...» / "..." >= 8 chars) against verified excerpts & facts
+    # 2. Verify verbatim quoted spans STRICTLY against archive excerpts (NEVER facts/queries!),
+    #    and mask VERIFIED quotes out of draft_for_numeric_checks so quoted numbers pass (R2-8!).
     verified_quote_corpus = [
         _normalize_for_quote_match(card.text) for card in skeleton.excerpts
-    ] + [_normalize_for_quote_match(f) for f in skeleton.facts]
+    ]
     for alias in verified_aliases:
         if alias.startswith("@M"):
             mb = session_state.get_message(alias)
             if mb is not None:
                 verified_quote_corpus.append(_normalize_for_quote_match(mb.excerpt))
+
+    verified_quote_spans: list[tuple[int, int]] = []
     for qm in _QUOTED_SPAN_RE.finditer(clean_draft):
         quote_raw = next(g for g in qm.groups() if g is not None)
         quote_norm = _normalize_for_quote_match(quote_raw)
         if not quote_norm:
             continue
-        if not any(quote_norm in src for src in verified_quote_corpus):
+        if any(quote_norm in src for src in verified_quote_corpus):
+            verified_quote_spans.append((qm.start(), qm.end()))
+        else:
             issues.append(
                 VerificationIssue(
                     code="fabricated_quote",
@@ -410,9 +489,19 @@ def verify_draft_against_skeleton(
                 )
             )
 
+    # Mask verified verbatim quote spans before checking numbers/word-numbers (R2-8 fix!)
+    if verified_quote_spans:
+        chars = list(clean_draft)
+        for s_idx, e_idx in verified_quote_spans:
+            for pos in range(s_idx, e_idx):
+                chars[pos] = " "
+        draft_unquoted = "".join(chars)
+    else:
+        draft_unquoted = clean_draft
+
     # 3. Verify ISO dates against skeleton & session messages
     allowed_dates = _collect_allowed_dates(skeleton, session_state)
-    for date_str in _ISO_DATE_RE.findall(clean_draft):
+    for date_str in _ISO_DATE_RE.findall(draft_unquoted):
         if date_str not in allowed_dates:
             fabricated_numbers.append(date_str)
             issues.append(
@@ -424,32 +513,62 @@ def verify_draft_against_skeleton(
                 )
             )
 
-    # 4a. Verify all numbers/percentages against producer-side Fact Skeleton whitelist
-    #     with strict sign-polarity awareness!
-    exact_allowed, negative_magnitudes = _collect_allowed_numbers(skeleton)
-    for sentence in _SENTENCE_SPLIT_RE.split(clean_draft):
-        has_upward = bool(_UPWARD_VERB_RE.search(sentence))
-        has_downward = bool(_DOWNWARD_VERB_RE.search(sentence))
+    # 4a. Verify all numbers/percentages against producer-only whitelist + sign polarity
+    exact_allowed, negative_magnitudes = _collect_allowed_numbers(skeleton, session_state)
+    for sentence in _SENTENCE_SPLIT_RE.split(draft_unquoted):
+        # Strip negated clauses ("а не упала") before testing upward/downward direction
+        dir_probe = _NEGATED_CLAUSE_RE.sub(" ", sentence)
+        has_upward = bool(_UPWARD_VERB_RE.search(dir_probe))
+        has_downward = bool(_DOWNWARD_VERB_RE.search(dir_probe))
+
+        # Check explicit "с X% до Y%" rate-order reversal against observed_change_sign
+        if skeleton.observed_change_sign is not None:
+            for ft in _FROM_TO_PCT_RE.finditer(sentence):
+                p_from = _normalize_number_token(ft.group(1))
+                p_to = _normalize_number_token(ft.group(2))
+                if p_from and p_to:
+                    if skeleton.observed_change_sign < 0 and p_to[1] > p_from[1]:
+                        policy_violations.append("trend_direction_reversed")
+                        issues.append(
+                            VerificationIssue(
+                                code="trend_direction_reversed",
+                                severity="error",
+                                detail=(
+                                    "Draft reversed from->to rate order relative "
+                                    "to observed decline."
+                                ),
+                                witness=ft.group(0),
+                            )
+                        )
+                    elif skeleton.observed_change_sign > 0 and p_to[1] < p_from[1]:
+                        policy_violations.append("trend_direction_reversed")
+                        issues.append(
+                            VerificationIssue(
+                                code="trend_direction_reversed",
+                                severity="error",
+                                detail=(
+                                    "Draft reversed from->to rate order relative "
+                                    "to observed rise."
+                                ),
+                                witness=ft.group(0),
+                            )
+                        )
+
         for norm, fval, signed, _unit, witness in _extract_numbers_from_text(
             sentence, ignore_list_markers=True
         ):
             if norm in exact_allowed:
-                # Even if number matches (e.g. -60.0), catch upward verb with negative delta
                 if fval < 0 and has_upward and not has_downward:
                     fabricated_numbers.append(witness)
                     issues.append(
                         VerificationIssue(
                             code="sign_direction_mismatch",
                             severity="error",
-                            detail=(
-                                f"Negative value '{witness}' paired with upward trend verb."
-                            ),
+                            detail=f"Negative value '{witness}' paired with upward trend verb.",
                             witness=sentence[:120],
                         )
                     )
                 continue
-            # Unsigned magnitude of a negative fact (e.g. "снизилась на 6.0 п.п." when fact is -6.0)
-            # is valid ONLY if unsigned AND accompanied by a downward verb (never upward / "+6.0"!).
             if (
                 not signed
                 and norm in negative_magnitudes
@@ -474,11 +593,11 @@ def verify_draft_against_skeleton(
                 )
             )
 
-    # 4b. Verify Russian word-form numbers/proportions (e.g. "девяносто процентов", "вдвое")
+    # 4b. Verify Russian word-form numbers/proportions outside verified quotes
     producer_joined = " ".join(
-        [skeleton.title, skeleton.verified_summary_rail, *skeleton.facts, *skeleton.limitations]
+        [skeleton.verified_summary_rail, *skeleton.facts, *skeleton.limitations]
     ).casefold()
-    for wm in _RUSSIAN_WORD_NUMBER_RE.finditer(clean_draft):
+    for wm in _RUSSIAN_WORD_NUMBER_RE.finditer(draft_unquoted):
         word_claim = wm.group(0).strip()
         if word_claim.casefold() not in producer_joined:
             fabricated_numbers.append(word_claim)
@@ -486,23 +605,21 @@ def verify_draft_against_skeleton(
                 VerificationIssue(
                     code="fabricated_word_number",
                     severity="error",
-                    detail=(
-                        f"Quantitative word claim '{word_claim}' is absent from verified facts."
-                    ),
+                    detail=f"Quantitative word claim '{word_claim}' is absent from verified facts.",
                     witness=word_claim,
                 )
             )
 
-    # 5. Speaker-swap attribution check per sentence (aliases + full names + distinctive tokens)
+    # 5. Speaker-swap & unresolved-sender attribution check per sentence
     all_participants = session_state.list_participants()
-    # Map distinctive participant name forms -> participant_ids so first-name mentions catch swaps
+    pid_to_name = {p.participant_id: p.display_name for p in all_participants}
     token_to_pids: dict[str, set[str]] = {}
     for p in all_participants:
         for tok in re.findall(r"[а-яёa-z]{3,}", (p.display_name or "").casefold(), re.U):
             for nf in _ru_normal_forms(tok):
                 token_to_pids.setdefault(nf, set()).add(p.participant_id)
 
-    for sentence in _SENTENCE_SPLIT_RE.split(clean_draft):
+    for sentence in _SENTENCE_SPLIT_RE.split(draft_unquoted):
         m_aliases = [
             f"@{m.group(1)}"
             for m in _ALIAS_RE.finditer(sentence)
@@ -513,65 +630,77 @@ def verify_draft_against_skeleton(
         mb = session_state.get_message(m_aliases[0])
         if mb is None:
             continue
-        if _REPLY_DIRECTION_RE.search(sentence):
-            continue
 
+        # Collect ALL participant IDs mentioned via @P* alias OR name/token in this sentence
         p_aliases = [
             f"@{m.group(1)}"
             for m in _ALIAS_RE.finditer(sentence)
             if m.group(1).startswith("P")
         ]
-        if len(p_aliases) == 1:
-            pb = session_state.get_participant(p_aliases[0])
-            if pb is not None and mb.sender_id is not None and pb.participant_id != mb.sender_id:
-                mismatch = (
-                    f"{m_aliases[0]} attributed to {pb.alias} ({pb.display_name}), "
-                    f"actual sender: {mb.sender_name}"
+        mentioned_pids: set[str] = set()
+        for pa in p_aliases:
+            pb = session_state.get_participant(pa)
+            if pb is not None:
+                mentioned_pids.add(pb.participant_id)
+        s_low = sentence.casefold()
+        for p in all_participants:
+            dn = (p.display_name or "").strip().casefold()
+            if len(dn) >= 3 and dn in s_low:
+                mentioned_pids.add(p.participant_id)
+        for tok in re.findall(r"[а-яёa-z]{3,}", s_low, re.U):
+            for nf in _ru_normal_forms(tok):
+                pids = token_to_pids.get(nf)
+                if pids and len(pids) == 1:
+                    mentioned_pids.update(pids)
+
+        # Unresolved sender (sender_id IS NULL) MUST NEVER be attributed to any named participant!
+        if mb.sender_id is None and mentioned_pids:
+            wrong_pid = next(iter(mentioned_pids))
+            wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
+            mismatch = (
+                f"{m_aliases[0]} has unresolved sender (sender_id IS NULL), "
+                f"but draft attributes it to '{wrong_name}'"
+            )
+            speaker_mismatches.append(mismatch)
+            issues.append(
+                VerificationIssue(
+                    code="unresolved_sender_misattributed",
+                    severity="error",
+                    detail=mismatch,
+                    witness=sentence[:120],
                 )
-                speaker_mismatches.append(mismatch)
-                issues.append(
-                    VerificationIssue(
-                        code="speaker_attribution_mismatch",
-                        severity="error",
-                        detail=mismatch,
-                        witness=sentence[:120],
-                    )
-                )
+            )
             continue
 
-        if not p_aliases and mb.sender_id is not None and len(all_participants) >= 2:
-            matched_pids: set[str] = set()
-            s_low = sentence.casefold()
-            for p in all_participants:
-                dn = (p.display_name or "").strip().casefold()
-                if len(dn) >= 3 and dn in s_low:
-                    matched_pids.add(p.participant_id)
-            for tok in re.findall(r"[а-яёa-z]{3,}", s_low, re.U):
-                for nf in _ru_normal_forms(tok):
-                    pids = token_to_pids.get(nf)
-                    if pids and len(pids) == 1:
-                        matched_pids.update(pids)
-            if len(matched_pids) == 1 and mb.sender_id not in matched_pids:
-                wrong_pid = next(iter(matched_pids))
-                wrong_p = session_state.get_participant(wrong_pid)
-                wrong_name = wrong_p.display_name if wrong_p else wrong_pid
-                mismatch = (
-                    f"{m_aliases[0]} paired solely with '{wrong_name}', "
-                    f"actual sender: '{mb.sender_name}'"
-                )
-                speaker_mismatches.append(mismatch)
-                issues.append(
-                    VerificationIssue(
-                        code="speaker_attribution_mismatch",
-                        severity="error",
-                        detail=mismatch,
-                        witness=sentence[:120],
-                    )
-                )
+        # Exempt two-party reply phrasing ONLY when the true sender is among those named!
+        if (
+            mb.sender_id is not None
+            and mb.sender_id in mentioned_pids
+            and len(mentioned_pids) >= 2
+            and _EXPLICIT_TWO_PARTY_REPLY_RE.search(sentence)
+        ):
+            continue
 
-    # 6. Epistemic overclaim and Manski ambiguity check
+        if mb.sender_id is not None and mentioned_pids and mb.sender_id not in mentioned_pids:
+            wrong_pid = next(iter(mentioned_pids))
+            wrong_name = pid_to_name.get(wrong_pid, wrong_pid)
+            mismatch = (
+                f"{m_aliases[0]} attributed to '{wrong_name}', "
+                f"actual sender: '{mb.sender_name}'"
+            )
+            speaker_mismatches.append(mismatch)
+            issues.append(
+                VerificationIssue(
+                    code="speaker_attribution_mismatch",
+                    severity="error",
+                    detail=mismatch,
+                    witness=sentence[:120],
+                )
+            )
+
+    # 6. Epistemic overclaim, trend reversal, and Manski ambiguity checks
     for code, pattern in _FORBIDDEN_OVERCLAIM_PATTERNS:
-        hit = pattern.search(clean_draft)
+        hit = pattern.search(draft_unquoted)
         if hit:
             policy_violations.append(code)
             issues.append(
@@ -585,8 +714,8 @@ def verify_draft_against_skeleton(
 
     if (
         skeleton.direction_ambiguous
-        and _DEFINITIVE_TREND_RE.search(clean_draft)
-        and not _AMBIGUITY_ACK_RE.search(clean_draft)
+        and _DEFINITIVE_TREND_RE.search(draft_unquoted)
+        and not _AMBIGUITY_ACK_RE.search(draft_unquoted)
     ):
         policy_violations.append("manski_ambiguity_dropped")
         issues.append(
@@ -597,34 +726,32 @@ def verify_draft_against_skeleton(
                     "Manski missingness bounds cross zero (direction_ambiguous=True), "
                     "but draft asserts a definitive directional shift without caveats."
                 ),
-                witness=clean_draft[:140],
+                witness=draft_unquoted[:140],
             )
         )
 
     if skeleton.observed_change_sign is not None:
-        if skeleton.observed_change_sign < 0 and _UPWARD_VERB_RE.search(clean_draft):
-            if not _DOWNWARD_VERB_RE.search(clean_draft):
-                policy_violations.append("trend_direction_reversed")
-                issues.append(
-                    VerificationIssue(
-                        code="trend_direction_reversed",
-                        severity="error",
-                        detail="Draft describes negative shift as upward growth.",
-                        witness=clean_draft[:120],
-                    )
+        dir_all = _NEGATED_CLAUSE_RE.sub(" ", draft_unquoted)
+        up_all = bool(_UPWARD_VERB_RE.search(dir_all))
+        down_all = bool(_DOWNWARD_VERB_RE.search(dir_all))
+        if skeleton.observed_change_sign < 0 and up_all and not down_all:
+            policy_violations.append("trend_direction_reversed")
+            issues.append(
+                VerificationIssue(
+                    code="trend_direction_reversed",
+                    severity="error",
+                    detail="Draft describes negative shift as upward growth.",
+                    witness=draft_unquoted[:120],
                 )
-        elif (
-            skeleton.observed_change_sign > 0
-            and _DOWNWARD_VERB_RE.search(clean_draft)
-            and not _UPWARD_VERB_RE.search(clean_draft)
-        ):
+            )
+        elif skeleton.observed_change_sign > 0 and down_all and not up_all:
             policy_violations.append("trend_direction_reversed")
             issues.append(
                 VerificationIssue(
                     code="trend_direction_reversed",
                     severity="error",
                     detail="Draft describes positive shift as a decline.",
-                    witness=clean_draft[:120],
+                    witness=draft_unquoted[:120],
                 )
             )
 

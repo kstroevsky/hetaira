@@ -175,11 +175,25 @@ class HarnessAnswer:
     retried: bool = False
 
 
+_WORD_COUNT_ALT = (
+    r"(?:\d+|полтора|полторы|полутора|один|одна|одну|два|две|двух|"
+    r"три|трёх|трех|четыре|четырёх|четырех|пять|пяти|шесть|шести|"
+    r"семь|семи|восемь|восьми|девять|девяти|десять|десяти|двенадцать|двенадцати)"
+)
+
 _TIME_EXTRACT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(20\d{2}-\d{2}(?:-\d{2})?\s*\.\.\s*20\d{2}-\d{2}(?:-\d{2})?)\b"),
     re.compile(r"\b(20\d{2}-\d{2}-\d{2}|20\d{2}-\d{2})\b"),
     re.compile(
-        r"\b((?:за\s+)?последн\w+\s+(?:\d+\s+)?(?:дн\w+|недел\w+|месяц\w+|квартал\w*|год\w*|лет))\b",
+        r"\b((?:за\s+)?последн\w+\s+(?:полгод\w*|полмесяц\w*)|"
+        r"(?:за\s+)?(?:полгод\w*|полмесяц\w*))\b",
+        re.I | re.U,
+    ),
+    re.compile(
+        rf"\b((?:за\s+)?последн\w+\s+(?:{_WORD_COUNT_ALT}\s+)?"
+        r"(?:дн\w*|день|дня|дней|недел\w*|месяц\w*|квартал\w*|год\w*|лет)|"
+        rf"(?:за\s+)?{_WORD_COUNT_ALT}\s+"
+        r"(?:дн\w*|день|дня|дней|недел\w*|месяц\w*|квартал\w*|год\w*|лет))\b",
         re.I | re.U,
     ),
     re.compile(
@@ -464,49 +478,51 @@ class Sub9BHarness:
             blocked = self.toolbox._preflight_block_result("ask_community", question)
             if blocked is not None:
                 return blocked
-            return self.toolbox.inspect_community(question_focus="overview", causal_query=question)
-        if it == "community_overview":
-            return self.toolbox.inspect_community(question_focus="overview", causal_query=question)
-        if it == "period_change":
-            return self.toolbox.inspect_community(
+            res = self.toolbox.inspect_community(question_focus="overview", causal_query=question)
+        elif it == "community_overview":
+            res = self.toolbox.inspect_community(question_focus="overview", causal_query=question)
+        elif it == "period_change":
+            res = self.toolbox.inspect_community(
                 question_focus="period_change",
                 split_period=compiled.time_expr,
                 causal_query=question,
             )
-        if it == "culture_welcomes":
-            return self.toolbox.inspect_community(
+        elif it == "culture_welcomes":
+            res = self.toolbox.inspect_community(
                 question_focus="culture_welcomes", causal_query=question
             )
-        if it == "unanswered_questions":
-            return self.toolbox.inspect_community(
+        elif it == "unanswered_questions":
+            res = self.toolbox.inspect_community(
                 question_focus="unanswered", causal_query=question
             )
-        if it == "person_profile" and compiled.person_a:
-            return self.toolbox.inspect_person(person=compiled.person_a, compare_by="none")
-        if it == "person_compare" and compiled.person_a:
-            return self.toolbox.inspect_person(
+        elif it == "person_profile" and compiled.person_a:
+            res = self.toolbox.inspect_person(person=compiled.person_a, compare_by="none")
+        elif it == "person_compare" and compiled.person_a:
+            res = self.toolbox.inspect_person(
                 person=compiled.person_a,
                 compare_by="period",
                 slice_target=compiled.time_expr,
             )
-        if it == "pair_relation" and compiled.person_a and compiled.person_b:
-            return self.toolbox.inspect_pair(
+        elif it == "pair_relation" and compiled.person_a and compiled.person_b:
+            res = self.toolbox.inspect_pair(
                 person_a=compiled.person_a,
                 person_b=compiled.person_b,
             )
-        if it == "idea_history":
-            return self.toolbox.trace_idea_or_term(
+        elif it == "idea_history":
+            res = self.toolbox.trace_idea_or_term(
                 query_or_thread=compiled.topic or question,
                 include_counterevidence=True,
             )
-        res = self.toolbox.find_evidence(
-            query=compiled.topic or question,
-            person=compiled.person_a,
-            period=compiled.time_expr,
-            mode="auto",
-            limit=self.toolbox.profile_config.max_excerpts,
-        )
-        # Ensure causal_caution from original question is preserved even if topic was stripped
+        else:
+            res = self.toolbox.find_evidence(
+                query=compiled.topic or question,
+                person=compiled.person_a,
+                period=compiled.time_expr,
+                mode="auto",
+                limit=self.toolbox.profile_config.max_excerpts,
+            )
+
+        # Uniform DEFER-CAUSAL post-hook across ALL intent routes (R2-6 fix!)
         if res.ok and res.skeleton is not None:
             gate = check_epistemic_preflight(question)
             if (
@@ -589,9 +605,13 @@ class Sub9BHarness:
             )
             last_report = report
             if report.passed:
-                # Split-rendering for tiny models: Fact Card + verified narrative bridge
+                # Split-rendering for tiny models: honest best-effort gate label + Fact Card
                 if self.toolbox.profile_config.split_render_fact_card:
-                    final = f"## Краткий вывод (проверен)\n{report.safe_output}\n\n{tool_res.text}"
+                    final = (
+                        "## Краткий вывод (проверен эвристическим гейтом; "
+                        "источник истины — карточка фактов ниже)\n"
+                        f"{report.safe_output}\n\n{tool_res.text}"
+                    )
                 else:
                     final = report.safe_output
                 return HarnessAnswer(

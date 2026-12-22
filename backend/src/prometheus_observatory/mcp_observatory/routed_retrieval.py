@@ -1102,19 +1102,43 @@ class RoutedRetrievalEngine:
         if not clean_q or "\x00" in clean_q:
             raise ValueError("Запрос для трассировки не может быть пустым.")
 
-        # 1. Full-snapshot exact/lexical scan for true chronological earliest & latest mentions
-        full_matches = _readonly_sql_search(
-            self.session,
-            corpus_id,
-            snapshot.id,
-            clean_q,
-            mode="lexical",
-            limit=50_000,
+        # 1. Full-snapshot content-lemma / phrase scan (SQLite + PG18 identical semantics!)
+        #    Never matches single stopwords like "в" for multi-word queries like "взносы в клубе"
+        #    and catches irregular Russian lemmas (человек/люди) identically on both backends.
+        content_lemmas = _lemmatize_text(clean_q)
+        if not content_lemmas:
+            content_lemmas = [
+                _normalized_token(t)
+                for t in TOKEN_PATTERN.findall(clean_q)
+                if len(t) >= 2
+            ]
+        content_lemma_set = set(content_lemmas)
+        min_required = (
+            len(content_lemma_set)
+            if len(content_lemma_set) <= 4
+            else max(2, math.ceil(0.75 * len(content_lemma_set)))
         )
-        match_rows = sorted(
-            (row for row, _sc, _ex, _sp in full_matches),
-            key=lambda r: (r.sent_at, r.message_id),
+
+        match_rows: list[_TurnRow] = []
+        stmt = _base_scoped_select(corpus_id, snapshot.id).order_by(
+            Message.sent_at.asc(), Message.id.asc()
         )
+        for raw in self.session.execute(
+            stmt.execution_options(stream_results=True, yield_per=2000)
+        ):
+            text_nfc = unicodedata.normalize("NFC", raw[10] or "")
+            if find_literal_match_spans(text_nfc, clean_q):
+                match_rows.append(_row_from_tuple(raw))
+                continue
+            if content_lemma_set:
+                doc_lemmas = set(_lemmatize_text(text_nfc))
+                if not doc_lemmas:
+                    doc_lemmas = {
+                        _normalized_token(t) for t in TOKEN_PATTERN.findall(text_nfc)
+                    }
+                if len(content_lemma_set & doc_lemmas) >= min_required:
+                    match_rows.append(_row_from_tuple(raw))
+
         ep_map = _assign_episodes(match_rows)
 
         def _row_to_hit(r: _TurnRow, *, role: str, is_ce: bool) -> RoutedHit:

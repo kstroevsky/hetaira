@@ -387,3 +387,50 @@ def test_f8_true_earliest_mention_and_f11_row_cap_exact_resilience(
         assert session.query(RetrievalTrace).count() == 0
     finally:
         session.close()
+
+
+def test_r2_4_multi_word_term_evolution_ignores_preposition_only_hits(tmp_path: Path) -> None:
+    """Verify R2-4: trace_term_evolution('взносы в клубе') ignores 'Я был в магазине на углу'."""
+    engine_db = create_configured_engine(f"sqlite:///{tmp_path / 'r2_4.db'}")
+    Base.metadata.create_all(engine_db)
+    session = Session(engine_db, expire_on_commit=False)
+    try:
+        corpus = Corpus(name="Multiword Trace", language="ru")
+        session.add(corpus)
+        session.commit()
+        msgs = [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2025-01-01T10:00:00+00:00",
+                "from": "Олег",
+                "from_id": "u_oleg",
+                "text": "Я был в магазине на углу.",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2025-01-05T10:00:00+00:00",
+                "from": "Анна",
+                "from_id": "u_anna",
+                "text": "Нужно обсудить взносы в клубе на весну.",
+            },
+            {
+                "id": 3,
+                "type": "message",
+                "date": "2025-01-09T10:00:00+00:00",
+                "from": "Дима",
+                "from_id": "u_dima",
+                "text": "Согласен, взносы в клубе лучше собирать заранее.",
+            },
+        ]
+        snap_id = _import_payload(session, tmp_path, corpus, msgs, filename="r2_4.json")
+        ret = RoutedRetrievalEngine(session)
+        evo = ret.trace_term_evolution(corpus.id, "взносы в клубе", snapshot_id=snap_id)
+        assert evo["total_direct_matches"] == 2
+        assert evo["distinct_resolved_speakers"] == 2
+        assert evo["earliest_turn"] is not None
+        assert evo["earliest_turn"].sender_name == "Анна"
+        assert evo["earliest_turn"].sent_at.date().isoformat() == "2025-01-05"
+    finally:
+        session.close()

@@ -27,11 +27,29 @@ SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 MAX_REQUEST_LINE_BYTES = 1_000_000
 
 
+def _has_lone_surrogate(obj: Any) -> bool:
+    """Detect lone UTF-16 surrogates anywhere in a decoded JSON structure (R2-3!)."""
+    stack = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            for ch in cur:
+                if 0xD800 <= ord(ch) <= 0xDFFF:
+                    return True
+        elif isinstance(cur, dict):
+            stack.extend(cur.keys())
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return False
+
+
 def _valid_rpc_id(raw_id: Any) -> Any:
-    if raw_id is None or isinstance(raw_id, str):
-        return raw_id
+    if raw_id is None:
+        return None
+    if isinstance(raw_id, str):
+        return None if _has_lone_surrogate(raw_id) else raw_id
     if isinstance(raw_id, int) and not isinstance(raw_id, bool):
-        # Guard against 5,000-digit integer JSON serialization DoS (Python int_max_str_digits)
         if abs(raw_id) <= 10**18:
             return raw_id
         return None
@@ -211,6 +229,13 @@ class ObservatoryMCPServer:
 
     def handle_message(self, msg: Any) -> dict[str, Any] | None:
         """Process one decoded JSON-RPC 2.0 request/notification dict safely."""
+        if _has_lone_surrogate(msg):
+            raw_id = msg.get("id") if isinstance(msg, dict) else None
+            return self._error_response(
+                raw_id,
+                -32600,
+                "Invalid Request: lone UTF-16 surrogate is not valid UTF-8",
+            )
         if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
             return self._error_response(
                 None, -32600, "Invalid Request: expected JSON-RPC 2.0 object"
@@ -311,8 +336,37 @@ class ObservatoryMCPServer:
 
     def _safe_write_json(self, out_stream: TextIO, payload: dict[str, Any]) -> None:
         encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False)
-        out_stream.write(encoded + "\n")
+        try:
+            out_stream.write(encoded + "\n")
+        except UnicodeEncodeError:
+            safe_ascii = json.dumps(payload, ensure_ascii=True, allow_nan=False)
+            out_stream.write(safe_ascii + "\n")
         out_stream.flush()
+
+    def _process_raw_line(self, line: str, out_stream: TextIO) -> None:
+        stripped = line.strip()
+        if not stripped:
+            return
+        if len(stripped) > MAX_REQUEST_LINE_BYTES:
+            self._safe_write_json(
+                out_stream,
+                self._error_response(None, -32600, "Invalid Request: message too large"),
+            )
+            return
+        try:
+            decoded = json.loads(stripped)
+        except (json.JSONDecodeError, RecursionError, ValueError) as error:
+            self._safe_write_json(
+                out_stream,
+                self._error_response(None, -32700, f"Parse error: {error}"),
+            )
+            return
+        try:
+            resp = self.handle_message(decoded)
+        except Exception as exc:  # Defensive final barrier so one bad message never kills stdio
+            resp = self._error_response(None, -32603, f"Internal error ({type(exc).__name__})")
+        if resp is not None:
+            self._safe_write_json(out_stream, resp)
 
     def serve_stdio(
         self,
@@ -320,32 +374,31 @@ class ObservatoryMCPServer:
         stdin: TextIO | None = None,
         stdout: TextIO | None = None,
     ) -> None:
-        """Serve newline-delimited JSON-RPC 2.0 requests until EOF without crashing."""
-        in_stream = stdin or sys.stdin
+        """Serve newline-delimited JSON-RPC 2.0 requests until EOF without crashing.
+
+        When reading from real sys.stdin, consumes raw bytes via sys.stdin.buffer so invalid
+        UTF-8 bytes (e.g. 0xFF) emit a JSON-RPC -32700 Parse error instead of killing the server.
+        """
         out_stream = stdout or sys.stdout
+        if stdin is None and hasattr(sys.stdin, "buffer"):
+            for raw_bytes in sys.stdin.buffer:
+                if len(raw_bytes) > MAX_REQUEST_LINE_BYTES:
+                    self._safe_write_json(
+                        out_stream,
+                        self._error_response(None, -32600, "Invalid Request: message too large"),
+                    )
+                    continue
+                try:
+                    line = raw_bytes.decode("utf-8")
+                except UnicodeDecodeError as error:
+                    self._safe_write_json(
+                        out_stream,
+                        self._error_response(None, -32700, f"Parse error (invalid UTF-8): {error}"),
+                    )
+                    continue
+                self._process_raw_line(line, out_stream)
+            return
+
+        in_stream = stdin or sys.stdin
         for raw_line in in_stream:
-            line = raw_line.strip()
-            if not line:
-                continue
-            if len(line) > MAX_REQUEST_LINE_BYTES:
-                self._safe_write_json(
-                    out_stream,
-                    self._error_response(None, -32600, "Invalid Request: message too large"),
-                )
-                continue
-            try:
-                decoded = json.loads(line)
-            except (json.JSONDecodeError, RecursionError, ValueError) as error:
-                self._safe_write_json(
-                    out_stream,
-                    self._error_response(None, -32700, f"Parse error: {error}"),
-                )
-                continue
-            try:
-                resp = self.handle_message(decoded)
-            except Exception as exc:  # Defensive final barrier so one bad message never kills stdio
-                resp = self._error_response(
-                    None, -32603, f"Internal error ({type(exc).__name__})"
-                )
-            if resp is not None:
-                self._safe_write_json(out_stream, resp)
+            self._process_raw_line(raw_line, out_stream)

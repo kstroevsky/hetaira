@@ -656,6 +656,9 @@ class ObservatoryToolbox:
                 alias = _parse_str(args.get("alias"), "alias", required=True)
                 assert alias is not None
                 if alias.startswith("@H"):
+                    hb = self.state.get_handle(alias)
+                    if hb is not None and hb.label.startswith("decisive_stratum:"):
+                        return self.read_and_check(action="triage_ambiguous", target=alias)
                     return self.read_and_check(action="switch_unit", target=alias)
                 return self.read_and_check(action="read_context", target=alias)
 
@@ -791,6 +794,40 @@ class ObservatoryToolbox:
             is_error=True,
         )
 
+    def _adapt_next_steps_for_profile(
+        self, steps: list[NextStepOption]
+    ) -> list[NextStepOption]:
+        """Ensure HATEOAS next-step menus ONLY suggest tools callable in the active profile."""
+        allowed = {d["name"] for d in self.list_tool_definitions()}
+        if not allowed:
+            return []
+        adapted: list[NextStepOption] = []
+        for step in steps:
+            call = step.tool_call.strip()
+            tool_prefix = call.split("(", 1)[0].strip()
+            if tool_prefix in allowed:
+                adapted.append(step)
+            elif (
+                self.profile_config.profile == ModelProfile.XS_HARNESS
+                and tool_prefix == "read_and_check"
+                and any(
+                    act in call
+                    for act in (
+                        "action='read_context'",
+                        "action='switch_unit'",
+                        "action='triage_ambiguous'",
+                    )
+                )
+                and "target='" in call
+            ):
+                # Translate read_context / switch_unit / triage_ambiguous into read_alias(@M*/@H*)
+                target_val = call.split("target='", 1)[1].split("'", 1)[0]
+                if target_val.startswith(("@M", "@H")):
+                    adapted.append(
+                        NextStepOption(f"read_alias(alias='{target_val}')", step.reason)
+                    )
+        return adapted
+
     def _pack_and_record(
         self,
         tool_name: str,
@@ -800,8 +837,12 @@ class ObservatoryToolbox:
         data: dict[str, Any] | None = None,
         record_as_last_skeleton: bool = True,
     ) -> ToolExecutionResult:
+        skeleton.next_steps = self._adapt_next_steps_for_profile(skeleton.next_steps)
         if record_as_last_skeleton:
+            self.state.bind_dossier(skeleton, is_analytical=True)
             self.last_skeleton = skeleton
+        elif tool_name != "read_and_check" or skeleton.epistemic_level == "L0_SOURCE":
+            self.state.bind_dossier(skeleton, is_analytical=False)
         packed = pack_dossier(
             skeleton,
             budget_tokens=self.profile_config.default_budget_tokens,
@@ -815,7 +856,10 @@ class ObservatoryToolbox:
             packed=packed,
             skeleton=skeleton,
             handle_id=handle_id,
-            data=dict(data or {}),
+            data={
+                **dict(data or {}),
+                **({"dossier_id": skeleton.dossier_id} if skeleton.dossier_id else {}),
+            },
         )
 
     def _bind_turn_dict(
@@ -1218,6 +1262,7 @@ class ObservatoryToolbox:
             epistemic_level="L1_OBSERVATION",
             causal_status="observed",
             facts=facts,
+            untrusted_strings={query, result.query},
             limitations=limitations,
             excerpts=excerpts,
             verified_summary_rail=(
@@ -2126,6 +2171,7 @@ class ObservatoryToolbox:
             epistemic_level="L1_OBSERVATION",
             causal_status="observed",
             facts=facts,
+            untrusted_strings={raw, query_str},
             limitations=[
                 "«Первое упоминание» означает первое наблюдаемое в данном снимке, "
                 "а не абсолютное происхождение идеи за пределами архива."
@@ -2236,9 +2282,11 @@ class ObservatoryToolbox:
                 verified_summary_rail=facts[0],
                 total_available_excerpts=len(excerpts),
             )
+            # L0 read_context MUST NOT overwrite the active analytical dossier (R2-2a fix!)
             return self._pack_and_record(
                 "read_and_check",
                 skeleton,
+                record_as_last_skeleton=False,
                 data={"message_id": anchor.message_id, "revision_id": anchor.revision_id},
             )
 
@@ -2362,7 +2410,16 @@ class ObservatoryToolbox:
             )
 
         if act == "check_claim":
-            ref_skeleton = self.last_skeleton
+            dossier_ref = extra.strip() if extra and extra.strip().startswith("@D") else None
+            if dossier_ref is not None:
+                ref_skeleton = self.state.get_dossier(dossier_ref)
+                if ref_skeleton is None:
+                    return self._steering_error(
+                        "read_and_check",
+                        f"Досье '{dossier_ref}' не найдено в текущей сессии.",
+                    )
+            else:
+                ref_skeleton = self.state.get_dossier() or self.last_skeleton
             if ref_skeleton is None:
                 ref_skeleton = FactSkeleton(
                     title="Проверка утверждения по сессии",
@@ -2823,11 +2880,24 @@ class ObservatoryToolbox:
                     month_authors[ym].add(rsid)
                 else:
                     by_month[ym][1] += 1
-            facts = [
-                f"Помесячная активность ({tb.label}): месяцев с сообщениями — {len(by_month)}."
-            ]
+            ordered_months = sorted(by_month)
+            total_months = len(ordered_months)
+            # Keep the MOST RECENT `lim` months and disclose truncation honestly (R2-9 fix!)
+            shown_months = ordered_months[-lim:] if total_months > lim else ordered_months
+            omitted_months = total_months - len(shown_months)
+            if omitted_months > 0:
+                summary_line = (
+                    f"Помесячная активность ({tb.label}): всего месяцев — {total_months}, "
+                    f"показаны последние {len(shown_months)} "
+                    f"(более ранние {omitted_months} скрыты по лимиту limit={lim})."
+                )
+            else:
+                summary_line = (
+                    f"Помесячная активность ({tb.label}): месяцев с сообщениями — {total_months}."
+                )
+            facts = [summary_line]
             rows_out = []
-            for ym in sorted(by_month)[:lim]:
+            for ym in shown_months:
                 total_m, unres_m = by_month[ym]
                 authors_n = len(month_authors[ym])
                 rows_out.append(
@@ -2847,10 +2917,24 @@ class ObservatoryToolbox:
                 corpus_id=self.corpus.id,
                 snapshot_id=self.snapshot.id,
                 facts=facts,
-                verified_summary_rail=facts[0],
+                limitations=(
+                    [
+                        f"Показаны последние {len(shown_months)} из {total_months} месяцев; "
+                        "увеличьте limit или сузьте period для просмотра более ранних месяцев."
+                    ]
+                    if omitted_months > 0
+                    else []
+                ),
+                verified_summary_rail=summary_line,
             )
             return self._pack_and_record(
-                "query_observatory_views", skeleton, data={"rows": rows_out}
+                "query_observatory_views",
+                skeleton,
+                data={
+                    "rows": rows_out,
+                    "total_months": total_months,
+                    "omitted_earlier_months": omitted_months,
+                },
             )
 
         if v == "unresolved_audit":

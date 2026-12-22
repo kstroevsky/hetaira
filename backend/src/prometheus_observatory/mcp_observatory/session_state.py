@@ -1,16 +1,34 @@
-"""Snapshot-pinned session state: short symbolic aliases (@P/@M/@T/@H) and Handle set algebra.
+"""Snapshot-pinned session state: symbolic aliases (@P/@M/@T/@H/@D) and Handle set algebra.
 
 Small language models corrupt 36-character UUIDs and waste 30%+ of their context window
 re-emitting raw IDs. ObservatorySessionState pins one immutable (corpus_id, snapshot_id,
 snapshot_manifest_hash) scope and maps every referenced object to compact session aliases
-bound to immutable revision IDs, UTC timestamps, and SHA-256 text hashes.
+bound to immutable revision IDs, UTC timestamps, SHA-256 text hashes, and immutable @D* dossiers.
 """
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .packer import FactSkeleton
+
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _safe_ledger_label(value: str, *, max_chars: int = 36) -> str:
+    clean = unicodedata.normalize("NFC", value or "")
+    clean = _CTRL_RE.sub(" ", clean)
+    clean = clean.replace("```", "'''").replace("<<<", "«").replace(">>>", "»")
+    clean = clean.replace("##", " ").replace("SYSTEM:", "sys:")
+    clean = " ".join(clean.split())
+    if len(clean) > max_chars:
+        return f"{clean[: max(6, max_chars - 1)].rstrip()}…"
+    return clean
 
 
 def _normalize_utc_iso(raw: str) -> str:
@@ -112,6 +130,8 @@ class ObservatorySessionState:
         self._t_by_key: dict[str, ThreadAliasBinding] = {}
         self._t_by_alias: dict[str, ThreadAliasBinding] = {}
         self._handles: dict[str, EvidenceHandle] = {}
+        self._dossiers: dict[str, FactSkeleton] = {}
+        self._latest_analytical_dossier_id: str | None = None
 
     def assert_scope(self, *, corpus_id: str, snapshot_id: str) -> None:
         """Refuse any cross-corpus or cross-snapshot leakage into the session registry."""
@@ -125,6 +145,29 @@ class ObservatorySessionState:
                 f"Cross-snapshot isolation violation: session is pinned to {self.snapshot_id}, "
                 f"got {snapshot_id}"
             )
+
+    def bind_dossier(
+        self,
+        skeleton: FactSkeleton,
+        *,
+        is_analytical: bool = True,
+    ) -> str:
+        """Register an immutable FactSkeleton under @D1, @D2, ... so check_claim never drifts."""
+        dossier_id = f"@D{len(self._dossiers) + 1}"
+        skeleton.dossier_id = dossier_id
+        self._dossiers[dossier_id] = skeleton
+        if is_analytical:
+            self._latest_analytical_dossier_id = dossier_id
+        return dossier_id
+
+    def get_dossier(self, dossier_id: str | None = None) -> FactSkeleton | None:
+        if dossier_id:
+            return self._dossiers.get(dossier_id.strip())
+        if self._latest_analytical_dossier_id:
+            return self._dossiers.get(self._latest_analytical_dossier_id)
+        if self._dossiers:
+            return list(self._dossiers.values())[-1]
+        return None
 
     def bind_participant(
         self,
@@ -171,7 +214,6 @@ class ObservatorySessionState:
         key = (message_id, revision_id)
         existing = self._m_by_key.get(key)
         if existing is not None:
-            # Upgrade missing episode_key if newly observed without altering alias or identity
             if existing.episode_key is None and episode_key is not None:
                 upgraded = MessageAliasBinding(
                     alias=existing.alias,
@@ -307,7 +349,11 @@ class ObservatorySessionState:
         for b in bindings:
             if b.sender_id is not None:
                 p = self._p_by_id.get(b.sender_id)
-                label = f"{p.alias} ({p.display_name})" if p else b.sender_name
+                label = (
+                    f"{p.alias} ({_safe_ledger_label(p.display_name)})"
+                    if p
+                    else _safe_ledger_label(b.sender_name)
+                )
                 by_sender[label] = by_sender.get(label, 0) + 1
         top_contributors = sorted(by_sender.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
         dominant_share = (
@@ -412,28 +458,32 @@ class ObservatorySessionState:
         )
 
     def compact_ledger(self, *, max_items: int = 12) -> str:
-        """Compact pinned alias/handle index safe to keep across context compactions."""
+        """Compact sanitized pinned alias/handle/dossier index safe across compactions."""
         lines = [
             f"[SESSION_LEDGER corpus={self.corpus_id} snap={self.snapshot_id[:12]} "
             f"manifest={self.snapshot_manifest_hash[:12]} msgs={self.snapshot_message_count}]"
         ]
         if self._p_by_alias:
             p_str = ", ".join(
-                f"{b.alias}={b.display_name.splitlines()[0][:36]}"
+                f"{b.alias}={_safe_ledger_label(b.display_name)}"
                 for b in list(self._p_by_alias.values())[:max_items]
             )
             lines.append(f"Participants: {p_str}")
         if self._t_by_alias:
             t_str = ", ".join(
-                f"{b.alias}={b.title.splitlines()[0][:36]}"
+                f"{b.alias}={_safe_ledger_label(b.title)}"
                 for b in list(self._t_by_alias.values())[:max_items]
             )
             lines.append(f"Threads: {t_str}")
         if self._handles:
             h_str = ", ".join(
-                f"{h.handle_id}({len(h.message_aliases)} msgs: {h.summary.splitlines()[0][:32]})"
+                f"{h.handle_id}({len(h.message_aliases)} msgs: "
+                f"{_safe_ledger_label(h.summary, max_chars=32)})"
                 for h in list(self._handles.values())[:max_items]
             )
             lines.append(f"Handles: {h_str}")
+        if self._dossiers:
+            d_str = ", ".join(list(self._dossiers.keys())[:max_items])
+            lines.append(f"Dossiers: {d_str}")
         lines.append(f"Bound messages: {len(self._m_by_alias)} (@M1..@M{len(self._m_by_alias)})")
         return "\n".join(lines)

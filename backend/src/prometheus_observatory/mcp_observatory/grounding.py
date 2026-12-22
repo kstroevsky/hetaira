@@ -4,8 +4,8 @@ Implements Keel Layers 2-3 (arXiv:2612.27703) for small models:
 - Resolves inflected Russian participant names ("с Димой", "у Анны") via pymorphy3
   normal forms strictly within corpus_id, surfacing crisp ambiguity choices when needed.
 - Resolves absolute and relative Russian time expressions ("последний месяц",
-  "за последние 3 года", "осенью 2025", "в этом году") deterministically against
-  snapshot archive_max_sent_at with safe UTC bounds and overflow protection.
+  "за последние полгода", "за последние три года", "осенью 2025", "в этом году")
+  deterministically against snapshot archive_max_sent_at with safe UTC bounds.
 """
 
 from __future__ import annotations
@@ -46,13 +46,53 @@ _RUSSIAN_MONTHS: dict[str, int] = {
     "декабр": 12,
 }
 
-# Explicit whole-word Russian season forms so bare stem "лет" NEVER collides with
-# genitive plural "лет" (years) in "за последние 3 лет"!
 _RUSSIAN_SEASON_PATTERNS: tuple[tuple[re.Pattern[str], tuple[int, int]], ...] = (
     (re.compile(r"\b(?:зима|зимы|зиме|зиму|зимой|зимою)\b", re.I | re.U), (12, 2)),
     (re.compile(r"\b(?:весна|весны|весне|весну|весной|весною)\b", re.I | re.U), (3, 5)),
     (re.compile(r"\b(?:лето|лета|лету|летом|лете)\b", re.I | re.U), (6, 8)),
     (re.compile(r"\b(?:осень|осени|осенью)\b", re.I | re.U), (9, 11)),
+)
+
+_RU_WORD_COUNTS: dict[str, float] = {
+    "полтора": 1.5,
+    "полторы": 1.5,
+    "полутора": 1.5,
+    "один": 1.0,
+    "одна": 1.0,
+    "одну": 1.0,
+    "одного": 1.0,
+    "два": 2.0,
+    "две": 2.0,
+    "двух": 2.0,
+    "три": 3.0,
+    "трёх": 3.0,
+    "трех": 3.0,
+    "четыре": 4.0,
+    "четырёх": 4.0,
+    "четырех": 4.0,
+    "пять": 5.0,
+    "пяти": 5.0,
+    "шесть": 6.0,
+    "шести": 6.0,
+    "семь": 7.0,
+    "семи": 7.0,
+    "восемь": 8.0,
+    "восьми": 8.0,
+    "девять": 9.0,
+    "девяти": 9.0,
+    "десять": 10.0,
+    "десяти": 10.0,
+    "двенадцать": 12.0,
+    "двенадцати": 12.0,
+    "one": 1.0,
+    "two": 2.0,
+    "three": 3.0,
+    "four": 4.0,
+    "five": 5.0,
+    "six": 6.0,
+}
+_COUNT_TOKEN_ALT = (
+    r"(?:\d+|" + "|".join(sorted(_RU_WORD_COUNTS.keys(), key=len, reverse=True)) + r")"
 )
 
 _MORPH_ANALYZER: Any | None = None
@@ -96,6 +136,15 @@ def _name_token_forms(value: str) -> set[str]:
     for match in _WORD_RE.finditer(unicodedata.normalize("NFC", value)):
         out.update(_ru_normal_forms(match.group(0)))
     return out
+
+
+def _parse_count_token(token: str | None) -> float:
+    if not token:
+        return 1.0
+    low = token.strip().casefold()
+    if low.isdigit():
+        return float(int(low))
+    return _RU_WORD_COUNTS.get(low, 1.0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -411,6 +460,45 @@ def _parse_single_point(text: str) -> tuple[datetime, datetime, str] | None:
     return None
 
 
+def _parse_relative_duration(low: str, raw: str) -> timedelta:
+    """Parse relative Russian/English duration including word multipliers and half-year (R2-5!)."""
+    if re.search(r"\b(?:несколько|пару|нескольк\w+)\b", low):
+        raise ValueError(
+            f"Неопределённое число единиц в «{raw}». Укажите точное число "
+            "(например, «последние 2 года», «последние полгода») или диапазон YYYY..YYYY."
+        )
+    if re.search(r"\bполгод\w*\b", low):
+        return timedelta(days=182)
+    if re.search(r"\bполмесяц\w*\b", low):
+        return timedelta(days=15)
+
+    unit_specs: tuple[tuple[str, float, float], ...] = (
+        (r"(?:дн\w*|день|дня|дней|суток|сутки|day\w*)", 1.0, 3650.0),
+        (r"(?:недел\w*|week\w*)", 7.0, 3650.0),
+        (r"(?:месяц\w*|month\w*)", 30.0, 3650.0),
+        (r"(?:квартал\w*|quarter\w*)", 90.0, 3650.0),
+        (r"(?:год\w*|лет|year\w*)", 365.0, 10_950.0),
+    )
+    # 1. Explicit numeric or word multiplier + unit ("три года", "полтора года", "две недели")
+    for unit_pat, days_per_unit, max_days in unit_specs:
+        m = re.search(rf"\b({_COUNT_TOKEN_ALT})\s+{unit_pat}\b", low, re.I | re.U)
+        if m:
+            mult = _parse_count_token(m.group(1))
+            total_days = max(1, min(round(mult * days_per_unit), int(max_days)))
+            return timedelta(days=total_days)
+
+    # 2. Singular unit without multiplier ("последний месяц", "последнюю неделю", "последний год")
+    #    Strict word boundaries so "дн" NEVER matches inside "послеДНие"!
+    for unit_pat, days_per_unit, _max_days in unit_specs:
+        if re.search(rf"\b{unit_pat}\b", low, re.I | re.U):
+            return timedelta(days=int(days_per_unit))
+
+    raise ValueError(
+        f"Не удалось распознать единицу времени в «{raw}». "
+        "Укажите дни, недели, месяцы, кварталы, полгода или годы."
+    )
+
+
 def parse_russian_time_expr(
     expr: str | None,
     *,
@@ -449,7 +537,7 @@ def parse_russian_time_expr(
 
     low = raw.casefold()
 
-    # 1. Explicit ISO range (e.g. "2025-01-01..2025-06-30")
+    # 1. Explicit ISO range
     if ".." in raw or "—" in raw or "–" in raw or re.search(r"\bдо\b", low):
         parts = [p.strip() for p in _RANGE_SPLIT_RE.split(raw) if p.strip()]
         if len(parts) == 2:
@@ -495,42 +583,18 @@ def parse_russian_time_expr(
     except ValueError:
         pass
 
-    # 4. Relative expressions anchored strictly to archive_max (checked BEFORE seasons/months
-    #    so "за последние 3 лет" / "последние 2 года" NEVER collide with summer "лето"!)
+    # 4. Relative expressions anchored strictly to archive_max
     if max_utc is not None:
-        if any(tok in low for tok in ("последн", "recent", "last")):
-            if re.search(r"\b(?:несколько|пару|нескольк\w+)\b", low):
-                raise ValueError(
-                    f"Неопределённое число единиц в «{raw}». Укажите точное число "
-                    "(например, «последние 2 года», «последние 6 месяцев») или диапазон YYYY..YYYY."
-                )
-            days_m = re.search(r"(\d+)\s*(?:дн\w*|ден\w*|day\w*)", low)
-            weeks_m = re.search(r"(\d+)\s*(?:недел\w*|week\w*)", low)
-            months_m = re.search(r"(\d+)\s*(?:месяц\w*|month\w*)", low)
-            quarters_m = re.search(r"(\d+)\s*(?:квартал\w*|quarter\w*)", low)
-            years_m = re.search(r"(\d+)\s*(?:год\w*|лет\b|year\w*)", low)
-            if days_m:
-                delta = timedelta(days=max(1, min(int(days_m.group(1)), 3650)))
-            elif weeks_m:
-                delta = timedelta(days=7 * max(1, min(int(weeks_m.group(1)), 520)))
-            elif months_m:
-                delta = timedelta(days=30 * max(1, min(int(months_m.group(1)), 120)))
-            elif quarters_m:
-                delta = timedelta(days=90 * max(1, min(int(quarters_m.group(1)), 40)))
-            elif years_m:
-                delta = timedelta(days=365 * max(1, min(int(years_m.group(1)), 30)))
-            elif "недел" in low or "week" in low:
-                delta = timedelta(days=7)
-            elif "квартал" in low or "quarter" in low:
-                delta = timedelta(days=90)
-            elif re.search(r"\b(?:год\w*|лет|year\w*)\b", low):
-                delta = timedelta(days=365)
-            elif "месяц" in low or "month" in low:
-                delta = timedelta(days=30)
-            elif "дн" in low or "ден" in low or "day" in low:
-                delta = timedelta(days=1)
-            else:
-                delta = timedelta(days=30)
+        if (
+            any(tok in low for tok in ("последн", "recent", "last"))
+            or re.search(r"\b(?:полгод\w*|полмесяц\w*)\b", low)
+            or re.search(
+                rf"\b{_COUNT_TOKEN_ALT}\s+"
+                r"(?:дн\w*|день|дня|дней|недел\w*|месяц\w*|квартал\w*|год\w*|лет)\b",
+                low,
+            )
+        ):
+            delta = _parse_relative_duration(low, raw)
             start_dt = _safe_sub(max_utc, delta)
             end_dt = _safe_add(max_utc, timedelta(seconds=1))
             return TemporalBounds(
@@ -588,7 +652,7 @@ def parse_russian_time_expr(
                     anchor_note="середина хронологического диапазона снимка",
                 )
 
-    # 5. Russian season + optional year ("осенью 2025", "лето 2024")
+    # 5. Russian season + optional year
     year_match = re.search(r"\b(20\d{2}|19\d{2})\b", low)
     target_year = int(year_match.group(1)) if year_match else (max_utc.year if max_utc else None)
     if target_year is not None:
@@ -610,7 +674,7 @@ def parse_russian_time_expr(
                     anchor_note=f"сезон разрешён относительно года {target_year}",
                 )
 
-        # 6. Russian month + optional year ("в марте 2025", "октябрь 2025")
+        # 6. Russian month + optional year
         for stem, month_num in _RUSSIAN_MONTHS.items():
             if re.search(rf"\b{stem}[а-яё]*\b", low):
                 start_dt, end_dt = _month_bounds(target_year, month_num)
@@ -626,5 +690,5 @@ def parse_russian_time_expr(
     raise ValueError(
         f"Не удалось однозначно разобрать период «{raw}». "
         "Используйте формат YYYY, YYYY-MM, YYYY-MM-DD, YYYY-MM..YYYY-MM "
-        "или русские выражения («последний месяц», «последние 2 года», «осенью 2025»)."
+        "или русские выражения («последний месяц», «за последние полгода», «три года»)."
     )
