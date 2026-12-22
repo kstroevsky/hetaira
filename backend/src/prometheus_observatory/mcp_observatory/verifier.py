@@ -109,13 +109,16 @@ _FORBIDDEN_OVERCLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"(?:влиятельн\w*|влиятелен|токсичн\w*|токсичен|токсик\w*|"
             r"авторитет\w*|авторитетен|убедительн\w*|убедителен|"
             r"убеждающ\w*|манипулятивн\w*|агрессивен)|"
+            r"более\s+агрессивн\w*[ \t]*[,:—–]?[ \t]*чем[ \t]+"
+            r"(?!(?:прежн\w*|прежде|раньше)[ \t]*(?=[.!?…\r\n]|$))(?:@P\d+|[а-яёa-z]{2,})|"
             r"(?:влиятельнее|токсичнее|убедительнее|авторитетнее|агрессивнее)"
             r"(?:[ \t]*[,:—–]?[ \t]*чем[ \t]+"
-            r"(?!(?:прежн\w*|раньше)[ \t]*(?=[.!?…\r\n]|$))[а-яёa-z]{2,}|"
-            r"\s+(?:всех|остальных|других|"
-            r"(?!(?:прежн\w*|раньше)[ \t]*(?=[.!?…\r\n]|$))[а-яёa-z]{3,}))|"
+            r"(?!(?:прежн\w*|прежде|раньше)[ \t]*(?=[.!?…\r\n]|$))(?:@P\d+|[а-яёa-z]{2,})|"
+            r"\s+(?:всех|остальных|других|@P\d+|"
+            r"(?!(?:прежн\w*|прежде|раньше)[ \t]*(?=[.!?…\r\n]|$))[а-яёa-z]{3,}))|"
             r"всех\s+(?:влиятельнее|токсичнее|убедительнее|авторитетнее|агрессивнее)|"
-            r"(?:влиятельнее|токсичнее|авторитетнее)(?=[.!?…\r\n]|$|\s+прежн\w*)|"
+            r"(?:влиятельнее|токсичнее|авторитетнее)"
+            r"(?=[.,!?;:…\r\n]|$|\s+прежн\w*|\s+раньше)|"
             r"по\s+(?:убывани\w*|возрастани\w*)\s+"
             r"(?:влиян\w*|токсичност\w*|токсик\w*|власт\w*|убедительност\w*|агрессивност\w*)|"
             r"лидер\w*\s+мнений|"
@@ -240,8 +243,9 @@ _POST_QUOTE_OWNER_LEAD_RE = re.compile(
     r"мысл(?:ь|и)|слова|слово|тезис(?:ы)?|реплик(?:а|у|и)|цитат(?:а|у|ы)|"
     r"мнени(?:е|я)|позици(?:я|ю|и)|иде(?:я|ю|и)|высказывани(?:е|я)|"
     r"пост(?:ы)?|сообщени(?:е|я)|фраз(?:а|у|ы)|комментари(?:й|и)|ответ(?:ы)?"
-    r")\s+(?:(?:сам(?:ого|ой|их)|наш(?:его|ей|их)|ваш(?:его|ей|их)|"
-    r"мо(?:его|ей)|тво(?:его|ей)|именно)\s+)?"
+    r")\s+(?:(?:(?:того|той|тех)\s+)?(?:сам(?:ого|ой|их)|наш(?:его|ей|их)|ваш(?:его|ей|их)|"
+    r"мо(?:его|ей)|тво(?:его|ей)|именно|участник(?:а|и)|автор(?:а|ов)|"
+    r"собеседник(?:а|ов)|уважаем\w*|известн\w*)\s+){0,2}"
     r"(@P\d+|[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]+)",
     re.I | re.U,
 )
@@ -251,9 +255,15 @@ _PRE_QUOTE_SPEECH_ATTR_RE = re.compile(
     r"уточнил\w*|заметил\w*|указал\w*|пояснил\w*)\s*:\s*$",
     re.I | re.U,
 )
+# Case-sensitive immediate 'от <Name>' check (NO re.I — prevents lowercase nouns like
+# 'от апреля Анна' from consuming 'апреля' as part of the name — R18-3!).
 _EXPLICIT_FROM_IMMEDIATE_RE = re.compile(
-    r"^от[ \t]+(@P\d+|[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]+(?:[ \t]+[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]+)?)",
-    re.I | re.U,
+    r"^(?:от|От)[ \t]+(@P\d+|[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]+"
+    r"(?:[ \t]+[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_-]+)?)",
+    re.U,
+)
+_BARE_PERSON_COMP_RE = re.compile(
+    r"\b(?:убедительнее|агрессивнее)[ \t]*(?=[.!?…\r\n]|$)", re.I | re.U
 )
 # Closed set of truthful same-line continuation predicates after a quote that is ALREADY
 # attributed to the true sender ("Анна написала: Q — ответ Димы не заставил себя ждать.")
@@ -913,10 +923,18 @@ def verify_draft_against_skeleton(
                 and not post_quote_dash_body
             ):
                 m_same_dash = re.match(
-                    r"^[ \t]*[.,]?[ \t]*(?:[—–]|-{1,2})[ \t]*([^\r\n]+)", right_raw
+                    r"^[ \t]*[.,]?[ \t]*(?:[—–―]|-{1,2})[ \t]*([^\r\n]+)", right_raw
                 )
+                same_body: str | None = None
                 if m_same_dash is not None:
                     same_body = m_same_dash.group(1).strip()
+                else:
+                    m_same_paren = re.match(
+                        r"^[ \t]*\([ \t]*((?:это|вот)\b[^\r\n)]+)\)", right_raw, re.I | re.U
+                    )
+                    if m_same_paren is not None:
+                        same_body = m_same_paren.group(1).strip()
+                if same_body:
                     pm_same = _POST_QUOTE_OWNER_LEAD_RE.match(same_body)
                     if pm_same is not None and _is_genitive_owner_token(pm_same.group(1)):
                         after_owner = same_body[pm_same.end() :].lstrip()
@@ -1172,6 +1190,23 @@ def verify_draft_against_skeleton(
                     witness=hit.group(0),
                 )
             )
+    if "gated_composite_overclaim" not in policy_violations:
+        for sent_u in _SENTENCE_SPLIT_RE.split(draft_unquoted):
+            bare_hit = _BARE_PERSON_COMP_RE.search(sent_u)
+            if bare_hit and _extract_mentioned_pids(sent_u):
+                policy_violations.append("gated_composite_overclaim")
+                issues.append(
+                    VerificationIssue(
+                        code="gated_composite_overclaim",
+                        severity="error",
+                        detail=(
+                            "Draft violates Hetaira epistemic policy "
+                            "(gated_composite_overclaim)."
+                        ),
+                        witness=bare_hit.group(0),
+                    )
+                )
+                break
 
     if (
         skeleton.direction_ambiguous

@@ -271,8 +271,17 @@ def _get_profiles_morph() -> Any:
     return _PROFILES_MORPH
 
 
-_DISCOURSE_TOPICAL_OBJ_RE = re.compile(
-    r"^(?:мнен\w*|позиц\w*|обсужден\w*|дискусси\w*|аргумент\w*|подход\w*)(?:\s+участников)?$",
+_ALLOWED_TOPICAL_OBJ_RE = re.compile(
+    r"^(?:"
+    r"(?:мнен(?:ие|ия|ий)|позици(?:я|ю|и|й)|обсужден(?:ие|ия|ий)|дискусси(?:я|ю|и|й)|"
+    r"аргумент(?:ы|ов)?|подход(?:ы|ов)?|точк(?:а|у|и)\s+зрени(?:я|й))"
+    r"(?:\s+участников|\s+(?:за|к|о|об|против|по)\s+[а-яё-]+)?|"
+    r"(?:(?:два|две|три|четыре|несколько|обе|оба|разные|эти)\s+)?"
+    r"(?:мер(?:а|у|ы|ам)?|сценари(?:й|я|и|ев)|реформ(?:а|у|ы)?|изменени(?:е|я|й)|"
+    r"стран(?:а|у|ы)?|удобрени(?:е|я|й)|закон(?:а|ы|ов)?|политик(?:а|у|и)|"
+    r"фактор(?:а|ы|ов)?|вариант(?:а|ы|ов)?|решени(?:е|я|й)|стратеги(?:я|ю|и|й)|"
+    r"программ(?:а|у|ы)?|проекты?|технологи(?:я|ю|и|й)|метод(?:а|ы|ов)?|способ(?:а|ы|ов)?)"
+    r")$",
     re.I | re.U,
 )
 _TOPICAL_CANDIDATE_HEAD_RE = re.compile(
@@ -537,19 +546,24 @@ def _has_positive_topical_head(metric_word: str, clause_rest: str) -> bool:
 
 
 def _obj_span_is_non_person_topic(head_word: str, obj_span: str) -> bool:
-    """Return True iff the object span between verb/head and metric does NOT name participants
-    (except explicit '<discourse noun> участников' under 'сравни'/'оцени' — R17-3!)."""
+    """Fail-closed allowlist for the object span between verb/head and metric (R18-1!):
+    Accepts ONLY empty spans ('оцени уровень токсичности отходов') or exact non-person
+    discourse/policy heads in _ALLOWED_TOPICAL_OBJ_RE (rejecting all person/role/collective
+    nouns like 'сотрудников', 'друзей', 'экспертов', 'человека', 'директора', 'подругу')."""
     cleaned = obj_span.strip(" ,:")
     if not cleaned:
         return True
-    if _DISCOURSE_TOPICAL_OBJ_RE.fullmatch(cleaned):
-        # Under "топ", never allow "топ ... участников"
-        return not (
-            head_word.casefold().startswith("топ") and "участник" in cleaned.casefold()
-        )
-    if _COMPLEMENT_PERSON_OR_COMMUNITY_RE.search(cleaned):
+    if not _ALLOWED_TOPICAL_OBJ_RE.fullmatch(cleaned):
         return False
-    return not _complement_contains_person_name(cleaned)
+    low = cleaned.casefold()
+    if head_word.casefold().startswith("топ") and "участник" in low:
+        return False
+    # Check any preposition tail ("аргументы за <X>") for person/community/proper-name tokens
+    # while allowing the exact trailing "участников" on discourse nouns under оцени/сравни.
+    tail_check = re.sub(r"\s+участников$", "", cleaned, flags=re.I | re.U)
+    if _COMPLEMENT_PERSON_OR_COMMUNITY_RE.search(tail_check):
+        return False
+    return not _complement_contains_person_name(tail_check)
 
 
 def _clause_complement_is_topical(metric_word: str, tail: str) -> bool:
@@ -624,8 +638,8 @@ _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"(?:влиятельн\w*|влиятелен|авторитет\w*|авторитетен|властн\w*)\b|"
             r"\bкто\s+(?:[а-яё]+\s+){0,3}(?:влиятельнее|авторитетнее)\b|"
             r"\b(?:влиятельнее|авторитетнее)"
-            rf"(?:[ \t]*[,:—–]?[ \t]*чем[ \t]+{_COMP_EXCL}[а-яёa-z]{{2,}}|"
-            rf"\s+(?:всех|остальных|других|{_COMP_EXCL}[а-яёa-z]{{3,}}))\b|"
+            rf"(?:[ \t]*[,:—–]?[ \t]*чем[ \t]+(?:@P\d+|{_COMP_EXCL}[а-яёa-z]{{2,}})|"
+            rf"\s+(?:всех|остальных|других|@P\d+|{_COMP_EXCL}[а-яёa-z]{{3,}}))\b|"
             r"\bвсех\s+(?:влиятельнее|авторитетнее)\b|"
             r"\b(?:рейтинг|индекс|метрик\w*|топ(?:-\d+)?|ранжир\w*|балл\w*)\w*"
             rf"(?:\s+{_SPAN_TOKEN}){{0,5}}\s+(?:по\s+)?{_METRIC_MOD}"
@@ -660,8 +674,8 @@ _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"манипулятор\w*|манипулятивн\w*)\b|"
             r"\bкто\s+(?:[а-яё]+\s+){0,3}(?:токсичнее|агрессивнее)\b|"
             r"\b(?:токсичнее|агрессивнее)"
-            rf"(?:[ \t]*[,:—–]?[ \t]*чем[ \t]+{_COMP_EXCL}[а-яёa-z]{{2,}}|"
-            rf"\s+(?:всех|остальных|других|{_COMP_EXCL}[а-яёa-z]{{3,}}))\b|"
+            rf"(?:[ \t]*[,:—–]?[ \t]*чем[ \t]+(?:@P\d+|{_COMP_EXCL}[а-яёa-z]{{2,}})|"
+            rf"\s+(?:всех|остальных|других|@P\d+|{_COMP_EXCL}[а-яёa-z]{{3,}}))\b|"
             r"\bвсех\s+(?:токсичнее|агрессивнее)\b|"
             r"\b(?:рейтинг|индекс|метрик\w*|топ(?:-\d+)?|список|уровень|балл\w*)\w*"
             rf"(?:\s+{_SPAN_TOKEN}){{0,5}}\s+(?:по\s+)?{_METRIC_MOD}"
@@ -693,8 +707,8 @@ _GATED_COMPOSITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"(?:[а-яёa-z]+\s+и\s+)?"
             r"(?:убедительн\w*|убедителен|убеждающ\w*)\b|"
             r"\bкто\s+(?:[а-яё]+\s+){0,3}убедительнее\b|"
-            rf"\bубедительнее(?:[ \t]*[,:—–]?[ \t]*чем[ \t]+{_COMP_EXCL}[а-яёa-z]{{2,}}|"
-            rf"\s+(?:всех|остальных|других|{_COMP_EXCL}[а-яёa-z]{{3,}}))\b|"
+            rf"\bубедительнее(?:[ \t]*[,:—–]?[ \t]*чем[ \t]+(?:@P\d+|{_COMP_EXCL}[а-яёa-z]{{2,}})|"
+            rf"\s+(?:всех|остальных|других|@P\d+|{_COMP_EXCL}[а-яёa-z]{{3,}}))\b|"
             r"\bвсех\s+убедительнее\b|"
             r"\b(?:рейтинг|индекс|метрик\w*|топ(?:-\d+)?|ранжир\w*|балл\w*)\w*"
             rf"(?:\s+{_SPAN_TOKEN}){{0,5}}\s+(?:по\s+)?{_METRIC_MOD}"
