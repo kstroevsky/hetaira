@@ -9,8 +9,8 @@
 }
 .hx-asks > li {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(110px, 0.45fr) minmax(0, 1.25fr);
-  gap: 8px 24px;
+  grid-template-columns: minmax(0, 1.1fr) minmax(156px, auto) minmax(0, 1.15fr);
+  gap: 8px 22px;
   align-items: center;
   padding: 14px 0;
   border-top: 1px solid var(--line);
@@ -34,9 +34,10 @@
   color: var(--ink-2);
 }
 .hx-asks .hx-wa {
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 600;
   color: var(--ink);
+  white-space: nowrap;
 }
 .hx-wb {
   position: relative;

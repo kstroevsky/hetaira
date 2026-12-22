@@ -5,6 +5,7 @@
 
 /* Surface harmonization */
 .overview-with-findings,
+.investigations-page,
 .investigations-layout,
 .people-layout,
 .atlas-layout,
@@ -14,22 +15,34 @@
 .observatory,
 .annotation-workbench,
 .capabilities-workbench,
-.recovery-lab {
+.recovery-lab,
+.linguistic-workbench,
+.conversation-graph {
   background: var(--paper);
   color: var(--ink);
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
 }
 
+.portrait-panel,
+.portrait-card,
+.portrait-coverage-strip,
+.discovery-lead-card,
 .group-portrait-panel,
 .participant-portrait-panel,
 .shared-interpretation-card,
 .live-findings-strip,
 .observatory-card,
+.observatory-panel,
+.observatory-kpi,
 .atlas-card,
 .idea-card,
 .saved-card,
 .workbench-card,
 .preflight-card,
 .account-links-card,
+.account-links-panel,
 .unresolved-reviewer-card,
 .thread-suggestions-card,
 .reference-panel,
@@ -38,10 +51,74 @@
 .evidence-pane,
 .message-timeline,
 .archive-search-pane,
-.source-context-reader {
+.source-context-reader,
+.linguistic-panel,
+.linguistic-source,
+.graph-section,
+.graph-run-card,
+.manual-pair-picker,
+.empty-workspace-card {
   background: var(--surface) !important;
   color: var(--ink) !important;
   border-color: var(--line) !important;
+}
+
+.portrait-panel {
+  background: transparent !important;
+  min-width: 0;
+}
+
+.portrait-card h3,
+.portrait-card h4,
+.portrait-panel h2,
+.portrait-panel h3,
+.observatory-panel h2,
+.atlas-card h3,
+.linguistic-panel h2 {
+  color: var(--ink);
+}
+
+.scope-snapshot-chip,
+.run-id-chip {
+  background: var(--sunk) !important;
+  color: var(--ink) !important;
+  border-color: var(--line-2) !important;
+}
+
+/* Responsive overflow guards on legacy containers */
+.portrait-panel,
+.portrait-card,
+.portrait-two-col,
+.portrait-coverage-strip,
+.portrait-table-wrap,
+.lens-switcher,
+.shared-section-header,
+.scope-bar-left,
+.scope-breadcrumbs {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.portrait-table-wrap {
+  overflow-x: auto;
+}
+
+.lens-switcher {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 960px) {
+  .overview-with-findings {
+    padding: 14px 12px 32px;
+  }
+  .portrait-two-col,
+  .investigations-page {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  .shared-section-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }
 
 /* Editorial typography for quotes & message bodies (Literata = participant voice) */
@@ -174,6 +251,18 @@ dialog.composer-dialog,
 :root[data-theme='dark'] .kpi-card,
 :root[data-theme='dark'] .metric-card,
 :root[data-theme='dark'] .stat-card,
+:root[data-theme='dark'] .portrait-stat,
+:root[data-theme='dark'] .portrait-turn-snippet,
+:root[data-theme='dark'] .idea-counter,
+:root[data-theme='dark'] .slice-column,
+:root[data-theme='dark'] .saved-inv-item,
+:root[data-theme='dark'] .participant-pick-btn,
+:root[data-theme='dark'] .atlas-episode-row,
+:root[data-theme='dark'] .idea-episode-block,
+:root[data-theme='dark'] .graph-edge,
+:root[data-theme='dark'] .graph-message,
+:root[data-theme='dark'] .linguistic-message-list button,
+:root[data-theme='dark'] .token-table > div,
 :root[data-theme='dark'] .lead-card,
 :root[data-theme='dark'] .comparison-block,
 :root[data-theme='dark'] .search-filters-bar,
@@ -189,9 +278,25 @@ dialog.composer-dialog,
 :root[data-theme='dark'] .unit-queue,
 :root[data-theme='dark'] .reference-blind-preview,
 :root[data-theme='dark'] .capability-card,
-:root[data-theme='dark'] .artifact-details {
+:root[data-theme='dark'] .artifact-details,
+:root[data-theme='dark'] .alignment-separation-box,
+:root[data-theme='dark'] .atlas-baseline-box {
   background: var(--sunk) !important;
   border-color: var(--line) !important;
+  color: var(--ink) !important;
+}
+
+:root[data-theme='dark'] .recalc-banner,
+:root[data-theme='dark'] .recalc-banner.stale,
+:root[data-theme='dark'] .portrait-warn-badge {
+  background: var(--warn-w) !important;
+  border-color: var(--warn-l) !important;
+  color: var(--warn) !important;
+}
+
+:root[data-theme='dark'] .portrait-warn-action {
+  background: var(--surface) !important;
+  border-color: var(--warn-l) !important;
   color: var(--ink) !important;
 }
 

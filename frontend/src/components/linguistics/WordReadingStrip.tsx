@@ -38,7 +38,9 @@ export type LinguisticToken = {
   }
 }
 
-export type TokenOriginKind = 'dict' | 'guessed' | 'unparsed'
+export type TokenOriginKind = 'dict' | 'guessed' | 'unparsed' | 'punct'
+
+const PUNCT_ONLY_RE = /^[\p{P}\p{S}]+$/u
 
 const UPOS_RU: Record<string, string> = {
   NOUN: 'сущ.',
@@ -61,6 +63,9 @@ const UPOS_RU: Record<string, string> = {
 }
 
 export function classifyTokenOrigin(token: LinguisticToken): TokenOriginKind {
+  if (token.upos === 'PUNCT' || PUNCT_ONLY_RE.test(token.text.trim())) {
+    return 'punct'
+  }
   const morph = token.morphology
   if (!morph || morph.status !== 'available' || morph.alternatives.length === 0 || token.upos === 'X') {
     return 'unparsed'
@@ -144,21 +149,22 @@ export function WordReadingStrip({
     ),
   }))
 
+  const wordItems = classified.filter((c) => c.kind !== 'punct')
   const defaultSelectedId =
-    classified.find((item) => item.kind === 'guessed')?.token.id ??
-    classified.find((item) => item.kind === 'unparsed')?.token.id ??
-    classified.find((item) => item.competingLemmas.length > 0)?.token.id ??
-    classified[0]?.token.id ??
+    wordItems.find((item) => item.kind === 'guessed')?.token.id ??
+    wordItems.find((item) => item.kind === 'unparsed')?.token.id ??
+    wordItems.find((item) => item.competingLemmas.length > 0)?.token.id ??
+    wordItems[0]?.token.id ??
     null
 
   const [selectedTokenId, setSelectedTokenId] = useState<number | null>(defaultSelectedId)
   const activeItem =
-    classified.find((item) => item.token.id === selectedTokenId) ?? classified[0] ?? null
+    wordItems.find((item) => item.token.id === selectedTokenId) ?? wordItems[0] ?? null
 
-  const dictCount = classified.filter((c) => c.kind === 'dict').length
-  const guessedCount = classified.filter((c) => c.kind === 'guessed').length
-  const unparsedCount = classified.filter((c) => c.kind === 'unparsed').length
-  const total = classified.length
+  const dictCount = wordItems.filter((c) => c.kind === 'dict').length
+  const guessedCount = wordItems.filter((c) => c.kind === 'guessed').length
+  const unparsedCount = wordItems.filter((c) => c.kind === 'unparsed').length
+  const total = wordItems.length
 
   const headline =
     total === 0
@@ -169,13 +175,13 @@ export function WordReadingStrip({
           ? `Программа не разобрала ${unparsedCount} ${pluralizeWords(unparsedCount)} из ${total}`
           : `Все ${total} ${pluralizeWords(total)} нашлись в словаре`
 
-  const handleKeyNav = (index: number, key: string) => {
-    if (classified.length === 0) return
+  const handleKeyNav = (wordIndex: number, key: string) => {
+    if (wordItems.length === 0) return
     if (key === 'ArrowRight') {
-      const next = classified[(index + 1) % classified.length]
+      const next = wordItems[(wordIndex + 1) % wordItems.length]
       setSelectedTokenId(next.token.id)
     } else if (key === 'ArrowLeft') {
-      const prev = classified[(index - 1 + classified.length) % classified.length]
+      const prev = wordItems[(wordIndex - 1 + wordItems.length) % wordItems.length]
       setSelectedTokenId(prev.token.id)
     }
   }
@@ -201,7 +207,26 @@ export function WordReadingStrip({
       {total > 0 ? (
         <>
           <div className="hx-wds" role="group" aria-label="Слова выбранной реплики">
-            {classified.map(({ token, kind, competingLemmas }, index) => {
+            {classified.map(({ token, kind, competingLemmas }) => {
+              if (kind === 'punct') {
+                return (
+                  <span
+                    key={token.id}
+                    aria-hidden="true"
+                    style={{
+                      fontFamily: 'var(--serif)',
+                      fontSize: '19px',
+                      lineHeight: 1.3,
+                      color: 'var(--ink-3)',
+                      padding: '6px 1px 0',
+                      userSelect: 'none',
+                    }}
+                  >
+                    {token.text}
+                  </span>
+                )
+              }
+              const wordIndex = wordItems.findIndex((item) => item.token.id === token.id)
               const isSelected = activeItem?.token.id === token.id
               const sameLemma = token.text.toLowerCase() === token.lemma.toLowerCase()
               const posText =
@@ -219,7 +244,7 @@ export function WordReadingStrip({
                   aria-pressed={isSelected}
                   onClick={() => setSelectedTokenId(token.id)}
                   onFocus={() => setSelectedTokenId(token.id)}
-                  onKeyDown={(event) => handleKeyNav(index, event.key)}
+                  onKeyDown={(event) => handleKeyNav(wordIndex, event.key)}
                 >
                   <span className="hx-wd-surface">
                     <b>{token.text}</b>
