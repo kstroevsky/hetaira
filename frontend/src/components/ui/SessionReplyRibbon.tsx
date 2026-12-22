@@ -1,6 +1,7 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 
 import type { MessageItem } from '../../api/types'
+import { LargeArchiveFlowChart, type FlowBucket } from '../charts/LargeArchiveFlowChart'
 
 export type RibbonSession = {
   id: number
@@ -136,10 +137,41 @@ export function SessionReplyRibbon({
     () => buildRibbonSessions(messages, splitAtIso, censorWindowHours),
     [messages, splitAtIso, censorWindowHours],
   )
+  type TickStatus = 'replied-early' | 'replied-late' | 'unanswered' | 'unknown'
+  const [hoveredMsg, setHoveredMsg] = useState<{
+    msg: MessageItem
+    status: TickStatus
+  } | null>(null)
+  const [viewMode, setViewMode] = useState<'auto' | 'ticks' | 'canvas'>('auto')
+
+  const canvasBuckets = useMemo<FlowBucket[]>(() => {
+    const splitMs = splitAtIso ? new Date(splitAtIso).getTime() : null
+    const byDay = new Map<string, FlowBucket>()
+    for (const ses of sessions) {
+      for (const item of ses.messages) {
+        const key = item.msg.sent_at.slice(0, 10)
+        const ts = new Date(item.msg.sent_at).getTime()
+        const b = byDay.get(key) ?? {
+          label: formatDayRu(item.msg.sent_at),
+          answered: 0,
+          unanswered: 0,
+          unknown: 0,
+          isAfterSplit: splitMs !== null ? ts >= splitMs : item.status === 'replied-late',
+        }
+        if (item.status === 'replied-early' || item.status === 'replied-late') b.answered += 1
+        else if (item.status === 'unanswered') b.unanswered += 1
+        else b.unknown += 1
+        byDay.set(key, b)
+      }
+    }
+    return Array.from(byDay.values())
+  }, [sessions, splitAtIso])
 
   if (sessions.length === 0) return null
 
-  // For very large snapshots (>300 messages), downsample visual strokes cleanly while keeping session proportions
+  const useCanvas =
+    viewMode === 'canvas' || (viewMode === 'auto' && (messages.length > 180 || sessions.length > 12))
+
   const colTemplate = sessions
     .flatMap((ses, idx) => {
       const part = `minmax(24px, ${Math.max(ses.messages.length, 4)}fr)`
@@ -151,42 +183,91 @@ export function SessionReplyRibbon({
   const earlyNoPct = early.total > 0 ? Math.round((early.unanswered / early.total) * 100) : 0
   const lateNoPct = late.total > 0 ? Math.round((late.unanswered / late.total) * 100) : 0
 
+  const statusText = (s: TickStatus) =>
+    s === 'unanswered'
+      ? 'Ответа нет'
+      : s === 'unknown'
+        ? 'Неизвестно / без автора'
+        : 'Ответ есть'
+
   return (
     <div className="hx-ribbon-wrap">
-      <div
-        className="hx-rib"
-        style={{ gridTemplateColumns: colTemplate }}
-        role="img"
-        aria-label={`Лента отклика по ${sessions.length} сессиям и ${messages.length} репликам`}
-      >
-        {sessions.map((ses, idx) => (
-          <div key={ses.id} style={{ display: 'contents' }}>
-            {idx > 0 ? (
-              <div className="hx-rib-gap" aria-hidden="true">
-                <span>{ses.gapDaysBefore} дн.</span>
-              </div>
-            ) : null}
-            <div className="hx-rib-ses">
-              <div className="hx-rib-ticks">
-                {ses.messages.slice(0, 120).map(({ msg, status, tooltip }) => (
-                  <button
-                    key={msg.id}
-                    type="button"
-                    className={`hx-tick ${status}`}
-                    title={tooltip}
-                    aria-label={tooltip}
-                    onClick={() => onSelectMessage?.(msg.id)}
-                  />
-                ))}
-              </div>
-              <div className="hx-rib-meta">
-                <b>{ses.label}</b>
-                <span>{ses.messages.length} репл.</span>
+      {sessions.length > 1 ? (
+        <div className="hx-ribbon-mode-row">
+          <div className="hx-seg-inline" role="group" aria-label="Режим ленты откликов">
+            <button
+              type="button"
+              className={!useCanvas ? 'active' : ''}
+              onClick={() => setViewMode('ticks')}
+            >
+              По репликам
+            </button>
+            <button
+              type="button"
+              className={useCanvas ? 'active' : ''}
+              onClick={() => setViewMode('canvas')}
+            >
+              По дням (Canvas)
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {useCanvas ? (
+        <LargeArchiveFlowChart
+          buckets={canvasBuckets}
+          height={220}
+          ariaLabel={`Масштабируемая Canvas-лента откликов по ${canvasBuckets.length} дням и ${messages.length} репликам`}
+        />
+      ) : (
+        <div
+          className="hx-rib"
+          style={{ gridTemplateColumns: colTemplate }}
+          role="img"
+          aria-label={`Лента отклика по ${sessions.length} сессиям и ${messages.length} репликам`}
+        >
+          {sessions.map((ses, idx) => (
+            <div key={ses.id} style={{ display: 'contents' }}>
+              {idx > 0 ? (
+                <div className="hx-rib-gap" aria-hidden="true">
+                  <span>{ses.gapDaysBefore} дн.</span>
+                </div>
+              ) : null}
+              <div className="hx-rib-ses">
+                <div className="hx-rib-ticks">
+                  {ses.messages.slice(0, 120).map(({ msg, status, tooltip }) => (
+                    <button
+                      key={msg.id}
+                      type="button"
+                      className={`hx-tick ${status}${hoveredMsg?.msg.id === msg.id ? ' focused' : ''}`}
+                      title={tooltip}
+                      aria-label={tooltip}
+                      onMouseEnter={() => setHoveredMsg({ msg, status })}
+                      onMouseLeave={() => setHoveredMsg(null)}
+                      onFocus={() => setHoveredMsg({ msg, status })}
+                      onBlur={() => setHoveredMsg(null)}
+                      onClick={() => onSelectMessage?.(msg.id)}
+                    />
+                  ))}
+                </div>
+                <div className="hx-rib-meta">
+                  <b>{ses.label}</b>
+                  <span>{ses.messages.length} репл.</span>
+                </div>
               </div>
             </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
+
+      {hoveredMsg && !useCanvas ? (
+        <div className="hx-chart-hover-strip hx-quote-strip" role="status">
+          <b>{hoveredMsg.msg.sender_name}</b> · № {hoveredMsg.msg.external_id} ·{' '}
+          <span>{formatDayRu(hoveredMsg.msg.sent_at)}</span> ·{' '}
+          <span className="hx-chip">{statusText(hoveredMsg.status)}</span>
+          <p className="hx-quote-strip-text">{hoveredMsg.msg.text || '(сообщение без текста)'}</p>
+        </div>
+      ) : null}
 
       {early.total > 0 && late.total > 0 ? (
         <div className="hx-rib-brackets">

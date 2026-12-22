@@ -1,0 +1,484 @@
+import { useMemo, useState } from 'react'
+
+import type { ConversationGraphMessage } from '../../api/types'
+import { LargeArchiveFlowChart, type FlowBucket } from './LargeArchiveFlowChart'
+
+type ExplicitReplyEdge = {
+  source_message_id: string
+  target_message_id: string
+}
+
+const SESSION_GAP_MS = 8 * 60 * 60 * 1000
+const MONTHS_GEN = [
+  'января',
+  'февраля',
+  'марта',
+  'апреля',
+  'мая',
+  'июня',
+  'июля',
+  'августа',
+  'сентября',
+  'октября',
+  'ноября',
+  'декабря',
+]
+
+function shortDate(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10)
+  return `${d.getUTCDate()} ${MONTHS_GEN[d.getUTCMonth()]}`
+}
+
+function shorten(name: string): string {
+  const compact = name.replace('(телефон)', '(тел.)').trim()
+  return compact.length > 17 ? `${compact.slice(0, 16)}…` : compact
+}
+
+type ChainBin = {
+  label: string
+  chains: number
+  messages: number
+  isLong: boolean
+}
+
+function computeChainBins(
+  messages: ConversationGraphMessage[],
+  edges: ExplicitReplyEdge[],
+): { bins: ChainBin[]; totalChains: number; singletons: number; totalMsgs: number } {
+  const parent = new Map<string, string>()
+  const find = (id: string): string => {
+    let cur = id
+    while (parent.get(cur) && parent.get(cur) !== cur) {
+      cur = parent.get(cur)!
+    }
+    let walk = id
+    while (parent.get(walk) && parent.get(walk) !== cur) {
+      const next = parent.get(walk)!
+      parent.set(walk, cur)
+      walk = next
+    }
+    return cur
+  }
+  const union = (a: string, b: string) => {
+    const ra = find(a)
+    const rb = find(b)
+    if (ra !== rb) parent.set(ra, rb)
+  }
+
+  for (const m of messages) parent.set(m.id, m.id)
+  for (const e of edges) {
+    if (parent.has(e.source_message_id) && parent.has(e.target_message_id)) {
+      union(e.source_message_id, e.target_message_id)
+    }
+  }
+
+  const sizes = new Map<string, number>()
+  for (const m of messages) {
+    const r = find(m.id)
+    sizes.set(r, (sizes.get(r) ?? 0) + 1)
+  }
+
+  const defs: Array<{ label: string; min: number; max: number; isLong: boolean }> = [
+    { label: '1 реплика', min: 1, max: 1, isLong: false },
+    { label: '2–3', min: 2, max: 3, isLong: false },
+    { label: '4–8', min: 4, max: 8, isLong: false },
+    { label: '9–20', min: 9, max: 20, isLong: true },
+    { label: '21+', min: 21, max: Infinity, isLong: true },
+  ]
+
+  const bins: ChainBin[] = defs.map((d) => ({
+    label: d.label,
+    chains: 0,
+    messages: 0,
+    isLong: d.isLong,
+  }))
+
+  let singletons = 0
+  for (const sz of sizes.values()) {
+    if (sz === 1) singletons += 1
+    const idx = defs.findIndex((d) => sz >= d.min && sz <= d.max)
+    if (idx >= 0) {
+      bins[idx].chains += 1
+      bins[idx].messages += sz
+    }
+  }
+
+  return {
+    bins: bins.filter((b) => b.chains > 0),
+    totalChains: sizes.size,
+    singletons,
+    totalMsgs: messages.length,
+  }
+}
+
+export function GraphHeroCharts({
+  messages,
+  explicitReplies,
+  onOpenEvidence,
+}: {
+  messages: ConversationGraphMessage[]
+  explicitReplies: ExplicitReplyEdge[]
+  onOpenEvidence: (messageId: string) => void
+}) {
+  const defaultTab = messages.length > 140 ? 'chains' : 'score'
+  const [tab, setTab] = useState<'score' | 'chains' | 'flow'>(defaultTab)
+  const [hoveredMsg, setHoveredMsg] = useState<ConversationGraphMessage | null>(null)
+
+  const sortedMsgs = useMemo(
+    () =>
+      [...messages].sort(
+        (a, b) => new Date(a.sent_at).getTime() - new Date(b.sent_at).getTime() || a.id.localeCompare(b.id),
+      ),
+    [messages],
+  )
+
+  const chainStats = useMemo(
+    () => computeChainBins(sortedMsgs, explicitReplies),
+    [sortedMsgs, explicitReplies],
+  )
+
+  // Build Canvas flow buckets grouped by day (or session hour if single day)
+  const flowBuckets = useMemo<FlowBucket[]>(() => {
+    if (sortedMsgs.length === 0) return []
+    const answeredTargets = new Set(explicitReplies.map((e) => e.target_message_id))
+    const byKey = new Map<string, FlowBucket>()
+    const firstDay = sortedMsgs[0].sent_at.slice(0, 10)
+    const lastDay = sortedMsgs[sortedMsgs.length - 1].sent_at.slice(0, 10)
+    const useHour = firstDay === lastDay
+
+    for (const m of sortedMsgs) {
+      const key = useHour ? m.sent_at.slice(0, 13) : m.sent_at.slice(0, 10)
+      const label = useHour ? `${m.sent_at.slice(11, 13)}:00` : shortDate(m.sent_at)
+      const b = byKey.get(key) ?? { label, answered: 0, unanswered: 0, unknown: 0, isAfterSplit: true }
+      if (m.sender_id === null) b.unknown += 1
+      else if (answeredTargets.has(m.id)) b.answered += 1
+      else b.unanswered += 1
+      byKey.set(key, b)
+    }
+    return Array.from(byKey.values())
+  }, [sortedMsgs, explicitReplies])
+
+  // Build compact interactive Reply-Score SVG (up to 160 messages & top 10 lanes for crisp speed)
+  const scoreModel = useMemo(() => {
+    if (sortedMsgs.length === 0) return null
+    const sample = sortedMsgs.length > 160 ? sortedMsgs.slice(0, 160) : sortedMsgs
+    const counts = new Map<string, { key: string; name: string; count: number }>()
+    for (const m of sample) {
+      const key = m.sender_id ?? '__unresolved__'
+      const name = m.sender_id ? m.sender_name : 'Автор неизвестен'
+      const cur = counts.get(key)
+      if (cur) cur.count += 1
+      else counts.set(key, { key, name, count: 1 })
+    }
+
+    const lanes = Array.from(counts.values())
+      .sort((a, b) => {
+        if (a.key === '__unresolved__') return 1
+        if (b.key === '__unresolved__') return -1
+        return b.count - a.count
+      })
+      .slice(0, 10)
+
+    const laneSet = new Set(lanes.map((l) => l.key))
+    const visible = sample.filter((m) => laneSet.has(m.sender_id ?? '__unresolved__'))
+    const W = 860
+    const L = 136
+    const R = 18
+    const T = 32
+    const lh = 30
+
+    const xById = new Map<string, number>()
+    const heads: Array<{ x: number; label: string }> = []
+    let prevTs: number | null = null
+    let sessionCount = 0
+    for (const m of visible) {
+      const ts = new Date(m.sent_at).getTime()
+      if (prevTs === null || ts - prevTs > SESSION_GAP_MS) sessionCount += 1
+      prevTs = ts
+    }
+
+    const gap = sessionCount > 6 ? 10 : 18
+    const step = (W - L - R - Math.max(0, sessionCount - 1) * gap) / Math.max(1, visible.length)
+    let cx = L + 8
+    prevTs = null
+    for (const m of visible) {
+      const ts = new Date(m.sent_at).getTime()
+      if (prevTs === null || ts - prevTs > SESSION_GAP_MS) {
+        if (prevTs !== null) cx += gap
+        heads.push({ x: cx, label: shortDate(m.sent_at) })
+      }
+      prevTs = ts
+      xById.set(m.id, cx)
+      cx += step
+    }
+
+    const laneIdx = new Map(lanes.map((l, i) => [l.key, i]))
+    const yOf = (key: string) => T + 16 + (laneIdx.get(key) ?? 0) * lh
+    const byId = new Map(visible.map((m) => [m.id, m]))
+
+    const chords = explicitReplies
+      .map((e) => {
+        const src = byId.get(e.source_message_id)
+        const tgt = byId.get(e.target_message_id)
+        if (!src || !tgt) return null
+        const x1 = xById.get(tgt.id)
+        const x2 = xById.get(src.id)
+        if (x1 === undefined || x2 === undefined) return null
+        return {
+          id: `${tgt.id}->${src.id}`,
+          x1,
+          y1: yOf(tgt.sender_id ?? '__unresolved__'),
+          x2,
+          y2: yOf(src.sender_id ?? '__unresolved__'),
+          dashed: src.sender_id === null || tgt.sender_id === null,
+        }
+      })
+      .filter((c): c is NonNullable<typeof c> => c !== null)
+
+    return {
+      W,
+      H: T + lanes.length * lh + 10,
+      L,
+      T,
+      lh,
+      lanes,
+      heads,
+      visible,
+      xById,
+      yOf,
+      chords,
+      truncated: sortedMsgs.length > 160,
+    }
+  }, [sortedMsgs, explicitReplies])
+
+  if (sortedMsgs.length === 0) return null
+
+  const maxChainShare = Math.max(
+    0.01,
+    ...chainStats.bins.flatMap((b) => [
+      b.chains / Math.max(1, chainStats.totalChains),
+      b.messages / Math.max(1, chainStats.totalMsgs),
+    ]),
+  )
+
+  return (
+    <section className="hx-fig hx-graph-hero" aria-label="Визуальный обзор графа диалога">
+      <header className="hx-fig-head hx-graph-hero-head">
+        <div>
+          <h3>
+            {explicitReplies.length.toLocaleString('ru-RU')} явных ответов связывают{' '}
+            {sortedMsgs.length.toLocaleString('ru-RU')} реплик в{' '}
+            {chainStats.totalChains.toLocaleString('ru-RU')} цепочек
+          </h3>
+          <p className="hx-fig-sub">
+            {tab === 'score'
+              ? 'Дорожка — участник, точка — реплика, линия — явный ответ из источника. Наведите на точку или нажмите, чтобы открыть реплику.'
+              : tab === 'chains'
+                ? 'Слева — доля цепочек данной длины, справа — какая доля всех сообщений в них сосредоточена.'
+                : 'Интерактивный Canvas-график активности: вверх — реплики с ответом, вниз контуром — без ответа. Колёсико и ползунок приближают масштаб.'}
+          </p>
+        </div>
+
+        <div className="hx-seg-inline" role="tablist" aria-label="Вид графика графа диалога">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'score'}
+            className={tab === 'score' ? 'active' : ''}
+            onClick={() => setTab('score')}
+          >
+            Партитура
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'chains'}
+            className={tab === 'chains' ? 'active' : ''}
+            onClick={() => setTab('chains')}
+          >
+            Длины цепочек
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'flow'}
+            className={tab === 'flow' ? 'active' : ''}
+            onClick={() => setTab('flow')}
+          >
+            Лента (Canvas)
+          </button>
+        </div>
+      </header>
+
+      {tab === 'score' && scoreModel ? (
+        <>
+          <div className="hx-svg-scroll" tabIndex={0} role="group" aria-label="Партитура явных ответов">
+            <svg
+              viewBox={`0 0 ${scoreModel.W} ${scoreModel.H}`}
+              className="hx-score-svg"
+              role="img"
+              aria-label={`Партитура: ${scoreModel.visible.length} сообщений и ${scoreModel.chords.length} явных ответов`}
+            >
+              <defs>
+                <pattern
+                  id="hx-graph-hatch"
+                  width="5"
+                  height="5"
+                  patternUnits="userSpaceOnUse"
+                  patternTransform="rotate(45)"
+                >
+                  <rect width="5" height="5" fill="var(--hole)" />
+                  <rect width="1.8" height="5" fill="var(--ink-3)" />
+                </pattern>
+              </defs>
+
+              {scoreModel.heads.map((h, i) => (
+                <g key={`h-${i}`}>
+                  <line
+                    x1={h.x - 8}
+                    x2={h.x - 8}
+                    y1={scoreModel.T - 6}
+                    y2={scoreModel.T + scoreModel.lanes.length * scoreModel.lh}
+                    stroke="var(--line)"
+                  />
+                  {scoreModel.heads.length <= 8 || i % Math.ceil(scoreModel.heads.length / 7) === 0 ? (
+                    <text x={h.x - 3} y={16} fontSize="12" fontWeight="600" fill="var(--ink)">
+                      {h.label}
+                    </text>
+                  ) : null}
+                </g>
+              ))}
+
+              {scoreModel.lanes.map((lane) => {
+                const y = scoreModel.yOf(lane.key)
+                return (
+                  <g key={lane.key}>
+                    <line x1={scoreModel.L} x2={scoreModel.W - 4} y1={y} y2={y} stroke="var(--line)" />
+                    <text
+                      x={scoreModel.L - 10}
+                      y={y + 4}
+                      textAnchor="end"
+                      fontSize="12"
+                      fill="var(--ink-2)"
+                    >
+                      {shorten(lane.name)}
+                    </text>
+                  </g>
+                )
+              })}
+
+              {scoreModel.chords.map((c) => (
+                <path
+                  key={c.id}
+                  d={`M${c.x1} ${c.y1}C${c.x1 + 4} ${(c.y1 + c.y2) / 2},${c.x2 - 4} ${(c.y1 + c.y2) / 2},${c.x2} ${c.y2}`}
+                  fill="none"
+                  stroke="var(--ink-3)"
+                  strokeWidth="1.35"
+                  strokeDasharray={c.dashed ? '3 3' : undefined}
+                  opacity="0.72"
+                />
+              ))}
+
+              {scoreModel.visible.map((m) => {
+                const cx = scoreModel.xById.get(m.id)
+                if (cx === undefined) return null
+                const cy = scoreModel.yOf(m.sender_id ?? '__unresolved__')
+                const un = m.sender_id === null
+                const isHover = hoveredMsg?.id === m.id
+                return (
+                  <circle
+                    key={m.id}
+                    cx={cx}
+                    cy={cy}
+                    r={isHover ? 6.2 : 4.2}
+                    fill={un ? 'url(#hx-graph-hatch)' : 'var(--accent)'}
+                    stroke={isHover ? 'var(--ink)' : un ? 'var(--ink-3)' : 'var(--hole)'}
+                    strokeWidth={isHover ? 2 : 1}
+                    className="hx-score-dot interactive"
+                    onMouseEnter={() => setHoveredMsg(m)}
+                    onMouseLeave={() => setHoveredMsg(null)}
+                    onClick={() => onOpenEvidence(m.id)}
+                  >
+                    <title>
+                      № {m.external_id} · {m.sender_name}: {m.text.slice(0, 120)}
+                    </title>
+                  </circle>
+                )
+              })}
+            </svg>
+          </div>
+
+          {hoveredMsg ? (
+            <div className="hx-chart-hover-strip hx-quote-strip" role="status">
+              <b>{hoveredMsg.sender_name}</b> · № {hoveredMsg.external_id} ·{' '}
+              <span>{shortDate(hoveredMsg.sent_at)}</span>
+              <p className="hx-quote-strip-text">{hoveredMsg.text || '(без текста)'}</p>
+            </div>
+          ) : null}
+
+          <div className="hx-ribbon-key">
+            <span>
+              <i className="hx-mk hx-mk-round" /> Установленный автор
+            </span>
+            <span>
+              <i className="hx-mk hx-mk-round hx-mk-hatch" /> Автор неизвестен
+            </span>
+            <span>
+              <i className="hx-mk hx-mk-line" /> Явный ответ
+            </span>
+            <span>
+              <i className="hx-mk hx-mk-dashline" /> Ответ неустановленного / неустановленному
+            </span>
+            {scoreModel.truncated ? (
+              <span className="hx-key-hint">
+                Показано окно из 160 реплик — переключитесь на «Длины цепочек» или «Лента (Canvas)» для полной выборки
+              </span>
+            ) : null}
+          </div>
+        </>
+      ) : tab === 'chains' ? (
+        <>
+          <div className="hx-wingb" role="group" aria-label="Распределение длин цепочек">
+            <span className="hx-wingb-hd right">Доля всех цепочек</span>
+            <span className="hx-wingb-hd center">Реплик в цепочке</span>
+            <span className="hx-wingb-hd">Доля всех сообщений</span>
+            {chainStats.bins.map((b) => {
+              const cShare = b.chains / Math.max(1, chainStats.totalChains)
+              const mShare = b.messages / Math.max(1, chainStats.totalMsgs)
+              return (
+                <div className="hx-pwings-row" key={b.label}>
+                  <span className="hx-wingb-side left">
+                    <span className="hx-num">{(cShare * 100).toFixed(cShare < 0.01 ? 1 : 0)}%</span>
+                    <span
+                      className={`hx-wingb-bar${b.isLong ? ' accent' : ''}`}
+                      style={{ width: `${Math.max(4, (cShare / maxChainShare) * 78)}%` }}
+                    />
+                  </span>
+                  <span className="hx-wingb-bin">{b.label}</span>
+                  <span className="hx-wingb-side">
+                    <span
+                      className={`hx-wingb-bar${b.isLong ? ' accent' : ''}`}
+                      style={{ width: `${Math.max(4, (mShare / maxChainShare) * 78)}%` }}
+                    />
+                    <span className="hx-num">{(mShare * 100).toFixed(mShare < 0.01 ? 1 : 0)}%</span>
+                  </span>
+                </div>
+              )
+            })}
+          </div>
+          <p className="hx-people-col-foot">
+            Одиночных реплик без явного адресата и без ответа: {chainStats.singletons}. Отсутствие
+            линии не означает, что реплику не прочли.
+          </p>
+        </>
+      ) : (
+        <LargeArchiveFlowChart
+          buckets={flowBuckets}
+          height={250}
+          ariaLabel="Интерактивная Canvas-лента ответов графа диалога"
+        />
+      )}
+    </section>
+  )
+}
