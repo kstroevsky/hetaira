@@ -466,3 +466,32 @@ def test_invalid_local_parser_offsets_fail_only_the_optional_stage(
             Annotation.kind == "linguistic_features",
         )
     )
+
+
+def test_corpus_linguistics_summary_aggregates_words_and_enforces_corpus_isolation(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus = import_linguistic_fixture(db_session, tmp_path)
+    other_corpus = Corpus(name="Чужой корпус", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(other_corpus)
+    db_session.commit()
+
+    service = LinguisticAnalysisService(db_session)
+    run = service.create(corpus.id, include_local_parser=False)
+    summary = service.corpus_summary(corpus.id, run_id=run.id)
+
+    assert summary["corpus_id"] == corpus.id
+    assert summary["run_id"] == run.id
+    assert summary["totals"]["messages_analyzed"] == 2
+    assert summary["totals"]["total_words"] == (
+        summary["totals"]["dict_count"]
+        + summary["totals"]["guessed_count"]
+        + summary["totals"]["unparsed_count"]
+    )
+    assert summary["totals"]["total_words"] > 0
+    assert len(summary["messages"]) == 2
+    assert all(msg["external_id"] in {"1", "2"} for msg in summary["messages"])
+
+    with pytest.raises(LookupError):
+        service.corpus_summary(other_corpus.id)
+

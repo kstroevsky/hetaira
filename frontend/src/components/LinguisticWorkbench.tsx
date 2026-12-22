@@ -5,6 +5,7 @@ import { useState } from 'react'
 import {
   cancelLinguisticRun,
   createLinguisticRun,
+  fetchCorpusLinguisticsSummary,
   fetchLinguisticRun,
   fetchMessageLinguistics,
   resumeLinguisticRun,
@@ -129,6 +130,23 @@ export function LinguisticWorkbench({
     enabled: Boolean(effectiveMessageId),
     retry: false,
   })
+  const summaryQuery = useQuery({
+    queryKey: ['corpus-linguistics-summary', corpusId],
+    queryFn: () => fetchCorpusLinguisticsSummary(corpusId),
+    enabled: Boolean(corpusId && analysisQuery.isSuccess),
+    retry: false,
+    staleTime: 60_000,
+  })
+  const validSummary =
+    summaryQuery.data &&
+    summaryQuery.data.totals &&
+    typeof summaryQuery.data.totals.total_words === 'number' &&
+    Array.isArray(summaryQuery.data.messages)
+      ? summaryQuery.data
+      : null
+  const guessesByMsgId = new Map(
+    (validSummary?.messages ?? []).map((m) => [m.message_id, m.guessed_count]),
+  )
   const activeRunQuery = useQuery({
     queryKey: ['linguistic-run', activeRunId],
     queryFn: () => fetchLinguisticRun(activeRunId),
@@ -241,17 +259,27 @@ export function LinguisticWorkbench({
       </header>
       <div className="linguistic-layout">
         <aside className="linguistic-message-list">
-          {messages.map((message) => (
-            <button
-              className={message.id === effectiveMessageId ? 'selected' : ''}
-              key={message.id}
-              type="button"
-              onClick={() => setSelectedMessageId(message.id)}
-            >
-              <small>{message.sender_name} · #{message.external_id}</small>
-              <span>{message.text || '∅'}</span>
-            </button>
-          ))}
+          {messages.map((message) => {
+            const guessCount = guessesByMsgId.get(message.id) ?? 0
+            return (
+              <button
+                className={message.id === effectiveMessageId ? 'selected' : ''}
+                key={message.id}
+                type="button"
+                onClick={() => setSelectedMessageId(message.id)}
+              >
+                <small className="hx-ling-msg-meta">
+                  <span>
+                    {message.sender_name}, № {message.external_id}
+                  </span>
+                  {guessCount > 0 ? (
+                    <b className="hx-ling-guess-badge">догадок: {guessCount}</b>
+                  ) : null}
+                </small>
+                <span>{message.text || '∅'}</span>
+              </button>
+            )
+          })}
         </aside>
         <section className="linguistic-analysis-pane">
           {features?.tokens ? (
@@ -274,6 +302,69 @@ export function LinguisticWorkbench({
               <code>revision {analysis.revision_id}</code>
             </article>
           )}
+
+          {validSummary ? (
+            <section className="hx-fig hx-ling-archive" aria-label="Сводка разбора по всему архиву">
+              <header className="hx-fig-head">
+                <h3>
+                  По всему снимку:{' '}
+                  {validSummary.totals.guessed_count > 0
+                    ? `${validSummary.totals.guessed_count} слов по догадке из ${validSummary.totals.total_words.toLocaleString('ru-RU')}`
+                    : `все ${validSummary.totals.dict_count.toLocaleString('ru-RU')} слов из словаря`}
+                </h3>
+                <p className="hx-fig-sub">
+                  В словаре: {validSummary.totals.dict_count.toLocaleString('ru-RU')} · По догадке:{' '}
+                  {validSummary.totals.guessed_count.toLocaleString('ru-RU')} · Не разобрано:{' '}
+                  {validSummary.totals.unparsed_count.toLocaleString('ru-RU')} · Прочитано неверно:
+                  неизвестно (нужна ручная проверка).
+                </p>
+              </header>
+
+              {validSummary.guesses.length > 0 ? (
+                <div className="hx-guess-table-wrap">
+                  <table className="hx-guess-table">
+                    <thead>
+                      <tr>
+                        <th>Слово</th>
+                        <th>Начальная форма (догадка)</th>
+                        <th>Часть речи</th>
+                        <th>Встречается</th>
+                        <th>Реплики</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {validSummary.guesses.slice(0, 20).map((g) => (
+                        <tr key={`${g.surface}-${g.lemma}-${g.upos}`}>
+                          <td>
+                            <b>{g.surface}</b>
+                          </td>
+                          <td>{g.lemma}</td>
+                          <td>
+                            <code>{g.upos}</code>
+                          </td>
+                          <td className="hx-num">{g.count}</td>
+                          <td>
+                            <span className="hx-guess-refs">
+                              {g.message_ids.slice(0, 6).map((mid, idx) => (
+                                <button
+                                  key={mid}
+                                  type="button"
+                                  className="hx-guess-ref-btn"
+                                  onClick={() => setSelectedMessageId(mid)}
+                                >
+                                  № {g.external_ids[idx] || idx + 1}
+                                </button>
+                              ))}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
 
           {routing ? (
             <section className="linguistic-panel">

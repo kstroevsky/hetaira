@@ -29,6 +29,7 @@ import type {
   ImportPlatform,
   ImportResult,
   LinguisticAnalysis,
+  LinguisticCorpusSummary,
   LocalSemanticSearchResponse,
   MergeImportResult,
   ParticipantAccountLinkCreatePayload,
@@ -827,6 +828,12 @@ export function fetchMessageLinguistics(
   messageId: string,
 ): Promise<LinguisticAnalysis> {
   return request(`/api/corpora/${corpusId}/messages/${messageId}/linguistics`)
+}
+
+export function fetchCorpusLinguisticsSummary(
+  corpusId: string,
+): Promise<LinguisticCorpusSummary> {
+  return request(`/api/corpora/${corpusId}/linguistics/summary`)
 }
 
 export function createReasoningRun(corpusId: string): Promise<ConversationGraphRun> {

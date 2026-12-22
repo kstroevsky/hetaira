@@ -4536,3 +4536,38 @@ export type ThreadSuggestionsResponse = {
   requires_human_confirmation: boolean
   suggestions: ThreadSuggestion[]
 }
+
+
+export type LinguisticCorpusSummaryMessage = {
+  message_id: string
+  external_id: string
+  word_count: number
+  dict_count: number
+  guessed_count: number
+  unparsed_count: number
+}
+
+export type LinguisticCorpusSummaryGuess = {
+  surface: string
+  lemma: string
+  upos: string
+  methods: string[]
+  count: number
+  message_ids: string[]
+  external_ids: string[]
+}
+
+export type LinguisticCorpusSummary = {
+  corpus_id: string
+  snapshot_id: string
+  run_id: string
+  totals: {
+    messages_analyzed: number
+    total_words: number
+    dict_count: number
+    guessed_count: number
+    unparsed_count: number
+  }
+  messages: LinguisticCorpusSummaryMessage[]
+  guesses: LinguisticCorpusSummaryGuess[]
+}

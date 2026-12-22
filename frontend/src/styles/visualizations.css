@@ -1789,3 +1789,66 @@
     gap: 6px;
   }
 }
+
+
+/* Archive-wide Linguistics Summary & Inline Guess Badges */
+.hx-ling-msg-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.hx-ling-guess-badge {
+  color: var(--accent-2);
+  font-weight: 600;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.hx-guess-table-wrap {
+  overflow-x: auto;
+}
+
+.hx-guess-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.hx-guess-table th,
+.hx-guess-table td {
+  padding: 7px 10px 7px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: baseline;
+}
+
+.hx-guess-table th {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.hx-guess-refs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.hx-guess-ref-btn {
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--accent-2);
+  padding: 1px 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.hx-guess-ref-btn:hover {
+  background: var(--wash);
+  border-color: var(--accent);
+}

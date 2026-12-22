@@ -1405,6 +1405,18 @@ def get_message_linguistics(
         raise HTTPException(404, str(error)) from error
 
 
+@router.get("/corpora/{corpus_id}/linguistics/summary")
+def get_corpus_linguistics_summary(
+    corpus_id: str,
+    run_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return LinguisticAnalysisService(session).corpus_summary(corpus_id, run_id=run_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+
+
 @router.post("/corpora/{corpus_id}/reasoning-runs", status_code=201)
 def create_reasoning_run(
     corpus_id: str,
