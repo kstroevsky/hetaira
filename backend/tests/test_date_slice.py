@@ -154,3 +154,30 @@ def test_date_slice_preview_and_create_preserves_provenance_and_caps(
             date_from="2025-02-01",
             date_to_exclusive="2025-03-01",
         )
+
+    # Enriched corpus stats, rename, and safe deletion lifecycle
+    corpora_list = client.get("/api/corpora").json()
+    by_id = {row["id"]: row for row in corpora_list}
+    assert by_id[corpus.id]["is_date_slice"] is False
+    assert by_id[corpus.id]["message_count"] == 4
+    assert by_id[created["corpus_id"]]["is_date_slice"] is True
+    assert by_id[created["corpus_id"]]["message_count"] == 2
+
+    renamed = client.patch(
+        f"/api/corpora/{created['corpus_id']}",
+        json={"name": "Февраль · рабочий срез"},
+    )
+    assert renamed.status_code == 200
+    assert renamed.json()["name"] == "Февраль · рабочий срез"
+
+    refused = client.delete(f"/api/corpora/{corpus.id}")
+    assert refused.status_code == 422
+
+    deleted = client.delete(f"/api/corpora/{created['corpus_id']}")
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted_corpus_id"] == created["corpus_id"]
+    assert deleted.json()["is_date_slice"] is True
+
+    remaining = client.get("/api/corpora").json()
+    assert [row["id"] for row in remaining] == [corpus.id]
+    assert remaining[0]["message_count"] == 4

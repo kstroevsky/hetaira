@@ -6,6 +6,10 @@ export type Corpus = {
   privacy_policy: string
   is_validated_language: boolean
   created_at: string
+  message_count?: number
+  min_sent_at?: string | null
+  max_sent_at?: string | null
+  is_date_slice?: boolean
 }
 
 export type CorpusSnapshotSummary = {

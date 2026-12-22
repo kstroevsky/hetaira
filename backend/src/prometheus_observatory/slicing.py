@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unicodedata
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from .availability import utc
 from .config import get_settings
+from .database import Base
 from .models import (
     Conversation,
     ConversationSession,
@@ -460,4 +462,168 @@ class CorpusSliceService:
             "source_snapshot_id": source_snapshot.id,
             "date_from": preview["date_from"],
             "date_to_exclusive": preview["date_to_exclusive"],
+        }
+
+    # ------------------------------------------------------------------
+    # Corpus & date-slice lifecycle metadata, rename, and safe deletion
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _is_slice_corpus(corpus: Corpus, latest_label: str | None) -> bool:
+        return corpus.source_type == "date_slice" or bool(
+            latest_label and latest_label.startswith(("date-slice", "Срез "))
+        )
+
+    def list_corpora_with_stats(self) -> list[dict[str, Any]]:
+        corpora = list(self.session.scalars(select(Corpus).order_by(Corpus.created_at)))
+        if not corpora:
+            return []
+        corpus_ids = [c.id for c in corpora]
+
+        snap_rows = self.session.execute(
+            select(
+                CorpusSnapshot.corpus_id,
+                CorpusSnapshot.message_count,
+                CorpusSnapshot.label,
+                CorpusSnapshot.created_at,
+                CorpusSnapshot.id,
+            )
+            .where(CorpusSnapshot.corpus_id.in_(corpus_ids))
+            .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+        ).all()
+        latest_snap: dict[str, tuple[int, str | None]] = {}
+        for cid, mcount, label, _created, _sid in snap_rows:
+            if cid not in latest_snap:
+                latest_snap[cid] = (int(mcount or 0), label)
+
+        msg_stats_rows = self.session.execute(
+            select(
+                Conversation.corpus_id,
+                func.count(Message.id),
+                func.min(Message.sent_at),
+                func.max(Message.sent_at),
+            )
+            .join(Message, Message.conversation_id == Conversation.id)
+            .where(Conversation.corpus_id.in_(corpus_ids))
+            .group_by(Conversation.corpus_id)
+        ).all()
+        msg_stats: dict[str, tuple[int, datetime | None, datetime | None]] = {
+            str(cid): (int(cnt or 0), min_dt, max_dt)
+            for cid, cnt, min_dt, max_dt in msg_stats_rows
+        }
+
+        items: list[dict[str, Any]] = []
+        for corpus in corpora:
+            snap_count, snap_label = latest_snap.get(corpus.id, (0, None))
+            m_count, min_dt, max_dt = msg_stats.get(corpus.id, (0, None, None))
+            items.append(
+                {
+                    "id": corpus.id,
+                    "name": corpus.name,
+                    "language": corpus.language,
+                    "source_type": corpus.source_type,
+                    "privacy_policy": corpus.privacy_policy,
+                    "is_validated_language": corpus.is_validated_language,
+                    "created_at": corpus.created_at,
+                    "message_count": snap_count if snap_count > 0 else m_count,
+                    "min_sent_at": min_dt,
+                    "max_sent_at": max_dt,
+                    "is_date_slice": self._is_slice_corpus(corpus, snap_label),
+                }
+            )
+        return items
+
+    def rename_corpus(self, corpus_id: str, name: str) -> dict[str, Any]:
+        corpus = self.session.get(Corpus, corpus_id)
+        if corpus is None:
+            raise LookupError("corpus not found")
+        clean_name = unicodedata.normalize("NFC", name).strip()
+        if not clean_name or len(clean_name) > 240:
+            raise ValueError("Название корпуса должно быть от 1 до 240 символов.")
+        corpus.name = clean_name
+        self.session.commit()
+        for item in self.list_corpora_with_stats():
+            if item["id"] == corpus_id:
+                return item
+        raise LookupError("corpus not found")
+
+    def delete_corpus(self, corpus_id: str, *, confirm: bool = False) -> dict[str, Any]:
+        corpus = self.session.get(Corpus, corpus_id)
+        if corpus is None:
+            raise LookupError("corpus not found")
+
+        latest_label = self.session.scalar(
+            select(CorpusSnapshot.label)
+            .where(CorpusSnapshot.corpus_id == corpus_id)
+            .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+            .limit(1)
+        )
+        is_slice = self._is_slice_corpus(corpus, latest_label)
+        if not is_slice and not confirm:
+            raise ValueError(
+                "Удаление основного корпуса требует явного подтверждения (confirm=true)."
+            )
+
+        deleted_name = corpus.name
+        global_tables = frozenset(
+            {
+                "codebook_artifacts",
+                "codebook_releases",
+                "measurement_definitions",
+                "execution_environment_manifests",
+                "immutable_payload_chunks",
+                "source_artifacts",
+            }
+        )
+
+        ids_by_table: dict[str, set[str]] = {"corpora": {corpus_id}}
+        sorted_tables = list(Base.metadata.sorted_tables)
+        for tbl in sorted_tables:
+            if tbl.name == "corpora" or tbl.name in global_tables:
+                continue
+            if "id" not in tbl.c:
+                continue
+            matched_ids: set[str] = set()
+            for fk in tbl.foreign_keys:
+                parent_name = fk.column.table.name
+                if parent_name == tbl.name:
+                    continue
+                parent_ids = ids_by_table.get(parent_name)
+                if not parent_ids:
+                    continue
+                fk_col = fk.parent
+                parent_list = list(parent_ids)
+                for idx in range(0, len(parent_list), 500):
+                    chunk = parent_list[idx : idx + 500]
+                    rows = self.session.scalars(
+                        select(tbl.c.id).where(fk_col.in_(chunk))
+                    ).all()
+                    matched_ids.update(str(r) for r in rows if r is not None)
+            if matched_ids:
+                ids_by_table[tbl.name] = matched_ids
+
+        for tbl in reversed(sorted_tables):
+            row_ids = ids_by_table.get(tbl.name)
+            if not row_ids:
+                continue
+            self_fk_cols = [
+                fk.parent for fk in tbl.foreign_keys if fk.column.table.name == tbl.name
+            ]
+            id_list = list(row_ids)
+            if self_fk_cols:
+                null_values = {col.name: None for col in self_fk_cols}
+                for idx in range(0, len(id_list), 500):
+                    chunk = id_list[idx : idx + 500]
+                    self.session.execute(
+                        tbl.update().where(tbl.c.id.in_(chunk)).values(**null_values)
+                    )
+            for idx in range(0, len(id_list), 500):
+                chunk = id_list[idx : idx + 500]
+                self.session.execute(tbl.delete().where(tbl.c.id.in_(chunk)))
+
+        self.session.commit()
+        return {
+            "deleted_corpus_id": corpus_id,
+            "deleted_name": deleted_name,
+            "is_date_slice": is_slice,
         }

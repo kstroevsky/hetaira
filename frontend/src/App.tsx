@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
   ArchiveSearchRestartError,
+  deleteCorpus,
   fetchArchiveSearchFacets,
   fetchContinuingThreads,
   fetchCorpora,
@@ -11,6 +12,7 @@ import {
   fetchScopedMicroscope,
   fetchScopedSource,
   fetchWorkspace,
+  renameCorpus,
   searchArchive,
   uploadExport,
   uploadMergedExports,
@@ -1522,6 +1524,18 @@ function AppWorkspace() {
           }}
           searching={searchLoading}
           onImport={() => setImportOpen(true)}
+          onRenameCorpus={async (id, name) => {
+            await renameCorpus(id, name)
+            await queryClient.invalidateQueries({ queryKey: ['workspace'] })
+            await queryClient.invalidateQueries({ queryKey: ['corpora'] })
+          }}
+          onDeleteCorpus={async (id, confirm) => {
+            await deleteCorpus(id, confirm)
+            const fallback = (corporaQuery.data ?? []).find((c) => c.id !== id)
+            setRequestedCorpusId(fallback?.id ?? '')
+            await queryClient.invalidateQueries({ queryKey: ['workspace'] })
+            await queryClient.invalidateQueries({ queryKey: ['corpora'] })
+          }}
         />
         <div className="scope-strip-stack">
           {!corpus.is_validated_language ? (

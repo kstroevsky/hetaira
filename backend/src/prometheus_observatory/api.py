@@ -112,8 +112,10 @@ from .schemas import (
     CorpusDateSliceCreate,
     CorpusDateSlicePreviewRead,
     CorpusDateSliceRead,
+    CorpusDeleteRead,
     CorpusRead,
     CorpusSnapshotRead,
+    CorpusUpdate,
     DependencyInvalidationCreate,
     DomainAnalysisRunSummaryRead,
     EpisodeGoalCreate,
@@ -974,8 +976,8 @@ def get_risk_sets(
 
 
 @router.get("/corpora", response_model=list[CorpusRead])
-def list_corpora(session: Session = Depends(get_session)) -> list[Corpus]:
-    return list(session.scalars(select(Corpus).order_by(Corpus.created_at)))
+def list_corpora(session: Session = Depends(get_session)) -> list[CorpusRead]:
+    return [CorpusRead(**item) for item in CorpusSliceService(session).list_corpora_with_stats()]
 
 
 @router.post("/corpora", response_model=CorpusRead, status_code=201)
@@ -984,6 +986,36 @@ def create_corpus(payload: CorpusCreate, session: Session = Depends(get_session)
     session.add(corpus)
     session.commit()
     return corpus
+
+
+@router.patch("/corpora/{corpus_id}", response_model=CorpusRead)
+def rename_corpus(
+    corpus_id: str,
+    payload: CorpusUpdate,
+    session: Session = Depends(get_session),
+) -> CorpusRead:
+    try:
+        return CorpusRead(**CorpusSliceService(session).rename_corpus(corpus_id, payload.name))
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.delete("/corpora/{corpus_id}", response_model=CorpusDeleteRead)
+def delete_corpus(
+    corpus_id: str,
+    confirm: bool = False,
+    session: Session = Depends(get_session),
+) -> CorpusDeleteRead:
+    try:
+        return CorpusDeleteRead(
+            **CorpusSliceService(session).delete_corpus(corpus_id, confirm=confirm)
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("/corpora/{corpus_id}/snapshots", response_model=list[CorpusSnapshotRead])

@@ -677,6 +677,20 @@ class CorpusRead(ORMModel):
     privacy_policy: str
     is_validated_language: bool
     created_at: datetime
+    message_count: int = 0
+    min_sent_at: datetime | None = None
+    max_sent_at: datetime | None = None
+    is_date_slice: bool = False
+
+
+class CorpusUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=240)
+
+
+class CorpusDeleteRead(BaseModel):
+    deleted_corpus_id: str
+    deleted_name: str
+    is_date_slice: bool
 
 
 class CorpusSnapshotRead(BaseModel):

@@ -4449,6 +4449,87 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   border: 1px solid #bbf7d0;
   font-size: 12px;
 }
+.corpus-selector-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.corpus-manage-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  width: 310px;
+  padding: 12px;
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid var(--slate-200);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
+  display: grid;
+  gap: 10px;
+}
+.corpus-manage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.corpus-manage-rename {
+  display: flex;
+  gap: 6px;
+}
+.corpus-manage-rename input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--slate-300);
+  border-radius: 5px;
+  font-size: 12px;
+}
+.corpus-manage-delete {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--slate-100);
+}
+.corpus-delete-confirm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--slate-600);
+}
+.danger-small {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 5px;
+  border: 1px solid #fca5a5;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.danger-small:hover:not(:disabled) {
+  background: #fee2e2;
+}
+.danger-small:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.atlas-alignment-cta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
 @media (max-width: 1250px) {
   .sidebar-section-label {
     font-size: 0;

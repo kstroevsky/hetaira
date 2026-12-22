@@ -1,5 +1,5 @@
-import { Filter, Search, ShieldCheck, Upload, X } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { Filter, Pencil, Search, ShieldCheck, Trash2, Upload, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 
 import type { Corpus } from '../api/types'
 
@@ -16,6 +16,21 @@ type TopbarProps = {
   onToggleFilters: () => void
   searching?: boolean
   onImport: () => void
+  onRenameCorpus?: (id: string, name: string) => Promise<void>
+  onDeleteCorpus?: (id: string, confirm: boolean) => Promise<void>
+}
+
+function formatCorpusOption(corpus: Corpus): string {
+  const prefix = corpus.is_date_slice ? '[Срез] ' : ''
+  const countPart =
+    typeof corpus.message_count === 'number' && corpus.message_count > 0
+      ? ` · ${corpus.message_count.toLocaleString('ru-RU')} сообщ.`
+      : ''
+  const rangePart =
+    corpus.min_sent_at && corpus.max_sent_at
+      ? ` (${corpus.min_sent_at.slice(0, 7)}..${corpus.max_sent_at.slice(0, 7)})`
+      : ''
+  return `${prefix}${corpus.name}${countPart}${rangePart}`
 }
 
 export function Topbar({
@@ -31,8 +46,18 @@ export function Topbar({
   onToggleFilters,
   searching = false,
   onImport,
+  onRenameCorpus,
+  onDeleteCorpus,
 }: TopbarProps) {
   const inputRef = useRef<HTMLInputElement>(null)
+  const [manageOpen, setManageOpen] = useState(false)
+  const [renameDraft, setRenameDraft] = useState('')
+  const [confirmPrimaryDelete, setConfirmPrimaryDelete] = useState(false)
+  const [manageBusy, setManageBusy] = useState(false)
+  const [manageError, setManageError] = useState<string | null>(null)
+
+  const activeCorpus = corpora.find((c) => c.id === corpusId) ?? null
+  const canManage = Boolean(activeCorpus && (onRenameCorpus || onDeleteCorpus))
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -46,18 +71,142 @@ export function Topbar({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [])
 
+  const openManage = () => {
+    if (!activeCorpus) return
+    setRenameDraft(activeCorpus.name)
+    setConfirmPrimaryDelete(false)
+    setManageError(null)
+    setManageOpen((prev) => !prev)
+  }
+
   return (
     <header className="topbar">
-      <label className="corpus-selector">
-        <span className="sr-only">Корпус</span>
-        <select value={corpusId} onChange={(event) => onCorpusChange(event.target.value)}>
-          {corpora.map((corpus) => (
-            <option value={corpus.id} key={corpus.id}>
-              {corpus.name}
-            </option>
-          ))}
-        </select>
-      </label>
+      <div className="corpus-selector-wrap">
+        <label className="corpus-selector">
+          <span className="sr-only">Корпус</span>
+          <select
+            value={corpusId}
+            onChange={(event) => {
+              setManageOpen(false)
+              onCorpusChange(event.target.value)
+            }}
+          >
+            {corpora.map((corpus) => (
+              <option value={corpus.id} key={corpus.id}>
+                {formatCorpusOption(corpus)}
+              </option>
+            ))}
+          </select>
+        </label>
+        {canManage ? (
+          <button
+            type="button"
+            className={manageOpen ? 'icon-button active' : 'icon-button'}
+            aria-label="Управление корпусом"
+            title="Переименовать или удалить срез / корпус"
+            onClick={openManage}
+          >
+            <Pencil aria-hidden="true" size={14} />
+          </button>
+        ) : null}
+        {manageOpen && activeCorpus ? (
+          <div className="corpus-manage-popover" role="dialog" aria-label="Управление корпусом">
+            <div className="corpus-manage-head">
+              <strong>
+                {activeCorpus.is_date_slice ? 'Управление срезом' : 'Управление корпусом'}
+              </strong>
+              <button
+                type="button"
+                className="plain-icon"
+                aria-label="Закрыть управление корпусом"
+                onClick={() => setManageOpen(false)}
+              >
+                <X aria-hidden="true" size={14} />
+              </button>
+            </div>
+            {onRenameCorpus ? (
+              <form
+                className="corpus-manage-rename"
+                onSubmit={async (e) => {
+                  e.preventDefault()
+                  const trimmed = renameDraft.trim()
+                  if (!trimmed) return
+                  setManageBusy(true)
+                  setManageError(null)
+                  try {
+                    await onRenameCorpus(activeCorpus.id, trimmed)
+                    setManageOpen(false)
+                  } catch (err) {
+                    setManageError(err instanceof Error ? err.message : String(err))
+                  } finally {
+                    setManageBusy(false)
+                  }
+                }}
+              >
+                <input
+                  type="text"
+                  aria-label="Новое название корпуса"
+                  value={renameDraft}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  disabled={manageBusy}
+                />
+                <button
+                  type="submit"
+                  className="secondary-small"
+                  disabled={manageBusy || !renameDraft.trim()}
+                >
+                  Сохранить
+                </button>
+              </form>
+            ) : null}
+            {onDeleteCorpus && corpora.length > 1 ? (
+              <div className="corpus-manage-delete">
+                {!activeCorpus.is_date_slice ? (
+                  <label className="corpus-delete-confirm">
+                    <input
+                      type="checkbox"
+                      checked={confirmPrimaryDelete}
+                      onChange={(e) => setConfirmPrimaryDelete(e.target.checked)}
+                      disabled={manageBusy}
+                    />
+                    <span>Подтвердить удаление основного корпуса</span>
+                  </label>
+                ) : null}
+                <button
+                  type="button"
+                  className="danger-small"
+                  disabled={
+                    manageBusy || (!activeCorpus.is_date_slice && !confirmPrimaryDelete)
+                  }
+                  onClick={async () => {
+                    setManageBusy(true)
+                    setManageError(null)
+                    try {
+                      await onDeleteCorpus(
+                        activeCorpus.id,
+                        activeCorpus.is_date_slice ? false : confirmPrimaryDelete,
+                      )
+                      setManageOpen(false)
+                    } catch (err) {
+                      setManageError(err instanceof Error ? err.message : String(err))
+                    } finally {
+                      setManageBusy(false)
+                    }
+                  }}
+                >
+                  <Trash2 aria-hidden="true" size={12} />{' '}
+                  {activeCorpus.is_date_slice ? 'Удалить срез' : 'Удалить корпус'}
+                </button>
+              </div>
+            ) : null}
+            {manageError ? (
+              <p className="date-slice-error" role="alert">
+                {manageError}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
       <form
         className="search-field"
         role="search"

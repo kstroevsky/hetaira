@@ -98,6 +98,24 @@ export function fetchCorpora(): Promise<Corpus[]> {
   return request('/api/corpora')
 }
 
+export function renameCorpus(corpusId: string, name: string): Promise<Corpus> {
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  })
+}
+
+export function deleteCorpus(
+  corpusId: string,
+  confirm = false,
+): Promise<{ deleted_corpus_id: string; deleted_name: string; is_date_slice: boolean }> {
+  const suffix = confirm ? '?confirm=true' : ''
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}${suffix}`, {
+    method: 'DELETE',
+  })
+}
+
 export async function fetchCorpusSnapshots(
   corpusId: string,
   signal?: AbortSignal,
