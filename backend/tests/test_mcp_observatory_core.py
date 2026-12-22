@@ -1563,8 +1563,7 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             )
             assert rep_sp.passed is True, (ok_special_name, rep_sp.issues)
 
-        # R21-1: underscore & intraword-asterisk display names MUST remain matched in BOTH
-        # composite claims and quote owner-lead checks!
+        # R21-1, R22-1 & R22-2: underscore/asterisk/Latin display names & intraword emphasis!
         for pid_u, dname_u in (
             ("p_u1", "ivan_petrov"),
             ("p_u2", "anna_k"),
@@ -1573,6 +1572,14 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             ("p_u5", "Мария_К"),
             ("p_u6", "Sam*K"),
             ("p_u7", "Пётр_Семёнов"),
+            ("p_u8", "Kate"),
+            ("p_u9", "John Smith"),
+            ("p_u10", "Kate__M"),
+            ("p_u11", "foo__bar"),
+            ("p_u12", "Sam**K"),
+            ("p_u13", "Ян_"),
+            ("p_u14", "_Li"),
+            ("p_u15", "*Ed*"),
         ):
             state.bind_participant(corpus_id=corpus_id, participant_id=pid_u, display_name=dname_u)
         for bad_u_draft in (
@@ -1583,6 +1590,14 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
             "Мария_К токсичен.",
             "Sam*K токсичен.",
             "Пётр_Семёнов токсичен.",
+            "Kate__M токсичен.",
+            "foo__bar токсичен.",
+            "Sam**K токсичен.",
+            "Ян_ токсичен.",
+            "_Li токсичен.",
+            "*Ed* токсичен.",
+            "Дима агрессив*ен*.",
+            "Дима токсич**ен**.",
             (
                 "«Мы обсуждали калибровку выборки и протоколы.» "
                 "— это слова Пётр_Семёнова, с чем согласна Анна."
@@ -1591,9 +1606,23 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
                 "«Мы обсуждали калибровку выборки и протоколы.»\n"
                 "— это слова Пётр_Семёнова, с чем согласна Анна."
             ),
+            "«Мы обсуждали калибровку выборки и протоколы.» — это слова Kate, а не Анны.",
+            (
+                "Анна написала: «Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова ivan_petrov."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.»\n"
+                "— слова John Smith, с чем согласна Анна."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "(слова Sam*K, с чем согласна Анна)."
+            ),
+            "«Мы обсуждали калибровку выборки и протоколы.» — это слова Марии_К, а не Анны.",
         ):
             rep_u = verify_draft_against_skeleton(bad_u_draft, r3_skeleton, state, session=None)
-            assert rep_u.passed is False, f"Expected R21-1 FAIL for: {bad_u_draft}"
+            assert rep_u.passed is False, f"Expected R21/R22 FAIL for: {bad_u_draft}"
 
         # R5-1 & R5-2: exact month forms, relative year qualifiers, counted/ordinal sub-periods
         a5_min = datetime(2022, 1, 1, 0, 0, tzinfo=UTC)
