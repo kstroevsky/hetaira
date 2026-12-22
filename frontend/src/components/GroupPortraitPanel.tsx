@@ -368,8 +368,9 @@ export function GroupPortraitPanel({
 
                         <div className="hx-kit3-col">
                           <div className="hx-kit3-q">
-                            А если все {bounds?.decisive_unresolved_count ?? 0} неизвестных сложатся
-                            хуже всего?
+                            {bounds?.decisive_unresolved_count === 1
+                              ? 'А если единственный неизвестный ответ сложится хуже всего?'
+                              : `А если неизвестные ответы, их ${bounds?.decisive_unresolved_count ?? 0}, сложатся хуже всего?`}
                           </div>
                           <div className="hx-kit3-a">
                             {!bounds
