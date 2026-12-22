@@ -278,7 +278,7 @@ _ALLOWED_TOPICAL_OBJ_RE = re.compile(
     r"(?:\s+участников|\s+(?:за|к|о|об|против|по)\s+[а-яё-]+)?|"
     r"(?:(?:два|две|три|четыре|несколько|обе|оба|разные|эти)\s+)?"
     r"(?:мер(?:а|у|ы|ам)?|сценари(?:й|я|и|ев)|реформ(?:а|у|ы)?|изменени(?:е|я|й)|"
-    r"стран(?:а|у|ы)?|удобрени(?:е|я|й)|закон(?:а|ы|ов)?|политик(?:а|у|и)|"
+    r"стран(?:а|у|ы)?|удобрени(?:е|я|й)|закон(?:а|ы|ов)?|политик(?:у|и)|"
     r"фактор(?:а|ы|ов)?|вариант(?:а|ы|ов)?|решени(?:е|я|й)|стратеги(?:я|ю|и|й)|"
     r"программ(?:а|у|ы)?|проекты?|технологи(?:я|ю|и|й)|метод(?:а|ы|ов)?|способ(?:а|ы|ов)?)"
     r")$",
@@ -558,12 +558,22 @@ def _obj_span_is_non_person_topic(head_word: str, obj_span: str) -> bool:
     low = cleaned.casefold()
     if head_word.casefold().startswith("топ") and "участник" in low:
         return False
-    # Check any preposition tail ("аргументы за <X>") for person/community/proper-name tokens
-    # while allowing the exact trailing "участников" on discourse nouns under оцени/сравни.
+    # Check any preposition tail ("аргументы за <X>") for person/community/proper-name
+    # or animate noun tokens ("за друга", "о сотруднике"), while allowing the exact trailing
+    # "участников" on discourse nouns under оцени/сравни (R18-1 + R19-4!).
     tail_check = re.sub(r"\s+участников$", "", cleaned, flags=re.I | re.U)
     if _COMPLEMENT_PERSON_OR_COMMUNITY_RE.search(tail_check):
         return False
-    return not _complement_contains_person_name(tail_check)
+    if _complement_contains_person_name(tail_check):
+        return False
+    m_prep_tail = re.search(
+        r"\s+(?:за|к|о|об|против|по)\s+([А-ЯЁа-яё-]+)$", tail_check, re.I | re.U
+    )
+    if m_prep_tail:
+        p_tail = _get_profiles_morph().parse(m_prep_tail.group(1).casefold())
+        if p_tail and "anim" in p_tail[0].tag:
+            return False
+    return True
 
 
 def _clause_complement_is_topical(metric_word: str, tail: str) -> bool:
