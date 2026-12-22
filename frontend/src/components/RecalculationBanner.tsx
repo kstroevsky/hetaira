@@ -58,7 +58,7 @@ export function RecalculationBanner({ corpusId, snapshotId }: RecalculationBanne
       void queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['relationship-pairs', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['relationship-pair', corpusId] })
+      void queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['conversation-graph', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['linguistic-analysis', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['reasoning-graph', corpusId] })

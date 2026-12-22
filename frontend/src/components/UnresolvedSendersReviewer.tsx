@@ -194,7 +194,7 @@ export function UnresolvedSendersReviewer({
     void queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] })
     void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
     void queryClient.invalidateQueries({ queryKey: ['relationship-pairs', corpusId] })
-    void queryClient.invalidateQueries({ queryKey: ['relationship-pair', corpusId] })
+    void queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] })
     void queryClient.invalidateQueries({ queryKey: ['live-claims', corpusId] })
     void queryClient.invalidateQueries({ queryKey: ['workspace'] })
     void queryClient.invalidateQueries({ queryKey: ['observatory', corpusId] })

@@ -203,7 +203,7 @@ export function ConversationGraphWorkbench({
     onSuccess: (created) => {
       setActiveRunId(created.id)
       void refresh()
-      void client.invalidateQueries({ queryKey: ['relationship-pair', corpusId] })
+      void client.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] })
       void client.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
     },
   })
