@@ -657,7 +657,7 @@ class ObservatoryToolbox:
                 assert alias is not None
                 if alias.startswith("@H"):
                     hb = self.state.get_handle(alias)
-                    if hb is not None and hb.label.startswith("decisive_stratum:"):
+                    if hb is not None and hb.metadata.get("kind") == "ambiguous_stratum":
                         return self.read_and_check(action="triage_ambiguous", target=alias)
                     return self.read_and_check(action="switch_unit", target=alias)
                 return self.read_and_check(action="read_context", target=alias)
@@ -847,6 +847,11 @@ class ObservatoryToolbox:
             if th.title and len(th.title.strip()) >= 2:
                 extra_untrusted.add(th.title.strip())
                 extra_untrusted.add(sanitize_inline_label(th.title, max_chars=50))
+        for h in self.state.list_handles():
+            if h.summary and len(h.summary.strip()) >= 2:
+                extra_untrusted.add(h.summary.strip())
+                extra_untrusted.add(sanitize_inline_label(h.summary, max_chars=60))
+                extra_untrusted.add(sanitize_inline_label(h.summary, max_chars=50))
         skeleton.untrusted_strings = extra_untrusted
 
         trusted: set[str] = set(skeleton.trusted_numeric_values or set())
@@ -2363,6 +2368,10 @@ class ObservatoryToolbox:
                 epistemic_level="L2_MEASUREMENT",
                 causal_status="descriptive",
                 facts=facts,
+                untrusted_strings={
+                    units["summary"],
+                    sanitize_inline_label(units["summary"], max_chars=60),
+                },
                 limitations=[
                     "Неразрешённые отправители учтены отдельно и не входят в число участников."
                 ],

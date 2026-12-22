@@ -364,7 +364,18 @@ class ObservatoryMCPServer:
         try:
             resp = self.handle_message(decoded)
         except Exception as exc:  # Defensive final barrier so one bad message never kills stdio
-            resp = self._error_response(None, -32603, f"Internal error ({type(exc).__name__})")
+            fallback_id: Any = None
+            if isinstance(decoded, dict):
+                cand_id = decoded.get("id")
+                if (
+                    isinstance(cand_id, (int, str))
+                    and not isinstance(cand_id, bool)
+                    and not _has_lone_surrogate(cand_id)
+                ):
+                    fallback_id = cand_id
+            resp = self._error_response(
+                fallback_id, -32603, f"Internal error ({type(exc).__name__})"
+            )
         if resp is not None:
             self._safe_write_json(out_stream, resp)
 

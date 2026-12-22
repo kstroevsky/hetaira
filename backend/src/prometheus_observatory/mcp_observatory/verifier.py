@@ -82,17 +82,19 @@ _RUSSIAN_WORD_NUMBER_RE = re.compile(
     r"\b("
     r"(?:двадцат\w*|тридцат\w*|сорок\w*|пятьдесят\w*|шестьдесят\w*|"
     r"семьдесят\w*|восемьдесят\w*|девяност\w*)"
-    r"(?:\s+(?:один|одна|два|две|три|четыре|пять|шесть|семь|восемь|девять))?\s+процент\w*|"
-    r"(?:один|одна|два|две|три|четыре|пять|шесть|семь|восемь|девять|"
+    r"(?:\s+(?:один|одна|одного|два|две|двух|три|трёх|трех|четыре|четырёх|четырех|"
+    r"пять|пяти|шесть|шести|семь|семи|восемь|восьми|девять|девяти))?\s+процент\w*|"
+    r"(?:один|одна|одного|два|две|двух|три|трёх|трех|четыре|четырёх|четырех|"
+    r"пять|пяти|шесть|шести|семь|семи|восемь|восьми|девять|девяти|"
     r"десят\w*|одиннадцат\w*|двенадцат\w*|тринадцат\w*|четырнадцат\w*|"
     r"пятнадцат\w*|шестнадцат\w*|семнадцат\w*|восемнадцат\w*|девятнадцат\w*|"
-    r"сто|сотн\w*)\s+процент\w*|"
+    r"сто|ста|сотн\w*)\s+процент\w*|"
     r"вдвое|втрое|вчетверо|"
     r"в\s+(?:полтора|полторы|два\s+с\s+половиной|"
     r"два|три|четыре|пять|шесть|семь|восемь|девять|десять)\s+раз\w*|"
     r"кажд\w+\s+(?:втор\w+|трет\w+|четв[её]рт\w+|пят\w+)\s+"
     r"(?:вопрос\w*|сообщени\w*|реплик\w*|участник\w*|ответ\w*)|"
-    r"(?:половина|треть|четверть)\s+(?:сообщений|реплик|участников|ответов|вопросов)|"
+    r"(?:половин\w*|треть|четверть)\s+(?:сообщений|реплик|участников|ответов|вопросов)|"
     r"две\s+трети|три\s+четверти"
     r")\b",
     re.I | re.U,
@@ -103,7 +105,7 @@ _FORBIDDEN_OVERCLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "gated_composite_overclaim",
         re.compile(
             r"\b("
-            r"(?:сам\w+|наиболее|главн\w+)\s+(?:[а-яёa-z]+\s+и\s+)?"
+            r"(?:сам\w+|наиболее|главн\w+|более)\s+(?:[а-яёa-z]+\s+и\s+)?"
             r"(?:влиятельн\w*|токсичн\w*|токсик\w*|авторитет\w*|убедительн\w*|"
             r"убеждающ\w*|манипулятивн\w*)|"
             r"(?:влиятельнее|токсичнее|убедительнее|авторитетнее)\s+"
@@ -123,8 +125,9 @@ _FORBIDDEN_OVERCLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"это\s+доказывает,?\s+что\s+причина|причинно\s+вызвал\w*|"
             r"однозначно\s+стало\s+причиной|"
             r"вызвал\w*\s+(?:спад|рост|снижен\w*|конфликт|уход|падени\w*)|"
-            r"вызван\w*\s+(?:уходом|действи\w*|поведени\w*)|"
-            r"из-за\s+[а-яёa-z]+\s+.{0,40}\b(?:упал\w*|снизил\w*|вырос\w*|возрос\w*)|"
+            r"(?:вызван\w*|обусловлен\w*)\s+(?:уходом|действи\w*|поведени\w*)|"
+            r"из-за\s+(?:ухода\s+)?[а-яёa-z]+\s+.{0,45}\b"
+            r"(?:упал\w*|снизил\w*|вырос\w*|возрос\w*|стали\s+(?:меньше|реже|больше|чаще))|"
             r"(?:упал\w*|снизил\w*|вырос\w*|возрос\w*|спад\w*|падени\w*)\s+.{0,40}\b"
             r"из-за\s+[а-яёa-z]+|"
             r"стал[аои]?\s+причиной\s+(?:спада|роста|конфликта|ухода|снижения|падения)|"
@@ -154,10 +157,10 @@ _AMBIGUITY_ACK_RE = re.compile(
 # transitive `поднял\w*` (matches "подняла вопрос") (R3-6 fix!).
 _UPWARD_VERB_RE = re.compile(
     r"\b("
-    r"вырос\w*|возрос\w*|раст[её]т|рос|росла|росло|росли|"
+    r"вырос\w*|возрос\w*|раст[её]т|растут|рос|росла|росло|росли|"
     r"увеличи\w*|увеличени\w*|повыси\w*|повышени\w*|"
     r"поднял(?:ся|ась|ось|ись)|подскочи\w*|взлете\w*|прибави\w*|прирост\w*|"
-    r"стал[аои]?\s+(?:заметно\s+|существенно\s+|значительно\s+)?выше|"
+    r"стал[аои]?\s+(?:заметно\s+|существенно\s+|значительно\s+)?(?:выше|больше|чаще)|"
     r"rose|increased|grew|higher"
     r")\b",
     re.I | re.U,
@@ -166,17 +169,19 @@ _DOWNWARD_VERB_RE = re.compile(
     r"\b("
     r"снизи\w*|снижени\w*|упа\w*|падени\w*|уменьши\w*|уменьшени\w*|"
     r"сократи\w*|сокращени\w*|просел\w*|"
-    r"стал[аои]?\s+(?:заметно\s+|существенно\s+|значительно\s+)?ниже|"
+    r"стал[аои]?\s+(?:заметно\s+|существенно\s+|значительно\s+)?(?:ниже|меньше|реже)|"
     r"dropped|decreased|fell|lower"
     r")\b",
     re.I | re.U,
 )
 _DENIED_DOWNWARD_RE = re.compile(
-    r"\bне\s+(?:снизи\w*|упа\w*|уменьши\w*|сократи\w*|просел\w*)\b",
+    r"\b(?:не\s+(?:снизи\w*|упа\w*|уменьши\w*|сократи\w*|просел\w*)|"
+    r"(?:никакого|нет)\s+(?:снижени\w*|падени\w*|спада)(?:\s+не\s+было)?)\b",
     re.I | re.U,
 )
 _DENIED_UPWARD_RE = re.compile(
-    r"\bне\s+(?:вырос\w*|возрос\w*|увеличи\w*|повыси\w*|подскочи\w*)\b",
+    r"\b(?:не\s+(?:вырос\w*|возрос\w*|увеличи\w*|повыси\w*|подскочи\w*)|"
+    r"(?:никакого|нет)\s+(?:роста|увеличени\w*)(?:\s+не\s+было)?)\b",
     re.I | re.U,
 )
 _NEGATED_CLAUSE_RE = re.compile(
@@ -270,17 +275,29 @@ def _extract_numbers_from_text(
     return results
 
 
+_ANY_QUOTED_UNTRUSTED_RE = re.compile(
+    r"«[^»\n]*»|\"[^\"\n]*\"|“[^”\n]*”|„[^“”\"\n]*[“”\"]|‹[^›\n]*›|'[^'\n]*'"
+)
+
+
 def _strip_untrusted_text(
     text: str,
     skeleton: FactSkeleton,
     session_state: ObservatorySessionState,
 ) -> str:
-    """Remove quoted strings, user queries, and participant display names before numeric parsing."""
-    cleaned = _QUOTED_SPAN_RE.sub(" ", text or "")
+    """Remove ALL quoted strings (incl. short single quotes), queries, handle summaries,
+    and participant/thread labels before numeric or word-number whitelisting (R4-6!)."""
+    cleaned = _ANY_QUOTED_UNTRUSTED_RE.sub(" ", text or "")
     scrub_targets: set[str] = set(skeleton.untrusted_strings)
     for p in session_state.list_participants():
         if p.display_name and len(p.display_name.strip()) >= 2:
             scrub_targets.add(p.display_name.strip())
+    for th in session_state.list_threads():
+        if th.title and len(th.title.strip()) >= 2:
+            scrub_targets.add(th.title.strip())
+    for h in session_state.list_handles():
+        if h.summary and len(h.summary.strip()) >= 2:
+            scrub_targets.add(h.summary.strip())
     for t in sorted(scrub_targets, key=len, reverse=True):
         if t:
             cleaned = cleaned.replace(t, " ")
@@ -569,24 +586,49 @@ def verify_draft_against_skeleton(
         ]
         if matched_sources:
             verified_quote_spans.append((qm.start(), qm.end()))
-            # Check speaker attribution in the sentence surrounding this verbatim quote (R3-9!)
-            sent_start = max(
-                clean_draft.rfind("\n", 0, qm.start()),
-                clean_draft.rfind(".", 0, qm.start()),
-                clean_draft.rfind("!", 0, qm.start()),
-                clean_draft.rfind("?", 0, qm.start()),
+            # Find surrounding sentence window ignoring abbreviations ("т.е.", "т.д.", "г.")
+            # and crossing colon/dash line breaks ("Анна написала:\n«…»") (R4-7 fix!).
+            left_slice = clean_draft[: qm.start()]
+            # Mask common Russian single-letter/short abbreviations so their periods don't cut
+            left_masked = re.sub(
+                r"\b(?:т\.е\.|т\.д\.|т\.п\.|и\s+др\.|см\.|г\.|гг\.|п\.п\.|[а-яё]\.[а-яё]\.)",
+                lambda m: " " * len(m.group(0)),
+                left_slice,
+                flags=re.I | re.U,
             )
-            sent_end_candidates = [
+            # If the quote is introduced by ":" / "—" / "–" before a newline, bridge that newline
+            trimmed_left = left_masked.rstrip(" \t\r\n")
+            if trimmed_left and trimmed_left[-1] in (":", "—", "–"):
+                # Allow bridging the introducing newline immediately before the quote
+                bridge_pos = len(trimmed_left)
+                left_masked = (
+                    left_masked[:bridge_pos]
+                    + left_masked[bridge_pos:].replace("\n", " ").replace("\r", " ")
+                )
+            sent_start = max(
+                left_masked.rfind("\n"),
+                left_masked.rfind("."),
+                left_masked.rfind("!"),
+                left_masked.rfind("?"),
+            )
+            right_slice = clean_draft[qm.end() :]
+            right_masked = re.sub(
+                r"\b(?:т\.е\.|т\.д\.|т\.п\.|и\s+др\.|см\.|г\.|гг\.|п\.п\.|[а-яё]\.[а-яё]\.)",
+                lambda m: " " * len(m.group(0)),
+                right_slice,
+                flags=re.I | re.U,
+            )
+            right_cuts = [
                 pos
                 for pos in (
-                    clean_draft.find("\n", qm.end()),
-                    clean_draft.find(".", qm.end()),
-                    clean_draft.find("!", qm.end()),
-                    clean_draft.find("?", qm.end()),
+                    right_masked.find("\n"),
+                    right_masked.find("."),
+                    right_masked.find("!"),
+                    right_masked.find("?"),
                 )
                 if pos != -1
             ]
-            sent_end = min(sent_end_candidates) if sent_end_candidates else len(clean_draft)
+            sent_end = qm.end() + (min(right_cuts) if right_cuts else len(right_slice))
             surrounding = (
                 clean_draft[sent_start + 1 : qm.start()]
                 + " "
@@ -742,9 +784,11 @@ def verify_draft_against_skeleton(
                 )
             )
 
-    # 4b. Verify Russian word-form numbers/proportions outside verified quotes
+    # 4b. Verify Russian word-form numbers/proportions outside verified quotes against
+    #     SCRUBBED producer facts ONLY (never query strings or handle summaries — R4-6 fix!).
     producer_joined = " ".join(
-        [skeleton.verified_summary_rail, *skeleton.facts, *skeleton.limitations]
+        _strip_untrusted_text(txt, skeleton, session_state)
+        for txt in [skeleton.verified_summary_rail, *skeleton.facts, *skeleton.limitations]
     ).casefold()
     for wm in _RUSSIAN_WORD_NUMBER_RE.finditer(draft_unquoted):
         word_claim = wm.group(0).strip()

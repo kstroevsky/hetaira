@@ -991,5 +991,79 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
         for bad_time in ("два года назад", "первые два года 2021"):
             with pytest.raises(ValueError):
                 parse_russian_time_expr(bad_time, archive_min=a_min, archive_max=a_max)
+
+        # R4-1: both word orders & noun forms for gated composites, preserving R3-7 & over-block fix
+        for blocked_r4 in (
+            "оцени участников по токсичности",
+            "оцени участников по влиянию",
+            "оцени участников по убедительности",
+            "измерь участников по авторитету",
+            "посчитай для каждого участника влияние",
+            "оцени Диму по токсичности",
+            "выстави участникам оценку токсичности",
+            "оценки убедительности по участникам",
+            "кто победил по убеждению",
+        ):
+            assert check_epistemic_preflight(blocked_r4).blocked is True, blocked_r4
+        assert (
+            check_epistemic_preflight("Аргумент стал убедительнее после правки?").status
+            == "allowed"
+        )
+
+        # R4-3 & R4-4: month-scoped 'первая неделя', quarters/halves with year, and 'за <duration>'
+        tb_apr = parse_russian_time_expr(
+            "в первую неделю апреля", archive_min=a_min, archive_max=a_max
+        )
+        assert tb_apr.date_from == datetime(2025, 4, 1, 0, 0, tzinfo=UTC)
+        assert tb_apr.date_to_exclusive == datetime(2025, 4, 8, 0, 0, tzinfo=UTC)
+        tb_jan = parse_russian_time_expr(
+            "первая неделя января", archive_min=a_min, archive_max=a_max
+        )
+        assert tb_jan.date_from == datetime(2025, 1, 1, 0, 0, tzinfo=UTC)
+        tb_mar = parse_russian_time_expr(
+            "в первые дни марта", archive_min=a_min, archive_max=a_max
+        )
+        assert tb_mar.date_from == datetime(2025, 3, 1, 0, 0, tzinfo=UTC)
+        tb_q1 = parse_russian_time_expr("первый квартал 2024", archive_min=a_min, archive_max=a_max)
+        assert tb_q1.date_from == datetime(2024, 1, 1, 0, 0, tzinfo=UTC)
+        assert tb_q1.date_to_exclusive == datetime(2024, 4, 1, 0, 0, tzinfo=UTC)
+        tb_h1 = parse_russian_time_expr(
+            "в первой половине 2024", archive_min=a_min, archive_max=a_max
+        )
+        assert tb_h1.date_from == datetime(2024, 1, 1, 0, 0, tzinfo=UTC)
+        assert tb_h1.date_to_exclusive == datetime(2024, 7, 1, 0, 0, tzinfo=UTC)
+        tb_q4 = parse_russian_time_expr(
+            "последний квартал 2024", archive_min=a_min, archive_max=a_max
+        )
+        assert tb_q4.date_from == datetime(2024, 10, 1, 0, 0, tzinfo=UTC)
+        assert tb_q4.date_to_exclusive == datetime(2025, 1, 1, 0, 0, tzinfo=UTC)
+        for za_expr, exp_d in (
+            ("за две недели", 14),
+            ("за неделю", 7),
+            ("за месяц", 30),
+            ("за три месяца", 90),
+            ("за год", 365),
+            ("два года", 730),
+        ):
+            tb_z = parse_russian_time_expr(za_expr, archive_min=a_min, archive_max=a_max)
+            assert tb_z.date_from is not None
+            assert (a_max - tb_z.date_from).days == exp_d, za_expr
+
+        # R4-7: newline & abbreviation quote attribution bypasses + additional paraphrases
+        for bad_r4_draft in (
+            "Анна написала:\n«Реплика от удалённого аккаунта про калибровку выборки.»",
+            "Анна, т.е. сама, написала: «Реплика от удалённого аккаунта про калибровку выборки.»",
+            "Дима написал:\n«Мы обсуждали калибровку выборки и протоколы.»",
+            "Ответов стало больше.",
+            "Отвечать стали заметно чаще.",
+            "Никакого снижения не было.",
+            "Ответы растут.",
+            "Более двадцати пяти процентов вопросов без ответа.",
+            "Половину вопросов проигнорировали.",
+            "Анна более влиятельна, чем Дима.",
+            "Спад обусловлен уходом Димы.",
+        ):
+            rep = verify_draft_against_skeleton(bad_r4_draft, r3_skeleton, state, session=None)
+            assert rep.passed is False, f"Expected R4 FAIL for: {bad_r4_draft}"
     finally:
         session.close()

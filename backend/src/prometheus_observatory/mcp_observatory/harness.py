@@ -186,7 +186,12 @@ _TIME_EXTRACT_PATTERNS: tuple[re.Pattern[str], ...] = (
     # 1. Explicit ISO ranges & dates/months
     re.compile(r"\b(20\d{2}-\d{2}(?:-\d{2})?\s*\.\.\s*20\d{2}-\d{2}(?:-\d{2})?)\b"),
     re.compile(r"\b(20\d{2}-\d{2}-\d{2}|20\d{2}-\d{2})\b"),
-    # 2. Explicit Russian month+year or season+year BEFORE relative durations (R3-4 fix!)
+    # 2. Explicit calendar quarter/half-year/month/season + year BEFORE relative durations
+    re.compile(
+        r"\b((?:перв\w+|втор\w+|трет\w+|четв[её]рт\w+|последн\w+)\s+"
+        r"(?:квартал\w*|половин\w*)\s+20\d{2})\b",
+        re.I | re.U,
+    ),
     re.compile(
         r"\b((?:январ|феврал|март|апрел|ма[йяе]|июн|июл|август|"
         r"сентябр|октябр|ноябр|декабр)[а-яё]*\s+20\d{2})\b",
@@ -196,7 +201,15 @@ _TIME_EXTRACT_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"\b((?:весной|летом|осенью|зимой|весна|лето|осень|зима)\s+20\d{2})\b",
         re.I | re.U,
     ),
-    # 3. Anchored leading/trailing relative periods (keep "первые", skip bare "две недели")
+    # 2b. Named month with leading sub-period ("в первую неделю апреля", "в первые дни марта")
+    re.compile(
+        r"\b((?:перв\w+)\s+(?:недел\w*|дн\w*|день|дня|дней)\s+"
+        r"(?:январ|феврал|март|апрел|ма[йяе]|июн|июл|август|"
+        r"сентябр|октябр|ноябр|декабр)[а-яё]*)\b",
+        re.I | re.U,
+    ),
+    # 3. Anchored leading/trailing relative periods (keep trailing year intact so
+    #    "первые два года 2021" never silently drops 2021 — R4-3!)
     re.compile(
         r"\b((?:за\s+)?(?:последн\w+|перв\w+)\s+(?:пол\s*год\w*|пол\s*месяц\w*)|"
         r"за\s+(?:пол\s*год\w*|пол\s*месяц\w*))\b",
@@ -204,6 +217,12 @@ _TIME_EXTRACT_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
     re.compile(
         rf"\b((?:за\s+)?(?:последн\w+|перв\w+)\s+(?:{_WORD_COUNT_ALT}\s+)?"
+        r"(?:дн\w*|день|дня|дней|недел\w*|месяц\w*|квартал\w*|год\w*|лет)(?:\s+20\d{2})?)\b",
+        re.I | re.U,
+    ),
+    # 3b. "за [N] <unit>" trailing windows ("за две недели", "за месяц", "за год" — R4-4!)
+    re.compile(
+        rf"\b(за\s+(?:{_WORD_COUNT_ALT}\s+)?"
         r"(?:дн\w*|день|дня|дней|недел\w*|месяц\w*|квартал\w*|год\w*|лет))\b",
         re.I | re.U,
     ),
@@ -613,17 +632,16 @@ class Sub9BHarness:
             )
             last_report = report
             if report.passed:
-                # Split-rendering for tiny models: honest unverified draft label (NO "проверен"!)
-                # with the deterministic Fact Card explicitly marked as sole source of truth.
-                if self.toolbox.profile_config.split_render_fact_card:
-                    final = (
-                        "## Черновой пересказ локальной модели "
-                        "(эвристический лексический фильтр пройден; НЕ семантическая проверка — "
-                        "авторитетный источник истины в карточке фактов ниже)\n"
-                        f"{report.safe_output}\n\n{tool_res.text}"
-                    )
-                else:
-                    final = report.safe_output
+                # ALWAYS label local-model prose as an unverified draft passing a heuristic
+                # lexical filter and ALWAYS attach the authoritative Fact Card on EVERY profile
+                # (XS_HARNESS, S_TIGHT, M_BALANCED, L_DEEP) so reversed paraphrases are never
+                # presented as verified standalone answers (R4-5 fix!).
+                final = (
+                    "## Черновой пересказ локальной модели "
+                    "(эвристический лексический фильтр пройден; НЕ семантическая проверка — "
+                    "авторитетный источник истины в карточке фактов ниже)\n"
+                    f"{report.safe_output}\n\n{tool_res.text}"
+                )
                 return HarnessAnswer(
                     question=question,
                     compiled_intent=compiled,
