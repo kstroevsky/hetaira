@@ -49,6 +49,7 @@ from .investigations import (
 )
 from .knowledge_flow import KnowledgeFlowService
 from .linguistic_analysis import LinguisticAnalysisService
+from .local_semantic import LocalSemanticService
 from .models import (
     AnalysisRun,
     AnalyticalArtifact,
@@ -133,6 +134,8 @@ from .schemas import (
     KnowledgeEventCreate,
     KnowledgeFlowRunCreate,
     LinguisticRunCreate,
+    LocalSemanticSearchCreate,
+    LocalSemanticSearchResponseRead,
     ManualAnnotationCreate,
     MeasurementAnalysisPayloadResponse,
     MergeImportResult,
@@ -191,6 +194,7 @@ from .schemas import (
     StanceTrajectoryRunCreate,
     StatisticalSynthesisRunCreate,
     TaskJudgmentSubmit,
+    ThreadSuggestionsResponseRead,
     UnresolvedSenderLinkCreate,
     UnresolvedSenderLinkRead,
     UnresolvedSendersResponseRead,
@@ -3660,6 +3664,55 @@ def trigger_recalculation(
         )
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/semantic-search",
+    response_model=LocalSemanticSearchResponseRead,
+)
+def local_semantic_search(
+    corpus_id: str,
+    payload: LocalSemanticSearchCreate,
+    session: Session = Depends(get_session),
+) -> LocalSemanticSearchResponseRead:
+    try:
+        return LocalSemanticSearchResponseRead(
+            **LocalSemanticService(session).semantic_search(
+                corpus_id,
+                query=payload.query,
+                snapshot_id=payload.snapshot_id,
+                participant_id=payload.participant_id,
+                limit=payload.limit,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get(
+    "/corpora/{corpus_id}/thread-suggestions",
+    response_model=ThreadSuggestionsResponseRead,
+)
+def get_thread_suggestions(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    max_suggestions: int = 8,
+    session: Session = Depends(get_session),
+) -> ThreadSuggestionsResponseRead:
+    try:
+        return ThreadSuggestionsResponseRead(
+            **LocalSemanticService(session).suggest_continuing_threads(
+                corpus_id,
+                snapshot_id=snapshot_id,
+                max_suggestions=max_suggestions,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("/corpora/{corpus_id}/live-claims")

@@ -15,6 +15,7 @@ import type {
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
 import { SharedInterpretationCard } from './SharedInterpretationCard'
+import { ThreadSuggestionsPanel } from './ThreadSuggestionsPanel'
 
 const LENS_LABELS: Record<InterpretationLens, string> = {
   intellectual: 'Интеллектуальная',
@@ -295,6 +296,13 @@ export function IdeaHistoryView({
       </div>
 
       <div className="investigations-main-col">
+        <ThreadSuggestionsPanel
+          corpusId={corpusId}
+          snapshotId={snapshotId}
+          onOpenSourceAnchor={onOpenSourceAnchor}
+          onThreadCreated={(nextKey) => onSelectIdea(nextKey, null)}
+        />
+
         {detailQuery.isError ? (
           <div className="search-banner error" role="alert">
             Не удалось загрузить историю ветки:{' '}

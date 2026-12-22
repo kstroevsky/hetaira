@@ -1,11 +1,15 @@
-import { AlertTriangle, ArrowDown, BookmarkPlus, RefreshCw, RotateCcw } from 'lucide-react'
+import { useMutation } from '@tanstack/react-query'
+import { AlertTriangle, ArrowDown, BookmarkPlus, RefreshCw, RotateCcw, Sparkles } from 'lucide-react'
+import { useState } from 'react'
 
+import { runLocalSemanticSearch } from '../api/client'
 import type {
   ArchiveSearchFacets,
   ArchiveSearchHit,
   ArchiveSearchMode,
   ArchiveSearchResponse,
   EvidenceBasketItem,
+  LocalSemanticSearchResponse,
 } from '../api/types'
 import {
   type ArchiveSearchFilterDraft,
@@ -115,14 +119,146 @@ export function ArchiveSearchPanel({
       response?.effective_mode === 'substring_fallback',
   )
 
+  const [semanticOpen, setSemanticOpen] = useState(false)
+  const [semanticQueryInput, setSemanticQueryInput] = useState('')
+  const [semanticResult, setSemanticResult] = useState<LocalSemanticSearchResponse | null>(null)
+
+  const semanticMutation = useMutation({
+    mutationFn: (q: string) =>
+      runLocalSemanticSearch(corpusId!, {
+        query: q,
+        snapshot_id: resolvedSnapshotId || null,
+        participant_id: filters.participantId || null,
+        limit: 25,
+      }),
+    onSuccess: (res) => {
+      setSemanticResult(res)
+    },
+  })
+
+  const effectiveSemanticQuery = semanticQueryInput
+
   return (
     <section className="archive-search-pane" aria-label="Результаты поиска по архиву">
       <div className="pane-heading">
         <h2>Поиск по архиву</h2>
-        <button className="search-back-timeline" type="button" onClick={onCloseSearch}>
-          К ленте переписки
-        </button>
+        <div className="search-pane-head-actions">
+          {corpusId ? (
+            <button
+              type="button"
+              className={semanticOpen ? 'secondary-small active' : 'secondary-small'}
+              onClick={() => setSemanticOpen((prev) => !prev)}
+            >
+              <Sparkles aria-hidden="true" size={12} /> Семантический (локальный)
+            </button>
+          ) : null}
+          <button className="search-back-timeline" type="button" onClick={onCloseSearch}>
+            К ленте переписки
+          </button>
+        </div>
       </div>
+
+      {semanticOpen && corpusId ? (
+        <section
+          className="semantic-search-bar"
+          aria-label="Локальный семантический поиск (LOCAL ONLY)"
+        >
+          <div className="semantic-search-head">
+            <strong>Локальный семантический поиск · pymorphy3 + TF-IDF/LSA (LOCAL ONLY)</strong>
+            <span className="muted-note">
+              Находит смыслово близкие реплики и формы русских слов без внешних API.
+            </span>
+          </div>
+          <form
+            className="semantic-search-form"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const q = effectiveSemanticQuery.trim()
+              if (q && !semanticMutation.isPending) semanticMutation.mutate(q)
+            }}
+          >
+            <input
+              type="text"
+              aria-label="Запрос для локального семантического поиска"
+              placeholder="Опишите тему или фразу по-русски…"
+              value={effectiveSemanticQuery}
+              onChange={(e) => setSemanticQueryInput(e.target.value)}
+              disabled={semanticMutation.isPending}
+            />
+            <button
+              type="submit"
+              className="primary-btn"
+              disabled={!effectiveSemanticQuery.trim() || semanticMutation.isPending}
+            >
+              {semanticMutation.isPending ? 'Поиск…' : 'Искать по смыслу'}
+            </button>
+          </form>
+          {semanticMutation.isError ? (
+            <div className="search-banner error" role="alert">
+              {semanticMutation.error instanceof Error
+                ? semanticMutation.error.message
+                : String(semanticMutation.error)}
+            </div>
+          ) : null}
+          {semanticResult ? (
+            <div className="semantic-results-wrap">
+              <p className="muted-note semantic-results-meta">
+                Найдено: <strong>{semanticResult.hits.length}</strong> (проиндексировано{' '}
+                {semanticResult.indexed_messages.toLocaleString('ru-RU')} из{' '}
+                {semanticResult.scanned_messages.toLocaleString('ru-RU')}
+                {semanticResult.truncated ? ' · ограниченное окно 25 000 реплик' : ''})
+                {semanticResult.query_lemmas.length > 0
+                  ? ` · леммы: ${semanticResult.query_lemmas.join(', ')}`
+                  : ''}
+              </p>
+              {semanticResult.hits.length === 0 ? (
+                <p className="muted-note">Близких по смыслу реплик не найдено.</p>
+              ) : (
+                <ul className="semantic-hits-list">
+                  {semanticResult.hits.map((hit) => (
+                    <li key={`${hit.message_id}:${hit.revision_id}`} className="semantic-hit-card">
+                      <button
+                        type="button"
+                        className="semantic-hit-btn"
+                        onClick={() =>
+                          onSelectHit({
+                            message_id: hit.message_id,
+                            revision_id: hit.revision_id,
+                            conversation_id: hit.conversation_id,
+                            sender_id: hit.sender_id,
+                            sender_name: hit.sender_name,
+                            sender_initials: hit.sender_name.slice(0, 2).toUpperCase(),
+                            sender_identity_status: hit.sender_identity_status,
+                            sent_at: hit.sent_at,
+                            text: hit.text,
+                            score: hit.score,
+                            exact_match: false,
+                            match_spans: [],
+                          })
+                        }
+                      >
+                        <div className="semantic-hit-meta">
+                          <strong>{hit.sender_name}</strong>
+                          <span className="atlas-pill">
+                            сходство {Math.round(hit.score * 100)}%
+                          </span>
+                          <time>{dateTimeFormatter.format(new Date(hit.sent_at))}</time>
+                          {hit.matched_lemmas.length > 0 ? (
+                            <span className="muted-note">
+                              совпадения: {hit.matched_lemmas.join(', ')}
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="search-hit-text">{hit.text}</p>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
 
       {filtersOpen ? (
         <div className="search-filters-bar" aria-label="Фильтры поиска по архиву">

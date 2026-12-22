@@ -4465,3 +4465,65 @@ export type RecalculationStatus = {
   started_at: string | null
   finished_at: string | null
 }
+
+export type LocalSemanticSearchHit = {
+  message_id: string
+  revision_id: string
+  snapshot_id: string
+  external_id: string
+  conversation_id: string
+  conversation_title: string
+  sender_id: string | null
+  sender_name: string
+  sender_identity_status: 'resolved' | 'unresolved' | 'service'
+  sent_at: string
+  text: string
+  score: number
+  matched_lemmas: string[]
+}
+
+export type LocalSemanticSearchResponse = {
+  corpus_id: string
+  snapshot_id: string
+  query: string
+  query_lemmas: string[]
+  method: string
+  privacy_mode: string
+  scanned_messages: number
+  indexed_messages: number
+  truncated: boolean
+  hits: LocalSemanticSearchHit[]
+}
+
+export type ThreadSuggestionMember = {
+  message_id: string
+  revision_id: string
+  snapshot_id: string
+  sender_name: string
+  sent_at: string
+  excerpt: string
+  suggested_transition_kind: ContinuingThreadTransitionKind
+}
+
+export type ThreadSuggestion = {
+  suggestion_id: string
+  suggested_title: string
+  suggested_category: DebateCategory
+  keywords: string[]
+  message_count: number
+  distinct_participants: number
+  participant_names: string[]
+  first_sent_at: string
+  last_sent_at: string
+  span_hours: number
+  sample_members: ThreadSuggestionMember[]
+}
+
+export type ThreadSuggestionsResponse = {
+  corpus_id: string
+  snapshot_id: string
+  method: string
+  privacy_mode: string
+  requires_human_confirmation: boolean
+  suggestions: ThreadSuggestion[]
+}

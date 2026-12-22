@@ -1544,6 +1544,75 @@ class RecalculationTriggerCreate(BaseModel):
     reason: str = Field(default="manual_recalculation", max_length=200)
 
 
+class LocalSemanticSearchCreate(BaseModel):
+    query: str = Field(min_length=1, max_length=500)
+    snapshot_id: str | None = None
+    participant_id: str | None = None
+    limit: int = Field(default=25, ge=1, le=100)
+
+
+class LocalSemanticSearchHitRead(BaseModel):
+    message_id: str
+    revision_id: str
+    snapshot_id: str
+    external_id: str
+    conversation_id: str
+    conversation_title: str
+    sender_id: str | None = None
+    sender_name: str
+    sender_identity_status: str
+    sent_at: str
+    text: str
+    score: float
+    matched_lemmas: list[str] = Field(default_factory=list)
+
+
+class LocalSemanticSearchResponseRead(BaseModel):
+    corpus_id: str
+    snapshot_id: str
+    query: str
+    query_lemmas: list[str] = Field(default_factory=list)
+    method: str
+    privacy_mode: str = "LOCAL_ONLY"
+    scanned_messages: int
+    indexed_messages: int
+    truncated: bool = False
+    hits: list[LocalSemanticSearchHitRead] = Field(default_factory=list)
+
+
+class ThreadSuggestionMemberRead(BaseModel):
+    message_id: str
+    revision_id: str
+    snapshot_id: str
+    sender_name: str
+    sent_at: str
+    excerpt: str
+    suggested_transition_kind: str
+
+
+class ThreadSuggestionRead(BaseModel):
+    suggestion_id: str
+    suggested_title: str
+    suggested_category: str
+    keywords: list[str] = Field(default_factory=list)
+    message_count: int
+    distinct_participants: int
+    participant_names: list[str] = Field(default_factory=list)
+    first_sent_at: str
+    last_sent_at: str
+    span_hours: float
+    sample_members: list[ThreadSuggestionMemberRead] = Field(default_factory=list)
+
+
+class ThreadSuggestionsResponseRead(BaseModel):
+    corpus_id: str
+    snapshot_id: str
+    method: str
+    privacy_mode: str = "LOCAL_ONLY"
+    requires_human_confirmation: bool = True
+    suggestions: list[ThreadSuggestionRead] = Field(default_factory=list)
+
+
 class SavedInvestigationCreate(BaseModel):
     title: str = Field(min_length=1, max_length=240)
     question: str = Field(min_length=1)

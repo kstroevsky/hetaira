@@ -29,6 +29,7 @@ import type {
   ImportPlatform,
   ImportResult,
   LinguisticAnalysis,
+  LocalSemanticSearchResponse,
   MergeImportResult,
   ParticipantAccountLinkCreatePayload,
   ParticipantAccountLinkItem,
@@ -44,6 +45,7 @@ import type {
   SemanticIdentityRelationType,
   SemanticClusterSplitPayload,
   StanceTrajectoryArtifact,
+  ThreadSuggestionsResponse,
   SemanticStateBuildRequest,
   SemanticStateArtifact,
   NetworkSequenceArtifact,
@@ -299,6 +301,37 @@ export function triggerCorpusRecalculation(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
+}
+
+export function runLocalSemanticSearch(
+  corpusId: string,
+  payload: {
+    query: string
+    snapshot_id?: string | null
+    participant_id?: string | null
+    limit?: number
+  },
+): Promise<LocalSemanticSearchResponse> {
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/semantic-search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchThreadSuggestions(
+  corpusId: string,
+  snapshotId?: string,
+  maxSuggestions = 8,
+  signal?: AbortSignal,
+): Promise<ThreadSuggestionsResponse> {
+  const query = new URLSearchParams()
+  if (snapshotId) query.set('snapshot_id', snapshotId)
+  query.set('max_suggestions', String(maxSuggestions))
+  return request(
+    `/api/corpora/${encodeURIComponent(corpusId)}/thread-suggestions?${query.toString()}`,
+    { signal },
+  )
 }
 
 export function fetchRecoveryLabTemplates(): Promise<RecoveryLabTemplate[]> {
