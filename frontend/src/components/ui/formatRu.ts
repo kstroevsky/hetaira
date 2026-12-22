@@ -74,7 +74,8 @@ export function afterGapRu(hours: number | null): string {
 
 function formatDate(iso: string | null | undefined, options: Intl.DateTimeFormatOptions): string {
   if (!iso) return '—'
-  const date = new Date(iso)
+  /* The API sends UTC times without a zone; a browser would read those as local time. */
+  const date = new Date(/T[\d:.]+$/.test(iso) ? `${iso}Z` : iso)
   if (Number.isNaN(date.getTime())) return iso
   return new Intl.DateTimeFormat('ru-RU', { ...options, timeZone: 'UTC' }).format(date)
 }
