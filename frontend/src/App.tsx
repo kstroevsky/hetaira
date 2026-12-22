@@ -1826,6 +1826,7 @@ function AppWorkspace() {
               onPinEvidence={handlePinEvidence}
               onOpenGuide={handleOpenGuide}
               messages={messages}
+              messagesSnapshotId={workspaceQuery.data.overview.snapshot_id}
               onOpenTimeline={() => handleNavChange('Корпусы')}
               onOpenMessage={openEvidence}
             />
@@ -2048,6 +2049,7 @@ function AppWorkspace() {
           <ConversationGraphWorkbench
             corpusId={corpus.id}
             onOpenEvidence={openEvidence}
+            onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
           />
         ) : activeNav === 'Лингвистика' ? (
           <LinguisticWorkbench

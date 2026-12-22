@@ -21,6 +21,7 @@ import type {
 } from '../api/types'
 import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
+import type { SourceDeepLink } from '../sourceLinkState'
 import { GraphHeroCharts } from './charts/GraphHeroCharts'
 import { GhostPreviewSvg, MethodPageHeader } from './charts/MethodChrome'
 import { MethodTip } from './MethodTip'
@@ -29,6 +30,7 @@ import { CollapsibleFold, EpistemicMark, ValiditySteps } from './ui/EpistemicMar
 type ConversationGraphWorkbenchProps = {
   corpusId: string
   onOpenEvidence: (messageId: string) => void
+  onOpenSourceAnchor?: (link: SourceDeepLink) => void
 }
 
 const relationLabels: Record<string, string> = {
@@ -137,6 +139,7 @@ function GraphModeComparisonTable() {
 export function ConversationGraphWorkbench({
   corpusId,
   onOpenEvidence,
+  onOpenSourceAnchor,
 }: ConversationGraphWorkbenchProps) {
   const client = useQueryClient()
   const [selectedMessageId, setSelectedMessageId] = useState('')
@@ -372,9 +375,13 @@ export function ConversationGraphWorkbench({
 
       <div className="hx-method-body">
         <GraphHeroCharts
+          key={graphQuery.data.run.snapshot_id}
+          corpusId={corpusId}
+          snapshotId={graphQuery.data.run.snapshot_id}
           messages={graphQuery.data.messages}
           explicitReplies={graphQuery.data.explicit_replies}
           onOpenEvidence={onOpenEvidence}
+          onOpenSourceAnchor={onOpenSourceAnchor}
         />
 
         <section className="hx-method-toolbar" aria-label="Параметры проверки графа">

@@ -4,15 +4,17 @@ import { useState } from 'react'
 
 import { fetchGroupPortrait } from '../api/client'
 import type {
+  ComparisonComputedResult,
   EvidenceBasketItem,
   InterpretationLens,
   MessageItem,
+  MissingnessBounds,
   PortraitTurnCard,
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
 import type { GuideChapterId } from './guide/HowToReadView'
 import { RangeBar } from './ui/EpistemicMarks'
-import { SessionReplyRibbon, buildRibbonSessions } from './ui/SessionReplyRibbon'
+import { SessionReplyRibbon } from './ui/SessionReplyRibbon'
 import { UnresolvedSendersReviewer } from './UnresolvedSendersReviewer'
 
 const LENS_LABELS: Record<InterpretationLens, string> = {
@@ -47,6 +49,8 @@ type GroupPortraitPanelProps = {
   onPinEvidence?: (item: EvidenceBasketItem) => void
   onOpenGuide?: (chapter: GuideChapterId) => void
   messages?: MessageItem[]
+  /** Snapshot that `messages` belong to; another snapshot's messages are never drawn. */
+  messagesSnapshotId?: string | null
   onOpenTimeline?: () => void
   onOpenMessage?: (messageId: string) => void
 }
@@ -69,6 +73,23 @@ function fmtRatePct(value: number | null | undefined): string {
 function fmtPp(value: number | null | undefined): string {
   if (value === null || value === undefined) return '—'
   return `${value >= 0 ? '+' : ''}${value.toFixed(1)} п.п.`
+}
+
+/** The direction is named only when the missingness bounds settle it. */
+function replyShiftTitle(
+  totals: ComparisonComputedResult['totals'] | null,
+  bounds: MissingnessBounds | null,
+): string {
+  if (!totals || totals.before.eligible === 0 || totals.after.eligible === 0) {
+    return 'Сравнение раннего и позднего периодов (Китагава и границы неопределённости)'
+  }
+  const count = (p: { eligible: number; confirmed: number; unresolved: number }) =>
+    `${fmtInt(p.eligible - p.confirmed - p.unresolved)} из ${fmtInt(p.eligible)}`
+  const numbers = `было ${count(totals.before)}, стало ${count(totals.after)}`
+  if (!bounds || bounds.crosses_zero) return `Реплики без ответа: ${numbers}`
+  return bounds.diff_lower.startsWith('-')
+    ? `Реплики чаще остаются без ответа: ${numbers}`
+    : `Реплики реже остаются без ответа: ${numbers}`
 }
 
 function turnToBasketItem(
@@ -98,6 +119,7 @@ export function GroupPortraitPanel({
   onPinEvidence,
   onOpenGuide,
   messages = [],
+  messagesSnapshotId,
   onOpenTimeline,
   onOpenMessage,
 }: GroupPortraitPanelProps) {
@@ -281,17 +303,9 @@ export function GroupPortraitPanel({
           {/* Hero Card: 1:1 Session Reply-Ribbon + 3-Column Kitagawa Breakdown */}
           <article className="hx-fig hx-hero" aria-label="Сравнение периодов и состав группы">
             {(() => {
-              const ribStats = buildRibbonSessions(
-                messages,
-                pc.split_at,
-                coverage.censor_window_hours,
-              )
-              const hasRibbon = ribStats.sessions.length > 0 && ribStats.early.total > 0 && ribStats.late.total > 0
-              const heroTitle = hasRibbon
-                ? ribStats.early.unanswered - ribStats.late.unanswered >= 5
-                  ? `Реплики реже остаются без ответа: было ${ribStats.early.unanswered} из ${ribStats.early.total}, стало ${ribStats.late.unanswered} из ${ribStats.late.total}`
-                  : `Без ответа остались единицы: было ${ribStats.early.unanswered} из ${ribStats.early.total}, стало ${ribStats.late.unanswered} из ${ribStats.late.total}`
-                : 'Сравнение раннего и позднего периодов (Китагава и границы неопределённости)'
+              const totals = allResult?.totals ?? null
+              const activity = data.reply_activity?.days.length ? data.reply_activity : null
+              const heroTitle = replyShiftTitle(totals, bounds)
 
               const withinVal = kit?.status === 'available' ? (kit.within_context_change_pp ?? 0) : 0
               const compVal = kit?.status === 'available' ? (kit.composition_change_pp ?? 0) : 0
@@ -314,8 +328,8 @@ export function GroupPortraitPanel({
                     <div style={{ display: 'grid', gap: '4px', flex: '1 1 380px' }}>
                       <h2>{heroTitle}</h2>
                       <p>
-                        {hasRibbon
-                          ? 'Одна черта — одна реплика, по порядку. Те, что провалились под линию, остались без ответа.'
+                        {activity
+                          ? 'Вверх — реплики с ответом, вниз под линию — без ответа. Пустое место — дни, за которые в архиве нет сообщений.'
                           : 'Сравнение до и после границы периодов с разделением вклада состава и пропусков.'}
                       </p>
                     </div>
@@ -331,12 +345,21 @@ export function GroupPortraitPanel({
                     </div>
                   </header>
 
-                  {hasRibbon ? (
+                  {activity ? (
                     <SessionReplyRibbon
-                      messages={messages}
+                      key={`${data.corpus_id}:${data.snapshot_id}`}
+                      activity={activity}
+                      messages={messagesSnapshotId === data.snapshot_id ? messages : undefined}
                       splitAtIso={pc.split_at}
-                      censorWindowHours={coverage.censor_window_hours}
+                      totals={totals}
                       onSelectMessage={onOpenMessage}
+                      onOpenMessage={(messageId) =>
+                        onOpenSourceAnchor({
+                          corpusId: data.corpus_id,
+                          snapshotId: data.snapshot_id,
+                          messageId,
+                        })
+                      }
                     />
                   ) : null}
 

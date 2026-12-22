@@ -1,7 +1,10 @@
+import { useQuery, type UseQueryResult } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 
-import type { ConversationGraphMessage } from '../../api/types'
-import { LargeArchiveFlowChart, type FlowBucket } from './LargeArchiveFlowChart'
+import { fetchGroupPortrait } from '../../api/client'
+import type { ConversationGraphMessage, GroupPortraitResponse } from '../../api/types'
+import type { SourceDeepLink } from '../../sourceLinkState'
+import { LargeArchiveFlowChart } from './LargeArchiveFlowChart'
 
 type ExplicitReplyEdge = {
   source_message_id: string
@@ -113,13 +116,19 @@ function computeChainBins(
 }
 
 export function GraphHeroCharts({
+  corpusId,
+  snapshotId,
   messages,
   explicitReplies,
   onOpenEvidence,
+  onOpenSourceAnchor,
 }: {
+  corpusId: string
+  snapshotId: string
   messages: ConversationGraphMessage[]
   explicitReplies: ExplicitReplyEdge[]
   onOpenEvidence: (messageId: string) => void
+  onOpenSourceAnchor?: (link: SourceDeepLink) => void
 }) {
   const defaultTab = messages.length > 140 ? 'chains' : 'score'
   const [tab, setTab] = useState<'score' | 'chains' | 'flow'>(defaultTab)
@@ -138,26 +147,13 @@ export function GraphHeroCharts({
     [sortedMsgs, explicitReplies],
   )
 
-  // Build Canvas flow buckets grouped by day (or session hour if single day)
-  const flowBuckets = useMemo<FlowBucket[]>(() => {
-    if (sortedMsgs.length === 0) return []
-    const answeredTargets = new Set(explicitReplies.map((e) => e.target_message_id))
-    const byKey = new Map<string, FlowBucket>()
-    const firstDay = sortedMsgs[0].sent_at.slice(0, 10)
-    const lastDay = sortedMsgs[sortedMsgs.length - 1].sent_at.slice(0, 10)
-    const useHour = firstDay === lastDay
-
-    for (const m of sortedMsgs) {
-      const key = useHour ? m.sent_at.slice(0, 13) : m.sent_at.slice(0, 10)
-      const label = useHour ? `${m.sent_at.slice(11, 13)}:00` : shortDate(m.sent_at)
-      const b = byKey.get(key) ?? { label, answered: 0, unanswered: 0, unknown: 0, isAfterSplit: true }
-      if (m.sender_id === null) b.unknown += 1
-      else if (answeredTargets.has(m.id)) b.answered += 1
-      else b.unanswered += 1
-      byKey.set(key, b)
-    }
-    return Array.from(byKey.values())
-  }, [sortedMsgs, explicitReplies])
+  // The graph payload holds at most one page of links, so it cannot tell "no reply" from "reply on
+  // another page". The by-day tab reads the whole snapshot of this run instead.
+  const activityQuery = useQuery({
+    queryKey: ['group-portrait', corpusId, snapshotId, '', ''],
+    queryFn: ({ signal }) => fetchGroupPortrait(corpusId, { snapshotId }, signal),
+    enabled: tab === 'flow',
+  })
 
   // Build compact interactive Reply-Score SVG (up to 160 messages & top 10 lanes for crisp speed)
   const scoreModel = useMemo(() => {
@@ -276,7 +272,7 @@ export function GraphHeroCharts({
               ? 'Дорожка — участник, точка — реплика, линия — явный ответ из источника. Наведите на точку или нажмите, чтобы открыть реплику.'
               : tab === 'chains'
                 ? 'Слева — доля цепочек данной длины, справа — какая доля всех сообщений в них сосредоточена.'
-                : 'Интерактивный Canvas-график активности: вверх — реплики с ответом, вниз контуром — без ответа. Колёсико и ползунок приближают масштаб.'}
+                : 'Весь снимок по дням: вверх — реплики с ответом, вниз контуром — без ответа. Кнопки меняют масштаб, стрелки выбирают период.'}
           </p>
         </div>
 
@@ -306,7 +302,7 @@ export function GraphHeroCharts({
             className={tab === 'flow' ? 'active' : ''}
             onClick={() => setTab('flow')}
           >
-            Лента (Canvas)
+            Лента по дням
           </button>
         </div>
       </header>
@@ -432,7 +428,7 @@ export function GraphHeroCharts({
             </span>
             {scoreModel.truncated ? (
               <span className="hx-key-hint">
-                Показано окно из 160 реплик — переключитесь на «Длины цепочек» или «Лента (Canvas)» для полной выборки
+                Показано окно из 160 реплик — переключитесь на «Длины цепочек» или «Лента по дням» для полной выборки
               </span>
             ) : null}
           </div>
@@ -473,12 +469,48 @@ export function GraphHeroCharts({
           </p>
         </>
       ) : (
-        <LargeArchiveFlowChart
-          buckets={flowBuckets}
-          height={250}
-          ariaLabel="Интерактивная Canvas-лента ответов графа диалога"
+        <GraphReplyActivity
+          query={activityQuery}
+          onOpenMessage={
+            onOpenSourceAnchor
+              ? (messageId) => onOpenSourceAnchor({ corpusId, snapshotId, messageId })
+              : undefined
+          }
         />
       )}
     </section>
+  )
+}
+
+function GraphReplyActivity({
+  query,
+  onOpenMessage,
+}: {
+  query: UseQueryResult<GroupPortraitResponse | null>
+  onOpenMessage?: (messageId: string) => void
+}) {
+  if (query.isPending) return <p className="muted-note">Считаю ответы по дням…</p>
+  if (query.isError) {
+    return (
+      <div className="search-banner error" role="alert">
+        Не удалось загрузить ответы по дням.{' '}
+        <button type="button" className="secondary-small" onClick={() => void query.refetch()}>
+          Повторить
+        </button>
+      </div>
+    )
+  }
+  const activity = query.data?.reply_activity
+  if (!activity) return <p className="muted-note">Ответы по дням для этого снимка недоступны.</p>
+  if (activity.days.length === 0) {
+    return <p className="muted-note">В этом снимке нет сообщений.</p>
+  }
+  return (
+    <LargeArchiveFlowChart
+      days={activity.days}
+      height={250}
+      ariaLabel="Ответы по времени: выберите период"
+      onOpenMessage={onOpenMessage}
+    />
   )
 }

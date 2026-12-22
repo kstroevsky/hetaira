@@ -1,14 +1,26 @@
 import { scaleBand, scaleLinear } from 'd3-scale'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-export type FlowBucket = {
-  label: string
-  answered: number
-  unanswered: number
-  unknown: number
-  isAfterSplit?: boolean
-  isMissingGap?: boolean
-}
+import type { ReplyActivityDay } from '../../api/types'
+import {
+  MIN_WINDOW_DAYS,
+  archiveWindow,
+  axisLabel,
+  bucketLabel,
+  bucketSummary,
+  bucketTotal,
+  buildBuckets,
+  chooseUnit,
+  formatDay,
+  fromEpochDay,
+  locateSplit,
+  placeWindow,
+  revealBucket,
+  toEpochPosition,
+  zoomWindow,
+  type FlowUnit,
+  type FlowWindow,
+} from './replyActivity'
 
 type ThemePalette = {
   accent: string
@@ -55,67 +67,92 @@ function readThemePalette(): ThemePalette {
 }
 
 function makeHatchPattern(ctx: CanvasRenderingContext2D, lineColor: string, bgColor: string) {
+  const size = 6
   const tile = document.createElement('canvas')
-  tile.width = 8
-  tile.height = 8
+  tile.width = size
+  tile.height = size
   const tctx = tile.getContext('2d')
   if (!tctx) return lineColor
   tctx.fillStyle = bgColor
-  tctx.fillRect(0, 0, 8, 8)
+  tctx.fillRect(0, 0, size, size)
   tctx.strokeStyle = lineColor
   tctx.lineWidth = 1.15
   tctx.beginPath()
-  tctx.moveTo(-2, 8)
-  tctx.lineTo(8, -2)
-  tctx.moveTo(0, 10)
-  tctx.lineTo(10, 0)
+  // The same diagonal in the neighbouring tiles keeps the line unbroken across tile edges.
+  for (const shift of [-size, 0, size]) {
+    tctx.moveTo(shift - 1, size + 1)
+    tctx.lineTo(shift + size + 1, -1)
+  }
   tctx.stroke()
   return ctx.createPattern(tile, 'repeat') ?? lineColor
 }
 
+const MARGIN = { left: 46, right: 16, top: 22, bottom: 36 }
+const ZOOM_STEP = 0.6
+const UNIT_WORD: Record<FlowUnit, { bar: string; genitive: string }> = {
+  day: { bar: 'день', genitive: 'дня' },
+  week: { bar: 'неделя', genitive: 'недели' },
+  month: { bar: 'месяц', genitive: 'месяца' },
+}
+
 /**
- * Interactive 100k+ Archive Zoom-Out Flow Chart built on native HiDPI HTML5 <canvas> + d3-scale.
- * Zero third-party chart runtime overhead, instant Light/Dark reactivity, crisp Retina rendering.
- * Epistemic grammar:
- * - Upward solid bars = answered messages (slate before split, teal after split)
- * - Upward diagonally hatched stack = unknown / unresolved author
- * - Downward hollow-outlined bars = unanswered messages below the zero baseline
- * - Interactive hover inspection strip, click selection, and pan/zoom window for dense timelines.
+ * Replies per day over the whole archive, drawn on <canvas> with d3-scale.
+ * Up, solid = answered (slate before the split, teal after); up, hatched = unknown;
+ * down, outlined = no reply; empty baseline = no messages in the archive.
+ * The canvas is decorative for assistive tech: a native range input over it is the one
+ * keyboard and screen-reader control, so arrows, Home/End and PageUp/PageDown are built in.
  */
 export function LargeArchiveFlowChart({
-  buckets,
+  days,
+  splitAtIso,
   height = 240,
   ariaLabel,
-  onSelectBucket,
+  onOpenMessage,
 }: {
-  buckets: FlowBucket[]
+  days: ReplyActivityDay[]
+  splitAtIso?: string | null
   height?: number
   ariaLabel: string
-  onSelectBucket?: (bucketIndex: number) => void
+  onOpenMessage?: (messageId: string) => void
 }) {
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [width, setWidth] = useState(760)
   const [themeTick, setThemeTick] = useState(0)
-  const [hoverRelIdx, setHoverRelIdx] = useState<number | null>(null)
-  const [range, setRange] = useState<[number, number]>([0, Math.max(0, buckets.length - 1)])
+  const [requestedView, setRequestedView] = useState<FlowWindow | null>(null)
+  const [selectedDay, setSelectedDay] = useState<number | null>(null)
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
 
-  const safeBuckets = useMemo(() => buckets.slice(0, 600), [buckets])
-
-  useEffect(() => {
-    setRange([0, Math.max(0, safeBuckets.length - 1)])
-    setHoverRelIdx(null)
-  }, [safeBuckets.length])
-
-  const startIdx = Math.max(0, Math.min(range[0], Math.max(0, safeBuckets.length - 1)))
-  const endIdx = Math.max(startIdx, Math.min(range[1], Math.max(0, safeBuckets.length - 1)))
-  const visible = useMemo(
-    () => safeBuckets.slice(startIdx, endIdx + 1),
-    [safeBuckets, startIdx, endIdx],
+  const archive = useMemo(() => archiveWindow(days), [days])
+  const view = requestedView
+    ? placeWindow(archive, requestedView.from, requestedView.to - requestedView.from)
+    : archive
+  const totalDays = archive.to - archive.from
+  const span = view.to - view.from
+  const isZoomed = span < totalDays
+  const plotWidth = Math.max(120, width - MARGIN.left - MARGIN.right)
+  const unit = chooseUnit(span, plotWidth)
+  const buckets = useMemo(() => buildBuckets(days, unit), [days, unit])
+  const firstIdx = Math.max(
+    0,
+    buckets.findIndex((b) => b.endDay > view.from),
   )
+  let lastIdx = firstIdx
+  while (lastIdx + 1 < buckets.length && buckets[lastIdx + 1].startDay < view.to) lastIdx += 1
+  const visible = useMemo(
+    () => buckets.slice(firstIdx, lastIdx + 1),
+    [buckets, firstIdx, lastIdx],
+  )
+  // The cursor never leaves the visible window, so the details line always describes a drawn bar.
+  const cursorDay = Math.min(view.to - 1, Math.max(view.from, selectedDay ?? archive.to - 1))
+  const selectedIdx = Math.max(
+    0,
+    buckets.findIndex((b) => cursorDay >= b.startDay && cursorDay < b.endDay),
+  )
+  const split = splitAtIso ? toEpochPosition(splitAtIso) : null
 
   useEffect(() => {
-    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return
+    if (typeof MutationObserver === 'undefined') return
     const obs = new MutationObserver(() => setThemeTick((t) => t + 1))
     obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     return () => obs.disconnect()
@@ -125,7 +162,7 @@ export function LargeArchiveFlowChart({
     const el = wrapRef.current
     if (!el) return
     const measure = () => {
-      const next = Math.max(280, Math.floor(el.clientWidth || 760))
+      const next = Math.max(240, Math.floor(el.clientWidth || 760))
       setWidth((prev) => (Math.abs(prev - next) >= 2 ? next : prev))
     }
     measure()
@@ -142,25 +179,22 @@ export function LargeArchiveFlowChart({
     }
   }, [])
 
-  const margin = { left: 46, right: 16, top: 18, bottom: 32 }
-
   const scales = useMemo(() => {
-    const innerW = Math.max(120, width - margin.left - margin.right)
-    const innerH = Math.max(80, height - margin.top - margin.bottom)
-    const maxUp = Math.max(1, ...visible.map((b) => b.answered + b.unknown))
+    const maxUp = Math.max(
+      1,
+      ...visible.map((b) => b.answered + b.outcomeUnknown + b.unresolvedSender),
+    )
     const maxDown = Math.max(1, ...visible.map((b) => b.unanswered))
-    const pad = Math.max(1, Math.ceil(Math.max(maxUp, maxDown) * 0.12))
     const x = scaleBand<number>()
       .domain(visible.map((_, i) => i))
-      .range([margin.left, margin.left + innerW])
+      .range([MARGIN.left, MARGIN.left + plotWidth])
       .paddingInner(visible.length > 60 ? 0.12 : 0.24)
-      .paddingOuter(0.08)
     const y = scaleLinear()
-      .domain([-(maxDown + pad), maxUp + pad])
-      .range([margin.top + innerH, margin.top])
+      .domain([-maxDown * 1.1, maxUp * 1.1])
+      .range([height - MARGIN.bottom, MARGIN.top])
       .nice()
-    return { x, y, innerW, innerH }
-  }, [visible, width, height, margin.left, margin.right, margin.top, margin.bottom])
+    return { x, y }
+  }, [visible, plotWidth, height])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -169,7 +203,7 @@ export function LargeArchiveFlowChart({
     const ctx = canvas.getContext('2d')
     if (!ctx) return
 
-    const dpr = Math.min(2, window.devicePixelRatio || 1)
+    const dpr = Math.min(3, window.devicePixelRatio || 1)
     canvas.width = Math.round(width * dpr)
     canvas.height = Math.round(height * dpr)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -177,190 +211,223 @@ export function LargeArchiveFlowChart({
 
     const t = readThemePalette()
     const { x, y } = scales
+    const plotBottom = height - MARGIN.bottom
     const zeroY = Math.round(y(0)) + 0.5
     const hatch = makeHatchPattern(ctx, t.ink3, t.surface)
 
-    // Horizontal grid & Y axis labels
+    const band = (idx: number, alpha: number) => {
+      const left = x(idx - firstIdx)
+      if (left === undefined) return
+      ctx.globalAlpha = alpha
+      ctx.fillStyle = t.wash
+      ctx.fillRect(left - 1, MARGIN.top, x.bandwidth() + 2, plotBottom - MARGIN.top)
+      ctx.globalAlpha = 1
+    }
+    if (hoveredIdx !== null && hoveredIdx !== selectedIdx) band(hoveredIdx, 0.6)
+    band(selectedIdx, 1)
+
     ctx.font = '11.5px "IBM Plex Mono", ui-monospace, monospace'
     ctx.textAlign = 'right'
     ctx.textBaseline = 'middle'
-    for (const tick of y.ticks(5)) {
+    for (const tick of y.ticks(5).filter(Number.isInteger)) {
       const py = Math.round(y(tick)) + 0.5
       ctx.strokeStyle = tick === 0 ? t.line2 : t.line
-      ctx.lineWidth = tick === 0 ? 1.25 : 1
+      ctx.lineWidth = 1
       ctx.beginPath()
-      ctx.moveTo(margin.left, py)
-      ctx.lineTo(width - margin.right, py)
+      ctx.moveTo(MARGIN.left, py)
+      ctx.lineTo(width - MARGIN.right, py)
       ctx.stroke()
-
       ctx.fillStyle = t.ink3
-      ctx.fillText(String(Math.abs(tick)), margin.left - 8, py)
+      ctx.fillText(Math.abs(tick).toLocaleString('ru-RU'), MARGIN.left - 8, py)
     }
 
-    const bw = Math.max(2, Math.min(30, x.bandwidth()))
-    const bwOffset = (x.bandwidth() - bw) / 2
-
+    const bw = Math.max(1, Math.min(30, x.bandwidth()))
+    const inset = (x.bandwidth() - bw) / 2
     visible.forEach((b, i) => {
-      const rawX = x(i)
-      if (rawX === undefined) return
-      const bx = rawX + bwOffset
-
-      // Hover band highlight
-      if (hoverRelIdx === i) {
-        ctx.fillStyle = t.wash
-        ctx.globalAlpha = 0.65
-        ctx.fillRect(rawX - 2, margin.top, x.bandwidth() + 4, height - margin.top - margin.bottom)
-        ctx.globalAlpha = 1
-      }
-
-      if (b.isMissingGap || b.answered + b.unanswered + b.unknown === 0) {
-        ctx.strokeStyle = t.line2
-        ctx.setLineDash([3, 3])
-        ctx.beginPath()
-        ctx.moveTo(bx + bw / 2, margin.top + 8)
-        ctx.lineTo(bx + bw / 2, height - margin.bottom - 8)
-        ctx.stroke()
-        ctx.setLineDash([])
-        return
-      }
-
-      // Upward answered solid bar
+      const bx = (x(i) ?? 0) + inset
       if (b.answered > 0) {
-        const yTop = y(b.answered)
-        ctx.fillStyle = b.isAfterSplit ? t.accent : t.early
-        ctx.fillRect(bx, yTop, bw, Math.max(1, zeroY - yTop))
+        const top = y(b.answered)
+        ctx.fillStyle = split === null || b.startDay >= split ? t.accent : t.early
+        ctx.fillRect(bx, top, bw, Math.max(1, zeroY - top))
       }
-
-      // Upward unknown diagonally hatched bar stacked on top
-      if (b.unknown > 0) {
-        const yBase = y(b.answered)
-        const yTop = y(b.answered + b.unknown)
-        const h = Math.max(2, yBase - yTop)
+      const unknown = b.outcomeUnknown + b.unresolvedSender
+      if (unknown > 0) {
+        const top = y(b.answered + unknown)
+        const h = Math.max(2, y(b.answered) - top)
         ctx.fillStyle = hatch
-        ctx.fillRect(bx, yTop, bw, h)
+        ctx.fillRect(bx, top, bw, h)
         ctx.strokeStyle = t.ink3
-        ctx.lineWidth = 1
-        ctx.strokeRect(bx + 0.5, yTop + 0.5, Math.max(1, bw - 1), Math.max(1, h - 1))
+        ctx.strokeRect(bx + 0.5, top + 0.5, Math.max(1, bw - 1), Math.max(1, h - 1))
       }
-
-      // Downward unanswered hollow-outlined bar
       if (b.unanswered > 0) {
-        const yBot = y(-b.unanswered)
-        const h = Math.max(2, yBot - zeroY)
+        const h = Math.max(2, y(-b.unanswered) - zeroY)
         ctx.fillStyle = t.hole
         ctx.fillRect(bx, zeroY, bw, h)
         ctx.strokeStyle = t.ink3
-        ctx.lineWidth = 1.35
         ctx.strokeRect(bx + 0.5, zeroY + 0.5, Math.max(1, bw - 1), Math.max(1, h - 1))
       }
     })
 
-    // X axis labels (evenly thinned so labels never collide)
-    const maxLabels = Math.max(2, Math.floor((width - margin.left - margin.right) / 68))
-    const step = Math.max(1, Math.ceil(visible.length / maxLabels))
-    ctx.fillStyle = t.ink3
     ctx.font = '11.5px "IBM Plex Sans", system-ui, sans-serif'
+    ctx.fillStyle = t.ink3
+    ctx.textAlign = 'center'
+    for (let i = 0; i < visible.length; i += 1) {
+      if (bucketTotal(visible[i]) > 0) continue
+      let end = i
+      while (end + 1 < visible.length && bucketTotal(visible[end + 1]) === 0) end += 1
+      const left = x(i) ?? 0
+      const right = (x(end) ?? 0) + x.bandwidth()
+      const length = `${visible[end].endDay - visible[i].startDay} дн.`
+      const text = [`нет сообщений: ${length}`, length].find(
+        (option) => right - left >= ctx.measureText(option).width + 12,
+      )
+      if (text) ctx.fillText(text, (left + right) / 2, zeroY - 12)
+      i = end
+    }
+
+    const cut = locateSplit(visible, split)
+    if (cut) {
+      const px = Math.round((x(cut.index) ?? 0) + x.bandwidth() * cut.share) + 0.5
+      ctx.strokeStyle = t.ink2
+      ctx.beginPath()
+      ctx.moveTo(px, MARGIN.top - 4)
+      ctx.lineTo(px, plotBottom)
+      ctx.stroke()
+      ctx.fillStyle = t.ink2
+      ctx.textAlign = px > width / 2 ? 'right' : 'left'
+      ctx.fillText('граница периодов', px + (px > width / 2 ? -6 : 6), 9)
+    }
+
     ctx.textAlign = 'center'
     ctx.textBaseline = 'top'
-    visible.forEach((b, i) => {
-      if (i % step !== 0 && i !== visible.length - 1) return
-      const rawX = x(i)
-      if (rawX === undefined) return
-      const cx = rawX + x.bandwidth() / 2
-      if (cx < margin.left + 12 || cx > width - margin.right - 12) return
-      ctx.fillText(b.label.slice(0, 12), cx, height - margin.bottom + 8)
-    })
-  }, [visible, width, height, scales, hoverRelIdx, themeTick, margin.left, margin.right, margin.top, margin.bottom])
+    ctx.fillStyle = t.ink3
+    const step = Math.max(1, Math.ceil(visible.length / Math.max(2, Math.floor(plotWidth / 68))))
+    let shownYear = 0
+    for (let i = 0; i < visible.length; i += step) {
+      const center = (x(i) ?? 0) + x.bandwidth() / 2
+      const cx = Math.min(width - 28, Math.max(28, center))
+      ctx.fillText(axisLabel(visible[i], unit), cx, plotBottom + 6)
+      const year = fromEpochDay(visible[i].startDay).getUTCFullYear()
+      if (year !== shownYear) ctx.fillText(String(year), cx, plotBottom + 20)
+      shownYear = year
+    }
+  }, [
+    visible,
+    firstIdx,
+    width,
+    height,
+    plotWidth,
+    scales,
+    unit,
+    hoveredIdx,
+    selectedIdx,
+    split,
+    themeTick,
+  ])
 
-  const locateBucket = (clientX: number): number | null => {
+  if (buckets.length === 0) return null
+
+  const locate = (clientX: number): number | null => {
     const canvas = canvasRef.current
-    if (!canvas || visible.length === 0) return null
-    const rect = canvas.getBoundingClientRect()
-    const px = clientX - rect.left
-    if (px < margin.left || px > width - margin.right) return null
-    const ratio = (px - margin.left) / Math.max(1, width - margin.left - margin.right)
-    const idx = Math.floor(ratio * visible.length)
-    return Math.max(0, Math.min(visible.length - 1, idx))
+    if (!canvas) return null
+    const px = clientX - canvas.getBoundingClientRect().left
+    if (px < MARGIN.left || px > MARGIN.left + plotWidth) return null
+    const rel = Math.floor(((px - MARGIN.left) / plotWidth) * visible.length)
+    return firstIdx + Math.min(visible.length - 1, rel)
   }
 
-  const zoomWindow = (factor: number) => {
-    const total = safeBuckets.length
-    if (total <= 12) return
-    const curSpan = endIdx - startIdx + 1
-    const nextSpan = Math.max(12, Math.min(total, Math.round(curSpan * factor)))
-    const center = Math.round((startIdx + endIdx) / 2)
-    let lo = Math.max(0, center - Math.floor(nextSpan / 2))
-    const hi = Math.min(total - 1, lo + nextSpan - 1)
-    lo = Math.max(0, hi - nextSpan + 1)
-    setRange([lo, hi])
+  const select = (idx: number) => {
+    const bucket = buckets[idx]
+    setHoveredIdx(null)
+    setSelectedDay(Math.max(archive.from, bucket.startDay))
+    if (isZoomed) setRequestedView(revealBucket(archive, view, bucket))
   }
 
-  if (safeBuckets.length === 0) return null
+  const zoom = (factor: number) => {
+    setRequestedView(zoomWindow(archive, view, factor, cursorDay))
+  }
 
-  const activeBucket =
-    hoverRelIdx !== null ? visible[hoverRelIdx] : visible[visible.length - 1]
-  const activeTotal = activeBucket
-    ? activeBucket.answered + activeBucket.unanswered + activeBucket.unknown
-    : 0
-  const isZoomed = startIdx > 0 || endIdx < safeBuckets.length - 1
+  const selected = buckets[selectedIdx]
+  const shown = (hoveredIdx !== null && buckets[hoveredIdx]) || selected
+  const viewLabel = `${formatDay(view.from)} — ${formatDay(view.to - 1)}`
 
   return (
     <div ref={wrapRef} className="hx-flow-canvas-wrap">
       <div className="hx-flow-canvas-stage" style={{ height }}>
         <canvas
           ref={canvasRef}
-          role="img"
-          aria-label={ariaLabel}
-          style={{ width: '100%', height: `${height}px`, display: 'block', cursor: onSelectBucket ? 'pointer' : 'crosshair' }}
-          onMouseMove={(e) => setHoverRelIdx(locateBucket(e.clientX))}
-          onMouseLeave={() => setHoverRelIdx(null)}
-          onClick={(e) => {
-            const rel = locateBucket(e.clientX)
-            if (rel !== null && onSelectBucket) onSelectBucket(startIdx + rel)
+          aria-hidden="true"
+          style={{ width: '100%', height: `${height}px`, display: 'block', cursor: 'pointer' }}
+          onPointerMove={(e) => {
+            if (e.pointerType === 'mouse') setHoveredIdx(locate(e.clientX))
           }}
+          onPointerLeave={() => setHoveredIdx(null)}
+          onClick={(e) => {
+            const idx = locate(e.clientX)
+            if (idx !== null) select(idx)
+          }}
+        />
+        <input
+          type="range"
+          className="sr-only"
+          min={0}
+          max={buckets.length - 1}
+          step={1}
+          value={selectedIdx}
+          aria-label={ariaLabel}
+          aria-valuetext={`${bucketLabel(selected, unit)}: ${bucketSummary(selected)}`}
+          onChange={(e) => select(Number(e.target.value))}
         />
       </div>
 
-      {safeBuckets.length > 24 ? (
-        <div className="hx-flow-zoom-bar" aria-label="Масштаб временного окна">
-          <span className="hx-flow-zoom-meta">
-            Окно: {visible[0]?.label} — {visible[visible.length - 1]?.label} ({visible.length} из{' '}
-            {safeBuckets.length})
-          </span>
-          <div className="hx-flow-zoom-actions">
-            <button type="button" onClick={() => zoomWindow(0.6)}>
-              Приблизить +
+      <div className="hx-flow-zoom-bar">
+        <span className="hx-flow-zoom-meta">
+          Столбик — {UNIT_WORD[unit].bar}. Показано: {viewLabel}
+        </span>
+        {totalDays > MIN_WINDOW_DAYS ? (
+          <div className="hx-flow-zoom-actions" role="group" aria-label="Масштаб">
+            <button type="button" onClick={() => zoom(ZOOM_STEP)} disabled={span <= MIN_WINDOW_DAYS}>
+              Приблизить
             </button>
-            <button type="button" onClick={() => zoomWindow(1.6)} disabled={!isZoomed}>
-              Отдалить −
+            <button type="button" onClick={() => zoom(1 / ZOOM_STEP)} disabled={!isZoomed}>
+              Отдалить
             </button>
-            {isZoomed ? (
-              <button type="button" onClick={() => setRange([0, safeBuckets.length - 1])}>
-                Весь период
-              </button>
-            ) : null}
+            <button type="button" onClick={() => setRequestedView(null)} disabled={!isZoomed}>
+              Весь период
+            </button>
           </div>
-        </div>
-      ) : null}
+        ) : null}
+        {isZoomed ? (
+          <input
+            type="range"
+            className="hx-flow-pan"
+            min={archive.from}
+            max={archive.to - span}
+            step={1}
+            value={view.from}
+            aria-label="Какой период показан"
+            aria-valuetext={viewLabel}
+            onChange={(e) =>
+              setRequestedView(placeWindow(archive, Number(e.target.value), span))
+            }
+          />
+        ) : null}
+      </div>
 
-      {activeBucket ? (
-        <div className="hx-chart-hover-strip" role="status">
-          <b>{activeBucket.label}</b>:{' '}
-          {activeBucket.isMissingGap || activeTotal === 0 ? (
-            <span>нет сообщений в экспорте</span>
-          ) : (
-            <>
-              <span className="hx-num">{activeTotal.toLocaleString('ru-RU')}</span> сообщ. · ответ
-              есть <b className="hx-num">{activeBucket.answered.toLocaleString('ru-RU')}</b> · ответа
-              нет <b className="hx-num">{activeBucket.unanswered.toLocaleString('ru-RU')}</b> (
-              {((activeBucket.unanswered / activeTotal) * 100).toFixed(1)}%)
-              {activeBucket.unknown > 0
-                ? ` · неизвестно ${activeBucket.unknown.toLocaleString('ru-RU')}`
-                : ''}
-            </>
-          )}
-        </div>
-      ) : null}
+      <div className="hx-chart-hover-strip hx-flow-strip">
+        <span>
+          <b>{bucketLabel(shown, unit)}</b>: {bucketSummary(shown)}
+        </span>
+        {onOpenMessage && selected.firstMessageId ? (
+          <button
+            type="button"
+            className="secondary-small"
+            onClick={() => selected.firstMessageId && onOpenMessage(selected.firstMessageId)}
+          >
+            Открыть первое сообщение {UNIT_WORD[unit].genitive}
+          </button>
+        ) : null}
+      </div>
     </div>
   )
 }
