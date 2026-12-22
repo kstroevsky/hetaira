@@ -2001,6 +2001,65 @@ def test_model_free_verifier_catches_hallucinations_speaker_swaps_and_overclaims
         )
         assert rep_dollar_ok.passed is True, rep_dollar_ok.issues
 
+        # R28-1 & R28-2: parenthesized modifiers/owners and casefold-expanding names (ß, ﬁ)
+        # MUST ALL FAIL when misattributed!
+        state.bind_participant(
+            corpus_id=corpus_id, participant_id="p_r28_weiss", display_name="Weiß"
+        )
+        state.bind_participant(
+            corpus_id=corpus_id, participant_id="p_r28_fiona", display_name="\ufb01ona"
+        )
+        for bad_r28 in (
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова (именно) Димы, с чем согласна Анна."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова (Димы), с чем согласна Анна."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.»\n"
+                f"— это слова (так) {p_dima.alias}, с чем согласна Анна."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                f"— это слова участника ({p_dima.alias}) Димы, с чем согласна Анна."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "(это слова ( Димы, с чем согласна Анна)."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова (🔥Li), с чем согласна Анна."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова (_🌸_), с чем согласна Анна."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова ($$$), с чем согласна Анна."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова (:))), с чем согласна Анна."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова Weiß, с чем согласна Анна."
+            ),
+            (
+                "«Мы обсуждали калибровку выборки и протоколы.» "
+                "— это слова \ufb01ona, с чем согласна Анна."
+            ),
+        ):
+            rep_r28 = verify_draft_against_skeleton(
+                bad_r28, r3_skeleton, state, session=None
+            )
+            assert rep_r28.passed is False, f"Expected R28 FAIL for: {bad_r28}"
+
         # R25-3 & R25-5 & R26-3: Step 4a Markdown split & emphasized Manski/trend-denial guards!
         r25_num_skel = FactSkeleton(
             title="Сдвиг",
