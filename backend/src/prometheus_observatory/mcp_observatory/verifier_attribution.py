@@ -168,6 +168,26 @@ def normalize_for_quote_match(text: str) -> str:
     return " ".join(unicodedata.normalize("NFC", text or "").casefold().split())
 
 
+_SENT_START_WORD = rf"(?:[А-ЯЁA-Z][а-яёa-z]|[АВИКОСУЯ](?={_HSPACE_CLS}+[а-яё]))"
+_BARE_GEOX_APPOSITIVE_RE = re.compile(
+    rf"^(?:[^\w\r\n,/&#@(\[—–\-→:;]|_)*{_HSPACE_CLS}+[*_`~«\"'„“]*"
+    r"([А-ЯЁ][а-яё]{2,})"
+    rf"(?:,?{_HSPACE_CLS}+(?i:писал\w*|написал\w*|пишет|сказал\w*|ответил\w*|"
+    r"отвеча\w*|спросил\w*|заявил\w*|отметил\w*|сообщил\w*|добавил\w*|"
+    rf"уточнил\w*|заметил\w*|указал\w*|пояснил\w*)|{_HSPACE_CLS}*:)",
+    re.U,
+)
+
+
+def _is_bare_geox_appositive(tail: str) -> bool:
+    """Return True for bare city appositives like 'Москва, писал:' or 'Москва писал:'."""
+    m = _BARE_GEOX_APPOSITIVE_RE.match(tail)
+    if m is None:
+        return False
+    word = m.group(1).casefold()
+    return any("Geox" in p.tag for p in _get_morph().parse(word)[:2])
+
+
 def _is_cyrillic_genitive_word(word: str) -> bool:
     parses = _get_morph().parse(word.casefold())[:4]
     if not parses:
@@ -365,28 +385,61 @@ class ParticipantIndex:
                     if idx_c == bm.end() - 1 and trailing_mode != "unsplit":
                         tail = raw_s[bm.end() :]
                         if trailing_mode == "split":
-                            keep_break = bool(
-                                re.match(
-                                    r"^(?:[^\w\r\n]|_)*?(?:[А-ЯЁA-Z]|@P\d+)",
-                                    tail,
+                            if re.match(
+                                r"^(?:[^\w\r\n(\[—–\-→,/:;&@#]|_)*?"
+                                r"(?:[А-ЯЁA-Z]|@P\d+)",
+                                tail,
+                            ):
+                                # Preserve sentence-initial two-party reply clauses like
+                                # "Дима К. @P1 ответил: «q»" (R35-3), while still splitting
+                                # "Тему поднял Дима К. @P1 писала: «q»" (R34-1).
+                                is_init_alias_reply = bool(
+                                    re.match(
+                                        rf"^{_HSPACE_CLS}+@P\d+{_HSPACE_CLS}+", tail
+                                    )
+                                    and _EXPLICIT_TWO_PARTY_REPLY_RE.search(
+                                        re.split(r"[\r\n.!?]", tail, maxsplit=1)[0]
+                                    )
+                                    and re.search(
+                                        r"(?:^|[\n.!?])[ \t*_`~«\"'„“]*$",
+                                        raw_s[: bm.start()],
+                                    )
                                 )
-                            )
+                                keep_break = not is_init_alias_reply
+                            else:
+                                keep_break = bool(
+                                    re.match(
+                                        rf"^(?:[*_`~])*?{_HSPACE_CLS}*"
+                                        rf"(?:\([^)\r\n]{{1,40}}\)|\[[^\]\r\n]{{1,40}}\])"
+                                        rf"{_HSPACE_CLS}+[*_`~«\"'„“]*(?:[А-ЯЁA-Z]|@P\d+)",
+                                        tail,
+                                    )
+                                    or re.match(
+                                        rf"^(?:[*_`~])*?{_HSPACE_CLS}*[—–-]{_HSPACE_CLS}+"
+                                        r"(?![^—–\r\n]*[—–])[*_`~«\"'„“]*(?:[А-ЯЁA-Z]|@P\d+)",
+                                        tail,
+                                    )
+                                )
                         else:
                             keep_break = bool(
-                                re.match(
-                                    rf"^(?:[^\w\r\n,/&#@(\[—–\-:;]|_)*"
-                                    rf"{_HSPACE_CLS}+[*_`~«\"'„“]*[А-ЯЁA-Z][а-яёa-z]",
-                                    tail,
+                                (
+                                    re.match(
+                                        rf"^(?:[^\w\r\n,/&#@(\[—–\-→:;]|_)*"
+                                        rf"{_HSPACE_CLS}+[*_`~«\"'„“]*{_SENT_START_WORD}",
+                                        tail,
+                                    )
+                                    and not _is_bare_geox_appositive(tail)
                                 )
                                 or re.match(
                                     rf"^(?:[*_`~])*?{_HSPACE_CLS}*"
                                     rf"(?:\([^)\r\n]{{1,40}}\)|\[[^\]\r\n]{{1,40}}\])"
-                                    rf"{_HSPACE_CLS}+[*_`~«\"'„“]*[А-ЯЁA-Z][а-яёa-z]",
+                                    rf"{_HSPACE_CLS}+[*_`~«\"'„“]*{_SENT_START_WORD}",
                                     tail,
                                 )
                                 or re.match(
                                     rf"^(?:[*_`~])*?{_HSPACE_CLS}*[—–-]{_HSPACE_CLS}+"
-                                    r"(?![^—–\r\n]*[—–])[А-ЯЁ][а-яё]",
+                                    r"(?![^—–\r\n]*[—–])"
+                                    rf"(?:[А-ЯЁ][а-яё]|[АВИКОСУЯ](?={_HSPACE_CLS}+[а-яё]))",
                                     tail,
                                 )
                             )
@@ -765,7 +818,27 @@ def verify_quotes_and_attribution(
                     )
                 )
         else:
+            win_unres = (
+                _build_quote_window(
+                    clean_draft,
+                    p_index,
+                    left_raw=left_raw,
+                    right_raw=right_raw,
+                    right_s_base=right_s_base,
+                    do_bridge=bridge_right,
+                    q_start=qm.start(),
+                    q_end=qm.end(),
+                    trailing_mode="unres",
+                )[0]
+                if p_index.punct_name_regexes
+                else win_unsplit
+            )
             q_pids_split = p_index.extract_mentioned_pids(win_split)
+            q_pids_fb = (
+                p_index.extract_mentioned_pids(win_unres)
+                if win_unres != win_split
+                else q_pids_split
+            )
             q_pids = (
                 p_index.extract_mentioned_pids(win_unsplit)
                 if win_unsplit != win_split
@@ -776,9 +849,9 @@ def verify_quotes_and_attribution(
             if q_pids_split and not (q_pids_split & matched_sids):
                 bad_q_pids = q_pids_split
                 bad_win = win_split
-            elif q_pids and not (q_pids & matched_sids):
-                bad_q_pids = q_pids
-                bad_win = win_unsplit
+            elif q_pids_fb and not (q_pids_fb & matched_sids):
+                bad_q_pids = q_pids_fb
+                bad_win = win_unres
             if bad_q_pids:
                 wrong_pid = next(iter(bad_q_pids))
                 wrong_name = p_index.pid_to_name.get(wrong_pid, wrong_pid)
