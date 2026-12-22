@@ -26,6 +26,7 @@ import type {
   PortraitTurnCard,
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
+import { ParticipantAccountLinksCard } from './ParticipantAccountLinksCard'
 
 type ParticipantPortraitPanelProps = {
   corpusId: string
@@ -461,6 +462,15 @@ export function ParticipantPortraitPanel({
         </button>
       </div>
       <p className="muted-note portrait-archive-note">{data.coverage.archive_bounded_note}</p>
+
+      <ParticipantAccountLinksCard
+        corpusId={corpusId}
+        participantId={participantId}
+        snapshotId={data.snapshot_id}
+        onSelectParticipant={(nextParticipantId) =>
+          onNavigatePlacement('participant', nextParticipantId, lens)
+        }
+      />
 
       {correctionNotice ? (
         <div className="merge-result-summary" role="status">

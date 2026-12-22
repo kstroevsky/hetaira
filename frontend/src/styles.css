@@ -4216,6 +4216,128 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   align-items: center;
   gap: 8px;
 }
+.account-links-card {
+  border: 1px solid var(--slate-200);
+  border-radius: 8px;
+  background: var(--slate-50);
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+}
+.account-links-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.account-links-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--ink);
+}
+.account-links-empty {
+  margin: 0;
+  font-size: 12px;
+}
+.account-links-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+.account-link-row {
+  border: 1px solid var(--slate-200);
+  border-radius: 6px;
+  background: #fff;
+  padding: 9px 12px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.account-link-main {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.account-link-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.account-link-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.account-link-badge.confirmed {
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #a7f3d0;
+}
+.account-link-badge.suspected {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+}
+.account-link-reason {
+  margin: 0;
+  font-size: 12px;
+}
+.account-link-create-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--slate-200);
+}
+.account-link-revoke-form {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--slate-100);
+}
+.account-link-revoke-form input {
+  flex: 1 1 240px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--slate-300);
+  border-radius: 5px;
+  font-size: 12px;
+}
+.account-links-transitive {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.account-links-history {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+.account-links-revoked-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 3px;
+}
 @media (max-width: 1250px) {
   .sidebar-section-label {
     font-size: 0;

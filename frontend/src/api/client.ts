@@ -30,6 +30,10 @@ import type {
   ImportResult,
   LinguisticAnalysis,
   MergeImportResult,
+  ParticipantAccountLinkCreatePayload,
+  ParticipantAccountLinkItem,
+  ParticipantAccountLinkRevokePayload,
+  ParticipantAccountLinksResponse,
   ParticipantIdentityCorrectionResult,
   UnresolvedSenderLinkPayload,
   UnresolvedSenderLinkResult,
@@ -181,6 +185,62 @@ export function linkUnresolvedSender(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
+}
+
+export async function fetchParticipantAccountLinks(
+  corpusId: string,
+  participantId: string,
+  snapshotId?: string,
+  signal?: AbortSignal,
+): Promise<ParticipantAccountLinksResponse | null> {
+  const query = new URLSearchParams()
+  if (snapshotId) query.set('snapshot_id', snapshotId)
+  const suffix = query.size ? `?${query}` : ''
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/participants/${encodeURIComponent(participantId)}/account-links${suffix}`,
+    { signal },
+  )
+  if (!response.ok) {
+    if (response.status === 404) return null
+    const detail = await response.text()
+    throw new Error(detail || `HTTP ${response.status}`)
+  }
+  const parsed = (await response.json()) as unknown
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    !('cluster_accounts' in parsed) ||
+    !Array.isArray((parsed as ParticipantAccountLinksResponse).links)
+  ) {
+    return null
+  }
+  return parsed as ParticipantAccountLinksResponse
+}
+
+export function createParticipantAccountLink(
+  corpusId: string,
+  payload: ParticipantAccountLinkCreatePayload,
+): Promise<ParticipantAccountLinkItem> {
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/account-links`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function revokeParticipantAccountLink(
+  corpusId: string,
+  linkId: string,
+  payload: ParticipantAccountLinkRevokePayload,
+): Promise<ParticipantAccountLinkItem> {
+  return request(
+    `/api/corpora/${encodeURIComponent(corpusId)}/account-links/${encodeURIComponent(linkId)}/revoke`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
 }
 
 export function fetchRecoveryLabTemplates(): Promise<RecoveryLabTemplate[]> {

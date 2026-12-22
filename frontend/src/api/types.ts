@@ -4365,3 +4365,66 @@ export type UnresolvedSenderLinkResult = {
   affected_placement_count: number
   idempotent_replay: boolean
 }
+
+export type ParticipantAccountLinkRelationKind =
+  | 'same_person_confirmed'
+  | 'same_person_suspected'
+
+export type ParticipantAccountLinkItem = {
+  id: string
+  corpus_id: string
+  participant_a_id: string
+  participant_a_name: string
+  participant_a_message_count: number
+  participant_b_id: string
+  participant_b_name: string
+  participant_b_message_count: number
+  other_participant_id: string | null
+  other_display_name: string | null
+  other_message_count: number | null
+  relation_kind: ParticipantAccountLinkRelationKind
+  status: 'active' | 'revoked'
+  reason: string
+  actor: string
+  revoked_reason: string | null
+  revoked_by: string | null
+  revoked_at: string | null
+  created_at: string | null
+}
+
+export type LinkedClusterAccount = {
+  id: string
+  display_name: string
+  snapshot_message_count: number
+  is_current: boolean
+  confirmed_connected: boolean
+}
+
+export type ParticipantAccountLinksResponse = {
+  corpus_id: string
+  snapshot_id: string | null
+  participant_id: string
+  participant_display_name: string
+  participant_message_count: number
+  links: ParticipantAccountLinkItem[]
+  revoked_links: ParticipantAccountLinkItem[]
+  cluster_accounts: LinkedClusterAccount[]
+  cluster_total_messages: number
+  confirmed_cluster_total_messages: number
+  available_participants: UnresolvedSenderParticipantOption[]
+}
+
+export type ParticipantAccountLinkCreatePayload = {
+  participant_a_id: string
+  participant_b_id: string
+  relation_kind: ParticipantAccountLinkRelationKind
+  reason: string
+  actor?: string
+  snapshot_id?: string | null
+}
+
+export type ParticipantAccountLinkRevokePayload = {
+  reason: string
+  actor?: string
+  snapshot_id?: string | null
+}
