@@ -1366,6 +1366,67 @@ class ParticipantIdentityCorrectionCreate(BaseModel):
     idempotency_key: str | None = Field(default=None, max_length=120)
 
 
+class UnresolvedSenderParticipantOptionRead(BaseModel):
+    id: str
+    display_name: str
+    snapshot_message_count: int
+
+
+class UnresolvedSenderSampleRead(BaseModel):
+    message_id: str
+    revision_id: str
+    snapshot_id: str
+    sent_at: str
+    excerpt: str
+    conversation_title: str
+    presence_status: str | None = None
+
+
+class UnresolvedSenderGroupRead(BaseModel):
+    source_sender_name: str
+    message_count: int
+    first_sent_at: str
+    last_sent_at: str
+    is_placeholder: bool
+    linkable: bool
+    non_linkable_reason: str | None = None
+    presence_counts: dict[str, int] = Field(default_factory=dict)
+    suggested_participants: list[UnresolvedSenderParticipantOptionRead] = Field(
+        default_factory=list
+    )
+    sample_messages: list[UnresolvedSenderSampleRead] = Field(default_factory=list)
+
+
+class UnresolvedSendersResponseRead(BaseModel):
+    corpus_id: str
+    snapshot_id: str
+    total_unresolved_messages: int
+    linkable_unresolved_messages: int
+    non_message_unresolved_count: int
+    groups: list[UnresolvedSenderGroupRead] = Field(default_factory=list)
+    participants: list[UnresolvedSenderParticipantOptionRead] = Field(default_factory=list)
+
+
+class UnresolvedSenderLinkCreate(BaseModel):
+    source_sender_name: str = Field(min_length=1, max_length=240)
+    target_participant_id: str = Field(min_length=1)
+    reason: str = Field(min_length=1, max_length=1000)
+    actor: str = Field(default="operator", min_length=1, max_length=120)
+    snapshot_id: str | None = None
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class UnresolvedSenderLinkRead(BaseModel):
+    corpus_id: str
+    snapshot_id: str
+    source_sender_name: str
+    linked_message_count: int
+    target_participant: dict[str, Any]
+    invalidation: dict[str, Any]
+    affected_placement_count: int
+    idempotent_replay: bool = False
+
+
 class SavedInvestigationCreate(BaseModel):
     title: str = Field(min_length=1, max_length=240)
     question: str = Field(min_length=1)

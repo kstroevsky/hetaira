@@ -71,7 +71,7 @@ class TelegramParser:
         elif sender_external:
             sender_name = "Deleted Account"
         else:
-            sender_name = "Неизвестный отправитель"
+            sender_name = "Системное сообщение"
         text = normalize_text(_text_value(raw.get("text", "")))
         if not text and raw.get("caption"):
             text = normalize_text(str(raw["caption"]))

@@ -2274,6 +2274,74 @@ IMMUTABLE_MODELS = (
 )
 
 
+_MESSAGE_IMMUTABLE_FIELDS = (
+    "id",
+    "conversation_id",
+    "external_id",
+    "sent_at",
+    "source_local_timestamp",
+    "source_timezone_assumption",
+    "resolved_timestamp",
+    "resolution_confidence",
+    "reply_to_external_id",
+    "message_type",
+    "source_tombstone",
+    "created_at",
+)
+
+
+def _is_audited_unresolved_sender_link(session: SASession, item: Message) -> bool:
+    """Allow ONLY one-way None -> Participant linking paired with an atomic audit event."""
+    state = inspect(item)
+    if any(state.attrs[field].history.has_changes() for field in _MESSAGE_IMMUTABLE_FIELDS):
+        return False
+
+    sender_hist = state.attrs["sender_id"].history
+    if not sender_hist.has_changes():
+        return False
+    old_sender = sender_hist.deleted[0] if sender_hist.deleted else None
+    new_sender = sender_hist.added[0] if sender_hist.added else None
+    if old_sender is not None or not isinstance(new_sender, str) or not new_sender:
+        return False
+
+    meta_hist = state.attrs["raw_metadata"].history
+    if not meta_hist.has_changes():
+        return False
+    old_meta = meta_hist.deleted[0] if meta_hist.deleted else {}
+    new_meta = meta_hist.added[0] if meta_hist.added else {}
+    if not isinstance(old_meta, dict) or not isinstance(new_meta, dict):
+        return False
+
+    # Preserve every original source metadata field intact.
+    for key, val in old_meta.items():
+        if key == "sender_identity_basis":
+            continue
+        if key not in new_meta or new_meta[key] != val:
+            return False
+    extra_keys = set(new_meta.keys()) - set(old_meta.keys())
+    if not extra_keys.issubset({"sender_identity_basis", "human_identity_link"}):
+        return False
+    if new_meta.get("sender_identity_basis") != "human_reviewed_link":
+        return False
+
+    link_meta = new_meta.get("human_identity_link")
+    if not isinstance(link_meta, dict):
+        return False
+    if link_meta.get("linked_to_participant_id") != new_sender:
+        return False
+    event_id = link_meta.get("invalidation_event_id")
+    if not isinstance(event_id, str) or not event_id:
+        return False
+
+    return any(
+        isinstance(obj, DependencyInvalidation)
+        and obj.id == event_id
+        and obj.dependency_type == "participant_identity"
+        and obj.dependency_key == f"participant:{new_sender}"
+        for obj in session.new
+    )
+
+
 @event.listens_for(SASession, "before_flush")
 def prevent_source_mutation(session: SASession, _flush_context: object, _instances: object) -> None:
     for item in session.dirty:
@@ -2294,6 +2362,8 @@ def prevent_source_mutation(session: SASession, _flush_context: object, _instanc
                     "AnalysisExecutionAttempt execution identity is immutable; "
                     "create a new attempt instead"
                 )
+        if isinstance(item, Message) and _is_audited_unresolved_sender_link(session, item):
+            continue
         if isinstance(item, IMMUTABLE_MODELS) and session.is_modified(
             item, include_collections=False
         ):

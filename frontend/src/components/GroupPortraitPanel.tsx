@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, BookmarkPlus, Compass, GitBranch, MessageSquare, Users } from 'lucide-react'
+import { AlertTriangle, BookmarkPlus, Compass, GitBranch, Link2, MessageSquare, Users } from 'lucide-react'
 import { useState } from 'react'
 
 import { fetchGroupPortrait } from '../api/client'
@@ -9,6 +9,7 @@ import type {
   PortraitTurnCard,
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
+import { UnresolvedSendersReviewer } from './UnresolvedSendersReviewer'
 
 const LENS_LABELS: Record<InterpretationLens, string> = {
   intellectual: 'Интеллектуальная',
@@ -92,6 +93,9 @@ export function GroupPortraitPanel({
     corpusId,
     date: '',
   })
+  const [reviewerOpenScope, setReviewerOpenScope] = useState<string | null>(null)
+  const currentScopeKey = `${corpusId}:${snapshotId ?? 'latest'}`
+  const reviewerOpen = reviewerOpenScope === currentScopeKey
   const splitDate = splitDateState.corpusId === corpusId ? splitDateState.date : ''
   const splitAtIso = splitDate ? `${splitDate}T00:00:00Z` : undefined
 
@@ -217,9 +221,29 @@ export function GroupPortraitPanel({
               <span className="portrait-warn-badge">
                 <AlertTriangle aria-hidden="true" size={14} /> Без установленного автора:{' '}
                 {fmtInt(coverage.unresolved_sender_messages)} (исключены из персональных таблиц)
+                <button
+                  type="button"
+                  className="portrait-warn-action"
+                  onClick={() =>
+                    setReviewerOpenScope((prev) =>
+                      prev === currentScopeKey ? null : currentScopeKey,
+                    )
+                  }
+                >
+                  <Link2 aria-hidden="true" size={12} />{' '}
+                  {reviewerOpen ? 'Скрыть сверку' : 'Разобрать / связать'}
+                </button>
               </span>
             ) : null}
           </div>
+          {reviewerOpen ? (
+            <UnresolvedSendersReviewer
+              corpusId={corpusId}
+              snapshotId={data.snapshot_id}
+              onOpenSourceAnchor={onOpenSourceAnchor}
+              onClose={() => setReviewerOpenScope(null)}
+            />
+          ) : null}
           <p className="muted-note portrait-archive-note">{coverage.archive_bounded_note}</p>
 
           {/* Period Comparison: Kitagawa + Missingness Bounds + Continuing Cohort */}

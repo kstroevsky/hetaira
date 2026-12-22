@@ -181,6 +181,9 @@ from .schemas import (
     StanceTrajectoryRunCreate,
     StatisticalSynthesisRunCreate,
     TaskJudgmentSubmit,
+    UnresolvedSenderLinkCreate,
+    UnresolvedSenderLinkRead,
+    UnresolvedSendersResponseRead,
     WorkspaceResponse,
 )
 from .segmentation import SnapshotSegmentationService
@@ -3386,6 +3389,59 @@ def correct_participant_identity(
             actor=payload.actor,
             idempotency_key=payload.idempotency_key,
         )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get(
+    "/corpora/{corpus_id}/unresolved-senders",
+    response_model=UnresolvedSendersResponseRead,
+)
+def list_unresolved_senders(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    sample_limit: int = 5,
+    session: Session = Depends(get_session),
+) -> UnresolvedSendersResponseRead:
+    try:
+        return UnresolvedSendersResponseRead(
+            **ParticipantIdentityService(session).list_unresolved_senders(
+                corpus_id,
+                snapshot_id=snapshot_id,
+                sample_limit=sample_limit,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/unresolved-senders/link",
+    status_code=201,
+    response_model=UnresolvedSenderLinkRead,
+)
+def link_unresolved_sender(
+    corpus_id: str,
+    payload: UnresolvedSenderLinkCreate,
+    session: Session = Depends(get_session),
+) -> UnresolvedSenderLinkRead:
+    try:
+        return UnresolvedSenderLinkRead(
+            **ParticipantIdentityService(session).link_unresolved_sender(
+                corpus_id,
+                source_sender_name=payload.source_sender_name,
+                target_participant_id=payload.target_participant_id,
+                reason=payload.reason,
+                actor=payload.actor,
+                snapshot_id=payload.snapshot_id,
+                idempotency_key=payload.idempotency_key,
+            )
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
     except Exception as error:
         _handle_investigation_error(error)
         raise

@@ -4302,3 +4302,66 @@ export type ChronologicalEvaluationManifestItem = {
     }
   }
 }
+
+export type UnresolvedSenderParticipantOption = {
+  id: string
+  display_name: string
+  snapshot_message_count: number
+}
+
+export type UnresolvedSenderSample = {
+  message_id: string
+  revision_id: string
+  snapshot_id: string
+  sent_at: string
+  excerpt: string
+  conversation_title: string
+  presence_status: string | null
+}
+
+export type UnresolvedSenderGroup = {
+  source_sender_name: string
+  message_count: number
+  first_sent_at: string
+  last_sent_at: string
+  is_placeholder: boolean
+  linkable: boolean
+  non_linkable_reason: string | null
+  presence_counts: Record<string, number>
+  suggested_participants: UnresolvedSenderParticipantOption[]
+  sample_messages: UnresolvedSenderSample[]
+}
+
+export type UnresolvedSendersResponse = {
+  corpus_id: string
+  snapshot_id: string
+  total_unresolved_messages: number
+  linkable_unresolved_messages: number
+  non_message_unresolved_count: number
+  groups: UnresolvedSenderGroup[]
+  participants: UnresolvedSenderParticipantOption[]
+}
+
+export type UnresolvedSenderLinkPayload = {
+  source_sender_name: string
+  target_participant_id: string
+  reason: string
+  actor?: string
+  snapshot_id?: string | null
+  idempotency_key?: string | null
+}
+
+export type UnresolvedSenderLinkResult = {
+  corpus_id: string
+  snapshot_id: string
+  source_sender_name: string
+  linked_message_count: number
+  target_participant: {
+    id: string
+    corpus_id: string
+    display_name: string
+  }
+  invalidation: Record<string, unknown>
+  affected_placement_count: number
+  idempotent_replay: boolean
+}

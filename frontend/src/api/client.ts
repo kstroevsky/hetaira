@@ -31,6 +31,9 @@ import type {
   LinguisticAnalysis,
   MergeImportResult,
   ParticipantIdentityCorrectionResult,
+  UnresolvedSenderLinkPayload,
+  UnresolvedSenderLinkResult,
+  UnresolvedSendersResponse,
   ReasoningGraph,
   SemanticIdentityArtifact,
   SemanticIdentityRelationType,
@@ -146,6 +149,29 @@ export function createCorpusDateSlice(
   },
 ): Promise<CorpusDateSliceCreated> {
   return request(`/api/corpora/${encodeURIComponent(corpusId)}/date-slice`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchUnresolvedSenders(
+  corpusId: string,
+  snapshotId?: string,
+  signal?: AbortSignal,
+): Promise<UnresolvedSendersResponse> {
+  const query = new URLSearchParams()
+  if (snapshotId) query.set('snapshot_id', snapshotId)
+  const suffix = query.size ? `?${query}` : ''
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/unresolved-senders${suffix}`, {
+    signal,
+  })
+}
+
+export function linkUnresolvedSender(
+  corpusId: string,
+  payload: UnresolvedSenderLinkPayload,
+): Promise<UnresolvedSenderLinkResult> {
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/unresolved-senders/link`, {
     method: 'POST',
     body: JSON.stringify(payload),
   })
