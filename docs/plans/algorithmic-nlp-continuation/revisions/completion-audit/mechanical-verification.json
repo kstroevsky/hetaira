@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "status": "PASS",
+  "base": {
+    "path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/revisions/completion-audit/base.md",
+    "sha256": "05df592257be09b4b027c7e05b390ee271598fadf5028ccddb887ff64e089a96"
+  },
+  "candidate": {
+    "path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/algorithmic-nlp-completion-plan.md",
+    "sha256": "1efdfb10277e1421be446e10a5fac07dccedc4a27e4a452454959d68afb3c9e3"
+  },
+  "delta": {
+    "path": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/revisions/completion-audit/delta.json",
+    "feedback_ids": [
+      "CLOSE-00",
+      "CLOSE-01",
+      "CLOSE-02",
+      "CLOSE-03",
+      "CLOSE-04",
+      "CLOSE-05",
+      "CLOSE-06",
+      "CLOSE-07",
+      "CLOSE-08",
+      "CLOSE-09",
+      "CLOSE-STATUS",
+      "FWD-01"
+    ]
+  },
+  "changed_sections": [
+    "Algorithmic and statistical NLP roadmap",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-01 — Reconcile the canonical completion projection",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-02 — Complete explicit build selectors and execution replay",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-03 — Close domain source and identity scope boundaries",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-04 — Make append-only review judgments safe for summaries",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-05 — Freeze the state actually consumed by an analysis",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-06 — Finish availability through domain and control dependencies",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-07 — Complete the connected operator workbench",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-08 — Publish current tranche and release acceptance evidence",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-09 — Record scientific readiness without expanding scope"
+  ],
+  "added_sections": [
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-01 — Reconcile the canonical completion projection",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-02 — Complete explicit build selectors and execution replay",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-03 — Close domain source and identity scope boundaries",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-04 — Make append-only review judgments safe for summaries",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-05 — Freeze the state actually consumed by an analysis",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-06 — Finish availability through domain and control dependencies",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-07 — Complete the connected operator workbench",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-08 — Publish current tranche and release acceptance evidence",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-09 — Record scientific readiness without expanding scope"
+  ],
+  "removed_sections": [],
+  "relocated_sections": [],
+  "section_order": {
+    "base": [
+      "Algorithmic and statistical NLP roadmap",
+      "Algorithmic and statistical NLP roadmap / First implemented slice",
+      "Algorithmic and statistical NLP roadmap / Staged roadmap",
+      "Algorithmic and statistical NLP roadmap / Linguistic expansion implemented slice",
+      "Algorithmic and statistical NLP roadmap / Validation boundary",
+      "Algorithmic and statistical NLP roadmap / Continuation objective and delivery gates",
+      "Algorithmic and statistical NLP roadmap / Shared run, observation and provenance contracts",
+      "Algorithmic and statistical NLP roadmap / Correct existing measurements before extending them",
+      "Algorithmic and statistical NLP roadmap / Improve the linguistic and semantic primitives",
+      "Algorithmic and statistical NLP roadmap / Reliability, specification and uncertainty laboratory",
+      "Algorithmic and statistical NLP roadmap / Domain identity, stance, outcomes and knowledge flow",
+      "Algorithmic and statistical NLP roadmap / Reference acquisition, validity UI and release",
+      "Algorithmic and statistical NLP roadmap / Source-area child inventory",
+      "Algorithmic and statistical NLP roadmap / Explicitly deferred interpretations",
+      "Algorithmic and statistical NLP roadmap / Acceptance scenarios and stop conditions"
+    ],
+    "candidate": [
+      "Algorithmic and statistical NLP roadmap",
+      "Algorithmic and statistical NLP roadmap / First implemented slice",
+      "Algorithmic and statistical NLP roadmap / Staged roadmap",
+      "Algorithmic and statistical NLP roadmap / Linguistic expansion implemented slice",
+      "Algorithmic and statistical NLP roadmap / Validation boundary",
+      "Algorithmic and statistical NLP roadmap / Continuation objective and delivery gates",
+      "Algorithmic and statistical NLP roadmap / Shared run, observation and provenance contracts",
+      "Algorithmic and statistical NLP roadmap / Correct existing measurements before extending them",
+      "Algorithmic and statistical NLP roadmap / Improve the linguistic and semantic primitives",
+      "Algorithmic and statistical NLP roadmap / Reliability, specification and uncertainty laboratory",
+      "Algorithmic and statistical NLP roadmap / Domain identity, stance, outcomes and knowledge flow",
+      "Algorithmic and statistical NLP roadmap / Reference acquisition, validity UI and release",
+      "Algorithmic and statistical NLP roadmap / Source-area child inventory",
+      "Algorithmic and statistical NLP roadmap / Explicitly deferred interpretations",
+      "Algorithmic and statistical NLP roadmap / Acceptance scenarios and stop conditions"
+    ],
+    "authorized_move_sections": []
+  },
+  "allowed_sections": [
+    "Algorithmic and statistical NLP roadmap",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-01 — Reconcile the canonical completion projection",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-02 — Complete explicit build selectors and execution replay",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-03 — Close domain source and identity scope boundaries",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-04 — Make append-only review judgments safe for summaries",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-05 — Freeze the state actually consumed by an analysis",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-06 — Finish availability through domain and control dependencies",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-07 — Complete the connected operator workbench",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-08 — Publish current tranche and release acceptance evidence",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-09 — Record scientific readiness without expanding scope"
+  ],
+  "contract_signal_deltas": {
+    "Algorithmic and statistical NLP roadmap": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    }
+  },
+  "ledger_counts": {
+    "active": 110,
+    "deferred": 25,
+    "superseded": 0,
+    "other": 0
+  },
+  "base_ledger": "/Users/kstroevsky/Desktop/dev/hetaira/docs/plans/algorithmic-nlp-continuation/revisions/completion-audit/base-ledger.json",
+  "errors": [],
+  "warnings": []
+}

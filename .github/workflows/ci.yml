@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17
+        image: pgvector/pgvector:pg18
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -23,6 +23,8 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -37,11 +39,16 @@ jobs:
       - run: pytest backend/tests
       - run: pnpm --dir frontend lint
       - run: pnpm --dir frontend test -- --run
+      - run: pnpm --dir frontend typecheck
       - run: pnpm --dir frontend build
       - name: SQLite migration replay
         env:
           PROMETHEUS_DATABASE_URL: sqlite:////tmp/hetaira-migration.db
         run: alembic -c backend/alembic.ini upgrade head && alembic -c backend/alembic.ini downgrade base && alembic -c backend/alembic.ini upgrade head
+      - name: PostgreSQL legacy retrieval identity replay
+        env:
+          HETAIRA_POSTGRES_MIGRATION_TEST_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/hetaira_test
+        run: pytest backend/tests/test_migration_reliability.py -k postgres
       - name: PostgreSQL migration replay
         env:
           PROMETHEUS_DATABASE_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/hetaira_test

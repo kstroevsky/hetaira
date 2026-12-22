@@ -154,6 +154,31 @@ class SnapshotSegmentationService:
             raise ValueError("selected snapshot does not belong to the corpus")
         return self.build(snapshot.id, gap_hours=gap_hours)
 
+    def resolve(
+        self,
+        corpus_id: str,
+        snapshot_id: str,
+        *,
+        run_id: str | None = None,
+        gap_hours: int = 8,
+    ) -> SegmentationRun:
+        """Resolve one completed immutable segmentation for a frozen snapshot."""
+        snapshot = self.session.get(CorpusSnapshot, snapshot_id)
+        if snapshot is None:
+            raise LookupError("corpus snapshot not found")
+        if snapshot.corpus_id != corpus_id:
+            raise ValueError("selected snapshot does not belong to the corpus")
+        if run_id is None:
+            return self.build(snapshot.id, gap_hours=gap_hours)
+        run = self.session.get(SegmentationRun, run_id)
+        if run is None:
+            raise LookupError("segmentation run not found")
+        if run.snapshot_id != snapshot.id:
+            raise ValueError("selected segmentation run belongs to a different snapshot")
+        if run.status != "completed":
+            raise ValueError("selected segmentation run is not completed")
+        return run
+
     def latest(
         self,
         corpus_id: str,

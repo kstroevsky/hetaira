@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Copy, GitCompareArrows } from 'lucide-react'
+import { ChevronDown, ChevronRight, Copy, GitCompareArrows, Paperclip } from 'lucide-react'
 import { useMemo, useState } from 'react'
 
 import type { Annotation, Microscope } from '../api/types'
@@ -6,6 +6,7 @@ import { MethodTip } from './MethodTip'
 
 type AnalysisMicroscopeProps = {
   microscope: Microscope
+  onShowContext?: () => void
 }
 
 const labelTranslations: Record<string, string> = {
@@ -37,6 +38,27 @@ function annotationLabel(annotation: Annotation): string {
   return labelTranslations[label] ?? label
 }
 
+function AttachmentPills({
+  attachments,
+}: {
+  attachments: Microscope['message']['attachments']
+}) {
+  if (!attachments || attachments.length === 0) return null
+  return (
+    <div className="attachment-pill-row">
+      {attachments.map((att, idx) => (
+        <span
+          key={`${att.label}:${idx}`}
+          className={att.included ? 'attachment-pill' : 'attachment-pill missing'}
+        >
+          <Paperclip aria-hidden="true" size={11} />
+          {att.label}
+        </span>
+      ))}
+    </div>
+  )
+}
+
 function EvidenceText({ microscope }: { microscope: Microscope }) {
   const ranges = useMemo(() => {
     const output: Array<{ start: number; end: number; kind: string }> = []
@@ -62,24 +84,49 @@ function EvidenceText({ microscope }: { microscope: Microscope }) {
       )
   }, [microscope])
   const text = microscope.message.text
-  if (!ranges.length) return <p>{text}</p>
+  const attachments = microscope.message.attachments ?? []
+  if (!text.trim()) {
+    return attachments.length > 0 ? (
+      <AttachmentPills attachments={attachments} />
+    ) : (
+      <p className="empty-media-note">(сообщение без текста)</p>
+    )
+  }
+  if (!ranges.length) {
+    return (
+      <>
+        <p>{text}</p>
+        <AttachmentPills attachments={attachments} />
+      </>
+    )
+  }
+  const codepoints = Array.from(text)
   const parts: React.ReactNode[] = []
   let cursor = 0
   for (const range of ranges) {
-    if (range.start < cursor) continue
-    if (range.start > cursor) parts.push(text.slice(cursor, range.start))
-    parts.push(
-      <mark className={`highlight ${range.kind}`} key={`${range.start}-${range.end}`}>
-        {text.slice(range.start, range.end)}
-      </mark>,
-    )
-    cursor = range.end
+    const start = Math.max(0, Math.min(range.start, codepoints.length))
+    const end = Math.max(start, Math.min(range.end, codepoints.length))
+    if (start < cursor) continue
+    if (start > cursor) parts.push(codepoints.slice(cursor, start).join(''))
+    if (end > start) {
+      parts.push(
+        <mark className={`highlight ${range.kind}`} key={`${start}-${end}`}>
+          {codepoints.slice(start, end).join('')}
+        </mark>,
+      )
+    }
+    cursor = end
   }
-  if (cursor < text.length) parts.push(text.slice(cursor))
-  return <p>{parts}</p>
+  if (cursor < codepoints.length) parts.push(codepoints.slice(cursor).join(''))
+  return (
+    <>
+      <p>{parts}</p>
+      <AttachmentPills attachments={attachments} />
+    </>
+  )
 }
 
-export function AnalysisMicroscope({ microscope }: AnalysisMicroscopeProps) {
+export function AnalysisMicroscope({ microscope, onShowContext }: AnalysisMicroscopeProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   const [compareOpen, setCompareOpen] = useState(false)
   const toggle = (key: string) => {
@@ -111,7 +158,9 @@ export function AnalysisMicroscope({ microscope }: AnalysisMicroscopeProps) {
         </div>
         <div className="source-foot">
           <span>SHA-256 · {microscope.text_hash.slice(0, 12)}…</span>
-          <button type="button">Показать в контексте</button>
+          <button type="button" onClick={onShowContext}>
+            Показать в контексте
+          </button>
         </div>
       </div>
       <div className="annotation-sections">

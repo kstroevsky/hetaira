@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.importers import ImportService
-from prometheus_observatory.models import Corpus
+from prometheus_observatory.models import Corpus, CorpusSnapshot
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.research_planner import AnalysisPlan, PlanStep, ResearchTool
 from prometheus_observatory.retrieval import HybridRetriever
@@ -27,6 +27,14 @@ def test_retrieval_returns_traceable_exact_evidence(db_session: Session, tmp_pat
     )
     trace, hits = HybridRetriever(db_session).search(corpus.id, "проверим данные")
     assert trace.strategy == "sqlite-bounded-lexical-v1"
+    snapshot = db_session.get(CorpusSnapshot, trace.snapshot_id)
+    assert snapshot is not None
+    assert trace.snapshot_identity_status == "EXPLICIT"
+    assert trace.snapshot_identity_provenance == {
+        "basis": "selected_snapshot_at_query_time",
+        "snapshot_id": trace.snapshot_id,
+        "snapshot_manifest_hash": snapshot.manifest_hash,
+    }
     assert trace.result_refs[0]["revision_id"]
     assert hits[0].exact_match
 
@@ -64,6 +72,7 @@ def test_retrieval_never_leaks_new_revision_into_older_snapshot(
     assert old_hits == []
     assert len(new_hits) == 1
     assert new_trace.filters["snapshot_id"] == second.snapshot_id
+    assert new_trace.snapshot_identity_status == "EXPLICIT"
 
 
 def test_causal_plan_requires_identification_design() -> None:

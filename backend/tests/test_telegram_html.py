@@ -178,3 +178,116 @@ def test_html_directory_is_content_addressed_and_importable(
     assert identity_profile["roster_aliases"][0]["evidence_message_ids"]
     relation = db_session.scalar(select(ResponseRelation))
     assert relation is not None and relation.explicit is True
+
+
+def test_telegram_swift_peer_id_unpacking_aligns_html_and_json_merge(
+    db_session: Session, tmp_path: Path
+) -> None:
+    """TelegramSwift macOS HTML exports pack 64-bit user/channel PeerIds in author_<N>.jpg."""
+    import json
+
+    from prometheus_observatory.importers import ExportInput
+
+    user64_id = (1 << 32) + 1_036_473_341  # 5331440637 (> 2^32)
+    packed_user64 = (1 << 35) | (user64_id & 0xFFFFFFFF)
+    channel_id = 1_456_789_012
+    packed_channel = (2 << 32) | channel_id
+
+    html_dir = tmp_path / "html_tswift"
+    html_dir.mkdir()
+    (html_dir / "messages.html").write_text(
+        f"""<!doctype html><html><head><title>Общий чат</title></head><body>
+        <div class="message service"><div class="body details">17 June 2024</div></div>
+        <div class="message default clearfix" id="message1"><div class="pull_left userpic_wrap">
+        <img src="photos/author_{packed_user64}.jpg"></div><div class="body">
+        <div class="pull_right date details" title="17 June 2024, 12:00:00">12:00</div>
+        <div class="from_name">Мария</div>
+        <div class="text">Первая строка<br><br>Вторая строка</div></div></div>
+        <div class="message default clearfix" id="message2"><div class="pull_left userpic_wrap">
+        <img src="photos/author_{packed_channel}.jpg"></div><div class="body">
+        <div class="pull_right date details" title="17 June 2024, 12:01:00">12:01</div>
+        <div class="from_name">Канал</div><div class="text">Объявление канала.</div></div></div>
+        <div class="message default clearfix" id="message3"><div class="pull_left userpic_wrap">
+        <div class="userpic userpic6"><div class="initials">DA</div></div></div><div class="body">
+        <div class="pull_right date details" title="17 June 2024, 12:02:00">12:02</div>
+        <div class="from_name">Deleted Account</div>
+        <div class="text">Реплика удалённого.</div></div></div>
+        </body></html>""",
+        encoding="utf-8",
+    )
+
+    json_path = tmp_path / "result.json"
+    json_path.write_text(
+        json.dumps(
+            {
+                "id": 999001,
+                "name": "Общий чат",
+                "type": "private_supergroup",
+                "messages": [
+                    {
+                        "id": 1,
+                        "type": "message",
+                        "date": "2024-06-17T12:00:00",
+                        "from": "Мария",
+                        "from_id": f"user{user64_id}",
+                        "text": "Первая строка\n\nВторая строка",
+                    },
+                    {
+                        "id": 2,
+                        "type": "message",
+                        "date": "2024-06-17T12:01:00",
+                        "from": "Канал",
+                        "from_id": f"channel{channel_id}",
+                        "text": "Объявление канала.",
+                    },
+                    {
+                        "id": 3,
+                        "type": "message",
+                        "date": "2024-06-17T12:02:00",
+                        "from": None,
+                        "from_id": "user777000111",
+                        "text": "Реплика удалённого.",
+                    },
+                    {
+                        "id": 4,
+                        "type": "message",
+                        "date": "2024-06-17T12:03:00",
+                        "from": None,
+                        "from_id": "user888000222",
+                        "text": "Второй удалённый.",
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    # Verify parser directly unpacks TelegramSwift PeerIds
+    parsed_html = list(TelegramHTMLParser().iter_messages(html_dir))
+    assert parsed_html[0].sender_external_id == f"user{user64_id}"
+    assert parsed_html[1].sender_external_id == f"channel{channel_id}"
+
+    # Verify mixed-format merge + import unifies identities and assigns distinct deleted labels
+    corpus = Corpus(name="Mixed", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    store = ContentAddressedStore(tmp_path / "objects")
+    res = ImportService(db_session).import_merged_exports(
+        corpus,
+        [ExportInput(path=html_dir, label="html"), ExportInput(path=json_path, label="json")],
+        store=store,
+    )
+    assert res.imported_messages == 4
+    participants = list(
+        db_session.scalars(select(Participant).where(Participant.corpus_id == corpus.id))
+    )
+    names = sorted(p.display_name for p in participants)
+    assert len(participants) == 4
+    assert "Мария" in names
+    assert "Канал" in names
+    deleted_names = [n for n in names if n.startswith("Удалённый аккаунт · ")]
+    assert len(deleted_names) == 2
+    assert len(set(deleted_names)) == 2
+    assert "Системное сообщение" not in names
+

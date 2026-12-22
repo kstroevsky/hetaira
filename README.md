@@ -117,6 +117,31 @@ PROMETHEUS_DATABASE_URL=postgresql+psycopg://prometheus:prometheus@localhost:543
   --object-root /tmp/hetaira-scale-objects
 ```
 
+Run the analysis-layer scale gate separately from import. It creates a deterministic frozen
+synthetic snapshot before timing, runs each advertised STREAMING production service in an isolated
+process, forces a durable cancellation/resume boundary, and fails if RSS, elapsed time, or persisted
+result size exceed the configured class caps:
+
+```bash
+.venv/bin/python scripts/run_analysis_scale_gate.py \
+  --count 1000000 \
+  --workdir /tmp/hetaira-analysis-scale-gate \
+  --output /tmp/hetaira-analysis-scale-gate/report.json
+```
+
+The report records snapshot/manifest identity, benchmark seed, execution provenance, SQL statement
+counts, exact durable snapshot rows processed, output row counts, process RSS (including native
+allocations), elapsed time, and total persisted result bytes across SQLite used-page growth plus
+content-addressed objects. The synthetic fixture is generated directly for the analysis gate so
+importer cost is not included in analysis timing.
+
+The `Reliability gates` GitHub Actions workflow runs the synthetic recovery and million-message
+analysis gates nightly and on demand. Full-corpus and local-model checks are manual-only and require
+a self-hosted runner with `PROMETHEUS_DATABASE_URL` and any loopback model endpoints/revisions already
+configured by the operator. Those jobs never import a corpus or download a model. Their JSON report
+records the frozen snapshot, resource preflight, observed RSS/elapsed limits, whether execution was
+new or reused, and the producing RUN-04 environment manifest.
+
 Create and inspect the corpus-specific Russian reference pilot (also available through the **Разметка** UI). It samples 80 anchor messages from the complete snapshot, marks 24 for blind A/B annotation, and keeps FINAL adjudication separate:
 
 ```bash

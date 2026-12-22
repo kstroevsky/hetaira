@@ -11,8 +11,11 @@ import pymorphy3
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .analysis_resources import AnalysisResourceService
+from .availability import utc
 from .codebooks import release_identity
 from .config import get_settings
+from .execution_provenance import ExecutionProvenanceService
 from .model_gateway import (
     EvidenceItem,
     LocalLinguisticAnalysisAdapter,
@@ -35,12 +38,81 @@ from .models import (
     new_id,
 )
 from .ontology import PrivacyPolicy
-from .text import normalize_text
+from .payload_storage import ImmutablePayloadStorage
+from .selectors import resolve_corpus_snapshot
+from .snapshot_scan import (
+    SnapshotCursor,
+    restore_snapshot_scan,
+    snapshot_message_rows_statement,
+    snapshot_scan_checkpoint,
+)
 from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "linguistic-features-ru@0.1.0"
+ANALYSIS_VERSION = "linguistic-features-ru@0.6.0"
+LANGUAGE_ROUTING_POLICY_VERSION = "language-routing-heuristic@0.2.0"
+MORPHOLOGY_POLICY_VERSION = "pymorphy3-alternatives@0.1.0"
 TOKEN_PATTERN = re.compile(r"[\w-]+|[^\w\s]", re.UNICODE)
 WORD_PATTERN = re.compile(r"^[\w-]+$", re.UNICODE)
+CODE_SPAN_PATTERN = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
+CYRILLIC_PATTERN = re.compile(r"[А-Яа-яЁё]")
+LATIN_PATTERN = re.compile(r"[A-Za-z]")
+ENGLISH_HINTS = {
+    "a",
+    "an",
+    "and",
+    "are",
+    "can",
+    "for",
+    "from",
+    "hello",
+    "in",
+    "is",
+    "it",
+    "no",
+    "of",
+    "on",
+    "please",
+    "thanks",
+    "that",
+    "the",
+    "this",
+    "to",
+    "we",
+    "with",
+    "yes",
+    "you",
+}
+TRANSLITERATED_RUSSIAN_HINTS = {
+    "da",
+    "dobryi",
+    "dobryj",
+    "kak",
+    "net",
+    "pochemu",
+    "pozhaluista",
+    "privet",
+    "spasibo",
+    "tak",
+    "vot",
+}
+TRANSLITERATION_MARKERS = ("shch", "zh", "kh", "ts", "ya", "yu", "yo")
+PRODUCT_TERM_HINTS = {
+    "chatgpt",
+    "docker",
+    "github",
+    "gitlab",
+    "javascript",
+    "kubernetes",
+    "nodejs",
+    "openai",
+    "postgres",
+    "python",
+    "react",
+    "redis",
+    "slack",
+    "typescript",
+    "zoom",
+}
 PRONOUNS = {
     "он",
     "она",
@@ -109,13 +181,11 @@ class LinguisticAnalysisService:
         self,
         corpus_id: str,
         *,
+        snapshot_id: str | None = None,
         include_local_parser: bool = True,
         execute: bool = True,
     ) -> AnalysisRun:
-        corpus = self.session.get(Corpus, corpus_id)
-        if corpus is None:
-            raise LookupError("corpus not found")
-        snapshot = self._latest_snapshot(corpus_id)
+        _corpus, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
         codebook_release, codebook_hash = release_identity(
             self.session, "linguistic-features-ru", "0.1.0"
         )
@@ -133,6 +203,10 @@ class LinguisticAnalysisService:
             },
             "accepted_entity_links": False,
             "score_semantics": "uncalibrated_heuristic",
+            "language_routing_policy": LANGUAGE_ROUTING_POLICY_VERSION,
+            "morphology_policy": MORPHOLOGY_POLICY_VERSION,
+            "morphology_score_semantics": "pymorphy_rank_score_not_calibrated_probability",
+            "pos_mapping": "OpenCorpora→UD-style POS conversion baseline",
         }
         fingerprint = hashlib.sha256(
             json.dumps(
@@ -162,17 +236,27 @@ class LinguisticAnalysisService:
             if execute and existing.status in {"pending", "failed", "cancelled"}:
                 return self.resume(existing.id)
             return existing
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot,
+            "linguistic-analysis",
+            batch_size=self.settings.linguistic_analysis_batch_size,
+        )
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot.id,
             run_type="linguistic-analysis",
             status="pending",
             progress=0,
-            configuration={**configuration, "fingerprint": fingerprint},
+            configuration={
+                **configuration,
+                "fingerprint": fingerprint,
+                "resource_preflight": resource_preflight,
+            },
         )
         self.session.add(run)
         self.session.flush()
         for task_key in ("morphosyntax", "entity_tracking", "local_parser"):
+            scan_checkpoint = snapshot_scan_checkpoint(snapshot, cursor=None, processed=0)
             task = AnalysisTask(
                 id=new_id(),
                 run_id=run.id,
@@ -180,9 +264,15 @@ class LinguisticAnalysisService:
                 status="pending",
                 progress=0,
                 idempotency_key=f"{run.id}:{task_key}",
-                checkpoint={"offset": 0, "mention_history": []}
-                if task_key == "morphosyntax"
-                else {},
+                checkpoint=(
+                    {
+                        **scan_checkpoint,
+                        "mention_history": [],
+                        "pending_mention_history": [],
+                    }
+                    if task_key == "morphosyntax"
+                    else scan_checkpoint
+                ),
             )
             self.session.add(task)
             self.session.flush()
@@ -277,6 +367,9 @@ class LinguisticAnalysisService:
             "started_at": run.started_at,
             "completed_at": run.completed_at,
             "error": run.error,
+            "execution_provenance": ExecutionProvenanceService(
+                self.session
+            ).producing_execution(run.id),
             "tasks": [
                 {
                     "id": task.id,
@@ -314,6 +407,7 @@ class LinguisticAnalysisService:
                     Annotation.kind.in_(
                         [
                             "linguistic_features",
+                            "language_routing",
                             "entity_mention",
                             "coreference_candidates",
                             "linguistic_parser_output",
@@ -323,6 +417,7 @@ class LinguisticAnalysisService:
                 .order_by(Annotation.created_at, Annotation.id)
             )
         )
+        payload_storage = ImmutablePayloadStorage(self.session, self.settings.object_store)
         return {
             "run": self.run_payload(run.id),
             "validity_report": provisional_validity_report(
@@ -341,7 +436,7 @@ class LinguisticAnalysisService:
                 {
                     "id": annotation.id,
                     "kind": annotation.kind,
-                    "value": annotation.value,
+                    "value": payload_storage.read_annotation_value(annotation),
                     "evidence": annotation.evidence,
                     "status": annotation.status,
                     "raw_confidence": annotation.raw_confidence,
@@ -364,9 +459,15 @@ class LinguisticAnalysisService:
         if morph_task.status == entity_task.status == "completed":
             return
         morph_task.status = entity_task.status = "running"
-        checkpoint = morph_task.checkpoint or {"offset": 0, "mention_history": []}
-        offset = int(checkpoint.get("offset", 0))
+        checkpoint = morph_task.checkpoint or {}
+        snapshot = self._snapshot(run.snapshot_id)
+        scan = restore_snapshot_scan(snapshot, checkpoint)
+        cursor = scan.cursor
+        processed = scan.processed
         history: deque[dict[str, Any]] = deque(checkpoint.get("mention_history", []), maxlen=200)
+        pending_history: list[dict[str, Any]] = list(
+            checkpoint.get("pending_mention_history", [])
+        )
         total = (
             self.session.scalar(
                 select(func.count(SnapshotMessageRevision.id)).where(
@@ -383,27 +484,71 @@ class LinguisticAnalysisService:
             )
         )
         batch_size = int(run.configuration["batch_size"])
-        while offset < total:
+        while processed < total:
             if self._is_cancelled(run.id):
                 return
-            rows = self._rows(run.snapshot_id, offset, batch_size)
+            rows = self._rows(run.snapshot_id, cursor, batch_size)
             if not rows:
                 break
+            payload_annotations: list[Annotation] = []
+            payload_revision_ids: list[str] = []
+            payloads: list[dict[str, Any]] = []
             for message, revision in rows:
+                message_at = utc(message.resolved_timestamp)
+                if message_at is None:
+                    raise ValueError(f"message {message.id} is missing resolved_timestamp")
+                if pending_history:
+                    pending_at = utc(datetime.fromisoformat(pending_history[-1]["sent_at"]))
+                    if (
+                        pending_history[-1]["conversation_id"] != message.conversation_id
+                        or pending_at != message_at
+                    ):
+                        if pending_history[-1]["conversation_id"] == message.conversation_id:
+                            history.extend(pending_history)
+                        else:
+                            history.clear()
+                        pending_history = []
+                if history and history[-1]["conversation_id"] != message.conversation_id:
+                    history.clear()
+                language_routing = self._language_routing(revision.text)
                 tokens = self._tokens(revision.text)
-                features = self._feature_payload(tokens)
+                features = self._feature_payload(tokens, language_routing)
+                routing_annotation = self._annotation(
+                    run,
+                    message,
+                    revision,
+                    "language_routing",
+                    language_routing,
+                    0,
+                    len(revision.text),
+                    LANGUAGE_ROUTING_POLICY_VERSION,
+                    model="script-and-lexical-rules",
+                    model_provider="deterministic",
+                )
+                self.session.add(routing_annotation)
+                self._derive(
+                    revision.id,
+                    routing_annotation.id,
+                    run.id,
+                    "DERIVES_LANGUAGE_ROUTING",
+                )
                 annotation = self._annotation(
                     run,
                     message,
                     revision,
                     "linguistic_features",
-                    features,
+                    {
+                        "storage": "immutable_payload_chunk",
+                        "payload_schema": "linguistic-features-payload.v2",
+                    },
                     0,
                     len(revision.text),
-                    "pymorphy3-baseline",
+                    "language-routed-pymorphy3-baseline@0.1.0",
                 )
                 self.session.add(annotation)
-                self.session.flush()
+                payload_annotations.append(annotation)
+                payload_revision_ids.append(revision.id)
+                payloads.append(features)
                 self._derive(revision.id, annotation.id, run.id, "DERIVES_LINGUISTIC_FEATURES")
                 mentions = self._mentions(message, revision, tokens, participants)
                 current_history: list[dict[str, Any]] = []
@@ -419,7 +564,6 @@ class LinguisticAnalysisService:
                         "pymorphy3-entity-baseline",
                     )
                     self.session.add(mention_annotation)
-                    self.session.flush()
                     mention["annotation_id"] = mention_annotation.id
                     self._derive(
                         revision.id,
@@ -446,7 +590,6 @@ class LinguisticAnalysisService:
                             alternatives=[{"value": candidate} for candidate in candidates],
                         )
                         self.session.add(coreference)
-                        self.session.flush()
                         self._derive(
                             revision.id,
                             coreference.id,
@@ -462,12 +605,27 @@ class LinguisticAnalysisService:
                             **mention,
                         }
                     )
-                history.extend(current_history)
-            offset += len(rows)
-            progress = offset / total if total else 1
+                pending_history.extend(current_history)
+            chunk = ImmutablePayloadStorage(
+                self.session, self.settings.object_store
+            ).write_json_chunk(
+                snapshot_id=run.snapshot_id,
+                run_id=run.id,
+                payload_kind="linguistic_features",
+                revision_ids=payload_revision_ids,
+                payloads=payloads,
+                schema="linguistic-features-payload.v2",
+            )
+            for index, annotation in enumerate(payload_annotations):
+                annotation.payload_chunk_id = chunk.id
+                annotation.payload_row_index = index
+            cursor = SnapshotCursor.from_message(rows[-1][0])
+            processed += len(rows)
+            progress = processed / total if total else 1
             morph_task.checkpoint = {
-                "offset": offset,
+                **snapshot_scan_checkpoint(snapshot, cursor=cursor, processed=processed),
                 "mention_history": list(history),
+                "pending_mention_history": pending_history,
             }
             morph_task.progress = entity_task.progress = progress
             run.progress = progress * 0.8
@@ -507,7 +665,10 @@ class LinguisticAnalysisService:
         registry.register("russian_linguistic_analysis", minimum_context=1024)
         router = ModelRouter(self.session, registry)
         task.status = "running"
-        offset = int((task.checkpoint or {}).get("offset", 0))
+        snapshot = self._snapshot(run.snapshot_id)
+        scan = restore_snapshot_scan(snapshot, task.checkpoint)
+        cursor = scan.cursor
+        processed = scan.processed
         total = (
             self.session.scalar(
                 select(func.count(SnapshotMessageRevision.id)).where(
@@ -518,10 +679,12 @@ class LinguisticAnalysisService:
         )
         batch_size = min(32, int(run.configuration["batch_size"]))
         corpus_id = self._snapshot(run.snapshot_id).corpus_id
-        while offset < total:
+        while processed < total:
             if self._is_cancelled(run.id):
                 return
-            rows = self._rows(run.snapshot_id, offset, batch_size)
+            rows = self._rows(run.snapshot_id, cursor, batch_size)
+            if not rows:
+                break
             result = router.analyze_linguistics(
                 corpus_id=corpus_id,
                 run_id=run.id,
@@ -540,25 +703,32 @@ class LinguisticAnalysisService:
                 ),
                 reason="local dependency, NER, coreference, and SRL analysis",
             )
+            payload_annotations: list[Annotation] = []
+            payload_revision_ids: list[str] = []
+            payloads: list[dict[str, Any]] = []
             for (message, revision), analysis in zip(rows, result.analyses, strict=True):
                 self._validate_parser_analysis(revision.text, analysis)
+                payload = {
+                    "tokens": analysis["tokens"],
+                    "dependencies": analysis["dependencies"],
+                    "entities": analysis["entities"],
+                    "semantic_roles": analysis["semantic_roles"],
+                    "coreference": analysis.get("coreference", []),
+                    "capability_status": {
+                        "dependencies": "available",
+                        "named_entities": "available",
+                        "coreference": "available",
+                        "semantic_roles": "available",
+                    },
+                }
                 annotation = self._annotation(
                     run,
                     message,
                     revision,
                     "linguistic_parser_output",
                     {
-                        "tokens": analysis["tokens"],
-                        "dependencies": analysis["dependencies"],
-                        "entities": analysis["entities"],
-                        "semantic_roles": analysis["semantic_roles"],
-                        "coreference": analysis.get("coreference", []),
-                        "capability_status": {
-                            "dependencies": "available",
-                            "named_entities": "available",
-                            "coreference": "available",
-                            "semantic_roles": "available",
-                        },
+                        "storage": "immutable_payload_chunk",
+                        "payload_schema": "linguistic-parser-payload.v1",
                     },
                     0,
                     len(revision.text),
@@ -567,31 +737,282 @@ class LinguisticAnalysisService:
                     model_revision=adapter.model_revision,
                 )
                 self.session.add(annotation)
-                self.session.flush()
+                payload_annotations.append(annotation)
+                payload_revision_ids.append(revision.id)
+                payloads.append(payload)
                 self._derive(revision.id, annotation.id, run.id, "DERIVES_PARSER_ANALYSIS")
-            offset += len(rows)
-            task.checkpoint = {"offset": offset, "total": total}
-            task.progress = offset / total if total else 1
+            chunk = ImmutablePayloadStorage(
+                self.session, self.settings.object_store
+            ).write_json_chunk(
+                snapshot_id=run.snapshot_id,
+                run_id=run.id,
+                payload_kind="linguistic_parser_output",
+                revision_ids=payload_revision_ids,
+                payloads=payloads,
+                schema="linguistic-parser-payload.v1",
+            )
+            for index, annotation in enumerate(payload_annotations):
+                annotation.payload_chunk_id = chunk.id
+                annotation.payload_row_index = index
+            cursor = SnapshotCursor.from_message(rows[-1][0])
+            processed += len(rows)
+            task.checkpoint = {
+                **snapshot_scan_checkpoint(snapshot, cursor=cursor, processed=processed),
+                "total": total,
+            }
+            task.progress = processed / total if total else 1
             run.progress = 0.8 + task.progress * 0.2
             self.session.commit()
         task.status = "completed"
         task.progress = 1
         self.session.commit()
 
+    @staticmethod
+    def _script_evidence(surface: str) -> dict[str, Any]:
+        return {
+            "has_cyrillic": bool(CYRILLIC_PATTERN.search(surface)),
+            "has_latin": bool(LATIN_PATTERN.search(surface)),
+            "has_digits": any(character.isdigit() for character in surface),
+        }
+
+    @staticmethod
+    def _routing_uncertainty(route: str) -> dict[str, Any]:
+        if route in {"CODE", "NON_LEXICAL"}:
+            return {
+                "status": "NOT_APPLICABLE",
+                "reason": "route_is_structural_not_language_identification",
+                "validated_language_id": False,
+            }
+        if route == "MIXED":
+            return {
+                "status": "UNRESOLVED",
+                "reason": "mixed_script_span_has_no_unique_language_assignment",
+                "validated_language_id": False,
+            }
+        if route == "UNCERTAIN":
+            return {
+                "status": "UNRESOLVED",
+                "reason": "heuristic_rules_do_not_support_a_language_assignment",
+                "validated_language_id": False,
+            }
+        return {
+            "status": "HEURISTIC_UNVALIDATED",
+            "reason": "rule_based_route_is_not_validated_language_identification",
+            "validated_language_id": False,
+        }
+
+    @classmethod
+    def _route_word(
+        cls,
+        surface: str,
+        *,
+        start: int,
+        end: int,
+        code_intervals: list[tuple[int, int]],
+    ) -> dict[str, Any]:
+        script = cls._script_evidence(surface)
+        if any(start < code_end and end > code_start for code_start, code_end in code_intervals):
+            return {
+                "route": "CODE",
+                "basis": "explicit_backtick_code_span",
+                "script_evidence": script,
+                "routing_uncertainty": cls._routing_uncertainty("CODE"),
+                "morphology_supported": False,
+            }
+        if script["has_cyrillic"] and script["has_latin"]:
+            return {
+                "route": "MIXED",
+                "basis": "mixed_cyrillic_latin_script",
+                "script_evidence": script,
+                "routing_uncertainty": cls._routing_uncertainty("MIXED"),
+                "morphology_supported": False,
+            }
+        if script["has_cyrillic"]:
+            return {
+                "route": "RUSSIAN",
+                "basis": "cyrillic_script_proxy_for_russian_morphology",
+                "script_evidence": script,
+                "routing_uncertainty": cls._routing_uncertainty("RUSSIAN"),
+                "morphology_supported": True,
+            }
+        if script["has_latin"]:
+            folded = surface.casefold()
+            if folded in ENGLISH_HINTS:
+                route, basis = "ENGLISH", "fixed_english_lexical_hint"
+            elif folded in TRANSLITERATED_RUSSIAN_HINTS or any(
+                marker in folded for marker in TRANSLITERATION_MARKERS
+            ):
+                route, basis = "TRANSLITERATED_RUSSIAN", "transliteration_lexical_or_shape_hint"
+            elif (
+                folded in PRODUCT_TERM_HINTS
+                or any(character.isdigit() for character in surface)
+                or surface.isupper()
+                or any(character.isupper() for character in surface[1:])
+                or (surface[:1].isupper() and len(surface) > 1)
+            ):
+                route, basis = "NAME_OR_PRODUCT", "latin_name_or_product_shape_hint"
+            else:
+                route, basis = "UNCERTAIN", "latin_script_without_language_evidence"
+            return {
+                "route": route,
+                "basis": basis,
+                "script_evidence": script,
+                "routing_uncertainty": cls._routing_uncertainty(route),
+                "morphology_supported": False,
+            }
+        return {
+            "route": "UNCERTAIN",
+            "basis": "no_cyrillic_or_latin_language_evidence",
+            "script_evidence": script,
+            "routing_uncertainty": cls._routing_uncertainty("UNCERTAIN"),
+            "morphology_supported": False,
+        }
+
+    @classmethod
+    def _language_routing(cls, text: str) -> dict[str, Any]:
+        code_intervals = [
+            (match.start(), match.end()) for match in CODE_SPAN_PATTERN.finditer(text)
+        ]
+        spans: list[dict[str, Any]] = [
+            {
+                "start_codepoint": start,
+                "end_codepoint": end,
+                "text": text[start:end],
+                "route": "CODE",
+                "basis": "explicit_backtick_code_span",
+                "script_evidence": cls._script_evidence(text[start:end]),
+                "routing_uncertainty": cls._routing_uncertainty("CODE"),
+                "morphology_supported": False,
+            }
+            for start, end in code_intervals
+        ]
+        for match in TOKEN_PATTERN.finditer(text):
+            surface = match.group(0)
+            if not WORD_PATTERN.match(surface):
+                continue
+            start, end = match.start(), match.end()
+            if any(
+                start < code_end and end > code_start
+                for code_start, code_end in code_intervals
+            ):
+                continue
+            spans.append(
+                {
+                    "start_codepoint": start,
+                    "end_codepoint": end,
+                    "text": surface,
+                    **cls._route_word(
+                        surface,
+                        start=start,
+                        end=end,
+                        code_intervals=code_intervals,
+                    ),
+                }
+            )
+        spans.sort(key=lambda item: (item["start_codepoint"], item["end_codepoint"]))
+        routes = [span["route"] for span in spans]
+        distinct = set(routes)
+        if not routes:
+            message_route = "UNCERTAIN"
+        elif len(distinct) == 1:
+            message_route = routes[0]
+        else:
+            message_route = "MIXED"
+        route_counts = {route: routes.count(route) for route in sorted(distinct)}
+        return {
+            "schema": "hetaira.language-routing.v2",
+            "policy_version": LANGUAGE_ROUTING_POLICY_VERSION,
+            "message_route": message_route,
+            "language_id_status": "heuristic_only_not_validated",
+            "score_semantics": "rule_evidence_not_probability",
+            "script_evidence": cls._script_evidence(text),
+            "route_counts": route_counts,
+            "morphology_supported_routes": ["RUSSIAN"],
+            "spans": spans,
+        }
+
+    @staticmethod
+    def _morphology_alternative(parse: Any, index: int) -> dict[str, Any]:
+        grammemes = sorted(str(item) for item in parse.tag.grammemes)
+        opencorpora_pos = parse.tag.POS
+        return {
+            "index": index,
+            "lemma": parse.normal_form,
+            "opencorpora_pos": opencorpora_pos,
+            "upos": UD_POS.get(opencorpora_pos, "X") if opencorpora_pos else "X",
+            "grammemes": grammemes,
+            "score": float(parse.score),
+            "analyzer_methods": [step[0].__class__.__name__ for step in parse.methods_stack],
+        }
+
     def _tokens(self, text: str) -> list[dict[str, Any]]:
-        normalized = normalize_text(text)
+        code_intervals = [
+            (match.start(), match.end()) for match in CODE_SPAN_PATTERN.finditer(text)
+        ]
         tokens: list[dict[str, Any]] = []
-        for index, match in enumerate(TOKEN_PATTERN.finditer(normalized), start=1):
+        for index, match in enumerate(TOKEN_PATTERN.finditer(text), start=1):
             surface = match.group(0)
             if WORD_PATTERN.match(surface):
-                parse = self.morph.parse(surface)[0]
-                grammemes = sorted(str(item) for item in parse.tag.grammemes)
-                pos = UD_POS.get(parse.tag.POS, "X") if parse.tag.POS else "X"
-                lemma = parse.normal_form
+                routing = self._route_word(
+                    surface,
+                    start=match.start(),
+                    end=match.end(),
+                    code_intervals=code_intervals,
+                )
+                if routing["morphology_supported"]:
+                    parses = self.morph.parse(surface)
+                    alternatives = [
+                        self._morphology_alternative(parse, alternative_index)
+                        for alternative_index, parse in enumerate(parses)
+                    ]
+                    selected = alternatives[0]
+                    grammemes = selected["grammemes"]
+                    pos = selected["upos"]
+                    lemma = selected["lemma"]
+                    morphology = {
+                        "status": "available",
+                        "policy_version": MORPHOLOGY_POLICY_VERSION,
+                        "analyzer": "pymorphy3",
+                        "selection_rule": "highest_pymorphy_score_first_returned_analysis",
+                        "selected_index": 0,
+                        "score_semantics": "pymorphy_rank_score_not_calibrated_probability",
+                        "alternatives": alternatives,
+                    }
+                else:
+                    grammemes = []
+                    pos = "X"
+                    lemma = surface.casefold()
+                    morphology = {
+                        "status": "unavailable",
+                        "policy_version": MORPHOLOGY_POLICY_VERSION,
+                        "reason": f"language_route_{routing['route'].casefold()}_unsupported",
+                        "analyzer": "pymorphy3",
+                        "selection_rule": None,
+                        "selected_index": None,
+                        "score_semantics": "pymorphy_rank_score_not_calibrated_probability",
+                        "alternatives": [],
+                    }
             else:
                 grammemes = []
                 pos = "PUNCT"
                 lemma = surface
+                routing = {
+                    "route": "NON_LEXICAL",
+                    "basis": "punctuation_or_symbol",
+                    "script_evidence": self._script_evidence(surface),
+                    "routing_uncertainty": self._routing_uncertainty("NON_LEXICAL"),
+                    "morphology_supported": False,
+                }
+                morphology = {
+                    "status": "not_applicable",
+                    "policy_version": MORPHOLOGY_POLICY_VERSION,
+                    "reason": "non_lexical_token",
+                    "analyzer": "pymorphy3",
+                    "selection_rule": None,
+                    "selected_index": None,
+                    "score_semantics": "pymorphy_rank_score_not_calibrated_probability",
+                    "alternatives": [],
+                }
             tokens.append(
                 {
                     "id": index,
@@ -601,12 +1022,17 @@ class LinguisticAnalysisService:
                     "grammemes": grammemes,
                     "start_codepoint": match.start(),
                     "end_codepoint": match.end(),
+                    "language_route": routing,
+                    "morphology": morphology,
+                    "pos_mapping": "OpenCorpora→UD-style POS conversion baseline",
                 }
             )
         return tokens
 
     @staticmethod
-    def _feature_payload(tokens: list[dict[str, Any]]) -> dict[str, Any]:
+    def _feature_payload(
+        tokens: list[dict[str, Any]], language_routing: dict[str, Any]
+    ) -> dict[str, Any]:
         noun_phrases: list[dict[str, Any]] = []
         current: list[dict[str, Any]] = []
         for token in [*tokens, {"upos": "PUNCT"}]:
@@ -644,14 +1070,17 @@ class LinguisticAnalysisService:
         ]
         return {
             "tokens": tokens,
+            "language_routing": language_routing,
             "noun_phrases": noun_phrases,
             "negation_scopes": negation_scopes,
             "modals": modals,
             "capability_status": {
                 "tokens": "available",
-                "lemmas": "available",
-                "part_of_speech": "available",
-                "morphology": "available",
+                "language_routing": "heuristic_only_not_validated",
+                "lemmas": "available_on_russian_routed_spans",
+                "part_of_speech": "OpenCorpora→UD-style POS conversion baseline",
+                "morphology": "available_on_russian_routed_spans",
+                "morphology_alternatives": "available_on_russian_routed_spans",
                 "noun_phrases": "heuristic",
                 "negation_scope": "heuristic",
                 "dependencies": "unavailable_without_local_parser",
@@ -741,8 +1170,14 @@ class LinguisticAnalysisService:
     ) -> list[dict[str, Any]]:
         candidates: list[dict[str, Any]] = []
         mention_grammemes = set(mention.get("grammemes", []))
+        message_at = utc(message.resolved_timestamp)
+        if message_at is None:
+            return candidates
         for distance, previous in enumerate(reversed(history), start=1):
             if previous["conversation_id"] != message.conversation_id:
+                continue
+            previous_at = utc(datetime.fromisoformat(previous["sent_at"]))
+            if previous_at is None or previous_at >= message_at:
                 continue
             same_surface = previous["normalized"] == mention["normalized"]
             pronoun = mention["entity_type"] == "PRONOUN"
@@ -843,6 +1278,7 @@ class LinguisticAnalysisService:
         alternatives: list[dict[str, Any]] | None = None,
         model: str = "pymorphy3",
         model_revision: str | None = None,
+        model_provider: str | None = None,
     ) -> Annotation:
         return Annotation(
             id=new_id(),
@@ -872,7 +1308,8 @@ class LinguisticAnalysisService:
                 "codebook_version": run.configuration["codebook_release"],
                 "codebook_artifact_hash": run.configuration["codebook_artifact_hash"],
                 "pipeline_version": ANALYSIS_VERSION,
-                "model_provider": "deterministic" if model == "pymorphy3" else "local",
+                "model_provider": model_provider
+                or ("deterministic" if model == "pymorphy3" else "local"),
                 "model": model,
                 "model_revision": model_revision,
                 "method": method,
@@ -895,17 +1332,11 @@ class LinguisticAnalysisService:
         )
 
     def _rows(
-        self, snapshot_id: str, offset: int, limit: int
+        self, snapshot_id: str, cursor: SnapshotCursor | None, limit: int
     ) -> list[tuple[Message, MessageRevision]]:
         return list(
             self.session.execute(
-                select(Message, MessageRevision)
-                .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-                .where(SnapshotMessageRevision.snapshot_id == snapshot_id)
-                .order_by(Message.conversation_id, Message.resolved_timestamp, Message.id)
-                .offset(offset)
-                .limit(limit)
+                snapshot_message_rows_statement(snapshot_id, cursor).limit(limit)
             )
         )
 
@@ -916,6 +1347,7 @@ class LinguisticAnalysisService:
             .where(
                 CorpusSnapshot.corpus_id == corpus_id,
                 AnalysisRun.run_type == "linguistic-analysis",
+                AnalysisRun.status == "completed",
             )
         )
         if run_id:

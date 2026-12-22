@@ -1,50 +1,67 @@
-import { Check, Circle, Pause, Square } from 'lucide-react'
+import { CheckCircle2, Clock, ShieldCheck } from 'lucide-react'
 
 import type { Run } from '../api/types'
 
-type RunStripProps = { run: Run | null; messageCount: number }
+type RunStripProps = {
+  run: Run | null
+  messageCount: number
+  manifestHash?: string
+}
 
-const stages = [
-  { title: 'Загрузка', complete: true },
-  { title: 'Предобработка', complete: true },
-  { title: 'Разметка', complete: true },
-  { title: 'Агрегация', complete: false },
-  { title: 'Отчёты', complete: false },
-]
+export function RunStrip({ run, messageCount, manifestHash }: RunStripProps) {
+  const formattedMessages = messageCount.toLocaleString('ru-RU')
+  const progressPct = Math.max(0, Math.min(100, Math.round((run?.progress ?? 0) * 100)))
+  const isCompleted = run?.status === 'completed'
+  const isRunning = Boolean(run && !isCompleted)
 
-export function RunStrip({ run, messageCount }: RunStripProps) {
   return (
-    <footer className="run-strip">
-      <div className="run-identity">
-        <span>Текущий запуск</span>
-        <strong>{run?.id.slice(0, 13) ?? 'нет запуска'}</strong>
-        <small>
-          <i /> {run?.status === 'completed' ? 'Завершён' : 'Ожидание'}
-        </small>
+    <footer className="run-strip" aria-label="Состояние архива и фоновых задач">
+      <div className="run-status-left">
+        {isCompleted ? (
+          <>
+            <CheckCircle2 aria-hidden="true" size={14} className="run-icon done" />
+            <span>
+              Последний анализ завершён{' '}
+              <code className="run-id-chip">{run.id.slice(0, 8)}</code>
+            </span>
+          </>
+        ) : isRunning && run ? (
+          <>
+            <Clock aria-hidden="true" size={14} className="run-icon running" />
+            <span>
+              Выполняется запуск <code className="run-id-chip">{run.id.slice(0, 8)}</code>
+              <span
+                className="run-progress-track"
+                role="progressbar"
+                aria-valuenow={progressPct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label="Прогресс расчёта"
+              >
+                <span className="run-progress-fill" style={{ width: `${progressPct}%` }} />
+              </span>
+              <strong>{progressPct}%</strong>
+            </span>
+          </>
+        ) : (
+          <>
+            <CheckCircle2 aria-hidden="true" size={14} className="run-icon ready" />
+            <span>Архив готов · фоновых запусков нет</span>
+          </>
+        )}
       </div>
-      <div className="pipeline">
-        <span className="pipeline-label">Пайплайн</span>
-        {stages.map((stage, index) => (
-          <div className="pipeline-step" key={stage.title}>
-            {index ? <span className="pipeline-arrow">→</span> : null}
-            <div className={stage.complete ? 'step-icon done' : 'step-icon'}>
-              {stage.complete ? <Check /> : <Circle />}
-            </div>
-            <div>
-              <strong>{stage.title}</strong>
-              <span>{stage.complete ? `${messageCount} / ${messageCount}` : '—'}</span>
-            </div>
-          </div>
-        ))}
-      </div>
-      <div className="run-actions">
-        <span>
-          Готово
-          <br />
-          <strong>{Math.round((run?.progress ?? 0) * 100)}%</strong>
+      <div className="run-status-right">
+        <span className="run-metric-pill">
+          <strong>{formattedMessages}</strong> сообщ. в снимке
         </span>
-        <Pause />
-        <Square />
+        {manifestHash ? (
+          <span className="run-local-note" title={`manifest ${manifestHash}`}>
+            manifest <code className="run-id-chip">{manifestHash.slice(0, 10)}…</code>
+          </span>
+        ) : null}
+        <span className="run-local-note">
+          <ShieldCheck aria-hidden="true" size={13} /> Локальная обработка
+        </span>
       </div>
     </footer>
   )

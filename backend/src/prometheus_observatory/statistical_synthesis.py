@@ -3,89 +3,138 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import random
-from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections import Counter
 from datetime import UTC, datetime
-from typing import Any, TypeVar
+from typing import Any
 
 import numpy as np
 from scipy.optimize import minimize
 from sqlalchemy import select
 from sqlalchemy.orm import Session, aliased
 
+from .analysis_resources import AnalysisResourceService
+from .availability import retrospective_fit_scope, snapshot_availability
+from .config import get_settings
+from .execution_provenance import DEFAULT_COMPATIBILITY_FIELDS, ExecutionProvenanceService
+from .fit_eligibility import (
+    computational_guard,
+    eligibility_check,
+    optimization_diagnostics,
+    recovery_gated_fit_eligibility,
+)
+from .hypothesis_families import (
+    HypothesisFamily,
+    HypothesisMember,
+    adjust_family_p_values,
+    correction_spec,
+    make_hypothesis_family,
+)
 from .models import (
     AnalysisRun,
     AnalysisTask,
     AnalyticalArtifact,
-    Corpus,
     CorpusSnapshot,
     DependencyFingerprint,
     DerivationEdge,
     Message,
     MessageRevision,
+    OpportunitySet,
     ResponseRelation,
+    RiskSet,
     SnapshotMessageRevision,
     new_id,
 )
+from .null_models import RECEIVER_NULL_VERSION, NullModelEngine
+from .object_store import ContentAddressedStore
+from .opportunities import OpportunityService
+from .populations import PopulationManifestService, PopulationMember
+from .selectors import (
+    resolve_corpus_snapshot,
+    resolve_opportunity_set,
+    select_analytical_artifact,
+)
+from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "statistical-synthesis@0.1.0"
-T = TypeVar("T")
-
-
-class NullModelEngine:
-    """Deterministic constrained randomization with explicit statistic and denominator."""
-
-    def __init__(self, *, permutations: int = 200, seed: int = 42) -> None:
-        self.permutations = permutations
-        self.seed = seed
-
-    def test(
-        self,
-        observed_items: list[T],
-        statistic: Callable[[list[T]], float],
-        permute: Callable[[list[T], random.Random], list[T]],
-    ) -> dict[str, Any]:
-        observed = float(statistic(observed_items))
-        rng = random.Random(self.seed)
-        null = [float(statistic(permute(observed_items, rng))) for _ in range(self.permutations)]
-        mean = sum(null) / len(null) if null else 0.0
-        sd = float(np.std(null, ddof=1)) if len(null) > 1 else 0.0
-        extreme = sum(value >= observed for value in null)
-        return {
-            "observed": observed,
-            "null_mean": mean,
-            "null_sd": sd,
-            "z_score": (observed - mean) / sd if sd else None,
-            "one_sided_p": (extreme + 1) / (len(null) + 1),
-            "permutations": self.permutations,
-            "random_seed": self.seed,
-        }
+ANALYSIS_VERSION = "statistical-synthesis@0.9.0"
+STATISTICAL_POPULATION_SELECTOR_VERSION = "statistical-synthesis-message-population@1"
 
 
 class StatisticalSynthesisService:
-    def __init__(self, session: Session) -> None:
+    def __init__(
+        self,
+        session: Session,
+        *,
+        population_store: ContentAddressedStore | None = None,
+    ) -> None:
         self.session = session
+        self.population_store = population_store
 
-    def build(self, corpus_id: str) -> AnalyticalArtifact:
-        corpus = self.session.get(Corpus, corpus_id)
-        if corpus is None:
-            raise LookupError("corpus not found")
-        snapshot = self.session.scalar(
-            select(CorpusSnapshot)
-            .where(CorpusSnapshot.corpus_id == corpus_id)
-            .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+    def _population_service(self) -> PopulationManifestService:
+        if self.population_store is None:
+            self.population_store = ContentAddressedStore(get_settings().object_store)
+        return PopulationManifestService(self.session, self.population_store)
+
+    def build(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        opportunity_set_id: str | None = None,
+    ) -> AnalyticalArtifact:
+        _corpus, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot, "statistical-synthesis"
         )
-        if snapshot is None:
-            raise LookupError("corpus snapshot not found")
+        source_availability = snapshot_availability(self.session, snapshot.id)
+        opportunity_service = OpportunityService(self.session)
+        opportunity_set = resolve_opportunity_set(
+            self.session, snapshot.id, opportunity_set_id
+        )
+        messages = self._messages(snapshot.id)
+        population_service = self._population_service()
+        population_manifest = population_service.commit(
+            snapshot_id=snapshot.id,
+            selector="statistical_synthesis_snapshot_message_revisions",
+            selector_version=STATISTICAL_POPULATION_SELECTOR_VERSION,
+            members=[
+                PopulationMember(
+                    object_type="message_revision",
+                    object_id=message["id"],
+                    revision_id=message["revision_id"],
+                    conversation_id=message["conversation_id"],
+                )
+                for message in messages.values()
+            ],
+            exclusions=[],
+            resolved_dependency_runs={},
+        )
+        population_dependency = population_service.payload(population_manifest.id)
+        events = self._events(snapshot.id, messages)
+        risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
+        dyad_family = self._dyad_family(events, risk_sets, opportunity_set)
         fingerprint = hashlib.sha256(
-            f"{snapshot.id}:{snapshot.manifest_hash}:{ANALYSIS_VERSION}".encode()
+            (
+                f"{snapshot.id}:{snapshot.manifest_hash}:{ANALYSIS_VERSION}:"
+                f"{population_manifest.content_hash}:"
+                f"{opportunity_set.content_hash}:{dyad_family.id}"
+            ).encode()
         ).hexdigest()
         existing = self.session.scalar(
             select(AnalyticalArtifact).where(AnalyticalArtifact.fingerprint == fingerprint)
         )
         if existing:
             return existing
+        compatibility_policy = {
+            "version": "statistical-synthesis-compatibility@1",
+            "required_equal_fields": list(DEFAULT_COMPATIBILITY_FIELDS),
+            "allowed_difference_fields": [],
+            "numerical_tolerances": {
+                "reply_event_count": {"absolute": 0.0},
+                "null_valid_draws": {"absolute": 0.0},
+                "mean_dyad_z_score": {"absolute": 1e-6, "relative": 1e-6},
+                "group_effects_intercept": {"absolute": 1e-5, "relative": 1e-5},
+            },
+        }
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot.id,
@@ -96,8 +145,22 @@ class StatisticalSynthesisService:
             configuration={
                 "analysis_version": ANALYSIS_VERSION,
                 "fingerprint": fingerprint,
-                "permutations": 200,
-                "random_seed": 42,
+                "permutations": dyad_family.monte_carlo.execution_draws or 0,
+                "random_seed": dyad_family.monte_carlo.seed_schedule[0],
+                "seed_schedule": dyad_family.monte_carlo.seed_schedule,
+                "null_sampler": RECEIVER_NULL_VERSION,
+                "null_proposal_cap": dyad_family.monte_carlo.proposal_cap,
+                "opportunity_set_id": opportunity_set.id,
+                "opportunity_set_hash": opportunity_set.content_hash,
+                "population_manifest": population_dependency,
+                "opportunity_policy": opportunity_set.configuration,
+                "hypothesis_family": dyad_family.model_dump(mode="json"),
+                "deterministic_expected": True,
+                "determinism_notes": (
+                    "seeded constrained null permutations and deterministic MAP reply fit"
+                ),
+                "environment_compatibility_policy": compatibility_policy,
+                "resource_preflight": resource_preflight,
             },
         )
         task = AnalysisTask(
@@ -111,32 +174,63 @@ class StatisticalSynthesisService:
         )
         self.session.add_all([run, task])
         self.session.flush()
-        self.session.add(
-            DependencyFingerprint(
-                id=new_id(),
-                task_id=task.id,
-                dependency_type="snapshot_manifest",
-                dependency_key=snapshot.id,
-                fingerprint=snapshot.manifest_hash,
-            )
+        self.session.add_all(
+            [
+                DependencyFingerprint(
+                    id=new_id(),
+                    task_id=task.id,
+                    dependency_type="snapshot_manifest",
+                    dependency_key=snapshot.id,
+                    fingerprint=snapshot.manifest_hash,
+                ),
+                DependencyFingerprint(
+                    id=new_id(),
+                    task_id=task.id,
+                    dependency_type="opportunity_set",
+                    dependency_key=opportunity_set.id,
+                    fingerprint=opportunity_set.content_hash,
+                ),
+            ]
         )
-        messages = self._messages(snapshot.id)
-        events = self._events(snapshot.id, messages)
-        null_models = self._dyad_nulls(events)
+        null_models = self._dyad_nulls(events, risk_sets, opportunity_set, dyad_family)
         task.progress = 0.5
         task.checkpoint = {"stage": "null_models", "reply_events": len(events)}
-        hierarchical = self._hierarchical_reply_model(messages, events)
+        group_effects = self._regularized_group_effects_reply_model(
+            messages, events, risk_sets, opportunity_set
+        )
+        computed_at = datetime.now(UTC)
+        aggregate_scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+            fit_applicable=False,
+        )
+        fitted_scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+        )
+        null_models["temporal_scope"] = aggregate_scope
+        group_effects["temporal_scope"] = fitted_scope
+        run.configuration = {
+            **run.configuration,
+            "temporal_scope": aggregate_scope,
+            "snapshot_fit_temporal_scope": fitted_scope,
+        }
         payload = {
             "schema": "hetaira.statistical-synthesis.v1",
             "analysis_version": ANALYSIS_VERSION,
             "corpus_id": corpus_id,
             "snapshot_id": snapshot.id,
+            "opportunity_set_id": opportunity_set.id,
+            "opportunity_set_hash": opportunity_set.content_hash,
+            "population_manifest": population_dependency,
+            "temporal_scope": aggregate_scope,
+            "snapshot_fit_temporal_scope": fitted_scope,
             "null_models": null_models,
-            "hierarchical_reply_model": hierarchical,
+            "regularized_group_effects_reply_model": group_effects,
             "epistemic_status": "associational_provisional",
             "guardrail": (
-                "Permutation departures and hierarchical coefficients are conditional "
-                "associations. "
+                "Permutation departures and regularized group-effects coefficients are "
+                "conditional associations. "
                 "They are not influence, persuasion, power, or causal effects."
             ),
             "generated_at": datetime.now(UTC).isoformat(),
@@ -154,20 +248,37 @@ class StatisticalSynthesisService:
             fingerprint=fingerprint,
             content_hash=hashlib.sha256(encoded).hexdigest(),
             payload=payload,
+            validity_report=provisional_validity_report(
+                run_id=run.id,
+                execution_status="completed",
+                unavailable_reasons=[
+                    "statistical_synthesis_not_independently_validated"
+                ],
+            ),
         )
         self.session.add(artifact)
         self.session.flush()
-        self.session.add_all(
+        self.session.add(
             DerivationEdge(
                 id=new_id(),
-                source_type="message_revision",
-                source_id=message["revision_id"],
+                source_type="population_manifest",
+                source_id=population_manifest.id,
                 target_type="analytical_artifact",
                 target_id=artifact.id,
-                relation="USES_STATISTICAL_UNIT",
+                relation="USES_POPULATION_MANIFEST",
                 run_id=run.id,
             )
-            for message in messages.values()
+        )
+        self.session.add(
+            DerivationEdge(
+                id=new_id(),
+                source_type="opportunity_set",
+                source_id=opportunity_set.id,
+                target_type="analytical_artifact",
+                target_id=artifact.id,
+                relation="USES_OPPORTUNITY_SET",
+                run_id=run.id,
+            )
         )
         task.status = "completed"
         task.progress = 1
@@ -175,17 +286,82 @@ class StatisticalSynthesisService:
         run.status = "completed"
         run.progress = 1
         run.completed_at = datetime.now(UTC)
+        ExecutionProvenanceService(self.session).record_completed_run_output(
+            run,
+            logical_specification_hash=fingerprint,
+            canonical_output=payload,
+        )
         self.session.commit()
         return artifact
 
-    def latest(self, corpus_id: str) -> AnalyticalArtifact | None:
-        return self.session.scalar(
-            select(AnalyticalArtifact)
-            .where(
-                AnalyticalArtifact.corpus_id == corpus_id,
-                AnalyticalArtifact.artifact_type == "statistical-synthesis",
-            )
-            .order_by(AnalyticalArtifact.created_at.desc())
+    def replay_compute(self, run: AnalysisRun) -> dict[str, Any]:
+        snapshot = self.session.get(CorpusSnapshot, run.snapshot_id)
+        if snapshot is None:
+            raise LookupError("corpus snapshot not found")
+        opportunity_set_id = run.configuration.get("opportunity_set_id")
+        if not isinstance(opportunity_set_id, str):
+            raise ValueError("statistical synthesis run lacks pinned opportunity_set_id")
+        opportunity_service = OpportunityService(self.session)
+        opportunity_set = resolve_opportunity_set(
+            self.session, snapshot.id, opportunity_set_id
+        )
+        source_availability = snapshot_availability(self.session, snapshot.id)
+        messages = self._messages(snapshot.id)
+        events = self._events(snapshot.id, messages)
+        risk_sets = opportunity_service.risk_sets_by_message(opportunity_set.id)
+        dyad_family = self._dyad_family(events, risk_sets, opportunity_set)
+        null_models = self._dyad_nulls(events, risk_sets, opportunity_set, dyad_family)
+        group_effects = self._regularized_group_effects_reply_model(
+            messages, events, risk_sets, opportunity_set
+        )
+        computed_at = datetime.now(UTC)
+        aggregate_scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+            fit_applicable=False,
+        )
+        fitted_scope = retrospective_fit_scope(
+            source_availability,
+            computed_at=computed_at,
+        )
+        null_models["temporal_scope"] = aggregate_scope
+        group_effects["temporal_scope"] = fitted_scope
+        return {
+            "schema": "hetaira.statistical-synthesis.v1",
+            "analysis_version": ANALYSIS_VERSION,
+            "corpus_id": snapshot.corpus_id,
+            "snapshot_id": snapshot.id,
+            "opportunity_set_id": opportunity_set.id,
+            "opportunity_set_hash": opportunity_set.content_hash,
+            "population_manifest": run.configuration.get("population_manifest"),
+            "temporal_scope": aggregate_scope,
+            "snapshot_fit_temporal_scope": fitted_scope,
+            "null_models": null_models,
+            "regularized_group_effects_reply_model": group_effects,
+            "epistemic_status": "associational_provisional",
+            "guardrail": (
+                "Permutation departures and regularized group-effects coefficients are "
+                "conditional associations. "
+                "They are not influence, persuasion, power, or causal effects."
+            ),
+            "generated_at": datetime.now(UTC).isoformat(),
+        }
+
+    def latest(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        artifact_id: str | None = None,
+        run_id: str | None = None,
+    ) -> AnalyticalArtifact | None:
+        return select_analytical_artifact(
+            self.session,
+            corpus_id=corpus_id,
+            artifact_type="statistical-synthesis",
+            snapshot_id=snapshot_id,
+            artifact_id=artifact_id,
+            run_id=run_id,
         )
 
     def _messages(self, snapshot_id: str) -> dict[str, dict[str, Any]]:
@@ -236,84 +412,339 @@ class StatisticalSynthesisService:
         ]
 
     @staticmethod
-    def _dyad_nulls(events: list[dict[str, Any]]) -> dict[str, Any]:
-        if not events:
-            return {"status": "unavailable", "reason": "no_resolved_explicit_reply_events"}
-        tuples = [
-            (
-                event["source"]["conversation_id"],
-                event["source"]["sender_id"],
-                event["target"]["sender_id"],
+    def _dyad_family(
+        events: list[dict[str, Any]],
+        risk_sets: dict[str, RiskSet],
+        opportunity_set: OpportunitySet,
+    ) -> HypothesisFamily:
+        inferential_population = NullModelEngine.receiver_event_population(
+            events, risk_sets, opportunity_set
+        )
+        inferential_event_ids = set(inferential_population["event_ids"])
+        exposure = Counter()
+        for event in sorted(
+            events,
+            key=lambda item: (
+                item["source"]["conversation_id"],
+                item["source"]["sent_at"],
+                item["source"]["id"],
+            ),
+        ):
+            source = event["source"]
+            if source["id"] not in inferential_event_ids:
+                continue
+            risk_set = risk_sets[source["id"]]
+            sender_id = source["sender_id"]
+            if not sender_id:
+                raise RuntimeError("inferential receiver event unexpectedly has unresolved sender")
+            eligible_receivers = sorted(
+                receiver_id
+                for receiver_id in set(risk_set.eligible_receiver_ids)
+                if receiver_id != sender_id
             )
-            for event in events
-        ]
-        observed = Counter((source, target) for _conversation, source, target in tuples)
-        engine = NullModelEngine(permutations=200, seed=42)
+            for receiver_id in eligible_receivers:
+                exposure[(sender_id, receiver_id)] += 1
 
-        def permute(
-            items: list[tuple[str, str, str]], rng: random.Random
-        ) -> list[tuple[str, str, str]]:
-            grouped: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
-            for item in items:
-                grouped[item[0]].append(item)
-            output = []
-            for conversation, group in grouped.items():
-                targets = [item[2] for item in group]
-                rng.shuffle(targets)
-                output.extend(
-                    (conversation, item[1], targets[index]) for index, item in enumerate(group)
+        members = []
+        for (source_id, target_id), opportunity_exposure in sorted(exposure.items()):
+            member_id = hashlib.sha256(
+                f"dyad\0{source_id}\0{target_id}".encode()
+            ).hexdigest()
+            members.append(
+                HypothesisMember(
+                    id=member_id,
+                    label=f"{source_id} → {target_id}",
+                    metadata={
+                        "source_id": source_id,
+                        "target_id": target_id,
+                        "opportunity_exposure": opportunity_exposure,
+                    },
                 )
-            return output
+            )
+        return make_hypothesis_family(
+            family_key="dyad-receiver-counts@2",
+            population={
+                **inferential_population,
+                "event_selector_version": "explicit-reply-source-events@1",
+                "opportunity_set_id": opportunity_set.id,
+                "opportunity_set_hash": opportunity_set.content_hash,
+                "opportunity_policy": opportunity_set.policy,
+                "opportunity_policy_version": opportunity_set.policy_version,
+            },
+            test_universe=members,
+            selection_rule=(
+                "all sender→eligible-receiver dyads with positive event-time opportunity exposure "
+                "in the registered explicit-reply source-event population; observed reply counts "
+                "are not used for family membership"
+            ),
+            statistic="source-native explicit reply event count for ordered sender→receiver dyad",
+            direction="greater_or_equal_one_sided",
+            estimand=(
+                "receiver event count conditional on a source-native explicit reply event and the "
+                "frozen event-time OpportunitySet"
+            ),
+            null_sampler_version=RECEIVER_NULL_VERSION,
+            correction=correction_spec("holm"),
+        )
 
+    @staticmethod
+    def _dyad_nulls(
+        events: list[dict[str, Any]],
+        risk_sets: dict[str, RiskSet],
+        opportunity_set: OpportunitySet,
+        family: HypothesisFamily,
+    ) -> dict[str, Any]:
+        family_payload = family.model_dump(mode="json")
+        family_members = {
+            member.id: member
+            for member in family.test_universe
+        }
+        if family.monte_carlo.execution_draws is None:
+            reason = family.monte_carlo.precision_reason or "monte_carlo_plan_unavailable"
+            corrections, correction_status = adjust_family_p_values(
+                {member_id: None for member_id in family_members},
+                family,
+            )
+            return {
+                "status": "unavailable",
+                "reason": reason,
+                "hypothesis_family": family_payload,
+                "family_size": len(family_members),
+                "correction_status": correction_status,
+                "tests": [
+                    {
+                        "family_member_id": member_id,
+                        **member.metadata,
+                        "status": "unavailable",
+                        "reason": reason,
+                        **corrections[member_id],
+                    }
+                    for member_id, member in family_members.items()
+                ],
+            }
+
+        sample = NullModelEngine.receiver_worlds(
+            events,
+            risk_sets,
+            opportunity_set,
+            requested_draws=family.monte_carlo.execution_draws,
+            seed=family.monte_carlo.seed_schedule[0],
+            proposal_cap=family.monte_carlo.proposal_cap or family.monte_carlo.execution_draws,
+        )
+        metadata = {
+            **sample.metadata,
+            "accepted_worlds": sample.metadata["accepted_draws"],
+            "requested_worlds": sample.metadata["requested_draws"],
+            "hypothesis_family": family_payload,
+            "family_size": len(family_members),
+            "minimum_attainable_p": (
+                1 / (sample.metadata["accepted_draws"] + 1)
+                if sample.metadata["accepted_draws"]
+                else None
+            ),
+        }
+
+        observed = Counter(
+            (event.sender_id, event.observed_receiver_id) for event in sample.events
+        )
+        if metadata["status"] != "available":
+            corrections, correction_status = adjust_family_p_values(
+                {member_id: None for member_id in family_members},
+                family,
+            )
+            return {
+                **metadata,
+                "correction_status": correction_status,
+                "tests": [
+                    {
+                        "family_member_id": member_id,
+                        **member.metadata,
+                        "event_count": observed.get(
+                            (member.metadata["source_id"], member.metadata["target_id"]),
+                            0,
+                        ),
+                        "status": "unavailable",
+                        "reason": metadata.get("reason"),
+                        **corrections[member_id],
+                    }
+                    for member_id, member in family_members.items()
+                ],
+            }
+
+        tests_by_member: dict[str, dict[str, Any]] = {}
+        raw_p_by_member: dict[str, float | None] = {}
+        for member_id, member in family_members.items():
+            source = member.metadata["source_id"]
+            target = member.metadata["target_id"]
+            count = observed.get((source, target), 0)
+            null = [
+                float(
+                    sum(
+                        event.sender_id == source and receiver_id == target
+                        for event, receiver_id in zip(sample.events, world, strict=True)
+                    )
+                )
+                for world in sample.worlds
+            ]
+            mean = sum(null) / len(null)
+            sd = float(np.std(null, ddof=1)) if len(null) > 1 else 0.0
+            extreme = sum(value >= count for value in null)
+            raw_p = (extreme + 1) / (len(null) + 1)
+            raw_p_by_member[member_id] = raw_p
+            tests_by_member[member_id] = {
+                "family_member_id": member_id,
+                **member.metadata,
+                "event_count": count,
+                "observed": float(count),
+                "null_mean": mean,
+                "null_sd": sd,
+                "z_score": (count - mean) / sd if sd else None,
+                "standardized_score_status": "available" if sd else "unavailable",
+                "standardized_score_reason": None if sd else "zero_null_variance",
+                "one_sided_p": raw_p,
+                "valid_null_draws": len(null),
+                "permutations": len(null),
+                "random_seed": family.monte_carlo.seed_schedule[0],
+                "status": "available",
+            }
+        corrections, correction_status = adjust_family_p_values(raw_p_by_member, family)
         tests = []
-        for (source, target), count in observed.most_common(50):
-            result = engine.test(
-                tuples,
-                lambda items, pair=(source, target): sum(
-                    item[1] == pair[0] and item[2] == pair[1] for item in items
-                ),
-                permute,
+        for member_id, test in tests_by_member.items():
+            tests.append({**test, **corrections[member_id]})
+        tests.sort(
+            key=lambda item: (
+                -item["event_count"],
+                item["source_id"],
+                item["target_id"],
             )
-            tests.append(
-                {
-                    "source_id": source,
-                    "target_id": target,
-                    "event_count": count,
-                    **result,
-                }
-            )
+        )
         return {
-            "status": "available",
-            "null": "shuffle_receivers_within_conversation",
-            "preserves": [
-                "sender_sequence",
-                "receiver_event_counts",
-                "conversation",
-                "event_count",
-            ],
-            "unit": "explicit_reply_event",
+            **metadata,
+            "correction_status": correction_status,
+            "display_order": "observed_event_count_desc_after_full_family_testing",
             "tests": tests,
         }
 
     @staticmethod
-    def _hierarchical_reply_model(
-        messages: dict[str, dict[str, Any]], events: list[dict[str, Any]]
+    def _regularized_group_effects_reply_model(
+        messages: dict[str, dict[str, Any]],
+        events: list[dict[str, Any]],
+        risk_sets: dict[str, RiskSet],
+        opportunity_set,
     ) -> dict[str, Any]:
-        received = {event["target"]["id"] for event in events}
+        received: set[str] = set()
+        replies_outside_estimand = 0
+        for event in events:
+            target_id = event["target"]["id"]
+            responder_id = event["source"]["sender_id"]
+            target_risk_set = risk_sets.get(target_id)
+            if (
+                responder_id
+                and target_risk_set
+                and responder_id in target_risk_set.eligible_receiver_ids
+            ):
+                received.add(target_id)
+            else:
+                replies_outside_estimand += 1
         rows = [
-            message for message in messages.values() if message["sender_id"] and message["text"]
+            message
+            for message in messages.values()
+            if message["sender_id"]
+            and message["text"]
+            and (risk_set := risk_sets.get(message["id"])) is not None
+            and risk_set.response_opportunity
         ]
         positives = sum(row["id"] in received for row in rows)
         participants = sorted({row["sender_id"] for row in rows})
         conversations = sorted({row["conversation_id"] for row in rows})
-        if len(rows) < 50 or positives < 5 or len(rows) - positives < 5 or len(participants) < 3:
+        opportunity = {
+            "opportunity_set_id": opportunity_set.id,
+            "opportunity_set_hash": opportunity_set.content_hash,
+            "policy": opportunity_set.policy,
+            "policy_version": opportunity_set.policy_version,
+            "estimand": "reply_by_event_time_eligible_participant",
+            "observed_replies_outside_estimand": replies_outside_estimand,
+        }
+        non_events = len(rows) - positives
+        guard_passed = (
+            len(rows) >= 50
+            and positives >= 5
+            and non_events >= 5
+            and len(participants) >= 3
+        )
+        guard_reason = (
+            None
+            if guard_passed
+            else "requires_50_messages_5_events_5_nonevents_3_participants"
+        )
+        guard = computational_guard(
+            "grouped_logistic_legacy_support_guard",
+            passed=guard_passed,
+            requirements={
+                "messages_minimum": 50,
+                "events_minimum": 5,
+                "non_events_minimum": 5,
+                "participants_minimum": 3,
+            },
+            observed={
+                "messages": len(rows),
+                "events": positives,
+                "non_events": non_events,
+                "participants": len(participants),
+            },
+            reason=guard_reason,
+        )
+        parameter_count = 5 + len(participants) + len(conversations)
+        effective_information = {
+            "message_rows": len(rows),
+            "events": positives,
+            "non_events": non_events,
+            "participant_clusters": len(participants),
+            "conversation_clusters": len(conversations),
+        }
+        if not guard_passed:
+            unavailable_checks = [
+                eligibility_check(
+                    "design_variation",
+                    None,
+                    reason="computational_guard_failed_before_design_evaluation",
+                )
+            ]
             return {
                 "status": "unavailable",
-                "reason": "requires_50_messages_5_events_5_nonevents_3_participants",
+                "method": "regularized_group_effects_logistic_map",
+                "reason": guard_reason,
                 "sample_size": len(rows),
                 "events": positives,
+                "non_events": non_events,
                 "participants": len(participants),
                 "conversations": len(conversations),
+                "opportunity": opportunity,
+                "fit_eligibility": recovery_gated_fit_eligibility(
+                    computational_guard_payload=guard,
+                    parameter_count=parameter_count,
+                    parameter_count_basis=(
+                        "five_fixed_effects_plus_participant_and_conversation_group_offsets"
+                    ),
+                    effective_information=effective_information,
+                    variation_checks=unavailable_checks,
+                    identifiability_checks=[
+                        eligibility_check(
+                            "design_identifiability",
+                            None,
+                            reason="computational_guard_failed_before_design_evaluation",
+                        )
+                    ],
+                    optimization=optimization_diagnostics(
+                        "L-BFGS-B",
+                        attempted=False,
+                        converged=None,
+                        status="not_attempted",
+                        message=guard_reason,
+                    ),
+                    fit_available=False,
+                    unavailable_reason=guard_reason,
+                ),
             }
         participant_index = {value: index for index, value in enumerate(participants)}
         conversation_index = {value: index for index, value in enumerate(conversations)}
@@ -350,21 +781,100 @@ class StatisticalSynthesisService:
             return float(likelihood + prior)
 
         parameter_count = fixed_count + len(participants) + len(conversations)
+        feature_names = ["log_length_z", "question", "hour_sin", "hour_cos"]
+        feature_variation = {
+            name: bool(np.ptp(fixed[:, index]) > 1e-12)
+            for index, name in enumerate(feature_names, start=1)
+        }
+        fixed_rank = int(np.linalg.matrix_rank(fixed))
+        variation_checks = [
+            eligibility_check(
+                f"fixed_effect_variation:{name}",
+                varies,
+                observed=varies,
+                requirement="nonconstant_over_eligible_message_rows",
+                reason=None if varies else "fixed_effect_is_constant",
+            )
+            for name, varies in feature_variation.items()
+        ]
+        identifiability_checks = [
+            eligibility_check(
+                "fixed_effect_design_rank",
+                fixed_rank == fixed_count,
+                observed=fixed_rank,
+                requirement=fixed_count,
+                reason=(
+                    None
+                    if fixed_rank == fixed_count
+                    else "fixed_effect_design_rank_below_fixed_parameter_count"
+                ),
+            ),
+            eligibility_check(
+                "regularized_group_offset_parameterization",
+                True,
+                observed={
+                    "participant_penalty_variance": 1.0,
+                    "conversation_penalty_variance": 1.0,
+                    "fixed_effect_penalty_scale": 5.0,
+                },
+                requirement="finite_declared_gaussian_penalties",
+            ),
+        ]
         fit = minimize(objective, np.zeros(parameter_count), method="L-BFGS-B")
+        optimization = optimization_diagnostics(
+            "L-BFGS-B",
+            attempted=True,
+            converged=bool(fit.success),
+            status="converged" if fit.success else "nonconverged",
+            message=str(fit.message),
+            iterations=int(fit.nit) if getattr(fit, "nit", None) is not None else None,
+        )
+        fit_eligibility = recovery_gated_fit_eligibility(
+            computational_guard_payload=guard,
+            parameter_count=parameter_count,
+            parameter_count_basis=(
+                "five_fixed_effects_plus_participant_and_conversation_group_offsets"
+            ),
+            effective_information=effective_information,
+            variation_checks=variation_checks,
+            identifiability_checks=identifiability_checks,
+            optimization=optimization,
+            fit_available=bool(fit.success),
+            unavailable_reason="optimizer_nonconvergence" if not fit.success else None,
+        )
+        if not fit.success:
+            return {
+                "status": "unavailable",
+                "method": "regularized_group_effects_logistic_map",
+                "reason": "optimizer_nonconvergence",
+                "outcome": "message_receives_reply_from_previously_observed_participant",
+                "unit": "message",
+                "sample_size": len(rows),
+                "events": positives,
+                "non_events": non_events,
+                "participants": len(participants),
+                "conversations": len(conversations),
+                "opportunity": opportunity,
+                "causal_status": "associational",
+                "fit_eligibility": fit_eligibility,
+            }
         coefficients = fit.x[:fixed_count]
         names = ["intercept", "log_length_z", "question", "hour_sin", "hour_cos"]
         return {
-            "status": "available" if fit.success else "nonconverged",
-            "method": "hierarchical_logistic_map_gaussian_group_priors",
-            "outcome": "message_receives_first_or_later_explicit_reply",
+            "status": "available",
+            "method": "regularized_group_effects_logistic_map",
+            "outcome": "message_receives_reply_from_previously_observed_participant",
             "unit": "message",
             "sample_size": len(rows),
             "events": positives,
+            "non_events": non_events,
+            "participants": len(participants),
+            "conversations": len(conversations),
             "fixed_effects": {
                 name: {"log_odds": float(value), "odds_ratio": math.exp(float(value))}
                 for name, value in zip(names, coefficients, strict=True)
             },
-            "participant_random_intercepts": {
+            "participant_group_offsets": {
                 participant: float(value)
                 for participant, value in zip(
                     participants,
@@ -372,16 +882,24 @@ class StatisticalSynthesisService:
                     strict=True,
                 )
             },
-            "conversation_random_intercepts": {
+            "conversation_group_offsets": {
                 conversation: float(value)
                 for conversation, value in zip(
                     conversations, fit.x[conversation_start:], strict=True
                 )
             },
             "controls": ["message_length", "question", "hour", "participant", "conversation"],
+            "opportunity": opportunity,
             "uncertainty": {
                 "method": "MAP_point_estimates",
                 "intervals": "unavailable_without_full_hessian_or_posterior_sampling",
             },
+            "group_effect_penalties": {
+                "participant_gaussian_variance": 1.0,
+                "conversation_gaussian_variance": 1.0,
+                "fixed_effect_gaussian_scale": 5.0,
+                "variance_components_estimated": False,
+            },
             "causal_status": "associational",
+            "fit_eligibility": fit_eligibility,
         }

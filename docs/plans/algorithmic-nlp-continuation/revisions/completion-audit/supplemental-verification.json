@@ -1,0 +1,20 @@
+{
+  "status": "PASS",
+  "local_links_missing": [],
+  "concrete_reproduction_closure_anchors": [
+    "old selected-snapshot exposure",
+    "different-day references",
+    "later-recorded earlier events",
+    "cluster revision with unchanged members",
+    "retry the same frozen specification",
+    "supporting reviews",
+    "duplicate event counts",
+    "requested replay",
+    "two snapshots",
+    "capability counts",
+    "actual releasing producer versions"
+  ],
+  "candidate_status": "proposed pending acceptance",
+  "source_changes": "pre-existing four-file patch byte-for-byte preserved",
+  "architecture_sha256": "ee2b905aad70b42adc1f866fa1ec42aa9ebe01ae1ab7f9cc1fbaf4ec51018e34"
+}

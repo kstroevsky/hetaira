@@ -1,0 +1,380 @@
+/* Hetaira Observatory — Infographics, Kitagawa, Conversation Health & Redesigned Linguistics */
+
+/* Question -> Answer -> Common-Scale Bar (Kitagawa & Missingness Bounds) */
+.hx-asks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+.hx-asks > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(110px, 0.45fr) minmax(0, 1.25fr);
+  gap: 8px 24px;
+  align-items: center;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+.hx-asks > li:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+.hx-asks .hx-wq {
+  display: grid;
+  gap: 2px;
+}
+.hx-asks .hx-wq b {
+  font-size: 15px;
+  line-height: 1.35;
+  font-weight: 600;
+  color: var(--ink);
+}
+.hx-asks .hx-wq span {
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+.hx-asks .hx-wa {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.hx-wb {
+  position: relative;
+  padding-top: 22px;
+}
+.hx-wt {
+  position: absolute;
+  top: 0;
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.hx-wl {
+  position: relative;
+  height: 18px;
+}
+.hx-wl .hx-zero {
+  position: absolute;
+  top: -20px;
+  bottom: -4px;
+  border-left: 1.5px solid var(--ink-3);
+}
+.hx-wl i {
+  position: absolute;
+  top: 2px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.hx-wl i.u {
+  background: var(--hatch);
+  border: 1px solid var(--ink-3);
+}
+.hx-wl i.n {
+  width: 9px;
+  background: var(--hole);
+  border: 1.5px solid var(--ctl);
+}
+
+/* Conversation Health 4-of-9 strip (measured solid top bar + unmeasured hatched placeholders) */
+.hx-health-measured {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+.hx-health-measured > div {
+  border-top: 3px solid var(--accent);
+  padding-top: 10px;
+}
+.hx-health-measured b {
+  display: block;
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.hx-health-measured span {
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+.hx-health-unmeasured {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 14px;
+  margin-top: 14px;
+}
+.hx-health-unmeasured .hx-hatch-bar {
+  display: block;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--hatch-soft);
+  border: 1px solid var(--line-2);
+  margin-bottom: 6px;
+}
+.hx-health-unmeasured p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-3);
+}
+
+/* Redesigned Linguistics: Word-Once Sentence Strip + Fixed Non-Covering Detail Strip */
+.hx-wds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 6px;
+  align-items: flex-start;
+  margin: 4px -6px;
+}
+.hx-wd {
+  appearance: none;
+  background: transparent;
+  border: 1.5px dashed transparent;
+  border-radius: 7px;
+  padding: 5px 7px 6px;
+  font: 400 12.5px/1.35 var(--sans);
+  color: var(--ink-3);
+  text-align: left;
+  cursor: pointer;
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  transition: background 0.12s ease;
+}
+.hx-wd:hover,
+.hx-wd.selected {
+  background: var(--wash);
+}
+.hx-wd .hx-wd-surface {
+  font: 400 19px/1.3 var(--serif);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.hx-wd .hx-wd-surface b {
+  font-weight: 400;
+  border-bottom: 1.5px solid var(--ctl);
+}
+.hx-wd.guessed {
+  border-color: var(--ink-3);
+}
+.hx-wd.guessed .hx-wd-surface b {
+  border-bottom-color: transparent;
+}
+.hx-wd.guessed .hx-wd-pos,
+.hx-wd.guessed .hx-wd-lemma {
+  color: var(--ink);
+  font-weight: 600;
+}
+.hx-wd.unparsed .hx-wd-surface b {
+  border-bottom: 0;
+  padding-bottom: 7px;
+  background: var(--hatch) 0 100% / 100% 5px no-repeat;
+}
+.hx-wd-lemma {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.hx-wd-detail-strip {
+  margin-top: 12px;
+  padding: 13px 16px;
+  border-radius: 8px;
+  background: var(--wash);
+  color: var(--ink);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  align-items: baseline;
+  min-height: 76px;
+}
+.hx-wd-detail-strip .hx-wd-detail-word {
+  font: 500 18px/1.3 var(--serif);
+  color: var(--ink);
+}
+.hx-wd-detail-strip .hx-wd-detail-meta {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.hx-wd-detail-strip .hx-wd-detail-note {
+  flex-basis: 100%;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+/* Methods Map Hub */
+.hx-methods-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px 24px;
+}
+.hx-methods-group {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 20px 22px;
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+.hx-methods-group h2 {
+  margin: 0;
+  font-size: 17px;
+  color: var(--ink);
+}
+.hx-methods-group p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+.hx-methods-list {
+  display: grid;
+  gap: 6px;
+}
+.hx-method-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+  padding: 11px 13px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.hx-method-card:hover {
+  border-color: var(--accent);
+  background: var(--wash);
+}
+.hx-method-card strong {
+  display: block;
+  font-size: 14.5px;
+  color: var(--ink);
+  margin-bottom: 2px;
+}
+.hx-method-card span {
+  display: block;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+/* Visual Glossary & Interactive Explainers */
+.hx-gloss-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 26px;
+}
+.hx-gloss-grid li {
+  display: grid;
+  grid-template-columns: 164px minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.hx-gloss-grid svg {
+  width: 100%;
+  height: auto;
+}
+.hx-gloss-grid h3 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  color: var(--ink);
+}
+.hx-gloss-grid p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+
+/* L0 -> L3 Core Evidence Stack */
+.hx-core-stack {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.hx-core-stack > li {
+  display: grid;
+  grid-template-columns: minmax(150px, 210px) minmax(0, 1fr);
+}
+.hx-core-stack > li.l3 { background: var(--surface); border-bottom: 2px dashed var(--ink-3); }
+.hx-core-stack > li.l2 { background: var(--lay-2); border-bottom: 1px solid var(--wash-2); }
+.hx-core-stack > li.l1 { background: var(--lay-1); border-bottom: 1px solid var(--line-2); }
+.hx-core-stack > li.l0 { background: var(--deep); color: #ffffff; }
+.hx-core-stack .hx-core-label {
+  padding: 18px 20px;
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+.hx-core-stack .hx-core-body {
+  padding: 18px 24px;
+  display: grid;
+  gap: 10px;
+}
+
+/* Shift Axis & Bilateral Wings */
+.hx-wings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(96px, auto) minmax(0, 1fr);
+  gap: 8px 12px;
+  align-items: center;
+  font-size: 13.5px;
+}
+.hx-wing-left {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+.hx-wing-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.hx-bar {
+  display: inline-block;
+  height: 11px;
+  border-radius: 2px;
+  background: var(--early);
+  min-width: 3px;
+}
+.hx-bar.accent { background: var(--accent); }
+.hx-bar.hatch { background: var(--hatch); border: 1px solid var(--ink-3); }
+
+@media (max-width: 900px) {
+  .hx-methods-grid,
+  .hx-gloss-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hx-asks > li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .hx-health-measured {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .hx-core-stack > li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (forced-colors: active) {
+  .hx-wd.guessed { border-color: CanvasText; }
+  .hx-wd.selected { outline: 2px solid Highlight; }
+  .hx-wd.unparsed .hx-wd-surface b {
+    background-image: repeating-linear-gradient(135deg, CanvasText 0 1.5px, Canvas 1.5px 4.5px);
+  }
+}

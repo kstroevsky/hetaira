@@ -51,6 +51,13 @@ def test_foundational_analysis_is_evidence_linked_and_idempotent(
     assert annotations
     assert all(item.evidence and item.provenance for item in annotations)
     assert db_session.scalar(select(func.count()).select_from(MeasurementResult)) == 2
+    measurements = list(db_session.scalars(select(MeasurementResult)))
+    assert all(item.validity_report for item in measurements)
+    assert all(
+        item.validity_report["scientific_validity"] == "provisional"
+        for item in measurements
+        if item.validity_report
+    )
     finding = db_session.scalar(select(Finding))
     assert finding is not None
     assert finding.causal_status == "descriptive"

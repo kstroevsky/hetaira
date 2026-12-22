@@ -1,0 +1,352 @@
+/* Hetaira Observatory — Core UI Primitives & Epistemic Grammar */
+
+.hx-page {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 28px 34px 48px;
+  display: grid;
+  gap: 28px;
+  align-content: start;
+}
+
+.hx-ph {
+  display: grid;
+  gap: 8px;
+}
+
+.hx-ph h1 {
+  margin: 0;
+  font-size: 27px;
+  line-height: 1.22;
+  font-weight: 600;
+  letter-spacing: -0.014em;
+  color: var(--ink);
+  text-wrap: balance;
+}
+
+.hx-ph .hx-lead {
+  margin: 0;
+  font-size: 15.5px;
+  line-height: 1.52;
+  color: var(--ink-2);
+  max-width: 72ch;
+}
+
+/* Figures & editorial cards */
+.hx-fig {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 22px 24px 18px;
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  align-content: start;
+}
+
+.hx-fig.hx-hero {
+  gap: 20px;
+  padding: 26px 28px 22px;
+}
+
+.hx-fig.hx-dashed {
+  border-style: dashed;
+  background: transparent;
+}
+
+.hx-fig > header {
+  display: grid;
+  gap: 5px;
+}
+
+.hx-fig > header h2 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.28;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.hx-fig.hx-hero > header h2 {
+  font-size: 23px;
+  line-height: 1.25;
+}
+
+.hx-fig > header p {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 14.5px;
+  max-width: 78ch;
+}
+
+.hx-cap {
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--ink-3);
+  max-width: 96ch;
+}
+
+/* Unified epistemic marks: solid = observed, hollow = absent, hatch = unknown, dashed = provisional */
+.hx-key {
+  display: flex;
+  gap: 6px 18px;
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+
+.hx-key-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.hx-mk {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--accent);
+  flex: none;
+  display: inline-block;
+}
+.hx-mk.early { background: var(--early); }
+.hx-mk.absent { background: var(--hole); border: 1.5px solid var(--ctl); }
+.hx-mk.provisional { background: var(--hole); border: 1.5px dashed var(--ctl); }
+.hx-mk.unknown { background: var(--hatch); border: 1px solid var(--ink-3); }
+.hx-mk.pro { background: var(--pro); }
+.hx-mk.con { background: var(--con); }
+.hx-mk.ink { background: var(--ink); }
+.hx-mk.mute { background: var(--mute); }
+.hx-mk.round { border-radius: 50%; }
+.hx-mk.line-solid { width: 18px; height: 0; border-top: 2px solid var(--ink-2); background: none; border-radius: 0; }
+.hx-mk.line-dash { width: 18px; height: 0; border-top: 2px dashed var(--ink-3); background: none; border-radius: 0; }
+
+/* Unit squares (Isotype countable items) */
+.hx-units {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.hx-units i {
+  width: 13px;
+  height: 13px;
+  border-radius: 2px;
+  background: var(--accent);
+  display: inline-block;
+}
+.hx-units.early i { background: var(--early); }
+.hx-units i.u { background: var(--hatch); border: 1px solid var(--ink-3); }
+.hx-units i.n { background: var(--hole); border: 1.5px solid var(--ctl); }
+
+/* Common-scale range bar: solid = confirmed minimum, hatched = missingness upper bound */
+.hx-rng {
+  position: relative;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--sunk);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.hx-rng > i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--accent);
+}
+.hx-rng > i.bound {
+  background: var(--hatch);
+  border-left: 1px solid var(--ink-3);
+  border-right: 1px solid var(--ink-3);
+}
+
+/* Three independent verification steps: Execution != Source Check != Scientific Validity */
+.hx-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.hx-steps li {
+  position: relative;
+  padding-top: 22px;
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+.hx-steps li::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 0;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--hole);
+  border: 2px solid var(--ctl);
+}
+.hx-steps li.done::before {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.hx-steps li.provisional::before {
+  background: var(--warn-w);
+  border-color: var(--warn);
+  border-style: dashed;
+}
+.hx-steps li b {
+  display: block;
+  color: var(--ink);
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+/* Progressive disclosure sections (<details class="hx-fsec">) */
+.hx-fsec {
+  border-top: 1px solid var(--line);
+}
+.hx-fsec:last-child {
+  border-bottom: 1px solid var(--line);
+}
+.hx-fsec > summary {
+  list-style: none;
+  display: grid;
+  grid-template-columns: 16px minmax(140px, 230px) minmax(0, 1fr);
+  gap: 6px 16px;
+  align-items: baseline;
+  padding: 14px 4px;
+  cursor: pointer;
+  color: var(--ink);
+  font-size: 15px;
+}
+.hx-fsec > summary::-webkit-details-marker {
+  display: none;
+}
+.hx-fsec > summary::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-right: 1.8px solid var(--ink-3);
+  border-bottom: 1.8px solid var(--ink-3);
+  transform: rotate(-45deg);
+  transition: transform 0.14s ease;
+  justify-self: center;
+  align-self: center;
+}
+.hx-fsec[open] > summary::before {
+  transform: rotate(45deg);
+}
+.hx-fsec > summary:hover {
+  background: var(--sunk);
+}
+.hx-fsec > summary b {
+  font-weight: 600;
+}
+.hx-fsec > summary .hx-fsec-takeaway {
+  color: var(--ink-2);
+  font-size: 14px;
+}
+.hx-fsec > .hx-fsec-body {
+  padding: 6px 0 22px 32px;
+  display: grid;
+  gap: 16px;
+}
+
+/* Clean pill chips */
+.hx-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  background: var(--sunk);
+  color: var(--ink-2);
+  border: 1px solid var(--line);
+}
+.hx-chip.acc { background: var(--wash); color: var(--accent-2); border-color: var(--wash-2); }
+.hx-chip.ok { background: var(--ok-w); color: var(--ok); border-color: transparent; }
+.hx-chip.warn { background: var(--warn-w); color: var(--warn); border-color: var(--warn-l); }
+.hx-chip.err { background: var(--err-w); color: var(--err); border-color: var(--err-l); }
+.hx-chip.past { background: var(--past-w); color: var(--past); border-color: var(--past-l); }
+.hx-chip.pro { background: var(--pro-w); color: var(--pro); border-color: transparent; }
+.hx-chip.con { background: var(--con-w); color: var(--con); border-color: transparent; }
+
+/* Attachment pills: solid border = included in export, hatched = metadata only */
+.attachment-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  font-family: var(--sans);
+}
+.attachment-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--ctl);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.3;
+}
+.attachment-pill.missing {
+  border-style: dashed;
+  border-color: var(--ink-3);
+  background: var(--hatch-soft);
+  color: var(--ink-2);
+}
+
+/* Segmented controls */
+.hx-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--sunk);
+  padding: 2px;
+  gap: 2px;
+}
+.hx-seg button {
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 6px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.hx-seg button[aria-pressed='true'],
+.hx-seg button.active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 2px var(--sh);
+}
+
+/* Gloss / explainer grids */
+.hx-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 28px; }
+.hx-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px 24px; }
+.hx-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px 20px; }
+
+@media (max-width: 960px) {
+  .hx-page { padding: 20px 20px 40px; }
+  .hx-grid-3, .hx-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 700px) {
+  .hx-page { padding: 16px 14px 88px; }
+  .hx-grid-2, .hx-grid-3, .hx-grid-4 { grid-template-columns: minmax(0, 1fr); }
+  .hx-fsec > summary { grid-template-columns: 16px minmax(0, 1fr); }
+  .hx-fsec > summary .hx-fsec-takeaway { grid-column: 2; }
+  .hx-fsec > .hx-fsec-body { padding-left: 12px; }
+  .hx-steps { grid-template-columns: minmax(0, 1fr); }
+}

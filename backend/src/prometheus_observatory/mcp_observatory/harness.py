@@ -1,0 +1,1073 @@
+"""Sub-9B Inverted-Control-Loop Harness (ZERO_LLM 0B & XS_HARNESS 1B-4B).
+
+Implements the Keel (arXiv:2612.27703) + Noēsis (arXiv:2609.07663) architecture:
+  1. Single-step GBNF / JSON-Schema intent & slot compiler (~40 output tokens) with
+     100% deterministic Russian fallback for 0B / no-LLM operation.
+  2. Epistemic preflight (DEFER-COMPOSITE / DEFER-CAUSAL) + deterministic Russian
+     morphological entity resolution & snapshot-anchored temporal grounding.
+  3. Deterministic execution -> razor-thin Producer-Side Verbatim Fact Skeleton (<750 tok).
+  4. Optional isolated single-turn GBNF micro-classifier (1 turn/call at T=0, tallied in Python).
+  5. Single-shot grounded verbalizer (or split-rendered deterministic Fact Card).
+  6. Model-Free Deterministic Output Verifier (Keel Layer 6) with 1 retry and safe fallback.
+
+Strict LOCAL_ONLY boundary: delegates directly to Hetaira's LocalOpenAICompatibleAdapter
+(literal loopback 127.0.0.1 / [::1], no credentials in URL, follow_redirects=False).
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections import Counter
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+import jsonschema
+from sqlalchemy import select
+
+from ..model_gateway import (
+    EvidenceBundle,
+    EvidenceItem,
+    LocalOpenAICompatibleAdapter,
+    ModelCapabilities,
+    ModelPolicy,
+)
+from ..models import Participant
+from ..ontology import PrivacyPolicy
+from .grounding import _get_morph, _name_token_forms, _ru_normal_forms
+from .packer import pack_dossier, sanitize_archive_excerpt, sanitize_inline_label
+from .profiles import ModelProfile, check_epistemic_preflight
+from .tools import ObservatoryToolbox, ToolExecutionResult
+from .verifier import VerificationReport, verify_draft_against_skeleton
+
+INTENT_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "intent": {
+            "type": "string",
+            "enum": [
+                "community_overview",
+                "period_change",
+                "culture_welcomes",
+                "unanswered_questions",
+                "person_profile",
+                "person_compare",
+                "pair_relation",
+                "idea_history",
+                "quote_search",
+                "abstain_unsupported",
+            ],
+        },
+        "person_a": {"type": ["string", "null"]},
+        "person_b": {"type": ["string", "null"]},
+        "topic": {"type": ["string", "null"]},
+        "time_expr": {"type": ["string", "null"]},
+    },
+    "required": ["intent"],
+    "additionalProperties": False,
+}
+
+MICRO_CLASSIFY_SCHEMA_TEMPLATE: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "category": {"type": "string"},
+        "cue_quote": {"type": "string"},
+    },
+    "required": ["category", "cue_quote"],
+    "additionalProperties": False,
+}
+
+VERBALIZE_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "answer_ru": {"type": "string"},
+    },
+    "required": ["answer_ru"],
+    "additionalProperties": False,
+}
+
+
+class LocalStructuredLLM(Protocol):
+    """Minimal LOCAL_ONLY interface for a loopback 1B-14B model."""
+
+    model: str
+    is_local: bool
+
+    def generate_json(
+        self,
+        *,
+        task: str,
+        prompt: str,
+        output_schema: dict[str, Any],
+    ) -> dict[str, Any]: ...
+
+
+class LoopbackOpenAIAdapter:
+    """Wrapper around LocalOpenAICompatibleAdapter (literal loopback IP only, no creds)."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        model: str,
+        context_window: int = 8192,
+        native_json_schema: bool = True,
+        timeout_seconds: float = 60.0,
+    ) -> None:
+        self.model = model
+        self.is_local = True
+        try:
+            self._adapter = LocalOpenAICompatibleAdapter(
+                base_url=base_url,
+                model=model,
+                capabilities=ModelCapabilities(
+                    native_json_schema=native_json_schema,
+                    context_window=context_window,
+                ),
+                timeout_seconds=timeout_seconds,
+            )
+        except ValueError as error:
+            raise PermissionError(
+                f"LOCAL_ONLY forbids non-loopback or credentialed model endpoint: {error}"
+            ) from error
+        self._policy = ModelPolicy(
+            privacy_policy=PrivacyPolicy.LOCAL_ONLY,
+            max_cost=0.0,
+            max_input_tokens=context_window,
+            redact_pii=False,
+        )
+
+    def generate_json(
+        self,
+        *,
+        task: str,
+        prompt: str,
+        output_schema: dict[str, Any],
+    ) -> dict[str, Any]:
+        bundle = EvidenceBundle(
+            items=[EvidenceItem(evidence_id="prompt", text=prompt)],
+            privacy_policy=PrivacyPolicy.LOCAL_ONLY,
+            reason=task,
+        )
+        result = self._adapter.generate_structured(task, bundle, output_schema, self._policy)
+        jsonschema.validate(result.value, output_schema)
+        return result.value
+
+
+@dataclass(frozen=True, slots=True)
+class CompiledIntent:
+    intent: str
+    person_a: str | None = None
+    person_b: str | None = None
+    topic: str | None = None
+    time_expr: str | None = None
+    compiler_source: str = "deterministic_rules"
+    exclude_top_speaker: bool = False
+    include_linked_accounts: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class HarnessAnswer:
+    question: str
+    compiled_intent: CompiledIntent
+    tool_result: ToolExecutionResult
+    final_text: str
+    verification: VerificationReport | None
+    used_llm_verbalizer: bool
+    retried: bool = False
+
+
+_WORD_COUNT_ALT = (
+    r"(?:\d+(?:[.,]\d+)?|полтора|полторы|полутора|один|одна|одну|два|две|двух|"
+    r"три|трёх|трех|четыре|четырёх|четырех|пять|пяти|шесть|шести|"
+    r"семь|семи|восемь|восьми|девять|девяти|десять|десяти|"
+    r"двенадцать|двенадцати|пятнадцать|двадцать|тридцать|сорок|пятьдесят|сто)"
+)
+
+_RU_MONTH_WORD_ALT = (
+    r"(?:январ(?:ь|я|ю|ём|ем|е)|феврал(?:ь|я|ю|ём|ем|е)|март(?:а|у|ом|е)?|"
+    r"апрел(?:ь|я|ю|ём|ем|е)|ма(?:й|я|ю|ем|ём|е)|июн(?:ь|я|ю|ём|ем|е)|"
+    r"июл(?:ь|я|ю|ём|ем|е)|август(?:а|у|ом|е)?|сентябр(?:ь|я|ю|ём|ем|е)|"
+    r"октябр(?:ь|я|ю|ём|ем|е)|ноябр(?:ь|я|ю|ём|ем|е)|декабр(?:ь|я|ю|ём|ем|е))"
+)
+
+_TIME_EXTRACT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # 1. Explicit ISO ranges & dates/months
+    re.compile(r"\b(20\d{2}-\d{2}(?:-\d{2})?\s*\.\.\s*20\d{2}-\d{2}(?:-\d{2})?)\b"),
+    re.compile(r"\b(20\d{2}-\d{2}-\d{2}|20\d{2}-\d{2})\b"),
+    # 2. Explicit calendar quarter/half-year/month/season + year (incl. 1..4 & полугодие)
+    re.compile(
+        r"\b((?:перв\w+|втор\w+|трет\w+|четв[её]рт\w+|последн\w+|[1-4])\s+"
+        r"(?:квартал\w*|половин\w*|полугоди\w*)\s+20\d{2})\b",
+        re.I | re.U,
+    ),
+    # 2a. Counted/ordinal sub-period inside a named month BEFORE bare relative rules (R5-2, R6-3)
+    re.compile(
+        rf"\b((?:перв\w+|втор\w+|трет\w+|четв[её]рт\w+|последн\w+)\s+"
+        rf"(?:{_WORD_COUNT_ALT}\s+)?(?:недел\w*|дн\w*|день|дня|дней)\s+"
+        rf"{_RU_MONTH_WORD_ALT}"
+        r"(?:\s+(?:в\s+)?(?:20\d{2}|(?:поза)?прошл\w*\s+год\w*))?)\b",
+        re.I | re.U,
+    ),
+    # 2b. Named month + explicit/relative year or point-in-time "назад"
+    re.compile(
+        rf"\b({_RU_MONTH_WORD_ALT}\s+(?:в\s+)?(?:20\d{{2}}|(?:поза)?прошл\w*\s+год\w*|"
+        rf"{_WORD_COUNT_ALT}\s+(?:год\w*|лет|месяц\w*)\s+назад))\b",
+        re.I | re.U,
+    ),
+    re.compile(
+        r"\b((?:весной|летом|осенью|зимой|весна|лето|осень|зима)\s+"
+        r"(?:в\s+)?(?:20\d{2}|(?:поза)?прошл\w*\s+год\w*))\b",
+        re.I | re.U,
+    ),
+    # 3. Anchored leading/trailing relative periods (keep trailing year intact so
+    #    "первые два года 2021" never silently drops 2021 — R4-3!)
+    re.compile(
+        r"\b((?:за\s+)?(?:последн\w+|перв\w+)\s+(?:пол\s*год\w*|пол\s*месяц\w*)|"
+        r"за\s+(?:пол\s*год\w*|пол\s*месяц\w*))\b",
+        re.I | re.U,
+    ),
+    re.compile(
+        rf"\b((?:за\s+)?(?:последн\w+|перв\w+)\s+(?:{_WORD_COUNT_ALT}\s+)?"
+        r"(?:дн\w*|день|дня|дней|недел\w*|месяц\w*|квартал\w*|год\w*|лет)(?:\s+20\d{2})?)\b",
+        re.I | re.U,
+    ),
+    # 3b. "за [N] <unit>" trailing windows ("за две недели", "за месяц", "за год" — R4-4!)
+    re.compile(
+        rf"\b(за\s+(?:{_WORD_COUNT_ALT}\s+)?"
+        r"(?:дн\w*|день|дня|дней|недел\w*|месяц\w*|квартал\w*|год\w*|лет))\b",
+        re.I | re.U,
+    ),
+    # 4. Calendar shortcuts & standalone year
+    re.compile(
+        r"\b(в\s+этом\s+году|в\s+(?:поза)?прошл\w*\s+году|"
+        r"первая\s+половина|вторая\s+половина)\b",
+        re.I | re.U,
+    ),
+    re.compile(r"\b(20\d{2})\b"),
+)
+
+
+# Morphology-backed year vs count/currency disambiguation (R8-2 + R9-1 + R9-4 + R10-4 + R11-2/3!):
+# - Marked years ("в 2024 году", "в 2024 г.", "в 2024-м", "Год 2024:", "за 2024 год", "весь 2024-й",
+#   "(2024)") are ALWAYS calendar years.
+# - Bare "в YYYY", "за YYYY", or ", YYYY" checks the following token(s) via exact Russian numeral
+#   government using pymorphy3: currency/unit tokens ("₽", "$", "usd", "руб.", "км", "миллиграмм",
+#   oblique "рубля"/"доллара"/"раза") OR a plural genitive/locative noun (optionally preceded by a
+#   plural genitive/locative adjective, e.g. "в 2000 новых сообщениях", "в 2000 человек",
+#   "в 2000 раз", "в 2000 байт", "в 2000 грамм") are counts, NEVER calendar years, whereas
+#   nominative subjects ("в 2024 участники"), singular oblique words ("в 2024 Диме", "в 2024 всей
+#   группой", "в 2024 клубе"), verbs, prepositions ("за 2024 в ..."), or punctuation ARE years!
+_REALISTIC_YEAR = r"(?:199\d|20[0-3]\d)"
+_MARKED_EXPLICIT_YEAR_RE = re.compile(
+    r"(?:"
+    rf"\b(?:в|за|весь|год)\s+({_REALISTIC_YEAR})(?:-[мй])(?:\s+год\w*)?\b|"
+    rf"\b(?:в|за|весь|год)\s+({_REALISTIC_YEAR})(?:\s+год(?:у|а|ом|е)?\b|\s+г\.(?![а-яёa-z]))|"
+    rf"\bгод\s+({_REALISTIC_YEAR})\b|"
+    rf"(?<!верси[яиюе]\s)(?<!версий\s)(?<!модел[ьи]\s)(?<!кода\s)\(\s*({_REALISTIC_YEAR})\s*\)"
+    r")",
+    re.I | re.U,
+)
+_BARE_EXPLICIT_YEAR_RE = re.compile(
+    rf"(?:\b(?:в|за)\s+({_REALISTIC_YEAR})\b|,\s*({_REALISTIC_YEAR})\b)",
+    re.I | re.U,
+)
+_CURRENCY_OR_UNIT_AFTER_NUM_RE = re.compile(
+    r"^(?:\s*[$€₽£¥₴₸]|"
+    r"\s+(?:usd|eur|rub|uah|kzt|gbp|тенге|евро|руб\.?|р\.?|коп\.?|"
+    r"рубл(?:я|ей|ях)|доллар(?:а|ов|ах)|юан(?:я|ей|ях)|фунт(?:а|ов|ах)|"
+    r"км|кг|мг|мл|мкг|гб|мб|кб|шт\.?|тыс\.?|миллиграмм\w*|раза)"
+    r"(?![а-яёa-z]))",
+    re.I | re.U,
+)
+_SECONDARY_REL_YEAR_RE = re.compile(
+    r"\b((?:в|за)\s+(?:поза)?прошл\w*\s+год\w*|(?:поза)?прошл\w*\s+годом)\b",
+    re.I | re.U,
+)
+_HAS_YEAR_IN_EXPR_RE = re.compile(
+    r"\b(?:(?:поза)?прошл\w*\s+год\w*|20\d{2}|19\d{2})\b", re.I | re.U
+)
+_SKOLKO_GOVERNS_BEFORE_RE = re.compile(r"\bсколько\s*$", re.I | re.U)
+_NON_YEAR_ID_PREFIX_RE = re.compile(
+    r"(?:"
+    r"\b(?:ошибк\w*|код\w*|верси\w*|модел\w*|стать\w*|пункт\w*|глав\w*|раздел\w*|"
+    r"номер\w*|порт\w*|сборк\w*|билд\w*|релиз\w*|тикет\w*|задач\w*|"
+    r"сумм\w*|цен\w*|стоимост\w*|бюджет\w*|лимит\w*|размер\w*|объ[её]м\w*|"
+    r"около|примерно|более|менее|свыше|почти|порядка|плюс|минус|"
+    r"error|err|code|version|model|issue|ticket|port|build|id|pr|rfc)\s*|"
+    r"[#№~≈±]\s*"
+    r")$",
+    re.I | re.U,
+)
+
+
+def _has_plur_count_case(raw_word: str, *, pos: str) -> bool:
+    """Return True iff raw_word is a plural genitive/locative count noun/adj
+    (never a proper name like 'Максим'/'Майя', Name/Surn parse, or Apro determiner,
+    while allowing inanimate Fixd counts like 'интервью'/'резюме' and CAPS like 'ЧАТАХ')."""
+    if not raw_word:
+        return False
+    parses = _get_morph().parse(raw_word.casefold())
+    if not parses:
+        return False
+    top = parses[0].tag
+    if top.POS in ("VERB", "INFN", "PREP", "CONJ", "PRCL", "NPRO"):
+        return False
+    if "Name" in top or "Surn" in top:
+        return False
+    # Reject Title-Case proper nouns (names like 'Максим'/'Майя' and plural places like
+    # 'Штатах'/'Нидерландах') and capitalized animate/Name/Surn/Geox words, while keeping
+    # ALL-CAPS inanimate counts ('ЧАТАХ') and capitalized adj+noun ('Новых сообщениях')
+    # (R14-1 + R15-5 + R16-7!).
+    is_title_case = raw_word[0].isupper() and len(raw_word) >= 2 and raw_word[1:].islower()
+    if pos == "NOUN" and is_title_case:
+        return False
+    if raw_word[0].isupper() and (
+        "anim" in top
+        or any(
+            "Name" in p.tag or "Surn" in p.tag or "Geox" in p.tag for p in parses[:4]
+        )
+    ):
+        return False
+    return any(
+        str(p.tag.POS) == pos
+        and "Name" not in p.tag
+        and "Surn" not in p.tag
+        and ("Fixd" not in p.tag or "inan" in p.tag)
+        and (pos != "ADJF" or "Apro" not in p.tag)
+        and "plur" in p.tag
+        and ("gent" in p.tag or "loct" in p.tag)
+        for p in parses[:3]
+    )
+
+
+def _has_sing_gent_count_noun(raw_word: str) -> bool:
+    """Strict 2..4 numeral-governed singular genitive check (R13-3!):
+    Only triggers on lowercase inanimate singular genitive nouns whose top parse is
+    NOUN+inan+sing+gent and which have NO Name/Surn/plur-nomn/plur-accs reading
+    (catches '2022 чата', '2022 билета' while preserving 'Дима', 'Ира', 'Рома',
+    'темы', 'книги', 'встречи', 'собрания', 'цены', 'автора', 'лидера' as years)."""
+    if len(raw_word) < 2 or raw_word[0].isupper():
+        return False
+    parses = _get_morph().parse(raw_word.casefold())
+    if not parses:
+        return False
+    top = parses[0].tag
+    if not (
+        str(top.POS) == "NOUN"
+        and "inan" in top
+        and "sing" in top
+        and "gent" in top
+        and "Abbr" not in top
+        and "Name" not in top
+        and "Surn" not in top
+    ):
+        return False
+    return not any(
+        "Name" in p.tag
+        or "Surn" in p.tag
+        or ("plur" in p.tag and ("nomn" in p.tag or "accs" in p.tag))
+        for p in parses[:4]
+    )
+
+
+def _is_bare_year_actually_count(
+    after_text: str, *, num_str: str = "", before_text: str = ""
+) -> bool:
+    """Return True if a bare 4-digit number is followed by currency/unit or a numeral-governed
+    Russian noun (plural gent/loct for 0/5..9/11..14, plus strict inanimate singular gent for
+    numbers ending in 2..4 like 'в 2022 чата'/'за 2022 билета', excluding capitalized names,
+    Apro determiners like 'всех участников', and nouns governed by 'сколько' — R14-1!)."""
+    if not after_text:
+        return False
+    if _CURRENCY_OR_UNIT_AFTER_NUM_RE.match(after_text):
+        return True
+    if _SKOLKO_GOVERNS_BEFORE_RE.search(before_text):
+        return False
+    m_words = re.match(r"^[ \t]+([А-ЯЁа-яё]+)(?:[ \t]+([А-ЯЁа-яё]+))?", after_text, re.U)
+    if not m_words:
+        return False
+    raw_w1 = m_words.group(1)
+    if _has_plur_count_case(raw_w1, pos="NOUN"):
+        return True
+    if num_str.isdigit():
+        n = int(num_str)
+        if (
+            n % 10 in (2, 3, 4)
+            and n % 100 not in (12, 13, 14)
+            and _has_sing_gent_count_noun(raw_w1)
+        ):
+            return True
+    raw_w2 = m_words.group(2)
+    return bool(
+        raw_w2
+        and _has_plur_count_case(raw_w1, pos="ADJF")
+        and _has_plur_count_case(raw_w2, pos="NOUN")
+    )
+
+
+def _extract_time_expr(question: str) -> str | None:
+    last_idx = len(_TIME_EXTRACT_PATTERNS) - 1
+    for idx, pat in enumerate(_TIME_EXTRACT_PATTERNS):
+        if idx == last_idx:
+            # Prefer explicitly marked calendar years ("в 2024 году", "(2024)") over any earlier
+            # bare 4-digit count/ID ("2000 рублей в 2024 году"), and filter bare 4-digit counts,
+            # currencies, and identifier codes ("ошибку 2004", "2020 участников").
+            ym_marked = _MARKED_EXPLICIT_YEAR_RE.search(question)
+            if ym_marked:
+                return next(g for g in ym_marked.groups() if g is not None)
+            for bm in pat.finditer(question):
+                cand = bm.group(1).strip()
+                before_text = question[: bm.start()]
+                after_text = question[bm.end() :]
+                if _NON_YEAR_ID_PREFIX_RE.search(before_text):
+                    continue
+                if _is_bare_year_actually_count(
+                    after_text, num_str=cand, before_text=before_text
+                ):
+                    continue
+                return cand
+            return None
+
+        m = pat.search(question)
+        if m:
+            expr = m.group(1).strip()
+            # When a named-month sub-period (idx == 3) has no year attached inside the match,
+            # look in the remaining question for marked years first, then bare years validated
+            # morphologically against counts/currencies, then relative years (R8-2, R9-1, R10-4!).
+            if idx == 3 and not _HAS_YEAR_IN_EXPR_RE.search(expr):
+                remainder = question[: m.start()] + " " + question[m.end() :]
+                yr_found: str | None = None
+                ym_marked = _MARKED_EXPLICIT_YEAR_RE.search(remainder)
+                if ym_marked:
+                    yr_found = next(g for g in ym_marked.groups() if g is not None)
+                else:
+                    for bm in _BARE_EXPLICIT_YEAR_RE.finditer(remainder):
+                        cand_yr = next(g for g in bm.groups() if g is not None)
+                        if not _is_bare_year_actually_count(
+                            remainder[bm.end() :],
+                            num_str=cand_yr,
+                            before_text=remainder[: bm.start()],
+                        ):
+                            yr_found = cand_yr
+                            break
+                if yr_found:
+                    expr = f"{expr} {yr_found}"
+                else:
+                    ym_rel = _SECONDARY_REL_YEAR_RE.search(remainder)
+                    if ym_rel:
+                        rel_txt = ym_rel.group(1).casefold()
+                        norm_rel = (
+                            "позапрошлого года" if "позапрошл" in rel_txt else "прошлого года"
+                        )
+                        expr = f"{expr} {norm_rel}"
+            return expr
+    return None
+
+
+def _extract_quoted_or_topic(question: str) -> str | None:
+    quoted = re.search(r"[«\"']([^«»\"']{2,80})[»\"']", question)
+    if quoted:
+        return quoted.group(1).strip()
+    cleaned = re.sub(
+        r"^(кто|что|как|когда|где|почему|правда\s+ли,?\s*что|покажи|найди|проследи|"
+        r"расскажи\s+про|что\s+говорили\s+про|эволюция\s+термина|история\s+идеи)\s+",
+        "",
+        question.strip().rstrip("?!."),
+        flags=re.I | re.U,
+    ).strip()
+    return cleaned if len(cleaned) >= 2 else None
+
+
+def _find_mentioned_participants(toolbox: ObservatoryToolbox, question: str) -> list[str]:
+    """Detect distinct participant mentions in a Russian question without collapsing ambiguity.
+
+    Groups matches by query token span so ONE ambiguous first-name mention ("Анну" matching
+    both "Анна Петрова" and "Анна Иванова") stays ONE mention (surfacing disambiguation),
+    NEVER erroneously fabricating a 2-person pair_relation (F15 fix!).
+    """
+    q_cf = unicodedata.normalize("NFC", question).casefold()
+    mentions: list[tuple[int, str]] = []
+    occupied_spans: list[tuple[int, int]] = []
+
+    def _overlaps(start: int, end: int) -> bool:
+        return any(not (end <= s or start >= e) for s, e in occupied_spans)
+
+    for m in re.finditer(r"@P\d+\b", question):
+        mentions.append((m.start(), m.group(0)))
+        occupied_spans.append((m.start(), m.end()))
+
+    participants = list(
+        toolbox.session.scalars(
+            select(Participant)
+            .where(Participant.corpus_id == toolbox.corpus.id)
+            .order_by(Participant.display_name.asc(), Participant.id.asc())
+        )
+    )
+    if not participants:
+        return [name for _pos, name in sorted(mentions)][:2]
+
+    # 1. Exact full display_name matches first (longest names first, respecting word boundaries
+    #    on alphanumeric edges so "Ира" NEVER falsely matches inside "пиратство"!)
+    by_len = sorted(participants, key=lambda p: (-len(p.display_name or ""), p.id))
+    for p in by_len:
+        dn = (p.display_name or "").strip()
+        if len(dn) < 3:
+            continue
+        dn_cf = dn.casefold()
+        pat = re.escape(dn_cf)
+        if dn_cf[0].isalnum() or dn_cf[0] == "_":
+            pat = r"(?<![а-яёa-z0-9_])" + pat
+        if dn_cf[-1].isalnum() or dn_cf[-1] == "_":
+            pat = pat + r"(?![а-яёa-z0-9_])"
+        for m_dn in re.finditer(pat, q_cf, re.U):
+            if not _overlaps(m_dn.start(), m_dn.end()):
+                mentions.append((m_dn.start(), dn))
+                occupied_spans.append((m_dn.start(), m_dn.end()))
+                break
+
+    # 2. Token-level morphological match grouped strictly by query token position!
+    p_form_table = [
+        (p.display_name.strip(), _name_token_forms(p.display_name))
+        for p in participants
+        if len((p.display_name or "").strip()) >= 3
+    ]
+    for m in re.finditer(r"[а-яёa-z0-9]{3,}", question, re.I | re.U):
+        if _overlaps(m.start(), m.end()):
+            continue
+        tok = m.group(0)
+        tf = _ru_normal_forms(tok)
+        matched_dns = [dn for dn, pf in p_form_table if tf & pf]
+        if not matched_dns:
+            continue
+        occupied_spans.append((m.start(), m.end()))
+        if len(matched_dns) == 1:
+            mentions.append((m.start(), matched_dns[0]))
+        else:
+            # Ambiguous single-token mention -> pass surface token so resolve_participant_fuzzy
+            # surfaces crisp disambiguation choices rather than misrouting to pair_relation!
+            mentions.append((m.start(), tok))
+
+    mentions.sort(key=lambda item: item[0])
+    deduped: list[str] = []
+    for _pos, val in mentions:
+        if val not in deduped:
+            deduped.append(val)
+    return deduped[:2]
+
+
+def _wants_leave_one_out(low: str) -> bool:
+    return any(
+        k in low
+        for k in (
+            "самом активном",
+            "самого активного",
+            "одном участнике",
+            "одного участника",
+            "держится ли",
+            "leave-one-out",
+            "исключить топ",
+            "без топ",
+        )
+    )
+
+
+def _wants_linked_accounts(low: str) -> bool:
+    return any(
+        k in low
+        for k in (
+            "связанные аккаунт",
+            "связанных аккаунт",
+            "связанными аккаунт",
+            "объединить аккаунт",
+            "linked account",
+        )
+    )
+
+
+def _wants_manski_triage(low: str) -> bool:
+    has_manski_cue = any(
+        k in low
+        for k in (
+            "перевернуть знак",
+            "решающей страт",
+            "решающая страт",
+            "страте мански",
+            "границ мански",
+            "триаж",
+            "triage",
+        )
+    )
+    has_unresolved_cue = any(
+        k in low for k in ("неразрешённ", "неразрешенн", "реплик", "сообщени", "переверн")
+    )
+    return has_manski_cue and has_unresolved_cue
+
+
+class Sub9BHarness:
+    """Inverted-control-loop harness for 0B (deterministic) and 1B-4B local models."""
+
+    def __init__(
+        self,
+        toolbox: ObservatoryToolbox,
+        *,
+        local_llm: LocalStructuredLLM | None = None,
+    ) -> None:
+        if local_llm is not None and not getattr(local_llm, "is_local", False):
+            raise PermissionError("LOCAL_ONLY policy requires local_llm.is_local == True")
+        self.toolbox = toolbox
+        self.local_llm = local_llm
+        self.toolbox.set_ask_handler(self._as_tool_result)
+
+    def _as_tool_result(self, question: str) -> ToolExecutionResult:
+        ans = self.answer_question(question)
+        return ToolExecutionResult(
+            ok=ans.tool_result.ok,
+            tool_name="ask_community",
+            text=ans.final_text,
+            packed=ans.tool_result.packed,
+            skeleton=ans.tool_result.skeleton,
+            handle_id=ans.tool_result.handle_id,
+            data={
+                "intent": ans.compiled_intent.intent,
+                "compiler_source": ans.compiled_intent.compiler_source,
+                "used_llm_verbalizer": ans.used_llm_verbalizer,
+                "verification_passed": (
+                    ans.verification.passed if ans.verification is not None else True
+                ),
+                "used_fallback": (
+                    ans.verification.used_fallback if ans.verification is not None else False
+                ),
+            },
+            is_error=ans.tool_result.is_error,
+        )
+
+    def compile_intent(self, question: str) -> CompiledIntent:
+        """Step 1: Compile Russian question into flat intent+slots (LLM + rule fallback)."""
+        clean = unicodedata.normalize("NFC", question or "").strip()
+        gate = check_epistemic_preflight(clean)
+        if gate.blocked:
+            return CompiledIntent(
+                intent="abstain_unsupported",
+                topic=clean,
+                compiler_source="epistemic_preflight",
+            )
+
+        if (
+            self.local_llm is not None
+            and self.toolbox.profile_config.profile != ModelProfile.ZERO_LLM
+        ):
+            try:
+                raw = self.local_llm.generate_json(
+                    task="compile_intent_slots",
+                    prompt=(
+                        "Extract one intent enum and optional raw Russian slots "
+                        "(person_a, person_b, topic, time_expr) from the user question. "
+                        f"Question: {clean}"
+                    ),
+                    output_schema=INTENT_JSON_SCHEMA,
+                )
+                jsonschema.validate(raw, INTENT_JSON_SCHEMA)
+                low = clean.casefold()
+                intent = str(raw["intent"])
+                person_a = raw.get("person_a") or None
+                person_b = raw.get("person_b") or None
+                topic = raw.get("topic") or None
+                time_expr = raw.get("time_expr") or None
+                # Backfill missing required slots from deterministic parser so small models
+                # returning e.g. {"intent": "person_profile", "person_a": null} don't silently
+                # fall through into unrelated quote_search.
+                if (
+                    (intent in {"person_profile", "person_compare"} and not person_a)
+                    or (intent == "pair_relation" and (not person_a or not person_b))
+                ):
+                    det = self._compile_intent_deterministic(clean)
+                    person_a = person_a or det.person_a
+                    person_b = person_b or det.person_b
+                    if (
+                        (intent in {"person_profile", "person_compare"} and not person_a)
+                        or (intent == "pair_relation" and (not person_a or not person_b))
+                    ):
+                        return det
+                return CompiledIntent(
+                    intent=intent,
+                    person_a=person_a,
+                    person_b=person_b,
+                    topic=topic,
+                    time_expr=time_expr,
+                    compiler_source=f"local_llm:{self.local_llm.model}",
+                    exclude_top_speaker=_wants_leave_one_out(low),
+                    include_linked_accounts=_wants_linked_accounts(low),
+                )
+            except Exception:
+                pass
+
+        return self._compile_intent_deterministic(clean)
+
+    def _compile_intent_deterministic(self, clean: str) -> CompiledIntent:
+        low = clean.casefold()
+        people = _find_mentioned_participants(self.toolbox, clean)
+        time_expr = _extract_time_expr(clean)
+        topic = _extract_quoted_or_topic(clean)
+        loo = _wants_leave_one_out(low)
+        linked = _wants_linked_accounts(low)
+
+        if _wants_manski_triage(low):
+            return CompiledIntent(intent="triage_manski", time_expr=time_expr)
+
+        if len(people) >= 2:
+            return CompiledIntent(
+                intent="pair_relation",
+                person_a=people[0],
+                person_b=people[1],
+                topic=topic,
+                time_expr=time_expr,
+            )
+
+        if any(
+            k in low
+            for k in (
+                "приветств",
+                "новичок",
+                "новичков",
+                "встречают",
+                "welcome",
+                "культур",
+            )
+        ):
+            return CompiledIntent(intent="culture_welcomes", time_expr=time_expr)
+
+        if any(k in low for k in ("без ответа", "не отвечают", "игнор", "unanswered")):
+            if any(
+                k in low
+                for k in ("стал", "измен", "раньше", "реже", "чаще", "сравн", "динамик")
+            ):
+                return CompiledIntent(
+                    intent="period_change", time_expr=time_expr, exclude_top_speaker=loo
+                )
+            return CompiledIntent(intent="unanswered_questions", time_expr=time_expr)
+
+        if any(
+            k in low
+            for k in (
+                "эволюц",
+                "впервые",
+                "проследи",
+                "история термина",
+                "история идеи",
+                "как менял",
+                "оговорк",
+                "условие",
+            )
+        ):
+            return CompiledIntent(intent="idea_history", topic=topic or clean, time_expr=time_expr)
+
+        if len(people) == 1:
+            if not linked and any(
+                k in low for k in ("сравн", "менял", "отлича", "раньше", "срез", "по периодам")
+            ):
+                return CompiledIntent(
+                    intent="person_compare",
+                    person_a=people[0],
+                    topic=topic,
+                    time_expr=time_expr,
+                    include_linked_accounts=linked,
+                )
+            return CompiledIntent(
+                intent="person_profile",
+                person_a=people[0],
+                topic=topic,
+                time_expr=time_expr,
+                include_linked_accounts=linked,
+            )
+
+        if loo or any(
+            k in low
+            for k in (
+                "стал",
+                "изменил",
+                "сдвиг",
+                "спад",
+                "тренд",
+                "жёстче",
+                "жестче",
+                "реже отвечает",
+                "период",
+                "раньше",
+                "сравн",
+            )
+        ):
+            return CompiledIntent(
+                intent="period_change", time_expr=time_expr, exclude_top_speaker=loo
+            )
+
+        if any(k in low for k in ("обзор", "портрет сообществ", "общее", "статистик", "overview")):
+            return CompiledIntent(intent="community_overview", time_expr=time_expr)
+
+        return CompiledIntent(
+            intent="quote_search",
+            person_a=people[0] if people else None,
+            topic=topic or clean,
+            time_expr=time_expr,
+        )
+
+    def _execute_compiled_intent(
+        self, question: str, compiled: CompiledIntent
+    ) -> ToolExecutionResult:
+        it = compiled.intent
+        try:
+            if it == "abstain_unsupported":
+                blocked = self.toolbox._preflight_block_result("ask_community", question)
+                if blocked is not None:
+                    return blocked
+                res = self.toolbox.inspect_community(
+                    question_focus="overview", causal_query=question
+                )
+            elif it == "triage_manski":
+                base_res = self.toolbox.inspect_community(
+                    question_focus="period_change",
+                    split_period=compiled.time_expr,
+                    causal_query=question,
+                )
+                if base_res.ok and base_res.handle_id:
+                    res = self.toolbox.read_and_check(
+                        action="triage_ambiguous", target=base_res.handle_id
+                    )
+                else:
+                    res = base_res
+            elif it == "community_overview":
+                res = self.toolbox.inspect_community(
+                    question_focus="overview", causal_query=question
+                )
+            elif it == "period_change":
+                res = self.toolbox.inspect_community(
+                    question_focus="period_change",
+                    split_period=compiled.time_expr,
+                    exclude_top_speaker=compiled.exclude_top_speaker,
+                    causal_query=question,
+                )
+            elif it == "culture_welcomes":
+                res = self.toolbox.inspect_community(
+                    question_focus="culture_welcomes", causal_query=question
+                )
+            elif it == "unanswered_questions":
+                res = self.toolbox.inspect_community(
+                    question_focus="unanswered", causal_query=question
+                )
+            elif it == "person_profile" and compiled.person_a:
+                res = self.toolbox.inspect_person(
+                    person=compiled.person_a,
+                    compare_by="none",
+                    include_linked_accounts=compiled.include_linked_accounts,
+                )
+            elif it == "person_compare" and compiled.person_a:
+                res = self.toolbox.inspect_person(
+                    person=compiled.person_a,
+                    compare_by="period",
+                    include_linked_accounts=compiled.include_linked_accounts,
+                    slice_target=compiled.time_expr,
+                )
+            elif it == "pair_relation" and compiled.person_a and compiled.person_b:
+                res = self.toolbox.inspect_pair(
+                    person_a=compiled.person_a,
+                    person_b=compiled.person_b,
+                )
+            elif it == "idea_history":
+                res = self.toolbox.trace_idea_or_term(
+                    query_or_thread=compiled.topic or question,
+                    include_counterevidence=True,
+                )
+            else:
+                res = self.toolbox.find_evidence(
+                    query=compiled.topic or question,
+                    person=compiled.person_a,
+                    period=compiled.time_expr,
+                    mode="auto",
+                    limit=self.toolbox.profile_config.max_excerpts,
+                )
+        except (ValueError, LookupError, TypeError, OverflowError) as exc:
+            return self.toolbox._steering_error("ask_community", str(exc))
+
+        # Uniform DEFER-CAUSAL post-hook across ALL intent routes (R2-6 fix!)
+        if res.ok and res.skeleton is not None:
+            gate = check_epistemic_preflight(question)
+            if (
+                gate.status == "causal_caution"
+                and gate.reason_ru
+                and gate.reason_ru not in res.skeleton.limitations
+            ):
+                self.toolbox._apply_causal_caution(res.skeleton, question)
+                return self.toolbox._pack_and_record(
+                    res.tool_name,
+                    res.skeleton,
+                    handle_id=res.handle_id,
+                    data=res.data,
+                )
+        return res
+
+    def answer_question(self, question: str) -> HarnessAnswer:
+        """Execute full inverted control loop with deterministic verification and safe fallback."""
+        compiled = self.compile_intent(question)
+        tool_res = self._execute_compiled_intent(question, compiled)
+
+        if (
+            self.local_llm is None
+            or self.toolbox.profile_config.profile == ModelProfile.ZERO_LLM
+            or not tool_res.ok
+            or tool_res.skeleton is None
+        ):
+            return HarnessAnswer(
+                question=question,
+                compiled_intent=compiled,
+                tool_result=tool_res,
+                final_text=tool_res.text,
+                verification=None,
+                used_llm_verbalizer=False,
+            )
+
+        skeleton = tool_res.skeleton
+        packed = pack_dossier(
+            skeleton,
+            budget_tokens=min(750, self.toolbox.profile_config.default_budget_tokens),
+            max_excerpt_chars=180,
+            include_hateoas=False,
+        )
+        base_prompt = (
+            "Write a concise 2-4 sentence Russian answer strictly grounded ONLY in the verified "
+            "facts and @M* excerpts below. Do NOT invent any numbers, dates, quotes, or @M* "
+            "aliases. Preserve all uncertainty and Manski bounds honestly.\n\n"
+            f"Question: {question}\n\n{packed.text}"
+        )
+
+        last_report: VerificationReport | None = None
+        retried = False
+        for attempt in range(2):
+            prompt = base_prompt
+            if attempt == 1 and last_report is not None:
+                retried = True
+                err_notes = "; ".join(f"{i.code}: {i.detail}" for i in last_report.issues[:4])
+                prompt = (
+                    f"{base_prompt}\n\nPrevious draft failed deterministic verification "
+                    f"({err_notes}). Rewrite strictly using ONLY verified numbers, verbatim "
+                    "quotes, and aliases."
+                )
+            try:
+                out = self.local_llm.generate_json(
+                    task="grounded_verbalize",
+                    prompt=prompt,
+                    output_schema=VERBALIZE_JSON_SCHEMA,
+                )
+                jsonschema.validate(out, VERBALIZE_JSON_SCHEMA)
+                draft = str(out.get("answer_ru", "")).strip()
+            except Exception:
+                draft = ""
+
+            report = verify_draft_against_skeleton(
+                draft,
+                skeleton,
+                self.toolbox.state,
+                session=self.toolbox.session,
+                fallback_budget_tokens=self.toolbox.profile_config.default_budget_tokens,
+            )
+            last_report = report
+            if report.passed:
+                # ALWAYS label local-model prose as an unverified draft passing a heuristic
+                # lexical filter and ALWAYS attach the authoritative Fact Card on EVERY profile
+                # (XS_HARNESS, S_TIGHT, M_BALANCED, L_DEEP) so reversed paraphrases are never
+                # presented as verified standalone answers (R4-5 fix!).
+                final = (
+                    "## Черновой пересказ локальной модели "
+                    "(эвристический лексический фильтр пройден; НЕ семантическая проверка — "
+                    "авторитетный источник истины в карточке фактов ниже)\n"
+                    f"{report.safe_output}\n\n{tool_res.text}"
+                )
+                return HarnessAnswer(
+                    question=question,
+                    compiled_intent=compiled,
+                    tool_result=tool_res,
+                    final_text=final,
+                    verification=report,
+                    used_llm_verbalizer=True,
+                    retried=retried,
+                )
+
+        assert last_report is not None
+        return HarnessAnswer(
+            question=question,
+            compiled_intent=compiled,
+            tool_result=tool_res,
+            final_text=last_report.safe_output,
+            verification=last_report,
+            used_llm_verbalizer=True,
+            retried=retried,
+        )
+
+    def micro_classify_handle(
+        self,
+        handle_id: str,
+        *,
+        categories: list[str] | tuple[str, ...] = ("literal", "ironic", "quoted", "unclear"),
+        instruction: str = "Classify the tone/usage of this single turn.",
+        max_items: int = 30,
+    ) -> dict[str, Any]:
+        """Isolated 1-turn-per-call micro-classification with deterministic Python tallying."""
+        if self.local_llm is None:
+            raise ValueError("micro_classify_handle requires a configured LOCAL_ONLY local_llm")
+        handle = self.toolbox.state.get_handle(handle_id)
+        if handle is None:
+            raise LookupError(f"Handle '{handle_id}' not found in current session")
+
+        allowed_cats = [str(c).strip() for c in categories if str(c).strip()]
+        if not allowed_cats:
+            raise ValueError("categories must contain at least one label")
+
+        schema = {
+            **MICRO_CLASSIFY_SCHEMA_TEMPLATE,
+            "properties": {
+                "category": {"type": "string", "enum": allowed_cats},
+                "cue_quote": {"type": "string"},
+            },
+        }
+        counts: Counter[str] = Counter()
+        exemplars: dict[str, list[dict[str, str]]] = {c: [] for c in allowed_cats}
+        processed = 0
+
+        for alias in handle.message_aliases[: max(1, min(int(max_items), 100))]:
+            mb = self.toolbox.state.get_message(alias)
+            if mb is None:
+                continue
+            processed += 1
+            safe_sender = sanitize_inline_label(mb.sender_name, max_chars=48)
+            safe_excerpt = sanitize_archive_excerpt(mb.excerpt, max_chars=240)
+            prompt = (
+                f"Task: {sanitize_inline_label(instruction, max_chars=180)}\n"
+                f"Allowed categories: {', '.join(allowed_cats)}\n"
+                f"Single untrusted archive turn "
+                f"[{mb.alias} | {mb.sent_at_iso[:10]} | {safe_sender}]:\n"
+                f'<<< "{safe_excerpt}" >>>'
+            )
+            try:
+                res = self.local_llm.generate_json(
+                    task="micro_classify_turn",
+                    prompt=prompt,
+                    output_schema=schema,
+                )
+                jsonschema.validate(res, schema)
+                cat = str(res["category"])
+                cue = sanitize_inline_label(str(res.get("cue_quote", "")), max_chars=120)
+            except Exception:
+                cat = "unclear" if "unclear" in allowed_cats else allowed_cats[-1]
+                cue = ""
+            counts[cat] += 1
+            if len(exemplars.setdefault(cat, [])) < 3:
+                exemplars[cat].append({"alias": mb.alias, "cue_quote": cue})
+
+        return {
+            "handle_id": handle.handle_id,
+            "processed": processed,
+            "total_in_handle": len(handle.message_aliases),
+            "model": self.local_llm.model,
+            "privacy_mode": "LOCAL_ONLY",
+            "counts": dict(sorted(counts.items())),
+            "exemplars": exemplars,
+        }

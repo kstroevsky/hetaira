@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "base_sha256": "05df592257be09b4b027c7e05b390ee271598fadf5028ccddb887ff64e089a96",
+  "changes": [
+    {
+      "feedback_id": "FWD-01",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CLOSE-04"
+      ],
+      "payload_source": "independent-verification-review-1.json#FWD-01",
+      "payload_source_sha256": "55839781c0597b5f4d819fcd0c614ab89907211d251c835db2d1108b880b9ffe",
+      "allowed_sections": [
+        [
+          "Algorithmic and statistical NLP roadmap",
+          "Completion audit and remaining delivery steps",
+          "CLOSE-04 \u2014 Make append-only review judgments safe for summaries"
+        ]
+      ],
+      "required_literals": [
+        "Apply the declared occurred-time, tie and conflict policy to EpisodeGoal ADD/END active-state projection and action validation at the declared temporal boundary, separately for human-declared and provisionally inferred goals."
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Verified omission of goal chronological-state repair and its executable acceptance, within existing DOM-03 scope."
+    }
+  ]
+}

@@ -1,0 +1,232 @@
+/* Legacy Harmonization Bridge:
+ * Cleanly maps all existing component surfaces, borders, buttons, inputs, tables,
+ * and modals onto the unified Hetaira Observatory Light & Dark design tokens.
+ */
+
+/* Surface harmonization */
+.overview-with-findings,
+.investigations-layout,
+.people-layout,
+.atlas-layout,
+.idea-layout,
+.saved-layout,
+.workbench,
+.observatory,
+.annotation-workbench,
+.capabilities-workbench,
+.recovery-lab {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.group-portrait-panel,
+.participant-portrait-panel,
+.shared-interpretation-card,
+.live-findings-strip,
+.observatory-card,
+.atlas-card,
+.idea-card,
+.saved-card,
+.workbench-card,
+.preflight-card,
+.account-links-card,
+.unresolved-reviewer-card,
+.thread-suggestions-card,
+.reference-panel,
+.validation-cockpit,
+.microscope-pane,
+.evidence-pane,
+.message-timeline,
+.archive-search-pane,
+.source-context-reader {
+  background: var(--surface) !important;
+  color: var(--ink) !important;
+  border-color: var(--line) !important;
+}
+
+/* Editorial typography for quotes & message bodies (Literata = participant voice) */
+.source-text p,
+.timeline-text,
+.message-body p,
+.search-hit-text,
+.source-turn-text,
+.unresolved-sample-body > span:last-child,
+.shared-evidence-excerpt,
+.quote-excerpt {
+  font-family: var(--serif);
+  color: var(--ink);
+}
+
+/* Inputs, selects, textareas across Light & Dark themes */
+input:not([type='checkbox']):not([type='radio']):not([type='range']),
+select,
+textarea {
+  background-color: var(--surface);
+  color: var(--ink);
+  border-color: var(--line-2);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--ink-3);
+}
+
+/* Primary & Secondary Buttons harmonized to Observatory Teal */
+.primary-btn,
+.primary-small {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+  color: var(--on) !important;
+}
+
+.primary-btn:hover:not(:disabled),
+.primary-small:hover:not(:disabled) {
+  background: var(--accent-2) !important;
+  border-color: var(--accent-2) !important;
+}
+
+.secondary-btn,
+.secondary-small,
+.lens-pill,
+.evidence-jump-btn,
+.pin-evidence-btn {
+  background: var(--surface);
+  border-color: var(--line-2);
+  color: var(--ink);
+}
+
+.secondary-btn:hover:not(:disabled),
+.secondary-small:hover:not(:disabled),
+.lens-pill:hover:not(:disabled),
+.evidence-jump-btn:hover:not(:disabled),
+.pin-evidence-btn:hover:not(:disabled) {
+  background: var(--sunk);
+  border-color: var(--ctl);
+}
+
+.lens-pill.active,
+.secondary-small.active {
+  background: var(--wash) !important;
+  border-color: var(--accent) !important;
+  color: var(--accent-2) !important;
+  font-weight: 600;
+}
+
+.danger-small {
+  background: var(--err-w);
+  border: 1px solid var(--err-l);
+  color: var(--err);
+}
+
+/* Tables & muted text */
+.muted-note {
+  color: var(--ink-3);
+}
+
+table th {
+  color: var(--ink-3);
+  border-color: var(--line);
+}
+
+table td {
+  color: var(--ink);
+  border-color: var(--line);
+}
+
+/* Modals & Dialogs */
+.dialog-backdrop {
+  background: var(--scrim);
+}
+
+dialog.import-dialog,
+dialog.composer-dialog,
+.composer-modal,
+.thread-composer-modal {
+  background: var(--surface) !important;
+  color: var(--ink) !important;
+  border: 1px solid var(--line-2) !important;
+  box-shadow: 0 18px 48px var(--sh-3) !important;
+}
+
+/* Search & info banners */
+.search-banner.info {
+  background: var(--wash);
+  border-color: var(--wash-2);
+  color: var(--accent-2);
+}
+
+.search-banner.partial {
+  background: var(--warn-w);
+  border-color: var(--warn-l);
+  color: var(--warn);
+}
+
+.search-banner.error {
+  background: var(--err-w);
+  border-color: var(--err-l);
+  color: var(--err);
+}
+
+/* Dark theme overrides for legacy hardcoded light utility cards */
+:root[data-theme='dark'] .source-block,
+:root[data-theme='dark'] .annotation-group,
+:root[data-theme='dark'] .evidence-stage,
+:root[data-theme='dark'] .kpi-card,
+:root[data-theme='dark'] .metric-card,
+:root[data-theme='dark'] .stat-card,
+:root[data-theme='dark'] .lead-card,
+:root[data-theme='dark'] .comparison-block,
+:root[data-theme='dark'] .search-filters-bar,
+:root[data-theme='dark'] .semantic-search-bar,
+:root[data-theme='dark'] .semantic-hit-card,
+:root[data-theme='dark'] .thread-suggestion-item,
+:root[data-theme='dark'] .unresolved-sample-item,
+:root[data-theme='dark'] .message-row.selected,
+:root[data-theme='dark'] .source-turn.anchor,
+:root[data-theme='dark'] .metric-tip-popover,
+:root[data-theme='dark'] .cluster-mode-bar,
+:root[data-theme='dark'] .annotation-desk,
+:root[data-theme='dark'] .unit-queue,
+:root[data-theme='dark'] .reference-blind-preview,
+:root[data-theme='dark'] .capability-card,
+:root[data-theme='dark'] .artifact-details {
+  background: var(--sunk) !important;
+  border-color: var(--line) !important;
+  color: var(--ink) !important;
+}
+
+:root[data-theme='dark'] .message-row:hover,
+:root[data-theme='dark'] .list-item:hover,
+:root[data-theme='dark'] .people-list button:hover,
+:root[data-theme='dark'] .atlas-list button:hover,
+:root[data-theme='dark'] .idea-list button:hover {
+  background: var(--hover) !important;
+}
+
+:root[data-theme='dark'] .message-row.selected,
+:root[data-theme='dark'] .source-turn.anchor {
+  background: var(--wash) !important;
+  border-color: var(--accent) !important;
+}
+
+:root[data-theme='dark'] mark,
+:root[data-theme='dark'] .highlight {
+  background: var(--hit) !important;
+  color: var(--ink) !important;
+}
+
+:root[data-theme='dark'] .atlas-pill,
+:root[data-theme='dark'] .run-metric-pill,
+:root[data-theme='dark'] .revision-chip,
+:root[data-theme='dark'] .exact-chip,
+:root[data-theme='dark'] .identity-chip {
+  background: var(--sunk-2) !important;
+  color: var(--ink-2) !important;
+  border-color: var(--line-2) !important;
+}
+
+:root[data-theme='dark'] a,
+:root[data-theme='dark'] .link-inline,
+:root[data-theme='dark'] .table-name-link {
+  color: var(--accent-2);
+}

@@ -183,25 +183,38 @@ def test_ambiguous_multi_proposition_endpoints_remain_candidates_without_edges(
 
 
 @pytest.mark.parametrize(
-    ("text", "discourse", "expected_reason"),
+    ("text", "target_text", "discourse", "expected_reason"),
     [
-        ("It did not", {"ANSWERS"}, "discourse_features_insufficient_for_argument_edge"),
         (
-            "A быстрее, B дешевле",
+            "It did not",
+            "Why did Redis cause the outage?",
+            {"ANSWERS"},
+            "discourse_features_insufficient_for_argument_edge",
+        ),
+        (
+            "A is faster, B is cheaper",
+            "Which option should we choose?",
             {"CONTRASTS"},
             "discourse_features_insufficient_for_argument_edge",
         ),
         (
             'Он написал «не согласен», затем ушёл.',
+            "Redis caused the outage",
             {"REJECTS"},
             "discourse_features_insufficient_for_argument_edge",
         ),
     ],
 )
 def test_discourse_or_quoted_cues_cannot_create_argument_edges(
-    text: str, discourse: set[str], expected_reason: str
+    text: str, target_text: str, discourse: set[str], expected_reason: str
 ) -> None:
-    relation, reasons, cues = ReasoningGraphService._relation_signal(text, discourse, False)
+    relation, reasons, cues = ReasoningGraphService._relation_signal(
+        text,
+        target_text,
+        discourse,
+        False,
+        source_native=True,
+    )
 
     assert relation is None
     assert reasons == [expected_reason]
@@ -210,9 +223,108 @@ def test_discourse_or_quoted_cues_cannot_create_argument_edges(
 
 def test_unquoted_negative_agreement_is_an_attack_not_a_conflicting_signal() -> None:
     relation, reasons, cues = ReasoningGraphService._relation_signal(
-        "Не согласен: это неверно.", {"REJECTS"}, False
+        "Не согласен: это неверно.",
+        "Это верно.",
+        {"REJECTS"},
+        False,
+        source_native=True,
     )
 
     assert relation == "ATTACKS"
     assert reasons == []
     assert {cue["kind"] for cue in cues} == {"attack"}
+    assert all(cue["target_bound"] is True for cue in cues)
+
+
+def test_unrelated_clause_cue_cannot_license_argument_edge() -> None:
+    relation, reasons, cues = ReasoningGraphService._relation_signal(
+        "Согласен с отчётом; PostgreSQL обновим завтра.",
+        "Redis нужно отключить.",
+        {"ACCEPTS"},
+        False,
+        source_native=True,
+    )
+
+    assert relation is None
+    assert reasons == ["argument_cue_not_target_bound"]
+    assert cues
+    assert all(cue["target_bound"] is False for cue in cues)
+    assert all(cue["binding_basis"] == "cue_clause_has_no_target_binding" for cue in cues)
+
+
+def test_standalone_cue_on_inferred_reply_pair_is_not_target_bound() -> None:
+    relation, reasons, cues = ReasoningGraphService._relation_signal(
+        "Согласен.",
+        "Redis нужно отключить.",
+        {"ACCEPTS"},
+        False,
+        source_native=False,
+    )
+
+    assert relation is None
+    assert reasons == ["argument_cue_not_target_bound"]
+    assert cues
+    assert cues[0]["binding_basis"] == "standalone_cue_requires_source_native_target"
+
+
+def test_inferred_reply_argument_candidate_is_retained_without_relation_edge(
+    db_session: Session, tmp_path: Path
+) -> None:
+    payload = {
+        "id": "inferred-argument",
+        "name": "Inferred argument",
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T10:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Redis отключаем сегодня.",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-01-01T10:01:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Согласен с отчётом; Redis отключаем сегодня.",
+            },
+        ],
+    }
+    path = tmp_path / "inferred-argument.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    corpus = Corpus(name="Inferred", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects-inferred").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus, stored, path.name, "application/json", "telegram"
+    )
+
+    run = ReasoningGraphService(db_session).create(corpus.id, include_nli=False)
+    candidates = list(
+        db_session.scalars(
+            select(Annotation).where(
+                Annotation.run_id == run.id,
+                Annotation.kind == "argument_relation_candidate",
+            )
+        )
+    )
+    argument_edges = list(
+        db_session.scalars(
+            select(PropositionRelation).where(
+                PropositionRelation.run_id == run.id,
+                PropositionRelation.relation_type.in_(["SUPPORTS", "ATTACKS"]),
+            )
+        )
+    )
+
+    assert candidates
+    assert any(
+        candidate.value["abstention_reasons"] == ["argument_cue_not_target_bound"]
+        and candidate.value["candidate_features"]["source_native_reply_target"] is False
+        for candidate in candidates
+    )
+    assert argument_edges == []

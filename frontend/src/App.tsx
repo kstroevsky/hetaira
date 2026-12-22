@@ -1,27 +1,274 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { fetchCorpora, fetchMicroscope, fetchWorkspace, uploadExport } from './api/client'
-import type { Microscope } from './api/types'
+import {
+  ArchiveSearchRestartError,
+  deleteCorpus,
+  fetchArchiveSearchFacets,
+  fetchContinuingThreads,
+  fetchCorpora,
+  fetchCorpusSnapshots,
+  fetchMicroscope,
+  fetchScopedMicroscope,
+  fetchScopedSource,
+  fetchWorkspace,
+  renameCorpus,
+  searchArchive,
+  uploadExport,
+  uploadMergedExports,
+} from './api/client'
+import type {
+  ArchiveSearchHit,
+  ArchiveSearchResponse,
+  EvidenceBasketItem,
+  ImportPlatform,
+  InterpretationLens,
+  Microscope,
+  SavedInvestigationRead,
+  ScopedSourceTurn,
+} from './api/types'
+import {
+  type ArchiveSearchFilterDraft,
+  DEFAULT_ARCHIVE_SEARCH_FILTERS,
+  countActiveFilters,
+  createOpaqueSearchRef,
+  dateInputToUtcIso,
+  deduplicateMergeHits,
+  loadSearchSessionRecord,
+  pushOpaqueSearchRef,
+  readSearchRefFromLocation,
+  saveSearchSessionRecord,
+} from './archiveSearchState'
+import {
+  type SourceDeepLink,
+  pushSearchRefClearingDeepLink,
+  readSourceDeepLinkFromLocation,
+  writeSourceDeepLinkToHistory,
+} from './sourceLinkState'
 import { AnalysisMicroscope } from './components/AnalysisMicroscope'
 import { AnnotationWorkbench } from './components/AnnotationWorkbench'
+import { ArchiveSearchPanel } from './components/ArchiveSearchPanel'
+import { CapabilitiesWorkbench } from './components/CapabilitiesWorkbench'
 import { ConversationGraphWorkbench } from './components/ConversationGraphWorkbench'
 import { EvidenceChain } from './components/EvidenceChain'
+import { GroupPortraitPanel } from './components/GroupPortraitPanel'
+import { RecalculationBanner } from './components/RecalculationBanner'
 import { ImportDialog } from './components/ImportDialog'
+import { InvestigationComposerModal } from './components/InvestigationComposerModal'
+import { ThreadComposerModal } from './components/ThreadComposerModal'
+import {
+  GroupLiveFindingsStrip,
+  PeopleInvestigationsView,
+  SavedInvestigationsView,
+} from './components/InvestigationsWorkspace'
+import { RelationshipAtlasView } from './components/RelationshipAtlasView'
+import { IdeaHistoryView } from './components/IdeaHistoryView'
 import { MessageTimeline } from './components/MessageTimeline'
 import { TooltipProvider } from './components/MetricTip'
 import { LinguisticWorkbench } from './components/LinguisticWorkbench'
 import { ReasoningGraphWorkbench } from './components/ReasoningGraphWorkbench'
+import { RecoveryLabWorkbench } from './components/RecoveryLabWorkbench'
 import { SemanticStateWorkbench } from './components/SemanticStateWorkbench'
+import { SemanticIdentityWorkbench } from './components/SemanticIdentityWorkbench'
+import { SourceContextReader } from './components/SourceContextReader'
+import { StanceTrajectoryWorkbench } from './components/StanceTrajectoryWorkbench'
+import { OutcomeWorkbench } from './components/OutcomeWorkbench'
+import { KnowledgeFlowWorkbench } from './components/KnowledgeFlowWorkbench'
 import { NetworkSequenceWorkbench } from './components/NetworkSequenceWorkbench'
 import { StatisticalSynthesisWorkbench } from './components/StatisticalSynthesisWorkbench'
 import { ExperimentalDynamicsWorkbench } from './components/ExperimentalDynamicsWorkbench'
 import { InteractionDynamicsWorkbench } from './components/InteractionDynamicsWorkbench'
+import { EvidenceBasketTray } from './components/EvidenceBasketTray'
+import { MobileNavigation } from './components/MobileNavigation'
 import { ObservatoryOverview } from './components/ObservatoryOverview'
 import { RunStrip } from './components/RunStrip'
-import { Sidebar } from './components/Sidebar'
+import { ScopeBar } from './components/ScopeBar'
+import { type NavigationMode, Sidebar } from './components/Sidebar'
 import { Topbar } from './components/Topbar'
+import { HetairaLogo } from './components/ui/HetairaLogo'
 import { selectDefaultCorpus } from './corpusSelection'
+import { useIsMobile } from './hooks/useIsMobile'
+import { useTheme } from './hooks/useTheme'
+
+const NAV_MODE_STORAGE_KEY = 'hetaira.navMode'
+const PILOT_ONLY_NAVS = new Set(['Обзор', 'Участники', 'Отношения', 'Идеи и споры'])
+
+function readSavedNavMode(): NavigationMode {
+  try {
+    return window.localStorage.getItem(NAV_MODE_STORAGE_KEY) === 'legacy' ? 'legacy' : 'pilot'
+  } catch {
+    return 'pilot'
+  }
+}
+
+function writeSavedNavMode(mode: NavigationMode) {
+  try {
+    window.localStorage.setItem(NAV_MODE_STORAGE_KEY, mode)
+  } catch {
+    // Ignore storage failures in restricted browser environments.
+  }
+}
+
+const VALID_INVESTIGATION_LENSES = new Set<InterpretationLens>([
+  'intellectual',
+  'social',
+  'relational',
+  'cultural',
+  'personal',
+  'historical',
+])
+
+const INVESTIGATION_VIEW_PARAMS = [
+  'view',
+  'corpus',
+  'scope_snapshot',
+  'subject',
+  'lens',
+  'investigation',
+  'pair',
+  'topic',
+  'idea',
+  'version',
+  'idea_snapshot',
+] as const
+
+type InvestigationViewName = 'group' | 'people' | 'relationships' | 'ideas' | 'investigations' | ''
+
+function readInvestigationViewFromLocation(): {
+  view: InvestigationViewName
+  corpus: string
+  scopeSnapshot: string
+  subject: string
+  lens: InterpretationLens | ''
+  investigation: string
+  pair: string
+  topic: string
+  idea: string
+  version: number | null
+  ideaSnapshot: string
+} {
+  const params = new URLSearchParams(window.location.search)
+  const rawView = params.get('view')
+  const view: InvestigationViewName =
+    rawView === 'group' ||
+    rawView === 'people' ||
+    rawView === 'relationships' ||
+    rawView === 'ideas' ||
+    rawView === 'investigations'
+      ? rawView
+      : ''
+  const corpus = view ? (params.get('corpus') ?? '') : ''
+  const ideaSnapshot = params.get('idea_snapshot') ?? ''
+  const scopeSnapshot = params.get('scope_snapshot') ?? ideaSnapshot
+  const subject = params.get('subject') ?? ''
+  const rawLens = params.get('lens') ?? ''
+  const lens = VALID_INVESTIGATION_LENSES.has(rawLens as InterpretationLens)
+    ? (rawLens as InterpretationLens)
+    : ''
+  const investigation = params.get('investigation') ?? ''
+  const pair = params.get('pair') ?? ''
+  const topic = params.get('topic') ?? ''
+  const idea = params.get('idea') ?? ''
+  const rawVersion = params.get('version')
+  const parsedVersion = rawVersion && /^\d+$/.test(rawVersion) ? Number.parseInt(rawVersion, 10) : null
+  const version = parsedVersion && parsedVersion >= 1 ? parsedVersion : null
+  return {
+    view,
+    corpus,
+    scopeSnapshot,
+    subject,
+    lens,
+    investigation,
+    pair,
+    topic,
+    idea,
+    version,
+    ideaSnapshot,
+  }
+}
+
+function stripInvestigationViewParamsInPlace(keepCorpus = false) {
+  const url = new URL(window.location.href)
+  const hasActiveSourceDeepLink =
+    url.searchParams.has('snapshot') && url.searchParams.has('message')
+  let changed = false
+  for (const key of INVESTIGATION_VIEW_PARAMS) {
+    if (key === 'corpus' && (keepCorpus || hasActiveSourceDeepLink)) continue
+    if (url.searchParams.has(key)) {
+      url.searchParams.delete(key)
+      changed = true
+    }
+  }
+  if (changed) {
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+  }
+}
+
+function writeInvestigationViewToHistory(
+  params: {
+    view: Exclude<InvestigationViewName, ''>
+    corpus?: string
+    scopeSnapshot?: string
+    subject?: string
+    lens?: InterpretationLens | ''
+    investigation?: string
+    pair?: string
+    topic?: string
+    idea?: string
+    version?: number | null
+    ideaSnapshot?: string
+  },
+  replace = false,
+) {
+  const url = new URL(window.location.href)
+  for (const key of [
+    'search_ref',
+    'corpus',
+    'snapshot',
+    'message',
+    'revision',
+    'start',
+    'end',
+    'span_hash',
+    ...INVESTIGATION_VIEW_PARAMS,
+  ]) {
+    url.searchParams.delete(key)
+  }
+  url.searchParams.set('view', params.view)
+  if (params.corpus) url.searchParams.set('corpus', params.corpus)
+  const resolvedScopeSnap = params.scopeSnapshot || params.ideaSnapshot || ''
+  if (resolvedScopeSnap && params.view !== 'investigations') {
+    url.searchParams.set('scope_snapshot', resolvedScopeSnap)
+  }
+  if (params.view === 'people' && params.subject) url.searchParams.set('subject', params.subject)
+  if (params.view === 'relationships') {
+    if (params.pair) url.searchParams.set('pair', params.pair)
+    if (params.topic) url.searchParams.set('topic', params.topic)
+  }
+  if (params.view === 'ideas') {
+    if (params.idea) url.searchParams.set('idea', params.idea)
+    if (params.version && params.version >= 1) url.searchParams.set('version', String(params.version))
+    if (resolvedScopeSnap) url.searchParams.set('idea_snapshot', resolvedScopeSnap)
+  }
+  if (
+    (params.view === 'people' ||
+      params.view === 'group' ||
+      params.view === 'relationships' ||
+      params.view === 'ideas') &&
+    params.lens
+  ) {
+    url.searchParams.set('lens', params.lens)
+  }
+  if (params.view === 'investigations' && params.investigation) {
+    url.searchParams.set('investigation', params.investigation)
+  }
+  const next = `${url.pathname}${url.search}${url.hash}`
+  if (replace) {
+    window.history.replaceState(window.history.state, '', next)
+  } else {
+    window.history.pushState({ hetairaView: params }, '', next)
+  }
+}
 
 export default function App() {
   return <TooltipProvider><AppWorkspace /></TooltipProvider>
@@ -29,52 +276,808 @@ export default function App() {
 
 function AppWorkspace() {
   const queryClient = useQueryClient()
-  const [activeNav, setActiveNav] = useState('Обзор')
-  const [requestedCorpusId, setRequestedCorpusId] = useState('')
-  const [selectedMessageId, setSelectedMessageId] = useState('')
+  const { theme, toggleTheme } = useTheme()
+  const isMobile = useIsMobile()
+  const initialDeepLinkRef = useRef<SourceDeepLink | null | undefined>(undefined)
+  if (initialDeepLinkRef.current === undefined) {
+    initialDeepLinkRef.current = readSourceDeepLinkFromLocation()
+  }
+  const initialDeepLink = initialDeepLinkRef.current
+  const initialInvViewRef = useRef<ReturnType<typeof readInvestigationViewFromLocation> | undefined>(
+    undefined,
+  )
+  if (initialInvViewRef.current === undefined) {
+    initialInvViewRef.current = readInvestigationViewFromLocation()
+  }
+  const initialInvView = initialInvViewRef.current
+
+  const [navMode, setNavMode] = useState<NavigationMode>(() => {
+    if (
+      initialInvView.view === 'group' ||
+      initialInvView.view === 'people' ||
+      initialInvView.view === 'relationships' ||
+      initialInvView.view === 'ideas'
+    ) {
+      return 'pilot'
+    }
+    return readSavedNavMode()
+  })
+  const navModeRef = useRef<NavigationMode>(navMode)
+  navModeRef.current = navMode
+
+  const [activeNav, setActiveNav] = useState(() => {
+    if (initialDeepLink) return 'Корпусы'
+    if (initialInvView.view === 'people') return 'Участники'
+    if (initialInvView.view === 'relationships') return 'Отношения'
+    if (initialInvView.view === 'ideas') return 'Идеи и споры'
+    if (initialInvView.view === 'investigations') return 'Исследования'
+    if (initialInvView.view === 'group') return 'Обзор'
+    return readSavedNavMode() === 'legacy' ? 'Корпусы' : 'Обзор'
+  })
+  const [selectedPeopleSubjectId, setSelectedPeopleSubjectId] = useState(initialInvView.subject)
+  const [selectedPairKey, setSelectedPairKey] = useState(initialInvView.pair)
+  const [selectedPairTopic, setSelectedPairTopic] = useState(initialInvView.topic)
+  const [selectedIdeaKey, setSelectedIdeaKey] = useState(initialInvView.idea)
+  const [selectedIdeaVersion, setSelectedIdeaVersion] = useState<number | null>(
+    initialInvView.version,
+  )
+  const [selectedScopeSnapshotId, setSelectedScopeSnapshotId] = useState(
+    initialInvView.scopeSnapshot,
+  )
+  const [originScope, setOriginScope] = useState<{
+    corpusId: string
+    label: string
+    href: string
+  } | null>(null)
+  const [selectedLens, setSelectedLens] = useState<InterpretationLens | ''>(initialInvView.lens)
+  const [selectedInvestigationId, setSelectedInvestigationId] = useState(
+    initialInvView.investigation,
+  )
+  const [requestedCorpusId, setRequestedCorpusId] = useState(
+    initialDeepLink?.corpusId || initialInvView.corpus || '',
+  )
+  const [selectedMessageId, setSelectedMessageId] = useState(initialDeepLink?.messageId ?? '')
+  const [selectedRevisionId, setSelectedRevisionId] = useState(initialDeepLink?.revisionId ?? '')
+  const [activeSourceLink, setActiveSourceLink] = useState<SourceDeepLink | null>(initialDeepLink)
   const [query, setQuery] = useState('')
   const [importOpen, setImportOpen] = useState(false)
+  const [composerOpen, setComposerOpen] = useState(false)
+  const [threadComposerOpen, setThreadComposerOpen] = useState(false)
+  const [evidenceBasket, setEvidenceBasket] = useState<EvidenceBasketItem[]>([])
+
+  // Editable filter draft vs committed/submitted search scope (keeps pagination & Back consistent).
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const [filters, setFilters] = useState<ArchiveSearchFilterDraft>(DEFAULT_ARCHIVE_SEARCH_FILTERS)
+  const [committedQuery, setCommittedQuery] = useState('')
+  const [committedFilters, setCommittedFilters] = useState<ArchiveSearchFilterDraft>(
+    DEFAULT_ARCHIVE_SEARCH_FILTERS,
+  )
+  const [committedSnapshotId, setCommittedSnapshotId] = useState(
+    initialDeepLink?.snapshotId ?? '',
+  )
+
+  const [searchActive, setSearchActive] = useState(false)
+  const [searchLoading, setSearchLoading] = useState(false)
+  const [searchLoadingMore, setSearchLoadingMore] = useState(false)
+  const [searchResponse, setSearchResponse] = useState<ArchiveSearchResponse | null>(null)
+  const [searchHits, setSearchHits] = useState<ArchiveSearchHit[]>([])
+  const [searchPageCount, setSearchPageCount] = useState(0)
+  const [searchError, setSearchError] = useState<string | null>(null)
+  const [expiredRefNotice, setExpiredRefNotice] = useState<string | null>(null)
+  const [restartRequiredMessage, setRestartRequiredMessage] = useState<string | null>(null)
+  const [activeSearchRefId, setActiveSearchRefId] = useState<string | null>(null)
+
+  const searchRequestSeqRef = useRef(0)
+  const searchAbortRef = useRef<AbortController | null>(null)
+  const activeCorpusRef = useRef('')
+  const activeSnapshotIdRef = useRef('')
+  const selectedMessageIdRef = useRef(initialDeepLink?.messageId ?? '')
+  const selectedRevisionIdRef = useRef(initialDeepLink?.revisionId ?? '')
+  const searchHitsRef = useRef<ArchiveSearchHit[]>([])
+  const searchPageCountRef = useRef(0)
+
+  const updateSelection = useCallback((messageId: string, revisionId = '') => {
+    selectedMessageIdRef.current = messageId
+    selectedRevisionIdRef.current = revisionId
+    setSelectedMessageId(messageId)
+    setSelectedRevisionId(revisionId)
+  }, [])
 
   const corporaQuery = useQuery({ queryKey: ['corpora'], queryFn: fetchCorpora })
   const defaultCorpus = selectDefaultCorpus(corporaQuery.data)
   const corpusId = requestedCorpusId || defaultCorpus?.id || ''
+  activeCorpusRef.current = corpusId
+
   const workspaceQuery = useQuery({
     queryKey: ['workspace', corpusId],
     queryFn: () => fetchWorkspace(corpusId),
     enabled: Boolean(corpusId),
   })
-  const effectiveMessageId = selectedMessageId || workspaceQuery.data?.selected_message_id || ''
-  const microscopeQuery = useQuery({
-    queryKey: ['microscope', effectiveMessageId],
-    queryFn: () => fetchMicroscope(effectiveMessageId),
-    enabled: Boolean(effectiveMessageId),
+  const snapshotsQuery = useQuery({
+    queryKey: ['corpus-snapshots', corpusId],
+    queryFn: ({ signal }) => fetchCorpusSnapshots(corpusId, signal),
+    enabled: Boolean(corpusId),
   })
+  const corpusSnapshots = snapshotsQuery.data ?? []
+  const activeSnapshotId = workspaceQuery.data?.overview.snapshot_id ?? ''
+  activeSnapshotIdRef.current = activeSnapshotId
+  const scopeSnapshotPendingValidation = Boolean(
+    selectedScopeSnapshotId && snapshotsQuery.isPending,
+  )
+  const isInvalidScopeSnapshot = Boolean(
+    selectedScopeSnapshotId &&
+      snapshotsQuery.isSuccess &&
+      corpusSnapshots.length > 0 &&
+      !corpusSnapshots.some((s) => s.id === selectedScopeSnapshotId),
+  )
+  const validatedScopeSnapshotId =
+    selectedScopeSnapshotId && !isInvalidScopeSnapshot && !scopeSnapshotPendingValidation
+      ? selectedScopeSnapshotId
+      : ''
+  const effectiveScopeSnapshotId = isInvalidScopeSnapshot
+    ? ''
+    : validatedScopeSnapshotId || activeSnapshotId
+  const searchSnapshotId = searchActive
+    ? committedSnapshotId || searchResponse?.snapshot_id || effectiveScopeSnapshotId
+    : effectiveScopeSnapshotId
+  const isSnapshotSwitchableInvestigationNav =
+    activeNav === 'Обзор' ||
+    activeNav === 'Участники' ||
+    activeNav === 'Отношения' ||
+    activeNav === 'Идеи и споры'
+  const scopeBarSnapshotId =
+    activeNav === 'Корпусы' && activeSourceLink && !searchActive
+      ? activeSourceLink.snapshotId
+      : activeNav === 'Корпусы' && searchActive
+        ? searchSnapshotId || activeSnapshotId
+        : isSnapshotSwitchableInvestigationNav
+          ? effectiveScopeSnapshotId
+          : activeSnapshotId
+
+  const facetsQuery = useQuery({
+    queryKey: ['archive-search-facets', corpusId, searchSnapshotId],
+    queryFn: ({ signal }) =>
+      fetchArchiveSearchFacets(corpusId, searchSnapshotId || undefined, signal),
+    enabled: Boolean(corpusId && (filtersOpen || searchActive || composerOpen)),
+  })
+
+  const corpusBasketSnapshots = Array.from(
+    new Set(
+      evidenceBasket
+        .filter((item) => item.corpus_id === corpusId)
+        .map((item) => item.snapshot_id),
+    ),
+  )
+  const threadComposerSnapshotId =
+    corpusBasketSnapshots.length === 1 ? corpusBasketSnapshots[0] : activeSnapshotId
+
+  const composerThreadsQuery = useQuery({
+    queryKey: ['continuing-threads', corpusId, threadComposerSnapshotId],
+    queryFn: ({ signal }) =>
+      fetchContinuingThreads(corpusId, threadComposerSnapshotId || undefined, signal),
+    enabled: Boolean(corpusId && threadComposerOpen && corpusBasketSnapshots.length <= 1),
+  })
+
+  const scopedSourceQuery = useQuery({
+    queryKey: [
+      'scoped-source',
+      activeSourceLink?.corpusId ?? '',
+      activeSourceLink?.snapshotId ?? '',
+      activeSourceLink?.messageId ?? '',
+      activeSourceLink?.revisionId ?? '',
+      activeSourceLink?.startCodepoint ?? '',
+      activeSourceLink?.endCodepoint ?? '',
+      activeSourceLink?.spanHash ?? '',
+    ],
+    queryFn: ({ signal }) =>
+      fetchScopedSource(
+        activeSourceLink!.corpusId,
+        activeSourceLink!.snapshotId,
+        activeSourceLink!.messageId,
+        {
+          revisionId: activeSourceLink!.revisionId,
+          startCodepoint: activeSourceLink!.startCodepoint,
+          endCodepoint: activeSourceLink!.endCodepoint,
+          spanHash: activeSourceLink!.spanHash,
+        },
+        signal,
+      ),
+    enabled: Boolean(activeSourceLink && !activeSourceLink.invalidSpanReason),
+  })
+
+  const effectiveMessageId = selectedMessageId || workspaceQuery.data?.selected_message_id || ''
+  const scopedMicroscopeSnapshotId =
+    activeSourceLink?.snapshotId || (selectedRevisionId ? searchSnapshotId : '')
+  const isScopedMicroscope = Boolean(
+    scopedMicroscopeSnapshotId && (activeSourceLink?.corpusId || corpusId),
+  )
+  const microscopeQuery = useQuery({
+    queryKey: [
+      'microscope',
+      isScopedMicroscope ? 'scoped' : 'legacy',
+      isScopedMicroscope ? activeSourceLink?.corpusId || corpusId : '',
+      isScopedMicroscope ? scopedMicroscopeSnapshotId : '',
+      effectiveMessageId,
+      isScopedMicroscope ? activeSourceLink?.revisionId ?? selectedRevisionId : '',
+    ],
+    queryFn: ({ signal }) => {
+      if (isScopedMicroscope) {
+        return fetchScopedMicroscope(
+          activeSourceLink?.corpusId || corpusId,
+          scopedMicroscopeSnapshotId,
+          effectiveMessageId,
+          activeSourceLink?.revisionId || selectedRevisionId || undefined,
+          signal,
+        )
+      }
+      return fetchMicroscope(effectiveMessageId)
+    },
+    enabled: Boolean(effectiveMessageId && !activeSourceLink?.invalidSpanReason),
+  })
+
+  const invalidateAfterImport = useCallback(
+    async (targetCorpusId: string) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['workspace', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['corpus-snapshots', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['corpora'] }),
+        queryClient.invalidateQueries({ queryKey: ['archive-search-facets', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['group-portrait', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['participant-portrait', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['participant-slice-compare', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['relationship-pairs', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['continuing-threads', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['idea-history', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['live-claims', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['saved-investigations', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['saved-investigation', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['saved-investigation-diff', targetCorpusId] }),
+      ])
+    },
+    [queryClient],
+  )
+
   const importMutation = useMutation({
     mutationFn: ({
+      targetCorpusId,
       platform,
       file,
     }: {
-      platform: 'telegram' | 'whatsapp'
+      targetCorpusId: string
+      platform: ImportPlatform
       file: File
-    }) => uploadExport(corpusId, platform, file),
-    onSuccess: async () => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['workspace', corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['corpora'] }),
-      ])
+    }) => uploadExport(targetCorpusId, platform, file),
+    onSuccess: async (_res, vars) => {
+      await invalidateAfterImport(vars.targetCorpusId)
     },
   })
-  const messages = useMemo(() => {
-    const all = workspaceQuery.data?.messages ?? []
-    const normalized = query.trim().toLocaleLowerCase('ru-RU')
-    return normalized
-      ? all.filter((message) =>
-          `${message.sender_name} ${message.text}`
-            .toLocaleLowerCase('ru-RU')
-            .includes(normalized),
+
+  const mergeImportMutation = useMutation({
+    mutationFn: ({
+      targetCorpusId,
+      files,
+      options,
+    }: {
+      targetCorpusId: string
+      files: File[]
+      options: { platform: 'auto' | 'telegram' | 'telegram_html'; preserveInputOrder: boolean }
+    }) => uploadMergedExports(targetCorpusId, files, options),
+    onSuccess: async (_res, vars) => {
+      await invalidateAfterImport(vars.targetCorpusId)
+    },
+  })
+
+  const resetSearchState = useCallback(
+    (clearHistory = false) => {
+      searchAbortRef.current?.abort()
+      searchAbortRef.current = null
+      searchRequestSeqRef.current += 1
+      searchHitsRef.current = []
+      searchPageCountRef.current = 0
+      setQuery('')
+      setFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
+      setCommittedQuery('')
+      setCommittedFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
+      setCommittedSnapshotId('')
+      setFiltersOpen(false)
+      setSearchActive(false)
+      setSearchLoading(false)
+      setSearchLoadingMore(false)
+      setSearchResponse(null)
+      setSearchHits([])
+      setSearchPageCount(0)
+      setSearchError(null)
+      setExpiredRefNotice(null)
+      setRestartRequiredMessage(null)
+      setActiveSearchRefId(null)
+      setActiveSourceLink(null)
+      updateSelection('', '')
+      if (clearHistory) {
+        pushOpaqueSearchRef(null, true)
+        writeSourceDeepLinkToHistory(null, true)
+      }
+    },
+    [updateSelection],
+  )
+
+  // Restore opaque local search state AND exact-source deep links on browser Back/Forward.
+  useEffect(() => {
+    const restoreFromLocation = () => {
+      // Always cancel any in-flight request and invalidate its sequence before handling navigation.
+      searchAbortRef.current?.abort()
+      searchAbortRef.current = null
+      searchRequestSeqRef.current += 1
+      setSearchLoading(false)
+      setSearchLoadingMore(false)
+      setSearchError(null)
+      setRestartRequiredMessage(null)
+      setOriginScope(null)
+
+      const refId = readSearchRefFromLocation()
+      const deepLink = readSourceDeepLinkFromLocation()
+
+      if (!refId && !deepLink) {
+        resetSearchState(false)
+        const invView = readInvestigationViewFromLocation()
+        if (invView.corpus && invView.corpus !== activeCorpusRef.current) {
+          setRequestedCorpusId(invView.corpus)
+        }
+        if (invView.view === 'people') {
+          setNavMode('pilot')
+          setActiveNav('Участники')
+          setSelectedScopeSnapshotId(invView.scopeSnapshot)
+          setSelectedPeopleSubjectId(invView.subject)
+          setSelectedLens(invView.lens)
+          setSelectedPairKey('')
+          setSelectedPairTopic('')
+          setSelectedIdeaKey('')
+          setSelectedIdeaVersion(null)
+          setSelectedInvestigationId('')
+        } else if (invView.view === 'relationships') {
+          setNavMode('pilot')
+          setActiveNav('Отношения')
+          setSelectedScopeSnapshotId(invView.scopeSnapshot)
+          setSelectedPairKey(invView.pair)
+          setSelectedPairTopic(invView.topic)
+          setSelectedLens(invView.lens)
+          setSelectedPeopleSubjectId('')
+          setSelectedIdeaKey('')
+          setSelectedIdeaVersion(null)
+          setSelectedInvestigationId('')
+        } else if (invView.view === 'ideas') {
+          setNavMode('pilot')
+          setActiveNav('Идеи и споры')
+          setSelectedScopeSnapshotId(invView.scopeSnapshot)
+          setSelectedIdeaKey(invView.idea)
+          setSelectedIdeaVersion(invView.version)
+          setSelectedLens(invView.lens)
+          setSelectedPeopleSubjectId('')
+          setSelectedPairKey('')
+          setSelectedPairTopic('')
+          setSelectedInvestigationId('')
+        } else if (invView.view === 'investigations') {
+          setActiveNav('Исследования')
+          setSelectedScopeSnapshotId('')
+          setSelectedInvestigationId(invView.investigation)
+          setSelectedPeopleSubjectId('')
+          setSelectedPairKey('')
+          setSelectedPairTopic('')
+          setSelectedIdeaKey('')
+          setSelectedIdeaVersion(null)
+          setSelectedLens('')
+        } else if (invView.view === 'group') {
+          setNavMode('pilot')
+          setActiveNav('Обзор')
+          setSelectedScopeSnapshotId(invView.scopeSnapshot)
+          setSelectedLens(invView.lens)
+          setSelectedPeopleSubjectId('')
+          setSelectedPairKey('')
+          setSelectedPairTopic('')
+          setSelectedIdeaKey('')
+          setSelectedIdeaVersion(null)
+          setSelectedInvestigationId('')
+        } else {
+          setActiveNav(navModeRef.current === 'legacy' ? 'Корпусы' : 'Обзор')
+          setSelectedScopeSnapshotId('')
+          setSelectedPeopleSubjectId('')
+          setSelectedPairKey('')
+          setSelectedPairTopic('')
+          setSelectedIdeaKey('')
+          setSelectedIdeaVersion(null)
+          setSelectedLens('')
+          setSelectedInvestigationId('')
+        }
+        return
+      }
+
+      if (refId) {
+        const record = loadSearchSessionRecord(refId)
+        if (!record) {
+          if (deepLink?.corpusId && deepLink.corpusId !== activeCorpusRef.current) {
+            setSelectedScopeSnapshotId('')
+            setSelectedPeopleSubjectId('')
+            setSelectedPairKey('')
+            setSelectedPairTopic('')
+            setSelectedIdeaKey('')
+            setSelectedIdeaVersion(null)
+            setSelectedLens('')
+            setSelectedInvestigationId('')
+            setRequestedCorpusId(deepLink.corpusId)
+          }
+          searchHitsRef.current = []
+          searchPageCountRef.current = 0
+          setQuery('')
+          setFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
+          setCommittedQuery('')
+          setCommittedFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
+          setCommittedSnapshotId(deepLink?.snapshotId ?? '')
+          setSearchHits([])
+          setSearchResponse(null)
+          setSearchPageCount(0)
+          setActiveSearchRefId(null)
+          setSearchActive(true)
+          setActiveNav('Корпусы')
+          setExpiredRefNotice('Сохранённая страница поиска устарела — выполните поиск повторно.')
+          setSelectedLens('')
+          setActiveSourceLink(deepLink)
+          updateSelection(deepLink?.messageId ?? '', deepLink?.revisionId ?? '')
+          return
+        }
+        if (deepLink && record.corpusId && deepLink.corpusId !== record.corpusId) {
+          // Cross-corpus history URL conflict: prefer the explicit deep link on a single corpus
+          // and drop the incompatible search record so search/workspace/source/microscope agree.
+          if (deepLink.corpusId !== activeCorpusRef.current) {
+            setSelectedScopeSnapshotId('')
+            setSelectedPeopleSubjectId('')
+            setSelectedPairKey('')
+            setSelectedPairTopic('')
+            setSelectedIdeaKey('')
+            setSelectedIdeaVersion(null)
+            setSelectedLens('')
+            setSelectedInvestigationId('')
+            setRequestedCorpusId(deepLink.corpusId)
+          }
+          searchHitsRef.current = []
+          searchPageCountRef.current = 0
+          setQuery('')
+          setFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
+          setCommittedQuery('')
+          setCommittedFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
+          setSearchHits([])
+          setSearchResponse(null)
+          setSearchPageCount(0)
+          setExpiredRefNotice(null)
+          setFiltersOpen(false)
+          setSearchActive(false)
+          setActiveSearchRefId(null)
+          setCommittedSnapshotId(deepLink.snapshotId)
+          setSelectedLens('')
+          setActiveSourceLink(deepLink)
+          setActiveNav('Корпусы')
+          updateSelection(deepLink.messageId, deepLink.revisionId ?? '')
+          return
+        }
+        if (record.corpusId && record.corpusId !== activeCorpusRef.current) {
+          setSelectedScopeSnapshotId('')
+          setSelectedPeopleSubjectId('')
+          setSelectedPairKey('')
+          setSelectedPairTopic('')
+          setSelectedIdeaKey('')
+          setSelectedIdeaVersion(null)
+          setSelectedLens('')
+          setSelectedInvestigationId('')
+          setRequestedCorpusId(record.corpusId)
+        }
+        const restoredSnapshot = record.snapshotId ?? record.response?.snapshot_id ?? ''
+        const restoredCorpus = record.corpusId || activeCorpusRef.current
+        const matchesActiveLatest =
+          restoredCorpus === activeCorpusRef.current &&
+          Boolean(activeSnapshotIdRef.current) &&
+          restoredSnapshot === activeSnapshotIdRef.current
+        searchHitsRef.current = record.hits
+        searchPageCountRef.current = record.pageCount
+        setQuery(record.query)
+        setFilters(record.filters)
+        setCommittedQuery(record.query)
+        setCommittedFilters(record.filters)
+        setCommittedSnapshotId(restoredSnapshot)
+        setSelectedScopeSnapshotId(
+          restoredSnapshot && !matchesActiveLatest ? restoredSnapshot : '',
         )
-      : all
-  }, [query, workspaceQuery.data?.messages])
+        setSelectedLens('')
+        setSearchHits(record.hits)
+        setSearchResponse(record.response)
+        setSearchPageCount(record.pageCount)
+        setExpiredRefNotice(null)
+        setActiveSearchRefId(record.refId)
+        setSearchActive(true)
+        setActiveNav('Корпусы')
+        setActiveSourceLink(deepLink)
+        // Never inherit an unrelated search hit's revision when a deep link omits revisionId.
+        if (deepLink) {
+          updateSelection(deepLink.messageId, deepLink.revisionId ?? '')
+        } else {
+          updateSelection(record.selectedMessageId, record.selectedRevisionId)
+        }
+        return
+      }
+
+      if (deepLink) {
+        if (deepLink.corpusId !== activeCorpusRef.current) {
+          setSelectedScopeSnapshotId('')
+          setSelectedPeopleSubjectId('')
+          setSelectedPairKey('')
+          setSelectedPairTopic('')
+          setSelectedIdeaKey('')
+          setSelectedIdeaVersion(null)
+          setSelectedLens('')
+          setSelectedInvestigationId('')
+          setRequestedCorpusId(deepLink.corpusId)
+        }
+        searchHitsRef.current = []
+        searchPageCountRef.current = 0
+        setQuery('')
+        setFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
+        setCommittedQuery('')
+        setCommittedFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
+        setSearchHits([])
+        setSearchResponse(null)
+        setSearchPageCount(0)
+        setExpiredRefNotice(null)
+        setFiltersOpen(false)
+        setSearchActive(false)
+        setActiveSearchRefId(null)
+        setCommittedSnapshotId(deepLink.snapshotId)
+        setSelectedLens('')
+        setActiveSourceLink(deepLink)
+        setActiveNav('Корпусы')
+        updateSelection(deepLink.messageId, deepLink.revisionId ?? '')
+      }
+    }
+    window.addEventListener('popstate', restoreFromLocation)
+    return () => window.removeEventListener('popstate', restoreFromLocation)
+  }, [resetSearchState, updateSelection])
+
+  // Abort any outstanding request on unmount.
+  useEffect(() => {
+    return () => {
+      searchAbortRef.current?.abort()
+    }
+  }, [])
+
+  // Allow derived date-slice creation inside preflight cards to switch to the new slice corpus.
+  useEffect(() => {
+    const handleSelectCorpus = (event: Event) => {
+      const nextId = (event as CustomEvent<{ corpusId?: string }>).detail?.corpusId
+      if (!nextId) return
+      setSelectedScopeSnapshotId('')
+      setSelectedPeopleSubjectId('')
+      setSelectedPairKey('')
+      setSelectedPairTopic('')
+      setSelectedIdeaKey('')
+      setSelectedIdeaVersion(null)
+      setSelectedLens('')
+      setSelectedInvestigationId('')
+      setActiveSourceLink(null)
+      setRequestedCorpusId(nextId)
+    }
+    window.addEventListener('hetaira:select-corpus', handleSelectCorpus)
+    return () => window.removeEventListener('hetaira:select-corpus', handleSelectCorpus)
+  }, [])
+
+  // Close modals, clear origin return banner, and drop cross-corpus basket items on corpus switch.
+  useEffect(() => {
+    setImportOpen(false)
+    setComposerOpen(false)
+    setThreadComposerOpen(false)
+    setOriginScope((prev) => (prev && prev.corpusId === corpusId ? prev : null))
+    setEvidenceBasket((prev) => prev.filter((item) => item.corpus_id === corpusId))
+  }, [corpusId])
+
+  const handlePinEvidence = useCallback((item: EvidenceBasketItem) => {
+    setEvidenceBasket((prev) => {
+      const sameCorpus = prev.filter((existing) => existing.corpus_id === item.corpus_id)
+      const exists = sameCorpus.some(
+        (existing) =>
+          existing.snapshot_id === item.snapshot_id &&
+          existing.message_id === item.message_id &&
+          existing.revision_id === item.revision_id,
+      )
+      if (exists) return sameCorpus
+      return [...sameCorpus, item]
+    })
+  }, [])
+
+  const handleUpdateBasketItem = useCallback(
+    (
+      snapshotId: string,
+      messageId: string,
+      revisionId: string,
+      patch: Partial<Pick<EvidenceBasketItem, 'role' | 'rationale'>>,
+    ) => {
+      setEvidenceBasket((prev) =>
+        prev.map((item) =>
+          item.snapshot_id === snapshotId &&
+          item.message_id === messageId &&
+          item.revision_id === revisionId
+            ? { ...item, ...patch }
+            : item,
+        ),
+      )
+    },
+    [],
+  )
+
+  const handleRemoveBasketItem = useCallback(
+    (snapshotId: string, messageId: string, revisionId: string) => {
+      setEvidenceBasket((prev) =>
+        prev.filter(
+          (item) =>
+            !(
+              item.snapshot_id === snapshotId &&
+              item.message_id === messageId &&
+              item.revision_id === revisionId
+            ),
+        ),
+      )
+    },
+    [],
+  )
+
+  const handleRemoveBasketItems = useCallback(
+    (
+      targetCorpusId: string,
+      itemsToRemove: Array<{ snapshotId: string; messageId: string; revisionId: string }>,
+    ) => {
+      if (itemsToRemove.length === 0) return
+      const keys = new Set(
+        itemsToRemove.map((it) => `${it.snapshotId}\0${it.messageId}\0${it.revisionId}`),
+      )
+      setEvidenceBasket((prev) =>
+        prev.filter(
+          (item) =>
+            !(
+              item.corpus_id === targetCorpusId &&
+              keys.has(`${item.snapshot_id}\0${item.message_id}\0${item.revision_id}`)
+            ),
+        ),
+      )
+    },
+    [],
+  )
+
+  const executeArchiveSearch = useCallback(
+    async (options: {
+      queryText: string
+      filterDraft: ArchiveSearchFilterDraft
+      cursor?: string | null
+      pinnedSnapshotId?: string | null
+      append?: boolean
+      existingRefId?: string | null
+      preserveOnUnavailable?: boolean
+    }) => {
+      const targetCorpusId = activeCorpusRef.current
+      if (!targetCorpusId) return
+      const isAppend = Boolean(options.append && options.cursor)
+      const resolvedSnap =
+        options.pinnedSnapshotId ??
+        (isAppend ? committedSnapshotId || searchResponse?.snapshot_id : null) ??
+        activeSnapshotId ??
+        null
+
+      searchAbortRef.current?.abort()
+      const controller = new AbortController()
+      searchAbortRef.current = controller
+      const seq = searchRequestSeqRef.current + 1
+      searchRequestSeqRef.current = seq
+
+      setOriginScope(null)
+      setActiveNav('Корпусы')
+      setSearchActive(true)
+      setSearchError(null)
+      setExpiredRefNotice(null)
+      setRestartRequiredMessage(null)
+      if (isAppend) {
+        setSearchLoadingMore(true)
+      } else {
+        setSearchLoading(true)
+      }
+
+      try {
+        const result = await searchArchive(
+          targetCorpusId,
+          {
+            query: options.queryText,
+            mode: options.filterDraft.mode,
+            limit: 20,
+            participant_id: options.filterDraft.participantId || null,
+            conversation_id: options.filterDraft.conversationId || null,
+            date_from: dateInputToUtcIso(options.filterDraft.dateFrom),
+            date_to_exclusive: dateInputToUtcIso(options.filterDraft.dateToExclusive),
+            snapshot_id: resolvedSnap || null,
+            cursor: options.cursor ?? null,
+          },
+          controller.signal,
+        )
+        // Guard against stale slow responses, navigation cancellation, or mid-flight corpus change.
+        if (seq !== searchRequestSeqRef.current || activeCorpusRef.current !== targetCorpusId) {
+          return
+        }
+        if (options.preserveOnUnavailable && result.status === 'unavailable') {
+          setSearchError(
+            result.status_message ?? 'Поиск недоступен для выбранного снимка.',
+          )
+          return
+        }
+        const nextHits = isAppend
+          ? deduplicateMergeHits(searchHitsRef.current, result.hits)
+          : result.hits
+        const nextPageCount = isAppend
+          ? searchPageCountRef.current + 1
+          : result.status === 'empty_query'
+            ? 0
+            : 1
+        const nextSnapshotId = result.snapshot_id ?? resolvedSnap ?? ''
+        searchHitsRef.current = nextHits
+        searchPageCountRef.current = nextPageCount
+
+        setSearchResponse(result)
+        setSearchHits(nextHits)
+        setSearchPageCount(nextPageCount)
+        setCommittedQuery(options.queryText)
+        setCommittedFilters(options.filterDraft)
+        setCommittedSnapshotId(nextSnapshotId)
+        setSelectedScopeSnapshotId(
+          nextSnapshotId && nextSnapshotId !== activeSnapshotId ? nextSnapshotId : '',
+        )
+        if (!isAppend) {
+          setActiveSourceLink(null)
+          updateSelection('', '')
+        }
+
+        const refId =
+          isAppend && options.existingRefId ? options.existingRefId : createOpaqueSearchRef()
+        setActiveSearchRefId(refId)
+        saveSearchSessionRecord({
+          refId,
+          corpusId: targetCorpusId,
+          snapshotId: nextSnapshotId || null,
+          query: options.queryText,
+          filters: options.filterDraft,
+          hits: nextHits,
+          response: result,
+          pageCount: nextPageCount,
+          // Read live refs so any selection made while pagination was in flight is preserved.
+          selectedMessageId: isAppend ? selectedMessageIdRef.current : '',
+          selectedRevisionId: isAppend ? selectedRevisionIdRef.current : '',
+        })
+        if (isAppend) {
+          pushOpaqueSearchRef(refId, true)
+        } else {
+          // Single atomic pushState preserves any prior deep-link or view entry in browser history.
+          pushSearchRefClearingDeepLink(refId, false)
+          stripInvestigationViewParamsInPlace()
+        }
+      } catch (err) {
+        if (controller.signal.aborted) return
+        if (seq !== searchRequestSeqRef.current || activeCorpusRef.current !== targetCorpusId) {
+          return
+        }
+        if (err instanceof ArchiveSearchRestartError) {
+          setRestartRequiredMessage(err.message)
+        } else {
+          setSearchError(err instanceof Error ? err.message : String(err))
+        }
+      } finally {
+        if (seq === searchRequestSeqRef.current) {
+          setSearchLoading(false)
+          setSearchLoadingMore(false)
+        }
+      }
+    },
+    [activeSnapshotId, committedSnapshotId, searchResponse?.snapshot_id, updateSelection],
+  )
 
   if (corporaQuery.error || workspaceQuery.error) {
     return (
@@ -87,45 +1090,837 @@ function AppWorkspace() {
   if (corporaQuery.isLoading || workspaceQuery.isLoading || !workspaceQuery.data) {
     return (
       <div className="loading-screen">
-        <div className="loading-mark">P</div>
+        <div className="loading-mark">
+          <HetairaLogo size={32} />
+        </div>
         <p>Открываем обсерваторию…</p>
       </div>
     )
   }
-  const microscope: Microscope = microscopeQuery.data ?? workspaceQuery.data.microscope
+
+  const messages = workspaceQuery.data.messages
+  const scopedMicroscopeBlocked = Boolean(
+    activeSourceLink?.invalidSpanReason ||
+      (isScopedMicroscope && (microscopeQuery.isError || scopedSourceQuery.isError)),
+  )
+  const scopedMicroscopeLoading = Boolean(
+    isScopedMicroscope &&
+      !scopedMicroscopeBlocked &&
+      (microscopeQuery.isLoading ||
+        !microscopeQuery.data ||
+        (activeSourceLink !== null &&
+          !activeSourceLink.invalidSpanReason &&
+          (scopedSourceQuery.isLoading || !scopedSourceQuery.data))),
+  )
+  const microscope: Microscope | null = scopedMicroscopeBlocked || scopedMicroscopeLoading
+    ? null
+    : microscopeQuery.data?.message
+      ? microscopeQuery.data
+      : isScopedMicroscope
+        ? null
+        : workspaceQuery.data.microscope
   const corpus = workspaceQuery.data.corpus
+  const selectedSearchHit = searchHits.find(
+    (hit) =>
+      hit.message_id === selectedMessageId &&
+      (!selectedRevisionId || hit.revision_id === selectedRevisionId),
+  )
+  const hasHistoricalRevisionMismatch = Boolean(
+    selectedRevisionId &&
+      selectedSearchHit &&
+      microscope &&
+      microscope.message.id === selectedSearchHit.message_id &&
+      microscope.revision_id !== selectedRevisionId,
+  )
+
+  const captureOriginIfChanged = (targetNav: string) => {
+    if (activeNav && activeNav !== targetNav) {
+      setOriginScope({
+        corpusId: corpus.id,
+        label: activeNav,
+        href: `${window.location.pathname}${window.location.search}${window.location.hash}`,
+      })
+    }
+  }
+
+  const openScopedSourceLink = (link: SourceDeepLink, replace = false) => {
+    if (!replace && activeNav !== 'Корпусы') {
+      captureOriginIfChanged('Корпусы')
+    }
+    setActiveSourceLink(link)
+    updateSelection(link.messageId, link.revisionId ?? '')
+    setActiveNav('Корпусы')
+    writeSourceDeepLinkToHistory(link, replace)
+    stripInvestigationViewParamsInPlace(true)
+  }
+
+  const handleNavigatePlacement = (
+    viewType: 'group' | 'participant' | 'pair' | 'idea',
+    subjectId: string | null,
+    lens: InterpretationLens | '',
+  ) => {
+    const targetNav =
+      viewType === 'participant'
+        ? 'Участники'
+        : viewType === 'pair'
+          ? 'Отношения'
+          : viewType === 'idea'
+            ? 'Идеи и споры'
+            : 'Обзор'
+    captureOriginIfChanged(targetNav)
+    setActiveSourceLink(null)
+    setSearchActive(false)
+    setFiltersOpen(false)
+    if (navModeRef.current !== 'pilot') {
+      setNavMode('pilot')
+      writeSavedNavMode('pilot')
+    }
+    if (viewType === 'participant') {
+      const nextSubject = subjectId ?? ''
+      setSelectedPeopleSubjectId(nextSubject)
+      setSelectedLens(lens)
+      setActiveNav('Участники')
+      writeInvestigationViewToHistory(
+        {
+          view: 'people',
+          corpus: corpus.id,
+          scopeSnapshot: validatedScopeSnapshotId,
+          subject: nextSubject,
+          lens,
+        },
+        false,
+      )
+    } else if (viewType === 'pair') {
+      const nextPair = subjectId ?? ''
+      setSelectedPairKey(nextPair)
+      setSelectedPairTopic('')
+      setSelectedLens(lens)
+      setActiveNav('Отношения')
+      writeInvestigationViewToHistory(
+        {
+          view: 'relationships',
+          corpus: corpus.id,
+          scopeSnapshot: validatedScopeSnapshotId,
+          pair: nextPair,
+          lens,
+        },
+        false,
+      )
+    } else if (viewType === 'idea') {
+      const nextIdea = subjectId ?? ''
+      setSelectedIdeaKey(nextIdea)
+      setSelectedIdeaVersion(null)
+      setSelectedLens(lens)
+      setActiveNav('Идеи и споры')
+      writeInvestigationViewToHistory(
+        {
+          view: 'ideas',
+          corpus: corpus.id,
+          scopeSnapshot: validatedScopeSnapshotId,
+          idea: nextIdea,
+          lens,
+        },
+        false,
+      )
+    } else {
+      setSelectedLens(lens)
+      setActiveNav('Обзор')
+      writeInvestigationViewToHistory(
+        { view: 'group', corpus: corpus.id, scopeSnapshot: validatedScopeSnapshotId, lens },
+        false,
+      )
+    }
+  }
+
+  const handleSelectScopeSnapshot = (nextSnapId: string) => {
+    const normalized = !nextSnapId || nextSnapId === activeSnapshotId ? '' : nextSnapId
+    setSelectedScopeSnapshotId(normalized)
+    if (!searchActive) {
+      searchHitsRef.current = []
+      searchPageCountRef.current = 0
+      setCommittedSnapshotId('')
+      setSearchResponse(null)
+      setSearchHits([])
+      setSearchPageCount(0)
+      setActiveSearchRefId(null)
+    }
+    if (activeNav === 'Идеи и споры') {
+      setSelectedIdeaKey('')
+      setSelectedIdeaVersion(null)
+      writeInvestigationViewToHistory(
+        { view: 'ideas', corpus: corpus.id, scopeSnapshot: normalized, lens: selectedLens },
+        false,
+      )
+    } else if (activeNav === 'Участники') {
+      writeInvestigationViewToHistory(
+        {
+          view: 'people',
+          corpus: corpus.id,
+          scopeSnapshot: normalized,
+          subject: selectedPeopleSubjectId,
+          lens: selectedLens,
+        },
+        false,
+      )
+    } else if (activeNav === 'Отношения') {
+      writeInvestigationViewToHistory(
+        {
+          view: 'relationships',
+          corpus: corpus.id,
+          scopeSnapshot: normalized,
+          pair: selectedPairKey,
+          topic: selectedPairTopic,
+          lens: selectedLens,
+        },
+        false,
+      )
+    } else if (activeNav === 'Обзор') {
+      writeInvestigationViewToHistory(
+        { view: 'group', corpus: corpus.id, scopeSnapshot: normalized, lens: selectedLens },
+        false,
+      )
+    } else if (searchActive) {
+      if (query.trim() || committedQuery.trim()) {
+        void executeArchiveSearch({
+          queryText: query || committedQuery,
+          filterDraft: filters,
+          pinnedSnapshotId: normalized || activeSnapshotId,
+        })
+      } else {
+        setCommittedSnapshotId(normalized || activeSnapshotId)
+      }
+    }
+  }
+
+  const handleReturnToOrigin = () => {
+    if (!originScope || originScope.corpusId !== corpus.id) return
+    const targetHref = originScope.href
+    setOriginScope(null)
+    window.history.pushState({ hetairaReturn: true }, '', targetHref)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  }
+
+  const handleOpenSavedInvestigation = (investigation: SavedInvestigationRead) => {
+    setOriginScope(null)
+    setActiveSourceLink(null)
+    setSearchActive(false)
+    setFiltersOpen(false)
+    setSelectedInvestigationId(investigation.id)
+    setActiveNav('Исследования')
+    writeInvestigationViewToHistory(
+      { view: 'investigations', corpus: corpus.id, investigation: investigation.id },
+      false,
+    )
+  }
+
+  const openEvidence = (messageId: string) => {
+    setOriginScope(null)
+    setCommittedSnapshotId('')
+    updateSelection(messageId, '')
+    setActiveSourceLink(null)
+    writeSourceDeepLinkToHistory(null, true)
+    setActiveNav('Корпусы')
+  }
+
+  const handleSelectSearchHit = (hit: ArchiveSearchHit) => {
+    const pinnedSnap = committedSnapshotId || searchResponse?.snapshot_id || activeSnapshotId
+    updateSelection(hit.message_id, hit.revision_id)
+    if (activeSearchRefId) {
+      saveSearchSessionRecord({
+        refId: activeSearchRefId,
+        corpusId: corpus.id,
+        snapshotId: pinnedSnap,
+        // Persist committed search query & filters, never unsubmitted draft edits.
+        query: committedQuery,
+        filters: committedFilters,
+        hits: searchHitsRef.current,
+        response: searchResponse,
+        pageCount: searchPageCountRef.current,
+        selectedMessageId: hit.message_id,
+        selectedRevisionId: hit.revision_id,
+      })
+      pushOpaqueSearchRef(activeSearchRefId, true)
+    }
+    if (pinnedSnap) {
+      const firstSpan = hit.match_spans[0]
+      openScopedSourceLink(
+        {
+          corpusId: corpus.id,
+          snapshotId: pinnedSnap,
+          messageId: hit.message_id,
+          revisionId: hit.revision_id,
+          ...(firstSpan
+            ? {
+                startCodepoint: firstSpan.start_codepoint,
+                endCodepoint: firstSpan.end_codepoint,
+                spanHash: firstSpan.exact_text_hash,
+              }
+            : {}),
+        },
+        true,
+      )
+    }
+  }
+
+  const handleSelectSourceTurn = (turn: ScopedSourceTurn) => {
+    if (!activeSourceLink) return
+    openScopedSourceLink(
+      {
+        corpusId: activeSourceLink.corpusId,
+        snapshotId: activeSourceLink.snapshotId,
+        messageId: turn.message_id,
+        revisionId: turn.revision_id,
+      },
+      false,
+    )
+  }
+
+  const corpusBasketItems = evidenceBasket.filter((item) => item.corpus_id === corpus.id)
+
+  const handleToggleNavMode = () => {
+    setOriginScope(null)
+    const nextMode: NavigationMode = navMode === 'pilot' ? 'legacy' : 'pilot'
+    setNavMode(nextMode)
+    writeSavedNavMode(nextMode)
+    if (nextMode === 'legacy' && PILOT_ONLY_NAVS.has(activeNav)) {
+      setActiveNav('Корпусы')
+      stripInvestigationViewParamsInPlace()
+    } else if (
+      nextMode === 'pilot' &&
+      activeNav === 'Корпусы' &&
+      !searchActive &&
+      !activeSourceLink
+    ) {
+      setActiveNav('Обзор')
+      writeInvestigationViewToHistory(
+        {
+          view: 'group',
+          corpus: corpus.id,
+          scopeSnapshot: validatedScopeSnapshotId,
+          lens: selectedLens,
+        },
+        true,
+      )
+    }
+  }
+
+  const handleNavChange = (nextNav: string) => {
+    setOriginScope(null)
+    setActiveNav(nextNav)
+    if (nextNav !== 'Корпусы') {
+      setSearchActive(false)
+      setFiltersOpen(false)
+    }
+    if (nextNav === 'Участники') {
+      setActiveSourceLink(null)
+      writeInvestigationViewToHistory(
+        {
+          view: 'people',
+          corpus: corpus.id,
+          scopeSnapshot: validatedScopeSnapshotId,
+          subject: selectedPeopleSubjectId,
+          lens: selectedLens,
+        },
+        false,
+      )
+    } else if (nextNav === 'Отношения') {
+      setActiveSourceLink(null)
+      writeInvestigationViewToHistory(
+        {
+          view: 'relationships',
+          corpus: corpus.id,
+          scopeSnapshot: validatedScopeSnapshotId,
+          pair: selectedPairKey,
+          topic: selectedPairTopic,
+          lens: selectedLens,
+        },
+        false,
+      )
+    } else if (nextNav === 'Идеи и споры') {
+      setActiveSourceLink(null)
+      writeInvestigationViewToHistory(
+        {
+          view: 'ideas',
+          corpus: corpus.id,
+          scopeSnapshot: validatedScopeSnapshotId,
+          idea: selectedIdeaKey,
+          version: selectedIdeaVersion,
+          lens: selectedLens,
+        },
+        false,
+      )
+    } else if (nextNav === 'Исследования') {
+      setActiveSourceLink(null)
+      writeInvestigationViewToHistory(
+        {
+          view: 'investigations',
+          corpus: corpus.id,
+          investigation: selectedInvestigationId,
+        },
+        false,
+      )
+    } else if (nextNav === 'Обзор') {
+      setActiveSourceLink(null)
+      writeInvestigationViewToHistory(
+        {
+          view: 'group',
+          corpus: corpus.id,
+          scopeSnapshot: validatedScopeSnapshotId,
+          lens: selectedLens,
+        },
+        false,
+      )
+    } else {
+      stripInvestigationViewParamsInPlace()
+    }
+  }
+
   return (
     <div className="app-shell">
-      <Sidebar active={activeNav} onChange={setActiveNav} />
+      <Sidebar
+        active={activeNav}
+        navMode={navMode}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onToggleNavMode={handleToggleNavMode}
+        onChange={handleNavChange}
+      />
       <div className="app-main">
         <Topbar
           corpora={corporaQuery.data ?? [corpus]}
           corpusId={corpus.id}
           query={query}
           onCorpusChange={(id) => {
+            resetSearchState(true)
+            setOriginScope(null)
+            setSelectedScopeSnapshotId('')
+            setSelectedPeopleSubjectId('')
+            setSelectedPairKey('')
+            setSelectedPairTopic('')
+            setSelectedIdeaKey('')
+            setSelectedIdeaVersion(null)
+            setSelectedLens('')
+            setSelectedInvestigationId('')
+            if (activeNav === 'Участники') {
+              writeInvestigationViewToHistory({ view: 'people', corpus: id }, true)
+            } else if (activeNav === 'Отношения') {
+              writeInvestigationViewToHistory({ view: 'relationships', corpus: id }, true)
+            } else if (activeNav === 'Идеи и споры') {
+              writeInvestigationViewToHistory({ view: 'ideas', corpus: id }, true)
+            } else if (activeNav === 'Исследования') {
+              writeInvestigationViewToHistory({ view: 'investigations', corpus: id }, true)
+            } else if (activeNav === 'Обзор') {
+              writeInvestigationViewToHistory({ view: 'group', corpus: id }, true)
+            } else {
+              stripInvestigationViewParamsInPlace()
+            }
             setRequestedCorpusId(id)
-            setSelectedMessageId('')
           }}
           onQueryChange={setQuery}
+          onSearchSubmit={() => {
+            void executeArchiveSearch({
+              queryText: query,
+              filterDraft: filters,
+              pinnedSnapshotId: scopeBarSnapshotId || activeSnapshotId,
+            })
+          }}
+          onSearchClear={() => {
+            resetSearchState(true)
+          }}
+          filtersOpen={filtersOpen}
+          activeFilterCount={countActiveFilters(filters)}
+          onToggleFilters={() => {
+            setFiltersOpen((open) => {
+              const next = !open
+              if (next) {
+                setActiveNav('Корпусы')
+                setSearchActive(true)
+              }
+              return next
+            })
+          }}
+          searching={searchLoading}
           onImport={() => setImportOpen(true)}
+          onRenameCorpus={async (id, name) => {
+            await renameCorpus(id, name)
+            await queryClient.invalidateQueries({ queryKey: ['workspace'] })
+            await queryClient.invalidateQueries({ queryKey: ['corpora'] })
+          }}
+          onDeleteCorpus={async (id, confirm) => {
+            await deleteCorpus(id, confirm)
+            const fallback = (corporaQuery.data ?? []).find((c) => c.id !== id)
+            setRequestedCorpusId(fallback?.id ?? '')
+            await queryClient.invalidateQueries({ queryKey: ['workspace'] })
+            await queryClient.invalidateQueries({ queryKey: ['corpora'] })
+          }}
         />
-        {!corpus.is_validated_language ? (
-          <div className="english-warning">
-            UNVALIDATED ENGLISH DEMO · результаты исключены из научных выводов и
-            продвижения моделей
-          </div>
-        ) : null}
-        <div className="snapshot-strip" aria-label="Активный снимок корпуса">
-          Снимок {workspaceQuery.data.overview.snapshot_id.slice(0, 8)} · manifest{' '}
-          {workspaceQuery.data.overview.snapshot_manifest_hash.slice(0, 12)}…
+        <div className="scope-strip-stack">
+          {!corpus.is_validated_language ? (
+            <div className="english-warning">
+              UNVALIDATED ENGLISH DEMO · результаты исключены из научных выводов и
+              продвижения моделей
+            </div>
+          ) : null}
+          <ScopeBar
+            corpusName={corpus.name}
+            snapshots={corpusSnapshots}
+            activeWorkspaceSnapshotId={activeSnapshotId}
+            activeWorkspaceManifestHash={workspaceQuery.data.overview.snapshot_manifest_hash}
+            effectiveSnapshotId={scopeBarSnapshotId}
+            snapshotEditable={
+              isSnapshotSwitchableInvestigationNav ||
+              (activeNav === 'Корпусы' && searchActive)
+            }
+            invalidSnapshotId={
+              isSnapshotSwitchableInvestigationNav && isInvalidScopeSnapshot
+                ? selectedScopeSnapshotId
+                : null
+            }
+            onSelectSnapshot={handleSelectScopeSnapshot}
+            activeNav={activeNav}
+            subjectLabel={
+              activeNav === 'Участники' && selectedPeopleSubjectId
+                ? `Участник ${selectedPeopleSubjectId.slice(0, 8)}`
+                : activeNav === 'Отношения' && selectedPairKey
+                  ? `Пара ${selectedPairKey.split(':').map((s) => s.slice(0, 6)).join(' ↔ ')}`
+                  : activeNav === 'Идеи и споры' && selectedIdeaKey
+                    ? `Ветка: ${selectedIdeaKey}`
+                    : activeNav === 'Корпусы' && activeSourceLink
+                      ? `Точный источник (${activeSourceLink.snapshotId.slice(0, 8)})`
+                      : null
+            }
+            lens={
+              !searchActive &&
+              !activeSourceLink &&
+              (activeNav === 'Обзор' ||
+                activeNav === 'Участники' ||
+                activeNav === 'Отношения' ||
+                activeNav === 'Идеи и споры')
+                ? selectedLens
+                : ''
+            }
+            onClearLens={
+              !searchActive &&
+              !activeSourceLink &&
+              selectedLens &&
+              (activeNav === 'Обзор' ||
+                activeNav === 'Участники' ||
+                activeNav === 'Отношения' ||
+                activeNav === 'Идеи и споры')
+                ? () => {
+                    setSelectedLens('')
+                    if (activeNav === 'Обзор') {
+                      writeInvestigationViewToHistory(
+                        { view: 'group', corpus: corpus.id, scopeSnapshot: validatedScopeSnapshotId },
+                        true,
+                      )
+                    } else if (activeNav === 'Участники') {
+                      writeInvestigationViewToHistory(
+                        {
+                          view: 'people',
+                          corpus: corpus.id,
+                          scopeSnapshot: validatedScopeSnapshotId,
+                          subject: selectedPeopleSubjectId,
+                        },
+                        true,
+                      )
+                    } else if (activeNav === 'Отношения') {
+                      writeInvestigationViewToHistory(
+                        {
+                          view: 'relationships',
+                          corpus: corpus.id,
+                          scopeSnapshot: validatedScopeSnapshotId,
+                          pair: selectedPairKey,
+                          topic: selectedPairTopic,
+                        },
+                        true,
+                      )
+                    } else if (activeNav === 'Идеи и споры') {
+                      writeInvestigationViewToHistory(
+                        {
+                          view: 'ideas',
+                          corpus: corpus.id,
+                          scopeSnapshot: validatedScopeSnapshotId,
+                          idea: selectedIdeaKey,
+                          version: selectedIdeaVersion,
+                        },
+                        true,
+                      )
+                    }
+                  }
+                : undefined
+            }
+            onJumpHome={
+              navMode === 'pilot' && activeNav !== 'Обзор'
+                ? () => {
+                    setOriginScope(null)
+                    setActiveSourceLink(null)
+                    setSearchActive(false)
+                    setFiltersOpen(false)
+                    setActiveNav('Обзор')
+                    writeInvestigationViewToHistory(
+                      {
+                        view: 'group',
+                        corpus: corpus.id,
+                        scopeSnapshot: validatedScopeSnapshotId,
+                        lens: selectedLens,
+                      },
+                      false,
+                    )
+                  }
+                : undefined
+            }
+            originNotice={
+              originScope && originScope.corpusId === corpus.id
+                ? { label: originScope.label, onReturn: handleReturnToOrigin }
+                : null
+            }
+            basketCount={corpusBasketItems.length}
+            hideBasketActions={true}
+            onOpenComposer={() => setComposerOpen(true)}
+            onOpenThreadComposer={() => setThreadComposerOpen(true)}
+          />
+          <RecalculationBanner corpusId={corpus.id} snapshotId={effectiveScopeSnapshotId} />
         </div>
-        {activeNav === 'Обзор' ? (
-          <ObservatoryOverview
+        {(activeNav === 'Обзор' ||
+          activeNav === 'Участники' ||
+          activeNav === 'Отношения' ||
+          activeNav === 'Идеи и споры') &&
+        scopeSnapshotPendingValidation ? (
+          <div className="overview-with-findings" role="status">
+            <p className="muted-note">Проверяем выбранный снимок корпуса…</p>
+          </div>
+        ) : (activeNav === 'Обзор' ||
+            activeNav === 'Участники' ||
+            activeNav === 'Отношения' ||
+            activeNav === 'Идеи и споры') &&
+          isInvalidScopeSnapshot ? (
+          <div className="overview-with-findings">
+            <div className="search-banner error" role="alert">
+              <p>
+                Выбранный снимок <code>{selectedScopeSnapshotId}</code> не найден в корпусе «
+                {corpus.name}». Автоматический переход к более новому снимку запрещён, чтобы не
+                подменять историческую область анализа.
+              </p>
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={() => handleSelectScopeSnapshot('')}
+              >
+                Перейти к текущему снимку
+              </button>
+            </div>
+          </div>
+        ) : activeNav === 'Обзор' ? (
+          <div className="overview-with-findings">
+            <GroupPortraitPanel
+              corpusId={corpus.id}
+              snapshotId={effectiveScopeSnapshotId || undefined}
+              lens={selectedLens}
+              onLensChange={(nextLens) => {
+                setSelectedLens(nextLens)
+                writeInvestigationViewToHistory(
+                  {
+                    view: 'group',
+                    corpus: corpus.id,
+                    scopeSnapshot: validatedScopeSnapshotId,
+                    lens: nextLens,
+                  },
+                  true,
+                )
+              }}
+              onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
+              onNavigatePlacement={handleNavigatePlacement}
+              onPinEvidence={handlePinEvidence}
+            />
+            <GroupLiveFindingsStrip
+              corpusId={corpus.id}
+              lens={selectedLens}
+              onLensChange={(nextLens) => {
+                setSelectedLens(nextLens)
+                writeInvestigationViewToHistory(
+                  {
+                    view: 'group',
+                    corpus: corpus.id,
+                    scopeSnapshot: validatedScopeSnapshotId,
+                    lens: nextLens,
+                  },
+                  true,
+                )
+              }}
+              onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
+              onNavigatePlacement={handleNavigatePlacement}
+              onOpenSavedInvestigation={handleOpenSavedInvestigation}
+              basketItems={evidenceBasket}
+              onRemoveBasketItems={handleRemoveBasketItems}
+            />
+            <ObservatoryOverview
+              corpusId={corpus.id}
+              onOpenEvidence={openEvidence}
+            />
+          </div>
+        ) : activeNav === 'Участники' ? (
+          <PeopleInvestigationsView
             corpusId={corpus.id}
-            onOpenEvidence={(messageId) => {
-              setSelectedMessageId(messageId)
-              setActiveNav('Корпусы')
+            snapshotId={effectiveScopeSnapshotId || undefined}
+            selectedSubjectId={selectedPeopleSubjectId}
+            lens={selectedLens}
+            onSelectSubject={(subjectId) => {
+              setSelectedPeopleSubjectId(subjectId)
+              writeInvestigationViewToHistory(
+                {
+                  view: 'people',
+                  corpus: corpus.id,
+                  scopeSnapshot: validatedScopeSnapshotId,
+                  subject: subjectId,
+                  lens: selectedLens,
+                },
+                true,
+              )
             }}
+            onLensChange={(nextLens) => {
+              setSelectedLens(nextLens)
+              writeInvestigationViewToHistory(
+                {
+                  view: 'people',
+                  corpus: corpus.id,
+                  scopeSnapshot: validatedScopeSnapshotId,
+                  subject: selectedPeopleSubjectId,
+                  lens: nextLens,
+                },
+                true,
+              )
+            }}
+            onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
+            onNavigatePlacement={handleNavigatePlacement}
+            onOpenSavedInvestigation={handleOpenSavedInvestigation}
+            onPinEvidence={handlePinEvidence}
+            basketItems={evidenceBasket}
+            onRemoveBasketItems={handleRemoveBasketItems}
+          />
+        ) : activeNav === 'Отношения' ? (
+          <RelationshipAtlasView
+            corpusId={corpus.id}
+            snapshotId={effectiveScopeSnapshotId || undefined}
+            selectedPairKey={selectedPairKey}
+            topicThreadKey={selectedPairTopic}
+            lens={selectedLens}
+            onSelectPair={(pairKey) => {
+              setSelectedPairKey(pairKey)
+              setSelectedPairTopic('')
+              writeInvestigationViewToHistory(
+                {
+                  view: 'relationships',
+                  corpus: corpus.id,
+                  scopeSnapshot: validatedScopeSnapshotId,
+                  pair: pairKey,
+                  lens: selectedLens,
+                },
+                false,
+              )
+            }}
+            onTopicChange={(nextTopic, activePair) => {
+              const pairForUrl = activePair || selectedPairKey
+              if (activePair && activePair !== selectedPairKey) setSelectedPairKey(activePair)
+              setSelectedPairTopic(nextTopic)
+              writeInvestigationViewToHistory(
+                {
+                  view: 'relationships',
+                  corpus: corpus.id,
+                  scopeSnapshot: validatedScopeSnapshotId,
+                  pair: pairForUrl,
+                  topic: nextTopic,
+                  lens: selectedLens,
+                },
+                true,
+              )
+            }}
+            onLensChange={(nextLens, activePair) => {
+              const pairForUrl = activePair || selectedPairKey
+              if (activePair && activePair !== selectedPairKey) setSelectedPairKey(activePair)
+              setSelectedLens(nextLens)
+              writeInvestigationViewToHistory(
+                {
+                  view: 'relationships',
+                  corpus: corpus.id,
+                  scopeSnapshot: validatedScopeSnapshotId,
+                  pair: pairForUrl,
+                  topic: selectedPairTopic,
+                  lens: nextLens,
+                },
+                true,
+              )
+            }}
+            onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
+            onNavigatePlacement={handleNavigatePlacement}
+            onOpenSavedInvestigation={handleOpenSavedInvestigation}
+            basketItems={evidenceBasket}
+            onRemoveBasketItems={handleRemoveBasketItems}
+          />
+        ) : activeNav === 'Идеи и споры' ? (
+          <IdeaHistoryView
+            corpusId={corpus.id}
+            snapshotId={effectiveScopeSnapshotId || undefined}
+            activeWorkspaceSnapshotId={activeSnapshotId || undefined}
+            onResetToActiveSnapshot={() => handleSelectScopeSnapshot('')}
+            hideLocalHistoricalBanner={true}
+            selectedIdeaKey={selectedIdeaKey}
+            selectedVersion={selectedIdeaVersion}
+            lens={selectedLens}
+            onSelectIdea={(threadKey, nextVersion = null) => {
+              setSelectedIdeaKey(threadKey)
+              setSelectedIdeaVersion(nextVersion ?? null)
+              writeInvestigationViewToHistory(
+                {
+                  view: 'ideas',
+                  corpus: corpus.id,
+                  scopeSnapshot: validatedScopeSnapshotId,
+                  idea: threadKey,
+                  version: nextVersion ?? null,
+                  lens: selectedLens,
+                },
+                false,
+              )
+            }}
+            onLensChange={(nextLens, activeIdea) => {
+              const ideaForUrl = activeIdea || selectedIdeaKey
+              if (activeIdea && activeIdea !== selectedIdeaKey) setSelectedIdeaKey(activeIdea)
+              setSelectedLens(nextLens)
+              writeInvestigationViewToHistory(
+                {
+                  view: 'ideas',
+                  corpus: corpus.id,
+                  scopeSnapshot: validatedScopeSnapshotId,
+                  idea: ideaForUrl,
+                  version: selectedIdeaVersion,
+                  lens: nextLens,
+                },
+                true,
+              )
+            }}
+            onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
+            onNavigatePlacement={handleNavigatePlacement}
+            onOpenSavedInvestigation={handleOpenSavedInvestigation}
+            basketCount={evidenceBasket.filter((item) => item.corpus_id === corpus.id).length}
+            onOpenThreadComposer={() => setThreadComposerOpen(true)}
+            basketItems={evidenceBasket}
+            onRemoveBasketItems={handleRemoveBasketItems}
+          />
+        ) : activeNav === 'Исследования' ? (
+          <SavedInvestigationsView
+            corpusId={corpus.id}
+            selectedInvestigationId={selectedInvestigationId}
+            onSelectInvestigation={(invId) => {
+              setSelectedInvestigationId(invId)
+              writeInvestigationViewToHistory(
+                { view: 'investigations', corpus: corpus.id, investigation: invId },
+                true,
+              )
+            }}
+            onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
+            onNavigatePlacement={handleNavigatePlacement}
+            basketCount={evidenceBasket.filter((item) => item.corpus_id === corpus.id).length}
+            onOpenComposer={() => setComposerOpen(true)}
           />
         ) : activeNav === 'Разметка' ? (
           <AnnotationWorkbench
@@ -134,23 +1929,25 @@ function AppWorkspace() {
         ) : activeNav === 'Граф диалога' ? (
           <ConversationGraphWorkbench
             corpusId={corpus.id}
-            onOpenEvidence={(messageId) => {
-              setSelectedMessageId(messageId)
-              setActiveNav('Корпусы')
-            }}
+            onOpenEvidence={openEvidence}
           />
         ) : activeNav === 'Лингвистика' ? (
           <LinguisticWorkbench
             corpusId={corpus.id}
             messages={messages}
             initialMessageId={effectiveMessageId}
-            onOpenEvidence={(messageId) => {
-              setSelectedMessageId(messageId)
-              setActiveNav('Корпусы')
-            }}
+            onOpenEvidence={openEvidence}
           />
         ) : activeNav === 'Аргументы' ? (
           <ReasoningGraphWorkbench corpusId={corpus.id} />
+        ) : activeNav === 'Идентичность' ? (
+          <SemanticIdentityWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
+        ) : activeNav === 'Позиции' ? (
+          <StanceTrajectoryWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
+        ) : activeNav === 'Исходы' ? (
+          <OutcomeWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
+        ) : activeNav === 'Потоки знаний' ? (
+          <KnowledgeFlowWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
         ) : activeNav === 'Динамика' ? (
           <InteractionDynamicsWorkbench corpusId={corpus.id} />
         ) : activeNav === 'Состояния' ? (
@@ -159,29 +1956,325 @@ function AppWorkspace() {
           <NetworkSequenceWorkbench corpusId={corpus.id} />
         ) : activeNav === 'Статистика' ? (
           <StatisticalSynthesisWorkbench corpusId={corpus.id} />
+        ) : activeNav === 'Надёжность' ? (
+          <RecoveryLabWorkbench corpusId={corpus.id} />
+        ) : activeNav === 'Возможности' ? (
+          <CapabilitiesWorkbench />
         ) : activeNav === 'Эксперименты' ? (
           <ExperimentalDynamicsWorkbench corpusId={corpus.id} />
         ) : (
           <main className="workspace-grid">
-            <MessageTimeline
-              messages={messages}
-              selectedId={effectiveMessageId}
-              onSelect={setSelectedMessageId}
-            />
-            <AnalysisMicroscope microscope={microscope} />
-            <EvidenceChain microscope={microscope} />
+            {searchActive ? (
+              <ArchiveSearchPanel
+                corpusId={corpus.id}
+                snapshotId={searchSnapshotId}
+                activeWorkspaceSnapshotId={activeSnapshotId}
+                facets={facetsQuery.data}
+                facetsLoading={facetsQuery.isLoading}
+                filtersOpen={filtersOpen}
+                filters={filters}
+                onFiltersChange={setFilters}
+                onApplyFilters={() => {
+                  // Stay pinned to the resolved search snapshot matching the displayed facets.
+                  void executeArchiveSearch({
+                    queryText: query,
+                    filterDraft: filters,
+                    pinnedSnapshotId: searchSnapshotId || activeSnapshotId,
+                  })
+                }}
+                onResetFilters={() => {
+                  setFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
+                  if (query.trim()) {
+                    void executeArchiveSearch({
+                      queryText: query,
+                      filterDraft: DEFAULT_ARCHIVE_SEARCH_FILTERS,
+                      pinnedSnapshotId: searchSnapshotId || activeSnapshotId,
+                    })
+                  }
+                }}
+                onSwitchToLatestSnapshot={() => {
+                  // Only update committedSnapshotId after executeArchiveSearch succeeds & is available.
+                  void executeArchiveSearch({
+                    queryText: query || committedQuery,
+                    filterDraft: filters,
+                    pinnedSnapshotId: activeSnapshotId,
+                    preserveOnUnavailable: true,
+                  })
+                }}
+                response={searchResponse}
+                hits={searchHits}
+                pageCount={searchPageCount}
+                selectedMessageId={selectedMessageId}
+                selectedRevisionId={selectedRevisionId}
+                loading={searchLoading}
+                loadingMore={searchLoadingMore}
+                error={searchError}
+                expiredRefNotice={expiredRefNotice}
+                restartRequiredMessage={restartRequiredMessage}
+                onRestartSearch={() => {
+                  void executeArchiveSearch({
+                    queryText: query || committedQuery,
+                    filterDraft: filters,
+                    pinnedSnapshotId: searchSnapshotId || activeSnapshotId,
+                  })
+                }}
+                onLoadMore={() => {
+                  if (!searchResponse?.next_cursor) return
+                  // Always paginate using committed query, filters, and snapshot — never unsubmitted drafts.
+                  void executeArchiveSearch({
+                    queryText: committedQuery,
+                    filterDraft: committedFilters,
+                    cursor: searchResponse.next_cursor,
+                    pinnedSnapshotId: committedSnapshotId || searchResponse.snapshot_id,
+                    append: true,
+                    existingRefId: activeSearchRefId,
+                  })
+                }}
+                onSelectHit={handleSelectSearchHit}
+                onPinEvidence={handlePinEvidence}
+                onCloseSearch={() => {
+                  searchAbortRef.current?.abort()
+                  searchAbortRef.current = null
+                  searchRequestSeqRef.current += 1
+                  searchHitsRef.current = []
+                  searchPageCountRef.current = 0
+                  setSearchLoading(false)
+                  setSearchLoadingMore(false)
+                  setSearchActive(false)
+                  setFiltersOpen(false)
+                  setCommittedSnapshotId('')
+                  setSearchResponse(null)
+                  setSearchHits([])
+                  setSearchPageCount(0)
+                  setActiveSearchRefId(null)
+                }}
+              />
+            ) : (
+              <MessageTimeline
+                messages={messages}
+                selectedId={effectiveMessageId}
+                corpusName={corpus.name}
+                sourceType={corpus.source_type}
+                totalMessageCount={workspaceQuery.data.overview.message_count}
+                onSelect={(id) => {
+                  setActiveSourceLink(null)
+                  setCommittedSnapshotId('')
+                  setSelectedScopeSnapshotId('')
+                  writeSourceDeepLinkToHistory(null, true)
+                  updateSelection(id, '')
+                }}
+              />
+            )}
+            <div className="microscope-column">
+              {activeSourceLink ? (
+                <SourceContextReader
+                  source={
+                    scopedSourceQuery.data && 'anchor' in scopedSourceQuery.data
+                      ? scopedSourceQuery.data
+                      : undefined
+                  }
+                  loading={scopedSourceQuery.isLoading}
+                  error={scopedSourceQuery.error instanceof Error ? scopedSourceQuery.error : null}
+                  activeLink={activeSourceLink}
+                  onSelectTurn={handleSelectSourceTurn}
+                  onPinEvidence={handlePinEvidence}
+                  onClose={() => {
+                    const sourceValid =
+                      !scopedSourceQuery.isError && !activeSourceLink.invalidSpanReason
+                    const backedByLoadedSearchHit = Boolean(
+                      searchActive &&
+                        searchResponse &&
+                        sourceValid &&
+                        activeSourceLink.revisionId &&
+                        selectedRevisionId &&
+                        activeSourceLink.snapshotId === searchResponse.snapshot_id &&
+                        searchHits.some(
+                          (hit) =>
+                            hit.message_id === activeSourceLink.messageId &&
+                            hit.revision_id === activeSourceLink.revisionId,
+                        ),
+                    )
+                    const backedByTimelineMessage = Boolean(
+                      !searchActive &&
+                        sourceValid &&
+                        activeSnapshotId &&
+                        activeSourceLink.snapshotId === activeSnapshotId &&
+                        messages.some((msg) => msg.id === activeSourceLink.messageId),
+                    )
+                    setActiveSourceLink(null)
+                    writeSourceDeepLinkToHistory(null, false)
+                    if (backedByLoadedSearchHit) {
+                      return
+                    }
+                    if (backedByTimelineMessage) {
+                      setCommittedSnapshotId('')
+                      updateSelection(activeSourceLink.messageId, '')
+                      return
+                    }
+                    // Clear selection and abandoned deep-link snapshot so closing failed,
+                    // invalid-span, or historical/unbacked links never sticks errors or
+                    // silently falls forward to latest S2 microscope.
+                    setCommittedSnapshotId(searchResponse?.snapshot_id ?? '')
+                    updateSelection('', '')
+                  }}
+                  returnLabel={searchActive ? 'Свернуть контекст' : 'Закрыть контекст'}
+                />
+              ) : null}
+              {microscopeQuery.error instanceof Error ? (
+                <div className="search-banner error revision-mismatch-banner" role="alert">
+                  {microscopeQuery.error.message}
+                </div>
+              ) : null}
+              {hasHistoricalRevisionMismatch && selectedSearchHit && microscope ? (
+                <div className="search-banner partial revision-mismatch-banner" role="alert">
+                  <strong>Историческая ревизия отличается от последнего микроскопа:</strong>{' '}
+                  выбранный результат закреплён за ревизией{' '}
+                  <code>{selectedRevisionId.slice(0, 8)}</code> («{selectedSearchHit.text}»), а
+                  микроскоп показывает более новую ревизию{' '}
+                  <code>{microscope.revision_id.slice(0, 8)}</code>.
+                </div>
+              ) : null}
+              {scopedMicroscopeLoading ? (
+                <div className="search-banner info revision-mismatch-banner" role="status">
+                  Загружаем микроскоп закреплённого снимка…
+                </div>
+              ) : microscope ? (
+                <AnalysisMicroscope
+                  microscope={microscope}
+                  onShowContext={() => {
+                    if (!effectiveMessageId || !activeSnapshotId) return
+                    openScopedSourceLink(
+                      {
+                        corpusId: corpus.id,
+                        snapshotId: scopedMicroscopeSnapshotId || activeSnapshotId,
+                        messageId: effectiveMessageId,
+                        revisionId:
+                          selectedRevisionId ||
+                          (microscope.message.id === effectiveMessageId
+                            ? microscope.revision_id
+                            : undefined),
+                      },
+                      false,
+                    )
+                  }}
+                />
+              ) : null}
+            </div>
+            {microscope ? <EvidenceChain microscope={microscope} /> : <aside className="evidence-pane" aria-label="Цепочка доказательств" />}
           </main>
         )}
+        <EvidenceBasketTray
+          items={corpusBasketItems}
+          onOpenComposer={() => setComposerOpen(true)}
+          onOpenThreadComposer={() => setThreadComposerOpen(true)}
+        />
         <RunStrip
           run={workspaceQuery.data.run}
           messageCount={workspaceQuery.data.overview.message_count}
+          manifestHash={workspaceQuery.data.overview.snapshot_manifest_hash}
         />
       </div>
+      {isMobile ? (
+        <MobileNavigation
+          active={activeNav}
+          navMode={navMode}
+          theme={theme}
+          onNavigate={handleNavChange}
+          onToggleTheme={toggleTheme}
+          onToggleNavMode={handleToggleNavMode}
+        />
+      ) : null}
       <ImportDialog
+        key={`import-${corpus.id}`}
         open={importOpen}
-        onClose={() => setImportOpen(false)}
+        corpusId={corpus.id}
+        onClose={() => {
+          if (activeCorpusRef.current !== corpus.id) return
+          setImportOpen(false)
+        }}
         onSubmit={async (platform, file) => {
-          await importMutation.mutateAsync({ platform, file })
+          await importMutation.mutateAsync({ targetCorpusId: corpus.id, platform, file })
+        }}
+        onSubmitMerge={async (files, options) =>
+          mergeImportMutation.mutateAsync({ targetCorpusId: corpus.id, files, options })
+        }
+      />
+      <InvestigationComposerModal
+        key={`investigation-${corpus.id}`}
+        open={composerOpen}
+        corpusId={corpus.id}
+        activeSnapshotId={activeSnapshotId}
+        participants={
+          (facetsQuery.data?.participants ?? []).map((p) => ({
+            id: p.id,
+            display_name: p.display_name,
+          }))
+        }
+        items={evidenceBasket}
+        onUpdateItem={handleUpdateBasketItem}
+        onRemoveItem={handleRemoveBasketItem}
+        onClearBasket={() => {
+          if (activeCorpusRef.current !== corpus.id) return
+          setEvidenceBasket([])
+        }}
+        onClose={() => {
+          if (activeCorpusRef.current !== corpus.id) return
+          setComposerOpen(false)
+        }}
+        onCreatedInvestigation={(saved, targetView, subjectId, createdLens) => {
+          if (activeCorpusRef.current !== corpus.id) return
+          if (saved) {
+            handleOpenSavedInvestigation(saved)
+          } else {
+            handleNavigatePlacement(targetView, subjectId, createdLens)
+          }
+        }}
+      />
+      <ThreadComposerModal
+        key={`thread-${corpus.id}`}
+        open={threadComposerOpen}
+        corpusId={corpus.id}
+        activeSnapshotId={activeSnapshotId}
+        items={evidenceBasket}
+        existingThreads={composerThreadsQuery.data ?? []}
+        onRemoveItem={handleRemoveBasketItem}
+        onClearBasket={() => {
+          if (activeCorpusRef.current !== corpus.id) return
+          setEvidenceBasket([])
+        }}
+        onClose={() => {
+          if (activeCorpusRef.current !== corpus.id) return
+          setThreadComposerOpen(false)
+        }}
+        onCreatedThread={(created) => {
+          if (activeCorpusRef.current !== corpus.id) return
+          setOriginScope(null)
+          setSearchActive(false)
+          setFiltersOpen(false)
+          const nextScopeSnap =
+            created.snapshot_id && created.snapshot_id !== activeSnapshotId
+              ? created.snapshot_id
+              : ''
+          if (navModeRef.current !== 'pilot') {
+            setNavMode('pilot')
+            writeSavedNavMode('pilot')
+          }
+          setActiveSourceLink(null)
+          setSelectedScopeSnapshotId(nextScopeSnap)
+          setSelectedIdeaKey(created.thread_key)
+          setSelectedIdeaVersion(created.version)
+          setActiveNav('Идеи и споры')
+          writeInvestigationViewToHistory(
+            {
+              view: 'ideas',
+              corpus: corpus.id,
+              scopeSnapshot: nextScopeSnap,
+              idea: created.thread_key,
+              version: created.version,
+              lens: selectedLens,
+            },
+            false,
+          )
         }}
       />
     </div>

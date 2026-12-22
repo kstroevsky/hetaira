@@ -139,6 +139,12 @@ class HybridRetriever:
         trace = RetrievalTrace(
             corpus_id=corpus_id,
             snapshot_id=snapshot.id,
+            snapshot_identity_status="EXPLICIT",
+            snapshot_identity_provenance={
+                "basis": "selected_snapshot_at_query_time",
+                "snapshot_id": snapshot.id,
+                "snapshot_manifest_hash": snapshot.manifest_hash,
+            },
             query=query,
             strategy=(
                 "postgres-fts-trigram-v1"

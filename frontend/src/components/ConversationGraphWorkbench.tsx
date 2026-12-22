@@ -9,6 +9,7 @@ import {
   fetchAnnotationSets,
   fetchConversationGraph,
   fetchConversationGraphEvaluation,
+  fetchConversationGraphRun,
   resumeConversationGraphRun,
   reviewManualAnnotation,
 } from '../api/client'
@@ -18,6 +19,7 @@ import type {
   DiscourseRelation,
   ResponseCandidate,
 } from '../api/types'
+import { AnalysisPreflight } from './AnalysisPreflight'
 import { ArtifactDetails } from './ArtifactDetails'
 import { MethodTip } from './MethodTip'
 
@@ -61,6 +63,31 @@ function MessageExcerpt({
   )
 }
 
+function CandidateFeatures({ edge }: { edge: ResponseCandidate }) {
+  const bundle = edge.candidate_features
+  if (!bundle) return null
+  return (
+    <details className="graph-candidate-features">
+      <summary>
+        Challenger features · {bundle.policy_version} · ranking effect {bundle.ranking_effect}
+      </summary>
+      <div>
+        {Object.entries(bundle.features).map(([name, feature]) => (
+          <div key={name}>
+            <strong>{name}</strong>
+            <span>{feature.availability.status}</span>
+            <code>
+              {feature.availability.status === 'AVAILABLE'
+                ? JSON.stringify(feature.value)
+                : feature.availability.reason}
+            </code>
+          </div>
+        ))}
+      </div>
+    </details>
+  )
+}
+
 export function ConversationGraphWorkbench({
   corpusId,
   onOpenEvidence,
@@ -68,6 +95,7 @@ export function ConversationGraphWorkbench({
   const client = useQueryClient()
   const [selectedMessageId, setSelectedMessageId] = useState('')
   const [reviewer, setReviewer] = useState('local-reviewer')
+  const [activeRunId, setActiveRunId] = useState('')
   const graphQuery = useQuery({
     queryKey: ['conversation-graph', corpusId, selectedMessageId],
     queryFn: () => fetchConversationGraph(corpusId, selectedMessageId || undefined),
@@ -81,17 +109,36 @@ export function ConversationGraphWorkbench({
     (item) => item.sampling_spec?.judgment_protocol === 'single_final_reference_v1',
   )
   const refresh = () => client.invalidateQueries({ queryKey: ['conversation-graph', corpusId] })
-  const createRun = useMutation({
-    mutationFn: () => createConversationGraphRun(corpusId, true),
-    onSuccess: refresh,
+  const activeRunQuery = useQuery({
+    queryKey: ['conversation-graph-run', activeRunId],
+    queryFn: () => fetchConversationGraphRun(activeRunId),
+    enabled: Boolean(activeRunId),
+    refetchInterval: (query) => {
+      const status = query.state.data?.status
+      return status && ['completed', 'failed', 'cancelled'].includes(status) ? false : 500
+    },
   })
   const cancelRun = useMutation({
     mutationFn: (runId: string) => cancelConversationGraphRun(runId),
-    onSuccess: refresh,
+    onSuccess: (run) => client.setQueryData(['conversation-graph-run', run.id], run),
   })
   const resumeRun = useMutation({
     mutationFn: (runId: string) => resumeConversationGraphRun(runId),
-    onSuccess: refresh,
+    onSuccess: async (run) => {
+      client.setQueryData(['conversation-graph-run', run.id], run)
+      if (run.status === 'completed') {
+        await refresh()
+        setActiveRunId('')
+      }
+    },
+  })
+  const createRun = useMutation({
+    mutationFn: () => createConversationGraphRun(corpusId, true, false),
+    onSuccess: (run) => {
+      setActiveRunId(run.id)
+      client.setQueryData(['conversation-graph-run', run.id], run)
+      resumeRun.mutate(run.id)
+    },
   })
   const review = useMutation({
     mutationFn: ({ annotationId, decision }: {
@@ -99,6 +146,16 @@ export function ConversationGraphWorkbench({
       decision: 'confirmed' | 'disputed' | 'rejected'
     }) => reviewManualAnnotation(annotationId, decision, reviewer),
     onSuccess: refresh,
+  })
+  const createStreamingRun = useMutation({
+    mutationFn: () =>
+      createConversationGraphRun(corpusId, false, true, { mode: 'explicit_streaming' }),
+    onSuccess: (created) => {
+      setActiveRunId(created.id)
+      void refresh()
+      void client.invalidateQueries({ queryKey: ['relationship-pair', corpusId] })
+      void client.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
+    },
   })
   const createReference = useMutation({
     mutationFn: () => createConversationGraphReference(corpusId),
@@ -120,6 +177,7 @@ export function ConversationGraphWorkbench({
     return <main className="conversation-graph-empty">Загружаем граф диалога…</main>
   }
   if (graphQuery.error && !run) {
+    const activeRun = activeRunQuery.data
     return (
       <main className="conversation-graph-empty" aria-label="Граф диалога">
         <GitFork aria-hidden="true" />
@@ -128,10 +186,50 @@ export function ConversationGraphWorkbench({
           Запустите корпусный анализ. Исходные ответы, ранжированные кандидаты и
           дискурсивные связи останутся отдельными и будут привязаны к ревизиям сообщений.
         </p>
-        <button type="button" onClick={() => createRun.mutate()} disabled={createRun.isPending}>
-          <Play aria-hidden="true" /> {createRun.isPending ? 'Анализируем…' : 'Построить граф'}
-        </button>
+        <AnalysisPreflight corpusId={corpusId} runType="conversation-graph" includeEncoder />
+        {activeRun ? (
+          <section className="graph-run-card" aria-label="Прогресс графового анализа">
+            <strong>{activeRun.status}</strong>
+            <span>{Math.round(activeRun.progress * 100)}%</span>
+            <button
+              type="button"
+              onClick={() => resumeRun.mutate(activeRun.id)}
+              disabled={activeRun.status === 'completed' || resumeRun.isPending}
+            >
+              <RotateCcw /> Продолжить
+            </button>
+            <button
+              type="button"
+              onClick={() => cancelRun.mutate(activeRun.id)}
+              disabled={['completed', 'cancelled', 'failed'].includes(activeRun.status)}
+            >
+              <PauseCircle /> Остановить
+            </button>
+          </section>
+        ) : null}
+        <div className="date-slice-actions">
+          <button
+            type="button"
+            onClick={() => createRun.mutate()}
+            disabled={createRun.isPending || createStreamingRun.isPending || Boolean(activeRunId)}
+          >
+            <Play aria-hidden="true" /> {createRun.isPending ? 'Анализируем…' : 'Построить граф'}
+          </button>
+          <button
+            type="button"
+            className="secondary-btn"
+            onClick={() => createStreamingRun.mutate()}
+            disabled={createRun.isPending || createStreamingRun.isPending || Boolean(activeRunId)}
+          >
+            <Play aria-hidden="true" />{' '}
+            {createStreamingRun.isPending
+              ? 'Потоковый расчёт…'
+              : 'Быстрый потоковый проход по явным ответам (100k+)'}
+          </button>
+        </div>
         {createRun.error ? <strong className="annotation-error">{String(createRun.error)}</strong> : null}
+        {resumeRun.error ? <strong className="annotation-error">{String(resumeRun.error)}</strong> : null}
+        {cancelRun.error ? <strong className="annotation-error">{String(cancelRun.error)}</strong> : null}
       </main>
     )
   }
@@ -204,6 +302,9 @@ export function ConversationGraphWorkbench({
               message={messages.get(edge.target_message_id)} role="цель"
               onOpen={() => onOpenEvidence(edge.target_message_id)}
             />
+            {edge.measurement_uncertainty ? <small>
+              uncertainty {edge.measurement_uncertainty.validity_state} · probability unavailable · sampling unavailable
+            </small> : null}
           </article>
         )) : <p className="graph-empty-row">В этой выборке нет исходных reply-связей.</p>}
       </section>
@@ -227,11 +328,18 @@ export function ConversationGraphWorkbench({
                 {edge.proposal_eligible ? 'relation candidate' : 'ranking only'}
               </i>
               <small>{edge.eligibility_reasons.join(' · ')}</small>
+              {edge.measurement_uncertainty ? <small>
+                uncertainty {edge.measurement_uncertainty.validity_state}
+                {' · '}endpoint {edge.measurement_uncertainty.endpoint_state}
+                {' · '}probability {String(edge.probability_status?.status ?? 'unavailable')}
+                {' · '}sampling {String(edge.sampling_eligibility?.status ?? 'unavailable')}
+              </small> : null}
             </div>
             <MessageExcerpt
               message={messages.get(edge.target_message_id)} role="кандидат"
               onOpen={() => onOpenEvidence(edge.target_message_id)}
             />
+            <CandidateFeatures edge={edge} />
             {reviewButtons(edge)}
           </article>
         ))}
@@ -273,12 +381,17 @@ export function ConversationGraphWorkbench({
           </div>
         ) : evaluationQuery.data ? (
           <div className="graph-evaluation-grid">
-            <div><span>Candidate recall</span><strong>{evaluationQuery.data.reply_ranking['lexical-cosine-ru@0.1.0']?.candidate_recall?.toFixed(3) ?? '—'}</strong></div>
+            <div><span>Reference split</span><strong>{evaluationQuery.data.reference_population.split}</strong></div>
+            <div><span>Candidate recall</span><strong>{evaluationQuery.data.candidate_generation.recall?.toFixed(3) ?? '—'}</strong></div>
+            <div><span>Candidate precision</span><strong>{evaluationQuery.data.candidate_generation.precision?.toFixed(3) ?? '—'}</strong></div>
             <div><span>MRR</span><strong>{evaluationQuery.data.reply_ranking['lexical-cosine-ru@0.1.0']?.mean_reciprocal_rank?.toFixed(3) ?? '—'}</strong></div>
+            <div><span>Out-of-window misses</span><strong>{evaluationQuery.data.candidate_generation.out_of_window_native_misses ?? '—'}</strong></div>
             <div><span>Discourse precision</span><strong>{evaluationQuery.data.discourse.precision?.toFixed(3) ?? '—'}</strong></div>
             <div><span>Discourse recall</span><strong>{evaluationQuery.data.discourse.recall?.toFixed(3) ?? '—'}</strong></div>
             <div><span>Discourse F1</span><strong>{evaluationQuery.data.discourse.f1?.toFixed(3) ?? '—'}</strong></div>
             <div><span>Calibration</span><strong>{evaluationQuery.data.calibration.reason}</strong></div>
+            <div><span>Candidate policy</span><strong>{String(evaluationQuery.data.candidate_policy?.version ?? 'legacy')}</strong></div>
+            <div><span>Feature policy</span><strong>{String(evaluationQuery.data.candidate_feature_policy?.version ?? 'legacy')}</strong></div>
           </div>
         ) : <div className="graph-evaluation-empty"><p>Evaluation недоступна: {String(evaluationQuery.error ?? 'загрузка')}</p></div>}
       </section>

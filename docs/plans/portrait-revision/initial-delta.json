@@ -1,0 +1,157 @@
+{
+  "schema_version": 1,
+  "base_sha256": "2c6e7bf680a7f947688621869e9bc81d8680d7bb9e89431e23dbc13fcb483113",
+  "changes": [
+    {
+      "feedback_id": "F1",
+      "operation": "ADD",
+      "requirement_ids": [
+        "R1"
+      ],
+      "payload_source": "User request for expanded vision, current checkpoint and improved plan. Proposed additional procedure only.",
+      "allowed_sections": [
+        [
+          "Hetaira development plan",
+          "Resume the interrupted search"
+        ]
+      ],
+      "required_literals": [
+        "A page is a retrieval result"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Recover and bound the actual draft",
+      "depends_on": [
+        "P0.1"
+      ]
+    },
+    {
+      "feedback_id": "F2",
+      "operation": "ADD",
+      "requirement_ids": [
+        "R2"
+      ],
+      "payload_source": "User request for expanded vision, current checkpoint and improved plan. Proposed additional procedure only.",
+      "allowed_sections": [
+        [
+          "Hetaira development plan",
+          "Read and revise one finding"
+        ]
+      ],
+      "required_literals": [
+        "Exercise concurrent review"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Preserve scope from result to every placement",
+      "depends_on": [
+        "P0.2",
+        "P0.5",
+        "P1.1",
+        "P1.2",
+        "P1.5"
+      ]
+    },
+    {
+      "feedback_id": "F3",
+      "operation": "ADD",
+      "requirement_ids": [
+        "R3"
+      ],
+      "payload_source": "User request for expanded vision, current checkpoint and improved plan. Proposed additional procedure only.",
+      "allowed_sections": [
+        [
+          "Hetaira development plan",
+          "Choose cases that can surprise and fail"
+        ]
+      ],
+      "required_literals": [
+        "Record the original expectation"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Protect against curated success and hidden voices",
+      "depends_on": [
+        "P0.3",
+        "P1.5"
+      ]
+    },
+    {
+      "feedback_id": "F4",
+      "operation": "ADD",
+      "requirement_ids": [
+        "R4"
+      ],
+      "payload_source": "User request for expanded vision, current checkpoint and improved plan. Proposed additional procedure only.",
+      "allowed_sections": [
+        [
+          "Hetaira development plan",
+          "Separate participation from change"
+        ]
+      ],
+      "required_literals": [
+        "Use a reversal fixture"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve group and within-person contrasts",
+      "depends_on": [
+        "P1.1",
+        "P1.2",
+        "P1.3"
+      ]
+    },
+    {
+      "feedback_id": "F5",
+      "operation": "ADD",
+      "requirement_ids": [
+        "R5"
+      ],
+      "payload_source": "User request for expanded vision, current checkpoint and improved plan. Proposed additional procedure only.",
+      "allowed_sections": [
+        [
+          "Hetaira development plan",
+          "Follow contributions across exchanges"
+        ]
+      ],
+      "required_literals": [
+        "Test a quiet suggestion"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Distinguish credit, repair and cultural continuity",
+      "depends_on": [
+        "P0.4",
+        "P1.3",
+        "P1.4"
+      ]
+    },
+    {
+      "feedback_id": "F6",
+      "operation": "ADD",
+      "requirement_ids": [
+        "R6"
+      ],
+      "payload_source": "User request for expanded vision, current checkpoint and improved plan. Proposed additional procedure only.",
+      "allowed_sections": [
+        [
+          "Hetaira development plan",
+          "Test learning and decide what to automate"
+        ]
+      ],
+      "required_literals": [
+        "A reader should be able"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Add transfer, operational cost and falsification checks",
+      "depends_on": [
+        "M1",
+        "P1.6",
+        "P2.1",
+        "P2.2",
+        "P2.3"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,102 @@
+{
+  "counts": {
+    "active": 100,
+    "deferred": 25
+  },
+  "roles": {
+    "inherited_baseline_contract": 17,
+    "source_area": 22,
+    "scope": 1,
+    "governance": 1,
+    "guardrail": 2,
+    "implementation": 30,
+    "evaluation": 4,
+    "implemented_baseline": 22,
+    "deferred_challenger": 22,
+    "negative_control": 3,
+    "acceptance": 1
+  },
+  "core_count": 39,
+  "capability_records": 37,
+  "represented_core_count": 35,
+  "missing_direct_records": [
+    "PLAN-01",
+    "GOV-02",
+    "OBS-03",
+    "TEST-01"
+  ],
+  "missing_commits": [
+    "GOV-01-A",
+    "FIX-01-A",
+    "FIX-02-A",
+    "FIX-03-A",
+    "UI-01-A",
+    "REL-01-A",
+    "RUN-01-B1",
+    "RUN-02-B1",
+    "RUN-03-B1",
+    "RUN-04-B1",
+    "OBS-01-B1",
+    "OBS-02-B1",
+    "FIX-03-C1",
+    "FIX-04-C1",
+    "STAT-01-C1",
+    "STAT-02-C1",
+    "STAT-03-C1",
+    "OPS-01-D1",
+    "NLP-01-FEATURES-D1",
+    "NLP-03-LANGUAGE-D1",
+    "SEM-01-D1",
+    "DOM-01-D1",
+    "DOM-02-D1",
+    "DOM-03-D1",
+    "DOM-04-D1",
+    "REF-01-D1",
+    "REF-01-D2",
+    "REF-02-D1",
+    "REF-03-D1",
+    "REF-04-D1",
+    "REF-05-D1",
+    "LAB-01-D1",
+    "LAB-02-D1",
+    "LAB-03-D1",
+    "LAB-04-D1",
+    "LAB-05-D1"
+  ],
+  "missing_audits": [
+    "AUD-33",
+    "AUD-37"
+  ],
+  "lifecycle_counts": {
+    "implementation_state": {
+      "IMPLEMENTED": 37
+    },
+    "method_role": {
+      "BASELINE": 11,
+      "CHALLENGER": 1,
+      "PRODUCTION": 25
+    },
+    "evaluation_state": {
+      "REFERENCE_EVALUATED": 5,
+      "UNEVALUATED": 32
+    },
+    "promotion_state": {
+      "PROVISIONAL": 37
+    },
+    "contract_state": {
+      "CONTRACT_DEFINED": 37
+    },
+    "disposition": {
+      "active": 37
+    }
+  },
+  "tranches": {
+    "A": 6,
+    "B": 6,
+    "C": 5,
+    "D": 20
+  },
+  "unresolvable_dependencies": [],
+  "runtime_deferred_count": 0,
+  "inherited_diff_sha256": "fbaad15b039fe6179eb8e09108f1c111d02eab6bb4fd55c147acd56019638ba4"
+}

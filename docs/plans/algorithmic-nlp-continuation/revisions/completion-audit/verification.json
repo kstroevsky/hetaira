@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "status": "VERIFIED_PROPOSAL_PENDING_ACCEPTANCE",
+  "implementation_completion_claimed": false,
+  "scientific_promotion_claimed": false,
+  "base_sha256": "05df592257be09b4b027c7e05b390ee271598fadf5028ccddb887ff64e089a96",
+  "candidate_sha256": "1efdfb10277e1421be446e10a5fac07dccedc4a27e4a452454959d68afb3c9e3",
+  "source_ledger_sha256": "82f2b36bfd94af88afdd29ba411184cbd2a2b91ef2aff821c2eeb1cd6c078a83",
+  "base_ledger_sha256": "14f52ac581aae3d15ee8b8702291989a78f550db3b181c1c29bcc1a080869538",
+  "target_ledger_sha256": "58ee18df998d05f6889bc8e39fb3806db2a965b6634e1dd2f884542a6296e6d3",
+  "delta_sha256": "91f263738c136e88769d791cba432e30c456e15edeeb830c799c42bd3d8f63c0",
+  "repair_delta_sha256": "75ae420c0872707f5cf331041096768c86605f4b7a6469bae9308dec816a082d",
+  "delta_ids": [
+    "CLOSE-STATUS",
+    "CLOSE-00",
+    "CLOSE-01",
+    "CLOSE-02",
+    "CLOSE-03",
+    "CLOSE-04",
+    "CLOSE-05",
+    "CLOSE-06",
+    "CLOSE-07",
+    "CLOSE-08",
+    "CLOSE-09",
+    "FWD-01"
+  ],
+  "unchanged_original_records": 124,
+  "amended_original_records": [
+    "BASE-00-00"
+  ],
+  "added_records": [
+    "CLOSE-00",
+    "CLOSE-01",
+    "CLOSE-02",
+    "CLOSE-03",
+    "CLOSE-04",
+    "CLOSE-05",
+    "CLOSE-06",
+    "CLOSE-07",
+    "CLOSE-08",
+    "CLOSE-09"
+  ],
+  "removed_records": [],
+  "counts": {
+    "active": 110,
+    "deferred": 25,
+    "superseded": 0
+  },
+  "changed_sections": [
+    "Algorithmic and statistical NLP roadmap",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-01 \u2014 Reconcile the canonical completion projection",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-02 \u2014 Complete explicit build selectors and execution replay",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-03 \u2014 Close domain source and identity scope boundaries",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-04 \u2014 Make append-only review judgments safe for summaries",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-05 \u2014 Freeze the state actually consumed by an analysis",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-06 \u2014 Finish availability through domain and control dependencies",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-07 \u2014 Complete the connected operator workbench",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-08 \u2014 Publish current tranche and release acceptance evidence",
+    "Algorithmic and statistical NLP roadmap / Completion audit and remaining delivery steps / CLOSE-09 \u2014 Record scientific readiness without expanding scope"
+  ],
+  "unexpected_changes": 0,
+  "checks": {
+    "mechanical": "PASS",
+    "semantic_delta": "PASS",
+    "semantic_preservation": "PASS",
+    "semantic_negative_control": "PASS",
+    "semantic_cross_interface": "PASS",
+    "semantic_standalone": "PASS",
+    "independent": "PASS_WITH_LIMITS"
+  },
+  "independent_verification_sha256": "55fa76ee13c6a2986d0451661db16934d5cff866ccb6b173cf77543f1141f938",
+  "repair_cycles": {
+    "FWD-01": 1
+  },
+  "source_changes": "inherited four-file patch unchanged byte for byte; no production/test fixes added",
+  "application_evidence": "fresh-checks.json",
+  "limits": [
+    "This is a bounded plan-preservation and semantic forward verification, not an exhaustive repository audit or implementation certification.",
+    "No full backend/frontend suite, migration, browser end-to-end, PostgreSQL, current million-message/recovery/operator/local-model gate or scientific annotation/evaluation was rerun.",
+    "Existing fresh-check and independent domain reproductions remain scoped historical/supplied execution evidence; matching source hashes do not prove all behaviors.",
+    "Goal and other closure implementation remains outstanding; passing this review resolves the plan omission only.",
+    "The complete candidate is still a proposal pending user acceptance; accepting FWD-01 did not accept the entire completion plan."
+  ]
+}

@@ -3,9 +3,28 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><text y='.9em' font-size='90'>⚗️</text></svg>" />
-    <meta name="theme-color" content="#061f3b" />
-    <title>Prometheus · Аналитическая обсерватория</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 26'><path d='M4 5v16M10 5v16M16 5v16' stroke='%2315232b' stroke-width='2.6' stroke-linecap='round'/><path d='M4 13h12' stroke='%230a6a72' stroke-width='2.6'/><path d='M22 5v16' stroke='%23586771' stroke-width='2.6' stroke-linecap='round' stroke-dasharray='2.2 4.2'/></svg>"
+    />
+    <meta name="theme-color" content="#0a6a72" />
+    <title>Hetaira · Аналитическая обсерватория</title>
+    <script>
+      ;(function () {
+        try {
+          var saved = localStorage.getItem('hetaira.theme')
+          var theme =
+            saved === 'dark' || saved === 'light'
+              ? saved
+              : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+                ? 'dark'
+                : 'light'
+          document.documentElement.dataset.theme = theme
+        } catch (e) {
+          document.documentElement.dataset.theme = 'light'
+        }
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

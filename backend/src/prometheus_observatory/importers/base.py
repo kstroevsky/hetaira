@@ -43,12 +43,50 @@ class NormalizedConversation:
 
 
 @dataclass(slots=True)
+class ObservationBoundaryMetadata:
+    export_cutoff_at: datetime | None = None
+    export_cutoff_basis: str | None = None
+    export_cutoff_trustworthy: bool = False
+    starts_mid_conversation: bool | None = None
+    starts_mid_conversation_basis: str | None = None
+    starts_mid_conversation_trustworthy: bool = False
+    end_at_cutoff: bool | None = None
+    end_at_cutoff_basis: str | None = None
+    end_at_cutoff_trustworthy: bool = False
+
+
+@dataclass(slots=True)
+class MembershipEventMetadata:
+    participant_external_id: str
+    action: str
+    occurred_at: datetime
+    source_order: int
+    source_external_id: str | None = None
+
+
+@dataclass(slots=True)
+class MembershipHistoryMetadata:
+    complete_and_trustworthy: bool = False
+    basis: str | None = None
+    coverage_start_at: datetime | None = None
+    coverage_end_at: datetime | None = None
+    initial_member_external_ids: list[str] = field(default_factory=list)
+    events: list[MembershipEventMetadata] = field(default_factory=list)
+
+
+@dataclass(slots=True)
 class ConversationMetadata:
     external_id: str
     title: str
     platform: str
     source_namespace: str
     warnings: list[str] = field(default_factory=list)
+    observation_boundary: ObservationBoundaryMetadata = field(
+        default_factory=ObservationBoundaryMetadata
+    )
+    membership_history: MembershipHistoryMetadata = field(
+        default_factory=MembershipHistoryMetadata
+    )
 
 
 class ConversationParser(Protocol):

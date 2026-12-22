@@ -4,6 +4,7 @@ import hashlib
 import itertools
 import json
 import math
+import random
 import re
 from collections import Counter
 from datetime import UTC, datetime
@@ -21,7 +22,11 @@ from sklearn.preprocessing import Normalizer
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, aliased
 
+from .analysis_resources import AnalysisResourceService
+from .availability import retrospective_fit_scope, snapshot_availability, utc
 from .config import get_settings
+from .execution_provenance import DEFAULT_COMPATIBILITY_FIELDS, ExecutionProvenanceService
+from .hypothesis_families import discovery_only_family
 from .models import (
     AnalysisRun,
     AnalysisTask,
@@ -46,8 +51,14 @@ from .models import (
     new_id,
 )
 from .ontology import CausalStatus, EpistemicLevel, RunStatus
+from .selectors import resolve_corpus_snapshot, select_analytical_artifact
+from .validity import provisional_validity_report
 
-ANALYSIS_VERSION = "observatory-overview@1.4.2"
+ANALYSIS_VERSION = "observatory-overview@1.7.0"
+MAX_LEXICAL_VOCAB_TRACKED = 50_000
+MAX_LATENCY_RESERVOIR = 20_000
+MAX_SEMANTIC_WINDOWS = 1_500
+MAX_LEMMA_CACHE = 50_000
 WORD_PATTERN = re.compile(r"[а-яё]{4,}", re.IGNORECASE)
 RUSSIAN_STOPWORDS = {
     "более",
@@ -183,25 +194,96 @@ class ObservatoryBuilder:
         self._morph: pymorphy3.MorphAnalyzer | None = None
         self._lemma_cache: dict[str, str] = {}
 
-    def build(self, corpus_id: str, *, force: bool = False) -> AnalyticalArtifact:
-        corpus = self.session.get(Corpus, corpus_id)
-        if corpus is None:
-            raise LookupError("corpus not found")
-        snapshot = self.session.scalar(
-            select(CorpusSnapshot)
-            .where(CorpusSnapshot.corpus_id == corpus.id)
-            .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+    def build(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        force: bool = False,
+    ) -> AnalyticalArtifact:
+        corpus, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
+        source_availability = snapshot_availability(self.session, snapshot.id)
+        family_population = {
+            "snapshot_id": snapshot.id,
+            "snapshot_manifest_hash": snapshot.manifest_hash,
+        }
+        activity_change_family = discovery_only_family(
+            family_key="observatory-activity-change-inference@1",
+            population={
+                **family_population,
+                "unit": "calendar_month",
+                "series": "monthly_message_count",
+                "descriptive_selector": "robust_log_month_delta_mad_score_gte_2_top_6",
+            },
+            selection_rule=(
+                "no inferential activity-change hypotheses are predeclared; displayed months are "
+                "selected after thresholding and ranking observed robust change scores"
+            ),
+            blocked_by="search_aware_no_change_null_not_implemented_until_LAB-04",
         )
-        if snapshot is None:
-            raise ValueError("corpus has no snapshot")
+        semantic_term_family = discovery_only_family(
+            family_key="observatory-semantic-theme-term-inference@1",
+            population={
+                **family_population,
+                "unit": "semantic_theme_cluster",
+                "representation": "pymorphy3_tfidf_svd_kmeans_episode_window_v2",
+                "descriptive_selector": "top_10_positive_cluster_distinctiveness_terms",
+            },
+            selection_rule=(
+                "no inferential semantic-term hypotheses are predeclared; theme labels and terms "
+                "are selected after fitting clusters and ranking observed distinctiveness"
+            ),
+            blocked_by=(
+                "outcome_dependent_theme_term_ranking_requires_registered_evaluation_family_or_"
+                "selection_aware_null"
+            ),
+        )
+        semantic_change_family = discovery_only_family(
+            family_key="observatory-semantic-theme-change-inference@1",
+            population={
+                **family_population,
+                "unit": "semantic_theme_month",
+                "representation": "pymorphy3_tfidf_svd_kmeans_episode_window_v2",
+                "series": "monthly_theme_message_share",
+                "descriptive_selector": "robust_log_share_delta_ranked_change_events",
+            },
+            selection_rule=(
+                "no inferential theme-change hypotheses are predeclared; themes, candidate months, "
+                "and displayed events are selected from the observed corpus"
+            ),
+            blocked_by="search_aware_theme_change_null_not_implemented_until_LAB-04",
+        )
         fingerprint = hashlib.sha256(
-            f"{snapshot.manifest_hash}:{ANALYSIS_VERSION}".encode()
+            json.dumps(
+                {
+                    "snapshot_manifest_hash": snapshot.manifest_hash,
+                    "analysis_version": ANALYSIS_VERSION,
+                    "activity_change_hypothesis_family_id": activity_change_family.id,
+                    "semantic_term_hypothesis_family_id": semantic_term_family.id,
+                    "semantic_change_hypothesis_family_id": semantic_change_family.id,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
         ).hexdigest()
         existing = self.session.scalar(
             select(AnalyticalArtifact).where(AnalyticalArtifact.fingerprint == fingerprint)
         )
         if existing is not None and not force:
             return existing
+        resource_preflight = AnalysisResourceService(self.session).require_allowed(
+            snapshot, "observatory-overview"
+        )
+        compatibility_policy = {
+            "version": "observatory-overview-compatibility@1",
+            "required_equal_fields": list(DEFAULT_COMPATIBILITY_FIELDS),
+            "allowed_difference_fields": [],
+            "numerical_tolerances": {
+                "message_count": {"absolute": 0.0},
+                "participant_count": {"absolute": 0.0},
+                "reply_edge_count": {"absolute": 0.0},
+            },
+        }
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot.id,
@@ -210,8 +292,18 @@ class ObservatoryBuilder:
             progress=0,
             configuration={
                 "analysis_version": ANALYSIS_VERSION,
+                "fingerprint": fingerprint,
                 "snapshot_manifest_hash": snapshot.manifest_hash,
                 "language": corpus.language,
+                "activity_change_hypothesis_family": activity_change_family.model_dump(mode="json"),
+                "semantic_term_hypothesis_family": semantic_term_family.model_dump(mode="json"),
+                "semantic_change_hypothesis_family": semantic_change_family.model_dump(mode="json"),
+                "deterministic_expected": True,
+                "determinism_notes": (
+                    "fixed-seed SVD/KMeans overview dimensions and deterministic graph metrics"
+                ),
+                "environment_compatibility_policy": compatibility_policy,
+                "resource_preflight": resource_preflight,
             },
             started_at=datetime.now(UTC),
         )
@@ -237,6 +329,54 @@ class ObservatoryBuilder:
         )
         try:
             payloads, evidence = self._compute(corpus, snapshot, task)
+            payloads["temporal"].update(
+                {
+                    "hypothesis_family": activity_change_family.model_dump(mode="json"),
+                    "inference_status": "unavailable",
+                    "inference_reason": (
+                        "search_aware_no_change_null_not_implemented_until_LAB-04"
+                    ),
+                    "descriptive_only": True,
+                }
+            )
+            semantic_payload = payloads["semantic_themes"]
+            semantic_payload.update(
+                {
+                    "term_hypothesis_family": semantic_term_family.model_dump(mode="json"),
+                    "term_inference_status": "unavailable",
+                    "term_inference_reason": (
+                        "outcome_dependent_theme_term_ranking_requires_registered_evaluation_"
+                        "family_or_selection_aware_null"
+                    ),
+                    "change_hypothesis_family": semantic_change_family.model_dump(mode="json"),
+                    "change_inference_status": "unavailable",
+                    "change_inference_reason": (
+                        "search_aware_theme_change_null_not_implemented_until_LAB-04"
+                    ),
+                    "descriptive_only": True,
+                }
+            )
+            computed_at = datetime.now(UTC)
+            fitted_scope = retrospective_fit_scope(
+                source_availability,
+                computed_at=computed_at,
+            )
+            aggregate_scope = retrospective_fit_scope(
+                source_availability,
+                computed_at=computed_at,
+                fit_applicable=False,
+            )
+            fitted_dimensions = {"network", "roles", "lexical_evolution", "semantic_themes"}
+            for dimension, payload in payloads.items():
+                if isinstance(payload, dict):
+                    payload["temporal_scope"] = (
+                        fitted_scope if dimension in fitted_dimensions else aggregate_scope
+                    )
+            run.configuration = {
+                **run.configuration,
+                "temporal_scope": aggregate_scope,
+                "snapshot_fit_temporal_scope": fitted_scope,
+            }
             results = self._persist_measurements(corpus, snapshot, run, payloads)
             findings = self._persist_findings(corpus, snapshot, run, results, payloads, evidence)
             artifact_payload = {
@@ -254,6 +394,8 @@ class ObservatoryBuilder:
                     "message_count": snapshot.message_count,
                     "created_at": snapshot.created_at.isoformat(),
                 },
+                "temporal_scope": aggregate_scope,
+                "snapshot_fit_temporal_scope": fitted_scope,
                 "dimensions": payloads,
                 "findings": findings,
                 "measurement_result_ids": {
@@ -278,6 +420,13 @@ class ObservatoryBuilder:
                 fingerprint=fingerprint if not force else hashlib.sha256(encoded).hexdigest(),
                 content_hash=hashlib.sha256(encoded).hexdigest(),
                 payload=artifact_payload,
+                validity_report=provisional_validity_report(
+                    run_id=run.id,
+                    execution_status="completed",
+                    unavailable_reasons=[
+                        "observatory_artifact_not_independently_validated"
+                    ],
+                ),
             )
             self.session.add(artifact)
             self.session.flush()
@@ -299,6 +448,15 @@ class ObservatoryBuilder:
             run.status = RunStatus.COMPLETED
             run.progress = 1
             run.completed_at = datetime.now(UTC)
+            ExecutionProvenanceService(self.session).record_completed_run_output(
+                run,
+                logical_specification_hash=fingerprint,
+                canonical_output={
+                    key: value
+                    for key, value in artifact_payload.items()
+                    if key not in {"findings", "measurement_result_ids"}
+                },
+            )
             self.session.commit()
             return artifact
         except Exception as error:
@@ -311,18 +469,94 @@ class ObservatoryBuilder:
                 self.session.commit()
             raise
 
-    def latest(self, corpus_id: str) -> AnalyticalArtifact | None:
-        return self.session.scalar(
-            select(AnalyticalArtifact)
-            .where(
-                AnalyticalArtifact.corpus_id == corpus_id,
-                AnalyticalArtifact.artifact_type == "observatory-overview",
-            )
-            .order_by(AnalyticalArtifact.created_at.desc())
+    def replay_compute(self, run: AnalysisRun) -> dict[str, Any]:
+        snapshot = self.session.get(CorpusSnapshot, run.snapshot_id)
+        if snapshot is None:
+            raise LookupError("corpus snapshot not found")
+        corpus = self.session.get(Corpus, snapshot.corpus_id)
+        if corpus is None:
+            raise LookupError("corpus not found")
+        source_availability = snapshot_availability(self.session, snapshot.id)
+        payloads, _evidence = self._compute(corpus, snapshot, None)
+        activity_family = run.configuration.get("activity_change_hypothesis_family")
+        semantic_term_family = run.configuration.get("semantic_term_hypothesis_family")
+        semantic_change_family = run.configuration.get("semantic_change_hypothesis_family")
+        payloads["temporal"].update(
+            {
+                "hypothesis_family": activity_family,
+                "inference_status": "unavailable",
+                "inference_reason": "search_aware_no_change_null_not_implemented_until_LAB-04",
+                "descriptive_only": True,
+            }
+        )
+        payloads["semantic_themes"].update(
+            {
+                "term_hypothesis_family": semantic_term_family,
+                "term_inference_status": "unavailable",
+                "term_inference_reason": (
+                    "outcome_dependent_theme_term_ranking_requires_registered_evaluation_"
+                    "family_or_selection_aware_null"
+                ),
+                "change_hypothesis_family": semantic_change_family,
+                "change_inference_status": "unavailable",
+                "change_inference_reason": (
+                    "search_aware_theme_change_null_not_implemented_until_LAB-04"
+                ),
+                "descriptive_only": True,
+            }
+        )
+        computed_at = datetime.now(UTC)
+        fitted_scope = retrospective_fit_scope(source_availability, computed_at=computed_at)
+        aggregate_scope = retrospective_fit_scope(
+            source_availability, computed_at=computed_at, fit_applicable=False
+        )
+        fitted_dimensions = {"network", "roles", "lexical_evolution", "semantic_themes"}
+        for dimension, payload in payloads.items():
+            if isinstance(payload, dict):
+                payload["temporal_scope"] = (
+                    fitted_scope if dimension in fitted_dimensions else aggregate_scope
+                )
+        return {
+            "schema": "hetaira.observatory-overview.v1",
+            "analysis_version": ANALYSIS_VERSION,
+            "corpus": {
+                "id": corpus.id,
+                "name": corpus.name,
+                "language": corpus.language,
+                "privacy_policy": corpus.privacy_policy,
+            },
+            "snapshot": {
+                "id": snapshot.id,
+                "manifest_hash": snapshot.manifest_hash,
+                "message_count": snapshot.message_count,
+                "created_at": snapshot.created_at.isoformat(),
+            },
+            "temporal_scope": aggregate_scope,
+            "snapshot_fit_temporal_scope": fitted_scope,
+            "dimensions": payloads,
+            "epistemic_status": "descriptive_provisional",
+            "generated_at": datetime.now(UTC).isoformat(),
+        }
+
+    def latest(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        artifact_id: str | None = None,
+        run_id: str | None = None,
+    ) -> AnalyticalArtifact | None:
+        return select_analytical_artifact(
+            self.session,
+            corpus_id=corpus_id,
+            artifact_type="observatory-overview",
+            snapshot_id=snapshot_id,
+            artifact_id=artifact_id,
+            run_id=run_id,
         )
 
     def _compute(
-        self, corpus: Corpus, snapshot: CorpusSnapshot, task: AnalysisTask
+        self, corpus: Corpus, snapshot: CorpusSnapshot, task: AnalysisTask | None
     ) -> tuple[dict[str, Any], dict[str, str]]:
         first_at, last_at = self.session.execute(
             select(func.min(Message.sent_at), func.max(Message.sent_at))
@@ -348,14 +582,16 @@ class ObservatoryBuilder:
                 Message.sent_at,
                 Message.message_type,
                 Message.reply_to_external_id,
-                Message.raw_metadata,
+                Message.raw_metadata["sender_identity_basis"].as_string().label(
+                    "sender_identity_basis"
+                ),
                 MessageRevision.text,
             )
             .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
             .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
             .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
             .order_by(Message.sent_at, Message.id)
-            .execution_options(yield_per=1000)
+            .execution_options(stream_results=True, yield_per=1000)
         )
         for row in self.session.execute(statement):
             message_count += 1
@@ -365,7 +601,7 @@ class ObservatoryBuilder:
             unresolved_sender_messages += int(
                 row.message_type == "message"
                 and row.sender_id is None
-                and (row.raw_metadata or {}).get("sender_identity_basis") == "unresolved_sender_run"
+                and row.sender_identity_basis == "unresolved_sender_run"
             )
             reply_marked += int(row.reply_to_external_id is not None)
             empty_messages += int(not row.text.strip())
@@ -375,10 +611,24 @@ class ObservatoryBuilder:
                 participant_characters[row.sender_id] += len(row.text)
                 participant_questions[row.sender_id] += int("?" in row.text)
                 participant_sample.setdefault(row.sender_id, row.id)
-            unique_tokens = set(tokens(row.text))
+            unique_tokens = sorted(set(tokens(row.text)))
             token_documents.update(unique_tokens)
-        task.progress = 0.25
-        task.checkpoint = {"stage": "source_and_lexical_counts", "messages": message_count}
+            if len(token_documents) > MAX_LEXICAL_VOCAB_TRACKED:
+                singletons = [term for term, cnt in token_documents.items() if cnt <= 1]
+                for term in singletons:
+                    del token_documents[term]
+                if len(token_documents) > MAX_LEXICAL_VOCAB_TRACKED:
+                    keep = dict(
+                        sorted(
+                            token_documents.items(),
+                            key=lambda item: (-item[1], item[0]),
+                        )[: MAX_LEXICAL_VOCAB_TRACKED // 2]
+                    )
+                    token_documents.clear()
+                    token_documents.update(keep)
+        if task is not None:
+            task.progress = 0.25
+            task.checkpoint = {"stage": "source_and_lexical_counts", "messages": message_count}
         self.session.flush()
 
         participant_names = {
@@ -394,6 +644,8 @@ class ObservatoryBuilder:
         reply_sent: Counter[str] = Counter()
         reply_received: Counter[str] = Counter()
         reply_latencies: list[float] = []
+        valid_latency_seen = 0
+        latency_rng = random.Random(42)
         response_count = 0
         reply_statement = (
             select(
@@ -412,7 +664,8 @@ class ObservatoryBuilder:
                 ResponseRelation.explicit.is_(True),
                 ResponseRelation.relation_type == "REPLIES_TO",
             )
-            .execution_options(yield_per=1000)
+            .order_by(Message.sent_at, Message.id, ResponseRelation.id)
+            .execution_options(stream_results=True, yield_per=1000)
         )
         for row in self.session.execute(reply_statement):
             response_count += 1
@@ -422,9 +675,16 @@ class ObservatoryBuilder:
                 reply_received[row.target_sender] += 1
             latency = (row.source_at - row.target_at).total_seconds() / 60
             if 0 <= latency <= 60 * 24 * 30:
-                reply_latencies.append(latency)
-        task.progress = 0.45
-        task.checkpoint = {"stage": "reply_network", "responses": response_count}
+                valid_latency_seen += 1
+                if len(reply_latencies) < MAX_LATENCY_RESERVOIR:
+                    reply_latencies.append(latency)
+                else:
+                    slot = latency_rng.randrange(valid_latency_seen)
+                    if slot < MAX_LATENCY_RESERVOIR:
+                        reply_latencies[slot] = latency
+        if task is not None:
+            task.progress = 0.45
+            task.checkpoint = {"stage": "reply_network", "responses": response_count}
         self.session.flush()
 
         temporal = self._temporal(monthly)
@@ -446,48 +706,82 @@ class ObservatoryBuilder:
             min(count, directed.get((target, source), 0))
             for (source, target), count in directed.items()
         )
+        missing_reply_targets = max(reply_marked - response_count, 0)
+        directed_total = sum(directed.values())
+        unreciprocated_resolved = max(directed_total - reciprocity_numerator, 0)
+        reciprocity_denom = directed_total + missing_reply_targets
+        reciprocity_lower = (
+            reciprocity_numerator / reciprocity_denom if reciprocity_denom else 0.0
+        )
+        reciprocity_upper = (
+            min(
+                1.0,
+                (
+                    reciprocity_numerator
+                    + missing_reply_targets
+                    + min(missing_reply_targets, unreciprocated_resolved)
+                )
+                / reciprocity_denom,
+            )
+            if reciprocity_denom
+            else 0.0
+        )
         reply_structure = {
             "reply_markers": reply_marked,
             "resolved_reply_relations": response_count,
-            "missing_reply_targets": max(reply_marked - response_count, 0),
+            "missing_reply_targets": missing_reply_targets,
             "resolved_reply_rate": response_count / message_count if message_count else 0,
             "target_resolution_rate": response_count / reply_marked if reply_marked else 0,
             "weighted_dyadic_reciprocity": (
-                reciprocity_numerator / sum(directed.values()) if directed else 0
+                reciprocity_numerator / directed_total if directed_total else 0
             ),
             "median_response_minutes": percentile(reply_latencies, 0.5),
             "p90_response_minutes": percentile(reply_latencies, 0.9),
-            "valid_latency_sample": len(reply_latencies),
+            "valid_latency_sample": valid_latency_seen,
+            "reply_latency_sampling": {
+                "sampled": valid_latency_seen > len(reply_latencies),
+                "sample_size": len(reply_latencies),
+                "total_valid_latencies": valid_latency_seen,
+                "max_sample": MAX_LATENCY_RESERVOIR,
+                "seed": 42,
+            },
+            "missingness_bounds": {
+                "missing_reply_targets": missing_reply_targets,
+                "resolved_reply_rate_lower": (
+                    response_count / message_count if message_count else 0.0
+                ),
+                "resolved_reply_rate_upper": (
+                    reply_marked / message_count if message_count else 0.0
+                ),
+                "dyadic_reciprocity_lower": reciprocity_lower,
+                "dyadic_reciprocity_upper": reciprocity_upper,
+                "method": "exact_worst_best_case_manski_v1",
+                "note": (
+                    "Нижняя и верхняя границы учитывают явные ответы с отсутствующей "
+                    "целью (удалённой до экспорта) без домысливания пропущенных сообщений."
+                ),
+            },
         }
         lexical = self._lexical(
             snapshot,
             token_documents,
         )
         semantic_themes = self._semantic_themes(corpus, snapshot, temporal)
-        sessions = (
-            self.session.scalar(
-                select(func.count())
-                .select_from(ConversationSession)
-                .join(Conversation, Conversation.id == ConversationSession.conversation_id)
-                .where(Conversation.corpus_id == corpus.id)
+        sessions = self._snapshot_session_count(snapshot.id)
+        attachment_states: Counter[str] = Counter()
+        attachment_statement = (
+            select(AttachmentRef.source_metadata["included"].as_boolean())
+            .join(Message, Message.id == AttachmentRef.message_id)
+            .join(
+                SnapshotMessageRevision,
+                SnapshotMessageRevision.message_id == Message.id,
             )
-            or 0
+            .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
+            .execution_options(stream_results=True, yield_per=1000)
         )
-        attachments = list(
-            self.session.scalars(
-                select(AttachmentRef.source_metadata)
-                .join(Message, Message.id == AttachmentRef.message_id)
-                .join(
-                    SnapshotMessageRevision,
-                    SnapshotMessageRevision.message_id == Message.id,
-                )
-                .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
-            )
-        )
-        attachment_states = Counter(
-            "included" if metadata.get("included", True) else "not_included"
-            for metadata in attachments
-        )
+        for included in self.session.scalars(attachment_statement):
+            key = "included" if (included is None or included) else "not_included"
+            attachment_states[key] += 1
         source = {
             "messages": message_count,
             "participants": len(participant_messages),
@@ -516,8 +810,9 @@ class ObservatoryBuilder:
                 "goal_progress",
             ],
         }
-        task.progress = 0.8
-        task.checkpoint = {"stage": "dimension_assembly"}
+        if task is not None:
+            task.progress = 0.8
+            task.checkpoint = {"stage": "dimension_assembly"}
         self.session.flush()
         return (
             {
@@ -542,7 +837,12 @@ class ObservatoryBuilder:
             },
             {
                 "top_participant_message": participant_sample.get(
-                    participant_messages.most_common(1)[0][0] if participant_messages else "",
+                    sorted(
+                        participant_messages.items(),
+                        key=lambda item: (-item[1], item[0]),
+                    )[0][0]
+                    if participant_messages
+                    else "",
                     "",
                 ),
                 "busiest_month_message": self._message_in_month(
@@ -580,7 +880,8 @@ class ObservatoryBuilder:
             "monthly_activity": series,
             "busiest_month": busiest,
             "change_points": sorted(
-                change_points, key=lambda item: item["robust_score"], reverse=True
+                change_points,
+                key=lambda item: (-item["robust_score"], item["month"]),
             )[:6],
             "change_method": "robust_log_month_delta_mad",
             "partial_month_warning": True,
@@ -598,7 +899,10 @@ class ObservatoryBuilder:
                 "messages": count,
                 "share": count / total if total else 0,
             }
-            for participant_id, count in counts.most_common(20)
+            for participant_id, count in sorted(
+                counts.items(),
+                key=lambda item: (-item[1], item[0]),
+            )[:20]
         ]
         return {
             "entropy_bits": entropy,
@@ -627,7 +931,9 @@ class ObservatoryBuilder:
         )
         graph = ig.Graph(directed=True)
         graph.add_vertices(participant_ids)
-        weighted_edges = [(source, target, weight) for (source, target), weight in directed.items()]
+        weighted_edges = sorted(
+            (source, target, weight) for (source, target), weight in directed.items()
+        )
         if weighted_edges:
             graph.add_edges([(source, target) for source, target, _weight in weighted_edges])
             graph.es["weight"] = [weight for _source, _target, weight in weighted_edges]
@@ -635,7 +941,11 @@ class ObservatoryBuilder:
             distances = [1 / max(weight, 1) for weight in graph.es["weight"]]
             betweenness = graph.betweenness(directed=True, weights=distances)
             undirected = graph.as_undirected(combine_edges={"weight": "sum"})
-            communities = undirected.community_multilevel(weights="weight")
+            ig.set_random_number_generator(random.Random(42))
+            try:
+                communities = undirected.community_multilevel(weights="weight")
+            finally:
+                ig.set_random_number_generator(random)
         else:
             pagerank = [0 for _participant in participant_ids]
             betweenness = [0 for _participant in participant_ids]
@@ -648,8 +958,7 @@ class ObservatoryBuilder:
         }
         top_nodes = sorted(
             participant_ids,
-            key=lambda participant_id: page_by_id[participant_id],
-            reverse=True,
+            key=lambda participant_id: (-page_by_id[participant_id], participant_id),
         )[:20]
         community_payload = []
         for community_id, members in enumerate(communities):
@@ -662,8 +971,7 @@ class ObservatoryBuilder:
                         names.get(participant_id, "Неизвестный участник")
                         for participant_id in sorted(
                             member_ids,
-                            key=lambda value: page_by_id[value],
-                            reverse=True,
+                            key=lambda value: (-page_by_id[value], value),
                         )[:8]
                     ],
                 }
@@ -672,7 +980,8 @@ class ObservatoryBuilder:
             "participants": len(participant_ids),
             "directed_dyads": len(directed),
             "interaction_communities": sorted(
-                community_payload, key=lambda item: item["size"], reverse=True
+                community_payload,
+                key=lambda item: (-item["size"], item["community_id"]),
             ),
             "top_nodes": [
                 {
@@ -730,7 +1039,13 @@ class ObservatoryBuilder:
                     "status": "provisional_behavioral_profile",
                 }
             )
-        roles.sort(key=lambda item: ("broker-like" not in item["profiles"], -item["messages"]))
+        roles.sort(
+            key=lambda item: (
+                "broker-like" not in item["profiles"],
+                -item["messages"],
+                item["participant_id"],
+            )
+        )
         return network, {"participant_profiles": roles[:30]}
 
     def _lexical(
@@ -738,7 +1053,14 @@ class ObservatoryBuilder:
         snapshot: CorpusSnapshot,
         documents: Counter[str],
     ) -> dict[str, Any]:
-        vocabulary = [term for term, count in documents.most_common(80) if count >= 5]
+        vocabulary = [
+            term
+            for term, count in sorted(
+                documents.items(),
+                key=lambda item: (-item[1], item[0]),
+            )[:80]
+            if count >= 5
+        ]
         vocabulary_set = set(vocabulary)
         cooccurrence: Counter[tuple[str, str]] = Counter()
         statement = (
@@ -748,7 +1070,7 @@ class ObservatoryBuilder:
                 SnapshotMessageRevision.revision_id == MessageRevision.id,
             )
             .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
-            .execution_options(yield_per=1000)
+            .execution_options(stream_results=True, yield_per=1000)
         )
         for value in self.session.scalars(statement):
             present = sorted(set(tokens(value)) & vocabulary_set)
@@ -757,17 +1079,21 @@ class ObservatoryBuilder:
             cooccurrence.update(itertools.combinations(present, 2))
         graph = ig.Graph()
         graph.add_vertices(vocabulary)
-        edges = [
+        edges = sorted(
             (left, right, weight) for (left, right), weight in cooccurrence.items() if weight >= 3
-        ]
+        )
         themes = []
         if edges:
             graph.add_edges([(left, right) for left, right, _weight in edges])
             graph.es["weight"] = [weight for _left, _right, weight in edges]
-            communities = graph.community_multilevel(weights="weight")
+            ig.set_random_number_generator(random.Random(42))
+            try:
+                communities = graph.community_multilevel(weights="weight")
+            finally:
+                ig.set_random_number_generator(random)
             for theme_id, members in enumerate(communities):
                 terms = [vocabulary[index] for index in members]
-                ranked = sorted(terms, key=lambda term: documents[term], reverse=True)[:8]
+                ranked = sorted(terms, key=lambda term: (-documents[term], term))[:8]
                 if len(ranked) >= 2:
                     themes.append(
                         {
@@ -778,13 +1104,42 @@ class ObservatoryBuilder:
                     )
         return {
             "method": "russian_lexical_document_frequency_and_cooccurrence_v1",
-            "themes": sorted(themes, key=lambda item: item["document_frequency"], reverse=True)[
-                :10
-            ],
+            "themes": sorted(
+                themes,
+                key=lambda item: (
+                    -item["document_frequency"],
+                    item["terms"],
+                    item["theme_id"],
+                ),
+            )[:10],
             "guardrail": (
                 "Лексические кластеры — средство навигации, а не валидированные семантические темы."
             ),
         }
+
+    def _snapshot_session_count(self, snapshot_id: str) -> int:
+        gap_seconds = self.settings.default_session_gap_hours * 3600
+        statement = (
+            select(Message.conversation_id, Message.resolved_timestamp)
+            .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
+            .where(SnapshotMessageRevision.snapshot_id == snapshot_id)
+            .order_by(Message.conversation_id, Message.resolved_timestamp, Message.id)
+            .execution_options(stream_results=True, yield_per=1000)
+        )
+        session_count = 0
+        previous_conversation: str | None = None
+        previous_timestamp: datetime | None = None
+        for conversation_id, sent_at in self.session.execute(statement):
+            current_at = utc(sent_at)
+            if (
+                conversation_id != previous_conversation
+                or previous_timestamp is None
+                or (current_at - previous_timestamp).total_seconds() > gap_seconds
+            ):
+                session_count += 1
+            previous_conversation = conversation_id
+            previous_timestamp = current_at
+        return session_count
 
     def _semantic_themes(
         self,
@@ -792,7 +1147,8 @@ class ObservatoryBuilder:
         snapshot: CorpusSnapshot,
         temporal: dict[str, Any],
     ) -> dict[str, Any]:
-        episodes: dict[str, dict[str, Any]] = {}
+        # Stream episodes ordered deterministically and bound retained windows via Algorithm-R
+        # reservoir sampling so peak RAM remains O(MAX_SEMANTIC_WINDOWS) even at 1M+ messages.
         statement = (
             select(
                 Episode.id.label("episode_id"),
@@ -818,18 +1174,34 @@ class ObservatoryBuilder:
                 Conversation.corpus_id == corpus.id,
                 Message.message_type == "message",
             )
-            .order_by(Episode.id, EpisodeMessage.ordinal)
-            .execution_options(yield_per=1000)
+            .order_by(Episode.id, EpisodeMessage.ordinal, Message.id)
+            .execution_options(stream_results=True, yield_per=1000)
         )
+        documents: list[dict[str, Any]] = []
+        structural_episode_count = 0
+        total_windows = 0
+        window_rng = random.Random(42)
+
+        def _flush_episode(ep_id: str, ep_records: list[dict[str, Any]]) -> None:
+            nonlocal structural_episode_count, total_windows
+            structural_episode_count += 1
+            for window in self._semantic_windows({ep_id: {"id": ep_id, "records": ep_records}}):
+                total_windows += 1
+                if len(documents) < MAX_SEMANTIC_WINDOWS:
+                    documents.append(window)
+                else:
+                    slot = window_rng.randrange(total_windows)
+                    if slot < MAX_SEMANTIC_WINDOWS:
+                        documents[slot] = window
+
+        current_episode_id: str | None = None
+        current_records: list[dict[str, Any]] = []
         for row in self.session.execute(statement):
-            episode = episodes.setdefault(
-                row.episode_id,
-                {
-                    "id": row.episode_id,
-                    "records": [],
-                },
-            )
-            episode["records"].append(
+            if current_episode_id is not None and row.episode_id != current_episode_id:
+                _flush_episode(current_episode_id, current_records)
+                current_records = []
+            current_episode_id = row.episode_id
+            current_records.append(
                 {
                     "message_id": row.message_id,
                     "sender_id": row.sender_id,
@@ -837,11 +1209,22 @@ class ObservatoryBuilder:
                     "text": row.text,
                 }
             )
-        documents = self._semantic_windows(episodes)
+        if current_episode_id is not None and current_records:
+            _flush_episode(current_episode_id, current_records)
+
+        if total_windows > len(documents):
+            documents.sort(key=lambda item: (item["start_at"], item["id"]))
+        window_sampling = {
+            "sampled": total_windows > len(documents),
+            "sampled_windows": len(documents),
+            "total_windows": total_windows,
+            "max_windows": MAX_SEMANTIC_WINDOWS,
+            "seed": 42,
+        }
         if not documents:
             return self._empty_semantic_themes(
                 "no non-empty episodes",
-                structural_episode_count=len(episodes),
+                structural_episode_count=structural_episode_count,
             )
         lemmatized = [self._lemmatize("\n".join(episode["texts"])) for episode in documents]
         vectorizer = TfidfVectorizer(
@@ -857,13 +1240,13 @@ class ObservatoryBuilder:
         except ValueError:
             return self._empty_semantic_themes(
                 "insufficient Russian lexical features",
-                structural_episode_count=len(episodes),
+                structural_episode_count=structural_episode_count,
                 window_count=len(documents),
             )
         if matrix.shape[1] < 2:
             return self._empty_semantic_themes(
                 "insufficient feature variance",
-                structural_episode_count=len(episodes),
+                structural_episode_count=structural_episode_count,
                 window_count=len(documents),
             )
         components = min(48, matrix.shape[0] - 1, matrix.shape[1] - 1)
@@ -952,7 +1335,10 @@ class ObservatoryBuilder:
                         "messages": count,
                         "share": count / message_total if message_total else 0,
                     }
-                    for participant_id, count in participant_counts.most_common(8)
+                    for participant_id, count in sorted(
+                        participant_counts.items(),
+                        key=lambda item: (-item[1], item[0]),
+                    )[:8]
                 ],
                 "representative_message_ids": representative_ids,
             }
@@ -968,16 +1354,19 @@ class ObservatoryBuilder:
                 }
                 for change in change_points
             )
-        themes.sort(key=lambda item: item["messages"], reverse=True)
-        all_changes.sort(key=lambda item: item["robust_score"], reverse=True)
+        themes.sort(key=lambda item: (-item["messages"], item["theme_id"]))
+        all_changes.sort(
+            key=lambda item: (-item["robust_score"], item["month"], item["theme_id"])
+        )
         separation_quality = self._separation_quality(silhouette)
         return {
             "method": "pymorphy3_tfidf_svd_kmeans_episode_window_v2",
             "status": "provisional_semantic_navigation",
             "unit": "episode_window",
-            "structural_episode_count": len(episodes),
+            "structural_episode_count": structural_episode_count,
             "window_message_limit": 40,
             "episode_count": len(documents),
+            "window_sampling": window_sampling,
             "cluster_count": len(themes),
             "silhouette": silhouette,
             "separation_quality": separation_quality,
@@ -1053,7 +1442,8 @@ class ObservatoryBuilder:
                 if self._morph is None:
                     self._morph = pymorphy3.MorphAnalyzer()
                 lemma = self._morph.parse(lowered)[0].normal_form
-                self._lemma_cache[lowered] = lemma
+                if len(self._lemma_cache) < MAX_LEMMA_CACHE:
+                    self._lemma_cache[lowered] = lemma
             if len(lemma) >= 4 and lemma not in RUSSIAN_STOPWORDS:
                 lemmas.append(lemma)
         return " ".join(lemmas)
@@ -1154,7 +1544,10 @@ class ObservatoryBuilder:
                     "persistence_months": persistence,
                 }
             )
-        return sorted(changes, key=lambda item: item["robust_score"], reverse=True)[:5]
+        return sorted(
+            changes,
+            key=lambda item: (-item["robust_score"], item["month"]),
+        )[:5]
 
     @staticmethod
     def _empty_semantic_themes(
@@ -1223,6 +1616,16 @@ class ObservatoryBuilder:
                     "run_id": run.id,
                     "analysis_version": ANALYSIS_VERSION,
                 },
+                validity_report=provisional_validity_report(
+                    run_id=run.id,
+                    execution_status="running",
+                    sample_size=(payload.get("sample_size") if isinstance(payload, dict) else None),
+                    uncertainty_available=(
+                        isinstance(payload, dict)
+                        and isinstance(payload.get("uncertainty"), dict)
+                        and payload["uncertainty"].get("status") == "available"
+                    ),
+                ),
             )
             self.session.add(result)
             results[dimension] = result

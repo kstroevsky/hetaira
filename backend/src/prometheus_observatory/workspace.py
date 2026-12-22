@@ -3,12 +3,14 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from .models import (
     AnalysisRun,
     Annotation,
+    AttachmentRef,
+    Conversation,
     Corpus,
     CorpusSnapshot,
     DerivationEdge,
@@ -26,6 +28,7 @@ from .schemas import (
     AnnotationRead,
     CorpusRead,
     EvidenceStage,
+    MessageAttachmentSummaryRead,
     MessageListItem,
     MicroscopeResponse,
     MicroscopeSection,
@@ -55,6 +58,80 @@ def sender_display_name(message: Message, participant: Participant | None) -> st
     if isinstance(source_name, str) and source_name.strip():
         return source_name
     return "Система" if message.message_type == "service" else "Неизвестный отправитель"
+
+
+def _attachment_label(
+    media_type: str | None,
+    path: str | None,
+    source_metadata: dict[str, Any] | None,
+) -> tuple[str, bool]:
+    meta = source_metadata if isinstance(source_metadata, dict) else {}
+    raw_path = (path or "").strip()
+    lower_path = raw_path.lower()
+    lower_mt = (media_type or "").lower()
+    included_flag = meta.get("included")
+    included = True
+    if (
+        included_flag is False
+        or "file not included" in lower_path
+        or meta.get("status") == "missing"
+    ):
+        included = False
+
+    if "sticker" in lower_path or "sticker" in lower_mt or meta.get("sticker_emoji"):
+        kind_label = "Стикер"
+    elif "voice" in lower_path or lower_mt.startswith("audio/"):
+        kind_label = "Голосовое / аудио"
+    elif "round_video" in lower_path or "video" in lower_path or lower_mt.startswith("video/"):
+        kind_label = "Видео"
+    elif (
+        "photo" in lower_path
+        or lower_mt.startswith("image/")
+        or ("width" in meta and "height" in meta)
+    ):
+        kind_label = "Фото"
+    elif lower_path.startswith("files/") or meta.get("title"):
+        kind_label = str(meta.get("title") or "Файл")
+    else:
+        kind_label = "Вложение"
+
+    label = kind_label if included else f"{kind_label} · файл не включён в экспорт"
+    return label, included
+
+
+def load_attachment_summaries(
+    session: Session,
+    message_ids: list[str],
+) -> dict[str, list[MessageAttachmentSummaryRead]]:
+    unique_ids = list(dict.fromkeys(mid for mid in message_ids if mid))
+    if not unique_ids:
+        return {}
+    rows = session.execute(
+        select(
+            AttachmentRef.message_id,
+            AttachmentRef.media_type,
+            AttachmentRef.path,
+            AttachmentRef.caption,
+            AttachmentRef.source_metadata,
+        ).where(AttachmentRef.message_id.in_(unique_ids))
+    ).all()
+    grouped: dict[str, list[MessageAttachmentSummaryRead]] = {}
+    seen_per_msg: dict[str, set[tuple[str, bool]]] = {}
+    for msg_id, media_type, path, caption, source_metadata in rows:
+        label, included = _attachment_label(media_type, path, source_metadata)
+        dedup = seen_per_msg.setdefault(msg_id, set())
+        if (label, included) in dedup:
+            continue
+        dedup.add((label, included))
+        grouped.setdefault(msg_id, []).append(
+            MessageAttachmentSummaryRead(
+                media_type=media_type,
+                label=label,
+                included=included,
+                caption=caption,
+            )
+        )
+    return grouped
 
 
 class WorkspaceService:
@@ -96,6 +173,9 @@ class WorkspaceService:
                 )
             }
         )
+        attachment_map = load_attachment_summaries(
+            self.session, [message.id for message, _revision, _participant in rows]
+        )
         return [
             MessageListItem(
                 id=message.id,
@@ -106,29 +186,105 @@ class WorkspaceService:
                 sent_at=message.sent_at,
                 text=revision.text,
                 reply_count=reply_counts[message.external_id],
+                attachments=attachment_map.get(message.id, []),
             )
             for message, revision, participant in rows
         ]
 
-    def microscope(self, message_id: str) -> MicroscopeResponse:
-        membership = self.session.scalar(
-            select(SnapshotMessageRevision)
-            .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotMessageRevision.snapshot_id)
-            .where(SnapshotMessageRevision.message_id == message_id)
-            .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
-        )
-        if membership is None:
-            raise LookupError("message is not present in any snapshot")
-        row = self.session.execute(
-            select(Message, MessageRevision, Participant)
-            .select_from(Message)
-            .join(MessageRevision, MessageRevision.id == membership.revision_id)
-            .outerjoin(Participant, Participant.id == Message.sender_id)
-            .where(Message.id == message_id)
-        ).one_or_none()
-        if row is None:
-            raise LookupError("message not found")
-        message, revision, participant = row
+    def microscope(
+        self,
+        message_id: str,
+        *,
+        corpus_id: str | None = None,
+        snapshot_id: str | None = None,
+        revision_id: str | None = None,
+    ) -> MicroscopeResponse:
+        if (corpus_id is None) != (snapshot_id is None):
+            raise ValueError("corpus_id and snapshot_id must be provided together")
+        if corpus_id is not None and snapshot_id is not None:
+            corpus = self.session.get(Corpus, corpus_id)
+            if corpus is None:
+                raise LookupError("corpus not found")
+            snapshot = self.session.get(CorpusSnapshot, snapshot_id)
+            if snapshot is None:
+                raise LookupError("snapshot not found")
+            if snapshot.corpus_id != corpus_id:
+                raise ValueError("snapshot does not belong to corpus")
+            membership = self.session.scalar(
+                select(SnapshotMessageRevision).where(
+                    SnapshotMessageRevision.snapshot_id == snapshot.id,
+                    SnapshotMessageRevision.message_id == message_id,
+                )
+            )
+            if membership is None:
+                raise LookupError("message is not present in the requested snapshot")
+            row = self.session.execute(
+                select(Message, MessageRevision, Participant)
+                .select_from(Message)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(MessageRevision, MessageRevision.id == membership.revision_id)
+                .outerjoin(
+                    Participant,
+                    and_(
+                        Participant.id == Message.sender_id,
+                        Participant.corpus_id == corpus_id,
+                    ),
+                )
+                .where(
+                    Message.id == message_id,
+                    Conversation.corpus_id == corpus_id,
+                    MessageRevision.message_id == Message.id,
+                )
+            ).one_or_none()
+            if row is None:
+                raise LookupError("message is not present in the requested corpus snapshot")
+            message, revision, participant = row
+            if revision_id is not None and revision.id != revision_id:
+                from .source_reader import SourceRevisionMismatchError
+
+                requested = self.session.get(MessageRevision, revision_id)
+                if requested is not None and requested.message_id == message.id:
+                    raise SourceRevisionMismatchError(
+                        f"requested revision {revision_id} does not match snapshot "
+                        f"{snapshot.id} revision {revision.id}; refusing to fall forward"
+                    )
+                raise ValueError("requested revision does not belong to message")
+        else:
+            membership = self.session.scalar(
+                select(SnapshotMessageRevision)
+                .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotMessageRevision.snapshot_id)
+                .join(Message, Message.id == SnapshotMessageRevision.message_id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+                .where(
+                    SnapshotMessageRevision.message_id == message_id,
+                    CorpusSnapshot.corpus_id == Conversation.corpus_id,
+                    MessageRevision.message_id == Message.id,
+                )
+                .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+            )
+            if membership is None:
+                raise LookupError("message is not present in any snapshot")
+            row = self.session.execute(
+                select(Message, MessageRevision, Participant)
+                .select_from(Message)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(MessageRevision, MessageRevision.id == membership.revision_id)
+                .outerjoin(
+                    Participant,
+                    and_(
+                        Participant.id == Message.sender_id,
+                        Participant.corpus_id == Conversation.corpus_id,
+                    ),
+                )
+                .where(
+                    Message.id == message_id,
+                    MessageRevision.message_id == Message.id,
+                )
+            ).one_or_none()
+            if row is None:
+                raise LookupError("message not found")
+            message, revision, participant = row
         span_ids = list(
             self.session.scalars(select(Span.id).where(Span.revision_id == revision.id))
         )
@@ -233,17 +389,26 @@ class WorkspaceService:
                     ],
                 )
             )
-        supporting, counterexamples = self._comparison_cases(membership.snapshot_id, annotations)
+        resolved_corpus_id = corpus_id
+        if resolved_corpus_id is None:
+            conv = self.session.get(Conversation, message.conversation_id)
+            resolved_corpus_id = conv.corpus_id if conv is not None else ""
+        supporting, counterexamples = self._comparison_cases(
+            resolved_corpus_id, membership.snapshot_id, annotations
+        )
+        msg_attachments = load_attachment_summaries(self.session, [message.id]).get(message.id, [])
         return MicroscopeResponse(
             message=MessageListItem(
                 id=message.id,
                 external_id=message.external_id,
-                sender_id=message.sender_id,
+                sender_id=participant.id if participant is not None else None,
                 sender_name=sender_display_name(message, participant),
                 sender_initials=initials(sender_display_name(message, participant)),
                 sent_at=message.sent_at,
                 text=revision.text,
+                attachments=msg_attachments,
             ),
+            snapshot_id=membership.snapshot_id,
             revision_id=revision.id,
             text_hash=revision.text_hash,
             sections=sections,
@@ -294,14 +459,14 @@ class WorkspaceService:
         )
 
     def _comparison_cases(
-        self, snapshot_id: str, annotations: list[Annotation]
+        self, corpus_id: str, snapshot_id: str, annotations: list[Annotation]
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         key_labels = {
             annotation.value.get("label")
             for annotation in annotations
             if annotation.kind in {"dialogue_act", "epistemic_state"}
         }
-        if not key_labels:
+        if not key_labels or not corpus_id:
             return [], []
         all_annotations = list(
             self.session.scalars(
@@ -321,7 +486,25 @@ class WorkspaceService:
             evidence = annotation.evidence[0] if annotation.evidence else None
             if not evidence:
                 continue
-            span = self.session.get(Span, evidence.get("object_id"))
+            span = self.session.scalar(
+                select(Span)
+                .join(MessageRevision, MessageRevision.id == Span.revision_id)
+                .join(Message, Message.id == MessageRevision.message_id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(
+                    SnapshotMessageRevision,
+                    and_(
+                        SnapshotMessageRevision.snapshot_id == snapshot_id,
+                        SnapshotMessageRevision.message_id == Message.id,
+                        SnapshotMessageRevision.revision_id == MessageRevision.id,
+                    ),
+                )
+                .where(
+                    Span.id == evidence.get("object_id"),
+                    Conversation.corpus_id == corpus_id,
+                    MessageRevision.message_id == Message.id,
+                )
+            )
             if not span:
                 continue
             item = {

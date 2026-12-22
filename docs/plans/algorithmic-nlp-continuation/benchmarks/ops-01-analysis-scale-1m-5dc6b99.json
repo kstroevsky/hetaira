@@ -1,0 +1,492 @@
+{
+  "schema": "hetaira.analysis-scale-gate.v1",
+  "dataset": {
+    "dataset_spec": {
+      "schema": "hetaira.analysis-scale-fixture.v1",
+      "seed": 20260927,
+      "messages": 1000000,
+      "conversations": 1,
+      "participants": 3,
+      "timestamp_start": "2024-01-01T00:00:00+00:00",
+      "timestamp_step_seconds": 1,
+      "text_burst_period": 1000,
+      "text_burst_messages": 50,
+      "text_templates": [
+        "проверяем исходные данные",
+        "сравниваем результаты",
+        "уточняем решение",
+        "проверяем выборку",
+        "фиксируем результат"
+      ],
+      "reply_targets": "none",
+      "purpose": "resource-envelope fixture; sparse text limits output volume while recurring 50-message bursts fill the conversation-graph candidate window"
+    },
+    "fixture_spec": {
+      "dataset_spec": {
+        "schema": "hetaira.analysis-scale-fixture.v1",
+        "seed": 20260927,
+        "messages": 1000000,
+        "conversations": 1,
+        "participants": 3,
+        "timestamp_start": "2024-01-01T00:00:00+00:00",
+        "timestamp_step_seconds": 1,
+        "text_burst_period": 1000,
+        "text_burst_messages": 50,
+        "text_templates": [
+          "проверяем исходные данные",
+          "сравниваем результаты",
+          "уточняем решение",
+          "проверяем выборку",
+          "фиксируем результат"
+        ],
+        "reply_targets": "none",
+        "purpose": "resource-envelope fixture; sparse text limits output volume while recurring 50-message bursts fill the conversation-graph candidate window"
+      },
+      "database_schema_hash": "7e0254b4c293ea08494269230507119e442b98c65bb84609178b0d4564e44968"
+    },
+    "corpus_id": "c00000000000000000000000000000000000",
+    "snapshot_id": "s00000000000000000000000000000000000",
+    "manifest_hash": "e474ec8a47add1ff382cc9d49e6d970350bab527d5d90e3f3635add0dec65af6",
+    "database_bytes": 1707896832
+  },
+  "benchmark_configuration": {
+    "batch_size": 2000,
+    "interrupt_after": 334000,
+    "analyses": [
+      "linguistic-analysis",
+      "conversation-graph"
+    ],
+    "seed": 20260927
+  },
+  "runs": [
+    {
+      "analysis": "linguistic-analysis",
+      "analysis_version": "linguistic-features-ru@0.5.0",
+      "run_id": "180e0ebc-26b1-4ebb-b19e-9a73dbbf02c1",
+      "status": "completed",
+      "passed": true,
+      "violations": [],
+      "preflight": {
+        "execution_class": "STREAMING",
+        "allowed": true,
+        "refusal_reason": null,
+        "snapshot_id": "s00000000000000000000000000000000000",
+        "snapshot_manifest_hash": "e474ec8a47add1ff382cc9d49e6d970350bab527d5d90e3f3635add0dec65af6",
+        "estimated_input": {
+          "units": 1000000,
+          "unit": "messages",
+          "messages": 1000000,
+          "snapshot_messages": 1000000,
+          "text_codepoints": 980000,
+          "text_bytes_upper_bound": 3920000,
+          "basis": "frozen_snapshot_membership_and_revision_text"
+        },
+        "estimated_output": {
+          "rows": 6000000,
+          "rows_per_input_assumption": 6,
+          "input_unit": "messages",
+          "rows_per_message_assumption": 6,
+          "bytes": 6144000000,
+          "bytes_per_row_assumption": 1024,
+          "basis": "conservative_registry_heuristic"
+        },
+        "peak_memory_strategy": "Keyset-paginated frozen-snapshot batches; coreference history is capped at 200 mentions and local-parser requests are capped at 32 messages.",
+        "configured_resource_caps": {
+          "max_batch_messages": 2000,
+          "max_rss_mib": 2048,
+          "max_elapsed_seconds": 7200,
+          "max_result_bytes": 17179869184,
+          "mention_history": 200,
+          "local_parser_batch": 32
+        },
+        "bounded_state": {
+          "mention_history": 200,
+          "local_parser_batch": 32
+        },
+        "benchmark_status": "scale_gate_required"
+      },
+      "durability": {
+        "cancelled_after_processed": 334000,
+        "resumed_to_processed": 1000000,
+        "execution_attempts": 2,
+        "attempt_statuses": [
+          "cancelled",
+          "completed"
+        ]
+      },
+      "metrics": {
+        "elapsed_seconds": 1162.434,
+        "messages_per_second": 860.26,
+        "process_max_rss_bytes": 264339456,
+        "process_max_rss_mib": 252.094,
+        "database_activity": {
+          "select_statements": 4357,
+          "insert_statements": 2510,
+          "update_statements": 2010,
+          "delete_statements": 0,
+          "other_statements": 0,
+          "snapshot_rows_processed": 1000000,
+          "row_accounting_basis": "exact durable scan checkpoint plus SQL statement counts; metadata SELECT result rows are not materialized solely for instrumentation"
+        },
+        "output_rows": {
+          "annotations": 2000000,
+          "response_relations": 0,
+          "discourse_relations": 0,
+          "derivation_edges": 2000000,
+          "message_features": 0,
+          "feature_set_manifests": 0
+        },
+        "output_rows_total": 4000000,
+        "analysis_task_rows": 3,
+        "result_bytes": 4912323313,
+        "database_result_bytes": 4912308224,
+        "object_store_result_bytes": 15089,
+        "result_size_basis": "SQLite used-page growth plus content-addressed object bytes produced by the worker"
+      },
+      "execution_environment": {
+        "content_hash": "bbec3aca8ad28a447e84bb714cc8977019df1b49602d5bf6dcb40f17f39f8154",
+        "git_commit": "5dc6b9943cc82d99f5a98b7459c69f78534a607e",
+        "uncommitted_changes_hash": null,
+        "dependency_lock_hash": null,
+        "dependency_inventory_hash": "b222dcae1d58a13b1585c3511c86967091a05e89ce901d8f906a9ca9208ebfb3",
+        "python_version": "3.13.1 (main, Dec  3 2024, 17:59:52) [Clang 16.0.0 (clang-1600.0.26.4)]",
+        "os": {
+          "system": "Darwin",
+          "release": "24.6.0",
+          "version": "Darwin Kernel Version 24.6.0: Sun Aug 23 20:37:03 PDT 2026; root:xnu-11417.140.69.712.69~1/RELEASE_ARM64_T6000"
+        },
+        "architecture": "arm64",
+        "numeric_backend": {
+          "packages": {
+            "numpy": "2.5.3",
+            "scipy": "1.18.1",
+            "scikit-learn": "1.9.1",
+            "igraph": "0.11.9"
+          },
+          "leiden_implementation": {
+            "package": "igraph",
+            "version": "0.11.9",
+            "algorithm": "Graph.community_leiden"
+          },
+          "python_compiler": "Clang 16.0.0 (clang-1600.0.26.4)",
+          "python_implementation": "CPython",
+          "numpy_configuration": {
+            "Compilers": {
+              "c": {
+                "name": "clang",
+                "linker": "ld64",
+                "version": "15.0.0",
+                "commands": "cc"
+              },
+              "cython": {
+                "name": "cython",
+                "linker": "cython",
+                "version": "3.3.0",
+                "commands": "cython"
+              },
+              "c++": {
+                "name": "clang",
+                "linker": "ld64",
+                "version": "15.0.0",
+                "commands": "c++"
+              }
+            },
+            "Machine Information": {
+              "host": {
+                "cpu": "aarch64",
+                "family": "aarch64",
+                "endian": "little",
+                "system": "darwin"
+              },
+              "build": {
+                "cpu": "aarch64",
+                "family": "aarch64",
+                "endian": "little",
+                "system": "darwin"
+              }
+            },
+            "Build Dependencies": {
+              "blas": {
+                "name": "accelerate",
+                "found": true,
+                "version": "unknown",
+                "detection method": "system",
+                "include directory": "unknown",
+                "lib directory": "unknown",
+                "openblas configuration": "unknown",
+                "pc file directory": "unknown"
+              },
+              "lapack": {
+                "name": "accelerate",
+                "found": true,
+                "version": "unknown",
+                "detection method": "system",
+                "include directory": "unknown",
+                "lib directory": "unknown",
+                "openblas configuration": "unknown",
+                "pc file directory": "unknown"
+              }
+            },
+            "Python Information": {
+              "path": "/private/var/folders/s6/5hzmn6lx4dz5nxs7k_0slzph0000gn/T/build-env-cf3c84h2/bin/python",
+              "version": "3.13"
+            },
+            "SIMD Extensions": {
+              "baseline": [
+                "NEON",
+                "NEON_FP16",
+                "NEON_VFPV4",
+                "ASIMD"
+              ],
+              "found": [
+                "ASIMDHP",
+                "ASIMDDP"
+              ],
+              "not found": [
+                "ASIMDFHM"
+              ]
+            }
+          }
+        },
+        "thread_configuration": {
+          "environment": {
+            "OMP_NUM_THREADS": null,
+            "OPENBLAS_NUM_THREADS": null,
+            "MKL_NUM_THREADS": null,
+            "NUMEXPR_NUM_THREADS": null,
+            "VECLIB_MAXIMUM_THREADS": null
+          },
+          "runtime_pools": []
+        },
+        "hardware": {
+          "cpu": "arm",
+          "machine": "arm64",
+          "gpu": null
+        },
+        "model_runtime_versions": {},
+        "deterministic_expected": false,
+        "determinism_notes": "bitwise determinism has not been declared for this method",
+        "missing_provenance": {
+          "dependency_lock_hash": "no dependency lock file was found",
+          "hardware.gpu": "GPU identity not exposed by the current runtime",
+          "model_runtime_versions": "no supported model-serving runtime package is installed in this process"
+        }
+      },
+      "benchmark_seed": 20260927
+    },
+    {
+      "analysis": "conversation-graph",
+      "analysis_version": "conversation-graph-rules-ru@0.7.0",
+      "run_id": "b2aa195d-cee4-4b6b-9918-b2076316151c",
+      "status": "completed",
+      "passed": true,
+      "violations": [],
+      "preflight": {
+        "execution_class": "STREAMING",
+        "allowed": true,
+        "refusal_reason": null,
+        "snapshot_id": "s00000000000000000000000000000000000",
+        "snapshot_manifest_hash": "e474ec8a47add1ff382cc9d49e6d970350bab527d5d90e3f3635add0dec65af6",
+        "estimated_input": {
+          "units": 1000000,
+          "unit": "messages",
+          "messages": 1000000,
+          "snapshot_messages": 1000000,
+          "text_codepoints": 980000,
+          "text_bytes_upper_bound": 3920000,
+          "basis": "frozen_snapshot_membership_and_revision_text"
+        },
+        "estimated_output": {
+          "rows": 8000000,
+          "rows_per_input_assumption": 8,
+          "input_unit": "messages",
+          "rows_per_message_assumption": 8,
+          "bytes": 8192000000,
+          "bytes_per_row_assumption": 1024,
+          "basis": "conservative_registry_heuristic"
+        },
+        "peak_memory_strategy": "Keyset-paginated frozen-snapshot batches with a bounded candidate history window.",
+        "configured_resource_caps": {
+          "max_batch_messages": 2000,
+          "max_rss_mib": 2048,
+          "max_elapsed_seconds": 7200,
+          "max_result_bytes": 17179869184,
+          "candidate_history_max": 200
+        },
+        "bounded_state": {
+          "candidate_history_max": 200
+        },
+        "benchmark_status": "scale_gate_required"
+      },
+      "durability": {
+        "cancelled_after_processed": 334000,
+        "resumed_to_processed": 1000000,
+        "execution_attempts": 2,
+        "attempt_statuses": [
+          "cancelled",
+          "completed"
+        ]
+      },
+      "metrics": {
+        "elapsed_seconds": 236.649,
+        "messages_per_second": 4225.67,
+        "process_max_rss_bytes": 164462592,
+        "process_max_rss_mib": 156.844,
+        "database_activity": {
+          "select_statements": 2692,
+          "insert_statements": 1512,
+          "update_statements": 2010,
+          "delete_statements": 0,
+          "other_statements": 0,
+          "snapshot_rows_processed": 1000000,
+          "row_accounting_basis": "exact durable scan checkpoint plus SQL statement counts; metadata SELECT result rows are not materialized solely for instrumentation"
+        },
+        "output_rows": {
+          "annotations": 49999,
+          "response_relations": 249985,
+          "discourse_relations": 0,
+          "derivation_edges": 299984,
+          "message_features": 0,
+          "feature_set_manifests": 0
+        },
+        "output_rows_total": 599968,
+        "analysis_task_rows": 4,
+        "result_bytes": 2359783424,
+        "database_result_bytes": 2359783424,
+        "object_store_result_bytes": 0,
+        "result_size_basis": "SQLite used-page growth plus content-addressed object bytes produced by the worker"
+      },
+      "execution_environment": {
+        "content_hash": "bbec3aca8ad28a447e84bb714cc8977019df1b49602d5bf6dcb40f17f39f8154",
+        "git_commit": "5dc6b9943cc82d99f5a98b7459c69f78534a607e",
+        "uncommitted_changes_hash": null,
+        "dependency_lock_hash": null,
+        "dependency_inventory_hash": "b222dcae1d58a13b1585c3511c86967091a05e89ce901d8f906a9ca9208ebfb3",
+        "python_version": "3.13.1 (main, Dec  3 2024, 17:59:52) [Clang 16.0.0 (clang-1600.0.26.4)]",
+        "os": {
+          "system": "Darwin",
+          "release": "24.6.0",
+          "version": "Darwin Kernel Version 24.6.0: Sun Aug 23 20:37:03 PDT 2026; root:xnu-11417.140.69.712.69~1/RELEASE_ARM64_T6000"
+        },
+        "architecture": "arm64",
+        "numeric_backend": {
+          "packages": {
+            "numpy": "2.5.3",
+            "scipy": "1.18.1",
+            "scikit-learn": "1.9.1",
+            "igraph": "0.11.9"
+          },
+          "leiden_implementation": {
+            "package": "igraph",
+            "version": "0.11.9",
+            "algorithm": "Graph.community_leiden"
+          },
+          "python_compiler": "Clang 16.0.0 (clang-1600.0.26.4)",
+          "python_implementation": "CPython",
+          "numpy_configuration": {
+            "Compilers": {
+              "c": {
+                "name": "clang",
+                "linker": "ld64",
+                "version": "15.0.0",
+                "commands": "cc"
+              },
+              "cython": {
+                "name": "cython",
+                "linker": "cython",
+                "version": "3.3.0",
+                "commands": "cython"
+              },
+              "c++": {
+                "name": "clang",
+                "linker": "ld64",
+                "version": "15.0.0",
+                "commands": "c++"
+              }
+            },
+            "Machine Information": {
+              "host": {
+                "cpu": "aarch64",
+                "family": "aarch64",
+                "endian": "little",
+                "system": "darwin"
+              },
+              "build": {
+                "cpu": "aarch64",
+                "family": "aarch64",
+                "endian": "little",
+                "system": "darwin"
+              }
+            },
+            "Build Dependencies": {
+              "blas": {
+                "name": "accelerate",
+                "found": true,
+                "version": "unknown",
+                "detection method": "system",
+                "include directory": "unknown",
+                "lib directory": "unknown",
+                "openblas configuration": "unknown",
+                "pc file directory": "unknown"
+              },
+              "lapack": {
+                "name": "accelerate",
+                "found": true,
+                "version": "unknown",
+                "detection method": "system",
+                "include directory": "unknown",
+                "lib directory": "unknown",
+                "openblas configuration": "unknown",
+                "pc file directory": "unknown"
+              }
+            },
+            "Python Information": {
+              "path": "/private/var/folders/s6/5hzmn6lx4dz5nxs7k_0slzph0000gn/T/build-env-cf3c84h2/bin/python",
+              "version": "3.13"
+            },
+            "SIMD Extensions": {
+              "baseline": [
+                "NEON",
+                "NEON_FP16",
+                "NEON_VFPV4",
+                "ASIMD"
+              ],
+              "found": [
+                "ASIMDHP",
+                "ASIMDDP"
+              ],
+              "not found": [
+                "ASIMDFHM"
+              ]
+            }
+          }
+        },
+        "thread_configuration": {
+          "environment": {
+            "OMP_NUM_THREADS": null,
+            "OPENBLAS_NUM_THREADS": null,
+            "MKL_NUM_THREADS": null,
+            "NUMEXPR_NUM_THREADS": null,
+            "VECLIB_MAXIMUM_THREADS": null
+          },
+          "runtime_pools": []
+        },
+        "hardware": {
+          "cpu": "arm",
+          "machine": "arm64",
+          "gpu": null
+        },
+        "model_runtime_versions": {},
+        "deterministic_expected": false,
+        "determinism_notes": "bitwise determinism has not been declared for this method",
+        "missing_provenance": {
+          "dependency_lock_hash": "no dependency lock file was found",
+          "hardware.gpu": "GPU identity not exposed by the current runtime",
+          "model_runtime_versions": "no supported model-serving runtime package is installed in this process"
+        }
+      },
+      "benchmark_seed": 20260927
+    }
+  ],
+  "passed": true
+}
