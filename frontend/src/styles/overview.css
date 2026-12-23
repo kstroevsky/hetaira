@@ -67,6 +67,15 @@
   font-size: 15px;
 }
 
+.hx-fig > .ov-hero-head {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 6px 24px;
+}
+.ov-hero-head > p {
+  grid-column: 1 / -1;
+}
+
 .ov-sec {
   min-width: 0;
   display: grid;
@@ -846,8 +855,9 @@
   .ov-head h1 {
     font-size: 25px;
   }
-  .ov-split {
-    width: 100%;
+  .hx-fig > .ov-hero-head {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
   }
   .ov-split input {
     min-height: 44px;

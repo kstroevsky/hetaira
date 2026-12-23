@@ -940,28 +940,18 @@ textarea.vw-in {
     border-left: 0;
     padding: 24px;
   }
-  .vw-list .vw-any {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .vw-list .vw-picks {
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   }
-  .vw-list .vw-any > :is(h3, button) {
-    grid-column: 1 / -1;
+  .vw-list > .vw-picks:has(> :nth-child(25)) {
+    max-height: 320px;
+    overflow: hidden auto;
   }
-  .vw-list > .vw-picks {
-    display: flex;
-    gap: 8px;
-    margin: 0 -24px;
-    padding: 3px 24px;
-    overflow-x: auto;
-    scrollbar-width: none;
+  .vw-list > :is(.vw-any, .hx-dyad-matrix-wrap) {
+    max-width: 420px;
   }
-  .vw-list > .vw-picks button {
-    flex: none;
-    max-width: 240px;
-    border: 1px solid var(--line-2);
-  }
-  .vw-list > .vw-picks button[aria-selected='true'] {
-    order: -1;
-    border-color: var(--accent);
+  .vw-list > .vw-btn {
+    justify-self: start;
   }
 }
 @media (max-width: 700px) {
@@ -972,9 +962,29 @@ textarea.vw-in {
     padding: 22px 16px 32px;
     gap: 34px;
   }
-  .vw-list > .vw-picks {
+  .vw-list > .vw-btn {
+    justify-self: stretch;
+  }
+  .vw-list .vw-picks {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* A long list turns into a strip, so that the page itself stays within reach */
+  .vw-list > .vw-picks:has(> :nth-child(5)) {
+    display: flex;
+    gap: 8px;
     margin: 0 -16px;
     padding: 3px 16px;
+    overflow: auto hidden;
+    scrollbar-width: none;
+  }
+  .vw-list > .vw-picks:has(> :nth-child(5)) button {
+    flex: none;
+    max-width: 240px;
+    border: 1px solid var(--line-2);
+  }
+  .vw-list > .vw-picks:has(> :nth-child(5)) button[aria-selected='true'] {
+    order: -1;
+    border-color: var(--accent);
   }
   .vw-head h1 {
     font-size: 25px;

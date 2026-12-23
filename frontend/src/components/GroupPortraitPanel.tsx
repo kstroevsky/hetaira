@@ -231,22 +231,18 @@ export function GroupPortraitPanel({
 
               return (
                 <>
-                  <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap' }}>
-                    <div style={{ display: 'grid', gap: '4px', flex: '1 1 380px' }}>
-                      <h2>{heroTitle}</h2>
-                      <p>
-                        {activity
-                          ? 'Вверх — реплики с ответом, вниз под линию — без ответа. Пустое место — дни, за которые в архиве нет сообщений.'
-                          : 'Сравнение до и после границы периодов с разделением вклада состава и пропусков.'}
-                      </p>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      {onOpenTimeline ? (
-                        <button type="button" className="secondary-small" onClick={onOpenTimeline}>
-                          Открыть ленту
-                        </button>
-                      ) : null}
-                    </div>
+                  <header className="ov-hero-head">
+                    <h2>{heroTitle}</h2>
+                    {onOpenTimeline ? (
+                      <button type="button" className="vw-btn sm" onClick={onOpenTimeline}>
+                        Открыть ленту
+                      </button>
+                    ) : null}
+                    <p>
+                      {activity
+                        ? 'Вверх — реплики с ответом, вниз под линию — без ответа. Пустое место — дни, за которые в архиве нет сообщений.'
+                        : 'Сравнение до и после границы периодов с разделением вклада состава и пропусков.'}
+                    </p>
                   </header>
 
                   {activity ? (

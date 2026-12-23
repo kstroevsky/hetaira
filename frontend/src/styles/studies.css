@@ -416,19 +416,6 @@ p.cf-total {
   .st-none .mt-empty {
     grid-template-columns: minmax(0, 1fr);
   }
-  .st-page .vw-list > .vw-picks {
-    display: grid;
-    margin: 0;
-    padding: 0;
-    overflow: visible;
-  }
-  .st-page .vw-list > .vw-picks button {
-    max-width: none;
-    border: 0;
-  }
-  .st-page .vw-list > .vw-picks button[aria-selected='true'] {
-    order: 0;
-  }
 }
 @media (max-width: 700px) {
   .vw-page.st-none {

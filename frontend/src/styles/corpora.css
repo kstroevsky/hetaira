@@ -485,7 +485,7 @@ button:is(.cs-msg, .cs-turn) {
 }
 @media (max-width: 1300px) {
   .cs-cols {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .cs-cols > .cs-col {
     padding-left: 26px;
@@ -509,6 +509,9 @@ button:is(.cs-msg, .cs-turn) {
 }
 @media (max-width: 700px) {
   .cs-parts {
+    position: sticky;
+    top: 0;
+    z-index: 10;
     flex: none;
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
