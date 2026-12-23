@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select, tuple_
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from .models import (
@@ -40,7 +40,7 @@ from .schemas import (
     WorkspaceResponse,
 )
 from .slicing import CorpusSliceService
-from .snapshot_facts import has_snapshot_facts_table
+from .snapshot_facts import ensure_snapshot_facts, has_snapshot_facts_table
 from .text import initials
 
 SECTION_TITLES = {
@@ -152,49 +152,109 @@ class WorkspaceService:
         limit: int = 200,
     ) -> list[MessageListItem]:
         snapshot = self._snapshot(corpus_id, snapshot_id)
-        rows = self.session.execute(
-            select(Message, MessageRevision, Participant)
-            .join(Conversation, Conversation.id == Message.conversation_id)
-            .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-            .outerjoin(
-                Participant,
-                and_(
-                    Participant.id == Message.sender_id,
-                    Participant.corpus_id == corpus_id,
-                ),
-            )
-            .where(
-                SnapshotMessageRevision.snapshot_id == snapshot.id,
-                Conversation.corpus_id == corpus_id,
-                MessageRevision.message_id == Message.id,
-            )
-            .order_by(Message.sent_at.asc(), Message.id.asc())
-            .limit(min(max(limit, 1), 500))
-        ).all()
-        conv_ext_keys = list(
-            dict.fromkeys(
-                (message.conversation_id, message.external_id)
-                for message, _revision, _participant in rows
-            )
+        clamped_limit = min(max(limit, 1), 500)
+        rows: list[Any]
+        use_facts = ensure_snapshot_facts(
+            self.session,
+            corpus_id,
+            snapshot,
+            allow_backfill=False,
         )
-        reply_counts: Counter[tuple[str, str]] = Counter()
-        for start in range(0, len(conv_ext_keys), 400):
-            chunk = conv_ext_keys[start : start + 400]
-            for conv_id, reply_to, count in self.session.execute(
-                select(Message.conversation_id, Message.reply_to_external_id, func.count())
-                .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-                .join(Conversation, Conversation.id == Message.conversation_id)
+        if use_facts:
+            top_pairs = self.session.execute(
+                select(SnapshotMessageFact.message_id, SnapshotMessageFact.revision_id)
+                .join(Conversation, Conversation.id == SnapshotMessageFact.conversation_id)
                 .where(
-                    SnapshotMessageRevision.snapshot_id == snapshot.id,
+                    SnapshotMessageFact.snapshot_id == snapshot.id,
                     Conversation.corpus_id == corpus_id,
-                    Message.reply_to_external_id.is_not(None),
-                    tuple_(Message.conversation_id, Message.reply_to_external_id).in_(chunk),
                 )
-                .group_by(Message.conversation_id, Message.reply_to_external_id)
-            ):
-                if reply_to is not None:
-                    reply_counts[(conv_id, reply_to)] += int(count)
+                .order_by(
+                    SnapshotMessageFact.sent_at.asc(),
+                    SnapshotMessageFact.message_id.asc(),
+                )
+                .limit(clamped_limit)
+            ).all()
+            if not top_pairs:
+                return []
+            rev_by_msg = {mid: rid for mid, rid in top_pairs}
+            order_pos = {mid: idx for idx, (mid, _rid) in enumerate(top_pairs)}
+            fetched = self.session.execute(
+                select(Message, MessageRevision, Participant)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(MessageRevision, MessageRevision.message_id == Message.id)
+                .outerjoin(
+                    Participant,
+                    and_(
+                        Participant.id == Message.sender_id,
+                        Participant.corpus_id == corpus_id,
+                    ),
+                )
+                .where(
+                    Conversation.corpus_id == corpus_id,
+                    Message.id.in_(list(rev_by_msg.keys())),
+                    MessageRevision.id.in_(list(rev_by_msg.values())),
+                )
+            ).all()
+            rows = [
+                row for row in fetched if rev_by_msg.get(row[0].id) == row[1].id
+            ]
+            rows.sort(key=lambda row: order_pos[row[0].id])
+        else:
+            rows = list(
+                self.session.execute(
+                    select(Message, MessageRevision, Participant)
+                    .join(Conversation, Conversation.id == Message.conversation_id)
+                    .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
+                    .join(
+                        MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id
+                    )
+                    .outerjoin(
+                        Participant,
+                        and_(
+                            Participant.id == Message.sender_id,
+                            Participant.corpus_id == corpus_id,
+                        ),
+                    )
+                    .where(
+                        SnapshotMessageRevision.snapshot_id == snapshot.id,
+                        Conversation.corpus_id == corpus_id,
+                        MessageRevision.message_id == Message.id,
+                    )
+                    .order_by(Message.sent_at.asc(), Message.id.asc())
+                    .limit(clamped_limit)
+                ).all()
+            )
+        # Group by conversation_id so SQLite uses `ix_messages_conv_reply_to_ext` instead of
+        # falling back to a full-snapshot scan on `tuple_(conv_id, reply_to_ext).in_(...)`.
+        ext_ids_by_conv: dict[str, list[str]] = {}
+        seen_conv_ext: set[tuple[str, str]] = set()
+        for message, _revision, _participant in rows:
+            pair = (message.conversation_id, message.external_id)
+            if pair in seen_conv_ext:
+                continue
+            seen_conv_ext.add(pair)
+            ext_ids_by_conv.setdefault(message.conversation_id, []).append(message.external_id)
+        reply_counts: Counter[tuple[str, str]] = Counter()
+        for conv_id, ext_ids in ext_ids_by_conv.items():
+            for start in range(0, len(ext_ids), 400):
+                ext_chunk = ext_ids[start : start + 400]
+                for reply_to, count in self.session.execute(
+                    select(Message.reply_to_external_id, func.count())
+                    .join(
+                        SnapshotMessageRevision,
+                        and_(
+                            SnapshotMessageRevision.snapshot_id == snapshot.id,
+                            SnapshotMessageRevision.message_id == Message.id,
+                        ),
+                    )
+                    .where(
+                        Message.conversation_id == conv_id,
+                        Message.reply_to_external_id.in_(ext_chunk),
+                    )
+                    .group_by(Message.reply_to_external_id)
+                ):
+                    if reply_to is not None:
+                        reply_counts[(conv_id, reply_to)] += int(count)
         attachment_map = load_attachment_summaries(
             self.session, [message.id for message, _revision, _participant in rows]
         )

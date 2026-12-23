@@ -14,6 +14,7 @@ from __future__ import annotations
 import heapq
 import math
 import statistics
+import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -60,6 +61,7 @@ from .read_cache import (
     SNAPSHOT_CONTEXT_CACHE,
     SNAPSHOT_DISCOURSE_CACHE,
     CachedJsonSpec,
+    _release_clean_read_session,
     build_weak_etag,
     db_cache_identity,
     has_uncommitted_writes,
@@ -333,10 +335,9 @@ class PortraitService:
         corpus_id: str,
         snapshot: CorpusSnapshot,
         *,
-        censor_window_hours: float,
         allow_facts_backfill: bool = True,
     ) -> dict[str, Any]:
-        """Load session-independent, text-free snapshot metadata, replies, outcomes, and threads."""
+        """Load session-independent, text-free, censor-independent snapshot metadata & threads."""
         part_rows = self.session.execute(
             select(Participant.id, Participant.display_name)
             .where(Participant.corpus_id == corpus_id)
@@ -354,6 +355,7 @@ class PortraitService:
         ordered_ids: list[str] = []
         conv_titles: dict[str, str] = {}
         by_conv_ext: dict[tuple[str, str], str] = {}
+        intern = sys.intern
 
         use_facts = ensure_snapshot_facts(
             self.session,
@@ -393,7 +395,6 @@ class PortraitService:
                     Conversation.corpus_id == corpus_id,
                     Message.conversation_id == SnapshotMessageFact.conversation_id,
                 )
-                .order_by(SnapshotMessageFact.sent_at.asc(), SnapshotMessageFact.message_id.asc())
             ).all()
             for (
                 msg_id,
@@ -410,28 +411,30 @@ class PortraitService:
                 is_question,
             ) in fact_rows:
                 part = part_by_id.get(sender_id) if sender_id is not None else None
+                conv_i = intern(conv_id)
+                sent_utc = _as_utc(sent_at)
                 msg_map[msg_id] = (
                     _LightMsg(
                         id=msg_id,
-                        conversation_id=conv_id,
+                        conversation_id=conv_i,
                         external_id=ext_id,
-                        sent_at=sent_at,
-                        day_utc=day_utc,
+                        sent_at=sent_utc,
+                        day_utc=intern(day_utc),
                         reply_to_external_id=reply_to_ext,
-                        message_type=msg_type,
+                        message_type=intern(msg_type),
                     ),
                     _LightRev(
                         id=rev_id,
                         char_count=int(char_count),
-                        length_stratum=length_stratum,
+                        length_stratum=intern(length_stratum),
                         is_question=bool(is_question),
                     ),
                     part,
                 )
                 ordered_ids.append(msg_id)
-                if conv_id not in conv_titles:
-                    conv_titles[conv_id] = conv_titles_all.get(conv_id, "")
-                by_conv_ext[(conv_id, ext_id)] = msg_id
+                if conv_i not in conv_titles:
+                    conv_titles[conv_i] = conv_titles_all.get(conv_i, "")
+                by_conv_ext[(conv_i, ext_id)] = msg_id
         else:
             rows = self.session.execute(
                 select(
@@ -454,7 +457,6 @@ class PortraitService:
                     Conversation.corpus_id == corpus_id,
                     MessageRevision.message_id == Message.id,
                 )
-                .order_by(Message.sent_at.asc(), Message.id.asc())
             ).all()
             for (
                 msg_id,
@@ -467,34 +469,36 @@ class PortraitService:
                 rev_id,
                 rev_text,
             ) in rows:
+                sent_utc = _as_utc(sent_at)
                 day_utc, char_count, length_stratum, is_question = compute_message_fact_fields(
-                    sent_at, rev_text or ""
+                    sent_utc, rev_text or ""
                 )
                 part = part_by_id.get(sender_id) if sender_id is not None else None
+                conv_i = intern(conv_id)
                 msg_map[msg_id] = (
                     _LightMsg(
                         id=msg_id,
-                        conversation_id=conv_id,
+                        conversation_id=conv_i,
                         external_id=ext_id,
-                        sent_at=sent_at,
-                        day_utc=day_utc,
+                        sent_at=sent_utc,
+                        day_utc=intern(day_utc),
                         reply_to_external_id=reply_to_ext,
-                        message_type=msg_type,
+                        message_type=intern(msg_type),
                     ),
                     _LightRev(
                         id=rev_id,
                         char_count=char_count,
-                        length_stratum=length_stratum,
+                        length_stratum=intern(length_stratum),
                         is_question=is_question,
                     ),
                     part,
                 )
                 ordered_ids.append(msg_id)
-                if conv_id not in conv_titles:
-                    conv_titles[conv_id] = conv_titles_all.get(conv_id, "")
-                by_conv_ext[(conv_id, ext_id)] = msg_id
+                if conv_i not in conv_titles:
+                    conv_titles[conv_i] = conv_titles_all.get(conv_i, "")
+                by_conv_ext[(conv_i, ext_id)] = msg_id
         # Sort in Python by normalized UTC timestamp so SQLite mixed-offset strings never diverge
-        ordered_ids.sort(key=lambda mid: (_as_utc(msg_map[mid][0].sent_at), mid))
+        ordered_ids.sort(key=lambda mid: (msg_map[mid][0].sent_at, mid))
 
         # Explicit replies inside this exact snapshot (from ResponseRelation + native metadata)
         edges: set[tuple[str, str]] = set()
@@ -542,44 +546,38 @@ class PortraitService:
                     missing_reply_target_msg_ids.add(msg.id)
 
         archive_min_dt: datetime | None = (
-            _as_utc(msg_map[ordered_ids[0]][0].sent_at) if ordered_ids else None
+            msg_map[ordered_ids[0]][0].sent_at if ordered_ids else None
         )
         archive_max_dt: datetime | None = (
-            _as_utc(msg_map[ordered_ids[-1]][0].sent_at) if ordered_ids else None
+            msg_map[ordered_ids[-1]][0].sent_at if ordered_ids else None
         )
-        censor_cutoff_dt: datetime | None = None
-        if archive_max_dt is not None and censor_window_hours > 0.0:
-            censor_cutoff_dt = archive_max_dt - timedelta(hours=censor_window_hours)
 
-        # Classify per-message incoming reply outcome for resolved-sender messages:
-        #   "confirmed": replied to by >=1 different resolved participant in snapshot
-        #   "unresolved": no confirmed reply, AND either replied to by an unresolved sender OR
-        #                 sent within right-censoring tail window before archive_max_dt
-        #   "negative": observable follow-up window with 0 explicit replies in snapshot
-        reply_outcome_by_msg: dict[str, tuple[str, str | None]] = {}
-        right_censored_count = 0
+        # Precompute censor-independent reply flags once so changing `censor_window_hours`
+        # never reloads or duplicates the snapshot context in RAM.
+        resolved_ids_all: list[str] = []
+        confirmed_reply_msg_ids: set[str] = set()
+        unresolved_reply_msg_ids: set[str] = set()
         for msg_id in ordered_ids:
-            msg, _, part = msg_map[msg_id]
+            _, _, part = msg_map[msg_id]
             if part is None:
                 continue
-            repliers = incoming_by_msg.get(msg_id, set())
+            resolved_ids_all.append(msg_id)
+            repliers = incoming_by_msg.get(msg_id)
+            if not repliers:
+                continue
             has_other_resolved_reply = False
             has_unresolved_reply = False
             for r_id in repliers:
-                _, _, r_part = msg_map[r_id]
+                r_part = msg_map[r_id][2]
                 if r_part is None:
                     has_unresolved_reply = True
                 elif r_part.id != part.id:
                     has_other_resolved_reply = True
+                    break
             if has_other_resolved_reply:
-                reply_outcome_by_msg[msg_id] = ("confirmed", None)
+                confirmed_reply_msg_ids.add(msg_id)
             elif has_unresolved_reply:
-                reply_outcome_by_msg[msg_id] = ("unresolved", "unresolved_sender_reply")
-            elif censor_cutoff_dt is not None and _as_utc(msg.sent_at) > censor_cutoff_dt:
-                reply_outcome_by_msg[msg_id] = ("unresolved", "right_censored_end_of_archive")
-                right_censored_count += 1
-            else:
-                reply_outcome_by_msg[msg_id] = ("negative", None)
+                unresolved_reply_msg_ids.add(msg_id)
 
         # Latest continuing threads on this exact snapshot (stored as pure frozen dataclasses)
         all_thread_rows = self.session.execute(
@@ -637,23 +635,51 @@ class PortraitService:
         return {
             "msg_map": msg_map,
             "ordered_ids": ordered_ids,
+            "resolved_ids_all": resolved_ids_all,
             "conv_titles": conv_titles,
             "participants": participants,
             "part_by_id": part_by_id,
-            "edges": sorted(edges),
+            "edges": tuple(edges),
             "outgoing_by_msg": dict(outgoing_by_msg),
             "incoming_by_msg": dict(incoming_by_msg),
             "missing_reply_target_msg_ids": missing_reply_target_msg_ids,
             "archive_min_dt": archive_min_dt,
             "archive_max_dt": archive_max_dt,
-            "censor_cutoff_dt": censor_cutoff_dt,
-            "censor_window_hours": censor_window_hours,
-            "right_censored_count": right_censored_count,
-            "reply_outcome_by_msg": reply_outcome_by_msg,
+            "confirmed_reply_msg_ids": confirmed_reply_msg_ids,
+            "unresolved_reply_msg_ids": unresolved_reply_msg_ids,
             "latest_threads_by_key": latest_threads_by_key,
             "thread_members_by_key": thread_members_by_key,
             "msg_threads": dict(msg_threads),
         }
+
+    @staticmethod
+    def _materialize_censor_outcomes(
+        base_ctx: dict[str, Any],
+        censor_window_hours: float,
+    ) -> tuple[datetime | None, int, dict[str, tuple[str, str | None]]]:
+        """Compute right-censored reply outcomes for any censor window without copying ctx."""
+        archive_max_dt: datetime | None = base_ctx["archive_max_dt"]
+        censor_cutoff_dt: datetime | None = (
+            archive_max_dt - timedelta(hours=censor_window_hours)
+            if archive_max_dt is not None and censor_window_hours > 0.0
+            else None
+        )
+        msg_map = base_ctx["msg_map"]
+        confirmed_ids: set[str] = base_ctx["confirmed_reply_msg_ids"]
+        unresolved_ids: set[str] = base_ctx["unresolved_reply_msg_ids"]
+        reply_outcome_by_msg: dict[str, tuple[str, str | None]] = {}
+        right_censored_count = 0
+        for msg_id in base_ctx["resolved_ids_all"]:
+            if msg_id in confirmed_ids:
+                reply_outcome_by_msg[msg_id] = ("confirmed", None)
+            elif msg_id in unresolved_ids:
+                reply_outcome_by_msg[msg_id] = ("unresolved", "unresolved_sender_reply")
+            elif censor_cutoff_dt is not None and msg_map[msg_id][0].sent_at > censor_cutoff_dt:
+                reply_outcome_by_msg[msg_id] = ("unresolved", "right_censored_end_of_archive")
+                right_censored_count += 1
+            else:
+                reply_outcome_by_msg[msg_id] = ("negative", None)
+        return censor_cutoff_dt, right_censored_count, reply_outcome_by_msg
 
     def _load_discourse_context(
         self,
@@ -747,11 +773,10 @@ class PortraitService:
             else snapshot_base_epoch(self.session, corpus_id, snapshot)
         )
         base_key = (
-            "portrait-base-ctx-v2",
+            "portrait-base-ctx-v3",
             db_id,
             corpus_id,
             snapshot.id,
-            censor_window_hours,
             resolved_base_epoch,
         )
         base_ctx = SNAPSHOT_CONTEXT_CACHE.get_or_compute(
@@ -759,17 +784,32 @@ class PortraitService:
             lambda: self._load_base_snapshot_context(
                 corpus_id,
                 snapshot,
-                censor_window_hours=censor_window_hours,
                 allow_facts_backfill=not bypass,
             ),
             bypass=bypass,
             verify_commit=lambda: (
                 snapshot_base_epoch(self.session, corpus_id, snapshot) == resolved_base_epoch
             ),
+            before_wait=lambda: _release_clean_read_session(self.session),
+            evict_prefix_fn=lambda k: (
+                isinstance(k, tuple)
+                and len(k) == 5
+                and k[0] == "portrait-base-ctx-v3"
+                and k[1] == db_id
+                and k[2] == corpus_id
+                and k[3] == snapshot.id
+            ),
+        )
+        censor_cutoff_dt, right_censored_count, reply_outcome_by_msg = (
+            self._materialize_censor_outcomes(base_ctx, censor_window_hours)
         )
         if not include_discourse:
             return {
                 **base_ctx,
+                "censor_cutoff_dt": censor_cutoff_dt,
+                "censor_window_hours": censor_window_hours,
+                "right_censored_count": right_censored_count,
+                "reply_outcome_by_msg": reply_outcome_by_msg,
                 "latest_cg_run_id": None,
                 "discourse_rows": (),
             }
@@ -794,9 +834,21 @@ class PortraitService:
                 snapshot_discourse_epoch(self.session, snapshot.id, corpus_id=corpus_id)
                 == resolved_disc_epoch
             ),
+            before_wait=lambda: _release_clean_read_session(self.session),
+            evict_prefix_fn=lambda k: (
+                isinstance(k, tuple)
+                and len(k) == 5
+                and k[0] == "portrait-disc-ctx-v1"
+                and k[1] == db_id
+                and k[2] == snapshot.id
+            ),
         )
         return {
             **base_ctx,
+            "censor_cutoff_dt": censor_cutoff_dt,
+            "censor_window_hours": censor_window_hours,
+            "right_censored_count": right_censored_count,
+            "reply_outcome_by_msg": reply_outcome_by_msg,
             "latest_cg_run_id": latest_cg_run_id,
             "discourse_rows": discourse_rows,
         }
@@ -923,7 +975,20 @@ class PortraitService:
                 "explicit" if parsed_split_dt is not None else "unavailable",
                 "Недостаточно сообщений для хронологического сравнения периодов.",
             )
-        ordered = sorted(msg_ids, key=lambda mid: (_as_utc(msg_map[mid][0].sent_at), mid))
+        # Avoid O(N log N) re-sort when `msg_ids` is already chronologically ordered (common path).
+        is_sorted = True
+        prev_key: tuple[datetime, str] | None = None
+        for mid in msg_ids:
+            cur_key = (_as_utc(msg_map[mid][0].sent_at), mid)
+            if prev_key is not None and cur_key < prev_key:
+                is_sorted = False
+                break
+            prev_key = cur_key
+        ordered = (
+            msg_ids
+            if is_sorted
+            else sorted(msg_ids, key=lambda mid: (_as_utc(msg_map[mid][0].sent_at), mid))
+        )
 
         if parsed_split_dt is not None:
             before = [mid for mid in ordered if _as_utc(msg_map[mid][0].sent_at) < parsed_split_dt]
@@ -1147,8 +1212,8 @@ class PortraitService:
         bypass = has_uncommitted_writes(self.session)
         epochs = read_snapshot_epochs(self.session, corpus_id, snapshot)
         etag_parts = (corpus_id, snapshot.id, epochs.base, epochs.claims)
-        etag = build_weak_etag("participants-roster-v1", *etag_parts)
-        cache_key = ("participants-roster-v1", db_cache_identity(self.session), etag_parts)
+        etag = build_weak_etag("participants-roster-v2", *etag_parts)
+        cache_key = ("participants-roster-v2", db_cache_identity(self.session), etag_parts)
         return CachedJsonSpec(
             cache_key=cache_key,
             etag=etag,
@@ -1162,7 +1227,7 @@ class PortraitService:
             l2_session=self.session,
             l2_corpus_id=corpus_id,
             l2_snapshot_id=snapshot.id,
-            l2_namespace="participants-roster-v1",
+            l2_namespace="participants-roster-v2",
             l2_key_parts=etag_parts,
         )
 
@@ -1177,20 +1242,41 @@ class PortraitService:
             .order_by(Participant.display_name.asc(), Participant.id.asc())
         ).all()
         msg_counts: dict[str, int] = {}
-        count_rows = self.session.execute(
-            select(Message.sender_id, func.count())
-            .select_from(SnapshotMessageRevision)
-            .join(Message, Message.id == SnapshotMessageRevision.message_id)
-            .join(Conversation, Conversation.id == Message.conversation_id)
-            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-            .where(
-                SnapshotMessageRevision.snapshot_id == snapshot.id,
-                Conversation.corpus_id == corpus_id,
-                MessageRevision.message_id == Message.id,
-                Message.sender_id.is_not(None),
-            )
-            .group_by(Message.sender_id)
-        ).all()
+        use_facts = ensure_snapshot_facts(
+            self.session,
+            corpus_id,
+            snapshot,
+            allow_backfill=not has_uncommitted_writes(self.session),
+        )
+        if use_facts:
+            count_rows = self.session.execute(
+                select(Message.sender_id, func.count())
+                .select_from(SnapshotMessageFact)
+                .join(Message, Message.id == SnapshotMessageFact.message_id)
+                .join(Conversation, Conversation.id == SnapshotMessageFact.conversation_id)
+                .where(
+                    SnapshotMessageFact.snapshot_id == snapshot.id,
+                    Conversation.corpus_id == corpus_id,
+                    Message.conversation_id == SnapshotMessageFact.conversation_id,
+                    Message.sender_id.is_not(None),
+                )
+                .group_by(Message.sender_id)
+            ).all()
+        else:
+            count_rows = self.session.execute(
+                select(Message.sender_id, func.count())
+                .select_from(SnapshotMessageRevision)
+                .join(Message, Message.id == SnapshotMessageRevision.message_id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+                .where(
+                    SnapshotMessageRevision.snapshot_id == snapshot.id,
+                    Conversation.corpus_id == corpus_id,
+                    MessageRevision.message_id == Message.id,
+                    Message.sender_id.is_not(None),
+                )
+                .group_by(Message.sender_id)
+            ).all()
         for sender_id, cnt in count_rows:
             if sender_id is not None:
                 msg_counts[sender_id] = int(cnt)
@@ -1655,16 +1741,14 @@ class PortraitService:
         top_joints = joint_candidates[:5]
 
         # 3c) Unanswered questions (observable non-censored questions with 0 explicit replies)
-        unanswered_candidates: list[tuple[int, str, str]] = []
+        unanswered_candidates: list[tuple[int, datetime, str]] = []
         for mid in resolved_ids:
             msg, rev, part = msg_map[mid]
             if part is None or not rev.is_question:
                 continue
             state, _ = outcomes.get(mid, ("negative", None))
             if state == "negative":
-                unanswered_candidates.append(
-                    (-rev.char_count, _format_dt(msg.sent_at) or "", msg.id)
-                )
+                unanswered_candidates.append((-rev.char_count, _as_utc(msg.sent_at), msg.id))
         top_unanswered = heapq.nsmallest(5, unanswered_candidates)
 
         # Fetch revision texts ONLY for the selected top-5 turn cards (<=20 rows total).
@@ -2788,6 +2872,7 @@ class PortraitService:
         slice_a: str | None = None,
         slice_b: str | None = None,
         censor_window_hours: float = 24.0,
+        include_linked_accounts: bool = False,
     ) -> dict[str, Any]:
         payload, _etag = self.compare_participant_slices_with_etag(
             corpus_id,
@@ -2797,6 +2882,7 @@ class PortraitService:
             slice_a=slice_a,
             slice_b=slice_b,
             censor_window_hours=censor_window_hours,
+            include_linked_accounts=include_linked_accounts,
         )
         return payload
 
@@ -2810,6 +2896,7 @@ class PortraitService:
         slice_a: str | None = None,
         slice_b: str | None = None,
         censor_window_hours: float = 24.0,
+        include_linked_accounts: bool = False,
     ) -> CachedJsonSpec:
         dim = dimension.strip().lower()
         if dim not in VALID_COMPARE_DIMENSIONS:
@@ -2837,13 +2924,22 @@ class PortraitService:
                 raise InvestigationValidationError(
                     "partner comparison requires slice_a (target partner participant_id)."
                 )
-            if slice_a_clean == verified_participant_id:
+            partner_subject_ids = (
+                set(
+                    active_linked_clusters(self.session, corpus_id).get(
+                        verified_participant_id, {verified_participant_id}
+                    )
+                )
+                if include_linked_accounts
+                else {verified_participant_id}
+            )
+            if slice_a_clean in partner_subject_ids:
                 raise InvestigationValidationError(
                     "partner comparison slice_a must be a different participant."
                 )
             self._require_participant_exists(corpus_id, slice_a_clean)
             if slice_b_clean is not None:
-                if slice_b_clean in {verified_participant_id, slice_a_clean}:
+                if slice_b_clean in partner_subject_ids or slice_b_clean == slice_a_clean:
                     raise InvestigationValidationError(
                         "partner comparison slice_b must differ from subject and slice_a."
                     )
@@ -2902,9 +2998,10 @@ class PortraitService:
             slice_a_clean,
             slice_b_clean,
             censor_hours,
+            bool(include_linked_accounts),
         )
-        etag = build_weak_etag("participant-compare-v1", *etag_parts)
-        cache_key = ("participant-compare-v1", db_cache_identity(self.session), etag_parts)
+        etag = build_weak_etag("participant-compare-v2", *etag_parts)
+        cache_key = ("participant-compare-v2", db_cache_identity(self.session), etag_parts)
         return CachedJsonSpec(
             cache_key=cache_key,
             etag=etag,
@@ -2919,6 +3016,7 @@ class PortraitService:
                 censor_hours=censor_hours,
                 base_epoch=epochs.base,
                 discourse_epoch=epochs.discourse,
+                include_linked_accounts=bool(include_linked_accounts),
             ),
             verify_commit=lambda: (
                 (after := read_snapshot_epochs(self.session, corpus_id, snapshot)).base
@@ -2928,7 +3026,7 @@ class PortraitService:
             l2_session=self.session,
             l2_corpus_id=corpus_id,
             l2_snapshot_id=snapshot.id,
-            l2_namespace="participant-compare-v1",
+            l2_namespace="participant-compare-v2",
             l2_key_parts=etag_parts,
         )
 
@@ -2942,6 +3040,7 @@ class PortraitService:
         slice_a: str | None = None,
         slice_b: str | None = None,
         censor_window_hours: float = 24.0,
+        include_linked_accounts: bool = False,
     ) -> tuple[dict[str, Any], str]:
         spec = self.compare_participant_slices_cache_spec(
             corpus_id,
@@ -2951,6 +3050,7 @@ class PortraitService:
             slice_a=slice_a,
             slice_b=slice_b,
             censor_window_hours=censor_window_hours,
+            include_linked_accounts=include_linked_accounts,
         )
         return resolve_cached_json_dict(spec), spec.etag
 
@@ -2966,6 +3066,7 @@ class PortraitService:
         censor_hours: float,
         base_epoch: str,
         discourse_epoch: str,
+        include_linked_accounts: bool = False,
     ) -> dict[str, Any]:
         ctx = self._load_snapshot_context(
             corpus_id,
@@ -2978,6 +3079,12 @@ class PortraitService:
         participant = ctx["part_by_id"].get(participant_id) or self._require_participant(
             corpus_id, participant_id
         )
+        linked_clusters = active_linked_clusters(self.session, corpus_id)
+        subject_ids: set[str] = (
+            set(linked_clusters.get(participant.id, {participant.id}))
+            if include_linked_accounts
+            else {participant.id}
+        )
         msg_map = ctx["msg_map"]
         ordered_ids = ctx["ordered_ids"]
         conv_titles = ctx["conv_titles"]
@@ -2987,8 +3094,10 @@ class PortraitService:
         censor_cutoff_dt = ctx["censor_cutoff_dt"]
 
         resolved_ids = [mid for mid in ordered_ids if msg_map[mid][2] is not None]
-        person_ids = [mid for mid in resolved_ids if msg_map[mid][2].id == participant.id]
-        other_resolved_set = {mid for mid in resolved_ids if msg_map[mid][2].id != participant.id}
+        person_ids = [mid for mid in resolved_ids if msg_map[mid][2].id in subject_ids]
+        other_resolved_set = {
+            mid for mid in resolved_ids if msg_map[mid][2].id not in subject_ids
+        }
 
         slice_a_ids: list[str] = []
         slice_b_ids: list[str] = []
@@ -3045,7 +3154,7 @@ class PortraitService:
                 partners: set[str] = set()
                 for tgt_id in outgoing_by_msg.get(mid, set()):
                     tp = msg_map[tgt_id][2]
-                    if tp is not None and tp.id != participant.id:
+                    if tp is not None and tp.id not in subject_ids:
                         partners.add(tp.id)
                 return partners
 
@@ -3131,7 +3240,28 @@ class PortraitService:
             mid: str, responders_by_msg: dict[str, set[str]] | None
         ) -> tuple[str, str | None]:
             if responders_by_msg is None:
-                return outcomes.get(mid, ("negative", None))
+                if len(subject_ids) == 1:
+                    return outcomes.get(mid, ("negative", None))
+                repliers = incoming_by_msg.get(mid, set())
+                has_other = False
+                has_unresolved = False
+                for r_id in repliers:
+                    r_part = msg_map[r_id][2]
+                    if r_part is None:
+                        has_unresolved = True
+                    elif r_part.id not in subject_ids:
+                        has_other = True
+                        break
+                if has_other:
+                    return ("confirmed", None)
+                if has_unresolved:
+                    return ("unresolved", "unresolved_sender_reply")
+                if (
+                    censor_cutoff_dt is not None
+                    and _as_utc(msg_map[mid][0].sent_at) > censor_cutoff_dt
+                ):
+                    return ("unresolved", "right_censored_end_of_archive")
+                return ("negative", None)
             allowed_responders = responders_by_msg.get(mid, set())
             repliers = incoming_by_msg.get(mid, set())
             has_partner_reply = False
@@ -3154,7 +3284,7 @@ class PortraitService:
             mid: str, responders_by_msg: dict[str, set[str]] | None
         ) -> int:
             if responders_by_msg is None:
-                return self._resolved_other_reply_count(mid, participant.id, ctx)
+                return self._resolved_other_reply_count(mid, subject_ids, ctx)
             allowed_responders = responders_by_msg.get(mid, set())
             count = 0
             for r_id in incoming_by_msg.get(mid, set()):
@@ -3251,7 +3381,7 @@ class PortraitService:
                 1
                 for mid in ids
                 if any(
-                    msg_map[t][2] is not None and msg_map[t][2].id != participant.id
+                    msg_map[t][2] is not None and msg_map[t][2].id not in subject_ids
                     for t in outgoing_by_msg.get(mid, set())
                 )
             )

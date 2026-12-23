@@ -864,13 +864,14 @@ class ConversationGraphService:
                 )
             )
         }
+        run_data = self.run_payload(run.id)
         optional_failures = [
             task["error"] or task["status"]
-            for task in self.run_payload(run.id)["tasks"]
+            for task in run_data["tasks"]
             if task["task_key"] == "encoder_challenger" and task["status"] == "failed"
         ]
         return {
-            "run": self.run_payload(run.id),
+            "run": run_data,
             "validity_report": provisional_validity_report(
                 run_id=run.id,
                 execution_status=run.status,

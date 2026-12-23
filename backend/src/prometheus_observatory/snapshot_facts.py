@@ -219,6 +219,8 @@ def ensure_snapshot_facts(
         )
         if fact_total >= smr_total:
             return True
+        if not allow_backfill and fact_total == 0:
+            return False
 
         # Only when 1-table counts disagree (e.g. partial/cross-corpus anomaly or unbackfilled
         # pre-Phase-2 snapshot) compute the exact corpus-scoped SMR count.

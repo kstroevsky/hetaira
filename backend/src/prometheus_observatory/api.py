@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 import ijson
 import yaml
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
 from lxml import etree
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -77,7 +77,7 @@ from .opportunities import OpportunityPolicy, OpportunityService
 from .outcomes import OutcomeService
 from .populations import PopulationManifestService
 from .portraits import PortraitService
-from .read_cache import serve_conditional_json
+from .read_cache import apply_etag_or_304, serve_conditional_json
 from .reasoning_graph import ReasoningGraphService
 from .recalculation import RecalculationService
 from .recovery_lab import RecoveryLabService
@@ -2527,10 +2527,31 @@ def get_scoped_source(
 
 @router.get("/bootstrap", response_model=BootstrapResponse)
 def get_bootstrap(
+    request: Request,
+    response: Response,
     corpus_id: str | None = None,
     session: Session = Depends(get_session),
-) -> BootstrapResponse:
-    return WorkspaceService(session).bootstrap(corpus_id)
+) -> Any:
+    payload = WorkspaceService(session).bootstrap(corpus_id)
+    etag_parts = (
+        payload.status,
+        corpus_id or "",
+        payload.corpus.id if payload.corpus else "",
+        [(c.id, c.name, c.message_count) for c in payload.corpora],
+        [(s.id, s.manifest_hash, s.label) for s in payload.snapshots],
+        payload.selected_message_id or "",
+        payload.run.id if payload.run else "",
+        payload.run.status if payload.run else "",
+        payload.overview,
+        payload.read_epochs,
+    )
+    return apply_etag_or_304(
+        request,
+        response,
+        payload=payload,
+        namespace="bootstrap-v1",
+        etag_parts=etag_parts,
+    )
 
 
 @router.get("/workspace", response_model=WorkspaceResponse)
@@ -4101,6 +4122,7 @@ def compare_participant_slices(
     slice_a: str | None = None,
     slice_b: str | None = None,
     censor_window_hours: float = 24.0,
+    include_linked_accounts: bool = False,
     session: Session = Depends(get_session),
 ) -> Any:
     try:
@@ -4112,6 +4134,7 @@ def compare_participant_slices(
             slice_a=slice_a,
             slice_b=slice_b,
             censor_window_hours=censor_window_hours,
+            include_linked_accounts=include_linked_accounts,
         )
         return serve_conditional_json(request, spec)
     except Exception as error:

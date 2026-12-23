@@ -629,6 +629,18 @@ class Annotation(Base, Timestamped):
             postgresql_where=text("superseded_by IS NULL"),
             sqlite_where=text("superseded_by IS NULL"),
         ),
+        Index(
+            "ix_annotations_comparison_keyset",
+            "snapshot_id",
+            text("raw_confidence DESC"),
+            "id",
+            postgresql_where=text(
+                "superseded_by IS NULL AND kind IN ('dialogue_act', 'epistemic_state')"
+            ),
+            sqlite_where=text(
+                "superseded_by IS NULL AND kind IN ('dialogue_act', 'epistemic_state')"
+            ),
+        ),
     )
 
 
@@ -1403,7 +1415,7 @@ class ResponseRelation(Base, Timestamped):
             "source_message_id",
             "target_message_id",
             postgresql_where=text("explicit IS TRUE"),
-            sqlite_where=text("explicit = 1"),
+            sqlite_where=text("explicit IS 1"),
         ),
     )
 
@@ -2383,6 +2395,12 @@ class SnapshotReadCache(Base):
     )
     __table_args__ = (
         Index("ix_snapshot_read_cache_corpus_created", "corpus_id", "created_at"),
+        Index(
+            "ix_snapshot_read_cache_corpus_prune",
+            "corpus_id",
+            text("created_at DESC"),
+            text("cache_key DESC"),
+        ),
     )
 
 
