@@ -211,4 +211,20 @@ def ensure_snapshot_facts(
         with factory() as write_session:
             populate_snapshot_facts_in_session(write_session, corpus_id, snapshot.id)
             write_session.commit()
-    return True
+
+    # Verify visibility inside the caller's own transaction/snapshot (protects strict snapshot
+    # isolation engines where an already-open read transaction cannot see a separate connection's
+    # commit until the next transaction).
+    visible_count = int(
+        session.scalar(
+            select(func.count())
+            .select_from(SnapshotMessageFact)
+            .join(Conversation, Conversation.id == SnapshotMessageFact.conversation_id)
+            .where(
+                SnapshotMessageFact.snapshot_id == snapshot.id,
+                Conversation.corpus_id == corpus_id,
+            )
+        )
+        or 0
+    )
+    return visible_count >= smr_count

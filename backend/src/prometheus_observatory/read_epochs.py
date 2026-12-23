@@ -164,6 +164,11 @@ def _track_flushed_epoch_bumps(session: Session, _flush_context: Any) -> None:
         _record_object_mutation(session, obj)
 
 
+@event.listens_for(Session, "after_flush_postexec")
+def _flush_after_orm_flush(session: Session, _flush_context: Any) -> None:
+    _flush_pending_epoch_bumps(session)
+
+
 @event.listens_for(Session, "do_orm_execute")
 def _track_dml_epoch_bumps(orm_execute_state: ORMExecuteState) -> None:
     stmt = orm_execute_state.statement

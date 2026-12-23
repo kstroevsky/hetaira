@@ -11,6 +11,7 @@ JSON-serializable projection payloads are cached.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import itertools
 import json
@@ -23,7 +24,8 @@ from typing import Any
 from weakref import WeakKeyDictionary
 
 from fastapi import Request, Response
-from sqlalchemy import and_, case, func, select
+from sqlalchemy import DateTime, and_, bindparam, case, func, inspect, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, aliased
 
 from .database import is_memory_sqlite_engine, next_connection_uid
@@ -42,11 +44,17 @@ from .models import (
     ParticipantAccountLink,
     ResponseRelation,
     SnapshotMessageRevision,
+    SnapshotReadCache,
+    now_utc,
 )
+from .read_epochs import read_corpus_epochs
 
 _ENGINE_UID_LOCK = threading.Lock()
 _ENGINE_UID_COUNTER = itertools.count(1)
 _ENGINE_UIDS: WeakKeyDictionary[Any, int] = WeakKeyDictionary()
+_L2_TABLE_LOCK = threading.Lock()
+_L2_TABLE_CACHE: WeakKeyDictionary[Any, bool] = WeakKeyDictionary()
+_L2_MAX_ROWS_PER_CORPUS = 128
 
 
 def _engine_uid(engine: Any) -> int:
@@ -195,12 +203,14 @@ class SingleFlightLRUCache:
 # Bounded caches: small slot cap for full-snapshot contexts, larger cap for lightweight responses.
 SNAPSHOT_CONTEXT_CACHE = SingleFlightLRUCache(maxsize=12)
 SNAPSHOT_DISCOURSE_CACHE = SingleFlightLRUCache(maxsize=24)
+SNAPSHOT_COUNT_CACHE = SingleFlightLRUCache(maxsize=128)
 READ_MODEL_RESPONSE_CACHE = SingleFlightLRUCache(maxsize=256)
 
 
 def clear_all_read_caches() -> None:
     SNAPSHOT_CONTEXT_CACHE.clear()
     SNAPSHOT_DISCOURSE_CACHE.clear()
+    SNAPSHOT_COUNT_CACHE.clear()
     READ_MODEL_RESPONSE_CACHE.clear()
 
 
@@ -209,12 +219,77 @@ def _hash_tokens(*parts: Any) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+@dataclass(frozen=True, slots=True)
+class SnapshotEpochSet:
+    """All four epoch lanes fetched in a single primary-key lookup."""
+
+    base: str
+    discourse: str
+    claims: str
+    facets: str
+
+
+def _format_base_epoch(corpus_id: str, snapshot: CorpusSnapshot, base_seq: int) -> str:
+    return (
+        f"e2:base:{corpus_id}:{snapshot.id}:{snapshot.manifest_hash}:"
+        f"{snapshot.message_count}:{base_seq}"
+    )
+
+
+def _format_discourse_epoch(corpus_id: str, snapshot_id: str, discourse_seq: int) -> str:
+    return f"e2:disc:{corpus_id}:{snapshot_id}:{discourse_seq}"
+
+
+def _format_claims_epoch(corpus_id: str, claims_seq: int) -> str:
+    return f"e2:claims:{corpus_id}:{claims_seq}"
+
+
+def _format_facets_epoch(corpus_id: str, snapshot: CorpusSnapshot, facets_seq: int) -> str:
+    return (
+        f"e2:facets:{corpus_id}:{snapshot.id}:{snapshot.manifest_hash}:"
+        f"{snapshot.message_count}:{facets_seq}"
+    )
+
+
+def read_snapshot_epochs(
+    session: Session,
+    corpus_id: str,
+    snapshot: CorpusSnapshot,
+) -> SnapshotEpochSet:
+    """Read all epoch lanes for `(corpus_id, snapshot)` via 1 PK lookup (with legacy fallback)."""
+    epochs = read_corpus_epochs(session, corpus_id)
+    if epochs is not None:
+        return SnapshotEpochSet(
+            base=_format_base_epoch(corpus_id, snapshot, epochs.base_seq),
+            discourse=_format_discourse_epoch(corpus_id, snapshot.id, epochs.discourse_seq),
+            claims=_format_claims_epoch(corpus_id, epochs.claims_seq),
+            facets=_format_facets_epoch(corpus_id, snapshot, epochs.facets_seq),
+        )
+    return SnapshotEpochSet(
+        base=_legacy_snapshot_base_epoch(session, corpus_id, snapshot),
+        discourse=_legacy_snapshot_discourse_epoch(session, snapshot.id),
+        claims=_legacy_corpus_claims_epoch(session, corpus_id),
+        facets=_legacy_snapshot_facets_epoch(session, corpus_id, snapshot),
+    )
+
+
 def snapshot_facets_epoch(
     session: Session,
     corpus_id: str,
     snapshot: CorpusSnapshot,
 ) -> str:
-    """DB-verified epoch for archive search facets (snapshot, participants, convs, invs)."""
+    """DB-verified epoch for archive search facets (1 PK lookup when corpus_read_epochs exists)."""
+    epochs = read_corpus_epochs(session, corpus_id)
+    if epochs is not None:
+        return _format_facets_epoch(corpus_id, snapshot, epochs.facets_seq)
+    return _legacy_snapshot_facets_epoch(session, corpus_id, snapshot)
+
+
+def _legacy_snapshot_facets_epoch(
+    session: Session,
+    corpus_id: str,
+    snapshot: CorpusSnapshot,
+) -> str:
     part_rows = session.execute(
         select(Participant.id, Participant.display_name)
         .where(Participant.corpus_id == corpus_id)
@@ -249,6 +324,17 @@ def snapshot_base_epoch(
     snapshot: CorpusSnapshot,
 ) -> str:
     """Fast DB-verified epoch digest for snapshot messages, participants, links, and threads."""
+    epochs = read_corpus_epochs(session, corpus_id)
+    if epochs is not None:
+        return _format_base_epoch(corpus_id, snapshot, epochs.base_seq)
+    return _legacy_snapshot_base_epoch(session, corpus_id, snapshot)
+
+
+def _legacy_snapshot_base_epoch(
+    session: Session,
+    corpus_id: str,
+    snapshot: CorpusSnapshot,
+) -> str:
     part_rows = session.execute(
         select(Participant.id, Participant.display_name)
         .where(Participant.corpus_id == corpus_id)
@@ -341,8 +427,26 @@ def snapshot_base_epoch(
     )
 
 
-def snapshot_discourse_epoch(session: Session, snapshot_id: str) -> str:
+def snapshot_discourse_epoch(
+    session: Session,
+    snapshot_id: str,
+    *,
+    corpus_id: str | None = None,
+) -> str:
     """Fast DB-verified epoch digest for completed conversation-graph / discourse relations."""
+    resolved_corpus_id = corpus_id
+    if resolved_corpus_id is None:
+        resolved_corpus_id = session.scalar(
+            select(CorpusSnapshot.corpus_id).where(CorpusSnapshot.id == snapshot_id)
+        )
+    if resolved_corpus_id is not None:
+        epochs = read_corpus_epochs(session, resolved_corpus_id)
+        if epochs is not None:
+            return _format_discourse_epoch(resolved_corpus_id, snapshot_id, epochs.discourse_seq)
+    return _legacy_snapshot_discourse_epoch(session, snapshot_id)
+
+
+def _legacy_snapshot_discourse_epoch(session: Session, snapshot_id: str) -> str:
     run_row = session.execute(
         select(
             func.count(AnalysisRun.id),
@@ -370,6 +474,13 @@ def snapshot_discourse_epoch(session: Session, snapshot_id: str) -> str:
 
 def corpus_claims_epoch(session: Session, corpus_id: str) -> str:
     """Fast DB-verified epoch digest for snapshots, live claims, revisions, and challenges."""
+    epochs = read_corpus_epochs(session, corpus_id)
+    if epochs is not None:
+        return _format_claims_epoch(corpus_id, epochs.claims_seq)
+    return _legacy_corpus_claims_epoch(session, corpus_id)
+
+
+def _legacy_corpus_claims_epoch(session: Session, corpus_id: str) -> str:
     snap_row = session.execute(
         select(
             func.count(CorpusSnapshot.id),
@@ -455,6 +566,21 @@ def apply_etag_or_304[T](
     return payload
 
 
+def _has_l2_cache_table(session: Session) -> bool:
+    bind = session.get_bind()
+    engine = getattr(bind, "engine", bind)
+    if _is_memory_sqlite_engine(engine):
+        return False
+    with _L2_TABLE_LOCK:
+        if _L2_TABLE_CACHE.get(engine) is True:
+            return True
+    exists = bool(inspect(session.connection()).has_table("snapshot_read_cache"))
+    if exists:
+        with _L2_TABLE_LOCK:
+            _L2_TABLE_CACHE[engine] = True
+    return exists
+
+
 @dataclass(frozen=True, slots=True)
 class CachedJsonSpec:
     """Descriptor for an epoch-validated JSON read-model projection.
@@ -462,7 +588,7 @@ class CachedJsonSpec:
     Separates ETag negotiation from payload computation so conditional GETs with a valid
     `If-None-Match` return `304 Not Modified` without executing `producer()`, while cache hits
     serve immutable pre-encoded UTF-8 JSON bytes with zero serialization overhead and zero
-    shared-dict mutation risk.
+    shared-dict mutation risk. Optionally backed by persistent L2 gzip `snapshot_read_cache`.
     """
 
     cache_key: Any
@@ -471,18 +597,147 @@ class CachedJsonSpec:
     producer: Callable[[], dict[str, Any]]
     verify_commit: Callable[[], bool] | None = None
     cache_control: str = "private, max-age=0, must-revalidate"
+    l2_session: Session | None = None
+    l2_corpus_id: str | None = None
+    l2_snapshot_id: str | None = None
+    l2_namespace: str | None = None
+    l2_key_parts: tuple[Any, ...] | None = None
 
 
 def encode_json_bytes(payload: Any) -> bytes:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+def _l2_cache_key(spec: CachedJsonSpec) -> str | None:
+    if (
+        spec.l2_session is None
+        or not spec.l2_corpus_id
+        or not spec.l2_snapshot_id
+        or not spec.l2_namespace
+        or spec.l2_key_parts is None
+    ):
+        return None
+    return _hash_tokens("l2-v1", spec.l2_namespace, *spec.l2_key_parts)
+
+
+def _read_l2_json_bytes(spec: CachedJsonSpec, l2_key: str) -> bytes | None:
+    session = spec.l2_session
+    if session is None or not _has_l2_cache_table(session):
+        return None
+    try:
+        payload_gzip = session.scalar(
+            select(SnapshotReadCache.payload_gzip).where(
+                SnapshotReadCache.cache_key == l2_key,
+                SnapshotReadCache.corpus_id == spec.l2_corpus_id,
+                SnapshotReadCache.snapshot_id == spec.l2_snapshot_id,
+            )
+        )
+        if payload_gzip is None:
+            return None
+        return gzip.decompress(payload_gzip)
+    except (SQLAlchemyError, OSError):
+        return None
+
+
+def _write_l2_json_bytes(spec: CachedJsonSpec, l2_key: str, json_bytes: bytes) -> None:
+    session = spec.l2_session
+    if session is None or not _has_l2_cache_table(session):
+        return
+    bind = session.get_bind()
+    engine = getattr(bind, "engine", bind)
+    if _is_memory_sqlite_engine(engine):
+        return
+    try:
+        compressed = gzip.compress(json_bytes, compresslevel=6)
+        insert_sql = text(
+            "INSERT INTO snapshot_read_cache "
+            "(cache_key, corpus_id, snapshot_id, namespace, etag, "
+            "payload_gzip, payload_size, created_at) "
+            "VALUES (:cache_key, :corpus_id, :snapshot_id, :namespace, :etag, "
+            ":payload_gzip, :payload_size, :created_at) "
+            "ON CONFLICT (cache_key) DO NOTHING"
+        ).bindparams(bindparam("created_at", type_=DateTime(timezone=True)))
+        prune_sql = text(
+            "DELETE FROM snapshot_read_cache "
+            "WHERE corpus_id = :corpus_id "
+            "AND cache_key NOT IN ("
+            "  SELECT cache_key FROM snapshot_read_cache "
+            "  WHERE corpus_id = :corpus_id "
+            "  ORDER BY created_at DESC, cache_key DESC "
+            "  LIMIT :limit"
+            ")"
+        )
+        with engine.begin() as conn:
+            conn.execute(
+                insert_sql,
+                {
+                    "cache_key": l2_key,
+                    "corpus_id": spec.l2_corpus_id,
+                    "snapshot_id": spec.l2_snapshot_id,
+                    "namespace": spec.l2_namespace,
+                    "etag": spec.etag,
+                    "payload_gzip": compressed,
+                    "payload_size": len(json_bytes),
+                    "created_at": now_utc(),
+                },
+            )
+            conn.execute(
+                prune_sql,
+                {
+                    "corpus_id": spec.l2_corpus_id,
+                    "limit": _L2_MAX_ROWS_PER_CORPUS,
+                },
+            )
+    except (SQLAlchemyError, OSError):
+        # L2 persistence is strictly best-effort; never fail a read on lock contention or deletion.
+        return
+
+
 def resolve_cached_json_bytes(spec: CachedJsonSpec) -> bytes:
+    l2_key = None if spec.bypass_cache else _l2_cache_key(spec)
+    from_l2 = False
+
+    def _produce() -> bytes:
+        nonlocal from_l2
+        from_l2 = False
+        if l2_key is not None:
+            cached_l2 = _read_l2_json_bytes(spec, l2_key)
+            if cached_l2 is not None:
+                from_l2 = True
+                return cached_l2
+        return encode_json_bytes(spec.producer())
+
+    def _verify_and_persist() -> bool:
+        can_commit = True if spec.verify_commit is None else bool(spec.verify_commit())
+        return can_commit
+
+    if l2_key is None:
+        return READ_MODEL_RESPONSE_CACHE.get_or_compute(
+            spec.cache_key,
+            _produce,
+            bypass=spec.bypass_cache,
+            verify_commit=_verify_and_persist,
+        )
+
+    produced_for_l2: list[bytes] = []
+
+    def _produce_and_capture() -> bytes:
+        data = _produce()
+        if not from_l2:
+            produced_for_l2.append(data)
+        return data
+
+    def _verify_commit_and_write_l2() -> bool:
+        ok = _verify_and_persist()
+        if ok and produced_for_l2:
+            _write_l2_json_bytes(spec, l2_key, produced_for_l2[0])
+        return ok
+
     return READ_MODEL_RESPONSE_CACHE.get_or_compute(
         spec.cache_key,
-        lambda: encode_json_bytes(spec.producer()),
+        _produce_and_capture,
         bypass=spec.bypass_cache,
-        verify_commit=spec.verify_commit,
+        verify_commit=_verify_commit_and_write_l2,
     )
 
 

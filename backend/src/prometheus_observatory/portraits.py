@@ -51,6 +51,7 @@ from .models import (
     MessageRevision,
     Participant,
     ResponseRelation,
+    SnapshotMessageFact,
     SnapshotMessageRevision,
 )
 from .read_cache import (
@@ -58,13 +59,14 @@ from .read_cache import (
     SNAPSHOT_DISCOURSE_CACHE,
     CachedJsonSpec,
     build_weak_etag,
-    corpus_claims_epoch,
     db_cache_identity,
     has_uncommitted_writes,
+    read_snapshot_epochs,
     resolve_cached_json_dict,
     snapshot_base_epoch,
     snapshot_discourse_epoch,
 )
+from .snapshot_facts import compute_message_fact_fields, ensure_snapshot_facts
 
 VALID_COMPARE_DIMENSIONS = frozenset({"period", "partner", "topic", "purpose"})
 SPARSE_SLICE_THRESHOLD = 5
@@ -75,6 +77,7 @@ LENGTH_STRATA: tuple[tuple[str, str], ...] = (
     ("medium_50_199", "Средние (50–199 симв.)"),
     ("long_ge200", "Развёрнутые (≥200 симв.)"),
 )
+LENGTH_STRATA_LABELS: dict[str, str] = dict(LENGTH_STRATA)
 
 
 # Same bound as WorkspaceService.messages(): the by-message view joins these two lists.
@@ -173,6 +176,7 @@ class _LightMsg:
     conversation_id: str
     external_id: str
     sent_at: datetime
+    day_utc: str
     reply_to_external_id: str | None
     message_type: str
 
@@ -180,7 +184,9 @@ class _LightMsg:
 @dataclass(frozen=True, slots=True)
 class _LightRev:
     id: str
-    text: str
+    char_count: int
+    length_stratum: str
+    is_question: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,6 +225,7 @@ def _make_turn_card(
     rev: _LightRev,
     part: _LightPart | None,
     conversation_title: str,
+    excerpt: str,
     role_note: str | None = None,
     reply_count: int = 0,
 ) -> dict[str, Any]:
@@ -231,10 +238,10 @@ def _make_turn_card(
         "sender_name": _light_sender_name(msg, part),
         "sender_identity_status": "resolved" if part is not None else "unresolved",
         "sent_at": _format_dt(msg.sent_at),
-        "char_count": len(rev.text.strip()),
-        "is_question": _is_question(rev.text),
+        "char_count": rev.char_count,
+        "is_question": rev.is_question,
         "reply_count": reply_count,
-        "excerpt": rev.text[:260],
+        "excerpt": excerpt[:260],
         "role_note": role_note,
         "source_anchor": {
             "corpus_id": corpus_id,
@@ -302,14 +309,32 @@ class PortraitService:
             )
         return _LightPart(id=row[0], display_name=row[1])
 
+    def _load_revision_texts(self, revision_ids: set[str]) -> dict[str, str]:
+        """Fetch MessageRevision.text ONLY for the small set of selected turn cards."""
+        if not revision_ids:
+            return {}
+        ordered = sorted(revision_ids)
+        texts: dict[str, str] = {}
+        for start in range(0, len(ordered), 500):
+            chunk = ordered[start : start + 500]
+            rows = self.session.execute(
+                select(MessageRevision.id, MessageRevision.text).where(
+                    MessageRevision.id.in_(chunk)
+                )
+            ).all()
+            for rev_id, body in rows:
+                texts[rev_id] = body or ""
+        return texts
+
     def _load_base_snapshot_context(
         self,
         corpus_id: str,
         snapshot: CorpusSnapshot,
         *,
         censor_window_hours: float,
+        allow_facts_backfill: bool = True,
     ) -> dict[str, Any]:
-        """Load session-independent snapshot messages, replies, outcomes, and threads."""
+        """Load session-independent, text-free snapshot metadata, replies, outcomes, and threads."""
         part_rows = self.session.execute(
             select(Participant.id, Participant.display_name)
             .where(Participant.corpus_id == corpus_id)
@@ -323,62 +348,149 @@ class PortraitService:
         ).all()
         conv_titles_all = {cid: title for cid, title in conv_rows}
 
-        rows = self.session.execute(
-            select(
-                Message.id,
-                Message.conversation_id,
-                Message.external_id,
-                Message.sent_at,
-                Message.reply_to_external_id,
-                Message.message_type,
-                Message.sender_id,
-                MessageRevision.id,
-                MessageRevision.text,
-            )
-            .select_from(SnapshotMessageRevision)
-            .join(Message, Message.id == SnapshotMessageRevision.message_id)
-            .join(Conversation, Conversation.id == Message.conversation_id)
-            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-            .where(
-                SnapshotMessageRevision.snapshot_id == snapshot.id,
-                Conversation.corpus_id == corpus_id,
-                MessageRevision.message_id == Message.id,
-            )
-            .order_by(Message.sent_at.asc(), Message.id.asc())
-        ).all()
-
         msg_map: dict[str, tuple[_LightMsg, _LightRev, _LightPart | None]] = {}
         ordered_ids: list[str] = []
         conv_titles: dict[str, str] = {}
         by_conv_ext: dict[tuple[str, str], str] = {}
-        for (
-            msg_id,
-            conv_id,
-            ext_id,
-            sent_at,
-            reply_to_ext,
-            msg_type,
-            sender_id,
-            rev_id,
-            rev_text,
-        ) in rows:
-            part = part_by_id.get(sender_id) if sender_id is not None else None
-            msg_map[msg_id] = (
-                _LightMsg(
-                    id=msg_id,
-                    conversation_id=conv_id,
-                    external_id=ext_id,
-                    sent_at=sent_at,
-                    reply_to_external_id=reply_to_ext,
-                    message_type=msg_type,
-                ),
-                _LightRev(id=rev_id, text=rev_text),
-                part,
-            )
-            ordered_ids.append(msg_id)
-            if conv_id not in conv_titles:
-                conv_titles[conv_id] = conv_titles_all.get(conv_id, "")
-            by_conv_ext[(conv_id, ext_id)] = msg_id
+
+        use_facts = ensure_snapshot_facts(
+            self.session,
+            corpus_id,
+            snapshot,
+            allow_backfill=allow_facts_backfill,
+        )
+        if use_facts:
+            fact_rows = self.session.execute(
+                select(
+                    SnapshotMessageFact.message_id,
+                    SnapshotMessageFact.conversation_id,
+                    SnapshotMessageFact.external_id,
+                    SnapshotMessageFact.sent_at,
+                    SnapshotMessageFact.day_utc,
+                    SnapshotMessageFact.reply_to_external_id,
+                    SnapshotMessageFact.message_type,
+                    Message.sender_id,
+                    SnapshotMessageFact.revision_id,
+                    SnapshotMessageFact.char_count,
+                    SnapshotMessageFact.length_stratum,
+                    SnapshotMessageFact.is_question,
+                )
+                .select_from(SnapshotMessageFact)
+                .join(Message, Message.id == SnapshotMessageFact.message_id)
+                .join(Conversation, Conversation.id == SnapshotMessageFact.conversation_id)
+                .join(
+                    SnapshotMessageRevision,
+                    and_(
+                        SnapshotMessageRevision.snapshot_id == SnapshotMessageFact.snapshot_id,
+                        SnapshotMessageRevision.message_id == SnapshotMessageFact.message_id,
+                        SnapshotMessageRevision.revision_id == SnapshotMessageFact.revision_id,
+                    ),
+                )
+                .where(
+                    SnapshotMessageFact.snapshot_id == snapshot.id,
+                    Conversation.corpus_id == corpus_id,
+                    Message.conversation_id == SnapshotMessageFact.conversation_id,
+                )
+                .order_by(SnapshotMessageFact.sent_at.asc(), SnapshotMessageFact.message_id.asc())
+            ).all()
+            for (
+                msg_id,
+                conv_id,
+                ext_id,
+                sent_at,
+                day_utc,
+                reply_to_ext,
+                msg_type,
+                sender_id,
+                rev_id,
+                char_count,
+                length_stratum,
+                is_question,
+            ) in fact_rows:
+                part = part_by_id.get(sender_id) if sender_id is not None else None
+                msg_map[msg_id] = (
+                    _LightMsg(
+                        id=msg_id,
+                        conversation_id=conv_id,
+                        external_id=ext_id,
+                        sent_at=sent_at,
+                        day_utc=day_utc,
+                        reply_to_external_id=reply_to_ext,
+                        message_type=msg_type,
+                    ),
+                    _LightRev(
+                        id=rev_id,
+                        char_count=int(char_count),
+                        length_stratum=length_stratum,
+                        is_question=bool(is_question),
+                    ),
+                    part,
+                )
+                ordered_ids.append(msg_id)
+                if conv_id not in conv_titles:
+                    conv_titles[conv_id] = conv_titles_all.get(conv_id, "")
+                by_conv_ext[(conv_id, ext_id)] = msg_id
+        else:
+            rows = self.session.execute(
+                select(
+                    Message.id,
+                    Message.conversation_id,
+                    Message.external_id,
+                    Message.sent_at,
+                    Message.reply_to_external_id,
+                    Message.message_type,
+                    Message.sender_id,
+                    MessageRevision.id,
+                    MessageRevision.text,
+                )
+                .select_from(SnapshotMessageRevision)
+                .join(Message, Message.id == SnapshotMessageRevision.message_id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+                .where(
+                    SnapshotMessageRevision.snapshot_id == snapshot.id,
+                    Conversation.corpus_id == corpus_id,
+                    MessageRevision.message_id == Message.id,
+                )
+                .order_by(Message.sent_at.asc(), Message.id.asc())
+            ).all()
+            for (
+                msg_id,
+                conv_id,
+                ext_id,
+                sent_at,
+                reply_to_ext,
+                msg_type,
+                sender_id,
+                rev_id,
+                rev_text,
+            ) in rows:
+                day_utc, char_count, length_stratum, is_question = compute_message_fact_fields(
+                    sent_at, rev_text or ""
+                )
+                part = part_by_id.get(sender_id) if sender_id is not None else None
+                msg_map[msg_id] = (
+                    _LightMsg(
+                        id=msg_id,
+                        conversation_id=conv_id,
+                        external_id=ext_id,
+                        sent_at=sent_at,
+                        day_utc=day_utc,
+                        reply_to_external_id=reply_to_ext,
+                        message_type=msg_type,
+                    ),
+                    _LightRev(
+                        id=rev_id,
+                        char_count=char_count,
+                        length_stratum=length_stratum,
+                        is_question=is_question,
+                    ),
+                    part,
+                )
+                ordered_ids.append(msg_id)
+                if conv_id not in conv_titles:
+                    conv_titles[conv_id] = conv_titles_all.get(conv_id, "")
+                by_conv_ext[(conv_id, ext_id)] = msg_id
         # Sort in Python by normalized UTC timestamp so SQLite mixed-offset strings never diverge
         ordered_ids.sort(key=lambda mid: (_as_utc(msg_map[mid][0].sent_at), mid))
 
@@ -633,7 +745,7 @@ class PortraitService:
             else snapshot_base_epoch(self.session, corpus_id, snapshot)
         )
         base_key = (
-            "portrait-base-ctx-v1",
+            "portrait-base-ctx-v2",
             db_id,
             corpus_id,
             snapshot.id,
@@ -646,6 +758,7 @@ class PortraitService:
                 corpus_id,
                 snapshot,
                 censor_window_hours=censor_window_hours,
+                allow_facts_backfill=not bypass,
             ),
             bypass=bypass,
             verify_commit=lambda: (
@@ -661,7 +774,7 @@ class PortraitService:
         resolved_disc_epoch = (
             discourse_epoch
             if discourse_epoch is not None
-            else snapshot_discourse_epoch(self.session, snapshot.id)
+            else snapshot_discourse_epoch(self.session, snapshot.id, corpus_id=corpus_id)
         )
         has_messages = bool(base_ctx["msg_map"])
         disc_key = (
@@ -676,7 +789,8 @@ class PortraitService:
             lambda: self._load_discourse_context(snapshot, has_messages),
             bypass=bypass,
             verify_commit=lambda: (
-                snapshot_discourse_epoch(self.session, snapshot.id) == resolved_disc_epoch
+                snapshot_discourse_epoch(self.session, snapshot.id, corpus_id=corpus_id)
+                == resolved_disc_epoch
             ),
         )
         return {
@@ -866,7 +980,8 @@ class PortraitService:
             _, rev, part = msg_map[mid]
             if part is None:
                 continue
-            key, label = _length_stratum(rev.text)
+            key = rev.length_stratum
+            label = LENGTH_STRATA_LABELS[key]
             slot = buckets.setdefault(
                 key,
                 {
@@ -918,7 +1033,7 @@ class PortraitService:
                 if part is None
                 else _REPLY_ACTIVITY_STATE[ctx["reply_outcome_by_msg"][mid][0]]
             )
-            day = _as_utc(msg.sent_at).date().isoformat()
+            day = msg.day_utc
             slot = days.setdefault(
                 day,
                 {
@@ -1052,13 +1167,12 @@ class PortraitService:
             normalized_split_at = _format_dt(_parse_iso_utc(split_at, field_name="split_at"))
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
         bypass = has_uncommitted_writes(self.session)
-        base_epoch = snapshot_base_epoch(self.session, corpus_id, snapshot)
-        claims_epoch = corpus_claims_epoch(self.session, corpus_id)
+        epochs = read_snapshot_epochs(self.session, corpus_id, snapshot)
         etag_parts = (
             corpus_id,
             snapshot.id,
-            base_epoch,
-            claims_epoch,
+            epochs.base,
+            epochs.claims,
             normalized_split_at,
             lens,
             censor_hours,
@@ -1075,12 +1189,18 @@ class PortraitService:
                 split_at=split_at,
                 lens=lens,
                 censor_hours=censor_hours,
-                base_epoch=base_epoch,
+                base_epoch=epochs.base,
             ),
             verify_commit=lambda: (
-                snapshot_base_epoch(self.session, corpus_id, snapshot) == base_epoch
-                and corpus_claims_epoch(self.session, corpus_id) == claims_epoch
+                (after := read_snapshot_epochs(self.session, corpus_id, snapshot)).base
+                == epochs.base
+                and after.claims == epochs.claims
             ),
+            l2_session=self.session,
+            l2_corpus_id=corpus_id,
+            l2_snapshot_id=snapshot.id,
+            l2_namespace="group-portrait-v1",
+            l2_key_parts=etag_parts,
         )
 
     def get_group_portrait_with_etag(
@@ -1126,7 +1246,7 @@ class PortraitService:
 
         resolved_ids = [mid for mid in ordered_ids if msg_map[mid][2] is not None]
         unresolved_count = len(ordered_ids) - len(resolved_ids)
-        question_count = sum(1 for mid in ordered_ids if _is_question(msg_map[mid][1].text))
+        question_count = sum(1 for mid in ordered_ids if msg_map[mid][1].is_question)
 
         # 1. Period Comparison: All resolved participants + Continuing-member cohort
         before_ids, after_ids, resolved_split_at, split_strategy, split_reason = (
@@ -1260,7 +1380,7 @@ class PortraitService:
                 continue
             st = p_stats[part.id]
             st["messages_sent"] += 1
-            if _is_question(rev.text):
+            if rev.is_question:
                 st["questions_asked"] += 1
             st["threads"].update(ctx["msg_threads"].get(mid, set()))
             outcome_state, _ = outcomes.get(mid, ("negative", None))
@@ -1328,7 +1448,19 @@ class PortraitService:
             if part is not None and part.id not in first_msg_by_participant:
                 first_msg_by_participant[part.id] = (idx, mid)
 
-        first_observed_welcomes: list[dict[str, Any]] = []
+        welcome_candidates: list[
+            tuple[
+                int,
+                str,
+                str,
+                _LightPart,
+                _LightMsg,
+                _LightRev,
+                _LightMsg,
+                _LightRev,
+                _LightPart | None,
+            ]
+        ] = []
         for pid, (idx, first_mid) in sorted(
             first_msg_by_participant.items(), key=lambda item: item[1][0]
         ):
@@ -1348,46 +1480,21 @@ class PortraitService:
             if not other_replies:
                 continue
             reply_msg, reply_rev, reply_part = msg_map[other_replies[0]]
-            first_observed_welcomes.append(
-                {
-                    "participant_id": first_part.id,
-                    "participant_name": first_part.display_name,
-                    "archive_bounded_first_observed": True,
-                    "replies_count": len(other_replies),
-                    "opening_turn": _make_turn_card(
-                        corpus_id=corpus_id,
-                        snapshot_id=snapshot.id,
-                        msg=first_msg,
-                        rev=first_rev,
-                        part=first_part,
-                        conversation_title=conv_titles.get(first_msg.conversation_id, ""),
-                        role_note="Первое наблюдаемое сообщение участника в этом снимке",
-                        reply_count=len(other_replies),
-                    ),
-                    "first_reply_turn": _make_turn_card(
-                        corpus_id=corpus_id,
-                        snapshot_id=snapshot.id,
-                        msg=reply_msg,
-                        rev=reply_rev,
-                        part=reply_part,
-                        conversation_title=conv_titles.get(reply_msg.conversation_id, ""),
-                        role_note="Первый наблюдаемый ответ",
-                        reply_count=self._resolved_other_reply_count(
-                            reply_msg.id,
-                            reply_part.id if reply_part is not None else None,
-                            ctx,
-                        ),
-                    ),
-                }
+            welcome_candidates.append(
+                (
+                    len(other_replies),
+                    _format_dt(first_msg.sent_at) or "",
+                    first_part.id,
+                    first_part,
+                    first_msg,
+                    first_rev,
+                    reply_msg,
+                    reply_rev,
+                    reply_part,
+                )
             )
-        first_observed_welcomes.sort(
-            key=lambda w: (
-                -w["replies_count"],
-                w["opening_turn"]["sent_at"] or "",
-                w["participant_id"],
-            )
-        )
-        first_observed_welcomes = first_observed_welcomes[:5]
+        welcome_candidates.sort(key=lambda w: (-w[0], w[1], w[2]))
+        top_welcomes = welcome_candidates[:5]
 
         # 3b) Joint multi-person exchanges (>=3 distinct resolved participants in one component)
         adj: dict[str, set[str]] = defaultdict(set)
@@ -1396,7 +1503,9 @@ class PortraitService:
                 adj[src_id].add(tgt_id)
                 adj[tgt_id].add(src_id)
         visited: set[str] = set()
-        joint_exchanges: list[dict[str, Any]] = []
+        joint_candidates: list[
+            tuple[int, int, str, str, _LightMsg, _LightRev, dict[str, str], _LightMsg]
+        ] = []
         for mid in sorted(adj.keys()):
             if mid in visited:
                 continue
@@ -1418,52 +1527,127 @@ class PortraitService:
                     comp_parts[p.id] = p.display_name
             if len(comp_parts) < 3:
                 continue
-            first_msg, first_rev, first_part = msg_map[comp[0]]
+            first_msg, first_rev, _first_part = msg_map[comp[0]]
             last_msg = msg_map[comp[-1]][0]
-            joint_exchanges.append(
-                {
-                    "anchor_message_id": first_msg.id,
-                    "anchor_revision_id": first_rev.id,
-                    "conversation_id": first_msg.conversation_id,
-                    "conversation_title": conv_titles.get(first_msg.conversation_id, ""),
-                    "distinct_participants_count": len(comp_parts),
-                    "participant_names": [comp_parts[pid] for pid in sorted(comp_parts)],
-                    "turn_count": len(comp),
-                    "started_at": _format_dt(first_msg.sent_at),
-                    "ended_at": _format_dt(last_msg.sent_at),
-                    "excerpt": first_rev.text[:240],
-                    "counted_as_single_joint_event": True,
-                    "source_anchor": {
-                        "corpus_id": corpus_id,
-                        "snapshot_id": snapshot.id,
-                        "message_id": first_msg.id,
-                        "revision_id": first_rev.id,
-                    },
-                }
+            joint_candidates.append(
+                (
+                    len(comp_parts),
+                    len(comp),
+                    _format_dt(first_msg.sent_at) or "",
+                    first_msg.id,
+                    first_msg,
+                    first_rev,
+                    comp_parts,
+                    last_msg,
+                )
             )
-        joint_exchanges.sort(
-            key=lambda ep: (
-                -ep["distinct_participants_count"],
-                -ep["turn_count"],
-                ep["started_at"] or "",
-                ep["anchor_message_id"],
-            )
-        )
-        joint_exchanges = joint_exchanges[:5]
+        joint_candidates.sort(key=lambda ep: (-ep[0], -ep[1], ep[2], ep[3]))
+        top_joints = joint_candidates[:5]
 
         # 3c) Unanswered questions (observable non-censored questions with 0 explicit replies)
         unanswered_candidates: list[tuple[int, str, str]] = []
         for mid in resolved_ids:
             msg, rev, part = msg_map[mid]
-            if part is None or not _is_question(rev.text):
+            if part is None or not rev.is_question:
                 continue
             state, _ = outcomes.get(mid, ("negative", None))
             if state == "negative":
                 unanswered_candidates.append(
-                    (-len(rev.text.strip()), _format_dt(msg.sent_at) or "", msg.id)
+                    (-rev.char_count, _format_dt(msg.sent_at) or "", msg.id)
                 )
+        top_unanswered = heapq.nsmallest(5, unanswered_candidates)
+
+        # Fetch revision texts ONLY for the selected top-5 turn cards (<=20 rows total).
+        needed_rev_ids: set[str] = set()
+        for w in top_welcomes:
+            needed_rev_ids.add(w[5].id)
+            needed_rev_ids.add(w[7].id)
+        for ep in top_joints:
+            needed_rev_ids.add(ep[5].id)
+        for _neg_len, _sent_iso, mid in top_unanswered:
+            needed_rev_ids.add(msg_map[mid][1].id)
+        rev_texts = self._load_revision_texts(needed_rev_ids)
+
+        first_observed_welcomes: list[dict[str, Any]] = [
+            {
+                "participant_id": first_part.id,
+                "participant_name": first_part.display_name,
+                "archive_bounded_first_observed": True,
+                "replies_count": replies_cnt,
+                "opening_turn": _make_turn_card(
+                    corpus_id=corpus_id,
+                    snapshot_id=snapshot.id,
+                    msg=first_msg,
+                    rev=first_rev,
+                    part=first_part,
+                    conversation_title=conv_titles.get(first_msg.conversation_id, ""),
+                    excerpt=rev_texts.get(first_rev.id, ""),
+                    role_note="Первое наблюдаемое сообщение участника в этом снимке",
+                    reply_count=replies_cnt,
+                ),
+                "first_reply_turn": _make_turn_card(
+                    corpus_id=corpus_id,
+                    snapshot_id=snapshot.id,
+                    msg=reply_msg,
+                    rev=reply_rev,
+                    part=reply_part,
+                    conversation_title=conv_titles.get(reply_msg.conversation_id, ""),
+                    excerpt=rev_texts.get(reply_rev.id, ""),
+                    role_note="Первый наблюдаемый ответ",
+                    reply_count=self._resolved_other_reply_count(
+                        reply_msg.id,
+                        reply_part.id if reply_part is not None else None,
+                        ctx,
+                    ),
+                ),
+            }
+            for (
+                replies_cnt,
+                _sent_iso,
+                _pid,
+                first_part,
+                first_msg,
+                first_rev,
+                reply_msg,
+                reply_rev,
+                reply_part,
+            ) in top_welcomes
+        ]
+
+        joint_exchanges: list[dict[str, Any]] = [
+            {
+                "anchor_message_id": first_msg.id,
+                "anchor_revision_id": first_rev.id,
+                "conversation_id": first_msg.conversation_id,
+                "conversation_title": conv_titles.get(first_msg.conversation_id, ""),
+                "distinct_participants_count": n_parts,
+                "participant_names": [comp_parts[pid] for pid in sorted(comp_parts)],
+                "turn_count": n_turns,
+                "started_at": _format_dt(first_msg.sent_at),
+                "ended_at": _format_dt(last_msg.sent_at),
+                "excerpt": rev_texts.get(first_rev.id, "")[:240],
+                "counted_as_single_joint_event": True,
+                "source_anchor": {
+                    "corpus_id": corpus_id,
+                    "snapshot_id": snapshot.id,
+                    "message_id": first_msg.id,
+                    "revision_id": first_rev.id,
+                },
+            }
+            for (
+                n_parts,
+                n_turns,
+                _started,
+                _anchor_mid,
+                first_msg,
+                first_rev,
+                comp_parts,
+                last_msg,
+            ) in top_joints
+        ]
+
         unanswered_questions: list[dict[str, Any]] = []
-        for _neg_len, _sent_iso, mid in heapq.nsmallest(5, unanswered_candidates):
+        for _neg_len, _sent_iso, mid in top_unanswered:
             msg, rev, part = msg_map[mid]
             unanswered_questions.append(
                 _make_turn_card(
@@ -1473,6 +1657,7 @@ class PortraitService:
                     rev=rev,
                     part=part,
                     conversation_title=conv_titles.get(msg.conversation_id, ""),
+                    excerpt=rev_texts.get(rev.id, ""),
                     role_note=(
                         "Вопрос без наблюдаемого явного ответа в снимке "
                         "(молчание не трактуется как отказ или несогласие)"
@@ -1877,16 +2062,14 @@ class PortraitService:
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
         verified_participant_id = self._require_participant_exists(corpus_id, participant_id)
         bypass = has_uncommitted_writes(self.session)
-        base_epoch = snapshot_base_epoch(self.session, corpus_id, snapshot)
-        disc_epoch = snapshot_discourse_epoch(self.session, snapshot.id)
-        claims_epoch = corpus_claims_epoch(self.session, corpus_id)
+        epochs = read_snapshot_epochs(self.session, corpus_id, snapshot)
         etag_parts = (
             corpus_id,
             snapshot.id,
             verified_participant_id,
-            base_epoch,
-            disc_epoch,
-            claims_epoch,
+            epochs.base,
+            epochs.discourse,
+            epochs.claims,
             lens or "",
             censor_hours,
             bool(include_linked_accounts),
@@ -1904,14 +2087,20 @@ class PortraitService:
                 lens=lens,
                 censor_hours=censor_hours,
                 include_linked_accounts=include_linked_accounts,
-                base_epoch=base_epoch,
-                discourse_epoch=disc_epoch,
+                base_epoch=epochs.base,
+                discourse_epoch=epochs.discourse,
             ),
             verify_commit=lambda: (
-                snapshot_base_epoch(self.session, corpus_id, snapshot) == base_epoch
-                and snapshot_discourse_epoch(self.session, snapshot.id) == disc_epoch
-                and corpus_claims_epoch(self.session, corpus_id) == claims_epoch
+                (after := read_snapshot_epochs(self.session, corpus_id, snapshot)).base
+                == epochs.base
+                and after.discourse == epochs.discourse
+                and after.claims == epochs.claims
             ),
+            l2_session=self.session,
+            l2_corpus_id=corpus_id,
+            l2_snapshot_id=snapshot.id,
+            l2_namespace="participant-portrait-v1",
+            l2_key_parts=etag_parts,
         )
 
     def get_participant_portrait_with_etag(
@@ -1992,9 +2181,11 @@ class PortraitService:
         other_resolved_ids = [mid for mid in resolved_ids if msg_map[mid][2].id not in target_ids]
 
         # Direction 1: Outgoing contributions
-        p_questions = [mid for mid in person_ids if _is_question(msg_map[mid][1].text)]
-        p_substantive = [mid for mid in person_ids if _is_substantive(msg_map[mid][1].text)]
-        p_lengths = [len(msg_map[mid][1].text.strip()) for mid in person_ids]
+        p_questions = [mid for mid in person_ids if msg_map[mid][1].is_question]
+        p_substantive = [
+            mid for mid in person_ids if msg_map[mid][1].char_count >= SUBSTANTIVE_MIN_CHARS
+        ]
+        p_lengths = [msg_map[mid][1].char_count for mid in person_ids]
         p_opening = [
             mid
             for mid in person_ids
@@ -2022,7 +2213,7 @@ class PortraitService:
             if src_id in person_set and tgt_part is not None and tgt_part.id not in target_ids:
                 replies_sent_to_others += 1
                 partner_stats[tgt_part.id]["sent_to_partner"] += 1
-                if _is_question(src_rev.text):
+                if src_rev.is_question:
                     partner_stats[tgt_part.id]["questions_to_partner"] += 1
             elif tgt_id in person_set:
                 if src_part is None:
@@ -2031,16 +2222,18 @@ class PortraitService:
                     replies_received_from_others += 1
                     partner_stats[src_part.id]["received_from_partner"] += 1
                     incoming_reply_pairs.append((tgt_id, src_id))
-                    if _is_question(src_rev.text):
+                    if src_rev.is_question:
                         questions_received_from_others += 1
                         partner_stats[src_part.id]["questions_from_partner"] += 1
 
         # Group baseline (strictly OTHER resolved participants so person isn't compared to self)
-        other_questions = sum(1 for mid in other_resolved_ids if _is_question(msg_map[mid][1].text))
+        other_questions = sum(1 for mid in other_resolved_ids if msg_map[mid][1].is_question)
         other_substantive = sum(
-            1 for mid in other_resolved_ids if _is_substantive(msg_map[mid][1].text)
+            1
+            for mid in other_resolved_ids
+            if msg_map[mid][1].char_count >= SUBSTANTIVE_MIN_CHARS
         )
-        other_lengths = [len(msg_map[mid][1].text.strip()) for mid in other_resolved_ids]
+        other_lengths = [msg_map[mid][1].char_count for mid in other_resolved_ids]
         other_confirmed_replied = sum(
             1
             for mid in other_resolved_ids
@@ -2067,87 +2260,59 @@ class PortraitService:
 
         # Representative & atypical outgoing turns (source-linked; resolved other replies only!)
         used_rep_ids: set[str] = set()
-        representative_turns: list[dict[str, Any]] = []
+        rep_specs: list[tuple[str, str, int]] = []
         if person_ids:
-            # 1) Most-replied-to or longest substantive turn
             top_substantive = max(
                 person_ids,
                 key=lambda mid: (
                     self._resolved_other_reply_count(mid, target_ids, ctx),
-                    len(msg_map[mid][1].text.strip()),
+                    msg_map[mid][1].char_count,
                     mid,
                 ),
             )
             used_rep_ids.add(top_substantive)
-            m, r, p = msg_map[top_substantive]
-            representative_turns.append(
-                _make_turn_card(
-                    corpus_id=corpus_id,
-                    snapshot_id=snapshot.id,
-                    msg=m,
-                    rev=r,
-                    part=p,
-                    conversation_title=conv_titles.get(m.conversation_id, ""),
-                    role_note="Показательная содержательная / обсуждаемая реплика",
-                    reply_count=self._resolved_other_reply_count(
-                        top_substantive, target_ids, ctx
-                    ),
+            rep_specs.append(
+                (
+                    top_substantive,
+                    "Показательная содержательная / обсуждаемая реплика",
+                    self._resolved_other_reply_count(top_substantive, target_ids, ctx),
                 )
             )
-            # 2) Representative question turn if distinct
             q_candidates = [mid for mid in p_questions if mid not in used_rep_ids]
             if q_candidates:
                 best_q = max(
                     q_candidates,
                     key=lambda mid: (
                         self._resolved_other_reply_count(mid, target_ids, ctx),
-                        len(msg_map[mid][1].text),
+                        msg_map[mid][1].char_count,
                         mid,
                     ),
                 )
                 used_rep_ids.add(best_q)
-                m, r, p = msg_map[best_q]
-                representative_turns.append(
-                    _make_turn_card(
-                        corpus_id=corpus_id,
-                        snapshot_id=snapshot.id,
-                        msg=m,
-                        rev=r,
-                        part=p,
-                        conversation_title=conv_titles.get(m.conversation_id, ""),
-                        role_note="Показательный вопрос участника",
-                        reply_count=self._resolved_other_reply_count(
-                            best_q, target_ids, ctx
-                        ),
+                rep_specs.append(
+                    (
+                        best_q,
+                        "Показательный вопрос участника",
+                        self._resolved_other_reply_count(best_q, target_ids, ctx),
                     )
                 )
-            # 3) Thread/topic opening turn if distinct
             open_candidates = [mid for mid in p_opening if mid not in used_rep_ids]
             if open_candidates:
                 best_open = max(
                     open_candidates,
-                    key=lambda mid: (len(msg_map[mid][1].text.strip()), mid),
+                    key=lambda mid: (msg_map[mid][1].char_count, mid),
                 )
                 used_rep_ids.add(best_open)
-                m, r, p = msg_map[best_open]
-                representative_turns.append(
-                    _make_turn_card(
-                        corpus_id=corpus_id,
-                        snapshot_id=snapshot.id,
-                        msg=m,
-                        rev=r,
-                        part=p,
-                        conversation_title=conv_titles.get(m.conversation_id, ""),
-                        role_note="Инициирующая (не ответная) реплика",
-                        reply_count=self._resolved_other_reply_count(
-                            best_open, target_ids, ctx
-                        ),
+                rep_specs.append(
+                    (
+                        best_open,
+                        "Инициирующая (не ответная) реплика",
+                        self._resolved_other_reply_count(best_open, target_ids, ctx),
                     )
                 )
 
-        atypical_turns: list[dict[str, Any]] = []
+        atypical_specs: list[tuple[str, str, int]] = []
         if len(person_ids) >= 2:
-            # Contrasting terse or unanswered turn
             unanswered_p = [
                 mid
                 for mid in person_ids
@@ -2158,69 +2323,111 @@ class PortraitService:
                 pick = max(
                     unanswered_p,
                     key=lambda mid: (
-                        _is_question(msg_map[mid][1].text),
-                        len(msg_map[mid][1].text),
+                        msg_map[mid][1].is_question,
+                        msg_map[mid][1].char_count,
                         mid,
                     ),
                 )
                 used_rep_ids.add(pick)
-                m, r, p = msg_map[pick]
-                atypical_turns.append(
-                    _make_turn_card(
-                        corpus_id=corpus_id,
-                        snapshot_id=snapshot.id,
-                        msg=m,
-                        rev=r,
-                        part=p,
-                        conversation_title=conv_titles.get(m.conversation_id, ""),
-                        role_note="Реплика без наблюдаемого явного ответа в снимке",
-                        reply_count=0,
-                    )
+                atypical_specs.append(
+                    (pick, "Реплика без наблюдаемого явного ответа в снимке", 0)
                 )
             remaining = [mid for mid in person_ids if mid not in used_rep_ids]
-            non_empty_remaining = [mid for mid in remaining if msg_map[mid][1].text.strip()]
+            non_empty_remaining = [mid for mid in remaining if msg_map[mid][1].char_count > 0]
             brief_candidates = non_empty_remaining or remaining
             if brief_candidates:
                 shortest = min(
                     brief_candidates,
-                    key=lambda mid: (len(msg_map[mid][1].text.strip()), mid),
+                    key=lambda mid: (msg_map[mid][1].char_count, mid),
                 )
-                m, r, p = msg_map[shortest]
-                atypical_turns.append(
-                    _make_turn_card(
-                        corpus_id=corpus_id,
-                        snapshot_id=snapshot.id,
-                        msg=m,
-                        rev=r,
-                        part=p,
-                        conversation_title=conv_titles.get(m.conversation_id, ""),
-                        role_note="Контрастная краткая реплика",
-                        reply_count=self._resolved_other_reply_count(
-                            shortest, target_ids, ctx
-                        ),
+                atypical_specs.append(
+                    (
+                        shortest,
+                        "Контрастная краткая реплика",
+                        self._resolved_other_reply_count(shortest, target_ids, ctx),
                     )
                 )
 
         # Incoming examples (what others ask or return to this participant)
         incoming_reply_pairs.sort(
             key=lambda pair: (
-                not _is_question(msg_map[pair[1]][1].text),
-                -len(msg_map[pair[1]][1].text.strip()),
+                not msg_map[pair[1]][1].is_question,
+                -msg_map[pair[1]][1].char_count,
                 _as_utc(msg_map[pair[1]][0].sent_at),
                 pair[1],
             )
         )
-        incoming_examples: list[dict[str, Any]] = []
+        selected_incoming_pairs: list[tuple[str, str]] = []
         seen_in_replies: set[str] = set()
         for target_mid, reply_mid in incoming_reply_pairs:
             if reply_mid in seen_in_replies:
                 continue
             seen_in_replies.add(reply_mid)
+            selected_incoming_pairs.append((target_mid, reply_mid))
+            if len(selected_incoming_pairs) >= 3:
+                break
+
+        unack_candidates: list[tuple[bool, int, str]] = []
+        for mid in person_ids:
+            if outcomes.get(mid, ("negative", None))[0] == "negative":
+                _, r, _ = msg_map[mid]
+                unack_candidates.append((not r.is_question, -r.char_count, mid))
+        top_unack_ids = [mid for _not_q, _neg_len, mid in heapq.nsmallest(2, unack_candidates)]
+
+        # Batch-load revision texts ONLY for the selected ~13 turn cards.
+        needed_rev_ids: set[str] = set()
+        for mid, _note, _rc in rep_specs:
+            needed_rev_ids.add(msg_map[mid][1].id)
+        for mid, _note, _rc in atypical_specs:
+            needed_rev_ids.add(msg_map[mid][1].id)
+        for target_mid, reply_mid in selected_incoming_pairs:
+            needed_rev_ids.add(msg_map[target_mid][1].id)
+            needed_rev_ids.add(msg_map[reply_mid][1].id)
+        for mid in top_unack_ids:
+            needed_rev_ids.add(msg_map[mid][1].id)
+        rev_texts = self._load_revision_texts(needed_rev_ids)
+
+        representative_turns: list[dict[str, Any]] = []
+        for mid, role_note, rc in rep_specs:
+            m, r, p = msg_map[mid]
+            representative_turns.append(
+                _make_turn_card(
+                    corpus_id=corpus_id,
+                    snapshot_id=snapshot.id,
+                    msg=m,
+                    rev=r,
+                    part=p,
+                    conversation_title=conv_titles.get(m.conversation_id, ""),
+                    excerpt=rev_texts.get(r.id, ""),
+                    role_note=role_note,
+                    reply_count=rc,
+                )
+            )
+
+        atypical_turns: list[dict[str, Any]] = []
+        for mid, role_note, rc in atypical_specs:
+            m, r, p = msg_map[mid]
+            atypical_turns.append(
+                _make_turn_card(
+                    corpus_id=corpus_id,
+                    snapshot_id=snapshot.id,
+                    msg=m,
+                    rev=r,
+                    part=p,
+                    conversation_title=conv_titles.get(m.conversation_id, ""),
+                    excerpt=rev_texts.get(r.id, ""),
+                    role_note=role_note,
+                    reply_count=rc,
+                )
+            )
+
+        incoming_examples: list[dict[str, Any]] = []
+        for target_mid, reply_mid in selected_incoming_pairs:
             tm, tr, tp = msg_map[target_mid]
             rm, rr, rp = msg_map[reply_mid]
             incoming_examples.append(
                 {
-                    "is_incoming_question": _is_question(rr.text),
+                    "is_incoming_question": rr.is_question,
                     "target_turn": _make_turn_card(
                         corpus_id=corpus_id,
                         snapshot_id=snapshot.id,
@@ -2228,6 +2435,7 @@ class PortraitService:
                         rev=tr,
                         part=tp,
                         conversation_title=conv_titles.get(tm.conversation_id, ""),
+                        excerpt=rev_texts.get(tr.id, ""),
                         role_note="Реплика участника, на которую откликнулись",
                         reply_count=self._resolved_other_reply_count(
                             tm.id,
@@ -2242,9 +2450,10 @@ class PortraitService:
                         rev=rr,
                         part=rp,
                         conversation_title=conv_titles.get(rm.conversation_id, ""),
+                        excerpt=rev_texts.get(rr.id, ""),
                         role_note=(
                             "Входящий вопрос к участнику"
-                            if _is_question(rr.text)
+                            if rr.is_question
                             else "Входящий содержательный ответ участнику"
                         ),
                         reply_count=self._resolved_other_reply_count(
@@ -2255,16 +2464,9 @@ class PortraitService:
                     ),
                 }
             )
-            if len(incoming_examples) >= 3:
-                break
 
-        unack_candidates: list[tuple[bool, int, str]] = []
-        for mid in person_ids:
-            if outcomes.get(mid, ("negative", None))[0] == "negative":
-                _, r, _ = msg_map[mid]
-                unack_candidates.append((not _is_question(r.text), -len(r.text.strip()), mid))
         unacknowledged_examples: list[dict[str, Any]] = []
-        for _not_q, _neg_len, mid in heapq.nsmallest(2, unack_candidates):
+        for mid in top_unack_ids:
             m, r, p = msg_map[mid]
             unacknowledged_examples.append(
                 _make_turn_card(
@@ -2274,6 +2476,7 @@ class PortraitService:
                     rev=r,
                     part=p,
                     conversation_title=conv_titles.get(m.conversation_id, ""),
+                    excerpt=rev_texts.get(r.id, ""),
                     role_note="Без наблюдаемого явного ответа (вне цензурированного хвоста)",
                     reply_count=0,
                 )
@@ -2574,14 +2777,13 @@ class PortraitService:
                     )
 
         bypass = has_uncommitted_writes(self.session)
-        base_epoch = snapshot_base_epoch(self.session, corpus_id, snapshot)
-        disc_epoch = snapshot_discourse_epoch(self.session, snapshot.id)
+        epochs = read_snapshot_epochs(self.session, corpus_id, snapshot)
         etag_parts = (
             corpus_id,
             snapshot.id,
             verified_participant_id,
-            base_epoch,
-            disc_epoch,
+            epochs.base,
+            epochs.discourse,
             dim,
             slice_a_clean,
             slice_b_clean,
@@ -2601,13 +2803,19 @@ class PortraitService:
                 slice_a_clean=slice_a_clean,
                 slice_b_clean=slice_b_clean,
                 censor_hours=censor_hours,
-                base_epoch=base_epoch,
-                discourse_epoch=disc_epoch,
+                base_epoch=epochs.base,
+                discourse_epoch=epochs.discourse,
             ),
             verify_commit=lambda: (
-                snapshot_base_epoch(self.session, corpus_id, snapshot) == base_epoch
-                and snapshot_discourse_epoch(self.session, snapshot.id) == disc_epoch
+                (after := read_snapshot_epochs(self.session, corpus_id, snapshot)).base
+                == epochs.base
+                and after.discourse == epochs.discourse
             ),
+            l2_session=self.session,
+            l2_corpus_id=corpus_id,
+            l2_snapshot_id=snapshot.id,
+            l2_namespace="participant-compare-v1",
+            l2_key_parts=etag_parts,
         )
 
     def compare_participant_slices_with_etag(
@@ -2800,7 +3008,7 @@ class PortraitService:
             label_a = "Вопросы (реплики с «?»)"
             label_b = "Утверждения и объяснения (без «?»)"
             for mid in person_ids:
-                if _is_question(msg_map[mid][1].text):
+                if msg_map[mid][1].is_question:
                     slice_a_ids.append(mid)
                 else:
                     slice_b_ids.append(mid)
@@ -2849,7 +3057,8 @@ class PortraitService:
                 _, rev, part = msg_map[mid]
                 if part is None:
                     continue
-                key, label = _length_stratum(rev.text)
+                key = rev.length_stratum
+                label = LENGTH_STRATA_LABELS[key]
                 slot = buckets.setdefault(
                     key,
                     {
@@ -2881,13 +3090,49 @@ class PortraitService:
                 if key in buckets
             ]
 
+        def _pick_slice_examples(
+            ids: list[str], responders_by_msg: dict[str, set[str]] | None
+        ) -> tuple[list[str], list[str]]:
+            if not ids:
+                return [], []
+            by_engagement = sorted(
+                ids,
+                key=lambda mid: (
+                    -_slice_reply_count(mid, responders_by_msg),
+                    -msg_map[mid][1].char_count,
+                    mid,
+                ),
+            )
+            rep_ids = by_engagement[:2]
+            used = set(rep_ids)
+            contrasting = [
+                mid
+                for mid in ids
+                if mid not in used and _slice_outcome(mid, responders_by_msg)[0] == "negative"
+            ]
+            if not contrasting:
+                contrasting = [mid for mid in reversed(by_engagement) if mid not in used]
+            return rep_ids, contrasting[:2]
+
+        rep_ids_a, comp_ids_a = _pick_slice_examples(slice_a_ids, responders_by_msg_a)
+        rep_ids_b, comp_ids_b = _pick_slice_examples(slice_b_ids, responders_by_msg_b)
+        slice_rev_texts = self._load_revision_texts(
+            {msg_map[mid][1].id for mid in (*rep_ids_a, *comp_ids_a, *rep_ids_b, *comp_ids_b)}
+        )
+
         def _summarize_slice(
-            ids: list[str], label: str, responders_by_msg: dict[str, set[str]] | None
+            ids: list[str],
+            label: str,
+            responders_by_msg: dict[str, set[str]] | None,
+            rep_ids: list[str],
+            comp_ids: list[str],
         ) -> dict[str, Any]:
             n = len(ids)
-            q_cnt = sum(1 for mid in ids if _is_question(msg_map[mid][1].text))
-            sub_cnt = sum(1 for mid in ids if _is_substantive(msg_map[mid][1].text))
-            lengths = [len(msg_map[mid][1].text.strip()) for mid in ids]
+            q_cnt = sum(1 for mid in ids if msg_map[mid][1].is_question)
+            sub_cnt = sum(
+                1 for mid in ids if msg_map[mid][1].char_count >= SUBSTANTIVE_MIN_CHARS
+            )
+            lengths = [msg_map[mid][1].char_count for mid in ids]
             replies_sent_cnt = sum(
                 1
                 for mid in ids
@@ -2903,55 +3148,38 @@ class PortraitService:
                 1 for mid in ids if _slice_outcome(mid, responders_by_msg)[0] == "unresolved"
             )
 
-            # Up to 2 representative turns + up to 2 contrasting/complicating turns
             rep_cards: list[dict[str, Any]] = []
-            comp_cards: list[dict[str, Any]] = []
-            if ids:
-                by_engagement = sorted(
-                    ids,
-                    key=lambda mid: (
-                        -_slice_reply_count(mid, responders_by_msg),
-                        -len(msg_map[mid][1].text.strip()),
-                        mid,
-                    ),
+            for mid in rep_ids:
+                m, r, p = msg_map[mid]
+                rep_cards.append(
+                    _make_turn_card(
+                        corpus_id=corpus_id,
+                        snapshot_id=snapshot.id,
+                        msg=m,
+                        rev=r,
+                        part=p,
+                        conversation_title=conv_titles.get(m.conversation_id, ""),
+                        excerpt=slice_rev_texts.get(r.id, ""),
+                        role_note="Показательный пример в этом срезе",
+                        reply_count=_slice_reply_count(mid, responders_by_msg),
+                    )
                 )
-                for mid in by_engagement[:2]:
-                    m, r, p = msg_map[mid]
-                    rep_cards.append(
-                        _make_turn_card(
-                            corpus_id=corpus_id,
-                            snapshot_id=snapshot.id,
-                            msg=m,
-                            rev=r,
-                            part=p,
-                            conversation_title=conv_titles.get(m.conversation_id, ""),
-                            role_note="Показательный пример в этом срезе",
-                            reply_count=_slice_reply_count(mid, responders_by_msg),
-                        )
+            comp_cards: list[dict[str, Any]] = []
+            for mid in comp_ids:
+                m, r, p = msg_map[mid]
+                comp_cards.append(
+                    _make_turn_card(
+                        corpus_id=corpus_id,
+                        snapshot_id=snapshot.id,
+                        msg=m,
+                        rev=r,
+                        part=p,
+                        conversation_title=conv_titles.get(m.conversation_id, ""),
+                        excerpt=slice_rev_texts.get(r.id, ""),
+                        role_note="Осложняющий / контрастный пример в этом срезе",
+                        reply_count=_slice_reply_count(mid, responders_by_msg),
                     )
-                used = {c["message_id"] for c in rep_cards}
-                contrasting = [
-                    mid
-                    for mid in ids
-                    if mid not in used
-                    and _slice_outcome(mid, responders_by_msg)[0] == "negative"
-                ]
-                if not contrasting:
-                    contrasting = [mid for mid in reversed(by_engagement) if mid not in used]
-                for mid in contrasting[:2]:
-                    m, r, p = msg_map[mid]
-                    comp_cards.append(
-                        _make_turn_card(
-                            corpus_id=corpus_id,
-                            snapshot_id=snapshot.id,
-                            msg=m,
-                            rev=r,
-                            part=p,
-                            conversation_title=conv_titles.get(m.conversation_id, ""),
-                            role_note="Осложняющий / контрастный пример в этом срезе",
-                            reply_count=_slice_reply_count(mid, responders_by_msg),
-                        )
-                    )
+                )
 
             alignment = self._compute_alignment_summary(
                 ctx,
@@ -2980,8 +3208,12 @@ class PortraitService:
                 "complicating_turns": comp_cards,
             }
 
-        summary_a = _summarize_slice(slice_a_ids, label_a, responders_by_msg_a)
-        summary_b = _summarize_slice(slice_b_ids, label_b, responders_by_msg_b)
+        summary_a = _summarize_slice(
+            slice_a_ids, label_a, responders_by_msg_a, rep_ids_a, comp_ids_a
+        )
+        summary_b = _summarize_slice(
+            slice_b_ids, label_b, responders_by_msg_b, rep_ids_b, comp_ids_b
+        )
 
         caveats: list[str] = []
         if summary_a["sparse_warning"] or summary_b["sparse_warning"]:

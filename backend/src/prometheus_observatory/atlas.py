@@ -48,12 +48,10 @@ from .models import (
 from .read_cache import (
     CachedJsonSpec,
     build_weak_etag,
-    corpus_claims_epoch,
     db_cache_identity,
     has_uncommitted_writes,
+    read_snapshot_epochs,
     resolve_cached_json_dict,
-    snapshot_base_epoch,
-    snapshot_discourse_epoch,
 )
 from .workspace import sender_display_name
 
@@ -1417,9 +1415,8 @@ class AtlasService:
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
         clamped_limit = max(1, min(limit, 200))
         bypass = has_uncommitted_writes(self.session)
-        base_epoch = snapshot_base_epoch(self.session, corpus_id, snapshot)
-        claims_epoch = corpus_claims_epoch(self.session, corpus_id)
-        etag_parts = (corpus_id, snapshot.id, base_epoch, claims_epoch, clamped_limit)
+        epochs = read_snapshot_epochs(self.session, corpus_id, snapshot)
+        etag_parts = (corpus_id, snapshot.id, epochs.base, epochs.claims, clamped_limit)
         etag = build_weak_etag("relationship-pairs-v1", *etag_parts)
         cache_key = ("relationship-pairs-v1", db_cache_identity(self.session), etag_parts)
         return CachedJsonSpec(
@@ -1428,9 +1425,15 @@ class AtlasService:
             bypass_cache=bypass,
             producer=lambda: self._compute_list_pairs(corpus_id, snapshot, limit=clamped_limit),
             verify_commit=lambda: (
-                snapshot_base_epoch(self.session, corpus_id, snapshot) == base_epoch
-                and corpus_claims_epoch(self.session, corpus_id) == claims_epoch
+                (after := read_snapshot_epochs(self.session, corpus_id, snapshot)).base
+                == epochs.base
+                and after.claims == epochs.claims
             ),
+            l2_session=self.session,
+            l2_corpus_id=corpus_id,
+            l2_snapshot_id=snapshot.id,
+            l2_namespace="relationship-pairs-v1",
+            l2_key_parts=etag_parts,
         )
 
     def list_pairs_with_etag(
@@ -1746,16 +1749,14 @@ class AtlasService:
         else:
             clean_topic = None
         bypass = has_uncommitted_writes(self.session)
-        base_epoch = snapshot_base_epoch(self.session, corpus_id, snapshot)
-        disc_epoch = snapshot_discourse_epoch(self.session, snapshot.id)
-        claims_epoch = corpus_claims_epoch(self.session, corpus_id)
+        epochs = read_snapshot_epochs(self.session, corpus_id, snapshot)
         etag_parts = (
             corpus_id,
             snapshot.id,
             pkey,
-            base_epoch,
-            disc_epoch,
-            claims_epoch,
+            epochs.base,
+            epochs.discourse,
+            epochs.claims,
             clean_topic,
             lens,
         )
@@ -1775,10 +1776,16 @@ class AtlasService:
                 lens=lens,
             ),
             verify_commit=lambda: (
-                snapshot_base_epoch(self.session, corpus_id, snapshot) == base_epoch
-                and snapshot_discourse_epoch(self.session, snapshot.id) == disc_epoch
-                and corpus_claims_epoch(self.session, corpus_id) == claims_epoch
+                (after := read_snapshot_epochs(self.session, corpus_id, snapshot)).base
+                == epochs.base
+                and after.discourse == epochs.discourse
+                and after.claims == epochs.claims
             ),
+            l2_session=self.session,
+            l2_corpus_id=corpus_id,
+            l2_snapshot_id=snapshot.id,
+            l2_namespace="relationship-pair-atlas-v1",
+            l2_key_parts=etag_parts,
         )
 
     def get_pair_atlas_with_etag(
