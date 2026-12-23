@@ -1188,6 +1188,8 @@ function AppWorkspace() {
   }
 
   const messages = workspaceQuery.data.messages
+  // Results take the whole page until one of them is opened.
+  const searchFills = searchActive && !activeSourceLink && !selectedRevisionId
   const scopedMicroscopeBlocked = Boolean(
     activeSourceLink?.invalidSpanReason ||
       (isScopedMicroscope && (microscopeQuery.isError || scopedSourceQuery.isError)),
@@ -2101,17 +2103,53 @@ function AppWorkspace() {
         ) : activeNav === 'Эксперименты' ? (
           <ExperimentalDynamicsWorkbench corpusId={corpus.id} />
         ) : (
-          <main className="workspace-grid">
+          <main className={searchFills ? 'workspace-grid search-fills' : 'workspace-grid'}>
             {searchActive ? (
               <ArchiveSearchPanel
+                key={corpus.id}
                 corpusId={corpus.id}
                 snapshotId={searchSnapshotId}
                 activeWorkspaceSnapshotId={activeSnapshotId}
                 facets={facetsQuery.data}
                 facetsLoading={facetsQuery.isLoading}
+                messages={
+                  messages.length === workspaceQuery.data.overview.message_count
+                    ? messages
+                    : undefined
+                }
+                committedQuery={committedQuery}
                 filtersOpen={filtersOpen}
                 filters={filters}
                 onFiltersChange={setFilters}
+                onModeChange={(mode) => {
+                  setFilters({ ...filters, mode })
+                  if (committedQuery.trim() && searchResponse) {
+                    // Repeat the shown search; text and filters not applied yet stay drafts.
+                    void executeArchiveSearch({
+                      queryText: committedQuery,
+                      filterDraft: { ...committedFilters, mode },
+                      pinnedSnapshotId: searchSnapshotId || activeSnapshotId,
+                    })
+                  }
+                }}
+                onClearQuery={() => {
+                  setQuery('')
+                  void executeArchiveSearch({
+                    queryText: '',
+                    filterDraft: committedFilters,
+                    pinnedSnapshotId: searchSnapshotId || activeSnapshotId,
+                  })
+                  document.getElementById('archive-search-input')?.focus()
+                }}
+                onShowAllResults={
+                  searchFills
+                    ? undefined
+                    : () => {
+                        setActiveSourceLink(null)
+                        writeSourceDeepLinkToHistory(null, true)
+                        updateSelection('', '')
+                      }
+                }
                 onApplyFilters={() => {
                   // Stay pinned to the resolved search snapshot matching the displayed facets.
                   void executeArchiveSearch({
@@ -2203,108 +2241,112 @@ function AppWorkspace() {
                 }}
               />
             )}
-            <div className="microscope-column">
-              {activeSourceLink ? (
-                <SourceContextReader
-                  source={
-                    scopedSourceQuery.data && 'anchor' in scopedSourceQuery.data
-                      ? scopedSourceQuery.data
-                      : undefined
-                  }
-                  loading={scopedSourceQuery.isLoading}
-                  error={scopedSourceQuery.error instanceof Error ? scopedSourceQuery.error : null}
-                  activeLink={activeSourceLink}
-                  onSelectTurn={handleSelectSourceTurn}
-                  onPinEvidence={handlePinEvidence}
-                  onClose={() => {
-                    const sourceValid =
-                      !scopedSourceQuery.isError && !activeSourceLink.invalidSpanReason
-                    const backedByLoadedSearchHit = Boolean(
-                      searchActive &&
-                        searchResponse &&
-                        sourceValid &&
-                        activeSourceLink.revisionId &&
-                        selectedRevisionId &&
-                        activeSourceLink.snapshotId === searchResponse.snapshot_id &&
-                        searchHits.some(
-                          (hit) =>
-                            hit.message_id === activeSourceLink.messageId &&
-                            hit.revision_id === activeSourceLink.revisionId,
-                        ),
-                    )
-                    const backedByTimelineMessage = Boolean(
-                      !searchActive &&
-                        sourceValid &&
-                        activeSnapshotId &&
-                        activeSourceLink.snapshotId === activeSnapshotId &&
-                        messages.some((msg) => msg.id === activeSourceLink.messageId),
-                    )
-                    setActiveSourceLink(null)
-                    writeSourceDeepLinkToHistory(null, false)
-                    if (backedByLoadedSearchHit) {
-                      return
-                    }
-                    if (backedByTimelineMessage) {
-                      setCommittedSnapshotId('')
-                      updateSelection(activeSourceLink.messageId, '')
-                      return
-                    }
-                    // Clear selection and abandoned deep-link snapshot so closing failed,
-                    // invalid-span, or historical/unbacked links never sticks errors or
-                    // silently falls forward to latest S2 microscope.
-                    setCommittedSnapshotId(searchResponse?.snapshot_id ?? '')
-                    updateSelection('', '')
-                  }}
-                  returnLabel={searchActive ? 'Свернуть контекст' : 'Закрыть контекст'}
-                />
-              ) : null}
-              {microscopeQuery.error instanceof Error ? (
-                <div className="search-banner error revision-mismatch-banner" role="alert">
-                  {microscopeQuery.error.message}
+            {searchFills ? null : (
+              <>
+                <div className="microscope-column">
+                  {activeSourceLink ? (
+                    <SourceContextReader
+                      source={
+                        scopedSourceQuery.data && 'anchor' in scopedSourceQuery.data
+                          ? scopedSourceQuery.data
+                          : undefined
+                      }
+                      loading={scopedSourceQuery.isLoading}
+                      error={scopedSourceQuery.error instanceof Error ? scopedSourceQuery.error : null}
+                      activeLink={activeSourceLink}
+                      onSelectTurn={handleSelectSourceTurn}
+                      onPinEvidence={handlePinEvidence}
+                      onClose={() => {
+                        const sourceValid =
+                          !scopedSourceQuery.isError && !activeSourceLink.invalidSpanReason
+                        const backedByLoadedSearchHit = Boolean(
+                          searchActive &&
+                            searchResponse &&
+                            sourceValid &&
+                            activeSourceLink.revisionId &&
+                            selectedRevisionId &&
+                            activeSourceLink.snapshotId === searchResponse.snapshot_id &&
+                            searchHits.some(
+                              (hit) =>
+                                hit.message_id === activeSourceLink.messageId &&
+                                hit.revision_id === activeSourceLink.revisionId,
+                            ),
+                        )
+                        const backedByTimelineMessage = Boolean(
+                          !searchActive &&
+                            sourceValid &&
+                            activeSnapshotId &&
+                            activeSourceLink.snapshotId === activeSnapshotId &&
+                            messages.some((msg) => msg.id === activeSourceLink.messageId),
+                        )
+                        setActiveSourceLink(null)
+                        writeSourceDeepLinkToHistory(null, false)
+                        if (backedByLoadedSearchHit) {
+                          return
+                        }
+                        if (backedByTimelineMessage) {
+                          setCommittedSnapshotId('')
+                          updateSelection(activeSourceLink.messageId, '')
+                          return
+                        }
+                        // Clear selection and abandoned deep-link snapshot so closing failed,
+                        // invalid-span, or historical/unbacked links never sticks errors or
+                        // silently falls forward to latest S2 microscope.
+                        setCommittedSnapshotId(searchResponse?.snapshot_id ?? '')
+                        updateSelection('', '')
+                      }}
+                      returnLabel={searchActive ? 'Свернуть контекст' : 'Закрыть контекст'}
+                    />
+                  ) : null}
+                  {microscopeQuery.error instanceof Error ? (
+                    <div className="search-banner error revision-mismatch-banner" role="alert">
+                      {microscopeQuery.error.message}
+                    </div>
+                  ) : null}
+                  {hasHistoricalRevisionMismatch && selectedSearchHit && microscope ? (
+                    <div className="search-banner partial revision-mismatch-banner" role="alert">
+                      <strong>Историческая ревизия отличается от последнего микроскопа:</strong>{' '}
+                      выбранный результат закреплён за ревизией{' '}
+                      <code>{selectedRevisionId.slice(0, 8)}</code> («{selectedSearchHit.text}»), а
+                      микроскоп показывает более новую ревизию{' '}
+                      <code>{microscope.revision_id.slice(0, 8)}</code>.
+                    </div>
+                  ) : null}
+                  {scopedMicroscopeLoading ? (
+                    <div className="search-banner info revision-mismatch-banner" role="status">
+                      Загружаем микроскоп закреплённого снимка…
+                    </div>
+                  ) : microscope ? (
+                    <AnalysisMicroscope
+                      microscope={microscope}
+                      onShowContext={() => {
+                        if (!effectiveMessageId || !activeSnapshotId) return
+                        openScopedSourceLink(
+                          {
+                            corpusId: corpus.id,
+                            snapshotId: scopedMicroscopeSnapshotId || activeSnapshotId,
+                            messageId: effectiveMessageId,
+                            revisionId:
+                              selectedRevisionId ||
+                              (microscope.message.id === effectiveMessageId
+                                ? microscope.revision_id
+                                : undefined),
+                          },
+                          false,
+                        )
+                      }}
+                    />
+                  ) : null}
                 </div>
-              ) : null}
-              {hasHistoricalRevisionMismatch && selectedSearchHit && microscope ? (
-                <div className="search-banner partial revision-mismatch-banner" role="alert">
-                  <strong>Историческая ревизия отличается от последнего микроскопа:</strong>{' '}
-                  выбранный результат закреплён за ревизией{' '}
-                  <code>{selectedRevisionId.slice(0, 8)}</code> («{selectedSearchHit.text}»), а
-                  микроскоп показывает более новую ревизию{' '}
-                  <code>{microscope.revision_id.slice(0, 8)}</code>.
-                </div>
-              ) : null}
-              {scopedMicroscopeLoading ? (
-                <div className="search-banner info revision-mismatch-banner" role="status">
-                  Загружаем микроскоп закреплённого снимка…
-                </div>
-              ) : microscope ? (
-                <AnalysisMicroscope
-                  microscope={microscope}
-                  onShowContext={() => {
-                    if (!effectiveMessageId || !activeSnapshotId) return
-                    openScopedSourceLink(
-                      {
-                        corpusId: corpus.id,
-                        snapshotId: scopedMicroscopeSnapshotId || activeSnapshotId,
-                        messageId: effectiveMessageId,
-                        revisionId:
-                          selectedRevisionId ||
-                          (microscope.message.id === effectiveMessageId
-                            ? microscope.revision_id
-                            : undefined),
-                      },
-                      false,
-                    )
-                  }}
-                />
-              ) : null}
-            </div>
-            {microscope ? (
-              <EvidenceChain
-                microscope={microscope}
-                onOpenGuide={() => handleOpenGuide('chain')}
-              />
-            ) : (
-              <aside className="evidence-pane" aria-label="Цепочка доказательств" />
+                {microscope ? (
+                  <EvidenceChain
+                    microscope={microscope}
+                    onOpenGuide={() => handleOpenGuide('chain')}
+                  />
+                ) : (
+                  <aside className="evidence-pane" aria-label="Цепочка доказательств" />
+                )}
+              </>
             )}
           </main>
         )}

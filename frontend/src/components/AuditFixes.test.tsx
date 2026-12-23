@@ -150,15 +150,15 @@ describe('Redesign audit UI fixes', () => {
     )
 
     // Initially in lexical mode, zero-matches banner is visible
-    expect(screen.getByText(/Совпадений не найдено в полном просмотре снимка/i)).toBeInTheDocument()
+    expect(screen.getByText(/это полный ответ для снимка/i)).toBeInTheDocument()
 
     // Switch to Semantic mode: lexical zero-matches banner disappears, idle hint appears
-    fireEvent.click(screen.getByRole('button', { name: /Семантический \(локальный\)/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'По смыслу' }))
     expect(
-      screen.queryByText(/Совпадений не найдено в полном просмотре снимка/i),
+      screen.queryByText(/это полный ответ для снимка/i),
     ).not.toBeInTheDocument()
     expect(
-      screen.getByText(/Введите запрос выше и нажмите «Искать по смыслу»/i),
+      screen.getByText(/Программа сравнивает не буквы/i),
     ).toBeInTheDocument()
   })
 

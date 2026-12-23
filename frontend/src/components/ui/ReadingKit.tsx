@@ -84,20 +84,23 @@ export function QuoteItem({
   note,
   onOpen,
   pins = [],
+  current = false,
   children,
 }: {
   name: string
   onName?: () => void
   meta?: ReactNode
   tag?: ReactNode
-  text: string
+  text: ReactNode
   note?: ReactNode
   onOpen?: () => void
   pins?: Array<{ label: string; onPin: () => void }>
+  /** This message is the one open beside the list. */
+  current?: boolean
   children?: ReactNode
 }) {
   return (
-    <li className="vw-quote">
+    <li className="vw-quote" aria-current={current || undefined}>
       <div className="vw-by">
         {onName ? (
           <button type="button" className="vw-name" onClick={onName}>

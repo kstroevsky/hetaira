@@ -207,7 +207,8 @@ async function run() {
     await searchInput.press('Enter')
 
     // Wait for hits returned by live PG18 FTS/trigram
-    const firstHitBtn = page.locator('.search-hit-row-wrap .message-row').first()
+    const results = page.getByLabel('Результаты поиска по архиву')
+    const firstHitBtn = results.getByRole('button', { name: 'Открыть источник' }).first()
     await firstHitBtn.waitFor({ state: 'visible' })
     await firstHitBtn.click()
 
@@ -497,7 +498,10 @@ async function run() {
     const sInput2 = page.getByPlaceholder(/Поиск по всему снимку архива/i)
     await sInput2.fill('методология')
     await sInput2.press('Enter')
-    const pinBtn = page.locator('.search-hit-pin-btn').first()
+    const pinBtn = page
+      .getByLabel('Результаты поиска по архиву')
+      .getByRole('button', { name: 'В доказательства' })
+      .first()
     await pinBtn.waitFor({ state: 'visible' })
     await pinBtn.click()
     await page.getByRole('button', { name: 'Собрать ветку спора' }).click()
