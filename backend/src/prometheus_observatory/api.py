@@ -103,6 +103,7 @@ from .schemas import (
     ArchiveSearchRequest,
     ArchiveSearchResponse,
     ArchiveSearchTraceSummaryRead,
+    BootstrapResponse,
     ChronologicalEvaluationManifestCreate,
     ChronologicalEvaluationManifestRead,
     ComparisonCreate,
@@ -2229,8 +2230,20 @@ def get_episode_microscope(
 
 
 @router.get("/corpora/{corpus_id}/messages", response_model=list[MessageListItem])
-def list_messages(corpus_id: str, session: Session = Depends(get_session)) -> list[MessageListItem]:
-    return WorkspaceService(session).messages(corpus_id)
+def list_messages(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    limit: int = 200,
+    session: Session = Depends(get_session),
+) -> list[MessageListItem]:
+    if session.get(Corpus, corpus_id) is None:
+        raise HTTPException(404, "corpus not found")
+    try:
+        return WorkspaceService(session).messages(corpus_id, snapshot_id=snapshot_id, limit=limit)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("/corpora/{corpus_id}/search")
@@ -2510,6 +2523,14 @@ def get_scoped_source(
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+
+
+@router.get("/bootstrap", response_model=BootstrapResponse)
+def get_bootstrap(
+    corpus_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> BootstrapResponse:
+    return WorkspaceService(session).bootstrap(corpus_id)
 
 
 @router.get("/workspace", response_model=WorkspaceResponse)
@@ -3798,10 +3819,11 @@ def create_saved_investigation(
 @router.get("/corpora/{corpus_id}/saved-investigations")
 def list_saved_investigations(
     corpus_id: str,
+    summary: bool = False,
     session: Session = Depends(get_session),
 ) -> list[dict]:
     try:
-        return InvestigationService(session).list_saved_investigations(corpus_id)
+        return InvestigationService(session).list_saved_investigations(corpus_id, summary=summary)
     except Exception as error:
         _handle_investigation_error(error)
         raise
@@ -3994,6 +4016,24 @@ def get_relationship_pair_atlas(
             snapshot_id=snapshot_id,
             topic_thread_key=topic_thread_key,
             lens=lens,
+        )
+        return serve_conditional_json(request, spec)
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/participants")
+def list_corpus_participants(
+    corpus_id: str,
+    request: Request,
+    snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> Any:
+    try:
+        spec = PortraitService(session).list_participants_roster_cache_spec(
+            corpus_id,
+            snapshot_id=snapshot_id,
         )
         return serve_conditional_json(request, spec)
     except Exception as error:

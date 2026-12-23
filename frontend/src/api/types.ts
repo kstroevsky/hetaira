@@ -2256,12 +2256,39 @@ export type Workspace = {
   run: Run | null
   overview: {
     message_count: number
+    loaded_message_count?: number
     participant_count: number
     validated_language: boolean
     epistemic_levels: string[]
     snapshot_id: string
     snapshot_manifest_hash: string
   }
+}
+
+export type BootstrapResponse = {
+  status: 'ready' | 'empty_corpora' | 'corpus_not_found' | 'corpus_empty'
+  corpora: Corpus[]
+  corpus: Corpus | null
+  snapshots: CorpusSnapshotSummary[]
+  selected_message_id: string | null
+  run: Run | null
+  overview: Workspace['overview'] | null
+  read_epochs: Record<string, number>
+}
+
+export type CorpusParticipantRosterItem = {
+  id: string
+  display_name: string
+  initials: string
+  snapshot_message_count: number
+  linked_accounts_count: number
+  live_claim_count: number
+}
+
+export type CorpusParticipantsRosterResponse = {
+  corpus_id: string
+  snapshot_id: string
+  participants: CorpusParticipantRosterItem[]
 }
 
 export type ArchiveSearchMode = 'lexical' | 'phrase'
@@ -3310,6 +3337,28 @@ export type SavedInvestigationPinnedRevision = {
   challenges: InterpretationChallengeRead[]
   revision_history: InterpretationHistoryEntry[]
   live_state: SavedInvestigationLiveState
+}
+
+export type SavedInvestigationSummary = {
+  id: string
+  corpus_id: string
+  title: string
+  question: string
+  scope: Record<string, unknown>
+  notes: string
+  pinned_snapshot_id: string
+  pinned_snapshot_manifest_hash: string | null
+  latest_snapshot_id: string | null
+  newer_snapshot_available: boolean
+  live_claim_status_changed: boolean
+  pinned_revisions_count?: number
+  pinned_evidence_sets_count?: number
+  pinned_comparisons_count?: number
+  pinned_revisions?: SavedInvestigationPinnedRevision[]
+  pinned_evidence_sets?: EvidenceSetRead[]
+  pinned_comparisons?: ComparisonArtifactRead[]
+  content_hash?: string
+  created_at: string
 }
 
 export type SavedInvestigationRead = {

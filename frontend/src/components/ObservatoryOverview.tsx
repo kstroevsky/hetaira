@@ -245,6 +245,7 @@ function OverviewContent({
     <div className="ov-rows">
       <CollapsibleFold
         title="Активность"
+        lazy
         takeaway={
           busiest
             ? `самый активный месяц — ${monthName(busiest.month)}, ${count(busiest.messages, 'сообщение', 'сообщения', 'сообщений')}`
@@ -289,6 +290,7 @@ function OverviewContent({
 
       <CollapsibleFold
         title="Объём"
+        lazy
         takeaway={
           top.length
             ? `${participation.gini <= 0.2 ? 'распределён почти поровну' : 'распределён неравномерно'}, самая большая доля — ${percent.format(topShare)}`
@@ -335,6 +337,7 @@ function OverviewContent({
 
       <CollapsibleFold
         title="Темы"
+        lazy
         takeaway={
           themeCount
             ? `${count(themeCount, 'группа слов', 'группы слов', 'групп слов')}, ${themeSeparation[themes!.separation_quality]}`
@@ -370,6 +373,7 @@ function OverviewContent({
 
       <CollapsibleFold
         title="Сообщества и роли"
+        lazy
         takeaway={`${count(communities.length, 'сообщество', 'сообщества', 'сообществ')}${brokers.length ? `, чаще других между собеседниками ${brokers.join(', ')}` : ''}`}
       >
         <div className="ov-two-col">
@@ -463,6 +467,7 @@ function OverviewContent({
 
       <CollapsibleFold
         title="Здоровье разговора"
+        lazy
         takeaway={`измерено ${measured} признака из ${measured + missing.length}`}
       >
         <p className="ov-note">
@@ -488,6 +493,7 @@ function OverviewContent({
       {overview.findings.length ? (
         <CollapsibleFold
           title="Наблюдения без интерпретации"
+          lazy
           takeaway={`${count(overview.findings.length, 'факт', 'факта', 'фактов')} со ссылками на источник`}
         >
           <ul className="ov-findings">
@@ -513,7 +519,7 @@ function OverviewContent({
         </CollapsibleFold>
       ) : null}
 
-      <CollapsibleFold title="Технические сведения" takeaway="версия расчёта и отпечатки">
+      <CollapsibleFold title="Технические сведения" lazy takeaway="версия расчёта и отпечатки">
         <dl className="ov-facts" aria-label="Ключевые показатели">
           <Fact
             value={number.format(overview.snapshot.message_count)}

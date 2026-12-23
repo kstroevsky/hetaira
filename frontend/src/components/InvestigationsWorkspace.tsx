@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
 import { useDeferredValue, useMemo, useState } from 'react'
 
-import { fetchLiveClaims } from '../api/client'
-import { LIVE_COORDINATION_QUERY } from '../api/queryOptions'
+import { fetchCorpusParticipants, fetchLiveClaims } from '../api/client'
+import { IMMUTABLE_SNAPSHOT_QUERY, LIVE_COORDINATION_QUERY } from '../api/queryOptions'
 import type {
   EvidenceBasketItem,
   InterpretationLens,
@@ -18,6 +18,7 @@ import { countRu, intRu } from './ui/formatRu'
 import { LENS_LABELS } from './ui/lenses'
 import { pluralRu } from './ui/pluralRu'
 import { ListSearch } from './ui/ReadingKit'
+import { WindowedList } from './ui/WindowedList'
 
 type GroupLiveFindingsStripProps = {
   corpusId: string
@@ -194,26 +195,46 @@ export function PeopleInvestigationsView({
   messages,
   onOpenMessage,
 }: PeopleInvestigationsViewProps) {
-  // Fetch participant roster first (or all participant placements)
+  // Prefer lightweight cached /participants roster; fall back to /live-claims only when absent.
+  const participantsQuery = useQuery({
+    queryKey: ['corpus-participants', corpusId, snapshotId ?? ''],
+    queryFn: ({ signal }) => fetchCorpusParticipants(corpusId, snapshotId || undefined, signal),
+    enabled: Boolean(corpusId),
+    ...IMMUTABLE_SNAPSHOT_QUERY,
+  })
+  const useLegacyRoster = participantsQuery.isSuccess && participantsQuery.data === null
   const rosterQuery = useQuery({
     queryKey: ['live-claims', corpusId, 'participant', '', ''],
     queryFn: ({ signal }) => fetchLiveClaims(corpusId, { view_type: 'participant' }, signal),
-    enabled: Boolean(corpusId),
+    enabled: Boolean(corpusId) && useLegacyRoster,
     ...LIVE_COORDINATION_QUERY,
   })
 
   const [participantFilter, setParticipantFilter] = useState('')
   const deferredParticipantFilter = useDeferredValue(participantFilter)
+  const rosterIsSuccess =
+    (participantsQuery.isSuccess && participantsQuery.data !== null) ||
+    (useLegacyRoster && rosterQuery.isSuccess)
+  const rosterIsError = participantsQuery.isError || (useLegacyRoster && rosterQuery.isError)
+  const rosterError = participantsQuery.isError ? participantsQuery.error : rosterQuery.error
+  const rosterIsLoading =
+    participantsQuery.isLoading || (useLegacyRoster && rosterQuery.isLoading)
+
   const participants = useMemo(
-    () => rosterQuery.data?.participants ?? [],
-    [rosterQuery.data?.participants],
+    () =>
+      participantsQuery.data?.participants ??
+      (rosterQuery.data?.participants ?? []).map((p) => ({
+        ...p,
+        snapshot_message_count: undefined as number | undefined,
+      })),
+    [participantsQuery.data?.participants, rosterQuery.data?.participants],
   )
   const filteredParticipants = useMemo(() => {
     const q = deferredParticipantFilter.trim().toLowerCase()
     if (!q) return participants
     return participants.filter((p) => p.display_name.toLowerCase().includes(q))
   }, [participants, deferredParticipantFilter])
-  const effectiveSubjectId = rosterQuery.isSuccess
+  const effectiveSubjectId = rosterIsSuccess
     ? participants.some((p) => p.id === selectedSubjectId)
       ? selectedSubjectId
       : (participants[0]?.id ?? '')
@@ -274,21 +295,27 @@ export function PeopleInvestigationsView({
             onChange={setParticipantFilter}
           />
         ) : null}
-        {rosterQuery.isError ? (
+        {rosterIsError ? (
           <div className="search-banner error" role="alert">
             Не удалось загрузить участников:{' '}
-            {rosterQuery.error instanceof Error
-              ? rosterQuery.error.message
-              : String(rosterQuery.error)}
+            {rosterError instanceof Error ? rosterError.message : String(rosterError)}
           </div>
-        ) : rosterQuery.isLoading ? (
+        ) : rosterIsLoading ? (
           <p className="ov-note">Загружаем…</p>
         ) : participants.length === 0 ? (
           <p className="ov-note">Участников с установленным именем пока нет.</p>
         ) : filteredParticipants.length === 0 ? null : (
-          <div className="vw-picks" role="listbox" aria-label="Выбор участника">
-            {filteredParticipants.map((p) => {
-              const msgCount = messageCountsBySender.get(p.id)
+          <WindowedList
+            className="vw-picks"
+            role="listbox"
+            ariaLabel="Выбор участника"
+            items={filteredParticipants}
+            getKey={(p) => p.id}
+            renderItem={(p) => {
+              const msgCount =
+                p.snapshot_message_count !== undefined
+                  ? p.snapshot_message_count
+                  : messageCountsBySender.get(p.id)
               return (
                 <button
                   key={p.id}
@@ -308,8 +335,8 @@ export function PeopleInvestigationsView({
                   ) : null}
                 </button>
               )
-            })}
-          </div>
+            }}
+          />
         )}
         {query && participants.length > 0 && filteredParticipants.length === 0 ? (
           <div className="vw-form" role="status">
@@ -368,7 +395,7 @@ export function PeopleInvestigationsView({
               onOpenSavedInvestigation={onOpenSavedInvestigation}
             />
           </>
-        ) : rosterQuery.isSuccess ? (
+        ) : rosterIsSuccess ? (
           <div className="vw-none">
             <h3>Портретов пока нет</h3>
             <p>Портрет появится, когда в снимке будут сообщения с установленным автором.</p>

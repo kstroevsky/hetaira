@@ -10,7 +10,7 @@ import {
   refreshSavedInvestigation,
 } from '../../api/client'
 import { IMMUTABLE_SNAPSHOT_QUERY, LIVE_COORDINATION_QUERY } from '../../api/queryOptions'
-import type { InterpretationLens, MessageItem } from '../../api/types'
+import type { InterpretationLens, MessageItem, SavedInvestigationRead } from '../../api/types'
 import type { SourceDeepLink } from '../../sourceLinkState'
 import { GhostPreviewSvg } from '../charts/MethodChrome'
 import type { GuideChapterId } from '../guide/HowToReadView'
@@ -59,8 +59,8 @@ export function SavedInvestigationsView({
   const [refreshError, setRefreshError] = useState<{ scope: string; message: string } | null>(null)
 
   const listQuery = useQuery({
-    queryKey: ['saved-investigations', corpusId],
-    queryFn: ({ signal }) => fetchSavedInvestigations(corpusId, signal),
+    queryKey: ['saved-investigations', corpusId, 'summary'],
+    queryFn: ({ signal }) => fetchSavedInvestigations(corpusId, signal, { summary: true }),
     enabled: Boolean(corpusId),
     ...LIVE_COORDINATION_QUERY,
   })
@@ -73,9 +73,14 @@ export function SavedInvestigationsView({
     queryKey: ['saved-investigation', corpusId, effectiveId],
     queryFn: ({ signal }) => fetchSavedInvestigation(corpusId, effectiveId, signal),
     enabled: Boolean(corpusId && listQuery.isSuccess && effectiveId),
-    // listQuery already returns full SavedInvestigationRead items — seed detailQuery immediately
-    // so selecting any saved study renders in 0ms without a redundant GET.
-    initialData: () => items.find((study) => study.id === effectiveId),
+    // Seed initialData only when the list returned full SavedInvestigationRead payloads (e.g.
+    // legacy mocks); lightweight summary items hydrate the selected study via detailQuery.
+    initialData: () => {
+      const found = items.find((study) => study.id === effectiveId)
+      return found && Array.isArray(found.pinned_revisions)
+        ? (found as SavedInvestigationRead)
+        : undefined
+    },
     initialDataUpdatedAt: listQuery.dataUpdatedAt,
     ...LIVE_COORDINATION_QUERY,
   })
@@ -247,30 +252,43 @@ export function SavedInvestigationsView({
           <p className="ov-note">Загружаем…</p>
         ) : (
           <div className="vw-picks" role="listbox" aria-label="Список исследований">
-            {items.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="option"
-                aria-selected={item.id === effectiveId}
-                onClick={() => {
-                  setCheckedScope('')
-                  setRefreshError(null)
-                  onSelectInvestigation(item.id)
-                }}
-              >
-                <span className="vw-pick-text">
-                  <span>{item.title}</span>{' '}
-                  <small>
-                    {countRu(item.pinned_revisions.length, 'вывод', 'вывода', 'выводов')}, снимок{' '}
-                    {item.pinned_snapshot_id.slice(0, 8)}
-                  </small>
-                  {item.newer_snapshot_available ? (
-                    <span className="vw-chip past">Есть новый снимок</span>
-                  ) : null}
-                </span>
-              </button>
-            ))}
+            {items.map((item) => {
+              const revCount = item.pinned_revisions_count ?? item.pinned_revisions?.length ?? 0
+              const prefetchDetail = () => {
+                if (Array.isArray(item.pinned_revisions)) return
+                void queryClient.prefetchQuery({
+                  queryKey: ['saved-investigation', corpusId, item.id],
+                  queryFn: ({ signal }) => fetchSavedInvestigation(corpusId, item.id, signal),
+                  staleTime: LIVE_COORDINATION_QUERY.staleTime,
+                })
+              }
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={item.id === effectiveId}
+                  onMouseEnter={prefetchDetail}
+                  onFocus={prefetchDetail}
+                  onClick={() => {
+                    setCheckedScope('')
+                    setRefreshError(null)
+                    onSelectInvestigation(item.id)
+                  }}
+                >
+                  <span className="vw-pick-text">
+                    <span>{item.title}</span>{' '}
+                    <small>
+                      {countRu(revCount, 'вывод', 'вывода', 'выводов')}, снимок{' '}
+                      {item.pinned_snapshot_id.slice(0, 8)}
+                    </small>
+                    {item.newer_snapshot_available ? (
+                      <span className="vw-chip past">Есть новый снимок</span>
+                    ) : null}
+                  </span>
+                </button>
+              )
+            })}
           </div>
         )}
         {onOpenComposer ? (

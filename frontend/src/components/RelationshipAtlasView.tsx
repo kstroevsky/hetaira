@@ -30,6 +30,7 @@ import {
   DyadMatrixHeatmap,
   PairIsotypeSummary,
 } from './ui/PairsVisuals'
+import { WindowedList } from './ui/WindowedList'
 
 const FIRST_PAIRS = 9
 const FIRST_THIRD_PARTY = 4
@@ -313,16 +314,26 @@ export function RelationshipAtlasView({
         ) : null}
 
         {shownPairs.length > 0 ? (
-          <div className="vw-picks" role="listbox" aria-label="Выбор пары участников">
-            {shownPairs.map(pairRow)}
-          </div>
+          <WindowedList
+            className="vw-picks"
+            role="listbox"
+            ariaLabel="Выбор пары участников"
+            items={shownPairs}
+            getKey={(pair) => pair.pair_key}
+            renderItem={(pair) => pairRow(pair)}
+          />
         ) : null}
         {morePairs.length > 0 ? (
           <details className="vw-more" open={selectedIsFolded || undefined}>
             <summary>Ещё {countRu(morePairs.length, 'пара', 'пары', 'пар')}</summary>
-            <div className="vw-picks" role="listbox" aria-label="Остальные пары">
-              {morePairs.map(pairRow)}
-            </div>
+            <WindowedList
+              className="vw-picks"
+              role="listbox"
+              ariaLabel="Остальные пары"
+              items={morePairs}
+              getKey={(pair) => pair.pair_key}
+              renderItem={(pair) => pairRow(pair)}
+            />
           </details>
         ) : null}
 

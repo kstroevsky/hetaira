@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from fractions import Fraction
 from typing import Any
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -2864,7 +2864,12 @@ class InvestigationService:
         self.session.refresh(saved)
         return self._serialize_saved_investigation(saved)
 
-    def list_saved_investigations(self, corpus_id: str) -> list[dict[str, Any]]:
+    def list_saved_investigations(
+        self,
+        corpus_id: str,
+        *,
+        summary: bool = False,
+    ) -> list[dict[str, Any]]:
         self._require_corpus(corpus_id)
         rows = self.session.scalars(
             select(SavedInvestigation)
@@ -2882,6 +2887,13 @@ class InvestigationService:
             ).all():
                 snaps_by_id[s.id] = s
         latest_snap = self._latest_snapshot(corpus_id)
+        if summary:
+            return self._serialize_saved_investigation_summaries(
+                corpus_id,
+                rows,
+                snaps_by_id=snaps_by_id,
+                latest_snap=latest_snap,
+            )
         latest_events = self._latest_invalidations_by_key(corpus_id)
         preload = self._preload_serialization_context(
             corpus_id,
@@ -2906,6 +2918,103 @@ class InvestigationService:
             )
             for r in rows
         ]
+
+    def _serialize_saved_investigation_summaries(
+        self,
+        corpus_id: str,
+        rows: list[SavedInvestigation],
+        *,
+        snaps_by_id: dict[str, CorpusSnapshot],
+        latest_snap: CorpusSnapshot | None,
+    ) -> list[dict[str, Any]]:
+        """Lightweight sidebar summary list without hydrating evidence sets or full revisions."""
+        all_rev_ids = list(
+            dict.fromkeys(
+                rid for r in rows for rid in (r.pinned_interpretation_revision_ids or [])
+            )
+        )
+        rev_key_and_ver: dict[str, tuple[str, int]] = {}
+        for start in range(0, len(all_rev_ids), 400):
+            chunk = all_rev_ids[start : start + 400]
+            for rid, ikey, ver in self.session.execute(
+                select(
+                    InterpretationRevision.id,
+                    InterpretationRevision.interpretation_key,
+                    InterpretationRevision.version,
+                ).where(
+                    InterpretationRevision.corpus_id == corpus_id,
+                    InterpretationRevision.id.in_(chunk),
+                )
+            ).all():
+                rev_key_and_ver[rid] = (ikey, int(ver))
+
+        keys = list(dict.fromkeys(ikey for ikey, _ in rev_key_and_ver.values()))
+        max_ver_by_key: dict[str, int] = {}
+        pending_keys: set[str] = set()
+        for start in range(0, len(keys), 400):
+            chunk = keys[start : start + 400]
+            for ikey, max_ver in self.session.execute(
+                select(
+                    InterpretationRevision.interpretation_key,
+                    func.max(InterpretationRevision.version),
+                )
+                .where(
+                    InterpretationRevision.corpus_id == corpus_id,
+                    InterpretationRevision.interpretation_key.in_(chunk),
+                )
+                .group_by(InterpretationRevision.interpretation_key)
+            ).all():
+                max_ver_by_key[ikey] = int(max_ver or 0)
+            for ikey in self.session.scalars(
+                select(InterpretationPlacement.interpretation_key)
+                .where(
+                    InterpretationPlacement.corpus_id == corpus_id,
+                    InterpretationPlacement.interpretation_key.in_(chunk),
+                    InterpretationPlacement.live_status == "pending_review",
+                )
+                .distinct()
+            ).all():
+                pending_keys.add(ikey)
+
+        summaries: list[dict[str, Any]] = []
+        for saved in rows:
+            pinned_snap = snaps_by_id.get(saved.pinned_snapshot_id)
+            newer_snapshot_available = bool(
+                latest_snap is not None and latest_snap.id != saved.pinned_snapshot_id
+            )
+            pinned_rids = [
+                rid
+                for rid in (saved.pinned_interpretation_revision_ids or [])
+                if rid in rev_key_and_ver
+            ]
+            any_live_changed = False
+            for rid in pinned_rids:
+                ikey, ver = rev_key_and_ver[rid]
+                if max_ver_by_key.get(ikey, ver) > ver or ikey in pending_keys:
+                    any_live_changed = True
+                    break
+            summaries.append(
+                {
+                    "id": saved.id,
+                    "corpus_id": saved.corpus_id,
+                    "title": saved.title,
+                    "question": saved.question,
+                    "scope": saved.scope or {},
+                    "notes": saved.notes,
+                    "pinned_snapshot_id": saved.pinned_snapshot_id,
+                    "pinned_snapshot_manifest_hash": (
+                        pinned_snap.manifest_hash if pinned_snap else None
+                    ),
+                    "latest_snapshot_id": latest_snap.id if latest_snap else None,
+                    "newer_snapshot_available": newer_snapshot_available,
+                    "pinned_revisions_count": len(pinned_rids),
+                    "pinned_evidence_sets_count": len(saved.pinned_evidence_set_ids or []),
+                    "pinned_comparisons_count": len(saved.pinned_comparison_ids or []),
+                    "live_claim_status_changed": any_live_changed,
+                    "created_at": _format_dt(saved.created_at),
+                }
+            )
+        return summaries
 
     def get_saved_investigation(self, corpus_id: str, investigation_id: str) -> dict[str, Any]:
         self._require_corpus(corpus_id)

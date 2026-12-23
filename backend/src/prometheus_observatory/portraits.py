@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, desc, select
+from sqlalchemy import and_, desc, func, select
 from sqlalchemy.orm import Session, aliased
 
 from .atlas import (
@@ -47,6 +47,7 @@ from .models import (
     Corpus,
     CorpusSnapshot,
     DiscourseRelation,
+    InterpretationPlacement,
     Message,
     MessageRevision,
     Participant,
@@ -1124,6 +1125,104 @@ class PortraitService:
                     "для этой выборки."
                 )
             ),
+        }
+
+    def list_participants_roster(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+    ) -> dict[str, Any]:
+        spec = self.list_participants_roster_cache_spec(corpus_id, snapshot_id=snapshot_id)
+        return resolve_cached_json_dict(spec)
+
+    def list_participants_roster_cache_spec(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+    ) -> CachedJsonSpec:
+        snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
+        bypass = has_uncommitted_writes(self.session)
+        epochs = read_snapshot_epochs(self.session, corpus_id, snapshot)
+        etag_parts = (corpus_id, snapshot.id, epochs.base, epochs.claims)
+        etag = build_weak_etag("participants-roster-v1", *etag_parts)
+        cache_key = ("participants-roster-v1", db_cache_identity(self.session), etag_parts)
+        return CachedJsonSpec(
+            cache_key=cache_key,
+            etag=etag,
+            bypass_cache=bypass,
+            producer=lambda: self._compute_participants_roster(corpus_id, snapshot),
+            verify_commit=lambda: (
+                (after := read_snapshot_epochs(self.session, corpus_id, snapshot)).base
+                == epochs.base
+                and after.claims == epochs.claims
+            ),
+            l2_session=self.session,
+            l2_corpus_id=corpus_id,
+            l2_snapshot_id=snapshot.id,
+            l2_namespace="participants-roster-v1",
+            l2_key_parts=etag_parts,
+        )
+
+    def _compute_participants_roster(
+        self,
+        corpus_id: str,
+        snapshot: CorpusSnapshot,
+    ) -> dict[str, Any]:
+        part_rows = self.session.execute(
+            select(Participant.id, Participant.display_name)
+            .where(Participant.corpus_id == corpus_id)
+            .order_by(Participant.display_name.asc(), Participant.id.asc())
+        ).all()
+        msg_counts: dict[str, int] = {}
+        count_rows = self.session.execute(
+            select(Message.sender_id, func.count())
+            .select_from(SnapshotMessageRevision)
+            .join(Message, Message.id == SnapshotMessageRevision.message_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+            .where(
+                SnapshotMessageRevision.snapshot_id == snapshot.id,
+                Conversation.corpus_id == corpus_id,
+                MessageRevision.message_id == Message.id,
+                Message.sender_id.is_not(None),
+            )
+            .group_by(Message.sender_id)
+        ).all()
+        for sender_id, cnt in count_rows:
+            if sender_id is not None:
+                msg_counts[sender_id] = int(cnt)
+
+        claim_counts: dict[str, int] = {}
+        claim_rows = self.session.execute(
+            select(InterpretationPlacement.subject_id, func.count())
+            .where(
+                InterpretationPlacement.corpus_id == corpus_id,
+                InterpretationPlacement.view_type == "participant",
+                InterpretationPlacement.subject_id.is_not(None),
+            )
+            .group_by(InterpretationPlacement.subject_id)
+        ).all()
+        for subj_id, cnt in claim_rows:
+            if subj_id:
+                claim_counts[subj_id] = int(cnt)
+
+        linked_clusters = active_linked_clusters(self.session, corpus_id)
+        return {
+            "corpus_id": corpus_id,
+            "snapshot_id": snapshot.id,
+            "participants": [
+                {
+                    "id": pid,
+                    "display_name": name,
+                    "initials": _initials(name),
+                    "snapshot_message_count": msg_counts.get(pid, 0),
+                    "linked_accounts_count": max(len(linked_clusters.get(pid, {pid})) - 1, 0),
+                    "live_claim_count": claim_counts.get(pid, 0),
+                }
+                for pid, name in part_rows
+            ],
         }
 
     # ------------------------------------------------------------------

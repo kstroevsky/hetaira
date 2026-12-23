@@ -11,6 +11,7 @@ import type {
   ArchiveSearchResponse,
   ArchiveSearchTraceSummary,
   BlindReferenceQueueItem,
+  BootstrapResponse,
   CapabilityInventory,
   ChronologicalEvaluationManifestItem,
   ComparisonArtifactRead,
@@ -19,6 +20,7 @@ import type {
   ContinuingThreadDetail,
   ContinuingThreadSummary,
   Corpus,
+  CorpusParticipantsRosterResponse,
   CorpusSnapshotSummary,
   ConversationGraph,
   ConversationGraphRun,
@@ -32,6 +34,7 @@ import type {
   LinguisticCorpusSummary,
   LocalSemanticSearchResponse,
   MergeImportResult,
+  MessageItem,
   ParticipantAccountLinkCreatePayload,
   ParticipantAccountLinkItem,
   ParticipantAccountLinkRevokePayload,
@@ -78,6 +81,7 @@ import type {
   SavedInvestigationDiff,
   SavedInvestigationRead,
   SavedInvestigationRefreshResponse,
+  SavedInvestigationSummary,
   ScopedSource,
   ScopedSourceTurn,
   SpecificationFamily,
@@ -147,6 +151,79 @@ export async function fetchCorpusSnapshots(
 export function fetchWorkspace(corpusId?: string, signal?: AbortSignal): Promise<Workspace> {
   const suffix = corpusId ? `?corpus_id=${encodeURIComponent(corpusId)}` : ''
   return request(`/api/workspace${suffix}`, signal ? { signal } : undefined)
+}
+
+export async function fetchBootstrap(
+  corpusId?: string,
+  signal?: AbortSignal,
+): Promise<BootstrapResponse | null> {
+  const suffix = corpusId ? `?corpus_id=${encodeURIComponent(corpusId)}` : ''
+  const response = await fetch(`/api/bootstrap${suffix}`, signal ? { signal } : undefined)
+  if (response.status === 404) return null
+  if (!response.ok) {
+    const detail = await response.text()
+    throw new Error(detail || `HTTP ${response.status}`)
+  }
+  const parsed = (await response.json()) as unknown
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    !('status' in parsed) ||
+    !('corpora' in parsed) ||
+    !Array.isArray((parsed as BootstrapResponse).corpora)
+  ) {
+    return null
+  }
+  return parsed as BootstrapResponse
+}
+
+export async function fetchCorpusMessages(
+  corpusId: string,
+  snapshotId?: string,
+  limit = 200,
+  signal?: AbortSignal,
+): Promise<MessageItem[]> {
+  const qs = new URLSearchParams()
+  if (snapshotId) qs.set('snapshot_id', snapshotId)
+  if (limit !== 200) qs.set('limit', String(limit))
+  const suffix = qs.size ? `?${qs}` : ''
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/messages${suffix}`,
+    signal ? { signal } : undefined,
+  )
+  if (!response.ok) {
+    const detail = await response.text()
+    throw new Error(detail || `HTTP ${response.status}`)
+  }
+  const parsed = (await response.json()) as unknown
+  return Array.isArray(parsed) ? (parsed as MessageItem[]) : []
+}
+
+export async function fetchCorpusParticipants(
+  corpusId: string,
+  snapshotId?: string,
+  signal?: AbortSignal,
+): Promise<CorpusParticipantsRosterResponse | null> {
+  const suffix = snapshotId ? `?snapshot_id=${encodeURIComponent(snapshotId)}` : ''
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/participants${suffix}`,
+    signal ? { signal } : undefined,
+  )
+  if (response.status === 404) return null
+  if (!response.ok) {
+    const detail = await response.text()
+    throw new Error(detail || `HTTP ${response.status}`)
+  }
+  const parsed = (await response.json()) as unknown
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    !('participants' in parsed) ||
+    !Array.isArray((parsed as CorpusParticipantsRosterResponse).participants)
+  ) {
+    return null
+  }
+  return parsed as CorpusParticipantsRosterResponse
 }
 
 export function fetchAnalysisPreflight(
@@ -344,22 +421,32 @@ export function fetchThreadSuggestions(
   )
 }
 
-export function fetchRecoveryLabTemplates(): Promise<RecoveryLabTemplate[]> {
-  return request('/api/recovery-lab/templates')
+export function fetchRecoveryLabTemplates(signal?: AbortSignal): Promise<RecoveryLabTemplate[]> {
+  return request('/api/recovery-lab/templates', signal ? { signal } : undefined)
 }
 
 export function fetchRecoveryLabPreflights(
   corpusId: string,
+  signal?: AbortSignal,
 ): Promise<Record<string, AnalysisPreflight>> {
-  return request(`/api/corpora/${corpusId}/recovery-lab/preflights`)
+  return request(`/api/corpora/${corpusId}/recovery-lab/preflights`, signal ? { signal } : undefined)
 }
 
-export function fetchRecoveryReports(corpusId: string): Promise<RecoveryReport[]> {
-  return request(`/api/corpora/${corpusId}/recovery-lab/reports`)
+export function fetchRecoveryReports(
+  corpusId: string,
+  signal?: AbortSignal,
+): Promise<RecoveryReport[]> {
+  return request(`/api/corpora/${corpusId}/recovery-lab/reports`, signal ? { signal } : undefined)
 }
 
-export function fetchSpecificationFamilies(corpusId: string): Promise<SpecificationFamily[]> {
-  return request(`/api/corpora/${corpusId}/specification-families`)
+export function fetchSpecificationFamilies(
+  corpusId: string,
+  signal?: AbortSignal,
+): Promise<SpecificationFamily[]> {
+  return request(
+    `/api/corpora/${corpusId}/specification-families`,
+    signal ? { signal } : undefined,
+  )
 }
 
 export function runRecoveryLabTemplate(
@@ -632,8 +719,11 @@ export async function uploadMergedExports(
   return parseJsonOrConflict(response)
 }
 
-export function fetchAnnotationSets(corpusId: string): Promise<AnnotationSet[]> {
-  return request(`/api/corpora/${corpusId}/annotation-sets`)
+export function fetchAnnotationSets(
+  corpusId: string,
+  signal?: AbortSignal,
+): Promise<AnnotationSet[]> {
+  return request(`/api/corpora/${corpusId}/annotation-sets`, signal ? { signal } : undefined)
 }
 
 export function createReferencePilot(corpusId: string): Promise<AnnotationSet> {
@@ -642,8 +732,12 @@ export function createReferencePilot(corpusId: string): Promise<AnnotationSet> {
 
 export function fetchAnnotationSetStatistics(
   annotationSetId: string,
+  signal?: AbortSignal,
 ): Promise<AnnotationSetStatistics> {
-  return request(`/api/annotation-sets/${annotationSetId}/statistics`)
+  return request(
+    `/api/annotation-sets/${annotationSetId}/statistics`,
+    signal ? { signal } : undefined,
+  )
 }
 
 export function fetchAnnotationUnitContext(
@@ -674,9 +768,13 @@ export function submitTaskJudgment(
   })
 }
 
-export async function fetchAnnotationUnits(annotationSetId: string): Promise<AnnotationUnit[]> {
+export async function fetchAnnotationUnits(
+  annotationSetId: string,
+  signal?: AbortSignal,
+): Promise<AnnotationUnit[]> {
   const result = await request<{ items: AnnotationUnit[] }>(
     `/api/annotation-sets/${annotationSetId}/units?limit=200`,
+    signal ? { signal } : undefined,
   )
   return result.items
 }
@@ -1444,9 +1542,11 @@ export async function createSavedInvestigation(
 export async function fetchSavedInvestigations(
   corpusId: string,
   signal?: AbortSignal,
-): Promise<SavedInvestigationRead[]> {
+  options?: { summary?: boolean },
+): Promise<SavedInvestigationSummary[]> {
+  const suffix = options?.summary ? '?summary=true' : ''
   const response = await fetch(
-    `/api/corpora/${encodeURIComponent(corpusId)}/saved-investigations`,
+    `/api/corpora/${encodeURIComponent(corpusId)}/saved-investigations${suffix}`,
     { signal },
   )
   if (!response.ok) {
@@ -1456,7 +1556,7 @@ export async function fetchSavedInvestigations(
   const parsed = (await response.json()) as unknown
   if (!Array.isArray(parsed)) return []
   return parsed.filter(
-    (row): row is SavedInvestigationRead =>
+    (row): row is SavedInvestigationSummary =>
       Boolean(row) && typeof row === 'object' && 'pinned_snapshot_id' in row,
   )
 }
@@ -1776,12 +1876,15 @@ export async function createInterpretation(
   return parseJsonOrConflict(response)
 }
 
-export function fetchCapabilities(): Promise<CapabilityInventory> {
-  return request('/api/capabilities')
+export function fetchCapabilities(signal?: AbortSignal): Promise<CapabilityInventory> {
+  return request('/api/capabilities', signal ? { signal } : undefined)
 }
 
-export function fetchSnapshotRuns(snapshotId: string): Promise<Run[]> {
-  return request(`/api/runs?snapshot_id=${encodeURIComponent(snapshotId)}`)
+export function fetchSnapshotRuns(snapshotId: string, signal?: AbortSignal): Promise<Run[]> {
+  return request(
+    `/api/runs?snapshot_id=${encodeURIComponent(snapshotId)}`,
+    signal ? { signal } : undefined,
+  )
 }
 
 export function fetchSplitUnitPolicies(annotationSetId: string): Promise<SplitUnitPolicy[]> {

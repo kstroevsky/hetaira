@@ -24,9 +24,12 @@ from .models import (
     Span,
     Utterance,
 )
+from .read_epochs import read_corpus_epochs
 from .schemas import (
     AnnotationRead,
+    BootstrapResponse,
     CorpusRead,
+    CorpusSnapshotRead,
     EvidenceStage,
     MessageAttachmentSummaryRead,
     MessageListItem,
@@ -35,6 +38,7 @@ from .schemas import (
     RunRead,
     WorkspaceResponse,
 )
+from .slicing import CorpusSliceService
 from .text import initials
 
 SECTION_TITLES = {
@@ -437,6 +441,134 @@ class WorkspaceService:
             evidence_chain=evidence_chain,
             supporting_cases=supporting,
             counterexamples=counterexamples,
+        )
+
+    def bootstrap(self, corpus_id: str | None = None) -> BootstrapResponse:
+        """Fast lightweight shell bootstrap without loading 200 messages or microscope."""
+        corpora_dicts = CorpusSliceService(self.session).list_corpora_with_stats()
+        corpora = [CorpusRead(**item) for item in corpora_dicts]
+        if not corpora:
+            return BootstrapResponse(status="empty_corpora", corpora=[])
+
+        selected_corpus: CorpusRead | None = None
+        if corpus_id:
+            selected_corpus = next((c for c in corpora if c.id == corpus_id), None)
+            if selected_corpus is None:
+                return BootstrapResponse(status="corpus_not_found", corpora=corpora)
+        else:
+            selected_corpus = (
+                next(
+                    (
+                        c
+                        for c in corpora
+                        if c.is_validated_language and c.source_type == "telegram_html"
+                    ),
+                    None,
+                )
+                or next(
+                    (c for c in corpora if c.is_validated_language and c.language == "ru"),
+                    None,
+                )
+                or next((c for c in corpora if c.language == "ru"), None)
+                or corpora[0]
+            )
+
+        snap_rows = list(
+            self.session.scalars(
+                select(CorpusSnapshot)
+                .where(CorpusSnapshot.corpus_id == selected_corpus.id)
+                .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+            )
+        )
+        snapshots = [
+            CorpusSnapshotRead(
+                id=row.id,
+                corpus_id=row.corpus_id,
+                parent_snapshot_id=row.parent_snapshot_id,
+                manifest_hash=row.manifest_hash,
+                message_count=row.message_count,
+                label=row.label,
+                is_latest=(idx == 0),
+                created_at=row.created_at,
+            )
+            for idx, row in enumerate(snap_rows)
+        ]
+        if not snap_rows:
+            return BootstrapResponse(
+                status="corpus_empty",
+                corpora=corpora,
+                corpus=selected_corpus,
+                snapshots=[],
+            )
+
+        latest_snap = snap_rows[0]
+        first_msg_ids = list(
+            self.session.scalars(
+                select(Message.id)
+                .select_from(SnapshotMessageRevision)
+                .join(Message, Message.id == SnapshotMessageRevision.message_id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+                .where(
+                    SnapshotMessageRevision.snapshot_id == latest_snap.id,
+                    Conversation.corpus_id == selected_corpus.id,
+                    MessageRevision.message_id == Message.id,
+                )
+                .order_by(Message.sent_at.asc(), Message.id.asc())
+                .limit(5)
+            )
+        )
+        if not first_msg_ids:
+            return BootstrapResponse(
+                status="corpus_empty",
+                corpora=corpora,
+                corpus=selected_corpus,
+                snapshots=snapshots,
+            )
+
+        selected_message_id = first_msg_ids[min(4, len(first_msg_ids) - 1)]
+        run = self.session.scalar(
+            select(AnalysisRun)
+            .where(AnalysisRun.snapshot_id.in_(self._snapshot_ids(selected_corpus.id)))
+            .order_by(AnalysisRun.created_at.desc())
+            .limit(1)
+        )
+        participant_count = int(
+            self.session.scalar(
+                select(func.count())
+                .select_from(Participant)
+                .where(Participant.corpus_id == selected_corpus.id)
+            )
+            or 0
+        )
+        epochs = read_corpus_epochs(self.session, selected_corpus.id)
+        epoch_dict = (
+            {
+                "base_seq": epochs.base_seq,
+                "discourse_seq": epochs.discourse_seq,
+                "claims_seq": epochs.claims_seq,
+                "facets_seq": epochs.facets_seq,
+            }
+            if epochs is not None
+            else {}
+        )
+        return BootstrapResponse(
+            status="ready",
+            corpora=corpora,
+            corpus=selected_corpus,
+            snapshots=snapshots,
+            selected_message_id=selected_message_id,
+            run=RunRead.model_validate(run) if run else None,
+            overview={
+                "message_count": latest_snap.message_count,
+                "loaded_message_count": 0,
+                "participant_count": participant_count,
+                "validated_language": selected_corpus.is_validated_language,
+                "epistemic_levels": ["L0", "L1", "L2", "L3", "L4"],
+                "snapshot_id": latest_snap.id,
+                "snapshot_manifest_hash": latest_snap.manifest_hash,
+            },
+            read_epochs=epoch_dict,
         )
 
     def workspace(self, corpus_id: str | None = None) -> WorkspaceResponse:
