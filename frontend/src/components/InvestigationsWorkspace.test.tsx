@@ -491,10 +491,10 @@ describe('Slice 4: Shared findings, Kitagawa & missingness bounds, People portra
       await screen.findByText(/Общая доля ответов упала из-за сдвига состава/),
     ).toBeVisible()
     const comparison = screen.getByLabelText('Количественное сравнение и разложение')
-    expect(comparison).toHaveTextContent(/Из-за поведения\+10,0\sп\.п\./)
-    expect(comparison).toHaveTextContent(/Из-за состава−48,0\sп\.п\./)
-    expect(comparison).toHaveTextContent(/от −20,0\sп\.п\. до \+30,0\sп\.п\./)
-    expect(comparison).toHaveTextContent('Направление не доказано.')
+    expect(comparison).toHaveTextContent(/внутри одинаковых групп\?.*Да, выросла\+10,0\sп\.п\./)
+    expect(comparison).toHaveTextContent(/сменился состав\?.*Да, состав перевесил−48,0\sп\.п\./)
+    expect(comparison).toHaveTextContent(/от −20,0 до \+30,0\sп\.п\./)
+    expect(comparison).toHaveTextContent('Направление не доказано')
     expect(screen.getByText('Опирается на 1 реплику')).toBeVisible()
     expect(screen.getByText('Осложняет вывод: 1')).toBeVisible()
 
@@ -717,7 +717,7 @@ describe('Slice 4: Shared findings, Kitagawa & missingness bounds, People portra
     const savedInv: SavedInvestigationRead = {
       id: 'inv-pinned-1',
       corpus_id: 'c1',
-      title: 'Историческое расследование S1',
+      title: 'Историческое исследование S1',
       question: 'Почему упала доля ответов?',
       scope: { lens: 'social' },
       notes: 'Зафиксировано до импорта S2.',
@@ -794,8 +794,8 @@ describe('Slice 4: Shared findings, Kitagawa & missingness bounds, People portra
     fireEvent.click(await screen.findByRole('button', { name: 'Открыть сохранённое исследование' }))
 
     // Saved view replays pinned v1 at S1 while flagging newer S2 snapshot & live revision/invalidation!
-    expect(await screen.findByRole('heading', { name: 'Историческое расследование S1' })).toBeVisible()
-    expect(screen.getByText(/Доступен более новый снимок корпуса/)).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Историческое исследование S1' })).toBeVisible()
+    expect(screen.getByText(/Доступен более новый снимок архива/)).toBeVisible()
     expect(screen.getByText(/Живой вывод изменился после сохранения/)).toBeVisible()
     expect(screen.getByText(/Сейчас действует версия 2, здесь закреплена версия 1/)).toBeVisible()
     expect(screen.getByText(/Обновлена карта псевдонимов Анны/)).toBeVisible()
@@ -978,7 +978,7 @@ describe('Slice 4: Shared findings, Kitagawa & missingness bounds, People portra
     const invC1: SavedInvestigationRead = {
       id: 'inv-c1',
       corpus_id: 'c1',
-      title: 'Расследование C1',
+      title: 'Исследование C1',
       question: 'Вопрос C1',
       scope: {},
       notes: '',
@@ -997,7 +997,7 @@ describe('Slice 4: Shared findings, Kitagawa & missingness bounds, People portra
       ...invC1,
       id: 'inv-c2',
       corpus_id: 'c2',
-      title: 'Расследование C2',
+      title: 'Исследование C2',
     }
 
     vi.stubGlobal(
@@ -1074,14 +1074,14 @@ describe('Slice 4: Shared findings, Kitagawa & missingness bounds, People portra
       window.history.replaceState({}, '', '/?view=investigations&corpus=c1&investigation=inv-c1')
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
-    expect(await screen.findByRole('heading', { name: 'Расследование C1' })).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Исследование C1' })).toBeVisible()
 
     act(() => {
       window.history.replaceState({}, '', '/?view=group&corpus=c2')
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
     fireEvent.click(await screen.findByRole('button', { name: 'Исследования' }))
-    expect(await screen.findByRole('heading', { name: 'Расследование C2' })).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Исследование C2' })).toBeVisible()
     expect(
       requestedSavedUrls.some((u) => u.includes('/corpora/c2/') && u.includes('inv-c1')),
     ).toBe(false)

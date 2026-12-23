@@ -272,13 +272,14 @@ async function run() {
     await modal.waitFor({ state: 'hidden' })
 
     // Redirects to Исследования (pinned SavedInvestigation) with Kitagawa block rendered!
-    await page.getByLabel('Сохранённые расследования').waitFor({ state: 'visible' })
+    await page.getByLabel('Сохранённые исследования').waitFor({ state: 'visible' })
     await page.getByText('E2E Сдвиг откликов с разложением Китагавы').first().waitFor({ state: 'visible' })
     // 14 of 20 against 16 of 20 inside one stratum: all of the change is behaviour, none is composition
     await page.getByText(/70,0\s%\s→\s80,0\s%/).waitFor({ state: 'visible' })
-    await page.getByText('Из-за состава', { exact: true }).waitFor({ state: 'visible' })
-    await page.getByText(/\+10,0\sп\.п\. внутри одинаковых контекстов/).waitFor({ state: 'visible' })
-    await page.getByText(/от \+5,0\sп\.п\. до \+15,0\sп\.п\./).waitFor({ state: 'visible' })
+    await page.getByText('Или просто сменился состав?').waitFor({ state: 'visible' })
+    await page.getByText('Да, выросла', { exact: true }).waitFor({ state: 'visible' })
+    await page.getByText(/^\+10,0\sп\.п\.$/).first().waitFor({ state: 'visible' })
+    await page.getByText(/от \+5,0 до \+15,0\sп\.п\./).waitFor({ state: 'visible' })
 
     // Verify the SAME shared claim card is live on Обзор!
     await page.getByRole('button', { name: 'Обзор', exact: true }).click()
@@ -374,7 +375,7 @@ async function run() {
 
     // Navigate to Исследования in Legacy mode, then Back to '/' -> MUST remain on Корпусы!
     await page.getByRole('button', { name: 'Исследования', exact: true }).click()
-    await page.getByLabel('Сохранённые расследования').waitFor({ state: 'visible' })
+    await page.getByLabel('Сохранённые исследования').waitFor({ state: 'visible' })
     await page.goBack({ waitUntil: 'networkidle' })
     assert.equal(
       await page.getByRole('button', { name: 'Отношения', exact: true }).count(),

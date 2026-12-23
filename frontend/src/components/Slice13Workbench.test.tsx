@@ -753,7 +753,7 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
     // F-05: In Legacy mode, browser Back (popstate) to '/' MUST keep active view on "Корпусы" (not Pilot "Обзор")!
     window.history.pushState({}, '', '/?view=investigations&corpus=c1')
     window.dispatchEvent(new PopStateEvent('popstate'))
-    await screen.findByLabelText('Сохранённые расследования')
+    await screen.findByLabelText('Сохранённые исследования')
     window.history.replaceState({}, '', '/')
     window.dispatchEvent(new PopStateEvent('popstate'))
     await waitFor(() => {

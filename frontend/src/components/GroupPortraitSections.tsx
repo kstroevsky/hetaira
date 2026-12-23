@@ -190,7 +190,7 @@ export function PortraitLeads({
   return (
     <ul
       className={lens ? 'ov-leads ov-leads-full' : 'ov-leads'}
-      aria-label="Точки входа для расследования"
+      aria-label="Точки входа для исследования"
     >
       {data.discovery_leads.map((lead) => {
         const open = openLead(lead)

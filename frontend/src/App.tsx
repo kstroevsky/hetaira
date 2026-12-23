@@ -62,7 +62,6 @@ import { WorkspaceRecovery } from './components/WorkspaceRecovery'
 import {
   GroupLiveFindingsStrip,
   PeopleInvestigationsView,
-  SavedInvestigationsView,
 } from './components/InvestigationsWorkspace'
 import { RelationshipAtlasView } from './components/RelationshipAtlasView'
 import { IdeaHistoryView } from './components/IdeaHistoryView'
@@ -89,6 +88,7 @@ import { ObservatoryOverview } from './components/ObservatoryOverview'
 import { RunStrip } from './components/RunStrip'
 import { ScopeBar } from './components/ScopeBar'
 import { type NavigationMode, Sidebar } from './components/Sidebar'
+import { SavedInvestigationsView } from './components/studies/SavedStudiesView'
 import { Topbar } from './components/Topbar'
 import { HetairaLogo } from './components/ui/HetairaLogo'
 import { OpenGuideContext } from './components/ui/openGuide'
@@ -2080,6 +2080,9 @@ function AppWorkspace() {
             onNavigatePlacement={handleNavigatePlacement}
             basketCount={evidenceBasket.filter((item) => item.corpus_id === corpus.id).length}
             onOpenComposer={() => setComposerOpen(true)}
+            messages={wholeSnapshot}
+            messagesSnapshotId={workspaceQuery.data.overview.snapshot_id}
+            onOpenGuide={handleOpenGuide}
           />
         ) : activeNav === 'Методы и проверка' ? (
           <MethodsHubView

@@ -12,6 +12,7 @@ export type GhostKind =
   | 'identity'
   | 'statistics'
   | 'experiments'
+  | 'study'
 
 /**
  * Dashed-outline preview illustration for uncomputed method empty states (`viz.js: ghost()`).
@@ -176,6 +177,21 @@ export function GhostPreviewSvg({ kind }: { kind: GhostKind }) {
               fill="var(--hole)"
               stroke="var(--ink-3)"
               strokeWidth="1.8"
+            />
+          ))}
+        </>
+      ) : kind === 'study' ? (
+        <>
+          {[0, 1, 2].map((i) => (
+            <rect
+              key={i}
+              x={22 + i * 10}
+              y={20 + i * 34}
+              width="330"
+              height="70"
+              rx="8"
+              {...dashProps}
+              fill="var(--surface)"
             />
           ))}
         </>

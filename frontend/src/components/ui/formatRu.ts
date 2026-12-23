@@ -97,6 +97,9 @@ export const dateTimeRu = (iso: string | null | undefined) => formatDate(iso, { 
 /** «10 ноября» */
 export const dayRu = (iso: string | null | undefined) =>
   formatDate(iso, { day: 'numeric', month: 'long' })
+/** «10 нояб.» */
+export const dayShortRu = (iso: string | null | undefined) =>
+  formatDate(iso, { day: 'numeric', month: 'short' })
 /** «10 ноября 2024» */
 export const dayYearRu = (iso: string | null | undefined) =>
   formatDate(iso, { day: 'numeric', month: 'long', year: 'numeric' }).replace(/\s*г\.$/, '')

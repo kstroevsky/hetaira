@@ -712,8 +712,8 @@ describe('Slice 8: Release surface (Relationships Atlas, Idea History, P2.1 Refr
   })
 
   it('supports P2.1 Saved Investigation diff and refresh while preserving the pinned original', async () => {
-    const savedList = [makeSavedInv('inv-1', 'Расследование стандартов', 1)]
-    const refreshedInv = makeSavedInv('inv-2', 'Расследование стандартов (обновление)', 2)
+    const savedList = [makeSavedInv('inv-1', 'Исследование стандартов', 1)]
+    const refreshedInv = makeSavedInv('inv-2', 'Исследование стандартов (обновление)', 2)
 
     vi.stubGlobal(
       'fetch',
@@ -728,7 +728,7 @@ describe('Slice 8: Release surface (Relationships Atlas, Idea History, P2.1 Refr
               diff: {
                 investigation_id: 'inv-1',
                 corpus_id: 'c1',
-                title: 'Расследование стандартов',
+                title: 'Исследование стандартов',
                 pinned_snapshot_id: 'snap-s1-1111',
                 pinned_snapshot_message_count: 10,
                 target_snapshot_id: 'snap-s1-1111',
@@ -749,7 +749,7 @@ describe('Slice 8: Release surface (Relationships Atlas, Idea History, P2.1 Refr
             JSON.stringify({
               investigation_id: 'inv-1',
               corpus_id: 'c1',
-              title: 'Расследование стандартов',
+              title: 'Исследование стандартов',
               pinned_snapshot_id: 'snap-s1-1111',
               pinned_snapshot_message_count: 10,
               target_snapshot_id: 'snap-s1-1111',
@@ -807,16 +807,19 @@ describe('Slice 8: Release surface (Relationships Atlas, Idea History, P2.1 Refr
     expect(await screen.findByText('Группа применяет единый стандарт.')).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Проверить обновления' }))
 
-    expect(await screen.findByText('Ослаблено / сужено')).toBeVisible()
-    expect(screen.getByText('причина: проверка рецензента')).toBeVisible()
+    expect(await screen.findByText('Ослаблено или сужено')).toBeVisible()
+    expect(screen.getByText(/Причина: проверка человеком, версия 1 → 2/)).toBeVisible()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить обновлённую версию' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Создать обновлённую копию' }))
+    expect(
+      await screen.findByRole('heading', { name: 'Исследование стандартов (обновление)' }),
+    ).toBeVisible()
     expect(
       await screen.findByText('Стандарт различается между теорией и практикой.'),
     ).toBeVisible()
 
     // Original pinned investigation remains untouched in the sidebar and replays v1!
-    fireEvent.click(screen.getByRole('option', { name: /Расследование стандартов снимок/ }))
+    fireEvent.click(screen.getByRole('option', { name: /Исследование стандартов 1 вывод, снимок/ }))
     expect(await screen.findByText('Группа применяет единый стандарт.')).toBeVisible()
   })
 
@@ -892,7 +895,7 @@ describe('Slice 8: Release surface (Relationships Atlas, Idea History, P2.1 Refr
   it('blocks S2 refresh honestly when claims are not ready for S2 instead of silently downgrading to S1', async () => {
     const refreshCalls: Array<Record<string, unknown>> = []
     const invS1 = {
-      ...makeSavedInv('inv-1', 'Расследование S1', 1),
+      ...makeSavedInv('inv-1', 'Исследование S1', 1),
       latest_snapshot_id: 'snap-s2-2222',
       newer_snapshot_available: true,
       live_claim_status_changed: false,
@@ -911,7 +914,7 @@ describe('Slice 8: Release surface (Relationships Atlas, Idea History, P2.1 Refr
             JSON.stringify({
               investigation_id: 'inv-1',
               corpus_id: 'c1',
-              title: 'Расследование S1',
+              title: 'Исследование S1',
               pinned_snapshot_id: 'snap-s1-1111',
               pinned_snapshot_message_count: 10,
               target_snapshot_id: 'snap-s2-2222',
@@ -963,17 +966,14 @@ describe('Slice 8: Release surface (Relationships Atlas, Idea History, P2.1 Refr
     window.history.replaceState({}, '', '/?view=investigations&corpus=c1&investigation=inv-1')
     renderApp()
 
-    expect(await screen.findByText('Группа применяет единый стандарт.')).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: 'Проверить обновления' }))
+    expect((await screen.findAllByText('Группа применяет единый стандарт.'))[0]).toBeVisible()
+    // With a newer snapshot the check runs by itself
+    expect(await screen.findByText(/Копию на новом снимке пока не создать/)).toBeVisible()
+    expect(screen.getByText('нет версии на снимке snap-s2-')).toBeVisible()
+    expect(screen.getByText(/изменился текст доказательств: 1/)).toBeVisible()
+    expect(screen.getByText(/доказательств нет в новом снимке: 1/)).toBeVisible()
 
-    expect(await screen.findByText(/Новый снимок ещё не готов к автообновлению/)).toBeVisible()
-    expect(screen.getByText('нет ревизии на целевом снимке')).toBeVisible()
-    expect(screen.getByText('правленных опор: 1')).toBeVisible()
-    expect(screen.getByText('отсутствующих опор: 1')).toBeVisible()
-
-    const s2Btn = screen.getByRole('button', {
-      name: /Сохранить обновлённую версию на снимке snap-s2-/,
-    })
+    const s2Btn = screen.getByRole('button', { name: 'Создать копию на новом снимке' })
     expect(s2Btn).toBeDisabled()
     expect(refreshCalls).toHaveLength(0)
   })

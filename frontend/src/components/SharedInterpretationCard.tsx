@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, GitBranch } from 'lucide-react'
+import { AlertTriangle, GitBranch, Pin } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import {
@@ -22,8 +22,9 @@ import type {
   SharedPlacementSummary,
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
+import { ComparisonFigure } from './ComparisonFigure'
 import { CollapsibleFold } from './ui/EpistemicMarks'
-import { countRu, pctFixedRu, ppRu } from './ui/formatRu'
+import { countRu, dateTimeRu } from './ui/formatRu'
 import { LENS_LABELS } from './ui/lenses'
 import { QuoteItem } from './ui/ReadingKit'
 
@@ -471,13 +472,9 @@ export function SharedInterpretationCard({
     })
   }
 
-  const kit = comparison?.computed_result.kitagawa_decomposition
-  const bounds = comparison?.computed_result.missingness_bounds
-
   const pending = !readOnlyPinned && liveStatus === 'pending_review'
   const toggleForm = (form: 'challenge' | 'supersede' | 'save') =>
     setActiveForm(activeForm === form ? 'none' : form)
-  const result = comparison?.computed_result
 
   const renderItems = (items: EvidenceSetItem[]) => (
     <ul className="vw-quotes open">
@@ -487,7 +484,14 @@ export function SharedInterpretationCard({
           <QuoteItem
             key={`${item.message_id ?? 'none'}-${idx}`}
             name={item.sender_name || 'Источник'}
-            meta={item.external_id ? `№ ${item.external_id}` : undefined}
+            meta={
+              [
+                item.external_id ? `№ ${item.external_id}` : null,
+                item.sent_at ? dateTimeRu(item.sent_at) : null,
+              ]
+                .filter(Boolean)
+                .join(', ') || undefined
+            }
             text={item.exact_text}
             note={item.note}
             onOpen={item.message_id && item.revision_id ? () => handleOpenItem(item) : undefined}
@@ -515,7 +519,11 @@ export function SharedInterpretationCard({
           <span className={`vw-chip ${STATUS_TONES[revision.status] ?? ''}`}>
             {STATUS_LABELS[revision.status] ?? revision.status}
           </span>
-          {readOnlyPinned ? <span className="vw-chip past">Закреплено, не меняется</span> : null}
+          {readOnlyPinned ? (
+            <span className="vw-chip past">
+              <Pin aria-hidden="true" size={13} /> Закреплённая версия
+            </span>
+          ) : null}
           <span className="ov-note">
             версия {revision.version}, снимок {revision.snapshot_id.slice(0, 8)}
           </span>
@@ -577,6 +585,8 @@ export function SharedInterpretationCard({
         ) : null}
       </header>
 
+      {comparison ? <ComparisonFigure comparison={comparison} /> : null}
+
       <div className="cl-body">
         <section aria-label="Доказательства">
           <h4>
@@ -619,67 +629,6 @@ export function SharedInterpretationCard({
         </div>
       </div>
 
-      {comparison && result ? (
-        <section className="cl-compare" aria-label="Количественное сравнение и разложение">
-          <h4>{comparison.question}</h4>
-          {result.status === 'unavailable' ? (
-            <p className="ov-note">Сравнение недоступно ({result.reason}).</p>
-          ) : (
-            <dl className="ov-dl">
-              <dt>Было и стало</dt>
-              <dd>
-                {pctFixedRu(result.pooled_before_pp)} → {pctFixedRu(result.pooled_after_pp)},
-                разница <b>{ppRu(result.total_change_pp)}</b>
-              </dd>
-              {kit?.status === 'available' ? (
-                <>
-                  <dt>Из-за поведения</dt>
-                  <dd>
-                    <b>{ppRu(kit.within_context_change_pp)}</b> внутри одинаковых контекстов
-                  </dd>
-                  <dt>Из-за состава</dt>
-                  <dd>
-                    <b>{ppRu(kit.composition_change_pp)}</b>
-                    {kit.direction_reversal
-                      ? '. Состав меняет знак общего сдвига (парадокс Симпсона).'
-                      : ''}
-                  </dd>
-                  {kit.dropped_before_strata.length + kit.dropped_after_strata.length > 0 ? (
-                    <>
-                      <dt>Не сравнивали</dt>
-                      <dd>
-                        {[...kit.dropped_before_strata, ...kit.dropped_after_strata].join(', ')}:
-                        есть только в одном из периодов
-                      </dd>
-                    </>
-                  ) : null}
-                </>
-              ) : kit ? (
-                <>
-                  <dt>Разложение</dt>
-                  <dd>Общих контекстов нет, поэтому причины сдвига не разделить.</dd>
-                </>
-              ) : null}
-              {bounds ? (
-                <>
-                  <dt>С учётом неизвестных</dt>
-                  <dd>
-                    от {ppRu(bounds.diff_lower_pp)} до {ppRu(bounds.diff_upper_pp)}, неизвестных
-                    случаев {bounds.decisive_unresolved_count}
-                    {bounds.direction_ambiguous ? '. Направление не доказано.' : ''}
-                  </dd>
-                </>
-              ) : null}
-            </dl>
-          )}
-          {comparison.limitations.map((lim) => (
-            <p className="ov-note" key={lim}>
-              {lim}
-            </p>
-          ))}
-        </section>
-      ) : null}
-
       {challenges.length > 0 ? (
         <div className="ov-rows cl-log">
           <CollapsibleFold title={`Журнал оспариваний (${challenges.length})`}>
@@ -697,72 +646,74 @@ export function SharedInterpretationCard({
         </div>
       ) : null}
 
-      <footer>
-        {actionError ? (
-          <div className="search-banner error" role="alert">
-            {actionError}
-          </div>
-        ) : null}
-        {savedRecord ? (
-          <p className="ov-note" role="status">
-            Исследование «{savedRecord.title}» сохранено и закреплено за снимком{' '}
-            {savedRecord.pinned_snapshot_id.slice(0, 8)}.{' '}
-            {onOpenSavedInvestigation ? (
+      {!readOnlyPinned || revisionHistory.length > 1 ? (
+        <footer>
+          {actionError ? (
+            <div className="search-banner error" role="alert">
+              {actionError}
+            </div>
+          ) : null}
+          {savedRecord ? (
+            <p className="ov-note" role="status">
+              Исследование «{savedRecord.title}» сохранено и закреплено за снимком{' '}
+              {savedRecord.pinned_snapshot_id.slice(0, 8)}.{' '}
+              {onOpenSavedInvestigation ? (
+                <button
+                  type="button"
+                  className="ov-link"
+                  onClick={() => onOpenSavedInvestigation(savedRecord)}
+                >
+                  Открыть сохранённое исследование
+                </button>
+              ) : null}
+            </p>
+          ) : null}
+          <div className="vw-acts">
+            {!readOnlyPinned
+              ? (
+                  [
+                    ['challenge', 'Оспорить'],
+                    ['supersede', 'Новая версия'],
+                    ['save', 'Сохранить исследование'],
+                  ] as const
+                ).map(([form, label]) => (
+                  <button
+                    key={form}
+                    type="button"
+                    className="vw-btn"
+                    aria-expanded={activeForm === form}
+                    disabled={isMutating}
+                    onClick={() => toggleForm(form)}
+                  >
+                    {label}
+                  </button>
+                ))
+              : null}
+            {revisionHistory.length > 1 ? (
               <button
                 type="button"
                 className="ov-link"
-                onClick={() => onOpenSavedInvestigation(savedRecord)}
+                aria-expanded={showHistory}
+                onClick={() => setShowHistory((open) => !open)}
               >
-                Открыть сохранённое исследование
+                История ({revisionHistory.length})
               </button>
             ) : null}
-          </p>
-        ) : null}
-        <div className="vw-acts">
-          {!readOnlyPinned
-            ? (
-                [
-                  ['challenge', 'Оспорить'],
-                  ['supersede', 'Новая версия'],
-                  ['save', 'Сохранить исследование'],
-                ] as const
-              ).map(([form, label]) => (
-                <button
-                  key={form}
-                  type="button"
-                  className="vw-btn"
-                  aria-expanded={activeForm === form}
-                  disabled={isMutating}
-                  onClick={() => toggleForm(form)}
-                >
-                  {label}
-                </button>
-              ))
-            : null}
-          {revisionHistory.length > 1 ? (
-            <button
-              type="button"
-              className="ov-link"
-              aria-expanded={showHistory}
-              onClick={() => setShowHistory((open) => !open)}
-            >
-              История ({revisionHistory.length})
-            </button>
+          </div>
+          {showHistory ? (
+            <ul className="vw-rows" aria-label="История версий вывода">
+              {revisionHistory.map((entry) => (
+                <li key={entry.id}>
+                  <p className="ov-note">
+                    Версия {entry.version}, {(STATUS_LABELS[entry.status] ?? entry.status).toLowerCase()}, {entry.reviewer}
+                  </p>
+                  <span>{entry.claim}</span>
+                </li>
+              ))}
+            </ul>
           ) : null}
-        </div>
-        {showHistory ? (
-          <ul className="vw-rows" aria-label="История версий вывода">
-            {revisionHistory.map((entry) => (
-              <li key={entry.id}>
-                <p className="ov-note">
-                  Версия {entry.version}, {(STATUS_LABELS[entry.status] ?? entry.status).toLowerCase()}, {entry.reviewer}
-                </p>
-                <span>{entry.claim}</span>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </footer>
+        </footer>
+      ) : null}
 
       {activeForm === 'challenge' && !readOnlyPinned ? (
         <form
