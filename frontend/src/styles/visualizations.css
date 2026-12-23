@@ -456,178 +456,6 @@
   color: var(--ink-2);
 }
 
-/* Methods Map Hub — 1:1 Calm 2x2 Question Grid (Claude Design Artifact) */
-.hx-methods-hub-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 36px 56px;
-}
-.hx-hub-group {
-  display: grid;
-  gap: 10px;
-  align-content: start;
-}
-.hx-hub-group h2 {
-  margin: 0;
-  font-size: 19px;
-  font-weight: 600;
-  color: var(--ink);
-  letter-spacing: -0.01em;
-}
-.hx-hub-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-}
-.hx-hub-list > li {
-  border-top: 1px solid var(--line);
-}
-.hx-hub-list > li:first-child {
-  border-top: 0;
-}
-.hx-hub-row {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  width: 100%;
-  padding: 13px 10px;
-  margin: 0 -10px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--ink);
-  text-align: left;
-  cursor: pointer;
-  transition: background 0.12s ease;
-}
-.hx-hub-row:hover {
-  background: var(--sunk);
-}
-.hx-hub-icon {
-  color: var(--ink-3);
-  flex: none;
-}
-.hx-hub-copy {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-.hx-hub-copy strong {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--ink);
-}
-.hx-hub-copy small {
-  font-size: 13.5px;
-  color: var(--ink-2);
-}
-.hx-hub-footer {
-  border-top: 1px solid var(--line);
-  padding-top: 24px;
-  display: grid;
-  gap: 20px;
-}
-.hx-hub-legend-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 20px;
-  font-size: 13.5px;
-  color: var(--ink-2);
-}
-@media (max-width: 900px) {
-  .hx-methods-hub-grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 28px;
-  }
-}
-
-/* Clean data table for explainers & comparisons */
-.hx-clean-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 14px;
-}
-.hx-clean-table th,
-.hx-clean-table td {
-  text-align: left;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
-  vertical-align: top;
-}
-.hx-clean-table th {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink-3);
-  border-bottom-color: var(--line-2);
-}
-
-/* Visual Glossary & Interactive Explainers */
-.hx-gloss-grid {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px 26px;
-}
-.hx-gloss-grid li {
-  display: grid;
-  grid-template-columns: 164px minmax(0, 1fr);
-  gap: 14px;
-  align-items: center;
-  padding: 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
-}
-.hx-gloss-grid svg {
-  width: 100%;
-  height: auto;
-}
-.hx-gloss-grid h3 {
-  margin: 0 0 4px;
-  font-size: 15px;
-  color: var(--ink);
-}
-.hx-gloss-grid p {
-  margin: 0;
-  font-size: 13.5px;
-  color: var(--ink-2);
-}
-
-/* L0 -> L3 Core Evidence Stack */
-.hx-core-stack {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  border: 1px solid var(--line-2);
-  border-radius: 12px;
-  overflow: hidden;
-  background: var(--surface);
-}
-.hx-core-stack > li {
-  display: grid;
-  grid-template-columns: minmax(150px, 210px) minmax(0, 1fr);
-}
-.hx-core-stack > li.l3 { background: var(--surface); border-bottom: 2px dashed var(--ink-3); }
-.hx-core-stack > li.l2 { background: var(--lay-2); border-bottom: 1px solid var(--wash-2); }
-.hx-core-stack > li.l1 { background: var(--lay-1); border-bottom: 1px solid var(--line-2); }
-.hx-core-stack > li.l0 { background: var(--deep); color: #ffffff; }
-.hx-core-stack .hx-core-label,
-.hx-core-stack .hx-core-meta {
-  padding: 18px 20px;
-  display: grid;
-  gap: 6px;
-  align-content: start;
-}
-.hx-core-stack .hx-core-body {
-  padding: 18px 24px;
-  display: grid;
-  gap: 10px;
-}
-
 /* Shift Axis & Bilateral Wings */
 .hx-wings {
   display: grid;
@@ -658,19 +486,12 @@
 .hx-bar.hatch { background: var(--hatch); border: 1px solid var(--ink-3); }
 
 @media (max-width: 900px) {
-  .hx-methods-grid,
-  .hx-gloss-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
   .hx-asks > li {
     grid-template-columns: minmax(0, 1fr);
     gap: 6px;
   }
   .hx-health-measured {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .hx-core-stack > li {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 

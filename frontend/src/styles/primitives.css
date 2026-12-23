@@ -1,37 +1,5 @@
 /* Hetaira Observatory — Core UI Primitives & Epistemic Grammar */
 
-.hx-page {
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 28px 34px 48px;
-  display: grid;
-  gap: 28px;
-  align-content: start;
-}
-
-.hx-ph {
-  display: grid;
-  gap: 8px;
-}
-
-.hx-ph h1 {
-  margin: 0;
-  font-size: 27px;
-  line-height: 1.22;
-  font-weight: 600;
-  letter-spacing: -0.014em;
-  color: var(--ink);
-  text-wrap: balance;
-}
-
-.hx-ph .hx-lead {
-  margin: 0;
-  font-size: 15.5px;
-  line-height: 1.52;
-  color: var(--ink-2);
-  max-width: 72ch;
-}
-
 /* Figures & editorial cards */
 .hx-fig {
   background: var(--surface);
@@ -163,46 +131,6 @@
 }
 
 /* Three independent verification steps: Execution != Source Check != Scientific Validity */
-.hx-steps {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-}
-.hx-steps li {
-  position: relative;
-  padding-top: 22px;
-  font-size: 13.5px;
-  color: var(--ink-2);
-}
-.hx-steps li::before {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 0;
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  background: var(--hole);
-  border: 2px solid var(--ctl);
-}
-.hx-steps li.done::before {
-  background: var(--accent);
-  border-color: var(--accent);
-}
-.hx-steps li.provisional::before {
-  background: var(--warn-w);
-  border-color: var(--warn);
-  border-style: dashed;
-}
-.hx-steps li b {
-  display: block;
-  color: var(--ink);
-  font-weight: 600;
-  margin-bottom: 2px;
-}
 
 /* Progressive disclosure sections (<details class="hx-fsec">) */
 .hx-fsec {
@@ -276,51 +204,8 @@
 .hx-chip.pro { background: var(--pro-w); color: var(--pro); border-color: transparent; }
 .hx-chip.con { background: var(--con-w); color: var(--con); border-color: transparent; }
 
-/* Segmented controls */
-.hx-seg {
-  display: inline-flex;
-  flex-wrap: wrap;
-  border: 1px solid var(--line-2);
-  border-radius: 8px;
-  background: var(--sunk);
-  padding: 2px;
-  gap: 2px;
-}
-.hx-seg button {
-  border: 0;
-  background: transparent;
-  color: var(--ink-2);
-  font-size: 13px;
-  font-weight: 500;
-  padding: 6px 12px;
-  border-radius: 6px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.hx-seg button[aria-pressed='true'],
-.hx-seg button.active {
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: 0 1px 2px var(--sh);
-}
-
-/* Gloss / explainer grids */
-.hx-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 28px; }
-.hx-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px 24px; }
-.hx-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px 20px; }
-
-@media (max-width: 960px) {
-  .hx-page { padding: 20px 20px 40px; }
-  .hx-grid-3, .hx-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-
 @media (max-width: 700px) {
-  .hx-page { padding: 16px 14px 88px; }
-  .hx-grid-2, .hx-grid-3, .hx-grid-4 { grid-template-columns: minmax(0, 1fr); }
   .hx-fsec > summary { grid-template-columns: 16px minmax(0, 1fr); }
   .hx-fsec > summary .hx-fsec-takeaway { grid-column: 2; }
   .hx-fsec > .hx-fsec-body { padding-left: 12px; }
-  .hx-steps { grid-template-columns: minmax(0, 1fr); }
 }

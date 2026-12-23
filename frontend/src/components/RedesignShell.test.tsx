@@ -12,7 +12,6 @@ import {
   MarkLegend,
   RangeBar,
   UnitSquares,
-  ValiditySteps,
 } from './ui/EpistemicMarks'
 
 afterEach(() => {
@@ -177,7 +176,7 @@ describe('Redesign Shell & Epistemic UI Primitives', () => {
     expect(screen.getByRole('button', { name: 'Режим Hetaira (пилот)' })).toBeVisible()
   })
 
-  it('renders EpistemicMark grammar, UnitSquares, RangeBar, ValiditySteps, and CollapsibleFold', () => {
+  it('renders EpistemicMark grammar, UnitSquares, RangeBar, and CollapsibleFold', () => {
     render(
       <div>
         <MarkLegend />
@@ -187,13 +186,6 @@ describe('Redesign Shell & Epistemic UI Primitives', () => {
           label="3 элемента"
         />
         <RangeBar value={0.4} upperBound={0.75} label="Доля ответов" />
-        <ValiditySteps
-          steps={[
-            { label: 'Расчёт', detail: 'Выполнен', state: 'done' },
-            { label: 'Сверка', detail: 'Частично', state: 'provisional' },
-            { label: 'Валидация', detail: 'Не пройдена', state: 'pending' },
-          ]}
-        />
         <CollapsibleFold title="Детали" takeaway="Краткий итог">
           <p>Скрытый блок</p>
         </CollapsibleFold>

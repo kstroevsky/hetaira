@@ -140,41 +140,6 @@ export function RangeBar({
   )
 }
 
-export type ValidityStepState = 'done' | 'provisional' | 'pending'
-
-export type ValidityStep = {
-  label: string
-  detail: string
-  state: ValidityStepState
-}
-
-type ValidityStepsProps = {
-  steps: ValidityStep[]
-  className?: string
-}
-
-/**
- * Three-step epistemic verification ladder:
- * 1. Execution (Расчёт выполнен)
- * 2. Grounding (Сверка с текстом)
- * 3. Scientific validity (Научная проверка)
- */
-export function ValiditySteps({ steps, className = '' }: ValidityStepsProps) {
-  return (
-    <ol className={`hx-steps ${className}`.trim()} aria-label="Ступени проверки результата">
-      {steps.map((step) => (
-        <li
-          key={step.label}
-          className={step.state === 'done' ? 'done' : step.state === 'provisional' ? 'provisional' : undefined}
-        >
-          <b>{step.label}</b>
-          <span>{step.detail}</span>
-        </li>
-      ))}
-    </ol>
-  )
-}
-
 type CollapsibleFoldProps = {
   title: string
   takeaway?: ReactNode
