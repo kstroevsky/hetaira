@@ -120,7 +120,6 @@ textarea::placeholder {
 
 .secondary-btn,
 .secondary-small,
-.lens-pill,
 .evidence-jump-btn,
 .pin-evidence-btn {
   background: var(--surface);
@@ -130,25 +129,17 @@ textarea::placeholder {
 
 .secondary-btn:hover:not(:disabled),
 .secondary-small:hover:not(:disabled),
-.lens-pill:hover:not(:disabled),
 .evidence-jump-btn:hover:not(:disabled),
 .pin-evidence-btn:hover:not(:disabled) {
   background: var(--sunk);
   border-color: var(--ctl);
 }
 
-.lens-pill.active,
 .secondary-small.active {
   background: var(--wash) !important;
   border-color: var(--accent) !important;
   color: var(--accent-2) !important;
   font-weight: 600;
-}
-
-.danger-small {
-  background: var(--err-w);
-  border: 1px solid var(--err-l);
-  color: var(--err);
 }
 
 /* Tables & muted text */
@@ -164,21 +155,6 @@ table th {
 table td {
   color: var(--ink);
   border-color: var(--line);
-}
-
-/* Modals & Dialogs */
-.dialog-backdrop {
-  background: var(--scrim);
-}
-
-dialog.import-dialog,
-dialog.composer-dialog,
-.composer-modal,
-.thread-composer-modal {
-  background: var(--surface) !important;
-  color: var(--ink) !important;
-  border: 1px solid var(--line-2) !important;
-  box-shadow: 0 18px 48px var(--sh-3) !important;
 }
 
 /* Search & info banners */

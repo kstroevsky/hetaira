@@ -348,21 +348,6 @@
   color: var(--accent-2);
 }
 
-.corpus-manage-popover {
-  position: absolute;
-  top: calc(100% + 8px);
-  left: 0;
-  z-index: 50;
-  width: 390px;
-  max-width: calc(100vw - 32px);
-  background: var(--surface);
-  border: 1px solid var(--line-2);
-  border-radius: 10px;
-  box-shadow: 0 12px 36px var(--sh-2);
-  padding: 16px 18px 18px;
-  color: var(--ink);
-}
-
 .search-field {
   flex: 1 1 220px;
   max-width: 420px;
