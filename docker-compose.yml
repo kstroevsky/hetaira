@@ -1,6 +1,9 @@
 services:
   postgres:
     image: pgvector/pgvector:pg18
+    # Docker gives 64 MB by default; parallel queries over a large archive then fail with
+    # "could not resize shared memory segment".
+    shm_size: 1gb
     environment:
       POSTGRES_DB: prometheus
       POSTGRES_USER: prometheus
