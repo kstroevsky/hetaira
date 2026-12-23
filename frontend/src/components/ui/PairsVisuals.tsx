@@ -71,13 +71,18 @@ function luminance(rgb: [number, number, number]): number {
 function contrast(l1: number, l2: number): number {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
 }
+const cellShadeCache = new Map<string, { pct: string; fg: string }>()
 function computeCellShade(ratio: number, isDark: boolean): { pct: string; fg: string } {
+  const bucket = Math.max(0, Math.min(200, Math.round(ratio * 200)))
+  const cacheKey = `${isDark ? 1 : 0}:${bucket}`
+  const cached = cellShadeCache.get(cacheKey)
+  if (cached) return cached
   const acc = hexRgb(isDark ? '#3fb5a9' : '#0e6b65')
   const surf = hexRgb(isDark ? '#15191d' : '#ffffff')
   const onL = luminance(hexRgb(isDark ? '#0b1615' : '#ffffff'))
   const inkL = luminance(hexRgb(isDark ? '#eef2f5' : '#141a1f'))
 
-  let k = (14 + ratio * 86) / 100
+  let k = (14 + (bucket / 200) * 86) / 100
   const mixL = (t: number) =>
     luminance([
       acc[0] * t + surf[0] * (1 - t),
@@ -89,10 +94,12 @@ function computeCellShade(ratio: number, isDark: boolean): { pct: string; fg: st
     k = Math.min(1, k + 0.02)
   }
   const bgL = mixL(k)
-  return {
+  const result = {
     pct: `${Math.round(k * 100)}%`,
     fg: contrast(onL, bgL) >= contrast(inkL, bgL) ? 'var(--on)' : 'var(--ink)',
   }
+  cellShadeCache.set(cacheKey, result)
+  return result
 }
 
 export function DyadMatrixHeatmap({

@@ -117,6 +117,9 @@ export function LargeArchiveFlowChart({
 }) {
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const baseCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const paletteRef = useRef<ThemePalette | null>(null)
+  const [baseTick, setBaseTick] = useState(0)
   const [width, setWidth] = useState(760)
   const [themeTick, setThemeTick] = useState(0)
   const [requestedView, setRequestedView] = useState<FlowWindow | null>(null)
@@ -196,35 +199,32 @@ export function LargeArchiveFlowChart({
     return { x, y }
   }, [visible, plotWidth, height])
 
+  // Render the expensive static chart (gridlines, bars, hatch pattern, silence gaps, split, axes)
+  // onto an offscreen canvas ONLY when data, layout, split, or theme actually change.
   useEffect(() => {
-    const canvas = canvasRef.current
-    if (!canvas || visible.length === 0) return
+    if (visible.length === 0) return
     if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) return
-    const ctx = canvas.getContext('2d')
+    const offscreen = baseCanvasRef.current ?? document.createElement('canvas')
+    baseCanvasRef.current = offscreen
+    const ctx = offscreen.getContext('2d')
     if (!ctx) return
 
     const dpr = Math.min(3, window.devicePixelRatio || 1)
-    canvas.width = Math.round(width * dpr)
-    canvas.height = Math.round(height * dpr)
+    const pixelW = Math.round(width * dpr)
+    const pixelH = Math.round(height * dpr)
+    if (offscreen.width !== pixelW || offscreen.height !== pixelH) {
+      offscreen.width = pixelW
+      offscreen.height = pixelH
+    }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, width, height)
 
     const t = readThemePalette()
+    paletteRef.current = t
     const { x, y } = scales
     const plotBottom = height - MARGIN.bottom
     const zeroY = Math.round(y(0)) + 0.5
     const hatch = makeHatchPattern(ctx, t.ink3, t.surface)
-
-    const band = (idx: number, alpha: number) => {
-      const left = x(idx - firstIdx)
-      if (left === undefined) return
-      ctx.globalAlpha = alpha
-      ctx.fillStyle = t.wash
-      ctx.fillRect(left - 1, MARGIN.top, x.bandwidth() + 2, plotBottom - MARGIN.top)
-      ctx.globalAlpha = 1
-    }
-    if (hoveredIdx !== null && hoveredIdx !== selectedIdx) band(hoveredIdx, 0.6)
-    band(selectedIdx, 1)
 
     ctx.font = '12px "IBM Plex Mono", ui-monospace, monospace'
     ctx.textAlign = 'right'
@@ -311,19 +311,44 @@ export function LargeArchiveFlowChart({
       if (year !== shownYear) ctx.fillText(String(year), cx, plotBottom + 20)
       shownYear = year
     }
-  }, [
-    visible,
-    firstIdx,
-    width,
-    height,
-    plotWidth,
-    scales,
-    unit,
-    hoveredIdx,
-    selectedIdx,
-    split,
-    themeTick,
-  ])
+    setBaseTick((tick) => tick + 1)
+  }, [visible, width, height, plotWidth, scales, unit, split, themeTick])
+
+  // Fast composite pass on hover/selection: draw 1-2 highlight bands underneath a single GPU blit
+  // of the cached static chart — zero canvas reallocation or style reads on pointermove.
+  useEffect(() => {
+    const canvas = canvasRef.current
+    const offscreen = baseCanvasRef.current
+    if (!canvas || !offscreen || visible.length === 0) return
+    if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+
+    const dpr = Math.min(3, window.devicePixelRatio || 1)
+    const pixelW = Math.round(width * dpr)
+    const pixelH = Math.round(height * dpr)
+    if (canvas.width !== pixelW || canvas.height !== pixelH) {
+      canvas.width = pixelW
+      canvas.height = pixelH
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.clearRect(0, 0, width, height)
+
+    const t = paletteRef.current ?? readThemePalette()
+    const { x } = scales
+    const plotBottom = height - MARGIN.bottom
+    const band = (idx: number, alpha: number) => {
+      const left = x(idx - firstIdx)
+      if (left === undefined) return
+      ctx.globalAlpha = alpha
+      ctx.fillStyle = t.wash
+      ctx.fillRect(left - 1, MARGIN.top, x.bandwidth() + 2, plotBottom - MARGIN.top)
+      ctx.globalAlpha = 1
+    }
+    if (hoveredIdx !== null && hoveredIdx !== selectedIdx) band(hoveredIdx, 0.6)
+    band(selectedIdx, 1)
+    ctx.drawImage(offscreen, 0, 0, width, height)
+  }, [visible.length, firstIdx, width, height, scales, hoveredIdx, selectedIdx, baseTick])
 
   if (buckets.length === 0) return null
 

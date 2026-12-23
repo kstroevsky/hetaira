@@ -96,6 +96,7 @@ export type NavigationMode = 'pilot' | 'legacy'
 type SidebarProps = {
   active: string
   onChange: (value: string) => void
+  onPrefetchNav?: (value: string) => void
   navMode?: NavigationMode
   onToggleNavMode?: () => void
   theme?: ThemeMode
@@ -111,12 +112,14 @@ const METHOD_LABELS: ReadonlySet<string> = new Set(
 function SidebarMethods({
   active,
   onChange,
+  onPrefetchNav,
   corpusId,
   snapshotId,
   expanded,
 }: {
   active: string
   onChange: (value: string) => void
+  onPrefetchNav?: (value: string) => void
   corpusId: string
   snapshotId?: string
   expanded: boolean
@@ -156,16 +159,25 @@ function SidebarMethods({
     )
   }
 
-  return <MethodButtons active={active} onChange={onChange} statusOf={(runType) => methodStatus(runType, status)} />
+  return (
+    <MethodButtons
+      active={active}
+      onChange={onChange}
+      onPrefetchNav={onPrefetchNav}
+      statusOf={(runType) => methodStatus(runType, status)}
+    />
+  )
 }
 
 function MethodButtons({
   active,
   onChange,
+  onPrefetchNav,
   statusOf,
 }: {
   active: string
   onChange: (value: string) => void
+  onPrefetchNav?: (value: string) => void
   statusOf?: (runType: string) => MethodStatus | undefined
 }) {
   return (
@@ -186,6 +198,8 @@ function MethodButtons({
                 }
                 key={label}
                 onClick={() => onChange(label)}
+                onMouseEnter={() => onPrefetchNav?.(label)}
+                onFocus={() => onPrefetchNav?.(label)}
                 type="button"
               >
                 <span>{label}</span>
@@ -204,6 +218,7 @@ function MethodButtons({
 export function Sidebar({
   active,
   onChange,
+  onPrefetchNav,
   navMode = 'pilot',
   onToggleNavMode,
   theme = 'light',
@@ -284,6 +299,8 @@ export function Sidebar({
             className={active === label ? 'nav-item active' : 'nav-item'}
             key={label}
             onClick={() => onChange(label)}
+            onMouseEnter={() => onPrefetchNav?.(label)}
+            onFocus={() => onPrefetchNav?.(label)}
             type="button"
           >
             <Icon aria-hidden="true" />
@@ -302,6 +319,8 @@ export function Sidebar({
                 : 'nav-item sidebar-hub'
             }
             onClick={() => onChange('Методы и проверка')}
+            onMouseEnter={() => onPrefetchNav?.('Методы и проверка')}
+            onFocus={() => onPrefetchNav?.('Методы и проверка')}
           >
             <Workflow aria-hidden="true" />
             <span>Методы и проверка</span>
@@ -311,12 +330,13 @@ export function Sidebar({
             <SidebarMethods
               active={active}
               onChange={onChange}
+              onPrefetchNav={onPrefetchNav}
               corpusId={corpusId}
               snapshotId={snapshotId}
               expanded={methodsOpen}
             />
           ) : methodsOpen ? (
-            <MethodButtons active={active} onChange={onChange} />
+            <MethodButtons active={active} onChange={onChange} onPrefetchNav={onPrefetchNav} />
           ) : null}
         </div>
       </nav>
@@ -348,6 +368,8 @@ export function Sidebar({
               : 'nav-item sidebar-mode-toggle'
           }
           onClick={() => onChange('Как читать')}
+          onMouseEnter={() => onPrefetchNav?.('Как читать')}
+          onFocus={() => onPrefetchNav?.('Как читать')}
         >
           <HelpCircle aria-hidden="true" />
           <span>Как читать</span>

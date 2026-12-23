@@ -478,7 +478,7 @@ function PairDetail({
 }: PairDetailProps) {
   const { participant_a: a, participant_b: b, engagement, expressed_alignment: alignment } = atlas
   const total = engagement.total_directed_replies
-  const replies = labeledReplies(alignment)
+  const replies = useMemo(() => labeledReplies(alignment), [alignment])
   // The server sends at most 20 replies of each kind together with the full counts.
   const labelsHidden =
     alignment.agreeing_count +
