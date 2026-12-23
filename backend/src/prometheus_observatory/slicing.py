@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, inspect, select, text
 from sqlalchemy.orm import Session
 
 from .availability import utc
@@ -673,26 +673,49 @@ class CorpusSliceService:
             if matched_ids:
                 ids_by_table[tbl.name] = matched_ids
 
-        for tbl in reversed(sorted_tables):
-            row_ids = ids_by_table.get(tbl.name)
-            if not row_ids:
-                continue
-            self_fk_cols = [
-                fk.parent for fk in tbl.foreign_keys if fk.column.table.name == tbl.name
-            ]
-            id_list = list(row_ids)
-            if self_fk_cols:
-                null_values = {col.name: None for col in self_fk_cols}
+        self.session.info["_hetaira_scoped_dml_corpus_id"] = corpus_id
+        try:
+            # Explicitly clear Phase 2 read-model tables lacking an `id` column (do not rely
+            # solely on ON DELETE CASCADE if foreign keys are disabled or deferred).
+            conn_inspector = inspect(self.session.connection())
+            for aux_name, col_name, target_ids in (
+                ("snapshot_read_cache", "corpus_id", [corpus_id]),
+                ("corpus_read_epochs", "corpus_id", [corpus_id]),
+                (
+                    "snapshot_message_facts",
+                    "snapshot_id",
+                    list(ids_by_table.get("corpus_snapshots", set())),
+                ),
+            ):
+                aux_tbl = Base.metadata.tables.get(aux_name)
+                if aux_tbl is None or not target_ids or not conn_inspector.has_table(aux_name):
+                    continue
+                for idx in range(0, len(target_ids), 500):
+                    chunk = target_ids[idx : idx + 500]
+                    self.session.execute(aux_tbl.delete().where(aux_tbl.c[col_name].in_(chunk)))
+
+            for tbl in reversed(sorted_tables):
+                row_ids = ids_by_table.get(tbl.name)
+                if not row_ids:
+                    continue
+                self_fk_cols = [
+                    fk.parent for fk in tbl.foreign_keys if fk.column.table.name == tbl.name
+                ]
+                id_list = list(row_ids)
+                if self_fk_cols:
+                    null_values = {col.name: None for col in self_fk_cols}
+                    for idx in range(0, len(id_list), 500):
+                        chunk = id_list[idx : idx + 500]
+                        self.session.execute(
+                            tbl.update().where(tbl.c.id.in_(chunk)).values(**null_values)
+                        )
                 for idx in range(0, len(id_list), 500):
                     chunk = id_list[idx : idx + 500]
-                    self.session.execute(
-                        tbl.update().where(tbl.c.id.in_(chunk)).values(**null_values)
-                    )
-            for idx in range(0, len(id_list), 500):
-                chunk = id_list[idx : idx + 500]
-                self.session.execute(tbl.delete().where(tbl.c.id.in_(chunk)))
+                    self.session.execute(tbl.delete().where(tbl.c.id.in_(chunk)))
 
-        self.session.commit()
+            self.session.commit()
+        finally:
+            self.session.info.pop("_hetaira_scoped_dml_corpus_id", None)
 
         # Remove unreferenced imported export files strictly inside object_store.
         deleted_artifact_files = 0

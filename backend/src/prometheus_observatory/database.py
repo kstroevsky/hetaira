@@ -15,6 +15,20 @@ from .config import get_settings
 _UID_LOCK = threading.Lock()
 _CONN_UID_COUNTER = itertools.count(1)
 _RAW_DML_PREFIXES = ("insert", "update", "delete", "replace", "merge")
+_CTE_DML_KEYWORDS = frozenset({"insert", "update", "delete", "replace", "merge"})
+
+
+def _is_raw_dml_sql(sql_text: str) -> bool:
+    stripped = sql_text.lstrip()
+    if not stripped:
+        return False
+    head = stripped.split(None, 1)[0].lower()
+    if head in _RAW_DML_PREFIXES:
+        return True
+    if head == "with":
+        tokens = set(stripped.lower().replace("(", " ").replace(")", " ").split())
+        return bool(tokens & _CTE_DML_KEYWORDS)
+    return False
 
 
 def next_connection_uid() -> int:
@@ -42,9 +56,7 @@ def _mark_session_dml_execute(orm_execute_state: ORMExecuteState) -> None:
         or bool(getattr(stmt, "is_dml", False))
     )
     if not is_dml and isinstance(stmt, TextClause):
-        head = stmt.text.lstrip().split(None, 1)
-        if head and head[0].lower() in _RAW_DML_PREFIXES:
-            is_dml = True
+        is_dml = _is_raw_dml_sql(stmt.text)
     if is_dml:
         orm_execute_state.session.info["_hetaira_has_flushed_writes"] = True
 
@@ -84,10 +96,18 @@ def create_configured_engine(url: str) -> Engine:
     _prepare_sqlite_path(url)
     is_sqlite = url.startswith("sqlite")
     is_memory_sqlite = is_sqlite and (url.endswith(":memory:") or "mode=memory" in url)
-    connect_args = {"check_same_thread": False} if is_sqlite else {}
+    connect_args: dict[str, object]
+    if is_sqlite:
+        connect_args = {"check_same_thread": False}
+    elif url.startswith("postgresql+psycopg"):
+        # Enable psycopg3 server-side prepared statements immediately on pooled PG18 connections.
+        connect_args = {"prepare_threshold": 1}
+    else:
+        connect_args = {}
     engine_kwargs: dict[str, object] = {
         "connect_args": connect_args,
-        "pool_pre_ping": True,
+        # Avoid paying an extra `SELECT 1` ping on every local SQLite checkout.
+        "pool_pre_ping": not is_sqlite,
     }
     if not is_sqlite:
         engine_kwargs["pool_size"] = 15
@@ -98,16 +118,25 @@ def create_configured_engine(url: str) -> Engine:
         engine_kwargs["max_overflow"] = 8
     configured = create_engine(url, **engine_kwargs)
     if is_sqlite:
+        wal_initialized = False
+        wal_init_lock = threading.Lock()
 
         @event.listens_for(configured, "connect")
         def enable_sqlite_pragmas(dbapi_connection, _connection_record) -> None:
+            nonlocal wal_initialized
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute("PRAGMA temp_store=MEMORY")
             cursor.execute("PRAGMA cache_size=-16000")
             cursor.execute("PRAGMA busy_timeout=5000")
             if not is_memory_sqlite:
-                cursor.execute("PRAGMA journal_mode=WAL")
+                if not wal_initialized:
+                    with wal_init_lock:
+                        if not wal_initialized:
+                            cursor.execute("PRAGMA journal_mode=WAL")
+                            cursor.execute("PRAGMA journal_size_limit=67108864")
+                            cursor.execute("PRAGMA optimize=0x10002")
+                            wal_initialized = True
                 cursor.execute("PRAGMA synchronous=NORMAL")
                 cursor.execute("PRAGMA mmap_size=134217728")
             cursor.close()

@@ -17,9 +17,11 @@ import hashlib
 import itertools
 import json
 import queue
+import sqlite3
 import threading
 import time
 import weakref
+import zlib
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -60,6 +62,24 @@ _L2_TABLE_LOCK = threading.Lock()
 _L2_TABLE_CACHE: WeakKeyDictionary[Any, bool] = WeakKeyDictionary()
 _L2_MAX_ROWS_PER_CORPUS = 128
 _L2_QUEUE_MAXSIZE = 64
+_L2_PRUNE_EVERY = 16
+_L2_GZIP_MIN_BYTES = 1000
+_L2_STOP_SENTINEL = object()
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedBytesEntry:
+    """Immutable L1 response payload storing pre-compressed gzip bytes for >=1KB responses."""
+
+    raw_bytes: bytes | None
+    gzip_bytes: bytes | None
+    raw_len: int
+
+    def as_raw_bytes(self) -> bytes:
+        if self.raw_bytes is not None:
+            return self.raw_bytes
+        assert self.gzip_bytes is not None
+        return gzip.decompress(self.gzip_bytes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,12 +90,15 @@ class _L2WriteTask:
     snapshot_id: str
     namespace: str
     etag: str
-    json_bytes: bytes
+    gzip_bytes: bytes
+    raw_len: int
 
 
-_L2_WRITE_QUEUE: queue.Queue[_L2WriteTask] = queue.Queue(maxsize=_L2_QUEUE_MAXSIZE)
+_L2_WRITE_QUEUE: queue.Queue[_L2WriteTask | object] = queue.Queue(maxsize=_L2_QUEUE_MAXSIZE)
 _L2_WORKER_LOCK = threading.Lock()
 _L2_WORKER_STARTED = False
+_L2_WORKER_THREAD: threading.Thread | None = None
+_L2_WRITE_COUNTERS: dict[str, int] = {}
 
 
 def _engine_uid(engine: Any) -> int:
@@ -166,52 +189,70 @@ class SingleFlightLRUCache:
         *,
         bypass: bool = False,
         verify_commit: Callable[[], bool] | None = None,
+        before_wait: Callable[[], None] | None = None,
+        evict_prefix_fn: Callable[[Any], bool] | None = None,
     ) -> T:
         if bypass:
             return producer()
 
-        with self._lock:
-            if key in self._entries:
-                self._entries.move_to_end(key)
-                self.hits += 1
-                return self._entries[key]
-            existing_flight = self._inflight.get(key)
-            if existing_flight is not None:
-                self.coalesced += 1
-            else:
-                flight = _Flight()
-                self._inflight[key] = flight
-                self.misses += 1
-
-        if existing_flight is not None:
-            existing_flight.event.wait()
-            if existing_flight.error is not None or existing_flight.aborted:
-                # Re-run independently rather than caching or propagating a stale/failed flight.
-                return producer()
-            return existing_flight.value
-
-        try:
-            result = producer()
-            can_commit = True if verify_commit is None else bool(verify_commit())
-        except BaseException as exc:
+        for _attempt in range(3):
             with self._lock:
-                flight.error = exc
+                if key in self._entries:
+                    self._entries.move_to_end(key)
+                    self.hits += 1
+                    return self._entries[key]
+                existing_flight = self._inflight.get(key)
+                if existing_flight is not None:
+                    self.coalesced += 1
+                    flight = None
+                else:
+                    flight = _Flight()
+                    self._inflight[key] = flight
+                    self.misses += 1
+
+            if existing_flight is not None:
+                if before_wait is not None:
+                    before_wait()
+                finished = existing_flight.event.wait(timeout=30.0)
+                if not finished:
+                    return producer()
+                if existing_flight.error is not None:
+                    # Re-run independently rather than propagating a stale failure across requests.
+                    return producer()
+                if existing_flight.aborted:
+                    # Re-enter single-flight cleanly instead of unleashing a thundering herd.
+                    continue
+                return existing_flight.value
+
+            assert flight is not None
+            try:
+                result = producer()
+                can_commit = True if verify_commit is None else bool(verify_commit())
+            except BaseException as exc:
+                with self._lock:
+                    flight.error = exc
+                    self._inflight.pop(key, None)
+                    flight.event.set()
+                raise
+
+            with self._lock:
+                if can_commit:
+                    if evict_prefix_fn is not None:
+                        stale_keys = [k for k in self._entries if k != key and evict_prefix_fn(k)]
+                        for sk in stale_keys:
+                            self._entries.pop(sk, None)
+                    self._entries[key] = result
+                    self._entries.move_to_end(key)
+                    while len(self._entries) > self._maxsize:
+                        self._entries.popitem(last=False)
+                    flight.value = result
+                else:
+                    flight.aborted = True
                 self._inflight.pop(key, None)
                 flight.event.set()
-            raise
+            return result
 
-        with self._lock:
-            if can_commit:
-                self._entries[key] = result
-                self._entries.move_to_end(key)
-                while len(self._entries) > self._maxsize:
-                    self._entries.popitem(last=False)
-                flight.value = result
-            else:
-                flight.aborted = True
-            self._inflight.pop(key, None)
-            flight.event.set()
-        return result
+        return producer()
 
     def clear(self) -> None:
         with self._lock:
@@ -602,14 +643,23 @@ def _has_l2_cache_table(session: Session) -> bool:
     return exists
 
 
+def reset_l2_table_cache(engine: Any | None = None) -> None:
+    with _L2_TABLE_LOCK:
+        if engine is None:
+            _L2_TABLE_CACHE.clear()
+        else:
+            _L2_TABLE_CACHE.pop(engine, None)
+
+
 @dataclass(frozen=True, slots=True)
 class CachedJsonSpec:
     """Descriptor for an epoch-validated JSON read-model projection.
 
     Separates ETag negotiation from payload computation so conditional GETs with a valid
     `If-None-Match` return `304 Not Modified` without executing `producer()`, while cache hits
-    serve immutable pre-encoded UTF-8 JSON bytes with zero serialization overhead and zero
-    shared-dict mutation risk. Optionally backed by persistent L2 gzip `snapshot_read_cache`.
+    serve immutable pre-compressed UTF-8 JSON bytes with zero serialization/double-gzip overhead
+    and zero shared-dict mutation risk. Optionally backed by persistent L2 gzip
+    `snapshot_read_cache`.
     """
 
     cache_key: Any
@@ -623,10 +673,22 @@ class CachedJsonSpec:
     l2_snapshot_id: str | None = None
     l2_namespace: str | None = None
     l2_key_parts: tuple[Any, ...] | None = None
+    read_session: Session | None = None
 
 
 def encode_json_bytes(payload: Any) -> bytes:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _build_cached_entry_from_raw(raw_bytes: bytes) -> _CachedBytesEntry:
+    raw_len = len(raw_bytes)
+    if raw_len >= _L2_GZIP_MIN_BYTES:
+        return _CachedBytesEntry(
+            raw_bytes=None,
+            gzip_bytes=gzip.compress(raw_bytes, compresslevel=5),
+            raw_len=raw_len,
+        )
+    return _CachedBytesEntry(raw_bytes=raw_bytes, gzip_bytes=None, raw_len=raw_len)
 
 
 def _l2_cache_key(spec: CachedJsonSpec) -> str | None:
@@ -641,22 +703,44 @@ def _l2_cache_key(spec: CachedJsonSpec) -> str | None:
     return _hash_tokens("l2-v1", spec.l2_namespace, *spec.l2_key_parts)
 
 
-def _read_l2_json_bytes(spec: CachedJsonSpec, l2_key: str) -> bytes | None:
+def _read_l2_cached_entry(spec: CachedJsonSpec, l2_key: str) -> _CachedBytesEntry | None:
     session = spec.l2_session
     if session is None or not _has_l2_cache_table(session):
         return None
     try:
-        payload_gzip = session.scalar(
-            select(SnapshotReadCache.payload_gzip).where(
+        row = session.execute(
+            select(SnapshotReadCache.payload_gzip, SnapshotReadCache.payload_size).where(
                 SnapshotReadCache.cache_key == l2_key,
                 SnapshotReadCache.corpus_id == spec.l2_corpus_id,
                 SnapshotReadCache.snapshot_id == spec.l2_snapshot_id,
             )
-        )
-        if payload_gzip is None:
+        ).one_or_none()
+        if row is None or row[0] is None:
             return None
-        return gzip.decompress(payload_gzip)
-    except (SQLAlchemyError, OSError):
+        payload_gzip = bytes(row[0])
+        # Validate gzip integrity before serving or caching in L1 so a truncated/corrupt L2 blob
+        # degrades cleanly to recomputation instead of returning HTTP 500 or corrupt response bytes.
+        raw_bytes = gzip.decompress(payload_gzip)
+        raw_len = len(raw_bytes)
+        if raw_len >= _L2_GZIP_MIN_BYTES:
+            return _CachedBytesEntry(raw_bytes=None, gzip_bytes=payload_gzip, raw_len=raw_len)
+        return _CachedBytesEntry(raw_bytes=raw_bytes, gzip_bytes=None, raw_len=raw_len)
+    except (
+        SQLAlchemyError,
+        sqlite3.Error,
+        OSError,
+        zlib.error,
+        EOFError,
+        UnicodeDecodeError,
+    ) as exc:
+        if isinstance(exc, SQLAlchemyError):
+            bind = session.get_bind()
+            reset_l2_table_cache(getattr(bind, "engine", bind))
+            # On PG18, a failed query aborts the active tx (`InFailedSqlTransaction`).
+            # Roll back clean read-only sessions so fallback `spec.producer()` succeeds cleanly.
+            if not has_uncommitted_writes(session):
+                with contextlib.suppress(Exception):
+                    session.rollback()
         return None
 
 
@@ -666,7 +750,6 @@ def _execute_l2_write_task(task: _L2WriteTask) -> None:
         return
     is_sqlite = engine.dialect.name == "sqlite"
     try:
-        compressed = gzip.compress(task.json_bytes, compresslevel=6)
         insert_sql = text(
             "INSERT INTO snapshot_read_cache "
             "(cache_key, corpus_id, snapshot_id, namespace, etag, "
@@ -685,6 +768,9 @@ def _execute_l2_write_task(task: _L2WriteTask) -> None:
             "  LIMIT :limit"
             ")"
         )
+        write_count = _L2_WRITE_COUNTERS.get(task.corpus_id, 0) + 1
+        _L2_WRITE_COUNTERS[task.corpus_id] = write_count
+        should_prune = write_count % _L2_PRUNE_EVERY == 0
         with engine.connect() as raw_conn:
             dbapi_conn = raw_conn.connection.dbapi_connection if is_sqlite else None
             if dbapi_conn is not None:
@@ -701,49 +787,61 @@ def _execute_l2_write_task(task: _L2WriteTask) -> None:
                             "snapshot_id": task.snapshot_id,
                             "namespace": task.namespace,
                             "etag": task.etag,
-                            "payload_gzip": compressed,
-                            "payload_size": len(task.json_bytes),
+                            "payload_gzip": task.gzip_bytes,
+                            "payload_size": task.raw_len,
                             "created_at": now_utc(),
                         },
                     )
-                    raw_conn.execute(
-                        prune_sql,
-                        {
-                            "corpus_id": task.corpus_id,
-                            "limit": _L2_MAX_ROWS_PER_CORPUS,
-                        },
-                    )
+                    if should_prune:
+                        raw_conn.execute(
+                            prune_sql,
+                            {
+                                "corpus_id": task.corpus_id,
+                                "limit": _L2_MAX_ROWS_PER_CORPUS,
+                            },
+                        )
             finally:
                 if dbapi_conn is not None:
                     with contextlib.suppress(Exception):
                         dbapi_conn.execute("PRAGMA busy_timeout = 5000")
-    except (SQLAlchemyError, OSError, RuntimeError):
+    except (SQLAlchemyError, sqlite3.Error, OSError, RuntimeError, zlib.error):
         # L2 persistence is strictly best-effort; never fail reads or kill the worker thread.
         return
 
 
 def _l2_writer_loop() -> None:
-    while True:
-        task = _L2_WRITE_QUEUE.get()
-        try:
-            _execute_l2_write_task(task)
-        finally:
-            _L2_WRITE_QUEUE.task_done()
+    global _L2_WORKER_STARTED, _L2_WORKER_THREAD
+    try:
+        while True:
+            task = _L2_WRITE_QUEUE.get()
+            try:
+                if task is _L2_STOP_SENTINEL:
+                    return
+                assert isinstance(task, _L2WriteTask)
+                _execute_l2_write_task(task)
+            finally:
+                _L2_WRITE_QUEUE.task_done()
+    finally:
+        # Ensure any unexpected exit (including BaseException such as MemoryError) resets state
+        # so the next enqueue automatically spawns a healthy replacement worker thread.
+        with _L2_WORKER_LOCK:
+            _L2_WORKER_STARTED = False
+            _L2_WORKER_THREAD = None
 
 
 def _ensure_l2_worker_started() -> None:
-    global _L2_WORKER_STARTED
-    if _L2_WORKER_STARTED:
-        return
+    global _L2_WORKER_STARTED, _L2_WORKER_THREAD
     with _L2_WORKER_LOCK:
-        if not _L2_WORKER_STARTED:
-            thread = threading.Thread(
-                target=_l2_writer_loop,
-                name="hetaira-l2-cache-writer",
-                daemon=True,
-            )
-            thread.start()
-            _L2_WORKER_STARTED = True
+        if _L2_WORKER_STARTED and _L2_WORKER_THREAD is not None and _L2_WORKER_THREAD.is_alive():
+            return
+        thread = threading.Thread(
+            target=_l2_writer_loop,
+            name="hetaira-l2-cache-writer",
+            daemon=True,
+        )
+        _L2_WORKER_THREAD = thread
+        _L2_WORKER_STARTED = True
+        thread.start()
 
 
 def flush_pending_l2_writes(timeout: float = 5.0) -> bool:
@@ -751,14 +849,32 @@ def flush_pending_l2_writes(timeout: float = 5.0) -> bool:
     deadline = time.monotonic() + max(0.0, timeout)
     with _L2_WRITE_QUEUE.all_tasks_done:
         while _L2_WRITE_QUEUE.unfinished_tasks > 0:
+            with _L2_WORKER_LOCK:
+                worker_alive = _L2_WORKER_THREAD is not None and _L2_WORKER_THREAD.is_alive()
+            if not worker_alive and _L2_WRITE_QUEUE.empty():
+                return True
+            if not worker_alive:
+                _ensure_l2_worker_started()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return False
-            _L2_WRITE_QUEUE.all_tasks_done.wait(timeout=remaining)
+            _L2_WRITE_QUEUE.all_tasks_done.wait(timeout=min(remaining, 0.1))
     return True
 
 
-def _write_l2_json_bytes(spec: CachedJsonSpec, l2_key: str, json_bytes: bytes) -> None:
+def shutdown_l2_writer(timeout: float = 2.0) -> None:
+    """Drain queued L2 writes and stop the background worker cleanly during app shutdown."""
+    flush_pending_l2_writes(timeout=timeout)
+    with _L2_WORKER_LOCK:
+        thread = _L2_WORKER_THREAD
+        alive = thread is not None and thread.is_alive()
+    if alive and thread is not None:
+        with contextlib.suppress(queue.Full):
+            _L2_WRITE_QUEUE.put_nowait(_L2_STOP_SENTINEL)
+        thread.join(timeout=timeout)
+
+
+def _write_l2_entry(spec: CachedJsonSpec, l2_key: str, entry: _CachedBytesEntry) -> None:
     session = spec.l2_session
     if (
         session is None
@@ -772,6 +888,11 @@ def _write_l2_json_bytes(spec: CachedJsonSpec, l2_key: str, json_bytes: bytes) -
     engine = getattr(bind, "engine", bind)
     if _is_memory_sqlite_engine(engine):
         return
+    gzip_bytes = (
+        entry.gzip_bytes
+        if entry.gzip_bytes is not None
+        else gzip.compress(entry.as_raw_bytes(), compresslevel=5)
+    )
     _ensure_l2_worker_started()
     with contextlib.suppress(queue.Full):
         _L2_WRITE_QUEUE.put_nowait(
@@ -782,28 +903,40 @@ def _write_l2_json_bytes(spec: CachedJsonSpec, l2_key: str, json_bytes: bytes) -
                 snapshot_id=spec.l2_snapshot_id,
                 namespace=spec.l2_namespace,
                 etag=spec.etag,
-                json_bytes=json_bytes,
+                gzip_bytes=gzip_bytes,
+                raw_len=entry.raw_len,
             )
         )
 
 
-def resolve_cached_json_bytes(spec: CachedJsonSpec) -> bytes:
+def _release_clean_read_session(session: Session | None) -> None:
+    if session is not None and not has_uncommitted_writes(session):
+        with contextlib.suppress(Exception):
+            session.rollback()
+
+
+def _resolve_cached_entry(spec: CachedJsonSpec) -> _CachedBytesEntry:
     l2_key = None if spec.bypass_cache else _l2_cache_key(spec)
     from_l2 = False
+    active_session = spec.read_session or spec.l2_session
 
-    def _produce() -> bytes:
+    def _before_wait() -> None:
+        # Release our checked-out DB connection back to the pool before blocking on a leader
+        # flight, eliminating connection-pool starvation deadlocks under concurrent cold bursts.
+        _release_clean_read_session(active_session)
+
+    def _produce() -> _CachedBytesEntry:
         nonlocal from_l2
         from_l2 = False
         if l2_key is not None:
-            cached_l2 = _read_l2_json_bytes(spec, l2_key)
+            cached_l2 = _read_l2_cached_entry(spec, l2_key)
             if cached_l2 is not None:
                 from_l2 = True
                 return cached_l2
-        return encode_json_bytes(spec.producer())
+        return _build_cached_entry_from_raw(encode_json_bytes(spec.producer()))
 
     def _verify_and_persist() -> bool:
-        can_commit = True if spec.verify_commit is None else bool(spec.verify_commit())
-        return can_commit
+        return True if spec.verify_commit is None else bool(spec.verify_commit())
 
     if l2_key is None:
         return READ_MODEL_RESPONSE_CACHE.get_or_compute(
@@ -811,20 +944,21 @@ def resolve_cached_json_bytes(spec: CachedJsonSpec) -> bytes:
             _produce,
             bypass=spec.bypass_cache,
             verify_commit=_verify_and_persist,
+            before_wait=_before_wait,
         )
 
-    produced_for_l2: list[bytes] = []
+    produced_for_l2: list[_CachedBytesEntry] = []
 
-    def _produce_and_capture() -> bytes:
-        data = _produce()
+    def _produce_and_capture() -> _CachedBytesEntry:
+        entry = _produce()
         if not from_l2:
-            produced_for_l2.append(data)
-        return data
+            produced_for_l2.append(entry)
+        return entry
 
     def _verify_commit_and_write_l2() -> bool:
         ok = _verify_and_persist()
         if ok and produced_for_l2:
-            _write_l2_json_bytes(spec, l2_key, produced_for_l2[0])
+            _write_l2_entry(spec, l2_key, produced_for_l2[0])
         return ok
 
     return READ_MODEL_RESPONSE_CACHE.get_or_compute(
@@ -832,7 +966,12 @@ def resolve_cached_json_bytes(spec: CachedJsonSpec) -> bytes:
         _produce_and_capture,
         bypass=spec.bypass_cache,
         verify_commit=_verify_commit_and_write_l2,
+        before_wait=_before_wait,
     )
+
+
+def resolve_cached_json_bytes(spec: CachedJsonSpec) -> bytes:
+    return _resolve_cached_entry(spec).as_raw_bytes()
 
 
 def resolve_cached_json_dict(spec: CachedJsonSpec) -> dict[str, Any]:
@@ -840,8 +979,13 @@ def resolve_cached_json_dict(spec: CachedJsonSpec) -> dict[str, Any]:
     return json.loads(resolve_cached_json_bytes(spec))
 
 
+def _accepts_gzip(request: Request) -> bool:
+    accept_encoding = request.headers.get("accept-encoding", "")
+    return "gzip" in accept_encoding.lower()
+
+
 def serve_conditional_json(request: Request, spec: CachedJsonSpec) -> Response:
-    """Negotiate HTTP 304 BEFORE running `spec.producer`, otherwise serve pre-encoded JSON."""
+    """Negotiate HTTP 304 BEFORE running `spec.producer`, otherwise serve pre-encoded/gzip JSON."""
     if not spec.bypass_cache and _etag_matches(request.headers.get("if-none-match"), spec.etag):
         return Response(
             status_code=304,
@@ -851,15 +995,23 @@ def serve_conditional_json(request: Request, spec: CachedJsonSpec) -> Response:
                 "Vary": "Accept-Encoding",
             },
         )
-    json_bytes = resolve_cached_json_bytes(spec)
+    entry = _resolve_cached_entry(spec)
+    headers = {
+        "ETag": spec.etag,
+        "Cache-Control": spec.cache_control,
+        "Vary": "Accept-Encoding",
+    }
+    if entry.gzip_bytes is not None and _accepts_gzip(request):
+        headers["Content-Encoding"] = "gzip"
+        return Response(
+            content=entry.gzip_bytes,
+            media_type="application/json",
+            headers=headers,
+        )
     return Response(
-        content=json_bytes,
+        content=entry.as_raw_bytes(),
         media_type="application/json",
-        headers={
-            "ETag": spec.etag,
-            "Cache-Control": spec.cache_control,
-            "Vary": "Accept-Encoding",
-        },
+        headers=headers,
     )
 
 

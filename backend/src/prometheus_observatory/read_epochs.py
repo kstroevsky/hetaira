@@ -4,8 +4,10 @@ Replaces expensive multi-table epoch digest scans on cache hits and HTTP 304 che
 single primary-key lookup into `corpus_read_epochs`.
 
 Every write transaction touching any watched source/overlay table accumulates affected epoch
-lanes in `session.info` and atomically upserts/increments `corpus_read_epochs` in `before_commit`
-(inside the exact same database transaction, in sorted `corpus_id` order to avoid deadlocks).
+lanes in per-transaction savepoint-aware frames on `session.info` and atomically upserts /
+increments `corpus_read_epochs` ONLY on the outermost root `before_commit` (inside the exact
+same database transaction, in sorted `corpus_id` order to prevent mid-transaction row locks
+and cross-corpus deadlocks).
 """
 
 from __future__ import annotations
@@ -16,9 +18,11 @@ from typing import Any
 from weakref import WeakKeyDictionary
 
 from sqlalchemy import DateTime, bindparam, event, inspect, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import ORMExecuteState, Session
 from sqlalchemy.sql.elements import TextClause
 
+from .database import _is_raw_dml_sql, is_memory_sqlite_engine
 from .models import (
     ContinuingThread,
     Conversation,
@@ -66,11 +70,12 @@ _FACETS_TABLES = frozenset(
         "conversations",
         "participants",
         "messages",
+        "message_revisions",
+        "snapshot_message_revisions",
         "dependency_invalidations",
     }
 )
 _ALL_WATCHED_TABLES = _BASE_TABLES | _DISCOURSE_TABLES | _CLAIMS_TABLES | _FACETS_TABLES
-_RAW_DML_PREFIXES = ("insert", "update", "delete", "replace", "merge")
 
 _TABLE_EXISTS_LOCK = threading.Lock()
 _TABLE_EXISTS_CACHE: WeakKeyDictionary[Any, bool] = WeakKeyDictionary()
@@ -82,6 +87,14 @@ class CorpusEpochSnapshot:
     discourse_seq: int
     claims_seq: int
     facets_seq: int
+
+
+def reset_epoch_table_cache(engine: Any | None = None) -> None:
+    with _TABLE_EXISTS_LOCK:
+        if engine is None:
+            _TABLE_EXISTS_CACHE.clear()
+        else:
+            _TABLE_EXISTS_CACHE.pop(engine, None)
 
 
 def _lanes_for_table(table_name: str) -> set[str]:
@@ -98,9 +111,10 @@ def _lanes_for_table(table_name: str) -> set[str]:
 
 
 def _has_epochs_table(conn: Any, engine: Any) -> bool:
+    if is_memory_sqlite_engine(engine):
+        return bool(inspect(conn).has_table("corpus_read_epochs"))
     with _TABLE_EXISTS_LOCK:
-        cached = _TABLE_EXISTS_CACHE.get(engine)
-        if cached is True:
+        if _TABLE_EXISTS_CACHE.get(engine) is True:
             return True
     exists = bool(inspect(conn).has_table("corpus_read_epochs"))
     if exists:
@@ -109,19 +123,73 @@ def _has_epochs_table(conn: Any, engine: Any) -> bool:
     return exists
 
 
+def _new_bump_frame() -> dict[str, Any]:
+    return {
+        "corpus_lanes": {},  # dict[str, set[str]]
+        "snapshot_lanes": {},  # dict[str, set[str]]
+        "conversation_lanes": {},  # dict[str, set[str]]
+        "thread_lanes": {},  # dict[str, set[str]]
+        "message_lanes": {},  # dict[str, set[str]]
+        "all_lanes": set(),  # set[str]
+    }
+
+
+def _merge_bump_frame(target: dict[str, Any], source: dict[str, Any]) -> None:
+    for bucket in (
+        "corpus_lanes",
+        "snapshot_lanes",
+        "conversation_lanes",
+        "thread_lanes",
+        "message_lanes",
+    ):
+        dst_map: dict[str, set[str]] = target[bucket]
+        for key, lanes in source[bucket].items():
+            dst_map.setdefault(key, set()).update(lanes)
+    target["all_lanes"].update(source["all_lanes"])
+
+
+def _active_owner_tx(session: Session) -> Any:
+    return session.get_nested_transaction() or session.get_transaction()
+
+
+def _enclosing_owner_tx(transaction: Any) -> Any:
+    parent = getattr(transaction, "parent", None)
+    while parent is not None and not parent.nested and parent.parent is not None:
+        parent = parent.parent
+    return parent
+
+
+def _tx_frames(session: Session) -> dict[int, dict[str, Any]]:
+    frames = session.info.get("_hetaira_epoch_tx_frames")
+    if frames is None:
+        frames = {}
+        session.info["_hetaira_epoch_tx_frames"] = frames
+    return frames
+
+
 def _pending_bumps(session: Session) -> dict[str, Any]:
-    pending = session.info.get("_hetaira_epoch_bumps")
-    if pending is None:
-        pending = {
-            "corpus_lanes": {},  # dict[str, set[str]]
-            "snapshot_lanes": {},  # dict[str, set[str]]
-            "conversation_lanes": {},  # dict[str, set[str]]
-            "thread_lanes": {},  # dict[str, set[str]]
-            "message_lanes": {},  # dict[str, set[str]]
-            "all_lanes": set(),  # set[str]
+    tx = _active_owner_tx(session)
+    tx_key = id(tx) if tx is not None else 0
+    frames = _tx_frames(session)
+    frame = frames.get(tx_key)
+    if frame is None:
+        frame = _new_bump_frame()
+        frames[tx_key] = frame
+    return frame
+
+
+def _hint_maps(session: Session) -> dict[str, dict[str, str]]:
+    hints = session.info.get("_hetaira_epoch_hints")
+    if hints is None:
+        hints = {
+            "conv_to_corpus": {},
+            "snap_to_corpus": {},
+            "thread_to_corpus": {},
+            "msg_to_corpus": {},
+            "msg_to_conv": {},
         }
-        session.info["_hetaira_epoch_bumps"] = pending
-    return pending
+        session.info["_hetaira_epoch_hints"] = hints
+    return hints
 
 
 def _record_object_mutation(session: Session, obj: Any) -> None:
@@ -135,34 +203,92 @@ def _record_object_mutation(session: Session, obj: Any) -> None:
     if not lanes:
         return
     pending = _pending_bumps(session)
+    hints = _hint_maps(session)
+
+    # Capture in-transaction FK -> corpus_id hints so bulk imports of 100k+ MessageRevision /
+    # ResponseRelation rows resolve corpus ownership in O(1) RAM instead of issuing hundreds of
+    # SQL JOIN queries inside `before_commit`.
+    if table_name == "conversations":
+        cid = getattr(obj, "corpus_id", None)
+        cvid = getattr(obj, "id", None)
+        if isinstance(cvid, str) and cvid and isinstance(cid, str) and cid:
+            hints["conv_to_corpus"][cvid] = cid
+    elif table_name == "corpus_snapshots":
+        cid = getattr(obj, "corpus_id", None)
+        sid = getattr(obj, "id", None)
+        if isinstance(sid, str) and sid and isinstance(cid, str) and cid:
+            hints["snap_to_corpus"][sid] = cid
+    elif table_name == "continuing_threads":
+        cid = getattr(obj, "corpus_id", None)
+        tid = getattr(obj, "id", None)
+        if isinstance(tid, str) and tid and isinstance(cid, str) and cid:
+            hints["thread_to_corpus"][tid] = cid
+    elif table_name == "messages":
+        mid = getattr(obj, "id", None)
+        cvid = getattr(obj, "conversation_id", None)
+        if isinstance(mid, str) and mid and isinstance(cvid, str) and cvid:
+            cid = hints["conv_to_corpus"].get(cvid)
+            if cid:
+                hints["msg_to_corpus"][mid] = cid
+            else:
+                hints["msg_to_conv"][mid] = cvid
+
     corpus_id = getattr(obj, "corpus_id", None)
     if isinstance(corpus_id, str) and corpus_id:
         pending["corpus_lanes"].setdefault(corpus_id, set()).update(lanes)
         return
     snapshot_id = getattr(obj, "snapshot_id", None)
     if isinstance(snapshot_id, str) and snapshot_id:
-        pending["snapshot_lanes"].setdefault(snapshot_id, set()).update(lanes)
+        hinted_cid = hints["snap_to_corpus"].get(snapshot_id)
+        if hinted_cid:
+            pending["corpus_lanes"].setdefault(hinted_cid, set()).update(lanes)
+        else:
+            pending["snapshot_lanes"].setdefault(snapshot_id, set()).update(lanes)
         return
     conversation_id = getattr(obj, "conversation_id", None)
     if isinstance(conversation_id, str) and conversation_id:
-        pending["conversation_lanes"].setdefault(conversation_id, set()).update(lanes)
+        hinted_cid = hints["conv_to_corpus"].get(conversation_id)
+        if hinted_cid:
+            pending["corpus_lanes"].setdefault(hinted_cid, set()).update(lanes)
+        else:
+            pending["conversation_lanes"].setdefault(conversation_id, set()).update(lanes)
         return
     thread_id = getattr(obj, "thread_id", None)
     if isinstance(thread_id, str) and thread_id:
-        pending["thread_lanes"].setdefault(thread_id, set()).update(lanes)
+        hinted_cid = hints["thread_to_corpus"].get(thread_id)
+        if hinted_cid:
+            pending["corpus_lanes"].setdefault(hinted_cid, set()).update(lanes)
+        else:
+            pending["thread_lanes"].setdefault(thread_id, set()).update(lanes)
         return
+
+    def _record_message_id(mid: str) -> None:
+        hinted_cid = hints["msg_to_corpus"].get(mid)
+        if hinted_cid:
+            pending["corpus_lanes"].setdefault(hinted_cid, set()).update(lanes)
+            return
+        hinted_cvid = hints["msg_to_conv"].get(mid)
+        if hinted_cvid:
+            conv_cid = hints["conv_to_corpus"].get(hinted_cvid)
+            if conv_cid:
+                pending["corpus_lanes"].setdefault(conv_cid, set()).update(lanes)
+            else:
+                pending["conversation_lanes"].setdefault(hinted_cvid, set()).update(lanes)
+            return
+        pending["message_lanes"].setdefault(mid, set()).update(lanes)
+
     message_id = getattr(obj, "message_id", None)
     if isinstance(message_id, str) and message_id:
-        pending["message_lanes"].setdefault(message_id, set()).update(lanes)
+        _record_message_id(message_id)
         return
     source_message_id = getattr(obj, "source_message_id", None)
     target_message_id = getattr(obj, "target_message_id", None)
     matched_msg = False
     if isinstance(source_message_id, str) and source_message_id:
-        pending["message_lanes"].setdefault(source_message_id, set()).update(lanes)
+        _record_message_id(source_message_id)
         matched_msg = True
     if isinstance(target_message_id, str) and target_message_id:
-        pending["message_lanes"].setdefault(target_message_id, set()).update(lanes)
+        _record_message_id(target_message_id)
         matched_msg = True
     if matched_msg:
         return
@@ -172,11 +298,20 @@ def _record_object_mutation(session: Session, obj: Any) -> None:
 
 @event.listens_for(Session, "after_flush")
 def _track_flushed_epoch_bumps(session: Session, _flush_context: Any) -> None:
-    for obj in session.new:
-        _record_object_mutation(session, obj)
-    for obj in session.dirty:
-        _record_object_mutation(session, obj)
-    for obj in session.deleted:
+    # Process parent models before child models so in-transaction hint maps populate first.
+    objects = [*session.new, *session.dirty, *session.deleted]
+    if not objects:
+        return
+    # Fast two-pass: parents (conversations/snapshots/threads/messages) then children.
+    deferred: list[Any] = []
+    for obj in objects:
+        table = getattr(obj, "__table__", None)
+        tname = table.name if table is not None else ""
+        if tname in ("conversations", "corpus_snapshots", "continuing_threads", "messages"):
+            _record_object_mutation(session, obj)
+        else:
+            deferred.append(obj)
+    for obj in deferred:
         _record_object_mutation(session, obj)
 
 
@@ -189,36 +324,65 @@ def _track_dml_epoch_bumps(orm_execute_state: ORMExecuteState) -> None:
         or bool(getattr(stmt, "is_dml", False))
     )
     if not is_dml and isinstance(stmt, TextClause):
-        head = stmt.text.lstrip().split(None, 1)
-        if head and head[0].lower() in _RAW_DML_PREFIXES:
-            is_dml = True
+        is_dml = _is_raw_dml_sql(stmt.text)
     if not is_dml:
         return
     target_table = getattr(stmt, "table", None)
     table_name = getattr(target_table, "name", None)
-    if table_name == "corpus_read_epochs" or table_name == "snapshot_read_cache":
+    if table_name in ("corpus_read_epochs", "snapshot_read_cache", "snapshot_message_facts"):
         return
-    pending = _pending_bumps(orm_execute_state.session)
-    if isinstance(table_name, str):
-        lanes = _lanes_for_table(table_name)
-        if lanes:
-            pending["all_lanes"].update(lanes)
+    session = orm_execute_state.session
+    pending = _pending_bumps(session)
+    lanes = (
+        _lanes_for_table(table_name)
+        if isinstance(table_name, str)
+        else {"base", "discourse", "claims", "facets"}
+    )
+    if not lanes:
+        return
+    scoped_corpus_id = session.info.get("_hetaira_scoped_dml_corpus_id")
+    if isinstance(scoped_corpus_id, str) and scoped_corpus_id:
+        pending["corpus_lanes"].setdefault(scoped_corpus_id, set()).update(lanes)
     else:
-        pending["all_lanes"].update(("base", "discourse", "claims", "facets"))
+        pending["all_lanes"].update(lanes)
 
 
 @event.listens_for(Session, "before_commit")
 def _flush_pending_epoch_bumps(session: Session) -> None:
     if session.info.get("_hetaira_flushing_epochs"):
         return
-    # Flush any remaining pending ORM mutations FIRST so after_flush captures every watched
-    # object across the entire transaction, and we acquire corpus_read_epochs row locks ONLY
-    # once, in sorted corpus_id order, immediately before COMMIT (never mid-transaction).
+    # SQLAlchemy also fires `before_commit` on SAVEPOINT release (`begin_nested()`).
+    # NEVER upsert/lock `corpus_read_epochs` mid-transaction during a nested savepoint:
+    # flush pending ORM mutations into the savepoint's frame and wait for `after_commit` +
+    # `after_transaction_end` to merge committed savepoint bumps upward into the parent.
+    if session.in_nested_transaction():
+        if session.new or session.dirty or session.deleted:
+            session.flush()
+        nested_tx = session.get_nested_transaction()
+        if nested_tx is not None:
+            session.info["_hetaira_pending_nested_commit"] = id(nested_tx)
+        return
+
+    # Root transaction commit: flush any remaining pending ORM mutations FIRST so after_flush
+    # captures every watched object across the entire transaction, then acquire
+    # `corpus_read_epochs` row locks ONCE in sorted `corpus_id` order immediately before COMMIT.
     if session.new or session.dirty or session.deleted:
         session.flush()
-    pending = session.info.pop("_hetaira_epoch_bumps", None)
-    if not pending:
+
+    frames = session.info.pop("_hetaira_epoch_tx_frames", None)
+    session.info.pop("_hetaira_epoch_hints", None)
+    session.info.pop("_hetaira_pending_nested_commit", None)
+    session.info.pop("_hetaira_confirmed_nested_commits", None)
+    if not frames:
         return
+
+    root_tx = session.get_transaction()
+    pending = _new_bump_frame()
+    if root_tx is not None and id(root_tx) in frames:
+        _merge_bump_frame(pending, frames.pop(id(root_tx)))
+    if 0 in frames:
+        _merge_bump_frame(pending, frames.pop(0))
+
     corpus_lanes: dict[str, set[str]] = pending["corpus_lanes"]
     snapshot_lanes: dict[str, set[str]] = pending["snapshot_lanes"]
     conversation_lanes: dict[str, set[str]] = pending["conversation_lanes"]
@@ -354,10 +518,38 @@ def _flush_pending_epoch_bumps(session: Session) -> None:
         session.info.pop("_hetaira_flushing_epochs", None)
 
 
+@event.listens_for(Session, "after_commit")
+def _confirm_nested_savepoint_commit(session: Session) -> None:
+    pending_id = session.info.pop("_hetaira_pending_nested_commit", None)
+    if pending_id is not None:
+        confirmed = session.info.setdefault("_hetaira_confirmed_nested_commits", set())
+        confirmed.add(pending_id)
+
+
 @event.listens_for(Session, "after_transaction_end")
-def _clear_epoch_bumps_on_root_tx_end(session: Session, transaction: Any) -> None:
+def _reconcile_epoch_frames_on_tx_end(session: Session, transaction: Any) -> None:
+    if transaction.nested:
+        tx_id = id(transaction)
+        frames = session.info.get("_hetaira_epoch_tx_frames")
+        frame = frames.pop(tx_id, None) if frames is not None else None
+        confirmed = session.info.get("_hetaira_confirmed_nested_commits")
+        was_committed = bool(confirmed is not None and tx_id in confirmed)
+        if confirmed is not None:
+            confirmed.discard(tx_id)
+        if session.info.get("_hetaira_pending_nested_commit") == tx_id:
+            session.info.pop("_hetaira_pending_nested_commit", None)
+        if was_committed and frame is not None:
+            enclosing = _enclosing_owner_tx(transaction)
+            parent_key = id(enclosing) if enclosing is not None else 0
+            dst = _tx_frames(session).setdefault(parent_key, _new_bump_frame())
+            _merge_bump_frame(dst, frame)
+        return
+
     if transaction.parent is None and not transaction.nested:
-        session.info.pop("_hetaira_epoch_bumps", None)
+        session.info.pop("_hetaira_epoch_tx_frames", None)
+        session.info.pop("_hetaira_epoch_hints", None)
+        session.info.pop("_hetaira_pending_nested_commit", None)
+        session.info.pop("_hetaira_confirmed_nested_commits", None)
 
 
 def read_corpus_epochs(session: Session, corpus_id: str) -> CorpusEpochSnapshot | None:
@@ -367,14 +559,20 @@ def read_corpus_epochs(session: Session, corpus_id: str) -> CorpusEpochSnapshot 
     conn = session.connection()
     if not _has_epochs_table(conn, engine):
         return None
-    row = session.execute(
-        select(
-            CorpusReadEpoch.base_seq,
-            CorpusReadEpoch.discourse_seq,
-            CorpusReadEpoch.claims_seq,
-            CorpusReadEpoch.facets_seq,
-        ).where(CorpusReadEpoch.corpus_id == corpus_id)
-    ).one_or_none()
+    try:
+        row = session.execute(
+            select(
+                CorpusReadEpoch.base_seq,
+                CorpusReadEpoch.discourse_seq,
+                CorpusReadEpoch.claims_seq,
+                CorpusReadEpoch.facets_seq,
+            ).where(CorpusReadEpoch.corpus_id == corpus_id)
+        ).one_or_none()
+    except SQLAlchemyError:
+        reset_epoch_table_cache(engine)
+        if not session.new and not session.dirty and not session.deleted:
+            session.rollback()
+        return None
     if row is None:
         return CorpusEpochSnapshot(base_seq=0, discourse_seq=0, claims_seq=0, facets_seq=0)
     return CorpusEpochSnapshot(

@@ -8,7 +8,9 @@ need to fetch or retain `MessageRevision.text` blobs in Python memory.
 from __future__ import annotations
 
 import contextlib
+import sqlite3
 import threading
+from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import Any
 from weakref import WeakKeyDictionary
@@ -26,11 +28,21 @@ from .models import (
     SnapshotMessageFact,
     SnapshotMessageRevision,
 )
+from .read_cache import _engine_uid, has_uncommitted_writes
 
 _FACT_TABLE_LOCK = threading.Lock()
 _FACT_TABLE_CACHE: WeakKeyDictionary[Any, bool] = WeakKeyDictionary()
 _BACKFILL_LOCKS_GUARD = threading.Lock()
-_BACKFILL_LOCKS: dict[tuple[int, str], threading.Lock] = {}
+_BACKFILL_LOCKS: OrderedDict[tuple[int, str], threading.Lock] = OrderedDict()
+_BACKFILL_LOCKS_MAX = 256
+
+
+def reset_fact_table_cache(engine: Any | None = None) -> None:
+    with _FACT_TABLE_LOCK:
+        if engine is None:
+            _FACT_TABLE_CACHE.clear()
+        else:
+            _FACT_TABLE_CACHE.pop(engine, None)
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -56,6 +68,8 @@ def compute_message_fact_fields(sent_at: datetime, body_text: str) -> tuple[str,
 def has_snapshot_facts_table(session: Session) -> bool:
     bind = session.get_bind()
     engine = getattr(bind, "engine", bind)
+    if is_memory_sqlite_engine(engine):
+        return bool(inspect(session.connection()).has_table("snapshot_message_facts"))
     with _FACT_TABLE_LOCK:
         if _FACT_TABLE_CACHE.get(engine) is True:
             return True
@@ -64,6 +78,23 @@ def has_snapshot_facts_table(session: Session) -> bool:
         with _FACT_TABLE_LOCK:
             _FACT_TABLE_CACHE[engine] = True
     return exists
+
+
+def _get_backfill_lock(engine: Any, snapshot_id: str) -> threading.Lock:
+    lock_key = (_engine_uid(engine), snapshot_id)
+    with _BACKFILL_LOCKS_GUARD:
+        lock = _BACKFILL_LOCKS.get(lock_key)
+        if lock is not None:
+            _BACKFILL_LOCKS.move_to_end(lock_key)
+            return lock
+        lock = threading.Lock()
+        _BACKFILL_LOCKS[lock_key] = lock
+        while len(_BACKFILL_LOCKS) > _BACKFILL_LOCKS_MAX:
+            oldest_key, oldest_lock = next(iter(_BACKFILL_LOCKS.items()))
+            if oldest_lock.locked():
+                break
+            _BACKFILL_LOCKS.pop(oldest_key, None)
+        return lock
 
 
 def populate_snapshot_facts_in_session(
@@ -158,44 +189,63 @@ def ensure_snapshot_facts(
 ) -> bool:
     """Return True if `snapshot_message_facts` covers all snapshot messages (backfilling if needed).
 
-    Backfills run in an isolated short-lived write session (never committing the caller's read
-    session) and only on persistent engines when `allow_backfill=True`.
+    Uses fast 1-table index-only counts on the common already-populated path instead of scanning
+    a 4-table join on every cold load. Backfills run in an isolated short-lived write session
+    (never committing the caller's read session) and only on persistent engines.
     """
     if not has_snapshot_facts_table(session):
         return False
 
-    smr_count = int(
-        session.scalar(
-            select(func.count())
-            .select_from(SnapshotMessageRevision)
-            .join(Message, Message.id == SnapshotMessageRevision.message_id)
-            .join(Conversation, Conversation.id == Message.conversation_id)
-            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-            .where(
-                SnapshotMessageRevision.snapshot_id == snapshot.id,
-                Conversation.corpus_id == corpus_id,
-                MessageRevision.message_id == Message.id,
+    try:
+        # Fast index-only 1-table counts first (both hit narrow snapshot_id B-tree indexes).
+        smr_total = int(
+            session.scalar(
+                select(func.count())
+                .select_from(SnapshotMessageRevision)
+                .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
             )
+            or 0
         )
-        or 0
-    )
-    if smr_count == 0:
-        return True
+        if smr_total == 0:
+            return True
 
-    fact_count = int(
-        session.scalar(
-            select(func.count())
-            .select_from(SnapshotMessageFact)
-            .join(Conversation, Conversation.id == SnapshotMessageFact.conversation_id)
-            .where(
-                SnapshotMessageFact.snapshot_id == snapshot.id,
-                Conversation.corpus_id == corpus_id,
+        fact_total = int(
+            session.scalar(
+                select(func.count())
+                .select_from(SnapshotMessageFact)
+                .where(SnapshotMessageFact.snapshot_id == snapshot.id)
             )
+            or 0
         )
-        or 0
-    )
-    if fact_count >= smr_count:
-        return True
+        if fact_total >= smr_total:
+            return True
+
+        # Only when 1-table counts disagree (e.g. partial/cross-corpus anomaly or unbackfilled
+        # pre-Phase-2 snapshot) compute the exact corpus-scoped SMR count.
+        smr_count = int(
+            session.scalar(
+                select(func.count())
+                .select_from(SnapshotMessageRevision)
+                .join(Message, Message.id == SnapshotMessageRevision.message_id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+                .where(
+                    SnapshotMessageRevision.snapshot_id == snapshot.id,
+                    Conversation.corpus_id == corpus_id,
+                    MessageRevision.message_id == Message.id,
+                )
+            )
+            or 0
+        )
+        if smr_count == 0 or fact_total >= smr_count:
+            return True
+    except (SQLAlchemyError, sqlite3.Error):
+        bind = session.get_bind()
+        reset_fact_table_cache(getattr(bind, "engine", bind))
+        if not has_uncommitted_writes(session):
+            with contextlib.suppress(Exception):
+                session.rollback()
+        return False
 
     if not allow_backfill:
         return False
@@ -205,9 +255,7 @@ def ensure_snapshot_facts(
     if is_memory_sqlite_engine(engine):
         return False
 
-    lock_key = (id(engine), snapshot.id)
-    with _BACKFILL_LOCKS_GUARD:
-        lock = _BACKFILL_LOCKS.setdefault(lock_key, threading.Lock())
+    lock = _get_backfill_lock(engine, snapshot.id)
     with lock:
         is_sqlite = engine.dialect.name == "sqlite"
         try:
@@ -229,22 +277,22 @@ def ensure_snapshot_facts(
                     if dbapi_conn is not None:
                         with contextlib.suppress(Exception):
                             dbapi_conn.execute("PRAGMA busy_timeout = 5000")
-        except (SQLAlchemyError, OSError):
+        except (SQLAlchemyError, sqlite3.Error, OSError):
             # Never fail a read request on lock contention; caller uses the text fallback path.
             return False
 
-    # Verify visibility inside the caller's own transaction/snapshot (protects strict snapshot
-    # isolation engines where an already-open read transaction cannot see a separate connection's
-    # commit until the next transaction).
+    # On SQLite WAL, an already-open read transaction holds an older WAL read-mark that cannot
+    # see the separate connection's commit until the read transaction ends. Refresh clean
+    # read-only sessions so we avoid a double full-snapshot fallback scan on the first cold load.
+    if not has_uncommitted_writes(session):
+        with contextlib.suppress(Exception):
+            session.rollback()
+
     visible_count = int(
         session.scalar(
             select(func.count())
             .select_from(SnapshotMessageFact)
-            .join(Conversation, Conversation.id == SnapshotMessageFact.conversation_id)
-            .where(
-                SnapshotMessageFact.snapshot_id == snapshot.id,
-                Conversation.corpus_id == corpus_id,
-            )
+            .where(SnapshotMessageFact.snapshot_id == snapshot.id)
         )
         or 0
     )

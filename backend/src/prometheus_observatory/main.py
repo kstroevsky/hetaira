@@ -11,6 +11,7 @@ from .api import router
 from .codebooks import register_codebooks
 from .config import get_settings
 from .database import Base, SessionLocal, assert_postgres_migration_current, engine
+from .read_cache import shutdown_l2_writer
 from .seed import seed_demo
 
 
@@ -24,7 +25,10 @@ async def lifespan(_app: FastAPI):
         register_codebooks(session)
         if get_settings().seed_demo:
             seed_demo(session)
-    yield
+    try:
+        yield
+    finally:
+        shutdown_l2_writer(timeout=2.0)
 
 
 settings = get_settings()
@@ -34,7 +38,7 @@ app = FastAPI(
     description="Evidence-first, Russian-first computational conversation observatory.",
     lifespan=lifespan,
 )
-app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=4)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
