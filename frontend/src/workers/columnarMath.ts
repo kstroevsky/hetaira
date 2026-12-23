@@ -27,9 +27,9 @@ export const FLAG_HAS_MISSING_REPLY_TARGET = 8
 const SUBSTANTIVE_MIN_CHARS = 60
 
 const LENGTH_STRATA: ReadonlyArray<readonly [string, string]> = [
-  ['short_lt50', 'Короткие (< 50 знаков)'],
-  ['medium_50_199', 'Средние (50–199 знаков)'],
-  ['long_ge200', 'Длинные (≥ 200 знаков)'],
+  ['short_lt50', 'Короткие (<50 симв.)'],
+  ['medium_50_199', 'Средние (50–199 симв.)'],
+  ['long_ge200', 'Развёрнутые (≥200 симв.)'],
 ]
 
 export type FactsPackMeta = {
@@ -228,28 +228,111 @@ export function ratStr(r: Rat): string {
   return `${r.n.toString()}/${r.d.toString()}`
 }
 
+const _F64_BUF = new ArrayBuffer(8)
+const _F64_VIEW = new DataView(_F64_BUF)
+
+function bigBitLength(x: bigint): number {
+  return x === 0n ? 0 : x.toString(2).length
+}
+
 /**
- * Exact round-half-to-even to 4 decimal places matching Python's `round(float(value * 100), 4)`.
+ * Exact IEEE-754 binary64 conversion of a `BigInt` rational, matching CPython's `float(Fraction(n, d))`
+ * with single round-half-to-even even when `|n|` or `d` exceeds `2^53`.
  */
-export function ratPp(r: Rat): number {
-  const scaledNum = r.n * 1_000_000n // 100 * 10^4
-  const neg = scaledNum < 0n
-  const absNum = neg ? -scaledNum : scaledNum
-  const q = absNum / r.d
-  const rem = absNum % r.d
-  const twiceRem = rem * 2n
-  let rounded = q
-  if (twiceRem > r.d || (twiceRem === r.d && q % 2n === 1n)) {
-    rounded = q + 1n
+function ratToFloat64(num: bigint, den: bigint): number {
+  if (num === 0n) return 0
+  const neg = num < 0n
+  const a = neg ? -num : num
+  const b = den
+  if (a <= 9_007_199_254_740_991n && b <= 9_007_199_254_740_991n) {
+    const val = Number(a) / Number(b)
+    return neg ? -val : val
   }
-  const signed = neg ? -rounded : rounded
-  const val = Number(signed) / 10_000
+  const la = bigBitLength(a)
+  const lb = bigBitLength(b)
+  let shift = 53 - (la - lb)
+  let sa = shift >= 0 ? a << BigInt(shift) : a
+  let sb = shift >= 0 ? b : b << BigInt(-shift)
+  let q = sa / sb
+  let rem = sa % sb
+  if (q >= 1n << 53n) {
+    rem = rem + (q & 1n) * sb
+    sb = sb << 1n
+    q = q >> 1n
+    shift -= 1
+  } else if (q < 1n << 52n) {
+    sa = sa << 1n
+    q = sa / sb
+    rem = sa % sb
+    shift += 1
+  }
+  const twiceRem = rem << 1n
+  if (twiceRem > sb || (twiceRem === sb && (q & 1n) === 1n)) {
+    q += 1n
+    if (q === 1n << 53n) {
+      q = q >> 1n
+      shift -= 1
+    }
+  }
+  const val = Number(q) * Math.pow(2, -shift)
+  return neg ? -val : val
+}
+
+/**
+ * Exact half-to-even decimal rounding of an IEEE-754 binary64 float, matching CPython's
+ * `round(x, ndigits)` and `f"{x:.{ndigits}f}"` bit-for-bit across all boundary ties.
+ */
+function pyRoundFloatToScaledBigInt(x: number, ndigits: number): { sign: boolean; rounded: bigint } {
+  _F64_VIEW.setFloat64(0, x, false)
+  const bits = _F64_VIEW.getBigUint64(0, false)
+  const sign = (bits >> 63n) === 1n
+  const rawExp = Number((bits >> 52n) & 0x7ffn)
+  const rawFrac = bits & ((1n << 52n) - 1n)
+  if (rawExp === 0 && rawFrac === 0n) {
+    return { sign, rounded: 0n }
+  }
+  const mant = rawExp === 0 ? rawFrac : (1n << 52n) | rawFrac
+  const exp2 = rawExp === 0 ? -1074 : rawExp - 1075
+  const scale = 10n ** BigInt(ndigits)
+  if (exp2 >= 0) {
+    return { sign, rounded: (mant << BigInt(exp2)) * scale }
+  }
+  const shift = BigInt(-exp2)
+  const num = mant * scale
+  const q = num >> shift
+  const mask = (1n << shift) - 1n
+  const rem = num & mask
+  const half = 1n << (shift - 1n)
+  const rounded = rem > half || (rem === half && (q & 1n) === 1n) ? q + 1n : q
+  return { sign, rounded }
+}
+
+export function pyRoundFloat(x: number, ndigits: number): number {
+  if (!Number.isFinite(x) || x === 0) return 0
+  const { sign, rounded } = pyRoundFloatToScaledBigInt(x, ndigits)
+  const val = Number(sign ? -rounded : rounded) / 10 ** ndigits
   return Object.is(val, -0) ? 0 : val
 }
 
-function ratio4(num: number, den: number): number | null {
+export function pyFormatFixed(x: number, ndigits: number, signed: boolean): string {
+  const { sign, rounded } = pyRoundFloatToScaledBigInt(x, ndigits)
+  const scale = 10n ** BigInt(ndigits)
+  const intPart = (rounded / scale).toString()
+  const fracPart = ndigits > 0 ? `.${(rounded % scale).toString().padStart(ndigits, '0')}` : ''
+  const prefix = sign ? '-' : signed ? '+' : ''
+  return `${prefix}${intPart}${fracPart}`
+}
+
+/**
+ * Exact match for Python's `_fraction_pp(value) = round(float(value * 100), 4)`.
+ */
+export function ratPp(r: Rat): number {
+  return pyRoundFloat(ratToFloat64(r.n * 100n, r.d), 4)
+}
+
+export function ratio4(num: number, den: number): number | null {
   if (den <= 0) return null
-  return Math.round((num / den) * 10_000) / 10_000
+  return pyRoundFloat(num / den, 4)
 }
 
 export type LocalStratumInput = {
@@ -344,6 +427,8 @@ export function computeComparisonResultLocal(
           unresolved: s.unresolved,
           eligible: s.eligible,
           max_rate_swing_pp: ratPp(rat(s.unresolved, periodN)),
+          // HFP1 packs omit message UUID strings to stay <500 KB at 100k messages; decisive
+          // drill-down anchors continue to load from the authoritative server portrait response.
           evidence_message_ids: [],
         })
       }
@@ -360,7 +445,7 @@ export function computeComparisonResultLocal(
     const lo = ratPp(diffLower)
     const hi = ratPp(diffUpper)
     limitations.push(
-      `Неразрешённые случаи (${uBefore + uAfter}) расширяют возможный сдвиг от ${lo >= 0 ? '+' : ''}${lo.toFixed(1)} п.п. до ${hi >= 0 ? '+' : ''}${hi.toFixed(1)} п.п., поэтому направление изменения не подтверждено до разбора спорных примеров.`,
+      `Неразрешённые случаи (${uBefore + uAfter}) расширяют возможный сдвиг от ${pyFormatFixed(lo, 1, true)} п.п. до ${pyFormatFixed(hi, 1, true)} п.п., поэтому направление изменения не подтверждено до разбора спорных примеров.`,
     )
   }
 
@@ -487,7 +572,7 @@ export function computeComparisonResultLocal(
 
     if (droppedBefore.length > 0 || droppedAfter.length > 0) {
       limitations.push(
-        `Часть страт отсутствует в одном из периодов и исключена из разложения Китагавы (доля общей области: ${ratPp(shareB).toFixed(1)}% до, ${ratPp(shareA).toFixed(1)}% после).`,
+        `Часть страт отсутствует в одном из периодов и исключена из разложения Китагавы (доля общей области: ${pyFormatFixed(ratPp(shareB), 1, false)}% до, ${pyFormatFixed(ratPp(shareA), 1, false)}% после).`,
       )
     }
     if (directionReversal) {
@@ -495,7 +580,7 @@ export function computeComparisonResultLocal(
       const wi = ratPp(within)
       const co = ratPp(composition)
       limitations.push(
-        `Обнаружен сдвиг состава (парадокс Симпсона): общий показатель изменился на ${tc >= 0 ? '+' : ''}${tc.toFixed(1)} п.п., тогда как внутри сопоставимых контекстов изменение составило ${wi >= 0 ? '+' : ''}${wi.toFixed(1)} п.п. (вклад состава: ${co >= 0 ? '+' : ''}${co.toFixed(1)} п.п.).`,
+        `Обнаружен сдвиг состава (парадокс Симпсона): общий показатель изменился на ${pyFormatFixed(tc, 1, true)} п.п., тогда как внутри сопоставимых контекстов изменение составило ${pyFormatFixed(wi, 1, true)} п.п. (вклад состава: ${pyFormatFixed(co, 1, true)} п.п.).`,
       )
     }
 
@@ -750,7 +835,7 @@ export function computeGroupPeriodComparisonLocal(
         continuing_participants_count: 0,
         before_only_participants_count: 0,
         after_only_participants_count: 0,
-        reversals_or_notes: split.reason ? [split.reason] : [],
+        reversals_or_notes: [],
       },
       right_censored_messages_count: rightCensoredCount,
       censor_window_hours: censorHours,
@@ -796,21 +881,37 @@ export function computeGroupPeriodComparisonLocal(
     continuingBlock = {
       available: false,
       unavailable_reason:
-        'Нет участников, присутствующих одновременно в раннем и позднем периодах.',
+        'Нет участников с сообщениями в обоих периодах; сравнение постоянной когорты недоступно.',
       result: null,
       limitations: [],
     }
   }
 
-  const notes: string[] = [...allComp.limitations]
-  if (allComp.result.kitagawa_decomposition.direction_reversal) {
+  // Exact parity with `PortraitService._compute_group_portrait`'s `reversals_or_notes`:
+  // Kitagawa Simpson reversal, Manski direction ambiguity, and cohort-turnover sign reversal.
+  const notes: string[] = []
+  const kit = allComp.result.kitagawa_decomposition
+  if (kit?.direction_reversal) {
     notes.push(
-      'Направление общего изменения отличается от направления внутри сопоставимых контекстов длины сообщений (эффект состава).',
+      'Обнаружен сдвиг состава (парадокс Симпсона): направление общего изменения противоположно изменению внутри сопоставимых по длине сообщений.',
     )
   }
-  if (beforeOnlyCount > 0 || afterOnlyCount > 0) {
+  const bounds = allComp.result.missingness_bounds
+  if (bounds?.direction_ambiguous) {
     notes.push(
-      `Состав участников менялся между периодами: сквозных участников ${continuing.size}, только в раннем периоде — ${beforeOnlyCount}, только в позднем — ${afterOnlyCount}.`,
+      `С учётом неразрешённых/цензурированных случаев интервал сдвига пересекает 0 (${pyFormatFixed(bounds.diff_lower_pp, 1, true)} .. ${pyFormatFixed(bounds.diff_upper_pp, 1, true)} п.п.): направление изменения остаётся открытым.`,
+    )
+  }
+  const contDelta = continuingBlock.available ? continuingBlock.result?.total_change_pp : null
+  if (
+    allComp.result.total_change_pp !== null &&
+    allComp.result.total_change_pp !== undefined &&
+    contDelta !== null &&
+    contDelta !== undefined &&
+    allComp.result.total_change_pp * contDelta < 0
+  ) {
+    notes.push(
+      `Смена состава участников меняет знак тренда: у постоянных участников сдвиг ${pyFormatFixed(contDelta, 1, true)} п.п., а по всем участникам ${pyFormatFixed(allComp.result.total_change_pp, 1, true)} п.п.`,
     )
   }
 

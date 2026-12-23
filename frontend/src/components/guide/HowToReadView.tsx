@@ -1,4 +1,5 @@
 import '../../styles/guide.css'
+import '../../styles/studies.css'
 import { DialogTabs } from '../dialogs/Dialog'
 import { AuthorsExplainer } from './AuthorsExplainer'
 import { ChainExplainer } from './ChainExplainer'

@@ -1,12 +1,16 @@
 import '@testing-library/jest-dom/vitest'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { attachIdbQueryCachePersistence } from '../api/idbCache'
+import { removeDeletedCorpusQueries } from '../api/queryOptions'
 import { GroupPortraitPanel } from './GroupPortraitPanel'
+import { MetricTip, TooltipProvider } from './MetricTip'
 import { ObservatoryOverview } from './ObservatoryOverview'
 import { ParticipantScoreSvg } from './ui/ParticipantScoreSvg'
 import { WindowedList } from './ui/WindowedList'
+import * as columnarClient from '../workers/columnarClient'
 import {
   FACTS_PACK_MAGIC,
   FACTS_PACK_VERSION,
@@ -16,6 +20,10 @@ import {
   computeGroupPeriodComparisonLocal,
   computeParticipantSliceLocal,
   parseFactsPack,
+  pyFormatFixed,
+  rat,
+  ratPp,
+  ratio4,
 } from '../workers/columnarMath'
 
 function buildTestHfp1Buffer(params: {
@@ -565,5 +573,363 @@ describe('Phase 3 columnar engine, WindowedList hardening, and UI regression fix
     )
     await screen.findByText('Технические сведения')
     expect(screen.queryByText(/BETA_HASH__/)).not.toBeInTheDocument()
+  })
+
+  it('matches CPython half-to-even rounding and emits cohort sign-reversal warning + exact stratum labels (F2, F6)', () => {
+    // 1. Exact CPython IEEE-754 float rounding boundary parity
+    expect(ratPp(rat(1, 16000))).toBe(0.0063)
+    expect(ratPp(rat(3, 16000))).toBe(0.0187)
+    expect(ratio4(1, 32)).toBe(0.0312)
+    expect(ratio4(3, 32)).toBe(0.0938)
+    expect(pyFormatFixed(6.25, 1, true)).toBe('+6.2')
+    expect(pyFormatFixed(-6.25, 1, true)).toBe('-6.2')
+    expect(pyFormatFixed(6.35, 1, true)).toBe('+6.3')
+
+    // 2. Cohort turnover sign reversal:
+    // Continuing participant p0 improves from 1/4 (25%) -> 3/4 (75%) (+50.0 pp).
+    // Before-only participant p1 has 6/6 (100%); after-only participant p2 has 0/6 (0%).
+    // All participants drop from 7/10 (70%) -> 3/10 (30%) (-40.0 pp)!
+    const messages: Array<{ sentAtIso: string; senderIdx: number; charCount: number; flags: number }> = []
+    const add = (day: number, hour: number, senderIdx: number, charCount: number, replied: boolean) => {
+      const dd = String(day).padStart(2, '0')
+      const hh = String(hour).padStart(2, '0')
+      messages.push({
+        sentAtIso: `2025-01-${dd}T${hh}:00:00Z`,
+        senderIdx,
+        charCount,
+        flags: replied ? FLAG_HAS_OTHER_RESOLVED_REPLY : 0,
+      })
+    }
+    // Early period (Jan 1..3): p0 1/4, p1 6/6
+    add(1, 1, 0, 25, true)
+    add(1, 2, 0, 25, false)
+    add(1, 3, 0, 120, false)
+    add(1, 4, 0, 240, false)
+    for (let i = 0; i < 6; i += 1) add(2, i + 1, 1, 120, true)
+    // Late period (Jan 10..12): p0 3/4, p2 0/6
+    add(10, 1, 0, 25, true)
+    add(10, 2, 0, 25, true)
+    add(10, 3, 0, 120, true)
+    add(10, 4, 0, 240, false)
+    for (let i = 0; i < 6; i += 1) add(11, i + 1, 2, 120, false)
+
+    const pack = parseFactsPack(
+      buildTestHfp1Buffer({
+        participants: ['p-cont', 'p-early', 'p-late'],
+        messages,
+      }),
+    )
+    const res = computeGroupPeriodComparisonLocal(pack, {
+      splitAtIso: '2025-01-06T00:00:00Z',
+      censorWindowHours: 0,
+    })
+    expect(res.period_comparison.available).toBe(true)
+    const strata = res.period_comparison.all_participants!.result!.kitagawa_decomposition.common_strata
+    expect(strata.map((s) => s.label)).toEqual([
+      'Развёрнутые (≥200 симв.)',
+      'Средние (50–199 симв.)',
+      'Короткие (<50 симв.)',
+    ])
+    expect(res.period_comparison.reversals_or_notes).toContain(
+      'Смена состава участников меняет знак тренда: у постоянных участников сдвиг +50.0 п.п., а по всем участникам -40.0 п.п.',
+    )
+
+    // 3. No continuing cohort uses exact server unavailable_reason text
+    const noOverlapPack = parseFactsPack(
+      buildTestHfp1Buffer({
+        participants: ['p-early', 'p-late'],
+        messages: [
+          { sentAtIso: '2025-01-01T01:00:00Z', senderIdx: 0, charCount: 25, flags: 0 },
+          { sentAtIso: '2025-01-01T02:00:00Z', senderIdx: 0, charCount: 25, flags: 0 },
+          { sentAtIso: '2025-01-10T01:00:00Z', senderIdx: 1, charCount: 25, flags: 0 },
+          { sentAtIso: '2025-01-10T02:00:00Z', senderIdx: 1, charCount: 25, flags: 0 },
+        ],
+      }),
+    )
+    const noOverlapRes = computeGroupPeriodComparisonLocal(noOverlapPack, {
+      splitAtIso: '2025-01-05T00:00:00Z',
+      censorWindowHours: 0,
+    })
+    expect(noOverlapRes.period_comparison.continuing_participants?.unavailable_reason).toBe(
+      'Нет участников с сообщениями в обоих периодах; сравнение постоянной когорты недоступно.',
+    )
+  })
+
+  it('GroupPortraitPanel shows pending state while worker computes and falls back to server split_at on worker failure (F1)', async () => {
+    const makePortrait = (splitAt: string, withinPp: number) => ({
+      corpus_id: 'c1',
+      snapshot_id: 's1',
+      snapshot_manifest_hash: 'mh1',
+      archive_min_sent_at: '2025-01-01T00:00:00Z',
+      archive_max_sent_at: '2025-01-31T00:00:00Z',
+      coverage: {
+        total_messages: 20,
+        resolved_sender_messages: 20,
+        unresolved_sender_messages: 0,
+        resolved_participants_count: 2,
+        total_corpus_participants_count: 2,
+        conversations_count: 1,
+        explicit_replies_in_snapshot: 10,
+        missing_reply_targets_count: 0,
+        question_messages_count: 4,
+        right_censored_messages_count: 0,
+        censor_window_hours: 24,
+        continuing_threads_count: 0,
+        live_group_claims_count: 0,
+        archive_bounded_note: '',
+        unresolved_excluded_note: '',
+      },
+      period_comparison: {
+        available: true,
+        unavailable_reason: null,
+        split_at: splitAt,
+        split_strategy: 'explicit',
+        outcome_definition: 'received_explicit_reply_from_other_resolved_participant',
+        all_participants: {
+          result: {
+            status: 'available',
+            reason: null,
+            pooled_before: '1/2',
+            pooled_after: '3/5',
+            total_change: '1/10',
+            pooled_before_pp: 50,
+            pooled_after_pp: 60,
+            total_change_pp: withinPp,
+            totals: {
+              before: { eligible: 10, confirmed: 5, unresolved: 0 },
+              after: { eligible: 10, confirmed: 6, unresolved: 0 },
+            },
+            missingness_bounds: {
+              before_lower: '1/2',
+              before_upper: '1/2',
+              after_lower: '3/5',
+              after_upper: '3/5',
+              before_lower_pp: 50,
+              before_upper_pp: 50,
+              after_lower_pp: 60,
+              after_upper_pp: 60,
+              diff_lower: '1/10',
+              diff_upper: '1/10',
+              diff_lower_pp: withinPp,
+              diff_upper_pp: withinPp,
+              crosses_zero: false,
+              direction_ambiguous: false,
+              decisive_unresolved_count: 0,
+              decisive_strata: [],
+            },
+            kitagawa_decomposition: {
+              status: 'available',
+              reason: null,
+              common_strata: [],
+              dropped_before_strata: [],
+              dropped_after_strata: [],
+              within_context_change: '1/10',
+              composition_change: '0/1',
+              total_common_change: '1/10',
+              within_context_change_pp: withinPp,
+              composition_change_pp: 0,
+              total_common_change_pp: withinPp,
+              direction_reversal: false,
+            },
+          },
+          limitations: [],
+        },
+        continuing_participants: null,
+        continuing_participants_count: 2,
+        before_only_participants_count: 0,
+        after_only_participants_count: 0,
+        reversals_or_notes: [],
+      },
+      attention_and_roles: {
+        participants: [],
+        total_active_resolved_participants: 0,
+        unresolved_sender_messages_excluded: 0,
+      },
+      cultural_and_social_entries: {
+        first_observed_welcomes: [],
+        joint_multi_person_exchanges: [],
+        unanswered_questions: [],
+      },
+      continuing_threads_preview: [],
+      active_pairs_preview: [],
+      discovery_leads: [],
+      lead_lens_counts: {},
+      live_claims: { corpus_id: 'c1', items: [], lens_counts: {}, participants: [] },
+    })
+
+    let resolveWorker!: (val: null) => void
+    vi.spyOn(columnarClient, 'useSnapshotFactsPack').mockReturnValue({
+      packKey: 'c1:s1',
+      etag: 'W/"p1"',
+      nMessages: 20,
+      fromOpfs: false,
+      archiveMinSentAt: '2025-01-01T00:00:00Z',
+      archiveMaxSentAt: '2025-01-31T00:00:00Z',
+    })
+    vi.spyOn(columnarClient, 'runLocalGroupPeriodCompare').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveWorker = resolve
+        }),
+    )
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('split_at=2025-01-05')) {
+        return new Response(JSON.stringify(makePortrait('2025-01-05T00:00:00Z', 12.5)), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify(makePortrait('2025-01-12T00:00:00Z', 0.4)), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <GroupPortraitPanel
+          corpusId="c1"
+          snapshotId="s1"
+          lens=""
+          onOpenSourceAnchor={vi.fn()}
+          onNavigatePlacement={vi.fn()}
+        />
+      </QueryClientProvider>,
+    )
+
+    // Initial auto-split renders +0,4 п.п.
+    expect(await screen.findByText('+0,4 п.п.')).toBeInTheDocument()
+
+    // User picks custom split date 2025-01-05 while worker is pending:
+    // MUST show pending status and MUST NOT show auto-split +0,4 п.п. under the new date!
+    const dateInput = screen.getByLabelText('Граница периодов') as HTMLInputElement
+    fireEvent.change(dateInput, { target: { value: '2025-01-05' } })
+
+    expect(await screen.findByText('Пересчитываем…')).toBeInTheDocument()
+    expect(screen.queryByText('+0,4 п.п.')).not.toBeInTheDocument()
+
+    // Simulate worker crash returning `null`: panel MUST fall back to server `split_at=2025-01-05`!
+    resolveWorker(null)
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('split_at=2025-01-05T00%3A00%3A00Z'),
+        expect.anything(),
+      )
+    })
+    expect(await screen.findByText('+12,5 п.п.')).toBeInTheDocument()
+  })
+
+  it('idbCache ignores routine TanStack GC removals and prevents BroadcastChannel echo storms (F3)', async () => {
+    // Wire a deterministic in-memory BroadcastChannel bus between two simulated tabs.
+    const peers = new Set<FakeBroadcastChannel>()
+    const postedMessages: Array<{ sender: number; msg: unknown }> = []
+    let nextPeerId = 1
+    class FakeBroadcastChannel {
+      readonly id = nextPeerId++
+      onmessage: ((event: MessageEvent) => void) | null = null
+      constructor(public readonly name: string) {
+        peers.add(this)
+      }
+      postMessage(msg: unknown) {
+        postedMessages.push({ sender: this.id, msg })
+        for (const peer of peers) {
+          if (peer !== this && peer.name === this.name && peer.onmessage) {
+            peer.onmessage({ data: msg } as MessageEvent)
+          }
+        }
+      }
+      close() {
+        peers.delete(this)
+      }
+    }
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+
+    const qc1 = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const detach1 = attachIdbQueryCachePersistence(qc1)
+    const detach2 = attachIdbQueryCachePersistence(qc2)
+
+    try {
+      // Seed 3 active queries in BOTH tabs using real QueryObservers.
+      const keys = [
+        ['group-portrait', 'c1', 's1', '', ''],
+        ['corpus-participants', 'c1', 's1'],
+        ['relationship-pairs', 'c1', 's1'],
+      ] as const
+      let totalFetches = 0
+      const unsubs: Array<() => void> = []
+      for (const qc of [qc1, qc2]) {
+        for (const key of keys) {
+          qc.setQueryData(key, { ok: true })
+          const observer = new QueryObserver(qc, {
+            queryKey: key,
+            staleTime: Number.POSITIVE_INFINITY,
+            queryFn: async () => {
+              totalFetches += 1
+              return { ok: true, seq: totalFetches }
+            },
+          })
+          unsubs.push(observer.subscribe(() => {}))
+        }
+      }
+      expect(totalFetches).toBe(0)
+
+      // 1. Routine GC removal of an idle query in Tab 1 MUST NOT broadcast delete-corpus or evict Tab 2!
+      qc1.setQueryData(['archive-search-facets', 'c1', 's1'], { idle: true })
+      qc1.removeQueries({ queryKey: ['archive-search-facets', 'c1', 's1'] })
+      await Promise.resolve()
+      expect(postedMessages).toHaveLength(0)
+      for (const key of keys) {
+        expect(qc2.getQueryData(key)).toBeDefined()
+      }
+
+      // 2. Invalidating all 3 active queries for c1 in Tab 1 MUST coalesce to EXACTLY 1
+      //    BroadcastChannel message and trigger ZERO echo back to Tab 1!
+      await Promise.all(keys.map((key) => qc1.invalidateQueries({ queryKey: key })))
+      await waitFor(() => {
+        expect(totalFetches).toBe(6)
+      })
+      await new Promise((r) => setTimeout(r, 20))
+      expect(postedMessages).toHaveLength(1)
+      expect(postedMessages[0].msg).toEqual({ type: 'invalidate-corpus', corpusId: 'c1' })
+      // 3 active queries in Tab 1 + 3 active queries in Tab 2 = exactly 6 fetches (no echo storm!).
+      expect(totalFetches).toBe(6)
+
+      // 3. Explicit corpus deletion via removeDeletedCorpusQueries broadcasts delete-corpus ONCE
+      //    and evicts c1 from Tab 2 without echo.
+      postedMessages.length = 0
+      removeDeletedCorpusQueries(qc1, 'c1')
+      await Promise.resolve()
+      expect(postedMessages).toHaveLength(1)
+      expect(postedMessages[0].msg).toEqual({ type: 'delete-corpus', corpusId: 'c1' })
+      for (const key of keys) {
+        expect(qc2.getQueryData(key)).toBeUndefined()
+      }
+
+      for (const fn of unsubs) fn()
+    } finally {
+      detach1()
+      detach2()
+    }
+  })
+
+  it('MetricTip toggles cleanly without React render-phase subscriber warnings (F7)', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    render(
+      <TooltipProvider>
+        <MetricTip title="Проверка">Описание метрики</MetricTip>
+      </TooltipProvider>,
+    )
+    const btn = screen.getByRole('button', { name: 'Что означает: Проверка' })
+    fireEvent.click(btn)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Описание метрики')
+    fireEvent.click(btn)
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+    expect(errorSpy).not.toHaveBeenCalled()
   })
 })

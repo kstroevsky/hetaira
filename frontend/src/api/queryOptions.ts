@@ -1,5 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query'
 
+import { notifyCorpusDeleted } from './idbCache'
+
 /**
  * Shared TanStack Query caching policies aligned with Hetaira's L0-L3 ontology:
  * - Immutable snapshot projections (`corpus_id`, `snapshot_id`) never go stale on window focus
@@ -278,4 +280,5 @@ export function removeDeletedCorpusQueries(queryClient: QueryClient, corpusId: s
   })
   queryClient.removeQueries({ queryKey: ['microscope'] })
   queryClient.removeQueries({ queryKey: ['participant-identity'] })
+  notifyCorpusDeleted(queryClient, corpusId)
 }

@@ -117,15 +117,39 @@ export function GroupPortraitPanel({
   // period boundaries & censor windows runs locally in <3ms with 0 server roundtrips while
   // strictly preventing cross-snapshot drift when switching S1 <-> S2.
   const [readyPackKey, setReadyPackKey] = useState<string>('')
-  const serverSplitAtIso =
-    readyPackKey && snapshotId && readyPackKey === `${corpusId}:${snapshotId}`
-      ? undefined
-      : readyPackKey && !snapshotId && readyPackKey.startsWith(`${corpusId}:`)
-        ? undefined
-        : splitAtIso
+  // If the local Web Worker crashes or fails for a scope, fall back immediately to server
+  // `split_at` / `censor_window_hours` queries instead of displaying mismatched auto-split data.
+  const [workerFailedScope, setWorkerFailedScope] = useState<string | null>(null)
+  const needsCustomSlice = Boolean(splitDate || censorHours !== 24)
+  const packMatchesScope =
+    Boolean(readyPackKey) &&
+    (snapshotId
+      ? readyPackKey === `${corpusId}:${snapshotId}`
+      : readyPackKey.startsWith(`${corpusId}:`))
+  const useLocalWorker = packMatchesScope && workerFailedScope !== currentScopeKey
+  const serverSplitAtIso = useLocalWorker ? undefined : splitAtIso
+  const serverCensorHours =
+    useLocalWorker || censorHours === 24 ? undefined : censorHours
+  const portraitQueryKey =
+    serverCensorHours !== undefined
+      ? ([
+          'group-portrait',
+          corpusId,
+          snapshotId ?? 'latest',
+          serverSplitAtIso ?? '',
+          lens,
+          serverCensorHours,
+        ] as const)
+      : ([
+          'group-portrait',
+          corpusId,
+          snapshotId ?? 'latest',
+          serverSplitAtIso ?? '',
+          lens,
+        ] as const)
 
   const portraitQuery = useQuery({
-    queryKey: ['group-portrait', corpusId, snapshotId ?? 'latest', serverSplitAtIso ?? '', lens],
+    queryKey: portraitQueryKey,
     queryFn: ({ signal }) =>
       fetchGroupPortrait(
         corpusId,
@@ -133,6 +157,7 @@ export function GroupPortraitPanel({
           ...(snapshotId ? { snapshotId } : {}),
           ...(serverSplitAtIso ? { splitAt: serverSplitAtIso } : {}),
           ...(lens ? { lens } : {}),
+          ...(serverCensorHours !== undefined ? { censorWindowHours: serverCensorHours } : {}),
         },
         signal,
       ),
@@ -151,18 +176,31 @@ export function GroupPortraitPanel({
   const factsPack = useSnapshotFactsPack(
     corpusId,
     data?.snapshot_id ?? '',
-    Boolean(data && data.coverage.total_messages >= 4),
+    Boolean(
+      data &&
+        data.coverage.total_messages >= 4 &&
+        workerFailedScope !== currentScopeKey,
+    ),
     portraitQuery.dataUpdatedAt,
   )
 
   useEffect(() => {
-    setReadyPackKey(factsPack ? factsPack.packKey : '')
-  }, [factsPack])
+    setReadyPackKey(
+      factsPack && workerFailedScope !== currentScopeKey ? factsPack.packKey : '',
+    )
+  }, [factsPack, workerFailedScope, currentScopeKey])
 
   useEffect(() => {
-    if (!factsPack || !data || factsPack.packKey !== `${corpusId}:${data.snapshot_id}`) return
+    if (
+      !useLocalWorker ||
+      !factsPack ||
+      !data ||
+      factsPack.packKey !== `${corpusId}:${data.snapshot_id}`
+    ) {
+      return
+    }
     // Compute locally whenever user selects a custom split date or non-default censor window.
-    if (!splitDate && censorHours === 24) {
+    if (!needsCustomSlice) {
       setLocalSlice(null)
       return
     }
@@ -172,19 +210,35 @@ export function GroupPortraitPanel({
       splitAtIso ?? null,
       censorHours,
     ).then((res) => {
-      if (!cancelled && res) {
+      if (cancelled) return
+      if (res) {
         setLocalSlice({
           scopeKey: currentScopeKey,
           splitDate,
           censorHours,
           result: res,
         })
+      } else {
+        // Worker crashed or pack was evicted: fall back immediately to authoritative server query.
+        setLocalSlice(null)
+        setReadyPackKey('')
+        setWorkerFailedScope(currentScopeKey)
       }
     })
     return () => {
       cancelled = true
     }
-  }, [factsPack, data, corpusId, splitDate, splitAtIso, censorHours, currentScopeKey])
+  }, [
+    useLocalWorker,
+    needsCustomSlice,
+    factsPack,
+    data,
+    corpusId,
+    splitDate,
+    splitAtIso,
+    censorHours,
+    currentScopeKey,
+  ])
 
   if (!data && portraitQuery.isPending) {
     return (
@@ -195,12 +249,36 @@ export function GroupPortraitPanel({
   }
 
   const activeLocal =
+    useLocalWorker &&
     localSlice &&
     localSlice.scopeKey === currentScopeKey &&
     localSlice.splitDate === splitDate &&
     localSlice.censorHours === censorHours
       ? localSlice.result
       : null
+  const localSlicePending = Boolean(
+    useLocalWorker &&
+      needsCustomSlice &&
+      data &&
+      factsPack &&
+      factsPack.packKey === `${corpusId}:${data.snapshot_id}` &&
+      !activeLocal,
+  )
+  const serverSplitMismatched = Boolean(
+    !useLocalWorker &&
+      data &&
+      ((splitDate && data.period_comparison.split_at?.slice(0, 10) !== splitDate) ||
+        (censorHours !== 24 && data.coverage.censor_window_hours !== censorHours)),
+  )
+  const comparisonPending =
+    !portraitQuery.isError &&
+    (localSlicePending ||
+      Boolean(
+        !useLocalWorker &&
+          needsCustomSlice &&
+          (portraitQuery.isFetching || serverSplitMismatched),
+      ))
+  const comparisonErrorStale = Boolean(portraitQuery.isError && serverSplitMismatched)
   const coverage = data?.coverage
     ? activeLocal
       ? {
@@ -305,7 +383,7 @@ export function GroupPortraitPanel({
               }}
             />
           ) : null}
-          {factsPack ? (
+          {factsPack || censorHours !== 24 ? (
             <label>
               Окно отклика
               <select
@@ -339,14 +417,14 @@ export function GroupPortraitPanel({
               Авто-середина
             </button>
           ) : null}
-          {activeLocal ? (
+          {activeLocal && !comparisonPending ? (
             <span className="ov-note" data-local-columnar="true" role="status">
               Локальный расчёт ({activeLocal.elapsed_ms.toFixed(1)} мс)
             </span>
           ) : null}
-          {portraitQuery.isPlaceholderData ? (
+          {comparisonPending || portraitQuery.isPlaceholderData ? (
             <span className="ov-note" role="status" aria-live="polite">
-              Обновляем…
+              {localSlicePending ? 'Пересчитываем…' : 'Обновляем…'}
             </span>
           ) : null}
         </div>
@@ -368,11 +446,20 @@ export function GroupPortraitPanel({
       {data && coverage && pc ? (
         <>
           {/* Hero Card: 1:1 Session Reply-Ribbon + 3-Column Kitagawa Breakdown */}
-          <article className="hx-fig hx-hero" aria-label="Сравнение периодов и состав группы">
+          <article
+            className="hx-fig hx-hero"
+            aria-label="Сравнение периодов и состав группы"
+            aria-busy={comparisonPending || undefined}
+          >
             {(() => {
-              const totals = allResult?.totals ?? null
+              const totals =
+                comparisonPending || comparisonErrorStale ? null : (allResult?.totals ?? null)
               const activity = data.reply_activity?.days.length ? data.reply_activity : null
-              const heroTitle = replyShiftTitle(totals, bounds)
+              const heroTitle = comparisonPending
+                ? 'Пересчитываем сравнение периодов…'
+                : comparisonErrorStale
+                  ? 'Не удалось обновить сравнение для выбранных параметров'
+                  : replyShiftTitle(totals, bounds)
 
               const withinVal = kit?.status === 'available' ? (kit.within_context_change_pp ?? 0) : 0
               const compVal = kit?.status === 'available' ? (kit.composition_change_pp ?? 0) : 0
@@ -443,7 +530,17 @@ export function GroupPortraitPanel({
                     </p>
                   ) : null}
 
-                  {!pc.available ? (
+                  {comparisonPending ? (
+                    <div className="search-banner info" role="status">
+                      {localSlicePending
+                        ? 'Пересчитываем сравнение периодов для выбранной границы…'
+                        : 'Обновляем сравнение периодов с сервера…'}
+                    </div>
+                  ) : comparisonErrorStale ? (
+                    <div className="search-banner error" role="alert">
+                      Сравнение для выбранных параметров недоступно из-за ошибки запроса.
+                    </div>
+                  ) : !pc.available ? (
                     <div className="search-banner info" role="status">
                       {pc.unavailable_reason ?? 'Сравнение периодов недоступно для этого снимка.'}
                     </div>

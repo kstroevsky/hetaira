@@ -70,12 +70,10 @@ export function TooltipProvider({ children }: { children: ReactNode }) {
 
   const toggle = useCallback(
     (tip: ActiveTip) => {
+      const next = activeIdRef.current === tip.id ? null : tip
       setPosition({ visibility: 'hidden' })
-      setActive((current) => {
-        const next = current?.id === tip.id ? null : tip
-        notifyListeners(next?.id ?? null)
-        return next
-      })
+      notifyListeners(next?.id ?? null)
+      setActive(next)
     },
     [notifyListeners],
   )

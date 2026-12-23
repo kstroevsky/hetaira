@@ -134,7 +134,10 @@ async function writeEntry(entry: PersistedEntry): Promise<void> {
   })
 }
 
-export async function clearIdbEntriesForCorpus(corpusId: string): Promise<void> {
+export async function clearIdbEntriesForCorpus(
+  corpusId: string,
+  options?: { removeEpoch?: boolean },
+): Promise<void> {
   const db = await openCacheDb()
   if (!db || !corpusId) return
   await new Promise<void>((resolve) => {
@@ -147,6 +150,9 @@ export async function clearIdbEntriesForCorpus(corpusId: string): Promise<void> 
         if (!cursor) return
         cursor.delete()
         cursor.continue()
+      }
+      if (options?.removeEpoch) {
+        tx.objectStore(EPOCHS_STORE).delete(corpusId)
       }
       tx.oncomplete = () => resolve()
       tx.onerror = () => resolve()
@@ -241,59 +247,107 @@ export async function reconcileCorpusReadEpochs(
   return changed
 }
 
-const ATTACHED_CLIENTS = new WeakSet<QueryClient>()
+type AttachmentState = {
+  channel: BroadcastChannel | null
+  remoteSyncDepth: number
+  pendingInvalidations: Set<string>
+  flushScheduled: boolean
+}
+
+const ATTACHED_STATES = new WeakMap<QueryClient, AttachmentState>()
+
+/**
+ * Explicit corpus-deletion signal called ONLY by `removeDeletedCorpusQueries` when a user
+ * deletes a corpus. Routine TanStack Query `gcTime` removals NEVER trigger this, preventing
+ * garbage collection from wiping persisted IndexedDB entries or evicting other open tabs.
+ */
+export function notifyCorpusDeleted(queryClient: QueryClient, corpusId: string): void {
+  if (!corpusId) return
+  void clearIdbEntriesForCorpus(corpusId, { removeEpoch: true })
+  const state = ATTACHED_STATES.get(queryClient)
+  if (!state?.channel || state.remoteSyncDepth > 0) return
+  try {
+    state.channel.postMessage({ type: 'delete-corpus', corpusId } satisfies SyncMessage)
+  } catch {
+    // Ignore closed channel
+  }
+}
 
 export function attachIdbQueryCachePersistence(queryClient: QueryClient): () => void {
-  if (ATTACHED_CLIENTS.has(queryClient)) return () => {}
-  ATTACHED_CLIENTS.add(queryClient)
+  if (ATTACHED_STATES.has(queryClient)) return () => {}
 
   const channel =
     typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(CHANNEL_NAME) : null
+  const state: AttachmentState = {
+    channel,
+    remoteSyncDepth: 0,
+    pendingInvalidations: new Set(),
+    flushScheduled: false,
+  }
+  ATTACHED_STATES.set(queryClient, state)
 
   if (channel) {
     channel.onmessage = (event: MessageEvent<SyncMessage>) => {
       const msg = event.data
       if (!msg || typeof msg.corpusId !== 'string') return
-      if (msg.type === 'delete-corpus') {
-        for (const root of PERSISTABLE_ROOTS) {
-          queryClient.removeQueries({ queryKey: [root, msg.corpusId] })
+      state.remoteSyncDepth += 1
+      try {
+        if (msg.type === 'delete-corpus') {
+          for (const root of PERSISTABLE_ROOTS) {
+            queryClient.removeQueries({ queryKey: [root, msg.corpusId] })
+          }
+          void queryClient.invalidateQueries({ queryKey: ['bootstrap'] })
+        } else if (msg.type === 'invalidate-corpus') {
+          for (const root of PERSISTABLE_ROOTS) {
+            void queryClient.invalidateQueries({ queryKey: [root, msg.corpusId] })
+          }
         }
-        void queryClient.invalidateQueries({ queryKey: ['bootstrap'] })
-      } else if (msg.type === 'invalidate-corpus') {
-        for (const root of PERSISTABLE_ROOTS) {
-          void queryClient.invalidateQueries({ queryKey: [root, msg.corpusId] })
-        }
+      } finally {
+        state.remoteSyncDepth -= 1
       }
     }
   }
 
   const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+    // Ignore `event.type === 'removed'`: routine TanStack Query garbage collection removes
+    // inactive entries after `gcTime`, which must NEVER wipe IndexedDB or evict sibling tabs.
+    if (event.type !== 'updated') return
     const query = event.query
     if (!query || !isPersistableQueryKey(query.queryKey)) return
     const corpusId = query.queryKey[1]
-    if (event.type === 'updated') {
-      if (event.action.type === 'success' && query.state.data !== undefined) {
-        void writeEntry({
-          keyHash: stableKeyHash(query.queryKey),
-          queryKey: [...query.queryKey],
-          corpusId,
-          updatedAt: query.state.dataUpdatedAt || Date.now(),
-          data: query.state.data,
-        })
-      } else if (event.action.type === 'invalidate') {
-        void clearIdbEntriesForCorpus(corpusId)
-        try {
-          channel?.postMessage({ type: 'invalidate-corpus', corpusId } satisfies SyncMessage)
-        } catch {
-          // Ignore closed channel
-        }
-      }
-    } else if (event.type === 'removed') {
+    if (event.action.type === 'success' && query.state.data !== undefined) {
+      void writeEntry({
+        keyHash: stableKeyHash(query.queryKey),
+        queryKey: [...query.queryKey],
+        corpusId,
+        updatedAt: query.state.dataUpdatedAt || Date.now(),
+        data: query.state.data,
+      })
+    } else if (event.action.type === 'invalidate') {
+      // Suppress re-clearing & re-broadcasting while applying an inbound BroadcastChannel sync
+      // so cross-tab invalidation executes exactly once with zero echo storm.
+      if (state.remoteSyncDepth > 0) return
       void clearIdbEntriesForCorpus(corpusId)
-      try {
-        channel?.postMessage({ type: 'delete-corpus', corpusId } satisfies SyncMessage)
-      } catch {
-        // Ignore closed channel
+      if (channel) {
+        state.pendingInvalidations.add(corpusId)
+        if (!state.flushScheduled) {
+          state.flushScheduled = true
+          queueMicrotask(() => {
+            state.flushScheduled = false
+            const corpora = Array.from(state.pendingInvalidations)
+            state.pendingInvalidations.clear()
+            for (const cid of corpora) {
+              try {
+                channel.postMessage({
+                  type: 'invalidate-corpus',
+                  corpusId: cid,
+                } satisfies SyncMessage)
+              } catch {
+                // Ignore closed channel
+              }
+            }
+          })
+        }
       }
     }
   })
@@ -301,6 +355,6 @@ export function attachIdbQueryCachePersistence(queryClient: QueryClient): () => 
   return () => {
     unsubscribe()
     channel?.close()
-    ATTACHED_CLIENTS.delete(queryClient)
+    ATTACHED_STATES.delete(queryClient)
   }
 }

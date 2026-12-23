@@ -46,13 +46,16 @@ function getColumnarWorker(): Worker | null {
       if (msg.ok) pending.resolve(msg)
       else pending.reject(new Error(msg.error))
     }
-    worker.onerror = () => {
+    const resetOnCrash = () => {
       for (const [, pending] of pendingCalls) {
         pending.reject(new Error('Columnar worker crashed'))
       }
       pendingCalls.clear()
+      inflightLoads.clear()
       workerInstance = null
     }
+    worker.onerror = resetOnCrash
+    worker.onmessageerror = resetOnCrash
     workerInstance = worker
     return worker
   } catch {
