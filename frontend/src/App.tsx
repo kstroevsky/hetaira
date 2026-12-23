@@ -10,6 +10,7 @@ import {
   fetchCorpora,
   fetchCorpusSnapshots,
   fetchMicroscope,
+  runBaseAnalysis,
   fetchScopedMicroscope,
   fetchScopedSource,
   fetchWorkspace,
@@ -395,6 +396,9 @@ function AppWorkspace() {
   )
 
   const [searchActive, setSearchActive] = useState(false)
+  const [searchByMeaning, setSearchByMeaning] = useState(false)
+  // On a narrow screen «Корпусы» shows one column at a time.
+  const [corpusPart, setCorpusPart] = useState<'list' | 'main' | 'side'>('list')
   const [searchLoading, setSearchLoading] = useState(false)
   const [searchLoadingMore, setSearchLoadingMore] = useState(false)
   const [searchResponse, setSearchResponse] = useState<ArchiveSearchResponse | null>(null)
@@ -575,6 +579,24 @@ function AppWorkspace() {
     },
     [queryClient],
   )
+
+  const sourceKey = activeSourceLink
+    ? `${activeSourceLink.snapshotId}:${activeSourceLink.messageId}:${activeSourceLink.revisionId ?? ''}`
+    : ''
+  const [shownSourceKey, setShownSourceKey] = useState('')
+  if (sourceKey !== shownSourceKey) {
+    setShownSourceKey(sourceKey)
+    if (sourceKey) setCorpusPart('main')
+  }
+
+  const analyzeMutation = useMutation({
+    mutationFn: (target: { corpusId: string; snapshotId: string }) =>
+      runBaseAnalysis(target.corpusId, target.snapshotId),
+    onSuccess: async () => {
+      // Every screen reads what this run adds.
+      await queryClient.invalidateQueries()
+    },
+  })
 
   const importMutation = useMutation({
     mutationFn: ({
@@ -760,6 +782,7 @@ function AppWorkspace() {
           setSearchPageCount(0)
           setActiveSearchRefId(null)
           setSearchActive(true)
+          setSearchByMeaning(false)
           setActiveNav('Корпусы')
           setExpiredRefNotice('Сохранённая страница поиска устарела — выполните поиск повторно.')
           setSelectedLens('')
@@ -835,6 +858,7 @@ function AppWorkspace() {
         setExpiredRefNotice(null)
         setActiveSearchRefId(record.refId)
         setSearchActive(true)
+        setSearchByMeaning(false)
         setActiveNav('Корпусы')
         setActiveSourceLink(deepLink)
         // Never inherit an unrelated search hit's revision when a deep link omits revisionId.
@@ -1018,6 +1042,7 @@ function AppWorkspace() {
       setOriginScope(null)
       setActiveNav('Корпусы')
       setSearchActive(true)
+      setSearchByMeaning(false)
       setSearchError(null)
       setExpiredRefNotice(null)
       setRestartRequiredMessage(null)
@@ -1628,6 +1653,7 @@ function AppWorkspace() {
               if (next) {
                 setActiveNav('Корпусы')
                 setSearchActive(true)
+                setSearchByMeaning(false)
               }
               return next
             })
@@ -2103,147 +2129,181 @@ function AppWorkspace() {
         ) : activeNav === 'Эксперименты' ? (
           <ExperimentalDynamicsWorkbench corpusId={corpus.id} />
         ) : (
-          <main className={searchFills ? 'workspace-grid search-fills' : 'workspace-grid'}>
-            {searchActive ? (
-              <ArchiveSearchPanel
-                key={corpus.id}
-                corpusId={corpus.id}
-                snapshotId={searchSnapshotId}
-                activeWorkspaceSnapshotId={activeSnapshotId}
-                facets={facetsQuery.data}
-                facetsLoading={facetsQuery.isLoading}
-                messages={
-                  messages.length === workspaceQuery.data.overview.message_count
-                    ? messages
-                    : undefined
-                }
-                committedQuery={committedQuery}
-                filtersOpen={filtersOpen}
-                filters={filters}
-                onFiltersChange={setFilters}
-                onModeChange={(mode) => {
-                  setFilters({ ...filters, mode })
-                  if (committedQuery.trim() && searchResponse) {
-                    // Repeat the shown search; text and filters not applied yet stay drafts.
+          <main className="cs-page" data-part={corpusPart}>
+            {searchFills ? null : (
+              <div className="cs-parts" role="group" aria-label="Части экрана">
+                {(
+                  [
+                    ['list', searchActive ? 'Результаты' : 'Лента'],
+                    [
+                      'main',
+                      activeSourceLink
+                        ? 'Источник'
+                        : `Разбор${microscope ? ` № ${microscope.message.external_id}` : ''}`,
+                    ],
+                    ['side', activeSourceLink ? 'Разбор' : 'Цепочка'],
+                  ] as const
+                ).map(([part, label]) => (
+                  <button
+                    key={part}
+                    type="button"
+                    aria-pressed={corpusPart === part}
+                    onClick={() => setCorpusPart(part)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className={searchFills ? 'cs-cols fills' : 'cs-cols'}>
+              {searchActive ? (
+                <ArchiveSearchPanel
+                  key={corpus.id}
+                  corpusId={corpus.id}
+                  snapshotId={searchSnapshotId}
+                  activeWorkspaceSnapshotId={activeSnapshotId}
+                  facets={facetsQuery.data}
+                  facetsLoading={facetsQuery.isLoading}
+                  messages={
+                    messages.length === workspaceQuery.data.overview.message_count
+                      ? messages
+                      : undefined
+                  }
+                  committedQuery={committedQuery}
+                  filtersOpen={filtersOpen}
+                  filters={filters}
+                  onFiltersChange={setFilters}
+                  onModeChange={(mode) => {
+                    setFilters({ ...filters, mode })
+                    if (committedQuery.trim() && searchResponse) {
+                      // Repeat the shown search; text and filters not applied yet stay drafts.
+                      void executeArchiveSearch({
+                        queryText: committedQuery,
+                        filterDraft: { ...committedFilters, mode },
+                        pinnedSnapshotId: searchSnapshotId || activeSnapshotId,
+                      })
+                    }
+                  }}
+                  onClearQuery={() => {
+                    setQuery('')
                     void executeArchiveSearch({
-                      queryText: committedQuery,
-                      filterDraft: { ...committedFilters, mode },
+                      queryText: '',
+                      filterDraft: committedFilters,
                       pinnedSnapshotId: searchSnapshotId || activeSnapshotId,
                     })
+                    document.getElementById('archive-search-input')?.focus()
+                  }}
+                  startByMeaning={searchByMeaning}
+                  onShowAllResults={
+                    searchFills
+                      ? undefined
+                      : () => {
+                          setActiveSourceLink(null)
+                          writeSourceDeepLinkToHistory(null, true)
+                          updateSelection('', '')
+                        }
                   }
-                }}
-                onClearQuery={() => {
-                  setQuery('')
-                  void executeArchiveSearch({
-                    queryText: '',
-                    filterDraft: committedFilters,
-                    pinnedSnapshotId: searchSnapshotId || activeSnapshotId,
-                  })
-                  document.getElementById('archive-search-input')?.focus()
-                }}
-                onShowAllResults={
-                  searchFills
-                    ? undefined
-                    : () => {
-                        setActiveSourceLink(null)
-                        writeSourceDeepLinkToHistory(null, true)
-                        updateSelection('', '')
-                      }
-                }
-                onApplyFilters={() => {
-                  // Stay pinned to the resolved search snapshot matching the displayed facets.
-                  void executeArchiveSearch({
-                    queryText: query,
-                    filterDraft: filters,
-                    pinnedSnapshotId: searchSnapshotId || activeSnapshotId,
-                  })
-                }}
-                onResetFilters={() => {
-                  setFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
-                  if (query.trim()) {
+                  onApplyFilters={() => {
+                    // Stay pinned to the resolved search snapshot matching the displayed facets.
                     void executeArchiveSearch({
                       queryText: query,
-                      filterDraft: DEFAULT_ARCHIVE_SEARCH_FILTERS,
+                      filterDraft: filters,
                       pinnedSnapshotId: searchSnapshotId || activeSnapshotId,
                     })
-                  }
-                }}
-                onSwitchToLatestSnapshot={() => {
-                  // Only update committedSnapshotId after executeArchiveSearch succeeds & is available.
-                  void executeArchiveSearch({
-                    queryText: query || committedQuery,
-                    filterDraft: filters,
-                    pinnedSnapshotId: activeSnapshotId,
-                    preserveOnUnavailable: true,
-                  })
-                }}
-                response={searchResponse}
-                hits={searchHits}
-                pageCount={searchPageCount}
-                selectedMessageId={selectedMessageId}
-                selectedRevisionId={selectedRevisionId}
-                loading={searchLoading}
-                loadingMore={searchLoadingMore}
-                error={searchError}
-                expiredRefNotice={expiredRefNotice}
-                restartRequiredMessage={restartRequiredMessage}
-                onRestartSearch={() => {
-                  void executeArchiveSearch({
-                    queryText: query || committedQuery,
-                    filterDraft: filters,
-                    pinnedSnapshotId: searchSnapshotId || activeSnapshotId,
-                  })
-                }}
-                onLoadMore={() => {
-                  if (!searchResponse?.next_cursor) return
-                  // Always paginate using committed query, filters, and snapshot — never unsubmitted drafts.
-                  void executeArchiveSearch({
-                    queryText: committedQuery,
-                    filterDraft: committedFilters,
-                    cursor: searchResponse.next_cursor,
-                    pinnedSnapshotId: committedSnapshotId || searchResponse.snapshot_id,
-                    append: true,
-                    existingRefId: activeSearchRefId,
-                  })
-                }}
-                onSelectHit={handleSelectSearchHit}
-                onPinEvidence={handlePinEvidence}
-                onCloseSearch={() => {
-                  searchAbortRef.current?.abort()
-                  searchAbortRef.current = null
-                  searchRequestSeqRef.current += 1
-                  searchHitsRef.current = []
-                  searchPageCountRef.current = 0
-                  setSearchLoading(false)
-                  setSearchLoadingMore(false)
-                  setSearchActive(false)
-                  setFiltersOpen(false)
-                  setCommittedSnapshotId('')
-                  setSearchResponse(null)
-                  setSearchHits([])
-                  setSearchPageCount(0)
-                  setActiveSearchRefId(null)
-                }}
-              />
-            ) : (
-              <MessageTimeline
-                messages={messages}
-                selectedId={effectiveMessageId}
-                corpusName={corpus.name}
-                sourceType={corpus.source_type}
-                totalMessageCount={workspaceQuery.data.overview.message_count}
-                onSelect={(id) => {
-                  setActiveSourceLink(null)
-                  setCommittedSnapshotId('')
-                  setSelectedScopeSnapshotId('')
-                  writeSourceDeepLinkToHistory(null, true)
-                  updateSelection(id, '')
-                }}
-              />
-            )}
-            {searchFills ? null : (
-              <>
-                <div className="microscope-column">
+                  }}
+                  onResetFilters={() => {
+                    setFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
+                    if (query.trim()) {
+                      void executeArchiveSearch({
+                        queryText: query,
+                        filterDraft: DEFAULT_ARCHIVE_SEARCH_FILTERS,
+                        pinnedSnapshotId: searchSnapshotId || activeSnapshotId,
+                      })
+                    }
+                  }}
+                  onSwitchToLatestSnapshot={() => {
+                    // Only update committedSnapshotId after executeArchiveSearch succeeds & is available.
+                    void executeArchiveSearch({
+                      queryText: query || committedQuery,
+                      filterDraft: filters,
+                      pinnedSnapshotId: activeSnapshotId,
+                      preserveOnUnavailable: true,
+                    })
+                  }}
+                  response={searchResponse}
+                  hits={searchHits}
+                  pageCount={searchPageCount}
+                  selectedMessageId={selectedMessageId}
+                  selectedRevisionId={selectedRevisionId}
+                  loading={searchLoading}
+                  loadingMore={searchLoadingMore}
+                  error={searchError}
+                  expiredRefNotice={expiredRefNotice}
+                  restartRequiredMessage={restartRequiredMessage}
+                  onRestartSearch={() => {
+                    void executeArchiveSearch({
+                      queryText: query || committedQuery,
+                      filterDraft: filters,
+                      pinnedSnapshotId: searchSnapshotId || activeSnapshotId,
+                    })
+                  }}
+                  onLoadMore={() => {
+                    if (!searchResponse?.next_cursor) return
+                    // Always paginate using committed query, filters, and snapshot — never unsubmitted drafts.
+                    void executeArchiveSearch({
+                      queryText: committedQuery,
+                      filterDraft: committedFilters,
+                      cursor: searchResponse.next_cursor,
+                      pinnedSnapshotId: committedSnapshotId || searchResponse.snapshot_id,
+                      append: true,
+                      existingRefId: activeSearchRefId,
+                    })
+                  }}
+                  onSelectHit={handleSelectSearchHit}
+                  onPinEvidence={handlePinEvidence}
+                  onCloseSearch={() => {
+                    searchAbortRef.current?.abort()
+                    searchAbortRef.current = null
+                    searchRequestSeqRef.current += 1
+                    searchHitsRef.current = []
+                    searchPageCountRef.current = 0
+                    setSearchLoading(false)
+                    setSearchLoadingMore(false)
+                    setSearchActive(false)
+                    setSearchByMeaning(false)
+                    setCorpusPart('list')
+                    setFiltersOpen(false)
+                    setCommittedSnapshotId('')
+                    setSearchResponse(null)
+                    setSearchHits([])
+                    setSearchPageCount(0)
+                    setActiveSearchRefId(null)
+                  }}
+                />
+              ) : (
+                <MessageTimeline
+                  messages={messages}
+                  selectedId={effectiveMessageId}
+                  totalMessageCount={workspaceQuery.data.overview.message_count}
+                  onSearchByMeaning={() => {
+                    setActiveSourceLink(null)
+                    writeSourceDeepLinkToHistory(null, true)
+                    updateSelection('', '')
+                    setSearchByMeaning(true)
+                    setSearchActive(true)
+                  }}
+                  onSelect={(id) => {
+                    setCorpusPart('main')
+                    setActiveSourceLink(null)
+                    setCommittedSnapshotId('')
+                    setSelectedScopeSnapshotId('')
+                    writeSourceDeepLinkToHistory(null, true)
+                    updateSelection(id, '')
+                  }}
+                />
+              )}
+              {searchFills ? null : (
+                <div className="cs-rest">
                   {activeSourceLink ? (
                     <SourceContextReader
                       source={
@@ -2280,6 +2340,7 @@ function AppWorkspace() {
                             messages.some((msg) => msg.id === activeSourceLink.messageId),
                         )
                         setActiveSourceLink(null)
+                        setCorpusPart('list')
                         writeSourceDeepLinkToHistory(null, false)
                         if (backedByLoadedSearchHit) {
                           return
@@ -2298,56 +2359,71 @@ function AppWorkspace() {
                       returnLabel={searchActive ? 'Свернуть контекст' : 'Закрыть контекст'}
                     />
                   ) : null}
-                  {microscopeQuery.error instanceof Error ? (
-                    <div className="search-banner error revision-mismatch-banner" role="alert">
-                      {microscopeQuery.error.message}
-                    </div>
-                  ) : null}
-                  {hasHistoricalRevisionMismatch && selectedSearchHit && microscope ? (
-                    <div className="search-banner partial revision-mismatch-banner" role="alert">
-                      <strong>Историческая ревизия отличается от последнего микроскопа:</strong>{' '}
-                      выбранный результат закреплён за ревизией{' '}
-                      <code>{selectedRevisionId.slice(0, 8)}</code> («{selectedSearchHit.text}»), а
-                      микроскоп показывает более новую ревизию{' '}
-                      <code>{microscope.revision_id.slice(0, 8)}</code>.
-                    </div>
-                  ) : null}
-                  {scopedMicroscopeLoading ? (
-                    <div className="search-banner info revision-mismatch-banner" role="status">
-                      Загружаем микроскоп закреплённого снимка…
-                    </div>
-                  ) : microscope ? (
-                    <AnalysisMicroscope
+                  <div className="cs-group">
+                    {microscopeQuery.error instanceof Error ? (
+                      <div className="search-banner error" role="alert">
+                        {microscopeQuery.error.message}
+                      </div>
+                    ) : null}
+                    {hasHistoricalRevisionMismatch && selectedSearchHit && microscope ? (
+                      <div className="search-banner partial" role="alert">
+                        <strong>Историческая ревизия отличается от последнего разбора:</strong>{' '}
+                        выбранный результат закреплён за ревизией{' '}
+                        <code>{selectedRevisionId.slice(0, 8)}</code> («{selectedSearchHit.text}»), а
+                        разбор показывает более новую ревизию{' '}
+                        <code>{microscope.revision_id.slice(0, 8)}</code>.
+                      </div>
+                    ) : null}
+                    {scopedMicroscopeLoading ? (
+                      <div className="search-banner info" role="status">
+                        Загружаем разбор закреплённого снимка…
+                      </div>
+                    ) : microscope ? (
+                      <AnalysisMicroscope
+                        microscope={microscope}
+                        onShowContext={
+                          activeSourceLink
+                            ? undefined
+                            : () => {
+                                if (!effectiveMessageId || !activeSnapshotId) return
+                                openScopedSourceLink(
+                                  {
+                                    corpusId: corpus.id,
+                                    snapshotId: scopedMicroscopeSnapshotId || activeSnapshotId,
+                                    messageId: effectiveMessageId,
+                                    revisionId:
+                                      selectedRevisionId ||
+                                      (microscope.message.id === effectiveMessageId
+                                        ? microscope.revision_id
+                                        : undefined),
+                                  },
+                                  false,
+                                )
+                              }
+                        }
+                        onAnalyze={
+                          !isScopedMicroscope && activeSnapshotId
+                            ? () =>
+                                analyzeMutation.mutate({
+                                  corpusId: corpus.id,
+                                  snapshotId: activeSnapshotId,
+                                })
+                            : undefined
+                        }
+                        analyzing={analyzeMutation.isPending}
+                        analyzeError={analyzeMutation.error}
+                      />
+                    ) : null}
+                  </div>
+                  {microscope ? (
+                    <EvidenceChain
                       microscope={microscope}
-                      onShowContext={() => {
-                        if (!effectiveMessageId || !activeSnapshotId) return
-                        openScopedSourceLink(
-                          {
-                            corpusId: corpus.id,
-                            snapshotId: scopedMicroscopeSnapshotId || activeSnapshotId,
-                            messageId: effectiveMessageId,
-                            revisionId:
-                              selectedRevisionId ||
-                              (microscope.message.id === effectiveMessageId
-                                ? microscope.revision_id
-                                : undefined),
-                          },
-                          false,
-                        )
-                      }}
+                      onOpenGuide={() => handleOpenGuide('chain')}
                     />
                   ) : null}
                 </div>
-                {microscope ? (
-                  <EvidenceChain
-                    microscope={microscope}
-                    onOpenGuide={() => handleOpenGuide('chain')}
-                  />
-                ) : (
-                  <aside className="evidence-pane" aria-label="Цепочка доказательств" />
-                )}
-              </>
-            )}
+              )}
+            </div>
           </main>
         )}
         <EvidenceBasketTray

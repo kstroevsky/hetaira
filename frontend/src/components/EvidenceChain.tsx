@@ -1,147 +1,192 @@
 import { ArrowRight } from 'lucide-react'
-import { useState } from 'react'
+import type { ReactNode } from 'react'
 
 import type { EvidenceStage, Microscope } from '../api/types'
 import { MethodTip } from './MethodTip'
+import { countRu, shareRu } from './ui/formatRu'
+import { Fold } from './ui/MethodFrame'
+import { observationOrder, observationRu } from './ui/observationLabels'
 
 type EvidenceChainProps = {
   microscope: Microscope
   onOpenGuide?: () => void
 }
 
-function itemText(stage: EvidenceStage, item: Record<string, unknown>): string {
-  if (stage.level === 'L0') {
-    return `Реплика № ${String(item.external_id)} · ${String(item.text_hash).slice(0, 10)}…`
-  }
-  if (stage.level === 'L1') {
-    const value = item.value as Record<string, unknown> | undefined
-    return String(value?.label ?? value?.text ?? item.kind ?? 'Наблюдение')
-  }
-  if (stage.level === 'L2') {
-    return `${String(item.definition_id)} · n=${String(item.sample_size ?? '—')}`
-  }
-  return String(item.claim ?? 'Интерпретация не сформирована')
+type Item = Record<string, unknown>
+
+const MISSING: Record<string, [title: string, note: string]> = {
+  L0: ['Источник', 'Реплика не найдена'],
+  L1: ['Наблюдения: 0', 'Появятся после базового разбора'],
+  L2: ['Измерения: 0', 'Нужны наблюдения'],
+  L3: ['Интерпретации: 0', 'Нужны измерения'],
 }
 
-function itemKey(stage: EvidenceStage, item: Record<string, unknown>): string {
-  const value = item.value as Record<string, unknown> | undefined
+const SHARE = 'participation-share'
+
+/** Shares by participant, when that is what the measurement holds. */
+function sharesOf(item: Item): Record<string, number> | null {
+  return String(item.definition_id).startsWith(SHARE) &&
+    item.estimate !== null &&
+    typeof item.estimate === 'object'
+    ? (item.estimate as Record<string, number>)
+    : null
+}
+
+function Observed({ items }: { items: Item[] }) {
+  const counts = new Map<string, number>()
+  for (const item of items) {
+    const kind = String(item.kind ?? 'Наблюдение')
+    counts.set(kind, (counts.get(kind) ?? 0) + 1)
+  }
+  const place = ([kind]: [string, number]) => Math.min(observationOrder(kind), counts.size + 99)
+  const groups = [...counts].sort((a, b) => place(a) - place(b))
+  const line = ([kind, count]: [string, number]) => (
+    <p key={kind}>{`${observationRu(kind)}: ${count}`}</p>
+  )
+  return (
+    <>
+      {groups.slice(0, 3).map(line)}
+      {groups.length > 3 ? (
+        <Fold title={`Показать ещё ${countRu(groups.length - 3, 'вид', 'вида', 'видов')}`}>
+          {groups.slice(3).map(line)}
+        </Fold>
+      ) : null}
+    </>
+  )
+}
+
+function Measured({ item, microscope }: { item: Item; microscope: Microscope }) {
+  const total = Number(item.sample_size)
+  const share = sharesOf(item)?.[microscope.message.sender_id ?? '']
+  return (
+    <>
+      {share !== undefined && total ? (
+        <p>
+          {microscope.message.sender_name}: {Math.round(share * total)} из{' '}
+          {countRu(total, 'реплики', 'реплик', 'реплик')} с установленным автором, {shareRu(share)}
+        </p>
+      ) : total ? (
+        <p>По {countRu(total, 'реплике', 'репликам', 'репликам')}</p>
+      ) : null}
+      <code>{String(item.definition_id)}</code>
+    </>
+  )
+}
+
+function stageContent(stage: EvidenceStage, microscope: Microscope): [title: string, body: ReactNode] {
+  const { items } = stage
+  if (stage.level === 'L0') {
+    return [
+      'Источник',
+      items.map((item, index) => (
+        <div key={index}>
+          <p>Реплика № {String(item.external_id)}</p>
+          <code>{String(item.text_hash).slice(0, 12)}…</code>
+        </div>
+      )),
+    ]
+  }
+  if (stage.level === 'L1') return [`Наблюдения: ${items.length}`, <Observed key="l1" items={items} />]
+  if (stage.level === 'L2') {
+    return [
+      items.length === 1 && String(items[0].definition_id).startsWith(SHARE)
+        ? 'Измерение: доля участия'
+        : `Измерения: ${items.length}`,
+      items.map((item, index) => <Measured key={index} item={item} microscope={microscope} />),
+    ]
+  }
+  // The finding names one leader even when several people wrote equally much.
+  const shares = microscope.evidence_chain
+    .flatMap((other) => (other.level === 'L2' ? other.items : []))
+    .map(sharesOf)
+    .find(Boolean)
+  const values = Object.values(shares ?? {})
+  const leaders = values.filter((value) => value === Math.max(...values)).length
   return [
-    stage.level,
-    item.message_id,
-    item.external_id,
-    item.definition_id,
-    item.claim,
-    item.kind,
-    value?.label,
-    value?.text,
+    items.length === 1 ? 'Интерпретация' : `Интерпретации: ${items.length}`,
+    <>
+      {items.map((item, index) => (
+        <div key={index}>
+          <p>{String(item.claim ?? 'Интерпретация не сформирована')}</p>
+          {item.warning ? <p>{String(item.warning)}</p> : null}
+        </div>
+      ))}
+      {leaders > 1 ? (
+        <p>
+          Это ничья: наибольшая доля одинакова у{' '}
+          {countRu(leaders, 'участника', 'участников', 'участников')}.
+        </p>
+      ) : null}
+      <p>Предварительно.</p>
+    </>,
   ]
-    .filter(Boolean)
-    .join(':')
 }
 
 export function EvidenceChain({ microscope, onOpenGuide }: EvidenceChainProps) {
-  const [expandedLevels, setExpandedLevels] = useState<Set<string>>(() => new Set())
-  const toggleLevel = (lvl: string) => {
-    setExpandedLevels((prev) => {
-      const next = new Set(prev)
-      if (next.has(lvl)) next.delete(lvl)
-      else next.add(lvl)
-      return next
-    })
-  }
-
   return (
-    <aside className="evidence-pane hx-evidence-editorial" aria-label="Цепочка доказательств">
-      <div className="pane-heading hx-evidence-head">
-        <h2 className="method-heading">
-          Цепочка доказательств <MethodTip tip="evidenceChain" />
+    <section className="cs-col" aria-label="Цепочка доказательств">
+      <header className="cs-head">
+        <h2>
+          От реплики к выводу <MethodTip tip="evidenceChain" />
         </h2>
-      </div>
-      <ol className="hx-chain-rail">
-        {microscope.evidence_chain.map((stage, index) => {
-          const isOpen = expandedLevels.has(stage.level)
-          const visibleItems = isOpen ? stage.items : stage.items.slice(0, 3)
+      </header>
+      <ol className="cs-chain">
+        {['L0', 'L1', 'L2', 'L3'].map((level) => {
+          const stage = microscope.evidence_chain.find((item) => item.level === level)
+          const known = stage && stage.items.length > 0
+          const [title, body] = known
+            ? stageContent(stage, microscope)
+            : [MISSING[level][0], <p key="missing">{MISSING[level][1]}</p>]
           return (
-            <li className={`hx-chain-step lv-${index}`} key={stage.level}>
-              <span className={`hx-lv-badge lv-${index}`}>{stage.level}</span>
-              <div className="hx-chain-body">
-                <div className="hx-chain-title">
-                  <strong>{stage.title}</strong>
-                  {stage.items.length > 1 ? <span>{stage.items.length}</span> : null}
-                </div>
-                {/* Two observations may share a kind and a label, so the place in the list tells them apart */}
-                {visibleItems.map((item, place) => (
-                  <p className="hx-chain-item" key={`${itemKey(stage, item)}:${place}`}>
-                    {itemText(stage, item)}
-                  </p>
-                ))}
-                {stage.items.length > 3 ? (
-                  <button
-                    type="button"
-                    className="hx-chain-more"
-                    onClick={() => toggleLevel(stage.level)}
-                  >
-                    {isOpen ? 'Свернуть' : `Показать ещё ${stage.items.length - 3}`}
-                  </button>
-                ) : null}
+            <li key={level} className={known ? level.toLowerCase() : 'missing'}>
+              <span className="cs-level">{level}</span>
+              <div>
+                <b>{title}</b>
+                {body}
               </div>
             </li>
           )
         })}
       </ol>
-
       {onOpenGuide ? (
-        <button type="button" className="hx-kit-link" onClick={onOpenGuide}>
-          <ArrowRight aria-hidden="true" size={14} /> Как читать цепочку
+        <button type="button" className="ov-link" onClick={onOpenGuide}>
+          <ArrowRight aria-hidden="true" size={15} />
+          Как читать цепочку
         </button>
       ) : null}
-
-      <CaseList
-        title={`Похожие случаи: ${microscope.supporting_cases.length}`}
-        items={microscope.supporting_cases}
-        tone="support"
-      />
-      <CaseList
-        title={`Трудные контрпримеры: ${microscope.counterexamples.length}`}
-        items={microscope.counterexamples}
-        tone="counter"
-      />
-      <p className="hx-cap" style={{ marginTop: '8px' }}>
-        Цепочка L0 → L3 неизменяема (append-only). Вывод нельзя оторвать от исходной ревизии.
-      </p>
-    </aside>
+      <div className="cs-cases">
+        <Cases
+          title="Похожие случаи"
+          items={microscope.supporting_cases}
+          empty="Других реплик с такими же метками нет."
+        />
+        <Cases
+          title="Трудные контрпримеры"
+          items={microscope.counterexamples}
+          empty="Для этой задачи их ещё не размечали. Без них нельзя судить, где правило ошибается."
+        />
+      </div>
+    </section>
   )
 }
 
-function CaseList({
-  title,
-  items,
-  tone,
-}: {
-  title: string
-  items: Array<Record<string, unknown>>
-  tone: 'support' | 'counter'
-}) {
+function Cases({ title, items, empty }: { title: string; items: Item[]; empty: string }) {
   return (
-    <section className={`hx-case-section ${tone}`}>
-      <div className="hx-case-head">
-        <strong>{title}</strong>
-      </div>
+    <section>
+      <h3>
+        {title}: {items.length}
+      </h3>
       {items.length ? (
-        <div className="hx-case-items">
-          {items.slice(0, 5).map((item) => (
-            <div className="hx-case-row" key={String(item.annotation_id ?? item.text)}>
-              <span className="hx-case-text">{String(item.text ?? '').slice(0, 74)}</span>
-              <span className="hx-case-score">{Number(item.confidence ?? 0).toFixed(2)}</span>
-            </div>
+        <ul>
+          {items.slice(0, 5).map((item, index) => (
+            <li key={String(item.annotation_id ?? index)}>
+              <span title={String(item.text ?? '')}>{String(item.text ?? '')}</span>
+              <small>{Number(item.confidence ?? 0).toFixed(2).replace('.', ',')}</small>
+            </li>
           ))}
-        </div>
+        </ul>
       ) : (
-        <p className="hx-case-empty">
-          {tone === 'counter'
-            ? 'Для этой задачи нет размеченных сложных отрицательных примеров.'
-            : 'Нет доступных подтверждающих случаев.'}
-        </p>
+        <p className="ov-note">{empty}</p>
       )}
     </section>
   )

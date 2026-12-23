@@ -1,10 +1,11 @@
+import '@testing-library/jest-dom/vitest'
 import { render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 
 import type { Microscope } from '../api/types'
 import { EvidenceChain } from './EvidenceChain'
 
-it('keeps observations that share a kind and a label apart', () => {
+it('counts observations that share a kind and a label separately', () => {
   const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
   const item = { kind: 'dialogue_act', value: { label: 'ASSERTION' } }
   const microscope: Microscope = {
@@ -20,7 +21,8 @@ it('keeps observations that share a kind and a label apart', () => {
     counterexamples: [],
   }
   render(<EvidenceChain microscope={microscope} />)
-  expect(screen.getAllByText('ASSERTION')).toHaveLength(2)
+  expect(screen.getByText('Наблюдения: 2')).toBeInTheDocument()
+  expect(screen.getByText('Речевые акты: 2')).toBeInTheDocument()
   expect(errors).not.toHaveBeenCalled()
   errors.mockRestore()
 })

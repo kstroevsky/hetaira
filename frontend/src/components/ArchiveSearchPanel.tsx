@@ -57,6 +57,8 @@ type ArchiveSearchPanelProps = {
   onCloseSearch: () => void
   /** Set while a found message is open beside the list. */
   onShowAllResults?: () => void
+  /** Open on search by meaning. */
+  startByMeaning?: boolean
 }
 
 type SearchWay = ArchiveSearchMode | 'meaning'
@@ -144,6 +146,7 @@ export function ArchiveSearchPanel({
   onPinEvidence,
   onCloseSearch,
   onShowAllResults,
+  startByMeaning = false,
 }: ArchiveSearchPanelProps) {
   const hasInvertedDates = Boolean(
     filters.dateFrom && filters.dateToExclusive && filters.dateFrom >= filters.dateToExclusive,
@@ -160,7 +163,7 @@ export function ArchiveSearchPanel({
       response?.effective_mode === 'substring_fallback',
   )
 
-  const [meaningOpen, setMeaningOpen] = useState(false)
+  const [meaningOpen, setMeaningOpen] = useState(startByMeaning)
   const [meaningQuery, setMeaningQuery] = useState('')
   const meaningInputRef = useRef<HTMLInputElement | null>(null)
   const meaningSearch = useMutation({

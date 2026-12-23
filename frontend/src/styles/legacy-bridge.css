@@ -36,10 +36,6 @@
 .unresolved-reviewer-card,
 .thread-suggestions-card,
 .reference-panel,
-.microscope-pane,
-.evidence-pane,
-.message-timeline,
-.source-context-reader,
 .empty-workspace-card {
   background: var(--surface) !important;
   color: var(--ink) !important;
@@ -88,10 +84,7 @@
 }
 
 /* Editorial typography for quotes & message bodies (Literata = participant voice) */
-.source-text p,
-.timeline-text,
 .message-body p,
-.source-turn-text,
 .unresolved-sample-body > span:last-child,
 .shared-evidence-excerpt,
 .quote-excerpt {
@@ -210,7 +203,6 @@ dialog.composer-dialog,
 /* Dark theme overrides for legacy hardcoded light utility cards */
 :root[data-theme='dark'] .source-block,
 :root[data-theme='dark'] .annotation-group,
-:root[data-theme='dark'] .evidence-stage,
 :root[data-theme='dark'] .kpi-card,
 :root[data-theme='dark'] .metric-card,
 :root[data-theme='dark'] .stat-card,
@@ -220,8 +212,6 @@ dialog.composer-dialog,
 :root[data-theme='dark'] .lead-card,
 :root[data-theme='dark'] .thread-suggestion-item,
 :root[data-theme='dark'] .unresolved-sample-item,
-:root[data-theme='dark'] .message-row.selected,
-:root[data-theme='dark'] .source-turn.anchor,
 :root[data-theme='dark'] .metric-tip-popover,
 :root[data-theme='dark'] .annotation-desk,
 :root[data-theme='dark'] .capability-card,
@@ -238,7 +228,6 @@ dialog.composer-dialog,
   color: var(--warn) !important;
 }
 
-:root[data-theme='dark'] .message-row:hover,
 :root[data-theme='dark'] .list-item:hover,
 :root[data-theme='dark'] .people-list button:hover,
 :root[data-theme='dark'] .atlas-list button:hover,
@@ -246,23 +235,14 @@ dialog.composer-dialog,
   background: var(--hover) !important;
 }
 
-:root[data-theme='dark'] .message-row.selected,
-:root[data-theme='dark'] .source-turn.anchor {
-  background: var(--wash) !important;
-  border-color: var(--accent) !important;
-}
-
-:root[data-theme='dark'] mark,
-:root[data-theme='dark'] .highlight {
+:root[data-theme='dark'] mark:not(.cs-mark) {
   background: var(--hit) !important;
   color: var(--ink) !important;
 }
 
 :root[data-theme='dark'] .atlas-pill,
 :root[data-theme='dark'] .run-metric-pill,
-:root[data-theme='dark'] .revision-chip,
-:root[data-theme='dark'] .exact-chip,
-:root[data-theme='dark'] .identity-chip {
+:root[data-theme='dark'] .revision-chip {
   background: var(--sunk-2) !important;
   color: var(--ink-2) !important;
   border-color: var(--line-2) !important;

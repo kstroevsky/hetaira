@@ -572,6 +572,14 @@ export async function fetchScopedMicroscope(
   return response.json() as Promise<Microscope>
 }
 
+/** The rule-based reading of every message: acts, propositions, stances, participation. */
+export function runBaseAnalysis(corpusId: string, snapshotId: string): Promise<Run> {
+  return request(`/api/corpora/${encodeURIComponent(corpusId)}/analyze`, {
+    method: 'POST',
+    body: JSON.stringify({ snapshot_id: snapshotId || null }),
+  })
+}
+
 export function fetchMicroscope(messageId: string): Promise<Microscope> {
   return request(`/api/messages/${messageId}/microscope`)
 }

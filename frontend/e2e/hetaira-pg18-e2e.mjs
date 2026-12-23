@@ -229,7 +229,7 @@ async function run() {
 
     // Pin anchor turn into the Evidence Basket directly from Scoped Source Context Reader
     await page
-      .locator('.source-turn-row.anchor')
+      .locator('.cs-anchor')
       .getByRole('button', { name: /В доказательства/i })
       .click()
     await page.getByRole('button', { name: /Корзина доказательств \(1\)/i }).waitFor({ state: 'visible' })

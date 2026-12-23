@@ -1,7 +1,4 @@
 /* Archive search: results fill the page, or sit beside the message opened from them */
-.workspace-grid.search-fills {
-  grid-template-columns: minmax(0, 1fr);
-}
 .vw-page.sr-page {
   grid-template-columns: minmax(0, 1fr);
   container: search / inline-size;
@@ -404,31 +401,6 @@
   }
 }
 /* Beside an opened message the list is what matters, not the overview of the archive */
-.workspace-grid:not(.search-fills) .sr-ribbon-block {
+.cs-cols:not(.fills) .sr-ribbon-block {
   display: none;
-}
-.workspace-grid:not(.search-fills) > .sr-page {
-  border-right: 1px solid var(--line);
-}
-/* Without room for columns the opened message takes the screen; the way back stays on top */
-@media (max-width: 900px) {
-  .workspace-grid:not(.search-fills):has(> .sr-page) {
-    grid-template-columns: minmax(0, 1fr);
-    grid-auto-rows: max-content;
-    overflow-y: auto;
-  }
-  .workspace-grid:not(.search-fills) > .sr-page {
-    min-height: 0;
-    border-right: 0;
-  }
-  .workspace-grid:not(.search-fills) > .sr-page > .vw-main {
-    padding-block: 16px;
-  }
-  .workspace-grid:not(.search-fills) > .sr-page > .vw-main > :not(.sr-head) {
-    display: none;
-  }
-  .workspace-grid > .sr-page ~ .microscope-column {
-    height: auto;
-    overflow: visible;
-  }
 }

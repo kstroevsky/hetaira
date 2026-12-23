@@ -390,7 +390,37 @@ describe('P0.1 server-backed archive search frontend', () => {
 
     // Clicking the late hit opens it in the microscope.
     fireEvent.click(screen.getByRole('button', { name: 'Открыть источник' }))
-    expect(await screen.findByText('ID: 204')).toBeVisible()
+    expect(await screen.findByRole('heading', { name: /Разбор реплики № 204/ })).toBeVisible()
+  })
+
+  it('answers a word search with words after a search by meaning was left open', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        const body = url.includes('/archive-search/facets')
+          ? facetsStub
+          : url.includes('/archive-search')
+            ? makeSearchResponse()
+            : url.includes('/api/workspace')
+              ? makeWorkspace()
+              : url.includes('/observatory')
+                ? observatoryStub
+                : url.includes('/api/corpora')
+                  ? [corpus1]
+                  : makeWorkspace().microscope
+        return new Response(JSON.stringify(body), { status: 200 })
+      }),
+    )
+    renderApp()
+    fireEvent.click(await screen.findByRole('button', { name: 'Корпусы' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Искать по смыслу' }))
+    expect(await screen.findByRole('button', { name: 'По смыслу' })).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обзор' }))
+    fireEvent.change(await screen.findByLabelText('Поиск по архиву'), { target: { value: 'книга' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Найти в архиве' }))
+    expect(await screen.findByRole('button', { name: 'По смыслу' })).toHaveAttribute('aria-pressed', 'false')
   })
 
   it('supports filters, date validation, and cursor paging bound to one snapshot', async () => {
@@ -1218,7 +1248,7 @@ describe('P0.1 server-backed archive search frontend', () => {
     // Historical snapshot banner and revision-mismatch alert are both visible.
     expect(await screen.findByText(/Закреплён исторический снимок snap-111/)).toBeVisible()
     expect(
-      await screen.findByText(/Историческая ревизия отличается от последнего микроскопа/),
+      await screen.findByText(/Историческая ревизия отличается от последнего разбора/),
     ).toBeVisible()
 
     // Applying a filter stays pinned on S1 rather than silently jumping to S2!
