@@ -38,6 +38,7 @@ from .evaluation import (
 )
 from .execution_provenance import ExecutionProvenanceService
 from .experimental_dynamics import ExperimentalDynamicsService
+from .facts_pack import FactsPackService
 from .identity import ParticipantIdentityService
 from .importers import ExportInput, ExportMergeError, ImportService
 from .interaction_dynamics import InteractionDynamicsService
@@ -4107,6 +4108,24 @@ def get_participant_portrait(
             include_linked_accounts=include_linked_accounts,
         )
         return serve_conditional_json(request, spec)
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/snapshots/{snapshot_id}/facts-pack")
+def get_snapshot_facts_pack(
+    corpus_id: str,
+    snapshot_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> Any:
+    try:
+        return FactsPackService(session).serve_pack(
+            request,
+            corpus_id,
+            snapshot_id=snapshot_id,
+        )
     except Exception as error:
         _handle_investigation_error(error)
         raise

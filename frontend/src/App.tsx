@@ -33,6 +33,7 @@ import {
   removeDeletedCorpusQueries,
 } from './api/queryOptions'
 import { reconcileCorpusReadEpochs } from './api/idbCache'
+import { evictFactsPackForCorpus } from './workers/columnarClient'
 import type {
   ArchiveSearchHit,
   ArchiveSearchResponse,
@@ -1958,6 +1959,7 @@ function AppWorkspace() {
           onDeleteCorpus={async (id, confirm) => {
             await deleteCorpus(id, confirm)
             removeDeletedCorpusQueries(queryClient, id)
+            void evictFactsPackForCorpus(id)
             const fallback = (resolvedCorpora ?? []).find((c) => c.id !== id)
             setRequestedCorpusId(fallback?.id ?? '')
             await Promise.all([
