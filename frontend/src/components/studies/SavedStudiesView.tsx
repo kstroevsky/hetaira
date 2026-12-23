@@ -9,6 +9,7 @@ import {
   fetchSavedInvestigations,
   refreshSavedInvestigation,
 } from '../../api/client'
+import { IMMUTABLE_SNAPSHOT_QUERY, LIVE_COORDINATION_QUERY } from '../../api/queryOptions'
 import type { InterpretationLens, MessageItem } from '../../api/types'
 import type { SourceDeepLink } from '../../sourceLinkState'
 import { GhostPreviewSvg } from '../charts/MethodChrome'
@@ -61,6 +62,7 @@ export function SavedInvestigationsView({
     queryKey: ['saved-investigations', corpusId],
     queryFn: ({ signal }) => fetchSavedInvestigations(corpusId, signal),
     enabled: Boolean(corpusId),
+    ...LIVE_COORDINATION_QUERY,
   })
   const items = useMemo(() => listQuery.data ?? [], [listQuery.data])
   const effectiveId = items.some((study) => study.id === selectedInvestigationId)
@@ -71,6 +73,11 @@ export function SavedInvestigationsView({
     queryKey: ['saved-investigation', corpusId, effectiveId],
     queryFn: ({ signal }) => fetchSavedInvestigation(corpusId, effectiveId, signal),
     enabled: Boolean(corpusId && listQuery.isSuccess && effectiveId),
+    // listQuery already returns full SavedInvestigationRead items — seed detailQuery immediately
+    // so selecting any saved study renders in 0ms without a redundant GET.
+    initialData: () => items.find((study) => study.id === effectiveId),
+    initialDataUpdatedAt: listQuery.dataUpdatedAt,
+    ...LIVE_COORDINATION_QUERY,
   })
   const study = detailQuery.data
   const scope = `${corpusId}:${study?.id ?? ''}`
@@ -81,6 +88,7 @@ export function SavedInvestigationsView({
     queryKey: ['saved-investigation-diff', corpusId, study?.id ?? ''],
     queryFn: ({ signal }) => fetchSavedInvestigationDiff(corpusId, study!.id, undefined, signal),
     enabled: checking,
+    ...LIVE_COORDINATION_QUERY,
   })
 
   const pinnedId = study?.pinned_snapshot_id ?? ''
@@ -90,6 +98,7 @@ export function SavedInvestigationsView({
     queryFn: ({ signal }: { signal: AbortSignal }) =>
       fetchGroupPortrait(corpusId, { snapshotId }, signal),
     enabled: Boolean(drifted && snapshotId),
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
   const pinnedPortrait = useQuery(portrait(pinnedId)).data
   const latestPortrait = useQuery(portrait(latestId)).data

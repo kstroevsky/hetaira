@@ -29,6 +29,7 @@ import {
 } from 'lucide-react'
 
 import { fetchRecalculationStatus } from '../api/client'
+import { LIVE_COORDINATION_QUERY } from '../api/queryOptions'
 import type { ThemeMode } from '../hooks/useTheme'
 import { HetairaLogo } from './ui/HetairaLogo'
 import { type MethodStatus, methodStatus, methodStatusTitle, PROTOCOLS } from './ui/methodStatus'
@@ -123,6 +124,7 @@ function SidebarMethods({
   const statusQuery = useQuery({
     queryKey: ['recalculation-status', corpusId, snapshotId || 'latest'],
     queryFn: ({ signal }) => fetchRecalculationStatus(corpusId, snapshotId || undefined, signal),
+    ...LIVE_COORDINATION_QUERY,
   })
   const status = statusQuery.data
   const stale = new Set(status?.stale_run_types ?? [])

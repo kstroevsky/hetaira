@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 
 import { fetchLiveClaims } from '../api/client'
+import { LIVE_COORDINATION_QUERY } from '../api/queryOptions'
 import type {
   EvidenceBasketItem,
   InterpretationLens,
@@ -55,6 +56,7 @@ export function GroupLiveFindingsStrip({
         signal,
       ),
     enabled: Boolean(corpusId),
+    ...LIVE_COORDINATION_QUERY,
   })
 
   const data = claimsQuery.data
@@ -187,6 +189,7 @@ export function PeopleInvestigationsView({
     queryKey: ['live-claims', corpusId, 'participant', '', ''],
     queryFn: ({ signal }) => fetchLiveClaims(corpusId, { view_type: 'participant' }, signal),
     enabled: Boolean(corpusId),
+    ...LIVE_COORDINATION_QUERY,
   })
 
   const [participantFilter, setParticipantFilter] = useState('')
@@ -199,9 +202,11 @@ export function PeopleInvestigationsView({
     if (!q) return participants
     return participants.filter((p) => p.display_name.toLowerCase().includes(q))
   }, [participants, participantFilter])
-  const effectiveSubjectId = participants.some((p) => p.id === selectedSubjectId)
-    ? selectedSubjectId
-    : (participants[0]?.id ?? '')
+  const effectiveSubjectId = rosterQuery.isSuccess
+    ? participants.some((p) => p.id === selectedSubjectId)
+      ? selectedSubjectId
+      : (participants[0]?.id ?? '')
+    : selectedSubjectId
 
   const claimsQuery = useQuery({
     queryKey: ['live-claims', corpusId, 'participant', effectiveSubjectId, lens],
@@ -215,7 +220,8 @@ export function PeopleInvestigationsView({
         },
         signal,
       ),
-    enabled: Boolean(corpusId && rosterQuery.isSuccess && effectiveSubjectId),
+    enabled: Boolean(corpusId && effectiveSubjectId),
+    ...LIVE_COORDINATION_QUERY,
   })
 
   const participantNames = useMemo(() => {

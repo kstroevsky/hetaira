@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowRight, Link2 } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
 import { fetchGroupPortrait } from '../api/client'
+import { IMMUTABLE_SNAPSHOT_QUERY, keepSameCorpus } from '../api/queryOptions'
 import type {
   ComparisonComputedResult,
   EvidenceBasketItem,
@@ -106,7 +107,8 @@ export function GroupPortraitPanel({
         signal,
       ),
     enabled: Boolean(corpusId),
-    placeholderData: (prev) => (prev && prev.corpus_id === corpusId ? prev : undefined),
+    placeholderData: (prev) => keepSameCorpus(prev, corpusId),
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   const data = portraitQuery.data

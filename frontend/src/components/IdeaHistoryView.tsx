@@ -7,6 +7,11 @@ import {
   fetchIdeaHistory,
   reviewContinuingThreadLink,
 } from '../api/client'
+import {
+  IMMUTABLE_SNAPSHOT_QUERY,
+  LIVE_COORDINATION_QUERY,
+  keepSameCorpus,
+} from '../api/queryOptions'
 import type {
   ContinuingThreadDetail,
   ContinuingThreadEpisode,
@@ -146,6 +151,7 @@ export function IdeaHistoryView({
     queryKey: ['continuing-threads', corpusId, snapshotId ?? ''],
     queryFn: ({ signal }) => fetchContinuingThreads(corpusId, snapshotId || undefined, signal),
     enabled: Boolean(corpusId),
+    ...LIVE_COORDINATION_QUERY,
   })
 
   const threads = useMemo(() => listQuery.data ?? [], [listQuery.data])
@@ -179,6 +185,8 @@ export function IdeaHistoryView({
         signal,
       ),
     enabled: Boolean(corpusId && listQuery.isSuccess && effectiveKey),
+    placeholderData: (prev) => keepSameCorpus(prev, corpusId),
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   const reviewMutation = useMutation({

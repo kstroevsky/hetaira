@@ -3,6 +3,7 @@ import { Clock, RefreshCw } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 
 import { fetchRecalculationStatus, triggerCorpusRecalculation } from '../api/client'
+import { LIVE_COORDINATION_QUERY } from '../api/queryOptions'
 
 const RUN_TYPE_LABELS: Record<string, string> = {
   'deterministic-foundation': 'Базовый разбор',
@@ -43,9 +44,10 @@ export function RecalculationBanner({ corpusId, snapshotId }: RecalculationBanne
   const prevStatusRef = useRef<string | null>(null)
 
   const statusQuery = useQuery({
-    queryKey: ['recalculation-status', corpusId, snapshotId ?? 'latest'],
-    queryFn: ({ signal }) => fetchRecalculationStatus(corpusId, snapshotId, signal),
+    queryKey: ['recalculation-status', corpusId, snapshotId || 'latest'],
+    queryFn: ({ signal }) => fetchRecalculationStatus(corpusId, snapshotId || undefined, signal),
     enabled: Boolean(corpusId),
+    ...LIVE_COORDINATION_QUERY,
     refetchInterval: (query) => (query.state.data?.status === 'running' ? 1500 : false),
   })
 
@@ -70,7 +72,7 @@ export function RecalculationBanner({ corpusId, snapshotId }: RecalculationBanne
       void queryClient.invalidateQueries({ queryKey: ['network-sequence', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['statistical-synthesis', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['experimental-dynamics', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['workspace'] })
+      void queryClient.invalidateQueries({ queryKey: ['workspace', corpusId] })
     }
     prevStatusRef.current = currStatus
   }, [corpusId, data?.status, queryClient])

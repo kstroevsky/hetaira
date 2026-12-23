@@ -7,6 +7,7 @@ import {
   fetchParticipantPortrait,
   fetchParticipantSliceCompare,
 } from '../api/client'
+import { IMMUTABLE_SNAPSHOT_QUERY, keepSameCorpus } from '../api/queryOptions'
 import type {
   EvidenceBasketItem,
   InterpretationLens,
@@ -197,6 +198,8 @@ export function ParticipantPortraitPanel({
         signal,
       ),
     enabled: Boolean(corpusId && participantId),
+    placeholderData: (prev) => keepSameCorpus(prev, corpusId),
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   const data = portraitQuery.data
@@ -231,12 +234,16 @@ export function ParticipantPortraitPanel({
           : ''
         : ''
 
+  // Run `purpose` and `period` slice comparisons immediately in parallel with `portraitQuery`
+  // instead of waiting for `portraitQuery.data` (breaking the 2-step participant waterfall).
   const canRunCompare = Boolean(
-    data &&
+    corpusId &&
+      participantId &&
       (dimension === 'purpose' ||
         dimension === 'period' ||
-        (dimension === 'partner' && effectiveSliceA) ||
-        (dimension === 'topic' && effectiveSliceA)),
+        (data &&
+          ((dimension === 'partner' && effectiveSliceA) ||
+            (dimension === 'topic' && effectiveSliceA)))),
   )
 
   const compareQuery = useQuery({
@@ -262,6 +269,8 @@ export function ParticipantPortraitPanel({
         signal,
       ),
     enabled: canRunCompare,
+    placeholderData: (prev) => keepSameCorpus(prev, corpusId),
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   if (!data) {

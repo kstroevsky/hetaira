@@ -19,6 +19,7 @@ import {
   uploadExport,
   uploadMergedExports,
 } from './api/client'
+import { IMMUTABLE_SNAPSHOT_QUERY, LIVE_COORDINATION_QUERY } from './api/queryOptions'
 import type {
   ArchiveSearchHit,
   ArchiveSearchResponse,
@@ -450,20 +451,26 @@ function AppWorkspace() {
     setSelectedRevisionId(revisionId)
   }, [])
 
-  const corporaQuery = useQuery({ queryKey: ['corpora'], queryFn: fetchCorpora })
+  const corporaQuery = useQuery({
+    queryKey: ['corpora'],
+    queryFn: ({ signal }) => fetchCorpora(signal),
+    ...LIVE_COORDINATION_QUERY,
+  })
   const defaultCorpus = selectDefaultCorpus(corporaQuery.data)
   const corpusId = requestedCorpusId || defaultCorpus?.id || ''
   activeCorpusRef.current = corpusId
 
   const workspaceQuery = useQuery({
     queryKey: ['workspace', corpusId],
-    queryFn: () => fetchWorkspace(corpusId),
+    queryFn: ({ signal }) => fetchWorkspace(corpusId, signal),
     enabled: Boolean(corpusId),
+    ...LIVE_COORDINATION_QUERY,
   })
   const snapshotsQuery = useQuery({
     queryKey: ['corpus-snapshots', corpusId],
     queryFn: ({ signal }) => fetchCorpusSnapshots(corpusId, signal),
     enabled: Boolean(corpusId),
+    ...LIVE_COORDINATION_QUERY,
   })
   const corpusSnapshots = snapshotsQuery.data ?? []
   const activeSnapshotId = workspaceQuery.data?.overview.snapshot_id ?? ''
@@ -506,6 +513,7 @@ function AppWorkspace() {
     queryFn: ({ signal }) =>
       fetchArchiveSearchFacets(corpusId, searchSnapshotId || undefined, signal),
     enabled: Boolean(corpusId && (filtersOpen || searchActive || composerOpen)),
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   const corpusBasketSnapshots = Array.from(
@@ -550,6 +558,7 @@ function AppWorkspace() {
         signal,
       ),
     enabled: Boolean(activeSourceLink && !activeSourceLink.invalidSpanReason),
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   const effectiveMessageId = selectedMessageId || workspaceQuery.data?.selected_message_id || ''
@@ -558,6 +567,12 @@ function AppWorkspace() {
   const isScopedMicroscope = Boolean(
     scopedMicroscopeSnapshotId && (activeSourceLink?.corpusId || corpusId),
   )
+  const needsMicroscopeFetch =
+    activeNav === 'Корпусы' &&
+    Boolean(effectiveMessageId && !activeSourceLink?.invalidSpanReason) &&
+    (isScopedMicroscope ||
+      effectiveMessageId !== workspaceQuery.data?.selected_message_id ||
+      !workspaceQuery.data?.microscope)
   const microscopeQuery = useQuery({
     queryKey: [
       'microscope',
@@ -577,9 +592,10 @@ function AppWorkspace() {
           signal,
         )
       }
-      return fetchMicroscope(effectiveMessageId)
+      return fetchMicroscope(effectiveMessageId, signal)
     },
-    enabled: Boolean(effectiveMessageId && !activeSourceLink?.invalidSpanReason),
+    enabled: needsMicroscopeFetch,
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   const invalidateAfterImport = useCallback(
@@ -617,9 +633,14 @@ function AppWorkspace() {
   const analyzeMutation = useMutation({
     mutationFn: (target: { corpusId: string; snapshotId: string }) =>
       runBaseAnalysis(target.corpusId, target.snapshotId),
-    onSuccess: async () => {
-      // Every screen reads what this run adds.
-      await queryClient.invalidateQueries()
+    onSuccess: async (_res, target) => {
+      // Invalidate queries scoped to the analyzed corpus instead of wiping other corpora.
+      await Promise.all([
+        invalidateAfterImport(target.corpusId),
+        queryClient.invalidateQueries({ queryKey: ['recalculation-status', target.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['observatory', target.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['microscope'] }),
+      ])
     },
   })
 

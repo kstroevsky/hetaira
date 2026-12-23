@@ -13,6 +13,7 @@ import {
   resumeConversationGraphRun,
   reviewManualAnnotation,
 } from '../api/client'
+import { IMMUTABLE_SNAPSHOT_QUERY } from '../api/queryOptions'
 import type {
   ConversationGraph,
   ConversationGraphEvaluation,
@@ -228,8 +229,9 @@ export function ConversationGraphWorkbench({
   const modesRef = useRef<HTMLDivElement>(null)
   const graphQuery = useQuery({
     queryKey: ['conversation-graph', corpusId, selectedMessageId],
-    queryFn: () => fetchConversationGraph(corpusId, selectedMessageId || undefined),
+    queryFn: ({ signal }) => fetchConversationGraph(corpusId, selectedMessageId || undefined, signal),
     retry: false,
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
   const setsQuery = useQuery({
     queryKey: ['annotation-sets', corpusId],

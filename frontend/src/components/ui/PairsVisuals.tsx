@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 
 import { fetchConversationGraph } from '../../api/client'
+import { IMMUTABLE_SNAPSHOT_QUERY } from '../../api/queryOptions'
 import type {
   RelationshipAlignmentEpisode,
   RelationshipPairAtlas,
@@ -239,13 +240,13 @@ export function ChronologicalLadderSvg({
   const [figureRef, figureWidth] = useElementWidth<HTMLElement>()
   // Drawn at its real width, so the text keeps its size on a narrow screen.
   const W = figureWidth > 0 ? Math.min(440, Math.max(260, figureWidth)) : 440
-  // Fetch conversation-graph optionally to enrich unlabeled explicit replies when snapshot matches
+  // Share unified conversation-graph cache entry with ParticipantScoreSvg & ConversationGraphWorkbench
   const graphQuery = useQuery({
-    queryKey: ['conversation-graph-for-ladder', corpusId, atlas.snapshot_id],
-    queryFn: () => fetchConversationGraph(corpusId),
+    queryKey: ['conversation-graph', corpusId, ''],
+    queryFn: ({ signal }) => fetchConversationGraph(corpusId, undefined, signal),
     enabled: Boolean(corpusId && hasWorkspaceMessages && !topicThreadKey),
     retry: false,
-    staleTime: 60_000,
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   const matchingGraph =

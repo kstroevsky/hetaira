@@ -7,6 +7,7 @@ import {
   fetchRelationshipPairAtlas,
   fetchRelationshipPairs,
 } from '../api/client'
+import { IMMUTABLE_SNAPSHOT_QUERY, keepSameCorpus } from '../api/queryOptions'
 import type {
   EvidenceBasketItem,
   InterpretationLens,
@@ -119,8 +120,6 @@ export function RelationshipAtlasView({
       void queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
       void queryClient.invalidateQueries({ queryKey: ['conversation-graph', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['conversation-graph-for-ladder', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['conversation-graph-for-score', corpusId] })
     },
   })
 
@@ -128,6 +127,7 @@ export function RelationshipAtlasView({
     queryKey: ['relationship-pairs', corpusId, snapshotId ?? ''],
     queryFn: ({ signal }) => fetchRelationshipPairs(corpusId, snapshotId || undefined, signal),
     enabled: Boolean(corpusId),
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   const pairs = useMemo(() => listQuery.data?.pairs ?? [], [listQuery.data?.pairs])
@@ -152,6 +152,7 @@ export function RelationshipAtlasView({
 
   // Strict 2-segment parsing and canonical '<min>:<max>' ordering so reverse 'b:a' URLs
   // highlight the matching sidebar pair and share one React Query cache entry.
+  // When a valid pair key is already known (URL/navigation), start fetching in parallel with listQuery.
   const effectivePairKey = useMemo(() => {
     if (selectedPairKey) {
       const parts = selectedPairKey.split(':')
@@ -162,8 +163,8 @@ export function RelationshipAtlasView({
           a &&
           b &&
           a !== b &&
-          participants.some((p) => p.id === a) &&
-          participants.some((p) => p.id === b)
+          (!listQuery.isSuccess ||
+            (participants.some((p) => p.id === a) && participants.some((p) => p.id === b)))
         ) {
           const [first, second] = [a, b].sort()
           return `${first}:${second}`
@@ -176,7 +177,7 @@ export function RelationshipAtlasView({
       return `${a}:${b}`
     }
     return ''
-  }, [selectedPairKey, pairs, participants])
+  }, [selectedPairKey, listQuery.isSuccess, pairs, participants])
 
   const [pairAId, pairBId] = effectivePairKey ? effectivePairKey.split(':') : ['', '']
 
@@ -211,7 +212,9 @@ export function RelationshipAtlasView({
         },
         signal,
       ),
-    enabled: Boolean(corpusId && listQuery.isSuccess && pairAId && pairBId),
+    enabled: Boolean(corpusId && pairAId && pairBId),
+    placeholderData: (prev) => keepSameCorpus(prev, corpusId),
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   const atlas = detailQuery.data

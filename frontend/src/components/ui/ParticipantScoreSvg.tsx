@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 
 import { fetchConversationGraph } from '../../api/client'
+import { IMMUTABLE_SNAPSHOT_QUERY } from '../../api/queryOptions'
 import type { MessageItem } from '../../api/types'
 import { pluralRu } from './pluralRu'
 import { MarkHint } from './MarkHint'
@@ -79,11 +80,11 @@ export function ParticipantScoreSvg({
   const hasMessages = Boolean(messages && messages.length > 0)
 
   const graphQuery = useQuery({
-    queryKey: ['conversation-graph-for-score', corpusId, snapshotId],
-    queryFn: () => fetchConversationGraph(corpusId),
+    queryKey: ['conversation-graph', corpusId, ''],
+    queryFn: ({ signal }) => fetchConversationGraph(corpusId, undefined, signal),
     enabled: Boolean(corpusId && hasMessages),
     retry: false,
-    staleTime: 60_000,
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   // Strict snapshot isolation: only consume conversation-graph edges when the run matches snapshotId.

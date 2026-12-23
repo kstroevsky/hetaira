@@ -98,8 +98,8 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>
 }
 
-export function fetchCorpora(): Promise<Corpus[]> {
-  return request('/api/corpora')
+export function fetchCorpora(signal?: AbortSignal): Promise<Corpus[]> {
+  return request('/api/corpora', signal ? { signal } : undefined)
 }
 
 export function createCorpus(name: string): Promise<Corpus> {
@@ -144,9 +144,9 @@ export async function fetchCorpusSnapshots(
   )
 }
 
-export function fetchWorkspace(corpusId?: string): Promise<Workspace> {
+export function fetchWorkspace(corpusId?: string, signal?: AbortSignal): Promise<Workspace> {
   const suffix = corpusId ? `?corpus_id=${encodeURIComponent(corpusId)}` : ''
-  return request(`/api/workspace${suffix}`)
+  return request(`/api/workspace${suffix}`, signal ? { signal } : undefined)
 }
 
 export function fetchAnalysisPreflight(
@@ -154,12 +154,16 @@ export function fetchAnalysisPreflight(
   runType: string,
   includeEncoder?: boolean,
   selectedMessages?: number,
+  signal?: AbortSignal,
 ): Promise<AnalysisPreflight> {
   const query = new URLSearchParams()
   if (includeEncoder !== undefined) query.set('include_encoder', String(includeEncoder))
   if (selectedMessages !== undefined) query.set('selected_messages', String(selectedMessages))
   const suffix = query.size ? `?${query}` : ''
-  return request(`/api/corpora/${corpusId}/analysis-preflight/${runType}${suffix}`)
+  return request(
+    `/api/corpora/${corpusId}/analysis-preflight/${runType}${suffix}`,
+    signal ? { signal } : undefined,
+  )
 }
 
 export function previewCorpusDateSlice(
@@ -581,8 +585,8 @@ export function runBaseAnalysis(corpusId: string, snapshotId: string): Promise<R
   })
 }
 
-export function fetchMicroscope(messageId: string): Promise<Microscope> {
-  return request(`/api/messages/${messageId}/microscope`)
+export function fetchMicroscope(messageId: string, signal?: AbortSignal): Promise<Microscope> {
+  return request(`/api/messages/${messageId}/microscope`, signal ? { signal } : undefined)
 }
 
 export function uploadExport(
@@ -710,8 +714,11 @@ export function freezeAnnotationSet(annotationSetId: string): Promise<Annotation
   return request(`/api/annotation-sets/${annotationSetId}/freeze`, { method: 'POST' })
 }
 
-export function fetchObservatory(corpusId: string): Promise<ObservatoryOverview> {
-  return request(`/api/corpora/${corpusId}/observatory`)
+export function fetchObservatory(
+  corpusId: string,
+  signal?: AbortSignal,
+): Promise<ObservatoryOverview> {
+  return request(`/api/corpora/${corpusId}/observatory`, signal ? { signal } : undefined)
 }
 
 export function buildObservatory(corpusId: string): Promise<ObservatoryOverview> {
@@ -720,8 +727,9 @@ export function buildObservatory(corpusId: string): Promise<ObservatoryOverview>
 
 export function fetchParticipantIdentity(
   participantId: string,
+  signal?: AbortSignal,
 ): Promise<ParticipantIdentityProfile> {
-  return request(`/api/participants/${participantId}/identity`)
+  return request(`/api/participants/${participantId}/identity`, signal ? { signal } : undefined)
 }
 
 export function fetchEpisodeMicroscope(
@@ -764,10 +772,11 @@ export function fetchConversationGraphRun(runId: string): Promise<ConversationGr
 export function fetchConversationGraph(
   corpusId: string,
   messageId?: string,
+  signal?: AbortSignal,
 ): Promise<ConversationGraph> {
   const query = new URLSearchParams({ limit: '250' })
   if (messageId) query.set('message_id', messageId)
-  return request(`/api/corpora/${corpusId}/conversation-graph?${query}`)
+  return request(`/api/corpora/${corpusId}/conversation-graph?${query}`, signal ? { signal } : undefined)
 }
 
 export function cancelConversationGraphRun(runId: string): Promise<ConversationGraphRun> {

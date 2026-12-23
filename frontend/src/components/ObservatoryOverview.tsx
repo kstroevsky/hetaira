@@ -3,6 +3,7 @@ import { ArrowDownRight, ArrowRight, ArrowUpRight, HelpCircle, RefreshCw } from 
 import type { ReactNode } from 'react'
 
 import { buildObservatory, fetchObservatory, fetchRecalculationStatus } from '../api/client'
+import { IMMUTABLE_SNAPSHOT_QUERY, LIVE_COORDINATION_QUERY } from '../api/queryOptions'
 import type { ObservatoryOverview } from '../api/types'
 import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
 import { AnalysisPreflight } from './AnalysisPreflight'
@@ -90,16 +91,19 @@ export function ObservatoryOverview({
   const queryClient = useQueryClient()
   const overviewQuery = useQuery({
     queryKey: ['observatory', corpusId],
-    queryFn: () => fetchObservatory(corpusId),
+    queryFn: ({ signal }) => fetchObservatory(corpusId, signal),
     retry: false,
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
   const preflightQuery = useAnalysisPreflight({
     corpusId,
     runType: 'observatory-overview',
+    enabled: !overviewQuery.isPending && (!overviewQuery.data || !overviewQuery.data.dimensions),
   })
   const statusQuery = useQuery({
-    queryKey: ['recalculation-status', corpusId, snapshotId ?? 'latest'],
-    queryFn: ({ signal }) => fetchRecalculationStatus(corpusId, snapshotId, signal),
+    queryKey: ['recalculation-status', corpusId, snapshotId || 'latest'],
+    queryFn: ({ signal }) => fetchRecalculationStatus(corpusId, snapshotId || undefined, signal),
+    ...LIVE_COORDINATION_QUERY,
   })
   const buildMutation = useMutation({
     mutationFn: () => buildObservatory(corpusId),
