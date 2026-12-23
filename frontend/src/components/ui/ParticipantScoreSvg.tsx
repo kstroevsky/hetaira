@@ -24,6 +24,7 @@ export type ParticipantScoreSvgProps = {
   participantId: string
   participantName: string
   messages?: MessageItem[]
+  hasWorkspaceMessages?: boolean
   topPartners: PartnerEntry[]
   onOpenMessage?: (messageId: string) => void
 }
@@ -74,10 +75,11 @@ export function ParticipantScoreSvg({
   participantId,
   participantName,
   messages,
+  hasWorkspaceMessages = false,
   topPartners,
   onOpenMessage,
 }: ParticipantScoreSvgProps) {
-  const hasMessages = Boolean(messages && messages.length > 0)
+  const hasMessages = Boolean(hasWorkspaceMessages || (messages && messages.length > 0))
 
   const graphQuery = useQuery({
     queryKey: ['conversation-graph', corpusId, ''],

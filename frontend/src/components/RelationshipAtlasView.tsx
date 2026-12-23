@@ -320,6 +320,7 @@ export function RelationshipAtlasView({
             ariaLabel="Выбор пары участников"
             items={shownPairs}
             getKey={(pair) => pair.pair_key}
+            selectedKey={effectivePairKey}
             renderItem={(pair) => pairRow(pair)}
           />
         ) : null}
@@ -332,6 +333,7 @@ export function RelationshipAtlasView({
               ariaLabel="Остальные пары"
               items={morePairs}
               getKey={(pair) => pair.pair_key}
+              selectedKey={effectivePairKey}
               renderItem={(pair) => pairRow(pair)}
             />
           </details>

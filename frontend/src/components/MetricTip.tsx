@@ -11,6 +11,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react'
 import { createPortal } from 'react-dom'
 
@@ -21,21 +22,24 @@ type ActiveTip = {
   trigger: HTMLButtonElement
 }
 
-type TooltipContextValue = {
-  activeId: string | null
+type TooltipStore = {
+  getActiveId: () => string | null
+  subscribe: (listener: () => void) => () => void
   toggle: (tip: ActiveTip) => void
 }
 
-const TooltipContext = createContext<TooltipContextValue | null>(null)
+const TooltipContext = createContext<TooltipStore | null>(null)
 const VIEWPORT_MARGIN = 12
 const TRIGGER_GAP = 8
 const MAX_WIDTH = 340
 
 function samePosition(left: CSSProperties, right: CSSProperties): boolean {
-  return left.left === right.left
-    && left.top === right.top
-    && left.width === right.width
-    && left.maxHeight === right.maxHeight
+  return (
+    left.left === right.left &&
+    left.top === right.top &&
+    left.width === right.width &&
+    left.maxHeight === right.maxHeight
+  )
 }
 
 function stopPointerPropagation(event: ReactPointerEvent) {
@@ -46,16 +50,35 @@ export function TooltipProvider({ children }: { children: ReactNode }) {
   const [active, setActive] = useState<ActiveTip | null>(null)
   const [position, setPosition] = useState<CSSProperties>({ visibility: 'hidden' })
   const popoverRef = useRef<HTMLDivElement>(null)
+  const activeIdRef = useRef<string | null>(null)
+  const listenersRef = useRef<Set<() => void>>(new Set())
 
-  const close = useCallback((restoreFocus: boolean) => {
-    if (restoreFocus) active?.trigger.focus()
-    setActive(null)
-  }, [active])
-
-  const toggle = useCallback((tip: ActiveTip) => {
-    setPosition({ visibility: 'hidden' })
-    setActive((current) => current?.id === tip.id ? null : tip)
+  const notifyListeners = useCallback((nextId: string | null) => {
+    if (activeIdRef.current === nextId) return
+    activeIdRef.current = nextId
+    for (const listener of listenersRef.current) listener()
   }, [])
+
+  const close = useCallback(
+    (restoreFocus: boolean) => {
+      if (restoreFocus) active?.trigger.focus()
+      notifyListeners(null)
+      setActive(null)
+    },
+    [active, notifyListeners],
+  )
+
+  const toggle = useCallback(
+    (tip: ActiveTip) => {
+      setPosition({ visibility: 'hidden' })
+      setActive((current) => {
+        const next = current?.id === tip.id ? null : tip
+        notifyListeners(next?.id ?? null)
+        return next
+      })
+    },
+    [notifyListeners],
+  )
 
   const reposition = useCallback(() => {
     if (!active || !popoverRef.current) return
@@ -86,7 +109,7 @@ export function TooltipProvider({ children }: { children: ReactNode }) {
       maxHeight,
       visibility: 'visible',
     }
-    setPosition((current) => samePosition(current, next) ? current : next)
+    setPosition((current) => (samePosition(current, next) ? current : next))
   }, [active])
 
   useLayoutEffect(() => {
@@ -124,40 +147,61 @@ export function TooltipProvider({ children }: { children: ReactNode }) {
     }
   }, [active, close])
 
-  const context = useMemo<TooltipContextValue>(() => ({
-    activeId: active?.id ?? null,
-    toggle,
-  }), [active?.id, toggle])
+  // Stable context identity: toggling 1 tooltip never re-renders the entire provider subtree;
+  // each MetricTip subscribes to its own boolean `activeId === id` via `useSyncExternalStore`.
+  const store = useMemo<TooltipStore>(
+    () => ({
+      getActiveId: () => activeIdRef.current,
+      subscribe: (listener) => {
+        listenersRef.current.add(listener)
+        return () => {
+          listenersRef.current.delete(listener)
+        }
+      },
+      toggle,
+    }),
+    [toggle],
+  )
 
   return (
-    <TooltipContext.Provider value={context}>
+    <TooltipContext.Provider value={store}>
       {children}
-      {active ? createPortal(
-        <div
-          className="metric-tip-popover"
-          id={active.id}
-          ref={popoverRef}
-          role="tooltip"
-          style={position}
-        >
-          <strong>{active.title}</strong>
-          <p>{active.content}</p>
-        </div>,
-        document.body,
-      ) : null}
+      {active
+        ? createPortal(
+            <div
+              className="metric-tip-popover"
+              id={active.id}
+              ref={popoverRef}
+              role="tooltip"
+              style={position}
+            >
+              <strong>{active.title}</strong>
+              <p>{active.content}</p>
+            </div>,
+            document.body,
+          )
+        : null}
     </TooltipContext.Provider>
   )
 }
 
-export function MetricTip({ title, children }: { title: string; children: string }) {
-  const context = useContext(TooltipContext)
+function MetricTipInner({
+  store,
+  title,
+  children,
+}: {
+  store: TooltipStore
+  title: string
+  children: string
+}) {
   const triggerRef = useRef<HTMLButtonElement>(null)
   const generatedId = useId()
   const id = `metric-tip-${generatedId.replaceAll(':', '')}`
-  if (!context) {
-    return <TooltipProvider><MetricTip title={title}>{children}</MetricTip></TooltipProvider>
-  }
-  const open = context.activeId === id
+  const open = useSyncExternalStore(
+    store.subscribe,
+    () => store.getActiveId() === id,
+    () => false,
+  )
   return (
     <span className="metric-tip">
       <button
@@ -168,7 +212,7 @@ export function MetricTip({ title, children }: { title: string; children: string
         className={open ? 'active' : ''}
         onClick={() => {
           if (!triggerRef.current) return
-          context.toggle({ id, title, content: children, trigger: triggerRef.current })
+          store.toggle({ id, title, content: children, trigger: triggerRef.current })
         }}
         onPointerDown={stopPointerPropagation}
         ref={triggerRef}
@@ -178,5 +222,21 @@ export function MetricTip({ title, children }: { title: string; children: string
         <CircleHelp aria-hidden="true" />
       </button>
     </span>
+  )
+}
+
+export function MetricTip({ title, children }: { title: string; children: string }) {
+  const store = useContext(TooltipContext)
+  if (!store) {
+    return (
+      <TooltipProvider>
+        <MetricTip title={title}>{children}</MetricTip>
+      </TooltipProvider>
+    )
+  }
+  return (
+    <MetricTipInner store={store} title={title}>
+      {children}
+    </MetricTipInner>
   )
 }

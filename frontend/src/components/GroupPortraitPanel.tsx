@@ -3,7 +3,7 @@ import { AlertTriangle, ArrowRight, Link2 } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
 import { fetchGroupPortrait } from '../api/client'
-import { IMMUTABLE_SNAPSHOT_QUERY } from '../api/queryOptions'
+import { IMMUTABLE_SNAPSHOT_QUERY, keepSameScopePlaceholder } from '../api/queryOptions'
 import type {
   ComparisonComputedResult,
   EvidenceBasketItem,
@@ -112,11 +112,18 @@ export function GroupPortraitPanel({
         signal,
       ),
     enabled: Boolean(corpusId),
+    placeholderData: (prev, prevQuery) =>
+      keepSameScopePlaceholder(prev, prevQuery, {
+        corpusId,
+        enabled: Boolean(corpusId),
+        scopeKeyIndex: 2,
+        scopeKey: snapshotId ?? 'latest',
+      }),
     ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   const data = portraitQuery.data
-  if (portraitQuery.isPending) {
+  if (!data && portraitQuery.isPending) {
     return (
       <section className="portrait-panel" aria-label="Живой портрет группы">
         <p className="ov-note" role="status">Загружаем портрет группы…</p>
@@ -139,7 +146,11 @@ export function GroupPortraitPanel({
 
   const applySplitDate = (value: string) => {
     setSplitDraft(value)
-    if (/^(19|20)\d\d-/.test(value)) setSplitDateState({ corpusId, date: value })
+    if (value === '') {
+      setSplitDateState({ corpusId, date: '' })
+    } else if (/^(19|20)\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(value)) {
+      setSplitDateState({ corpusId, date: value })
+    }
   }
 
   const openAnchor = (anchor: SourceAnchorRef) => {
@@ -194,6 +205,11 @@ export function GroupPortraitPanel({
             >
               Авто-середина
             </button>
+          ) : null}
+          {portraitQuery.isPlaceholderData ? (
+            <span className="ov-note" role="status" aria-live="polite">
+              Обновляем…
+            </span>
           ) : null}
         </div>
       </header>

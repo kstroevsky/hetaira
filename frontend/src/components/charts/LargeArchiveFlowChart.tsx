@@ -1,7 +1,55 @@
-import { scaleBand, scaleLinear } from 'd3-scale'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { ReplyActivityDay } from '../../api/types'
+
+/**
+ * Pure TypeScript band & linear scale helpers replacing `d3-scale` on the landing chart
+ * (removes the 41 KB `d3-vendor` chunk from cold-boot `<link rel="modulepreload">`).
+ */
+function makeBandScale(count: number, rangeStart: number, rangeEnd: number, paddingInner: number) {
+  const n = Math.max(0, count)
+  const span = Math.max(0, rangeEnd - rangeStart)
+  const step = n > 0 ? span / Math.max(1, n - paddingInner) : 0
+  const bw = step * (1 - paddingInner)
+  const fn = (i: number): number | undefined => {
+    if (i < 0 || i >= n) return undefined
+    return rangeStart + i * step
+  }
+  fn.bandwidth = () => bw
+  return fn
+}
+
+function niceStep(span: number, targetCount: number): number {
+  if (span <= 0 || targetCount <= 0) return 1
+  const raw = span / targetCount
+  const mag = 10 ** Math.floor(Math.log10(raw))
+  const norm = raw / mag
+  if (norm >= 7.5) return 10 * mag
+  if (norm >= 3.5) return 5 * mag
+  if (norm >= 1.5) return 2 * mag
+  return mag
+}
+
+function makeLinearScale(d0: number, d1: number, r0: number, r1: number) {
+  const step = niceStep(Math.max(1e-9, d1 - d0), 5)
+  const minD = Math.floor(d0 / step) * step
+  const maxD = Math.ceil(d1 / step) * step
+  const spanD = Math.max(1e-9, maxD - minD)
+  const spanR = r1 - r0
+  const fn = (val: number): number => r0 + ((val - minD) / spanD) * spanR
+  fn.ticks = (count = 5): number[] => {
+    const s = niceStep(spanD, count)
+    const out: number[] = []
+    const start = Math.ceil(minD / s) * s
+    for (let v = start; v <= maxD + s * 1e-6; v += s) {
+      const clean = Math.abs(v) < 1e-9 ? 0 : Math.round(v * 1e6) / 1e6
+      out.push(clean)
+      if (out.length > 64) break
+    }
+    return out
+  }
+  return fn
+}
 import {
   MIN_WINDOW_DAYS,
   archiveWindow,
@@ -119,7 +167,9 @@ export function LargeArchiveFlowChart({
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const paletteRef = useRef<ThemePalette | null>(null)
-  const [baseTick, setBaseTick] = useState(0)
+  const canvasLeftRef = useRef<number | null>(null)
+  const hoveredIdxRef = useRef<number | null>(null)
+  const selectedIdxRef = useRef<number>(0)
   const [width, setWidth] = useState(760)
   const [themeTick, setThemeTick] = useState(0)
   const [requestedView, setRequestedView] = useState<FlowWindow | null>(null)
@@ -204,16 +254,55 @@ export function LargeArchiveFlowChart({
       ...visible.map((b) => b.answered + b.outcomeUnknown + b.unresolvedSender),
     )
     const maxDown = Math.max(1, ...visible.map((b) => b.unanswered))
-    const x = scaleBand<number>()
-      .domain(visible.map((_, i) => i))
-      .range([MARGIN.left, MARGIN.left + plotWidth])
-      .paddingInner(visible.length > 60 ? 0.12 : 0.24)
-    const y = scaleLinear()
-      .domain([-maxDown * 1.1, maxUp * 1.1])
-      .range([height - MARGIN.bottom, MARGIN.top])
-      .nice()
+    const x = makeBandScale(
+      visible.length,
+      MARGIN.left,
+      MARGIN.left + plotWidth,
+      visible.length > 60 ? 0.12 : 0.24,
+    )
+    const y = makeLinearScale(-maxDown * 1.1, maxUp * 1.1, height - MARGIN.bottom, MARGIN.top)
     return { x, y }
   }, [visible, plotWidth, height])
+
+  hoveredIdxRef.current = hoveredIdx
+  selectedIdxRef.current = selectedIdx
+
+  const compositeOverlay = useCallback(
+    (hover: number | null, sel: number) => {
+      const canvas = canvasRef.current
+      const offscreen = baseCanvasRef.current
+      if (!canvas || !offscreen || visible.length === 0) return
+      if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) return
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+
+      const effectiveDpr = Math.min(3, window.devicePixelRatio || dpr)
+      const pixelW = Math.round(width * effectiveDpr)
+      const pixelH = Math.round(height * effectiveDpr)
+      if (canvas.width !== pixelW || canvas.height !== pixelH) {
+        canvas.width = pixelW
+        canvas.height = pixelH
+      }
+      ctx.setTransform(effectiveDpr, 0, 0, effectiveDpr, 0, 0)
+      ctx.clearRect(0, 0, width, height)
+
+      const t = paletteRef.current ?? readThemePalette()
+      const { x } = scales
+      const plotBottom = height - MARGIN.bottom
+      const band = (idx: number, alpha: number) => {
+        const left = x(idx - firstIdx)
+        if (left === undefined) return
+        ctx.globalAlpha = alpha
+        ctx.fillStyle = t.wash
+        ctx.fillRect(left - 1, MARGIN.top, x.bandwidth() + 2, plotBottom - MARGIN.top)
+        ctx.globalAlpha = 1
+      }
+      if (hover !== null && hover !== sel) band(hover, 0.6)
+      band(sel, 1)
+      ctx.drawImage(offscreen, 0, 0, width, height)
+    },
+    [visible.length, firstIdx, width, height, scales, dpr],
+  )
 
   // Render the expensive static chart (gridlines, bars, hatch pattern, silence gaps, split, axes)
   // onto an offscreen canvas ONLY when data, layout, split, or theme actually change.
@@ -327,51 +416,30 @@ export function LargeArchiveFlowChart({
       if (year !== shownYear) ctx.fillText(String(year), cx, plotBottom + 20)
       shownYear = year
     }
-    setBaseTick((tick) => tick + 1)
-  }, [visible, width, height, plotWidth, scales, unit, split, themeTick, dpr])
+    canvasLeftRef.current = null
+    compositeOverlay(hoveredIdxRef.current, selectedIdxRef.current)
+  }, [visible, width, height, plotWidth, scales, unit, split, themeTick, dpr, compositeOverlay])
 
   // Fast composite pass on hover/selection: draw 1-2 highlight bands underneath a single GPU blit
   // of the cached static chart — zero canvas reallocation or style reads on pointermove.
   useEffect(() => {
-    const canvas = canvasRef.current
-    const offscreen = baseCanvasRef.current
-    if (!canvas || !offscreen || visible.length === 0) return
-    if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) return
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
-
-    const effectiveDpr = Math.min(3, window.devicePixelRatio || dpr)
-    const pixelW = Math.round(width * effectiveDpr)
-    const pixelH = Math.round(height * effectiveDpr)
-    if (canvas.width !== pixelW || canvas.height !== pixelH) {
-      canvas.width = pixelW
-      canvas.height = pixelH
-    }
-    ctx.setTransform(effectiveDpr, 0, 0, effectiveDpr, 0, 0)
-    ctx.clearRect(0, 0, width, height)
-
-    const t = paletteRef.current ?? readThemePalette()
-    const { x } = scales
-    const plotBottom = height - MARGIN.bottom
-    const band = (idx: number, alpha: number) => {
-      const left = x(idx - firstIdx)
-      if (left === undefined) return
-      ctx.globalAlpha = alpha
-      ctx.fillStyle = t.wash
-      ctx.fillRect(left - 1, MARGIN.top, x.bandwidth() + 2, plotBottom - MARGIN.top)
-      ctx.globalAlpha = 1
-    }
-    if (hoveredIdx !== null && hoveredIdx !== selectedIdx) band(hoveredIdx, 0.6)
-    band(selectedIdx, 1)
-    ctx.drawImage(offscreen, 0, 0, width, height)
-  }, [visible.length, firstIdx, width, height, scales, hoveredIdx, selectedIdx, baseTick, dpr])
+    compositeOverlay(hoveredIdx, selectedIdx)
+  }, [compositeOverlay, hoveredIdx, selectedIdx])
 
   if (buckets.length === 0) return null
+
+  const refreshCanvasLeft = () => {
+    const canvas = canvasRef.current
+    canvasLeftRef.current = canvas ? canvas.getBoundingClientRect().left : null
+  }
 
   const locate = (clientX: number): number | null => {
     const canvas = canvasRef.current
     if (!canvas) return null
-    const px = clientX - canvas.getBoundingClientRect().left
+    if (canvasLeftRef.current === null) {
+      canvasLeftRef.current = canvas.getBoundingClientRect().left
+    }
+    const px = clientX - canvasLeftRef.current
     if (px < MARGIN.left || px > MARGIN.left + plotWidth) return null
     const rel = Math.floor(((px - MARGIN.left) / plotWidth) * visible.length)
     return firstIdx + Math.min(visible.length - 1, rel)
@@ -399,11 +467,16 @@ export function LargeArchiveFlowChart({
           ref={canvasRef}
           aria-hidden="true"
           style={{ width: '100%', height: `${height}px`, display: 'block', cursor: 'pointer' }}
+          onPointerEnter={refreshCanvasLeft}
           onPointerMove={(e) => {
             if (e.pointerType === 'mouse') setHoveredIdx(locate(e.clientX))
           }}
-          onPointerLeave={() => setHoveredIdx(null)}
+          onPointerLeave={() => {
+            canvasLeftRef.current = null
+            setHoveredIdx(null)
+          }}
           onClick={(e) => {
+            refreshCanvasLeft()
             const idx = locate(e.clientX)
             if (idx !== null) select(idx)
           }}

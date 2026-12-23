@@ -32,6 +32,7 @@ import {
   invalidateAfterImport as invalidateCorpusAfterImport,
   removeDeletedCorpusQueries,
 } from './api/queryOptions'
+import { reconcileCorpusReadEpochs } from './api/idbCache'
 import type {
   ArchiveSearchHit,
   ArchiveSearchResponse,
@@ -502,6 +503,15 @@ function AppWorkspace() {
   const bootstrapData = bootstrapQuery.data ?? null
   const bootstrapAvailable = bootstrapQuery.isSuccess && bootstrapData !== null
   const bootstrapFallback = bootstrapQuery.isSuccess && bootstrapData === null
+
+  useEffect(() => {
+    if (!bootstrapAvailable || !bootstrapData?.corpus?.id || !bootstrapData.read_epochs) return
+    void reconcileCorpusReadEpochs(
+      queryClient,
+      bootstrapData.corpus.id,
+      bootstrapData.read_epochs,
+    )
+  }, [bootstrapAvailable, bootstrapData?.corpus?.id, bootstrapData?.read_epochs, queryClient])
 
   const corporaQuery = useQuery({
     queryKey: ['corpora'],
@@ -1942,6 +1952,7 @@ function AppWorkspace() {
               queryClient.invalidateQueries({ queryKey: ['bootstrap'] }),
               queryClient.invalidateQueries({ queryKey: ['workspace'] }),
               queryClient.invalidateQueries({ queryKey: ['corpora'] }),
+              queryClient.invalidateQueries({ queryKey: ['observatory', id] }),
             ])
           }}
           onDeleteCorpus={async (id, confirm) => {
@@ -2226,6 +2237,7 @@ function AppWorkspace() {
             basketItems={evidenceBasket}
             onRemoveBasketItems={handleRemoveBasketItems}
             messages={messages}
+            hasWorkspaceMessages={activeOverview.message_count > 0}
             onOpenMessage={openEvidence}
           />
         ) : activeNav === 'Отношения' ? (

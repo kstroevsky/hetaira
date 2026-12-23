@@ -3,6 +3,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import App from './App'
+import { attachIdbQueryCachePersistence, hydrateQueryCacheFromIdb } from './api/idbCache'
 import { attachPrefetchInvalidationGuard } from './api/queryOptions'
 import './styles.css'
 import './styles/fonts.css'
@@ -17,7 +18,6 @@ import './styles/methods.css'
 import './styles/search.css'
 import './styles/corpora.css'
 import './styles/dialogs.css'
-import './styles/studies.css'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -31,6 +31,8 @@ const queryClient = new QueryClient({
 })
 
 attachPrefetchInvalidationGuard(queryClient)
+attachIdbQueryCachePersistence(queryClient)
+void hydrateQueryCacheFromIdb(queryClient)
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

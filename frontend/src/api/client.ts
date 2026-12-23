@@ -1799,6 +1799,7 @@ export async function fetchParticipantSliceCompare(
     sliceA?: string
     sliceB?: string
     censorWindowHours?: number
+    includeLinkedAccounts?: boolean
   },
   signal?: AbortSignal,
 ): Promise<ParticipantSliceCompareResponse> {
@@ -1809,6 +1810,9 @@ export async function fetchParticipantSliceCompare(
   if (options.sliceB) qs.set('slice_b', options.sliceB)
   if (options.censorWindowHours !== undefined) {
     qs.set('censor_window_hours', String(options.censorWindowHours))
+  }
+  if (options.includeLinkedAccounts) {
+    qs.set('include_linked_accounts', 'true')
   }
   const response = await fetch(
     `/api/corpora/${encodeURIComponent(corpusId)}/participants/${encodeURIComponent(participantId)}/compare?${qs.toString()}`,

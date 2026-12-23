@@ -176,6 +176,7 @@ type PeopleInvestigationsViewProps = {
     items: Array<{ snapshotId: string; messageId: string; revisionId: string }>,
   ) => void
   messages?: MessageItem[]
+  hasWorkspaceMessages?: boolean
   onOpenMessage?: (messageId: string) => void
 }
 
@@ -193,6 +194,7 @@ export function PeopleInvestigationsView({
   basketItems = [],
   onRemoveBasketItems,
   messages,
+  hasWorkspaceMessages = false,
   onOpenMessage,
 }: PeopleInvestigationsViewProps) {
   // Prefer lightweight cached /participants roster; fall back to /live-claims only when absent.
@@ -311,6 +313,7 @@ export function PeopleInvestigationsView({
             ariaLabel="Выбор участника"
             items={filteredParticipants}
             getKey={(p) => p.id}
+            selectedKey={effectiveSubjectId}
             renderItem={(p) => {
               const msgCount =
                 p.snapshot_message_count !== undefined
@@ -368,6 +371,7 @@ export function PeopleInvestigationsView({
               onNavigatePlacement={onNavigatePlacement}
               onPinEvidence={onPinEvidence}
               messages={messages}
+              hasWorkspaceMessages={hasWorkspaceMessages}
               onOpenMessage={onOpenMessage}
             />
             <ClaimSection

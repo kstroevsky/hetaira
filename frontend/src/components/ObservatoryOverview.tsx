@@ -169,7 +169,11 @@ export function ObservatoryOverview({
           {snapshotId?.slice(0, 8)}: они описывают другой набор сообщений.
         </p>
       ) : null}
-      <OverviewContent overview={overview} onOpenEvidence={onOpenEvidence} />
+      <OverviewContent
+        key={`${corpusId}:${snapshotId ?? 'latest'}`}
+        overview={overview}
+        onOpenEvidence={onOpenEvidence}
+      />
     </MeasureSection>
   )
 }

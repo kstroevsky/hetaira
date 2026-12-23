@@ -1,3 +1,4 @@
+import '../../styles/studies.css'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { GitBranch, Pin, Plus, RefreshCw } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
@@ -65,14 +66,16 @@ export function SavedInvestigationsView({
     ...LIVE_COORDINATION_QUERY,
   })
   const items = useMemo(() => listQuery.data ?? [], [listQuery.data])
-  const effectiveId = items.some((study) => study.id === selectedInvestigationId)
-    ? selectedInvestigationId
-    : (items[0]?.id ?? '')
+  const effectiveId = listQuery.isSuccess
+    ? items.some((study) => study.id === selectedInvestigationId)
+      ? selectedInvestigationId
+      : (items[0]?.id ?? '')
+    : selectedInvestigationId
 
   const detailQuery = useQuery({
     queryKey: ['saved-investigation', corpusId, effectiveId],
     queryFn: ({ signal }) => fetchSavedInvestigation(corpusId, effectiveId, signal),
-    enabled: Boolean(corpusId && listQuery.isSuccess && effectiveId),
+    enabled: Boolean(corpusId && effectiveId && (listQuery.isSuccess || Boolean(selectedInvestigationId))),
     // Seed initialData only when the list returned full SavedInvestigationRead payloads (e.g.
     // legacy mocks); lightweight summary items hydrate the selected study via detailQuery.
     initialData: () => {

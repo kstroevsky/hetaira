@@ -77,6 +77,7 @@ export function ParticipantAccountLinksCard({
     mutationFn: (vars: {
       corpusId: string
       participantId: string
+      otherParticipantId?: string
       linkId: string
       revokeWhy: string
       snapshotId?: string
@@ -89,6 +90,11 @@ export function ParticipantAccountLinksCard({
       setRevokingLinkId(null)
       setRevokeReason('')
       void invalidateAfterIdentityMutation(queryClient, vars.corpusId, vars.participantId)
+      if (vars.otherParticipantId) {
+        void queryClient.invalidateQueries({
+          queryKey: ['participant-identity', vars.otherParticipantId],
+        })
+      }
     },
   })
 
@@ -187,6 +193,7 @@ export function ParticipantAccountLinksCard({
                     revokeMutation.mutate({
                       corpusId,
                       participantId,
+                      otherParticipantId: link.other_participant_id ?? undefined,
                       linkId: link.id,
                       revokeWhy: revokeReason,
                       snapshotId,

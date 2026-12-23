@@ -156,7 +156,7 @@ export function IdeaHistoryView({
 
   const threads = useMemo(() => listQuery.data ?? [], [listQuery.data])
   const effectiveKey = useMemo(() => {
-    if (!listQuery.isSuccess) return ''
+    if (!listQuery.isSuccess) return selectedIdeaKey || ''
     if (selectedIdeaKey && threads.some((t) => t.thread_key === selectedIdeaKey)) {
       return selectedIdeaKey
     }
@@ -172,7 +172,9 @@ export function IdeaHistoryView({
   const errorScope = `${corpusId}:${effectiveKey}:${effectiveVersion ?? 'latest'}`
   const reviewError = reviewErrorState?.scope === errorScope ? reviewErrorState.message : null
 
-  const detailEnabled = Boolean(corpusId && listQuery.isSuccess && effectiveKey)
+  const detailEnabled = Boolean(
+    corpusId && effectiveKey && (listQuery.isSuccess || Boolean(selectedIdeaKey)),
+  )
   const detailQuery = useQuery({
     queryKey: [
       'idea-history',

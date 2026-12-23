@@ -430,7 +430,11 @@ export function SharedInterpretationCard({
         notes: vars.notes,
       }),
     onSuccess: (created, vars) => {
-      void queryClient.invalidateQueries({ queryKey: ['saved-investigations', vars.corpusId] })
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['saved-investigations', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['saved-investigation', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['saved-investigation-diff', vars.corpusId] }),
+      ])
       if (!mountedRef.current || activeRevisionRef.current !== `${vars.corpusId}:${vars.revisionId}`) {
         return
       }

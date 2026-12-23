@@ -18,7 +18,8 @@ export function useAnalysisPreflight({
 }) {
   return useQuery({
     queryKey: ['analysis-preflight', corpusId, runType, includeEncoder, selectedMessages],
-    queryFn: () => fetchAnalysisPreflight(corpusId, runType, includeEncoder, selectedMessages),
+    queryFn: ({ signal }) =>
+      fetchAnalysisPreflight(corpusId, runType, includeEncoder, selectedMessages, signal),
     enabled: Boolean(corpusId && enabled),
     ...LIVE_COORDINATION_QUERY,
   })
