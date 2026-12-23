@@ -504,21 +504,64 @@ class CorpusSliceService:
             if cid not in latest_snap:
                 latest_snap[cid] = (int(mcount or 0), label)
 
-        msg_stats_rows = self.session.execute(
-            select(
-                Conversation.corpus_id,
-                func.count(Message.id),
-                func.min(Message.sent_at),
-                func.max(Message.sent_at),
+        conv_rows = self.session.execute(
+            select(Conversation.id, Conversation.corpus_id).where(
+                Conversation.corpus_id.in_(corpus_ids)
             )
-            .join(Message, Message.conversation_id == Conversation.id)
-            .where(Conversation.corpus_id.in_(corpus_ids))
-            .group_by(Conversation.corpus_id)
         ).all()
-        msg_stats: dict[str, tuple[int, datetime | None, datetime | None]] = {
-            str(cid): (int(cnt or 0), min_dt, max_dt)
-            for cid, cnt, min_dt, max_dt in msg_stats_rows
-        }
+        convs_by_corpus: dict[str, list[str]] = {}
+        for conv_id, cid in conv_rows:
+            convs_by_corpus.setdefault(str(cid), []).append(str(conv_id))
+
+        # Use O(1) B-tree index seeks on ix_messages_conv_sent_id instead of scanning
+        # 100k+ messages to compute MIN/MAX(sent_at) and an unused COUNT(*).
+        msg_stats: dict[str, tuple[int, datetime | None, datetime | None]] = {}
+        fallback_corpora: list[str] = []
+        for corpus in corpora:
+            cid = corpus.id
+            snap_count, _ = latest_snap.get(cid, (0, None))
+            c_convs = convs_by_corpus.get(cid, [])
+            if not c_convs:
+                msg_stats[cid] = (0, None, None)
+                continue
+            if snap_count == 0 or len(c_convs) > 25:
+                fallback_corpora.append(cid)
+                continue
+            min_dt: datetime | None = None
+            max_dt: datetime | None = None
+            for conv_id in c_convs:
+                lo = self.session.scalar(
+                    select(Message.sent_at)
+                    .where(Message.conversation_id == conv_id)
+                    .order_by(Message.sent_at.asc(), Message.id.asc())
+                    .limit(1)
+                )
+                hi = self.session.scalar(
+                    select(Message.sent_at)
+                    .where(Message.conversation_id == conv_id)
+                    .order_by(Message.sent_at.desc(), Message.id.desc())
+                    .limit(1)
+                )
+                if lo is not None and (min_dt is None or utc(lo) < utc(min_dt)):
+                    min_dt = lo
+                if hi is not None and (max_dt is None or utc(hi) > utc(max_dt)):
+                    max_dt = hi
+            msg_stats[cid] = (snap_count, min_dt, max_dt)
+
+        if fallback_corpora:
+            msg_stats_rows = self.session.execute(
+                select(
+                    Conversation.corpus_id,
+                    func.count(Message.id),
+                    func.min(Message.sent_at),
+                    func.max(Message.sent_at),
+                )
+                .join(Message, Message.conversation_id == Conversation.id)
+                .where(Conversation.corpus_id.in_(fallback_corpora))
+                .group_by(Conversation.corpus_id)
+            ).all()
+            for cid, cnt, min_dt, max_dt in msg_stats_rows:
+                msg_stats[str(cid)] = (int(cnt or 0), min_dt, max_dt)
 
         items: list[dict[str, Any]] = []
         for corpus in corpora:

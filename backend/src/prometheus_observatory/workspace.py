@@ -20,6 +20,7 @@ from .models import (
     MessageRevision,
     Participant,
     PropositionMention,
+    SnapshotMessageFact,
     SnapshotMessageRevision,
     Span,
     Utterance,
@@ -39,6 +40,7 @@ from .schemas import (
     WorkspaceResponse,
 )
 from .slicing import CorpusSliceService
+from .snapshot_facts import has_snapshot_facts_table
 from .text import initials
 
 SECTION_TITLES = {
@@ -502,22 +504,43 @@ class WorkspaceService:
             )
 
         latest_snap = snap_rows[0]
-        first_msg_ids = list(
-            self.session.scalars(
-                select(Message.id)
-                .select_from(SnapshotMessageRevision)
-                .join(Message, Message.id == SnapshotMessageRevision.message_id)
-                .join(Conversation, Conversation.id == Message.conversation_id)
-                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-                .where(
-                    SnapshotMessageRevision.snapshot_id == latest_snap.id,
-                    Conversation.corpus_id == selected_corpus.id,
-                    MessageRevision.message_id == Message.id,
+        first_msg_ids: list[str] = []
+        if has_snapshot_facts_table(self.session):
+            first_msg_ids = list(
+                self.session.scalars(
+                    select(SnapshotMessageFact.message_id)
+                    .join(Conversation, Conversation.id == SnapshotMessageFact.conversation_id)
+                    .where(
+                        SnapshotMessageFact.snapshot_id == latest_snap.id,
+                        Conversation.corpus_id == selected_corpus.id,
+                    )
+                    .order_by(
+                        SnapshotMessageFact.sent_at.asc(),
+                        SnapshotMessageFact.message_id.asc(),
+                    )
+                    .limit(5)
                 )
-                .order_by(Message.sent_at.asc(), Message.id.asc())
-                .limit(5)
             )
-        )
+        if not first_msg_ids:
+            first_msg_ids = list(
+                self.session.scalars(
+                    select(Message.id)
+                    .select_from(SnapshotMessageRevision)
+                    .join(Message, Message.id == SnapshotMessageRevision.message_id)
+                    .join(Conversation, Conversation.id == Message.conversation_id)
+                    .join(
+                        MessageRevision,
+                        MessageRevision.id == SnapshotMessageRevision.revision_id,
+                    )
+                    .where(
+                        SnapshotMessageRevision.snapshot_id == latest_snap.id,
+                        Conversation.corpus_id == selected_corpus.id,
+                        MessageRevision.message_id == Message.id,
+                    )
+                    .order_by(Message.sent_at.asc(), Message.id.asc())
+                    .limit(5)
+                )
+            )
         if not first_msg_ids:
             return BootstrapResponse(
                 status="corpus_empty",
