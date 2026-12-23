@@ -26,10 +26,11 @@ from .models import (
     SnapshotMessageRevision,
 )
 from .read_cache import (
-    READ_MODEL_RESPONSE_CACHE,
+    CachedJsonSpec,
     build_weak_etag,
     db_cache_identity,
     has_uncommitted_writes,
+    resolve_cached_json_dict,
     snapshot_facets_epoch,
 )
 from .text import initials, normalize_text
@@ -344,9 +345,9 @@ class ArchiveSearchService:
         payload, _etag = self.facets_with_etag(corpus_id, snapshot_id=snapshot_id)
         return payload
 
-    def facets_with_etag(
+    def facets_cache_spec(
         self, corpus_id: str, snapshot_id: str | None = None
-    ) -> tuple[dict[str, Any], str]:
+    ) -> CachedJsonSpec:
         snapshot = self._snapshot(corpus_id, snapshot_id, explicit_required=snapshot_id is not None)
         if snapshot is None:
             raise LookupError("corpus has no imported snapshot")
@@ -355,15 +356,21 @@ class ArchiveSearchService:
         etag_parts = (corpus_id, snapshot.id, facets_epoch)
         etag = build_weak_etag("archive-search-facets-v1", *etag_parts)
         cache_key = ("archive-search-facets-v1", db_cache_identity(self.session), etag_parts)
-        payload = READ_MODEL_RESPONSE_CACHE.get_or_compute(
-            cache_key,
-            lambda: self._compute_facets(corpus_id, snapshot),
-            bypass=bypass,
+        return CachedJsonSpec(
+            cache_key=cache_key,
+            etag=etag,
+            bypass_cache=bypass,
+            producer=lambda: self._compute_facets(corpus_id, snapshot),
             verify_commit=lambda: (
                 snapshot_facets_epoch(self.session, corpus_id, snapshot) == facets_epoch
             ),
         )
-        return payload, etag
+
+    def facets_with_etag(
+        self, corpus_id: str, snapshot_id: str | None = None
+    ) -> tuple[dict[str, Any], str]:
+        spec = self.facets_cache_spec(corpus_id, snapshot_id=snapshot_id)
+        return resolve_cached_json_dict(spec), spec.etag
 
     def _compute_facets(self, corpus_id: str, snapshot: CorpusSnapshot) -> dict[str, Any]:
         participants = self.session.execute(

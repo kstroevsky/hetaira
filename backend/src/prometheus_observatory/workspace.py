@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from .models import (
@@ -148,31 +148,47 @@ class WorkspaceService:
         snapshot = self._snapshot(corpus_id, snapshot_id)
         rows = self.session.execute(
             select(Message, MessageRevision, Participant)
+            .join(Conversation, Conversation.id == Message.conversation_id)
             .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
             .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-            .outerjoin(Participant, Participant.id == Message.sender_id)
-            .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
-            .order_by(Message.sent_at)
+            .outerjoin(
+                Participant,
+                and_(
+                    Participant.id == Message.sender_id,
+                    Participant.corpus_id == corpus_id,
+                ),
+            )
+            .where(
+                SnapshotMessageRevision.snapshot_id == snapshot.id,
+                Conversation.corpus_id == corpus_id,
+                MessageRevision.message_id == Message.id,
+            )
+            .order_by(Message.sent_at.asc(), Message.id.asc())
             .limit(min(max(limit, 1), 500))
         ).all()
-        external_ids = [message.external_id for message, _revision, _participant in rows]
-        reply_counts = Counter(
-            {
-                reply_to: count
-                for reply_to, count in self.session.execute(
-                    select(Message.reply_to_external_id, func.count())
-                    .where(
-                        Message.id.in_(
-                            select(SnapshotMessageRevision.message_id).where(
-                                SnapshotMessageRevision.snapshot_id == snapshot.id
-                            )
-                        ),
-                        Message.reply_to_external_id.in_(external_ids),
-                    )
-                    .group_by(Message.reply_to_external_id)
-                )
-            }
+        conv_ext_keys = list(
+            dict.fromkeys(
+                (message.conversation_id, message.external_id)
+                for message, _revision, _participant in rows
+            )
         )
+        reply_counts: Counter[tuple[str, str]] = Counter()
+        for start in range(0, len(conv_ext_keys), 400):
+            chunk = conv_ext_keys[start : start + 400]
+            for conv_id, reply_to, count in self.session.execute(
+                select(Message.conversation_id, Message.reply_to_external_id, func.count())
+                .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .where(
+                    SnapshotMessageRevision.snapshot_id == snapshot.id,
+                    Conversation.corpus_id == corpus_id,
+                    Message.reply_to_external_id.is_not(None),
+                    tuple_(Message.conversation_id, Message.reply_to_external_id).in_(chunk),
+                )
+                .group_by(Message.conversation_id, Message.reply_to_external_id)
+            ):
+                if reply_to is not None:
+                    reply_counts[(conv_id, reply_to)] += int(count)
         attachment_map = load_attachment_summaries(
             self.session, [message.id for message, _revision, _participant in rows]
         )
@@ -180,12 +196,12 @@ class WorkspaceService:
             MessageListItem(
                 id=message.id,
                 external_id=message.external_id,
-                sender_id=message.sender_id,
+                sender_id=participant.id if participant is not None else None,
                 sender_name=sender_display_name(message, participant),
                 sender_initials=initials(sender_display_name(message, participant)),
                 sent_at=message.sent_at,
                 text=revision.text,
-                reply_count=reply_counts[message.external_id],
+                reply_count=reply_counts[(message.conversation_id, message.external_id)],
                 attachments=attachment_map.get(message.id, []),
             )
             for message, revision, participant in rows
@@ -482,97 +498,123 @@ class WorkspaceService:
         supporting: list[dict[str, Any]] = []
         counter: list[dict[str, Any]] = []
         batch_size = 500
-        offset = 0
-        while len(supporting) < 3 or len(counter) < 3:
-            batch = self.session.execute(
-                select(
+        # Two-phase keyset scan (non-null raw_confidence DESC, id ASC; then NULL raw_confidence,
+        # id ASC) eliminates quadratic OFFSET re-sorting while preserving identical ordering across
+        # SQLite and PostgreSQL.
+        for null_phase in (False, True):
+            last_conf: float | None = None
+            last_id: str | None = None
+            while len(supporting) < 3 or len(counter) < 3:
+                stmt = select(
                     Annotation.id,
                     Annotation.value,
                     Annotation.evidence,
                     Annotation.raw_confidence,
                     Annotation.alternatives,
-                )
-                .where(
+                ).where(
                     Annotation.snapshot_id == snapshot_id,
                     Annotation.superseded_by.is_(None),
                     Annotation.kind.in_(["dialogue_act", "epistemic_state"]),
                 )
-                .order_by(Annotation.raw_confidence.desc(), Annotation.id.asc())
-                .offset(offset)
-                .limit(batch_size)
-            ).all()
-            if not batch:
-                break
-            offset += len(batch)
+                if not null_phase:
+                    stmt = stmt.where(Annotation.raw_confidence.is_not(None))
+                    if last_conf is not None and last_id is not None:
+                        stmt = stmt.where(
+                            or_(
+                                Annotation.raw_confidence < last_conf,
+                                and_(
+                                    Annotation.raw_confidence == last_conf,
+                                    Annotation.id > last_id,
+                                ),
+                            )
+                        )
+                    stmt = stmt.order_by(Annotation.raw_confidence.desc(), Annotation.id.asc())
+                else:
+                    stmt = stmt.where(Annotation.raw_confidence.is_(None))
+                    if last_id is not None:
+                        stmt = stmt.where(Annotation.id > last_id)
+                    stmt = stmt.order_by(Annotation.id.asc())
 
-            candidates: list[tuple[str, Any, str, Any, bool, bool]] = []
-            span_ids: list[str] = []
-            need_support = len(supporting) < 3
-            for ann_id, value, evidence_list, raw_confidence, alternatives in batch:
-                evidence = evidence_list[0] if evidence_list else None
-                if not evidence:
-                    continue
-                span_id = evidence.get("object_id")
-                if not span_id:
-                    continue
-                label = value.get("label") if isinstance(value, dict) else None
-                is_support = need_support and label in key_labels
-                is_counter = any(
-                    isinstance(alt, dict) and alt.get("hard_negative")
-                    for alt in (alternatives or ())
-                )
-                if not is_support and not is_counter:
-                    continue
-                candidates.append(
-                    (ann_id, label, str(span_id), raw_confidence, is_support, is_counter)
-                )
-                span_ids.append(str(span_id))
+                batch = self.session.execute(stmt.limit(batch_size)).all()
+                if not batch:
+                    break
+                last_id = batch[-1][0]
+                last_conf = batch[-1][3]
 
-            if not candidates:
-                continue
-
-            unique_span_ids = list(dict.fromkeys(span_ids))
-            valid_spans: dict[str, str] = {}
-            for idx in range(0, len(unique_span_ids), 500):
-                chunk = unique_span_ids[idx : idx + 500]
-                span_rows = self.session.execute(
-                    select(Span.id, Span.exact_text)
-                    .join(MessageRevision, MessageRevision.id == Span.revision_id)
-                    .join(Message, Message.id == MessageRevision.message_id)
-                    .join(Conversation, Conversation.id == Message.conversation_id)
-                    .join(
-                        SnapshotMessageRevision,
-                        and_(
-                            SnapshotMessageRevision.snapshot_id == snapshot_id,
-                            SnapshotMessageRevision.message_id == Message.id,
-                            SnapshotMessageRevision.revision_id == MessageRevision.id,
-                        ),
+                candidates: list[tuple[str, Any, str, Any, bool, bool]] = []
+                span_ids: list[str] = []
+                need_support = len(supporting) < 3
+                need_counter = len(counter) < 3
+                for ann_id, value, evidence_list, raw_confidence, alternatives in batch:
+                    evidence = evidence_list[0] if evidence_list else None
+                    if not evidence:
+                        continue
+                    span_id = evidence.get("object_id")
+                    if not span_id:
+                        continue
+                    label = value.get("label") if isinstance(value, dict) else None
+                    is_support = need_support and label in key_labels
+                    is_counter = need_counter and any(
+                        isinstance(alt, dict) and alt.get("hard_negative")
+                        for alt in (alternatives or ())
                     )
-                    .where(
-                        Span.id.in_(chunk),
-                        Conversation.corpus_id == corpus_id,
-                        MessageRevision.message_id == Message.id,
+                    if not is_support and not is_counter:
+                        continue
+                    candidates.append(
+                        (ann_id, label, str(span_id), raw_confidence, is_support, is_counter)
                     )
-                ).all()
-                for sid, exact_text in span_rows:
-                    valid_spans[sid] = exact_text
+                    span_ids.append(str(span_id))
 
-            for ann_id, label, span_id, raw_confidence, is_support, is_counter in candidates:
-                span_text = valid_spans.get(span_id)
-                if span_text is None:
+                if not candidates:
+                    if len(batch) < batch_size:
+                        break
                     continue
-                item = {
-                    "annotation_id": ann_id,
-                    "label": label,
-                    "text": span_text,
-                    "confidence": raw_confidence,
-                }
-                if is_support and len(supporting) < 3:
-                    supporting.append(item)
-                if is_counter:
-                    counter.append(item)
-                if len(supporting) >= 3 and len(counter) >= 3:
-                    return supporting, counter
+
+                unique_span_ids = list(dict.fromkeys(span_ids))
+                valid_spans: dict[str, str] = {}
+                for idx in range(0, len(unique_span_ids), 500):
+                    chunk = unique_span_ids[idx : idx + 500]
+                    span_rows = self.session.execute(
+                        select(Span.id, Span.exact_text)
+                        .join(MessageRevision, MessageRevision.id == Span.revision_id)
+                        .join(Message, Message.id == MessageRevision.message_id)
+                        .join(Conversation, Conversation.id == Message.conversation_id)
+                        .join(
+                            SnapshotMessageRevision,
+                            and_(
+                                SnapshotMessageRevision.snapshot_id == snapshot_id,
+                                SnapshotMessageRevision.message_id == Message.id,
+                                SnapshotMessageRevision.revision_id == MessageRevision.id,
+                            ),
+                        )
+                        .where(
+                            Span.id.in_(chunk),
+                            Conversation.corpus_id == corpus_id,
+                            MessageRevision.message_id == Message.id,
+                        )
+                    ).all()
+                    for sid, exact_text in span_rows:
+                        valid_spans[sid] = exact_text
+
+                for ann_id, label, span_id, raw_confidence, is_support, is_counter in candidates:
+                    span_text = valid_spans.get(span_id)
+                    if span_text is None:
+                        continue
+                    item = {
+                        "annotation_id": ann_id,
+                        "label": label,
+                        "text": span_text,
+                        "confidence": raw_confidence,
+                    }
+                    if is_support and len(supporting) < 3:
+                        supporting.append(item)
+                    if is_counter and len(counter) < 3:
+                        counter.append(item)
+                    if len(supporting) >= 3 and len(counter) >= 3:
+                        return supporting, counter
+
+                if len(batch) < batch_size:
+                    break
 
         return supporting, counter
 

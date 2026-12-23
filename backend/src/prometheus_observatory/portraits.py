@@ -54,13 +54,14 @@ from .models import (
     SnapshotMessageRevision,
 )
 from .read_cache import (
-    READ_MODEL_RESPONSE_CACHE,
     SNAPSHOT_CONTEXT_CACHE,
     SNAPSHOT_DISCOURSE_CACHE,
+    CachedJsonSpec,
     build_weak_etag,
     corpus_claims_epoch,
     db_cache_identity,
     has_uncommitted_writes,
+    resolve_cached_json_dict,
     snapshot_base_epoch,
     snapshot_discourse_epoch,
 )
@@ -1032,7 +1033,7 @@ class PortraitService:
         )
         return payload
 
-    def get_group_portrait_with_etag(
+    def get_group_portrait_cache_spec(
         self,
         corpus_id: str,
         *,
@@ -1040,7 +1041,7 @@ class PortraitService:
         split_at: str | None = None,
         lens: str | None = None,
         censor_window_hours: float = 24.0,
-    ) -> tuple[dict[str, Any], str]:
+    ) -> CachedJsonSpec:
         censor_hours = _validate_censor_window(censor_window_hours)
         if lens is not None and lens not in VALID_LENSES:
             raise InvestigationValidationError(f"Unsupported lens '{lens}'.")
@@ -1064,9 +1065,11 @@ class PortraitService:
         )
         etag = build_weak_etag("group-portrait-v1", *etag_parts)
         cache_key = ("group-portrait-v1", db_cache_identity(self.session), etag_parts)
-        payload = READ_MODEL_RESPONSE_CACHE.get_or_compute(
-            cache_key,
-            lambda: self._compute_group_portrait(
+        return CachedJsonSpec(
+            cache_key=cache_key,
+            etag=etag,
+            bypass_cache=bypass,
+            producer=lambda: self._compute_group_portrait(
                 corpus_id,
                 snapshot,
                 split_at=split_at,
@@ -1074,13 +1077,29 @@ class PortraitService:
                 censor_hours=censor_hours,
                 base_epoch=base_epoch,
             ),
-            bypass=bypass,
             verify_commit=lambda: (
                 snapshot_base_epoch(self.session, corpus_id, snapshot) == base_epoch
                 and corpus_claims_epoch(self.session, corpus_id) == claims_epoch
             ),
         )
-        return payload, etag
+
+    def get_group_portrait_with_etag(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        split_at: str | None = None,
+        lens: str | None = None,
+        censor_window_hours: float = 24.0,
+    ) -> tuple[dict[str, Any], str]:
+        spec = self.get_group_portrait_cache_spec(
+            corpus_id,
+            snapshot_id=snapshot_id,
+            split_at=split_at,
+            lens=lens,
+            censor_window_hours=censor_window_hours,
+        )
+        return resolve_cached_json_dict(spec), spec.etag
 
     def _compute_group_portrait(
         self,
@@ -1842,7 +1861,7 @@ class PortraitService:
         )
         return payload
 
-    def get_participant_portrait_with_etag(
+    def get_participant_portrait_cache_spec(
         self,
         corpus_id: str,
         participant_id: str,
@@ -1851,7 +1870,7 @@ class PortraitService:
         lens: str | None = None,
         censor_window_hours: float = 24.0,
         include_linked_accounts: bool = False,
-    ) -> tuple[dict[str, Any], str]:
+    ) -> CachedJsonSpec:
         censor_hours = _validate_censor_window(censor_window_hours)
         if lens is not None and lens not in VALID_LENSES:
             raise InvestigationValidationError(f"Unsupported lens '{lens}'.")
@@ -1874,9 +1893,11 @@ class PortraitService:
         )
         etag = build_weak_etag("participant-portrait-v1", *etag_parts)
         cache_key = ("participant-portrait-v1", db_cache_identity(self.session), etag_parts)
-        payload = READ_MODEL_RESPONSE_CACHE.get_or_compute(
-            cache_key,
-            lambda: self._compute_participant_portrait(
+        return CachedJsonSpec(
+            cache_key=cache_key,
+            etag=etag,
+            bypass_cache=bypass,
+            producer=lambda: self._compute_participant_portrait(
                 corpus_id,
                 snapshot,
                 verified_participant_id,
@@ -1886,14 +1907,32 @@ class PortraitService:
                 base_epoch=base_epoch,
                 discourse_epoch=disc_epoch,
             ),
-            bypass=bypass,
             verify_commit=lambda: (
                 snapshot_base_epoch(self.session, corpus_id, snapshot) == base_epoch
                 and snapshot_discourse_epoch(self.session, snapshot.id) == disc_epoch
                 and corpus_claims_epoch(self.session, corpus_id) == claims_epoch
             ),
         )
-        return payload, etag
+
+    def get_participant_portrait_with_etag(
+        self,
+        corpus_id: str,
+        participant_id: str,
+        *,
+        snapshot_id: str | None = None,
+        lens: str | None = None,
+        censor_window_hours: float = 24.0,
+        include_linked_accounts: bool = False,
+    ) -> tuple[dict[str, Any], str]:
+        spec = self.get_participant_portrait_cache_spec(
+            corpus_id,
+            participant_id,
+            snapshot_id=snapshot_id,
+            lens=lens,
+            censor_window_hours=censor_window_hours,
+            include_linked_accounts=include_linked_accounts,
+        )
+        return resolve_cached_json_dict(spec), spec.etag
 
     def _compute_participant_portrait(
         self,
@@ -2444,7 +2483,7 @@ class PortraitService:
         )
         return payload
 
-    def compare_participant_slices_with_etag(
+    def compare_participant_slices_cache_spec(
         self,
         corpus_id: str,
         participant_id: str,
@@ -2454,7 +2493,7 @@ class PortraitService:
         slice_a: str | None = None,
         slice_b: str | None = None,
         censor_window_hours: float = 24.0,
-    ) -> tuple[dict[str, Any], str]:
+    ) -> CachedJsonSpec:
         dim = dimension.strip().lower()
         if dim not in VALID_COMPARE_DIMENSIONS:
             raise InvestigationValidationError(
@@ -2471,6 +2510,69 @@ class PortraitService:
 
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
         verified_participant_id = self._require_participant_exists(corpus_id, participant_id)
+
+        # Validate dimension-specific slice inputs BEFORE 304 negotiation so invalid slices
+        # always return 404/422 even when the client sends `If-None-Match: *`.
+        if dim == "period" and slice_a_clean is not None:
+            _parse_iso_utc(slice_a_clean, field_name="slice_a")
+        elif dim == "partner":
+            if slice_a_clean is None:
+                raise InvestigationValidationError(
+                    "partner comparison requires slice_a (target partner participant_id)."
+                )
+            if slice_a_clean == verified_participant_id:
+                raise InvestigationValidationError(
+                    "partner comparison slice_a must be a different participant."
+                )
+            self._require_participant_exists(corpus_id, slice_a_clean)
+            if slice_b_clean is not None:
+                if slice_b_clean in {verified_participant_id, slice_a_clean}:
+                    raise InvestigationValidationError(
+                        "partner comparison slice_b must differ from subject and slice_a."
+                    )
+                self._require_participant_exists(corpus_id, slice_b_clean)
+        elif dim == "topic":
+            if slice_a_clean is None:
+                raise InvestigationValidationError(
+                    "topic comparison requires slice_a (continuing thread_key)."
+                )
+            if (
+                self.session.scalar(
+                    select(ContinuingThread.id)
+                    .where(
+                        ContinuingThread.corpus_id == corpus_id,
+                        ContinuingThread.snapshot_id == snapshot.id,
+                        ContinuingThread.thread_key == slice_a_clean,
+                    )
+                    .limit(1)
+                )
+                is None
+            ):
+                raise InvestigationNotFoundError(
+                    f"Continuing thread '{slice_a_clean}' not found on snapshot '{snapshot.id}'."
+                )
+            if slice_b_clean is not None:
+                if slice_b_clean == slice_a_clean:
+                    raise InvestigationValidationError(
+                        "topic comparison slice_b must differ from slice_a."
+                    )
+                if (
+                    self.session.scalar(
+                        select(ContinuingThread.id)
+                        .where(
+                            ContinuingThread.corpus_id == corpus_id,
+                            ContinuingThread.snapshot_id == snapshot.id,
+                            ContinuingThread.thread_key == slice_b_clean,
+                        )
+                        .limit(1)
+                    )
+                    is None
+                ):
+                    raise InvestigationNotFoundError(
+                        f"Continuing thread '{slice_b_clean}' not found on snapshot "
+                        f"'{snapshot.id}'."
+                    )
+
         bypass = has_uncommitted_writes(self.session)
         base_epoch = snapshot_base_epoch(self.session, corpus_id, snapshot)
         disc_epoch = snapshot_discourse_epoch(self.session, snapshot.id)
@@ -2487,9 +2589,11 @@ class PortraitService:
         )
         etag = build_weak_etag("participant-compare-v1", *etag_parts)
         cache_key = ("participant-compare-v1", db_cache_identity(self.session), etag_parts)
-        payload = READ_MODEL_RESPONSE_CACHE.get_or_compute(
-            cache_key,
-            lambda: self._compute_participant_slice_compare(
+        return CachedJsonSpec(
+            cache_key=cache_key,
+            etag=etag,
+            bypass_cache=bypass,
+            producer=lambda: self._compute_participant_slice_compare(
                 corpus_id,
                 snapshot,
                 verified_participant_id,
@@ -2500,13 +2604,33 @@ class PortraitService:
                 base_epoch=base_epoch,
                 discourse_epoch=disc_epoch,
             ),
-            bypass=bypass,
             verify_commit=lambda: (
                 snapshot_base_epoch(self.session, corpus_id, snapshot) == base_epoch
                 and snapshot_discourse_epoch(self.session, snapshot.id) == disc_epoch
             ),
         )
-        return payload, etag
+
+    def compare_participant_slices_with_etag(
+        self,
+        corpus_id: str,
+        participant_id: str,
+        *,
+        dimension: str,
+        snapshot_id: str | None = None,
+        slice_a: str | None = None,
+        slice_b: str | None = None,
+        censor_window_hours: float = 24.0,
+    ) -> tuple[dict[str, Any], str]:
+        spec = self.compare_participant_slices_cache_spec(
+            corpus_id,
+            participant_id,
+            dimension=dimension,
+            snapshot_id=snapshot_id,
+            slice_a=slice_a,
+            slice_b=slice_b,
+            censor_window_hours=censor_window_hours,
+        )
+        return resolve_cached_json_dict(spec), spec.etag
 
     def _compute_participant_slice_compare(
         self,

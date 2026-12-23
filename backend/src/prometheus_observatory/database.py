@@ -69,6 +69,17 @@ def _prepare_sqlite_path(url: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
 
 
+def is_memory_sqlite_engine(engine: Engine) -> bool:
+    dialect = getattr(engine, "dialect", None)
+    if getattr(dialect, "name", "") != "sqlite":
+        return False
+    url = getattr(engine, "url", None)
+    database = getattr(url, "database", None)
+    if database in (None, "", ":memory:"):
+        return True
+    return "mode=memory" in str(url or "")
+
+
 def create_configured_engine(url: str) -> Engine:
     _prepare_sqlite_path(url)
     is_sqlite = url.startswith("sqlite")
@@ -81,6 +92,10 @@ def create_configured_engine(url: str) -> Engine:
     if not is_sqlite:
         engine_kwargs["pool_size"] = 15
         engine_kwargs["max_overflow"] = 20
+    elif not is_memory_sqlite:
+        # Keep desktop file-SQLite memory bounded across pooled WAL connections.
+        engine_kwargs["pool_size"] = 4
+        engine_kwargs["max_overflow"] = 4
     configured = create_engine(url, **engine_kwargs)
     if is_sqlite:
 
@@ -89,12 +104,12 @@ def create_configured_engine(url: str) -> Engine:
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute("PRAGMA temp_store=MEMORY")
-            cursor.execute("PRAGMA cache_size=-64000")
+            cursor.execute("PRAGMA cache_size=-16000")
             cursor.execute("PRAGMA busy_timeout=5000")
             if not is_memory_sqlite:
                 cursor.execute("PRAGMA journal_mode=WAL")
                 cursor.execute("PRAGMA synchronous=NORMAL")
-                cursor.execute("PRAGMA mmap_size=268435456")
+                cursor.execute("PRAGMA mmap_size=134217728")
             cursor.close()
 
     return configured

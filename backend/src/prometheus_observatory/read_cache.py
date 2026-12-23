@@ -17,6 +17,7 @@ import json
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from weakref import WeakKeyDictionary
@@ -25,7 +26,7 @@ from fastapi import Request, Response
 from sqlalchemy import and_, case, func, select
 from sqlalchemy.orm import Session, aliased
 
-from .database import next_connection_uid
+from .database import is_memory_sqlite_engine, next_connection_uid
 from .models import (
     AnalysisRun,
     ContinuingThread,
@@ -58,14 +59,7 @@ def _engine_uid(engine: Any) -> int:
 
 
 def _is_memory_sqlite_engine(engine: Any) -> bool:
-    dialect = getattr(engine, "dialect", None)
-    if getattr(dialect, "name", "") != "sqlite":
-        return False
-    url = getattr(engine, "url", None)
-    database = getattr(url, "database", None)
-    if database in (None, "", ":memory:"):
-        return True
-    return "mode=memory" in str(url or "")
+    return is_memory_sqlite_engine(engine)
 
 
 def _ts_token(value: datetime | None) -> str:
@@ -461,6 +455,65 @@ def apply_etag_or_304[T](
     return payload
 
 
+@dataclass(frozen=True, slots=True)
+class CachedJsonSpec:
+    """Descriptor for an epoch-validated JSON read-model projection.
+
+    Separates ETag negotiation from payload computation so conditional GETs with a valid
+    `If-None-Match` return `304 Not Modified` without executing `producer()`, while cache hits
+    serve immutable pre-encoded UTF-8 JSON bytes with zero serialization overhead and zero
+    shared-dict mutation risk.
+    """
+
+    cache_key: Any
+    etag: str
+    bypass_cache: bool
+    producer: Callable[[], dict[str, Any]]
+    verify_commit: Callable[[], bool] | None = None
+    cache_control: str = "private, max-age=0, must-revalidate"
+
+
+def encode_json_bytes(payload: Any) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def resolve_cached_json_bytes(spec: CachedJsonSpec) -> bytes:
+    return READ_MODEL_RESPONSE_CACHE.get_or_compute(
+        spec.cache_key,
+        lambda: encode_json_bytes(spec.producer()),
+        bypass=spec.bypass_cache,
+        verify_commit=spec.verify_commit,
+    )
+
+
+def resolve_cached_json_dict(spec: CachedJsonSpec) -> dict[str, Any]:
+    """Resolve a fresh dict copy from the immutable pre-serialized JSON bytes cache."""
+    return json.loads(resolve_cached_json_bytes(spec))
+
+
+def serve_conditional_json(request: Request, spec: CachedJsonSpec) -> Response:
+    """Negotiate HTTP 304 BEFORE running `spec.producer`, otherwise serve pre-encoded JSON."""
+    if not spec.bypass_cache and _etag_matches(request.headers.get("if-none-match"), spec.etag):
+        return Response(
+            status_code=304,
+            headers={
+                "ETag": spec.etag,
+                "Cache-Control": spec.cache_control,
+                "Vary": "Accept-Encoding",
+            },
+        )
+    json_bytes = resolve_cached_json_bytes(spec)
+    return Response(
+        content=json_bytes,
+        media_type="application/json",
+        headers={
+            "ETag": spec.etag,
+            "Cache-Control": spec.cache_control,
+            "Vary": "Accept-Encoding",
+        },
+    )
+
+
 def serve_conditional_cached[T](
     request: Request,
     response: Response,
@@ -469,6 +522,7 @@ def serve_conditional_cached[T](
     etag: str,
     cache_control: str = "private, max-age=0, must-revalidate",
     bypass_cache: bool = False,
+    verify_commit: Callable[[], bool] | None = None,
     producer: Callable[[], T],
 ) -> T | Response:
     """Handle HTTP ETag/304 negotiation backed by the L1 single-flight LRU cache."""
@@ -486,6 +540,7 @@ def serve_conditional_cached[T](
         cache_key,
         producer,
         bypass=bypass_cache,
+        verify_commit=verify_commit,
     )
     response.headers["ETag"] = etag
     response.headers["Cache-Control"] = cache_control

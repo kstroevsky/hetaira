@@ -46,11 +46,12 @@ from .models import (
     now_utc,
 )
 from .read_cache import (
-    READ_MODEL_RESPONSE_CACHE,
+    CachedJsonSpec,
     build_weak_etag,
     corpus_claims_epoch,
     db_cache_identity,
     has_uncommitted_writes,
+    resolve_cached_json_dict,
     snapshot_base_epoch,
     snapshot_discourse_epoch,
 )
@@ -1406,13 +1407,13 @@ class AtlasService:
         )
         return payload
 
-    def list_pairs_with_etag(
+    def list_pairs_cache_spec(
         self,
         corpus_id: str,
         *,
         snapshot_id: str | None = None,
         limit: int = 50,
-    ) -> tuple[dict[str, Any], str]:
+    ) -> CachedJsonSpec:
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
         clamped_limit = max(1, min(limit, 200))
         bypass = has_uncommitted_writes(self.session)
@@ -1421,16 +1422,26 @@ class AtlasService:
         etag_parts = (corpus_id, snapshot.id, base_epoch, claims_epoch, clamped_limit)
         etag = build_weak_etag("relationship-pairs-v1", *etag_parts)
         cache_key = ("relationship-pairs-v1", db_cache_identity(self.session), etag_parts)
-        payload = READ_MODEL_RESPONSE_CACHE.get_or_compute(
-            cache_key,
-            lambda: self._compute_list_pairs(corpus_id, snapshot, limit=clamped_limit),
-            bypass=bypass,
+        return CachedJsonSpec(
+            cache_key=cache_key,
+            etag=etag,
+            bypass_cache=bypass,
+            producer=lambda: self._compute_list_pairs(corpus_id, snapshot, limit=clamped_limit),
             verify_commit=lambda: (
                 snapshot_base_epoch(self.session, corpus_id, snapshot) == base_epoch
                 and corpus_claims_epoch(self.session, corpus_id) == claims_epoch
             ),
         )
-        return payload, etag
+
+    def list_pairs_with_etag(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        limit: int = 50,
+    ) -> tuple[dict[str, Any], str]:
+        spec = self.list_pairs_cache_spec(corpus_id, snapshot_id=snapshot_id, limit=limit)
+        return resolve_cached_json_dict(spec), spec.etag
 
     def _compute_list_pairs(
         self,
@@ -1694,7 +1705,7 @@ class AtlasService:
         )
         return payload
 
-    def get_pair_atlas_with_etag(
+    def get_pair_atlas_cache_spec(
         self,
         corpus_id: str,
         participant_a_id: str,
@@ -1703,7 +1714,7 @@ class AtlasService:
         snapshot_id: str | None = None,
         topic_thread_key: str | None = None,
         lens: str | None = None,
-    ) -> tuple[dict[str, Any], str]:
+    ) -> CachedJsonSpec:
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
         if lens is not None and lens not in VALID_LENSES:
             raise InvestigationValidationError(f"Unsupported lens '{lens}'.")
@@ -1711,11 +1722,24 @@ class AtlasService:
         a_id, b_id = pkey.split(":")
         self._require_participant_exists(corpus_id, a_id)
         self._require_participant_exists(corpus_id, b_id)
-        # Preserve original topic_thread_key validation semantics: non-empty whitespace strings
-        # must NOT silently broaden into an unfiltered pair atlas on a warm cache.
+        # Preserve original topic_thread_key validation semantics BEFORE 304 negotiation so
+        # unknown/whitespace thread keys always return 404 even with `If-None-Match: *`.
         if topic_thread_key:
             clean_topic: str | None = topic_thread_key.strip()
             if not clean_topic:
+                raise InvestigationNotFoundError(
+                    f"ContinuingThread '{topic_thread_key}' not found in snapshot '{snapshot.id}'."
+                )
+            thread_exists = self.session.scalar(
+                select(ContinuingThread.id)
+                .where(
+                    ContinuingThread.corpus_id == corpus_id,
+                    ContinuingThread.snapshot_id == snapshot.id,
+                    ContinuingThread.thread_key == clean_topic,
+                )
+                .limit(1)
+            )
+            if thread_exists is None:
                 raise InvestigationNotFoundError(
                     f"ContinuingThread '{topic_thread_key}' not found in snapshot '{snapshot.id}'."
                 )
@@ -1737,9 +1761,11 @@ class AtlasService:
         )
         etag = build_weak_etag("relationship-pair-atlas-v1", *etag_parts)
         cache_key = ("relationship-pair-atlas-v1", db_cache_identity(self.session), etag_parts)
-        payload = READ_MODEL_RESPONSE_CACHE.get_or_compute(
-            cache_key,
-            lambda: self._compute_pair_atlas(
+        return CachedJsonSpec(
+            cache_key=cache_key,
+            etag=etag,
+            bypass_cache=bypass,
+            producer=lambda: self._compute_pair_atlas(
                 corpus_id,
                 snapshot,
                 pkey=pkey,
@@ -1748,14 +1774,32 @@ class AtlasService:
                 topic_thread_key=clean_topic,
                 lens=lens,
             ),
-            bypass=bypass,
             verify_commit=lambda: (
                 snapshot_base_epoch(self.session, corpus_id, snapshot) == base_epoch
                 and snapshot_discourse_epoch(self.session, snapshot.id) == disc_epoch
                 and corpus_claims_epoch(self.session, corpus_id) == claims_epoch
             ),
         )
-        return payload, etag
+
+    def get_pair_atlas_with_etag(
+        self,
+        corpus_id: str,
+        participant_a_id: str,
+        participant_b_id: str,
+        *,
+        snapshot_id: str | None = None,
+        topic_thread_key: str | None = None,
+        lens: str | None = None,
+    ) -> tuple[dict[str, Any], str]:
+        spec = self.get_pair_atlas_cache_spec(
+            corpus_id,
+            participant_a_id,
+            participant_b_id,
+            snapshot_id=snapshot_id,
+            topic_thread_key=topic_thread_key,
+            lens=lens,
+        )
+        return resolve_cached_json_dict(spec), spec.etag
 
     def _compute_pair_atlas(
         self,

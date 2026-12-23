@@ -9,6 +9,7 @@ producing fresh immutable versioned artifacts without mutating historical record
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -20,6 +21,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from .analyzer import DeterministicAnalyzer
 from .conversation_graph import ConversationGraphService
+from .database import is_memory_sqlite_engine
 from .experimental_dynamics import ExperimentalDynamicsService
 from .interaction_dynamics import InteractionDynamicsService
 from .knowledge_flow import KnowledgeFlowService
@@ -480,12 +482,14 @@ class RecalculationService:
         *,
         snapshot_id: str | None = None,
         trigger_reason: str = "structural_change",
+        allow_async_sqlite: bool = False,
     ) -> dict[str, Any]:
         """Automatically recalculate all already-calculated L2 runs after a structural change.
 
-        Uses a serialized background worker on PostgreSQL / file-backed databases so HTTP
-        responses remain snappy while recalculation begins immediately; runs synchronously on
-        in-memory SQLite test sessions where connections cannot be shared across threads.
+        Uses a serialized background worker on PostgreSQL and file-backed SQLite WAL servers so
+        HTTP responses remain snappy while recalculation begins immediately; runs synchronously on
+        in-memory SQLite databases and pytest test runs (unless `allow_async_sqlite=True`) so
+        short-lived test databases never race with background threads.
         """
         resolved_snap_id, run_types = self.list_calculated_run_types(
             corpus_id, snapshot_id=snapshot_id
@@ -502,7 +506,10 @@ class RecalculationService:
 
         bind = self.session.get_bind()
         engine = bind.engine if hasattr(bind, "engine") else bind
-        if engine.dialect.name == "sqlite":
+        is_sqlite = engine.dialect.name == "sqlite"
+        if is_memory_sqlite_engine(engine) or (
+            is_sqlite and not allow_async_sqlite and bool(os.environ.get("PYTEST_CURRENT_TEST"))
+        ):
             return self.recalculate_sync(
                 corpus_id,
                 snapshot_id=resolved_snap_id,

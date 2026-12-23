@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 import ijson
 import yaml
-from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from lxml import etree
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -77,7 +77,7 @@ from .opportunities import OpportunityPolicy, OpportunityService
 from .outcomes import OutcomeService
 from .populations import PopulationManifestService
 from .portraits import PortraitService
-from .read_cache import apply_etag_or_304
+from .read_cache import serve_conditional_json
 from .reasoning_graph import ReasoningGraphService
 from .recalculation import RecalculationService
 from .recovery_lab import RecoveryLabService
@@ -2364,27 +2364,20 @@ def search_corpus_archive(
 def get_archive_search_facets(
     corpus_id: str,
     request: Request,
-    response: Response,
     snapshot_id: str | None = None,
     session: Session = Depends(get_session),
 ) -> Any:
     if session.get(Corpus, corpus_id) is None:
         raise HTTPException(404, "corpus not found")
     try:
-        facets, etag = ArchiveSearchService(session).facets_with_etag(
+        spec = ArchiveSearchService(session).facets_cache_spec(
             corpus_id, snapshot_id=snapshot_id
         )
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
-    return apply_etag_or_304(
-        request,
-        response,
-        payload=ArchiveSearchFacetsResponse(**facets),
-        namespace="http-facets",
-        etag_parts=(etag,),
-    )
+    return serve_conditional_json(request, spec)
 
 
 @router.get(
@@ -3968,22 +3961,15 @@ def review_continuing_thread_link(
 def list_relationship_pairs(
     corpus_id: str,
     request: Request,
-    response: Response,
     snapshot_id: str | None = None,
     limit: int = 50,
     session: Session = Depends(get_session),
 ) -> Any:
     try:
-        payload, etag = AtlasService(session).list_pairs_with_etag(
+        spec = AtlasService(session).list_pairs_cache_spec(
             corpus_id, snapshot_id=snapshot_id, limit=limit
         )
-        return apply_etag_or_304(
-            request,
-            response,
-            payload=payload,
-            namespace="http-relationships",
-            etag_parts=(etag,),
-        )
+        return serve_conditional_json(request, spec)
     except Exception as error:
         _handle_investigation_error(error)
         raise
@@ -3995,14 +3981,13 @@ def get_relationship_pair_atlas(
     participant_a_id: str,
     participant_b_id: str,
     request: Request,
-    response: Response,
     snapshot_id: str | None = None,
     topic_thread_key: str | None = None,
     lens: str | None = None,
     session: Session = Depends(get_session),
 ) -> Any:
     try:
-        payload, etag = AtlasService(session).get_pair_atlas_with_etag(
+        spec = AtlasService(session).get_pair_atlas_cache_spec(
             corpus_id,
             participant_a_id,
             participant_b_id,
@@ -4010,13 +3995,7 @@ def get_relationship_pair_atlas(
             topic_thread_key=topic_thread_key,
             lens=lens,
         )
-        return apply_etag_or_304(
-            request,
-            response,
-            payload=payload,
-            namespace="http-pair-atlas",
-            etag_parts=(etag,),
-        )
+        return serve_conditional_json(request, spec)
     except Exception as error:
         _handle_investigation_error(error)
         raise
@@ -4026,7 +4005,6 @@ def get_relationship_pair_atlas(
 def get_group_portrait(
     corpus_id: str,
     request: Request,
-    response: Response,
     snapshot_id: str | None = None,
     split_at: str | None = None,
     lens: str | None = None,
@@ -4034,20 +4012,14 @@ def get_group_portrait(
     session: Session = Depends(get_session),
 ) -> Any:
     try:
-        payload, etag = PortraitService(session).get_group_portrait_with_etag(
+        spec = PortraitService(session).get_group_portrait_cache_spec(
             corpus_id,
             snapshot_id=snapshot_id,
             split_at=split_at,
             lens=lens,
             censor_window_hours=censor_window_hours,
         )
-        return apply_etag_or_304(
-            request,
-            response,
-            payload=payload,
-            namespace="http-group-portrait",
-            etag_parts=(etag,),
-        )
+        return serve_conditional_json(request, spec)
     except Exception as error:
         _handle_investigation_error(error)
         raise
@@ -4058,7 +4030,6 @@ def get_participant_portrait(
     corpus_id: str,
     participant_id: str,
     request: Request,
-    response: Response,
     snapshot_id: str | None = None,
     lens: str | None = None,
     censor_window_hours: float = 24.0,
@@ -4066,7 +4037,7 @@ def get_participant_portrait(
     session: Session = Depends(get_session),
 ) -> Any:
     try:
-        payload, etag = PortraitService(session).get_participant_portrait_with_etag(
+        spec = PortraitService(session).get_participant_portrait_cache_spec(
             corpus_id,
             participant_id,
             snapshot_id=snapshot_id,
@@ -4074,13 +4045,7 @@ def get_participant_portrait(
             censor_window_hours=censor_window_hours,
             include_linked_accounts=include_linked_accounts,
         )
-        return apply_etag_or_304(
-            request,
-            response,
-            payload=payload,
-            namespace="http-participant-portrait",
-            etag_parts=(etag,),
-        )
+        return serve_conditional_json(request, spec)
     except Exception as error:
         _handle_investigation_error(error)
         raise
@@ -4092,7 +4057,6 @@ def compare_participant_slices(
     participant_id: str,
     dimension: str,
     request: Request,
-    response: Response,
     snapshot_id: str | None = None,
     slice_a: str | None = None,
     slice_b: str | None = None,
@@ -4100,7 +4064,7 @@ def compare_participant_slices(
     session: Session = Depends(get_session),
 ) -> Any:
     try:
-        payload, etag = PortraitService(session).compare_participant_slices_with_etag(
+        spec = PortraitService(session).compare_participant_slices_cache_spec(
             corpus_id,
             participant_id,
             dimension=dimension,
@@ -4109,13 +4073,7 @@ def compare_participant_slices(
             slice_b=slice_b,
             censor_window_hours=censor_window_hours,
         )
-        return apply_etag_or_304(
-            request,
-            response,
-            payload=payload,
-            namespace="http-participant-compare",
-            etag_parts=(etag,),
-        )
+        return serve_conditional_json(request, spec)
     except Exception as error:
         _handle_investigation_error(error)
         raise
