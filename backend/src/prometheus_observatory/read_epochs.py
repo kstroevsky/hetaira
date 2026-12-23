@@ -25,6 +25,7 @@ from .models import (
     Corpus,
     CorpusReadEpoch,
     CorpusSnapshot,
+    Message,
     now_utc,
 )
 
@@ -116,6 +117,7 @@ def _pending_bumps(session: Session) -> dict[str, Any]:
             "snapshot_lanes": {},  # dict[str, set[str]]
             "conversation_lanes": {},  # dict[str, set[str]]
             "thread_lanes": {},  # dict[str, set[str]]
+            "message_lanes": {},  # dict[str, set[str]]
             "all_lanes": set(),  # set[str]
         }
         session.info["_hetaira_epoch_bumps"] = pending
@@ -149,8 +151,22 @@ def _record_object_mutation(session: Session, obj: Any) -> None:
     if isinstance(thread_id, str) and thread_id:
         pending["thread_lanes"].setdefault(thread_id, set()).update(lanes)
         return
-    # Fallback for child rows without a direct corpus/snapshot/conversation/thread pointer
-    # (e.g., MessageRevision or legacy ResponseRelation with snapshot_id=None).
+    message_id = getattr(obj, "message_id", None)
+    if isinstance(message_id, str) and message_id:
+        pending["message_lanes"].setdefault(message_id, set()).update(lanes)
+        return
+    source_message_id = getattr(obj, "source_message_id", None)
+    target_message_id = getattr(obj, "target_message_id", None)
+    matched_msg = False
+    if isinstance(source_message_id, str) and source_message_id:
+        pending["message_lanes"].setdefault(source_message_id, set()).update(lanes)
+        matched_msg = True
+    if isinstance(target_message_id, str) and target_message_id:
+        pending["message_lanes"].setdefault(target_message_id, set()).update(lanes)
+        matched_msg = True
+    if matched_msg:
+        return
+    # Last-resort fallback only if a watched model lacks any corpus/snapshot/conv/thread/msg link.
     pending["all_lanes"].update(lanes)
 
 
@@ -162,11 +178,6 @@ def _track_flushed_epoch_bumps(session: Session, _flush_context: Any) -> None:
         _record_object_mutation(session, obj)
     for obj in session.deleted:
         _record_object_mutation(session, obj)
-
-
-@event.listens_for(Session, "after_flush_postexec")
-def _flush_after_orm_flush(session: Session, _flush_context: Any) -> None:
-    _flush_pending_epoch_bumps(session)
 
 
 @event.listens_for(Session, "do_orm_execute")
@@ -198,6 +209,13 @@ def _track_dml_epoch_bumps(orm_execute_state: ORMExecuteState) -> None:
 
 @event.listens_for(Session, "before_commit")
 def _flush_pending_epoch_bumps(session: Session) -> None:
+    if session.info.get("_hetaira_flushing_epochs"):
+        return
+    # Flush any remaining pending ORM mutations FIRST so after_flush captures every watched
+    # object across the entire transaction, and we acquire corpus_read_epochs row locks ONLY
+    # once, in sorted corpus_id order, immediately before COMMIT (never mid-transaction).
+    if session.new or session.dirty or session.deleted:
+        session.flush()
     pending = session.info.pop("_hetaira_epoch_bumps", None)
     if not pending:
         return
@@ -205,103 +223,135 @@ def _flush_pending_epoch_bumps(session: Session) -> None:
     snapshot_lanes: dict[str, set[str]] = pending["snapshot_lanes"]
     conversation_lanes: dict[str, set[str]] = pending["conversation_lanes"]
     thread_lanes: dict[str, set[str]] = pending["thread_lanes"]
+    message_lanes: dict[str, set[str]] = pending["message_lanes"]
     all_lanes: set[str] = pending["all_lanes"]
-    if not (corpus_lanes or snapshot_lanes or conversation_lanes or thread_lanes or all_lanes):
+    if not (
+        corpus_lanes
+        or snapshot_lanes
+        or conversation_lanes
+        or thread_lanes
+        or message_lanes
+        or all_lanes
+    ):
         return
 
-    conn = session.connection()
-    bind = session.get_bind()
-    engine = getattr(bind, "engine", bind)
-    if not _has_epochs_table(conn, engine):
-        return
+    session.info["_hetaira_flushing_epochs"] = True
+    try:
+        conn = session.connection()
+        bind = session.get_bind()
+        engine = getattr(bind, "engine", bind)
+        if not _has_epochs_table(conn, engine):
+            return
 
-    if snapshot_lanes:
-        snap_ids = sorted(snapshot_lanes.keys())
-        for start in range(0, len(snap_ids), 400):
-            chunk = snap_ids[start : start + 400]
-            rows = conn.execute(
-                select(CorpusSnapshot.id, CorpusSnapshot.corpus_id).where(
-                    CorpusSnapshot.id.in_(chunk)
-                )
-            ).all()
-            found_snaps: set[str] = set()
-            for sid, cid in rows:
-                found_snaps.add(sid)
-                corpus_lanes.setdefault(cid, set()).update(snapshot_lanes[sid])
-            for missing_sid in set(chunk) - found_snaps:
-                all_lanes.update(snapshot_lanes[missing_sid])
+        if snapshot_lanes:
+            snap_ids = sorted(snapshot_lanes.keys())
+            for start in range(0, len(snap_ids), 400):
+                chunk = snap_ids[start : start + 400]
+                rows = conn.execute(
+                    select(CorpusSnapshot.id, CorpusSnapshot.corpus_id).where(
+                        CorpusSnapshot.id.in_(chunk)
+                    )
+                ).all()
+                found_snaps: set[str] = set()
+                for sid, cid in rows:
+                    found_snaps.add(sid)
+                    corpus_lanes.setdefault(cid, set()).update(snapshot_lanes[sid])
+                for missing_sid in set(chunk) - found_snaps:
+                    all_lanes.update(snapshot_lanes[missing_sid])
 
-    if conversation_lanes:
-        conv_ids = sorted(conversation_lanes.keys())
-        for start in range(0, len(conv_ids), 400):
-            chunk = conv_ids[start : start + 400]
-            rows = conn.execute(
-                select(Conversation.id, Conversation.corpus_id).where(Conversation.id.in_(chunk))
-            ).all()
-            found_convs: set[str] = set()
-            for cvid, cid in rows:
-                found_convs.add(cvid)
-                corpus_lanes.setdefault(cid, set()).update(conversation_lanes[cvid])
-            for missing_cv in set(chunk) - found_convs:
-                all_lanes.update(conversation_lanes[missing_cv])
+        if conversation_lanes:
+            conv_ids = sorted(conversation_lanes.keys())
+            for start in range(0, len(conv_ids), 400):
+                chunk = conv_ids[start : start + 400]
+                rows = conn.execute(
+                    select(Conversation.id, Conversation.corpus_id).where(
+                        Conversation.id.in_(chunk)
+                    )
+                ).all()
+                found_convs: set[str] = set()
+                for cvid, cid in rows:
+                    found_convs.add(cvid)
+                    corpus_lanes.setdefault(cid, set()).update(conversation_lanes[cvid])
+                for missing_cv in set(chunk) - found_convs:
+                    all_lanes.update(conversation_lanes[missing_cv])
 
-    if thread_lanes:
-        th_ids = sorted(thread_lanes.keys())
-        for start in range(0, len(th_ids), 400):
-            chunk = th_ids[start : start + 400]
-            rows = conn.execute(
-                select(ContinuingThread.id, ContinuingThread.corpus_id).where(
-                    ContinuingThread.id.in_(chunk)
-                )
-            ).all()
-            found_ths: set[str] = set()
-            for tid, cid in rows:
-                found_ths.add(tid)
-                corpus_lanes.setdefault(cid, set()).update(thread_lanes[tid])
-            for missing_th in set(chunk) - found_ths:
-                all_lanes.update(thread_lanes[missing_th])
+        if thread_lanes:
+            th_ids = sorted(thread_lanes.keys())
+            for start in range(0, len(th_ids), 400):
+                chunk = th_ids[start : start + 400]
+                rows = conn.execute(
+                    select(ContinuingThread.id, ContinuingThread.corpus_id).where(
+                        ContinuingThread.id.in_(chunk)
+                    )
+                ).all()
+                found_ths: set[str] = set()
+                for tid, cid in rows:
+                    found_ths.add(tid)
+                    corpus_lanes.setdefault(cid, set()).update(thread_lanes[tid])
+                for missing_th in set(chunk) - found_ths:
+                    all_lanes.update(thread_lanes[missing_th])
 
-    if all_lanes:
-        all_corpus_ids = list(conn.execute(select(Corpus.id)).scalars())
-        for cid in all_corpus_ids:
-            corpus_lanes.setdefault(cid, set()).update(all_lanes)
+        if message_lanes:
+            msg_ids = sorted(message_lanes.keys())
+            for start in range(0, len(msg_ids), 400):
+                chunk = msg_ids[start : start + 400]
+                rows = conn.execute(
+                    select(Message.id, Conversation.corpus_id)
+                    .join(Conversation, Conversation.id == Message.conversation_id)
+                    .where(Message.id.in_(chunk))
+                ).all()
+                found_msgs: set[str] = set()
+                for mid, cid in rows:
+                    found_msgs.add(mid)
+                    corpus_lanes.setdefault(cid, set()).update(message_lanes[mid])
+                for missing_mid in set(chunk) - found_msgs:
+                    all_lanes.update(message_lanes[missing_mid])
 
-    if not corpus_lanes:
-        return
+        if all_lanes:
+            all_corpus_ids = list(conn.execute(select(Corpus.id)).scalars())
+            for cid in all_corpus_ids:
+                corpus_lanes.setdefault(cid, set()).update(all_lanes)
 
-    candidate_ids = sorted(corpus_lanes.keys())
-    existing_ids: set[str] = set()
-    for start in range(0, len(candidate_ids), 400):
-        chunk = candidate_ids[start : start + 400]
-        existing_ids.update(conn.execute(select(Corpus.id).where(Corpus.id.in_(chunk))).scalars())
+        if not corpus_lanes:
+            return
 
-    if not existing_ids:
-        return
+        candidate_ids = sorted(corpus_lanes.keys())
+        existing_ids: set[str] = set()
+        for start in range(0, len(candidate_ids), 400):
+            chunk = candidate_ids[start : start + 400]
+            existing_ids.update(
+                conn.execute(select(Corpus.id).where(Corpus.id.in_(chunk))).scalars()
+            )
 
-    now = now_utc()
-    upsert_sql = text(
-        "INSERT INTO corpus_read_epochs "
-        "(corpus_id, base_seq, discourse_seq, claims_seq, facets_seq, updated_at) "
-        "VALUES (:cid, :b, :d, :c, :f, :now) "
-        "ON CONFLICT (corpus_id) DO UPDATE SET "
-        "base_seq = corpus_read_epochs.base_seq + :b, "
-        "discourse_seq = corpus_read_epochs.discourse_seq + :d, "
-        "claims_seq = corpus_read_epochs.claims_seq + :c, "
-        "facets_seq = corpus_read_epochs.facets_seq + :f, "
-        "updated_at = :now"
-    ).bindparams(bindparam("now", type_=DateTime(timezone=True)))
-    params = [
-        {
-            "cid": cid,
-            "b": 1 if "base" in corpus_lanes[cid] else 0,
-            "d": 1 if "discourse" in corpus_lanes[cid] else 0,
-            "c": 1 if "claims" in corpus_lanes[cid] else 0,
-            "f": 1 if "facets" in corpus_lanes[cid] else 0,
-            "now": now,
-        }
-        for cid in sorted(existing_ids)
-    ]
-    conn.execute(upsert_sql, params)
+        if not existing_ids:
+            return
+
+        now = now_utc()
+        upsert_sql = text(
+            "INSERT INTO corpus_read_epochs "
+            "(corpus_id, base_seq, discourse_seq, claims_seq, facets_seq, updated_at) "
+            "VALUES (:cid, :b, :d, :c, :f, :now) "
+            "ON CONFLICT (corpus_id) DO UPDATE SET "
+            "base_seq = corpus_read_epochs.base_seq + :b, "
+            "discourse_seq = corpus_read_epochs.discourse_seq + :d, "
+            "claims_seq = corpus_read_epochs.claims_seq + :c, "
+            "facets_seq = corpus_read_epochs.facets_seq + :f, "
+            "updated_at = :now"
+        ).bindparams(bindparam("now", type_=DateTime(timezone=True)))
+        params = [
+            {
+                "cid": cid,
+                "b": 1 if "base" in corpus_lanes[cid] else 0,
+                "d": 1 if "discourse" in corpus_lanes[cid] else 0,
+                "c": 1 if "claims" in corpus_lanes[cid] else 0,
+                "f": 1 if "facets" in corpus_lanes[cid] else 0,
+                "now": now,
+            }
+            for cid in sorted(existing_ids)
+        ]
+        conn.execute(upsert_sql, params)
+    finally:
+        session.info.pop("_hetaira_flushing_epochs", None)
 
 
 @event.listens_for(Session, "after_transaction_end")

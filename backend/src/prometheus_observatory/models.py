@@ -1458,17 +1458,6 @@ class MessageFeature(Base, Timestamped):
         ForeignKey("immutable_payload_chunks.id", ondelete="RESTRICT"), index=True
     )
     payload_row_index: Mapped[int | None] = mapped_column(Integer)
-    __table_args__ = (
-        Index(
-            "ix_annotations_active_kind_conf",
-            "snapshot_id",
-            "kind",
-            "raw_confidence",
-            "id",
-            postgresql_where=text("superseded_by IS NULL"),
-            sqlite_where=text("superseded_by IS NULL"),
-        ),
-    )
     truncated: Mapped[bool] = mapped_column(Boolean, default=False)
     event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     input_available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)

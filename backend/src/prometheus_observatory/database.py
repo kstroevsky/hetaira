@@ -93,9 +93,9 @@ def create_configured_engine(url: str) -> Engine:
         engine_kwargs["pool_size"] = 15
         engine_kwargs["max_overflow"] = 20
     elif not is_memory_sqlite:
-        # Keep desktop file-SQLite memory bounded across pooled WAL connections.
-        engine_kwargs["pool_size"] = 4
-        engine_kwargs["max_overflow"] = 4
+        # Keep desktop file-SQLite memory bounded while supporting concurrent WAL readers.
+        engine_kwargs["pool_size"] = 8
+        engine_kwargs["max_overflow"] = 8
     configured = create_engine(url, **engine_kwargs)
     if is_sqlite:
 

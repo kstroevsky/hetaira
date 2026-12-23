@@ -48,6 +48,7 @@ from .models import (
     CorpusSnapshot,
     DiscourseRelation,
     InterpretationPlacement,
+    InterpretationRevision,
     Message,
     MessageRevision,
     Participant,
@@ -1194,19 +1195,29 @@ class PortraitService:
             if sender_id is not None:
                 msg_counts[sender_id] = int(cnt)
 
+        # Scope live participant claim counts strictly to `snapshot` and its ancestor lineage
+        # (never leaking future-snapshot claims into historical snapshot rosters).
+        allowed_snaps = self._allowed_snapshot_ids(corpus_id, snapshot)
         claim_counts: dict[str, int] = {}
-        claim_rows = self.session.execute(
-            select(InterpretationPlacement.subject_id, func.count())
-            .where(
-                InterpretationPlacement.corpus_id == corpus_id,
-                InterpretationPlacement.view_type == "participant",
-                InterpretationPlacement.subject_id.is_not(None),
-            )
-            .group_by(InterpretationPlacement.subject_id)
-        ).all()
-        for subj_id, cnt in claim_rows:
-            if subj_id:
-                claim_counts[subj_id] = int(cnt)
+        if allowed_snaps:
+            claim_rows = self.session.execute(
+                select(InterpretationPlacement.subject_id, func.count())
+                .join(
+                    InterpretationRevision,
+                    InterpretationRevision.id == InterpretationPlacement.active_revision_id,
+                )
+                .where(
+                    InterpretationPlacement.corpus_id == corpus_id,
+                    InterpretationPlacement.view_type == "participant",
+                    InterpretationPlacement.subject_id.is_not(None),
+                    InterpretationRevision.corpus_id == corpus_id,
+                    InterpretationRevision.snapshot_id.in_(allowed_snaps),
+                )
+                .group_by(InterpretationPlacement.subject_id)
+            ).all()
+            for subj_id, cnt in claim_rows:
+                if subj_id:
+                    claim_counts[subj_id] = int(cnt)
 
         linked_clusters = active_linked_clusters(self.session, corpus_id)
         return {
@@ -2379,6 +2390,8 @@ class PortraitService:
             )
             q_candidates = [mid for mid in p_questions if mid not in used_rep_ids]
             if q_candidates:
+                # Tie-break uniformly on trimmed char_count (matching snapshot_message_facts
+                # and all other turn-card selectors in this service).
                 best_q = max(
                     q_candidates,
                     key=lambda mid: (
@@ -2419,6 +2432,8 @@ class PortraitService:
                 and outcomes.get(mid, ("negative", None))[0] == "negative"
             ]
             if unanswered_p:
+                # Tie-break uniformly on trimmed char_count (matching snapshot_message_facts
+                # and all other turn-card selectors in this service).
                 pick = max(
                     unanswered_p,
                     key=lambda mid: (

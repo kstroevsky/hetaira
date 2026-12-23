@@ -48,6 +48,7 @@ from prometheus_observatory.read_cache import (
     SNAPSHOT_CONTEXT_CACHE,
     SNAPSHOT_COUNT_CACHE,
     clear_all_read_caches,
+    flush_pending_l2_writes,
 )
 from prometheus_observatory.read_epochs import read_corpus_epochs
 from prometheus_observatory.recalculation import RecalculationService
@@ -608,6 +609,7 @@ def test_persistent_l2_gzip_cache_survives_l1_clear_and_rotates_on_mutation(
             gp1, etag1 = PortraitService(s).get_group_portrait_with_etag(
                 corpus_id, snapshot_id=snap_id
             )
+            assert flush_pending_l2_writes(timeout=5.0)
             l2_rows = s.scalar(
                 select(func.count())
                 .select_from(SnapshotReadCache)
@@ -694,8 +696,10 @@ def test_archive_search_nfc_fast_reject_and_single_pass_parity(tmp_path: Path) -
         engine.dispose()
 
 
-def test_file_sqlite_async_recalculation_completes_cleanly(tmp_path: Path) -> None:
-    engine = create_configured_engine(f"sqlite:///{tmp_path / 'async_recalc.db'}")
+def test_sqlite_recalculation_stays_synchronous_so_follow_up_writes_never_lock(
+    tmp_path: Path,
+) -> None:
+    engine = create_configured_engine(f"sqlite:///{tmp_path / 'sync_recalc.db'}")
     Base.metadata.create_all(engine)
     SessionFactory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     try:
@@ -714,24 +718,166 @@ def test_file_sqlite_async_recalculation_completes_cleanly(tmp_path: Path) -> No
             status = RecalculationService(s).trigger_after_structural_change(
                 corpus_id,
                 snapshot_id=snap_id,
-                trigger_reason="async sqlite test",
-                allow_async_sqlite=True,
+                trigger_reason="sqlite sync safety test",
             )
-            assert status["status"] == "running"
+            assert status["status"] in {"completed", "idle"}
+            assert not status["failed_run_types"]
 
-        # Wait briefly for background coordinator job to finish cleanly.
-        import time
+        # Immediate follow-up user write succeeds without SQLite writer lock contention.
+        with SessionFactory() as s:
+            s.add(
+                Participant(
+                    id="p-follow-up",
+                    corpus_id=corpus_id,
+                    display_name="Новый участник",
+                    pseudonym="new_member",
+                )
+            )
+            s.commit()
+            assert s.get(Participant, "p-follow-up") is not None
+    finally:
+        engine.dispose()
 
-        deadline = time.monotonic() + 30.0
-        final_st: dict[str, object] = {}
-        while time.monotonic() < deadline:
-            with SessionFactory() as s:
-                final_st = RecalculationService(s).status(corpus_id, snapshot_id=snap_id)
-                if final_st["status"] != "running":
-                    break
-            time.sleep(0.1)
-        assert final_st["status"] in {"completed", "idle"}
-        assert not final_st["failed_run_types"]
+
+def test_sqlite_reads_and_l2_cache_never_fail_or_stall_under_writer_or_concurrency(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+    import threading
+    import time
+
+    clear_all_read_caches()
+    db_file = tmp_path / "sqlite_lock_free.db"
+    engine = create_configured_engine(f"sqlite:///{db_file}")
+    Base.metadata.create_all(engine)
+    SessionFactory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        with SessionFactory() as s:
+            corpus_id, snap_id, part_ids, _, _ = _seed_corpus(s, n_messages=30)
+
+        client = _make_client(SessionFactory)
+        try:
+            # 1. Hold BEGIN IMMEDIATE on a separate raw SQLite connection while serving cold GETs
+            # on a snapshot with NO snapshot_message_facts yet. Reads must fall back cleanly to
+            # HTTP 200 in < 1.5s (never HTTP 500, never waiting for 5s busy_timeout).
+            blocker = sqlite3.connect(str(db_file), isolation_level=None)
+            try:
+                blocker.execute("BEGIN IMMEDIATE")
+                for url in (
+                    f"/api/corpora/{corpus_id}/group-portrait?snapshot_id={snap_id}",
+                    f"/api/corpora/{corpus_id}/participants?snapshot_id={snap_id}",
+                    f"/api/corpora/{corpus_id}/relationships?snapshot_id={snap_id}",
+                    f"/api/corpora/{corpus_id}/archive-search/facets?snapshot_id={snap_id}",
+                ):
+                    clear_all_read_caches()
+                    t0 = time.perf_counter()
+                    res = client.get(url)
+                    elapsed = time.perf_counter() - t0
+                    assert res.status_code == 200, f"{url}: {res.text}"
+                    assert elapsed < 1.5, f"{url}: stalled {elapsed:.2f}s under active writer"
+            finally:
+                blocker.execute("ROLLBACK")
+                blocker.close()
+
+            # 2. 10 concurrent cold reads across distinct keys must never exhaust the pool or stall.
+            clear_all_read_caches()
+            errors: list[str] = []
+            barrier = threading.Barrier(10)
+
+            def _worker(idx: int) -> None:
+                try:
+                    barrier.wait(timeout=5.0)
+                    with SessionFactory() as ws:
+                        PortraitService(ws).compare_participant_slices_with_etag(
+                            corpus_id,
+                            part_ids[idx % len(part_ids)],
+                            dimension="purpose",
+                            snapshot_id=snap_id,
+                            censor_window_hours=float(idx + 1),
+                        )
+                except Exception as exc:  # pragma: no cover - assertion target
+                    errors.append(f"worker {idx}: {exc}")
+
+            t0 = time.perf_counter()
+            threads = [threading.Thread(target=_worker, args=(i,)) for i in range(10)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=15.0)
+            elapsed = time.perf_counter() - t0
+            assert not errors, errors
+            assert elapsed < 10.0, f"10 concurrent cold reads stalled {elapsed:.2f}s"
+            flush_pending_l2_writes(timeout=5.0)
+        finally:
+            app.dependency_overrides.clear()
+    finally:
+        engine.dispose()
+
+
+def test_participants_roster_scopes_live_claim_count_to_snapshot_lineage(tmp_path: Path) -> None:
+    clear_all_read_caches()
+    engine = create_configured_engine(f"sqlite:///{tmp_path / 'roster_scope.db'}")
+    Base.metadata.create_all(engine)
+    SessionFactory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        with SessionFactory() as s:
+            corpus_id, s1_id, part_ids, msg_ids, rev_ids = _seed_corpus(
+                s, corpus_id="c-scope", snapshot_id="snap-s1", n_messages=10
+            )
+            s2 = CorpusSnapshot(
+                id="snap-s2",
+                corpus_id=corpus_id,
+                parent_snapshot_id=s1_id,
+                source_hash="f" * 64,
+                manifest_hash="e" * 64,
+                message_count=10,
+            )
+            s.add(s2)
+            s.flush()
+            for mid, rid in zip(msg_ids, rev_ids, strict=True):
+                s.add(SnapshotMessageRevision(snapshot_id=s2.id, message_id=mid, revision_id=rid))
+            s.commit()
+
+            inv = InvestigationService(s)
+            ev_s2 = inv.create_evidence_set(
+                corpus_id,
+                snapshot_id=s2.id,
+                title="Опора S2",
+                items=[
+                    {
+                        "message_id": msg_ids[0],
+                        "revision_id": rev_ids[0],
+                        "role": "support",
+                        "rationale": "тест S2",
+                    }
+                ],
+            )
+            inv.create_interpretation(
+                corpus_id,
+                snapshot_id=s2.id,
+                interpretation_key="claim-s2-only",
+                evidence_set_id=ev_s2["id"],
+                lens="social",
+                subject_type="participant",
+                subject_id=part_ids[0],
+                claim="Вывод только на S2",
+                scope_statement="S2",
+                alternative_explanation="иное",
+                next_question="вопрос",
+                placements=[
+                    {"view_type": "participant", "subject_id": part_ids[0], "lens": "social"}
+                ],
+            )
+
+        with SessionFactory() as s:
+            roster_s1 = PortraitService(s).list_participants_roster(corpus_id, snapshot_id=s1_id)
+            roster_s2 = PortraitService(s).list_participants_roster(
+                corpus_id, snapshot_id="snap-s2"
+            )
+            s1_by_id = {p["id"]: p for p in roster_s1["participants"]}
+            s2_by_id = {p["id"]: p for p in roster_s2["participants"]}
+            assert s1_by_id[part_ids[0]]["live_claim_count"] == 0
+            assert s2_by_id[part_ids[0]]["live_claim_count"] == 1
     finally:
         engine.dispose()
 

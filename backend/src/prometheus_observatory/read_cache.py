@@ -11,11 +11,15 @@ JSON-serializable projection payloads are cached.
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import hashlib
 import itertools
 import json
+import queue
 import threading
+import time
+import weakref
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -55,6 +59,23 @@ _ENGINE_UIDS: WeakKeyDictionary[Any, int] = WeakKeyDictionary()
 _L2_TABLE_LOCK = threading.Lock()
 _L2_TABLE_CACHE: WeakKeyDictionary[Any, bool] = WeakKeyDictionary()
 _L2_MAX_ROWS_PER_CORPUS = 128
+_L2_QUEUE_MAXSIZE = 64
+
+
+@dataclass(frozen=True, slots=True)
+class _L2WriteTask:
+    engine_ref: weakref.ReferenceType[Any]
+    cache_key: str
+    corpus_id: str
+    snapshot_id: str
+    namespace: str
+    etag: str
+    json_bytes: bytes
+
+
+_L2_WRITE_QUEUE: queue.Queue[_L2WriteTask] = queue.Queue(maxsize=_L2_QUEUE_MAXSIZE)
+_L2_WORKER_LOCK = threading.Lock()
+_L2_WORKER_STARTED = False
 
 
 def _engine_uid(engine: Any) -> int:
@@ -639,16 +660,13 @@ def _read_l2_json_bytes(spec: CachedJsonSpec, l2_key: str) -> bytes | None:
         return None
 
 
-def _write_l2_json_bytes(spec: CachedJsonSpec, l2_key: str, json_bytes: bytes) -> None:
-    session = spec.l2_session
-    if session is None or not _has_l2_cache_table(session):
+def _execute_l2_write_task(task: _L2WriteTask) -> None:
+    engine = task.engine_ref()
+    if engine is None or _is_memory_sqlite_engine(engine):
         return
-    bind = session.get_bind()
-    engine = getattr(bind, "engine", bind)
-    if _is_memory_sqlite_engine(engine):
-        return
+    is_sqlite = engine.dialect.name == "sqlite"
     try:
-        compressed = gzip.compress(json_bytes, compresslevel=6)
+        compressed = gzip.compress(task.json_bytes, compresslevel=6)
         insert_sql = text(
             "INSERT INTO snapshot_read_cache "
             "(cache_key, corpus_id, snapshot_id, namespace, etag, "
@@ -667,30 +685,106 @@ def _write_l2_json_bytes(spec: CachedJsonSpec, l2_key: str, json_bytes: bytes) -
             "  LIMIT :limit"
             ")"
         )
-        with engine.begin() as conn:
-            conn.execute(
-                insert_sql,
-                {
-                    "cache_key": l2_key,
-                    "corpus_id": spec.l2_corpus_id,
-                    "snapshot_id": spec.l2_snapshot_id,
-                    "namespace": spec.l2_namespace,
-                    "etag": spec.etag,
-                    "payload_gzip": compressed,
-                    "payload_size": len(json_bytes),
-                    "created_at": now_utc(),
-                },
-            )
-            conn.execute(
-                prune_sql,
-                {
-                    "corpus_id": spec.l2_corpus_id,
-                    "limit": _L2_MAX_ROWS_PER_CORPUS,
-                },
-            )
-    except (SQLAlchemyError, OSError):
-        # L2 persistence is strictly best-effort; never fail a read on lock contention or deletion.
+        with engine.connect() as raw_conn:
+            dbapi_conn = raw_conn.connection.dbapi_connection if is_sqlite else None
+            if dbapi_conn is not None:
+                dbapi_conn.execute("PRAGMA busy_timeout = 200")
+            try:
+                with raw_conn.begin():
+                    if not is_sqlite:
+                        raw_conn.exec_driver_sql("SET LOCAL lock_timeout = '500ms'")
+                    raw_conn.execute(
+                        insert_sql,
+                        {
+                            "cache_key": task.cache_key,
+                            "corpus_id": task.corpus_id,
+                            "snapshot_id": task.snapshot_id,
+                            "namespace": task.namespace,
+                            "etag": task.etag,
+                            "payload_gzip": compressed,
+                            "payload_size": len(task.json_bytes),
+                            "created_at": now_utc(),
+                        },
+                    )
+                    raw_conn.execute(
+                        prune_sql,
+                        {
+                            "corpus_id": task.corpus_id,
+                            "limit": _L2_MAX_ROWS_PER_CORPUS,
+                        },
+                    )
+            finally:
+                if dbapi_conn is not None:
+                    with contextlib.suppress(Exception):
+                        dbapi_conn.execute("PRAGMA busy_timeout = 5000")
+    except (SQLAlchemyError, OSError, RuntimeError):
+        # L2 persistence is strictly best-effort; never fail reads or kill the worker thread.
         return
+
+
+def _l2_writer_loop() -> None:
+    while True:
+        task = _L2_WRITE_QUEUE.get()
+        try:
+            _execute_l2_write_task(task)
+        finally:
+            _L2_WRITE_QUEUE.task_done()
+
+
+def _ensure_l2_worker_started() -> None:
+    global _L2_WORKER_STARTED
+    if _L2_WORKER_STARTED:
+        return
+    with _L2_WORKER_LOCK:
+        if not _L2_WORKER_STARTED:
+            thread = threading.Thread(
+                target=_l2_writer_loop,
+                name="hetaira-l2-cache-writer",
+                daemon=True,
+            )
+            thread.start()
+            _L2_WORKER_STARTED = True
+
+
+def flush_pending_l2_writes(timeout: float = 5.0) -> bool:
+    """Wait until queued background L2 writes finish (used by tests & benchmarks)."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    with _L2_WRITE_QUEUE.all_tasks_done:
+        while _L2_WRITE_QUEUE.unfinished_tasks > 0:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            _L2_WRITE_QUEUE.all_tasks_done.wait(timeout=remaining)
+    return True
+
+
+def _write_l2_json_bytes(spec: CachedJsonSpec, l2_key: str, json_bytes: bytes) -> None:
+    session = spec.l2_session
+    if (
+        session is None
+        or not spec.l2_corpus_id
+        or not spec.l2_snapshot_id
+        or not spec.l2_namespace
+        or not _has_l2_cache_table(session)
+    ):
+        return
+    bind = session.get_bind()
+    engine = getattr(bind, "engine", bind)
+    if _is_memory_sqlite_engine(engine):
+        return
+    _ensure_l2_worker_started()
+    with contextlib.suppress(queue.Full):
+        _L2_WRITE_QUEUE.put_nowait(
+            _L2WriteTask(
+                engine_ref=weakref.ref(engine),
+                cache_key=l2_key,
+                corpus_id=spec.l2_corpus_id,
+                snapshot_id=spec.l2_snapshot_id,
+                namespace=spec.l2_namespace,
+                etag=spec.etag,
+                json_bytes=json_bytes,
+            )
+        )
 
 
 def resolve_cached_json_bytes(spec: CachedJsonSpec) -> bytes:

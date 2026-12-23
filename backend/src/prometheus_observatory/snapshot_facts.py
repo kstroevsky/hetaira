@@ -7,13 +7,15 @@ need to fetch or retain `MessageRevision.text` blobs in Python memory.
 
 from __future__ import annotations
 
+import contextlib
 import threading
 from datetime import UTC, datetime
 from typing import Any
 from weakref import WeakKeyDictionary
 
 from sqlalchemy import DateTime, bindparam, func, inspect, select, text
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from .database import is_memory_sqlite_engine
 from .models import (
@@ -207,10 +209,29 @@ def ensure_snapshot_facts(
     with _BACKFILL_LOCKS_GUARD:
         lock = _BACKFILL_LOCKS.setdefault(lock_key, threading.Lock())
     with lock:
-        factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
-        with factory() as write_session:
-            populate_snapshot_facts_in_session(write_session, corpus_id, snapshot.id)
-            write_session.commit()
+        is_sqlite = engine.dialect.name == "sqlite"
+        try:
+            with engine.connect() as raw_conn:
+                dbapi_conn = raw_conn.connection.dbapi_connection if is_sqlite else None
+                if dbapi_conn is not None:
+                    dbapi_conn.execute("PRAGMA busy_timeout = 50")
+                try:
+                    with (
+                        raw_conn.begin(),
+                        Session(
+                            bind=raw_conn, autoflush=False, expire_on_commit=False
+                        ) as write_session,
+                    ):
+                        populate_snapshot_facts_in_session(
+                            write_session, corpus_id, snapshot.id
+                        )
+                finally:
+                    if dbapi_conn is not None:
+                        with contextlib.suppress(Exception):
+                            dbapi_conn.execute("PRAGMA busy_timeout = 5000")
+        except (SQLAlchemyError, OSError):
+            # Never fail a read request on lock contention; caller uses the text fallback path.
+            return False
 
     # Verify visibility inside the caller's own transaction/snapshot (protects strict snapshot
     # isolation engines where an already-open read transaction cannot see a separate connection's
