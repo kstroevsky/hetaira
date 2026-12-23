@@ -1,10 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Activity,
   ArrowLeftRight,
   BookOpen,
   Braces,
   Calculator,
+  ChevronDown,
   Compass,
   Database,
   Fingerprint,
@@ -211,6 +213,32 @@ export function Sidebar({
   /* The 15 methods are a second level: listed only while the reader is among them. */
   const methodsOpen =
     navMode === 'legacy' || active === 'Методы и проверка' || METHOD_LABELS.has(active)
+  const navRef = useRef<HTMLElement>(null)
+  const [hidden, setHidden] = useState({ above: false, below: false })
+  const measure = useCallback(() => {
+    const nav = navRef.current
+    if (!nav) return
+    const above = nav.scrollTop > 4
+    const below = nav.scrollHeight - nav.clientHeight - nav.scrollTop > 4
+    setHidden((was) => (was.above === above && was.below === below ? was : { above, below }))
+  }, [])
+  // The open section is never left out of sight, however it was opened.
+  useEffect(() => {
+    const nav = navRef.current
+    const current = nav?.querySelector<HTMLElement>('[aria-current="page"]')
+    if (nav && current) {
+      const box = nav.getBoundingClientRect()
+      const item = current.getBoundingClientRect()
+      const margin = 44
+      if (item.bottom > box.bottom - margin) nav.scrollTop += item.bottom - box.bottom + margin
+      else if (item.top < box.top + margin) nav.scrollTop -= box.top + margin - item.top
+    }
+    measure()
+  }, [active, methodsOpen, corpusId, measure])
+  useEffect(() => {
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
+  }, [measure])
   const homeNav = navMode === 'legacy' ? 'Корпусы' : 'Обзор'
 
   return (
@@ -242,7 +270,11 @@ export function Sidebar({
         ) : null}
       </div>
 
-      <nav>
+      <nav
+        ref={navRef}
+        onScroll={measure}
+        className={`${hidden.above ? 'more-above' : ''} ${hidden.below ? 'more-below' : ''}`.trim() || undefined}
+      >
         {primaryItems.map(({ label, icon: Icon }) => (
           <button
             aria-label={label}
@@ -287,6 +319,22 @@ export function Sidebar({
         </div>
       </nav>
 
+      {hidden.below ? (
+        <button
+          type="button"
+          className="sidebar-more"
+          // The hidden items are already in the tab order; this only helps a pointer.
+          tabIndex={-1}
+          aria-hidden="true"
+          onClick={() => {
+            const nav = navRef.current
+            if (nav) nav.scrollTop = nav.scrollHeight
+          }}
+        >
+          <ChevronDown size={16} />
+          Ещё методы
+        </button>
+      ) : null}
       <div className="sidebar-bottom">
         <button
           type="button"

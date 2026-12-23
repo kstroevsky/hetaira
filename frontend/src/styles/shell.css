@@ -83,6 +83,34 @@
   padding-right: 2px;
 }
 
+/* More items than fit: the edge fades and a button leads to the rest */
+.sidebar nav.more-below {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+}
+.sidebar nav.more-above {
+  mask-image: linear-gradient(to bottom, transparent, #000 28px);
+}
+.sidebar nav.more-above.more-below {
+  mask-image: linear-gradient(to bottom, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+}
+.sidebar-more {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent-2);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.sidebar-more:hover {
+  background: var(--hover);
+}
+
 .nav-item {
   display: flex;
   align-items: center;
@@ -890,6 +918,27 @@
   cursor: pointer;
 }
 
+/* A laptop screen: closer rows keep most of the methods in view */
+@media (min-width: 1301px) and (max-height: 1080px) {
+  .nav-item {
+    min-height: 34px;
+  }
+  .nav-item.nav-item-secondary {
+    min-height: 26px;
+  }
+  .nav-item.sidebar-mode-toggle {
+    min-height: 32px;
+  }
+  .sidebar-section-label {
+    padding-top: 7px;
+    padding-bottom: 2px;
+  }
+  .sidebar-methods-hub {
+    margin-top: 8px;
+    padding-top: 8px;
+  }
+}
+
 /* Below this width one row has no room for the search field */
 @media (max-width: 1366px) {
   :root {
@@ -959,9 +1008,13 @@
   .search-field kbd {
     display: none;
   }
+  .sidebar-more {
+    display: none;
+  }
   .sidebar nav {
     flex: 1 0 auto;
     overflow: visible;
+    mask-image: none;
   }
   .nav-item,
   .nav-item.sidebar-mode-toggle {
