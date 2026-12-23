@@ -312,6 +312,24 @@ def test_precompressed_gzip_cache_and_corrupt_l2_recovery(tmp_path: Path) -> Non
                 for row in healed_rows:
                     parsed = json.loads(gzip.decompress(row.payload_gzip).decode("utf-8"))
                     assert parsed["coverage"]["total_messages"] == 16
+
+            # Zero-length L2 blob (b"") and empty-payload gzip stream must also recover &
+            # self-heal (N3).
+            for bad_blob in (b"", gzip.compress(b"")):
+                with SessionFactory() as s:
+                    for row in s.scalars(select(SnapshotReadCache)):
+                        row.payload_gzip = bad_blob
+                        row.payload_size = 0
+                    s.commit()
+                clear_all_read_caches()
+                r_zero = client.get(url, headers={"Accept-Encoding": "gzip"})
+                assert r_zero.status_code == 200
+                assert r_zero.json() == body1
+                assert flush_pending_l2_writes(timeout=5.0)
+                with SessionFactory() as s:
+                    for row in s.scalars(select(SnapshotReadCache)):
+                        parsed = json.loads(gzip.decompress(row.payload_gzip).decode("utf-8"))
+                        assert parsed["coverage"]["total_messages"] == 16
         finally:
             app.dependency_overrides.clear()
     finally:

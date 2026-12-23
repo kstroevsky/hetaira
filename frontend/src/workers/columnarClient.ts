@@ -14,12 +14,22 @@ import type { WorkerRequest, WorkerResponse } from './columnarSlicer.worker'
 type PendingCall = {
   resolve: (res: WorkerResponse) => void
   reject: (err: Error) => void
+  timer: ReturnType<typeof setTimeout>
 }
+
+const DEFAULT_COMPUTE_TIMEOUT_MS = 4_000
+const DEFAULT_LOAD_TIMEOUT_MS = 15_000
 
 let workerInstance: Worker | null = null
 let nextRequestId = 1
+let computeTimeoutOverrideMs: number | null = null
 const pendingCalls = new Map<number, PendingCall>()
 const inflightLoads = new Map<string, Promise<LoadedFactsPackInfo | null>>()
+
+/** Test hook to exercise worker timeout recovery deterministically without waiting 4s. */
+export function setColumnarWorkerTimeoutMsForTests(timeoutMs: number | null): void {
+  computeTimeoutOverrideMs = timeoutMs
+}
 
 export type LoadedFactsPackInfo = {
   packKey: string
@@ -28,6 +38,23 @@ export type LoadedFactsPackInfo = {
   fromOpfs: boolean
   archiveMinSentAt: string | null
   archiveMaxSentAt: string | null
+}
+
+function resetWorkerWithError(targetWorker: Worker, error: Error): void {
+  if (workerInstance === targetWorker) {
+    workerInstance = null
+  }
+  try {
+    targetWorker.terminate()
+  } catch {
+    // Ignore already-terminated worker
+  }
+  for (const [, pending] of pendingCalls) {
+    clearTimeout(pending.timer)
+    pending.reject(error)
+  }
+  pendingCalls.clear()
+  inflightLoads.clear()
 }
 
 function getColumnarWorker(): Worker | null {
@@ -43,16 +70,12 @@ function getColumnarWorker(): Worker | null {
       const pending = pendingCalls.get(msg.id)
       if (!pending) return
       pendingCalls.delete(msg.id)
+      clearTimeout(pending.timer)
       if (msg.ok) pending.resolve(msg)
       else pending.reject(new Error(msg.error))
     }
     const resetOnCrash = () => {
-      for (const [, pending] of pendingCalls) {
-        pending.reject(new Error('Columnar worker crashed'))
-      }
-      pendingCalls.clear()
-      inflightLoads.clear()
-      workerInstance = null
+      resetWorkerWithError(worker, new Error('Columnar worker crashed'))
     }
     worker.onerror = resetOnCrash
     worker.onmessageerror = resetOnCrash
@@ -71,8 +94,18 @@ function sendWorkerRequest(
   const worker = getColumnarWorker()
   if (!worker) return Promise.resolve(null)
   const id = nextRequestId++
+  const timeoutMs =
+    computeTimeoutOverrideMs !== null
+      ? computeTimeoutOverrideMs
+      : req.type === 'LOAD_PACK'
+        ? DEFAULT_LOAD_TIMEOUT_MS
+        : DEFAULT_COMPUTE_TIMEOUT_MS
   return new Promise((resolve, reject) => {
-    pendingCalls.set(id, { resolve, reject })
+    const timer = setTimeout(() => {
+      if (!pendingCalls.has(id)) return
+      resetWorkerWithError(worker, new Error('Columnar worker timed out'))
+    }, timeoutMs)
+    pendingCalls.set(id, { resolve, reject, timer })
     worker.postMessage({ ...req, id } as WorkerRequest)
   })
 }

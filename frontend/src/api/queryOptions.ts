@@ -1,6 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query'
 
-import { notifyCorpusDeleted } from './idbCache'
+import { notifyCorpusDeleted, notifyCorpusInvalidated } from './idbCache'
 
 /**
  * Shared TanStack Query caching policies aligned with Hetaira's L0-L3 ontology:
@@ -107,6 +107,7 @@ export function invalidateAfterConversationGraphChange(
   queryClient: QueryClient,
   corpusId: string,
 ): Promise<void[]> {
+  notifyCorpusInvalidated(queryClient, corpusId)
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: ['conversation-graph', corpusId] }),
     queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] }),
@@ -125,6 +126,7 @@ export function invalidateAfterThreadMutation(
   queryClient: QueryClient,
   corpusId: string,
 ): Promise<void[]> {
+  notifyCorpusInvalidated(queryClient, corpusId)
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: ['continuing-threads', corpusId] }),
     queryClient.invalidateQueries({ queryKey: ['idea-history', corpusId] }),
@@ -167,6 +169,7 @@ export function invalidateAfterIdentityMutation(
   corpusId: string,
   participantId?: string,
 ): Promise<void[]> {
+  notifyCorpusInvalidated(queryClient, corpusId)
   const tasks: Array<Promise<void>> = [
     queryClient.invalidateQueries({ queryKey: ['unresolved-senders', corpusId] }),
     queryClient.invalidateQueries({ queryKey: ['participant-account-links', corpusId] }),
@@ -205,6 +208,7 @@ export function invalidateAfterImport(
   queryClient: QueryClient,
   corpusId: string,
 ): Promise<void[]> {
+  notifyCorpusInvalidated(queryClient, corpusId)
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: ['corpora'] }),
     queryClient.invalidateQueries({ queryKey: ['bootstrap'] }),
@@ -243,6 +247,7 @@ export function invalidateAfterRecalculation(
   queryClient: QueryClient,
   corpusId: string,
 ): Promise<void[]> {
+  notifyCorpusInvalidated(queryClient, corpusId)
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: ['observatory', corpusId] }),
     queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] }),

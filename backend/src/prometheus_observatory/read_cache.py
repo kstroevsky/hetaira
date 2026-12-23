@@ -718,10 +718,14 @@ def _read_l2_cached_entry(spec: CachedJsonSpec, l2_key: str) -> _CachedBytesEntr
         if row is None or row[0] is None:
             return None
         payload_gzip = bytes(row[0])
-        # Validate gzip integrity before serving or caching in L1 so a truncated/corrupt L2 blob
-        # degrades cleanly to recomputation instead of returning HTTP 500 or corrupt response bytes.
+        if not payload_gzip:
+            return None
+        # Validate gzip integrity before serving or caching in L1 so a truncated/corrupt/empty
+        # L2 blob degrades cleanly to recomputation instead of returning HTTP 500 or corrupt bytes.
         raw_bytes = gzip.decompress(payload_gzip)
         raw_len = len(raw_bytes)
+        if raw_len == 0:
+            return None
         if raw_len >= _L2_GZIP_MIN_BYTES:
             return _CachedBytesEntry(raw_bytes=None, gzip_bytes=payload_gzip, raw_len=raw_len)
         return _CachedBytesEntry(raw_bytes=raw_bytes, gzip_bytes=None, raw_len=raw_len)

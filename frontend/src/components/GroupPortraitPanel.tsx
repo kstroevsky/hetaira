@@ -497,7 +497,11 @@ export function GroupPortraitPanel({
                       key={`${data.corpus_id}:${data.snapshot_id}`}
                       activity={activity}
                       messages={messagesSnapshotId === data.snapshot_id ? messages : undefined}
-                      splitAtIso={pc.split_at}
+                      splitAtIso={
+                        comparisonPending || comparisonErrorStale
+                          ? (splitAtIso ?? pc.split_at)
+                          : pc.split_at
+                      }
                       totals={totals}
                       onSelectMessage={onOpenMessage}
                       onOpenMessage={(messageId) =>
@@ -665,7 +669,14 @@ export function GroupPortraitPanel({
                   <details className="hx-dis">
                     <summary>Как посчитали</summary>
                     <div className="hx-dis-body">
-                      {pc.available ? (
+                      {comparisonPending ? (
+                        <span>Пересчитываем показатели периода и окна отклика…</span>
+                      ) : comparisonErrorStale ? (
+                        <span>
+                          Подробности сравнения скрыты, пока не удастся загрузить выбранные
+                          параметры.
+                        </span>
+                      ) : pc.available ? (
                         <>
                           <span>
                             Считаем долю реплик, на которые ответили: короткие реплики сравниваются
@@ -693,9 +704,15 @@ export function GroupPortraitPanel({
                       <span>
                         Автор установлен у {fmtInt(coverage.resolved_sender_messages)} из{' '}
                         {fmtInt(coverage.total_messages)} сообщений. Ответов, чья цель не найдена в
-                        архиве: {fmtInt(coverage.missing_reply_targets_count)}. Сообщений за
-                        последние {coverage.censor_window_hours} ч, ответ на которые мог не успеть
-                        попасть в архив: {fmtInt(coverage.right_censored_messages_count)}.
+                        архиве: {fmtInt(coverage.missing_reply_targets_count)}.
+                        {!comparisonPending && !comparisonErrorStale ? (
+                          <>
+                            {' '}
+                            Сообщений за последние {coverage.censor_window_hours} ч, ответ на
+                            которые мог не успеть попасть в архив:{' '}
+                            {fmtInt(coverage.right_censored_messages_count)}.
+                          </>
+                        ) : null}
                       </span>
                       <span>{coverage.archive_bounded_note}</span>
                     </div>

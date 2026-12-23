@@ -801,16 +801,21 @@ describe('Phase 3 columnar engine, WindowedList hardening, and UI regression fix
       </QueryClientProvider>,
     )
 
-    // Initial auto-split renders +0,4 п.п.
+    // Initial auto-split renders +0,4 п.п. — also expand 'Как посчитали' (N1) to verify
+    // stale disclosure totals/notes are hidden while a new split is pending!
     expect(await screen.findByText('+0,4 п.п.')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Как посчитали'))
+    expect(screen.getByText(/Общий сдвиг \+0,4 п\.п\./)).toBeInTheDocument()
 
     // User picks custom split date 2025-01-05 while worker is pending:
-    // MUST show pending status and MUST NOT show auto-split +0,4 п.п. under the new date!
+    // MUST show pending status and MUST NOT show auto-split +0,4 п.п. in EITHER hero or 'Как посчитали'!
     const dateInput = screen.getByLabelText('Граница периодов') as HTMLInputElement
     fireEvent.change(dateInput, { target: { value: '2025-01-05' } })
 
     expect(await screen.findByText('Пересчитываем…')).toBeInTheDocument()
     expect(screen.queryByText('+0,4 п.п.')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Общий сдвиг \+0,4 п\.п\./)).not.toBeInTheDocument()
+    expect(screen.getByText('Пересчитываем показатели периода и окна отклика…')).toBeInTheDocument()
 
     // Simulate worker crash returning `null`: panel MUST fall back to server `split_at=2025-01-05`!
     resolveWorker(null)
@@ -822,6 +827,7 @@ describe('Phase 3 columnar engine, WindowedList hardening, and UI regression fix
       )
     })
     expect(await screen.findByText('+12,5 п.п.')).toBeInTheDocument()
+    expect(screen.getByText(/Общий сдвиг \+12,5 п\.п\./)).toBeInTheDocument()
   })
 
   it('idbCache ignores routine TanStack GC removals and prevents BroadcastChannel echo storms (F3)', async () => {
@@ -900,7 +906,25 @@ describe('Phase 3 columnar engine, WindowedList hardening, and UI regression fix
       // 3 active queries in Tab 1 + 3 active queries in Tab 2 = exactly 6 fetches (no echo storm!).
       expect(totalFetches).toBe(6)
 
-      // 3. Explicit corpus deletion via removeDeletedCorpusQueries broadcasts delete-corpus ONCE
+      // 3. Repeat invalidation from a tab whose queries are INACTIVE and ALREADY invalidated
+      //    MUST still reach sibling tabs with zero echo (N2)!
+      for (const fn of unsubs.splice(0, keys.length)) fn() // detach Tab 1 observers -> inactive
+      postedMessages.length = 0
+      totalFetches = 0
+      await qc1.invalidateQueries({ queryKey: ['group-portrait', 'c1'] })
+      await waitFor(() => {
+        expect(totalFetches).toBe(3) // Tab 2's 3 active queries refetch
+      })
+      expect(postedMessages).toHaveLength(1)
+
+      // Second consecutive invalidation while Tab 1's query is STILL inactive & already invalidated
+      await qc1.invalidateQueries({ queryKey: ['group-portrait', 'c1'] })
+      await waitFor(() => {
+        expect(totalFetches).toBe(6) // Tab 2 refreshes again!
+      })
+      expect(postedMessages).toHaveLength(2)
+
+      // 4. Explicit corpus deletion via removeDeletedCorpusQueries broadcasts delete-corpus ONCE
       //    and evicts c1 from Tab 2 without echo.
       postedMessages.length = 0
       removeDeletedCorpusQueries(qc1, 'c1')
@@ -915,6 +939,32 @@ describe('Phase 3 columnar engine, WindowedList hardening, and UI regression fix
     } finally {
       detach1()
       detach2()
+    }
+  })
+
+  it('columnarClient terminates a silently hung Web Worker on timeout and returns null for server fallback (N4)', async () => {
+    const terminated = vi.fn()
+    class SilentHangingWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null
+      onerror: ((event: ErrorEvent) => void) | null = null
+      onmessageerror: ((event: MessageEvent) => void) | null = null
+      postMessage() {
+        // Deliberately never replies and never emits an error event
+      }
+      terminate() {
+        terminated()
+      }
+    }
+    vi.stubGlobal('Worker', SilentHangingWorker)
+    const uaSpy = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 Chrome/135')
+    columnarClient.setColumnarWorkerTimeoutMsForTests(40)
+    try {
+      const res = await columnarClient.runLocalGroupPeriodCompare('c1:s1', '2025-01-05T00:00:00Z', 24)
+      expect(res).toBeNull()
+      expect(terminated).toHaveBeenCalledTimes(1)
+    } finally {
+      columnarClient.setColumnarWorkerTimeoutMsForTests(null)
+      uaSpy.mockRestore()
     }
   })
 

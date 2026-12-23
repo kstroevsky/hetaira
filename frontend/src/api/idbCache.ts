@@ -256,6 +256,45 @@ type AttachmentState = {
 
 const ATTACHED_STATES = new WeakMap<QueryClient, AttachmentState>()
 
+function scheduleCorpusInvalidation(state: AttachmentState, corpusId: string): void {
+  if (!corpusId || state.remoteSyncDepth > 0) return
+  void clearIdbEntriesForCorpus(corpusId)
+  if (!state.channel) return
+  state.pendingInvalidations.add(corpusId)
+  if (!state.flushScheduled) {
+    state.flushScheduled = true
+    queueMicrotask(() => {
+      state.flushScheduled = false
+      const corpora = Array.from(state.pendingInvalidations)
+      state.pendingInvalidations.clear()
+      for (const cid of corpora) {
+        try {
+          state.channel?.postMessage({
+            type: 'invalidate-corpus',
+            corpusId: cid,
+          } satisfies SyncMessage)
+        } catch {
+          // Ignore closed channel
+        }
+      }
+    })
+  }
+}
+
+/**
+ * Explicit corpus-invalidation signal so repeated mutations from a tab with inactive or
+ * already-invalidated queries still clear IndexedDB and notify sibling tabs (N2).
+ */
+export function notifyCorpusInvalidated(queryClient: QueryClient, corpusId: string): void {
+  if (!corpusId) return
+  const state = ATTACHED_STATES.get(queryClient)
+  if (state) {
+    scheduleCorpusInvalidation(state, corpusId)
+  } else {
+    void clearIdbEntriesForCorpus(corpusId)
+  }
+}
+
 /**
  * Explicit corpus-deletion signal called ONLY by `removeDeletedCorpusQueries` when a user
  * deletes a corpus. Routine TanStack Query `gcTime` removals NEVER trigger this, preventing
@@ -285,6 +324,22 @@ export function attachIdbQueryCachePersistence(queryClient: QueryClient): () => 
     flushScheduled: false,
   }
   ATTACHED_STATES.set(queryClient, state)
+
+  // Wrap `invalidateQueries` so repeated corpus invalidations from tabs whose matching queries
+  // are inactive or already invalidated (where TanStack emits no second `invalidate` cache event)
+  // still clear IDB and coalesce into 1 BroadcastChannel notification for sibling tabs.
+  const prevInvalidate = queryClient.invalidateQueries.bind(queryClient)
+  const wrappedInvalidate = ((filters, options) => {
+    if (
+      state.remoteSyncDepth === 0 &&
+      filters?.queryKey &&
+      isPersistableQueryKey(filters.queryKey)
+    ) {
+      scheduleCorpusInvalidation(state, filters.queryKey[1])
+    }
+    return prevInvalidate(filters, options)
+  }) as typeof queryClient.invalidateQueries
+  queryClient.invalidateQueries = wrappedInvalidate
 
   if (channel) {
     channel.onmessage = (event: MessageEvent<SyncMessage>) => {
@@ -324,37 +379,18 @@ export function attachIdbQueryCachePersistence(queryClient: QueryClient): () => 
         data: query.state.data,
       })
     } else if (event.action.type === 'invalidate') {
-      // Suppress re-clearing & re-broadcasting while applying an inbound BroadcastChannel sync
-      // so cross-tab invalidation executes exactly once with zero echo storm.
-      if (state.remoteSyncDepth > 0) return
-      void clearIdbEntriesForCorpus(corpusId)
-      if (channel) {
-        state.pendingInvalidations.add(corpusId)
-        if (!state.flushScheduled) {
-          state.flushScheduled = true
-          queueMicrotask(() => {
-            state.flushScheduled = false
-            const corpora = Array.from(state.pendingInvalidations)
-            state.pendingInvalidations.clear()
-            for (const cid of corpora) {
-              try {
-                channel.postMessage({
-                  type: 'invalidate-corpus',
-                  corpusId: cid,
-                } satisfies SyncMessage)
-              } catch {
-                // Ignore closed channel
-              }
-            }
-          })
-        }
-      }
+      // Fallback for predicate/prefix invalidations; coalesces with `wrappedInvalidate` via
+      // `state.pendingInvalidations` and suppresses echoes while `state.remoteSyncDepth > 0`.
+      scheduleCorpusInvalidation(state, corpusId)
     }
   })
 
   return () => {
     unsubscribe()
     channel?.close()
+    if (queryClient.invalidateQueries === wrappedInvalidate) {
+      queryClient.invalidateQueries = prevInvalidate
+    }
     ATTACHED_STATES.delete(queryClient)
   }
 }
