@@ -32,6 +32,7 @@ from .models import (
     new_id,
 )
 from .selectors import resolve_corpus_snapshot
+from .snapshot_facts import populate_snapshot_facts_in_session
 
 
 def _parse_iso_bound(
@@ -442,6 +443,8 @@ class CorpusSliceService:
                     revision_id=new_rev.id,
                 )
             )
+        self.session.flush()
+        populate_snapshot_facts_in_session(self.session, slice_corpus.id, slice_snapshot.id)
         self.session.commit()
 
         if self.session.bind is not None and self.session.bind.dialect.name == "postgresql":
@@ -449,6 +452,7 @@ class CorpusSliceService:
                 "messages",
                 "message_revisions",
                 "snapshot_message_revisions",
+                "snapshot_message_facts",
                 "response_relations",
                 "participants",
             ):
