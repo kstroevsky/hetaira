@@ -908,7 +908,6 @@ def test_postgres_read_epochs_do_not_lock_mid_transaction_or_deadlock_imports() 
 
     from sqlalchemy.orm import sessionmaker
 
-    from prometheus_observatory.database import Base
     from prometheus_observatory.models import (
         AnalysisRun,
         Conversation,
@@ -921,13 +920,10 @@ def test_postgres_read_epochs_do_not_lock_mid_transaction_or_deadlock_imports() 
     )
     from prometheus_observatory.read_epochs import read_corpus_epochs
 
-    database_url = os.environ.get("HETAIRA_POSTGRES_TEST_URL")
-    if not database_url:
-        pytest.skip("Set HETAIRA_POSTGRES_TEST_URL to run PostgreSQL parity tests")
-
+    database_url = _postgres_url()
+    _alembic(database_url, "upgrade", "head")
+    _reset_test_rows(database_url)
     engine = create_configured_engine(database_url)
-    Base.metadata.drop_all(engine)
-    Base.metadata.create_all(engine)
     SessionFactory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     try:
         t0 = datetime(2025, 4, 1, 10, 0, tzinfo=UTC)
