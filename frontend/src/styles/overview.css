@@ -59,7 +59,7 @@
 }
 .ov-split input {
   width: 100%;
-  min-height: 38px;
+  min-height: 40px;
   padding: 0 11px;
   border: 1px solid var(--ctl);
   border-radius: 6px;

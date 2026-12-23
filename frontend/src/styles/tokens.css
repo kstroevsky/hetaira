@@ -22,6 +22,7 @@
   --line: #d8dfe1;
   --line-2: #aebac0;
   --ctl: #75848d;
+  --ctl-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='7' fill='none' stroke='%23586771' stroke-width='1.5'%3E%3Cpath d='m1 1 5 5 5-5'/%3E%3C/svg%3E"); /* --ink-3 */
   --accent: #0a6a72;
   --accent-2: #07525a;
   --wash: #e0f0ef;
@@ -121,6 +122,7 @@
     --line: #2e3f49;
     --line-2: #50636e;
     --ctl: #7d909a;
+    --ctl-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='7' fill='none' stroke='%239badb6' stroke-width='1.5'%3E%3Cpath d='m1 1 5 5 5-5'/%3E%3C/svg%3E"); /* --ink-3 */
     --accent: #3fa9ab;
     --accent-2: #83d6d5;
     --wash: #15343a;

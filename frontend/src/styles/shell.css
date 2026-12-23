@@ -532,7 +532,7 @@
 }
 
 .scope-snapshot-select-label select {
-  border: 1px solid var(--line-2);
+  border: 1px solid var(--ctl);
   border-radius: 6px;
   background: var(--surface);
   color: var(--ink);
