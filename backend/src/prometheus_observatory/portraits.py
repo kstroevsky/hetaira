@@ -11,6 +11,7 @@ Snapshot-scoped, deterministic, read-only analytical projections over immutable 
 
 from __future__ import annotations
 
+import heapq
 import math
 import statistics
 from collections import defaultdict
@@ -266,6 +267,7 @@ class PortraitService:
         snapshot: CorpusSnapshot,
         *,
         censor_window_hours: float,
+        include_discourse: bool = True,
     ) -> dict[str, Any]:
         """Load snapshot-scoped messages, conversations, participants, replies, and threads
         using lightweight scalar column tuples (avoiding full ORM & raw_metadata hydration).
@@ -464,64 +466,65 @@ class PortraitService:
                 msg_threads[mem.message_id].add(tkey)
 
         # Latest completed ConversationGraph DiscourseRelation rows (for expressed alignment only).
-        # Prefer the latest completed conversation-graph run directly so a newer run with 0 rows
-        # does not silently fall back to stale relations from an older run.
-        latest_cg_run_id = self.session.scalar(
-            select(AnalysisRun.id)
-            .where(
-                AnalysisRun.snapshot_id == snapshot.id,
-                AnalysisRun.run_type == "conversation-graph",
-                AnalysisRun.status == "completed",
-            )
-            .order_by(desc(AnalysisRun.created_at), desc(AnalysisRun.id))
-            .limit(1)
-        )
-        if latest_cg_run_id is None:
+        # Skip entirely for endpoints (like group-portrait) that do not consume discourse_rows.
+        latest_cg_run_id: str | None = None
+        discourse_rows: list[DiscourseRelation] = []
+        if include_discourse:
             latest_cg_run_id = self.session.scalar(
                 select(AnalysisRun.id)
                 .where(
                     AnalysisRun.snapshot_id == snapshot.id,
+                    AnalysisRun.run_type == "conversation-graph",
                     AnalysisRun.status == "completed",
-                    AnalysisRun.id.in_(
-                        select(DiscourseRelation.run_id).where(
-                            DiscourseRelation.snapshot_id == snapshot.id
-                        )
-                    ),
                 )
                 .order_by(desc(AnalysisRun.created_at), desc(AnalysisRun.id))
                 .limit(1)
             )
-        discourse_rows: list[DiscourseRelation] = []
-        if latest_cg_run_id is not None and msg_map:
-            src_smr = aliased(SnapshotMessageRevision)
-            tgt_smr = aliased(SnapshotMessageRevision)
-            discourse_rows = list(
-                self.session.scalars(
-                    select(DiscourseRelation)
-                    .join(
-                        src_smr,
-                        and_(
-                            src_smr.snapshot_id == snapshot.id,
-                            src_smr.message_id == DiscourseRelation.source_message_id,
-                            src_smr.revision_id == DiscourseRelation.source_revision_id,
-                        ),
-                    )
-                    .join(
-                        tgt_smr,
-                        and_(
-                            tgt_smr.snapshot_id == snapshot.id,
-                            tgt_smr.message_id == DiscourseRelation.target_message_id,
-                            tgt_smr.revision_id == DiscourseRelation.target_revision_id,
-                        ),
-                    )
+            if latest_cg_run_id is None:
+                latest_cg_run_id = self.session.scalar(
+                    select(AnalysisRun.id)
                     .where(
-                        DiscourseRelation.snapshot_id == snapshot.id,
-                        DiscourseRelation.run_id == latest_cg_run_id,
-                        DiscourseRelation.status != "rejected",
+                        AnalysisRun.snapshot_id == snapshot.id,
+                        AnalysisRun.status == "completed",
+                        AnalysisRun.id.in_(
+                            select(DiscourseRelation.run_id).where(
+                                DiscourseRelation.snapshot_id == snapshot.id
+                            )
+                        ),
                     )
-                    .order_by(DiscourseRelation.created_at.asc(), DiscourseRelation.id.asc())
+                    .order_by(desc(AnalysisRun.created_at), desc(AnalysisRun.id))
+                    .limit(1)
                 )
-            )
+            if latest_cg_run_id is not None and msg_map:
+                src_smr = aliased(SnapshotMessageRevision)
+                tgt_smr = aliased(SnapshotMessageRevision)
+                discourse_rows = list(
+                    self.session.scalars(
+                        select(DiscourseRelation)
+                        .join(
+                            src_smr,
+                            and_(
+                                src_smr.snapshot_id == snapshot.id,
+                                src_smr.message_id == DiscourseRelation.source_message_id,
+                                src_smr.revision_id == DiscourseRelation.source_revision_id,
+                            ),
+                        )
+                        .join(
+                            tgt_smr,
+                            and_(
+                                tgt_smr.snapshot_id == snapshot.id,
+                                tgt_smr.message_id == DiscourseRelation.target_message_id,
+                                tgt_smr.revision_id == DiscourseRelation.target_revision_id,
+                            ),
+                        )
+                        .where(
+                            DiscourseRelation.snapshot_id == snapshot.id,
+                            DiscourseRelation.run_id == latest_cg_run_id,
+                            DiscourseRelation.status != "rejected",
+                        )
+                        .order_by(DiscourseRelation.created_at.asc(), DiscourseRelation.id.asc())
+                    )
+                )
 
         return {
             "msg_map": msg_map,
@@ -606,16 +609,21 @@ class PortraitService:
         live_claims_all_lenses: dict[str, Any],
         *,
         lens: str | None = None,
+        allowed_snaps: set[str] | None = None,
     ) -> dict[str, Any]:
         """Scope live claims uniformly to `snapshot` and its ancestor lineage (never future
         snapshots), compute `available_lenses` from placement lenses before lens filtering,
         and then apply optional `lens` filtering.
         """
-        allowed_snaps = self._allowed_snapshot_ids(corpus_id, snapshot)
+        resolved_allowed = (
+            allowed_snaps
+            if allowed_snaps is not None
+            else self._allowed_snapshot_ids(corpus_id, snapshot)
+        )
         scoped_all = [
             item
             for item in live_claims_all_lenses.get("items", [])
-            if item.get("revision", {}).get("snapshot_id") in allowed_snaps
+            if item.get("revision", {}).get("snapshot_id") in resolved_allowed
         ]
         lens_counts: dict[str, int] = {}
         for item in scoped_all:
@@ -885,7 +893,10 @@ class PortraitService:
             raise InvestigationValidationError(f"Unsupported lens '{lens}'.")
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
         ctx = self._load_snapshot_context(
-            corpus_id, snapshot, censor_window_hours=censor_hours
+            corpus_id,
+            snapshot,
+            censor_window_hours=censor_hours,
+            include_discourse=False,
         )
         msg_map = ctx["msg_map"]
         ordered_ids = ctx["ordered_ids"]
@@ -1221,55 +1232,73 @@ class PortraitService:
         joint_exchanges = joint_exchanges[:5]
 
         # 3c) Unanswered questions (observable non-censored questions with 0 explicit replies)
-        unanswered_questions: list[dict[str, Any]] = []
+        unanswered_candidates: list[tuple[int, str, str]] = []
         for mid in resolved_ids:
             msg, rev, part = msg_map[mid]
             if part is None or not _is_question(rev.text):
                 continue
             state, _ = outcomes.get(mid, ("negative", None))
             if state == "negative":
-                unanswered_questions.append(
-                    _make_turn_card(
-                        corpus_id=corpus_id,
-                        snapshot_id=snapshot.id,
-                        msg=msg,
-                        rev=rev,
-                        part=part,
-                        conversation_title=conv_titles.get(msg.conversation_id, ""),
-                        role_note=(
-                            "Вопрос без наблюдаемого явного ответа в снимке "
-                            "(молчание не трактуется как отказ или несогласие)"
-                        ),
-                        reply_count=0,
-                    )
+                unanswered_candidates.append(
+                    (-len(rev.text.strip()), _format_dt(msg.sent_at) or "", msg.id)
                 )
-        unanswered_questions.sort(
-            key=lambda q: (-q["char_count"], q["sent_at"] or "", q["message_id"])
-        )
-        unanswered_questions = unanswered_questions[:5]
+        unanswered_questions: list[dict[str, Any]] = []
+        for _neg_len, _sent_iso, mid in heapq.nsmallest(5, unanswered_candidates):
+            msg, rev, part = msg_map[mid]
+            unanswered_questions.append(
+                _make_turn_card(
+                    corpus_id=corpus_id,
+                    snapshot_id=snapshot.id,
+                    msg=msg,
+                    rev=rev,
+                    part=part,
+                    conversation_title=conv_titles.get(msg.conversation_id, ""),
+                    role_note=(
+                        "Вопрос без наблюдаемого явного ответа в снимке "
+                        "(молчание не трактуется как отказ или несогласие)"
+                    ),
+                    reply_count=0,
+                )
+            )
 
         # 4. Previews from AtlasService & Snapshot-Safe Live Group Claims
-        atlas = AtlasService(self.session)
-        threads_preview = atlas.list_threads(corpus_id, snapshot_id=snapshot.id)[:5]
+        if ctx["latest_threads_by_key"]:
+            atlas = AtlasService(self.session)
+            threads_preview = atlas.list_threads(corpus_id, snapshot_id=snapshot.id)[:5]
+        else:
+            threads_preview = []
 
         # Filter live claims strictly for snapshot scope (never leak S2 claims into S1)
         inv_service = InvestigationService(self.session)
-        raw_group_claims = inv_service.list_live_claims(corpus_id, view_type="group", lens=None)
+        allowed_snaps = self._allowed_snapshot_ids(corpus_id, snapshot)
+        raw_group_claims = inv_service.list_live_claims(
+            corpus_id,
+            view_type="group",
+            lens=None,
+            preloaded_participants=ctx["participants"],
+        )
         live_claims = self._filter_live_claims_for_snapshot(
             corpus_id,
             snapshot,
             raw_group_claims,
             lens=lens,
+            allowed_snaps=allowed_snaps,
         )
 
         # Build snapshot-scoped pairs preview (only pairs with replies on THIS snapshot OR
         # live pair claims valid on THIS snapshot — never leaking future-snapshot zero-reply pairs)
-        raw_pair_claims = inv_service.list_live_claims(corpus_id, view_type="pair", lens=None)
+        raw_pair_claims = inv_service.list_live_claims(
+            corpus_id,
+            view_type="pair",
+            lens=None,
+            preloaded_participants=ctx["participants"],
+        )
         scoped_pair_claims = self._filter_live_claims_for_snapshot(
             corpus_id,
             snapshot,
             raw_pair_claims,
             lens=None,
+            allowed_snaps=allowed_snaps,
         )
         scoped_pair_claim_counts: dict[str, int] = defaultdict(int)
         for item in scoped_pair_claims["items"]:
@@ -1608,7 +1637,10 @@ class PortraitService:
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
         participant = self._require_participant(corpus_id, participant_id)
         ctx = self._load_snapshot_context(
-            corpus_id, snapshot, censor_window_hours=censor_hours
+            corpus_id,
+            snapshot,
+            censor_window_hours=censor_hours,
+            include_discourse=True,
         )
         msg_map = ctx["msg_map"]
         ordered_ids = ctx["ordered_ids"]
@@ -1911,26 +1943,26 @@ class PortraitService:
             if len(incoming_examples) >= 3:
                 break
 
-        unacknowledged_examples: list[dict[str, Any]] = []
+        unack_candidates: list[tuple[bool, int, str]] = []
         for mid in person_ids:
             if outcomes.get(mid, ("negative", None))[0] == "negative":
-                m, r, p = msg_map[mid]
-                unacknowledged_examples.append(
-                    _make_turn_card(
-                        corpus_id=corpus_id,
-                        snapshot_id=snapshot.id,
-                        msg=m,
-                        rev=r,
-                        part=p,
-                        conversation_title=conv_titles.get(m.conversation_id, ""),
-                        role_note="Без наблюдаемого явного ответа (вне цензурированного хвоста)",
-                        reply_count=0,
-                    )
+                _, r, _ = msg_map[mid]
+                unack_candidates.append((not _is_question(r.text), -len(r.text.strip()), mid))
+        unacknowledged_examples: list[dict[str, Any]] = []
+        for _not_q, _neg_len, mid in heapq.nsmallest(2, unack_candidates):
+            m, r, p = msg_map[mid]
+            unacknowledged_examples.append(
+                _make_turn_card(
+                    corpus_id=corpus_id,
+                    snapshot_id=snapshot.id,
+                    msg=m,
+                    rev=r,
+                    part=p,
+                    conversation_title=conv_titles.get(m.conversation_id, ""),
+                    role_note="Без наблюдаемого явного ответа (вне цензурированного хвоста)",
+                    reply_count=0,
                 )
-        unacknowledged_examples.sort(
-            key=lambda card: (not card["is_question"], -card["char_count"], card["message_id"])
-        )
-        unacknowledged_examples = unacknowledged_examples[:2]
+            )
 
         # Expressed alignment received on this participant's messages (SEPARATE from reply volume!)
         alignment_received = self._compute_alignment_summary(
@@ -2004,6 +2036,7 @@ class PortraitService:
             view_type="participant",
             subject_id=participant.id,
             lens=None,
+            preloaded_participants=ctx["participants"],
         )
         live_claims = self._filter_live_claims_for_snapshot(
             corpus_id,
@@ -2141,7 +2174,10 @@ class PortraitService:
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
         participant = self._require_participant(corpus_id, participant_id)
         ctx = self._load_snapshot_context(
-            corpus_id, snapshot, censor_window_hours=censor_hours
+            corpus_id,
+            snapshot,
+            censor_window_hours=censor_hours,
+            include_discourse=True,
         )
         msg_map = ctx["msg_map"]
         ordered_ids = ctx["ordered_ids"]

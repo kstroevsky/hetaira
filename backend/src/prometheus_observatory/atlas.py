@@ -827,17 +827,33 @@ class AtlasService:
         if snapshot_id is not None:
             self._resolve_snapshot(corpus_id, snapshot_id)
         latest = self._latest_threads_map(corpus_id, snapshot_id)
-        summaries: list[dict[str, Any]] = []
-        for thread in sorted(latest.values(), key=lambda t: (t.created_at, t.thread_key)):
-            member_rows = self.session.execute(
+        if not latest:
+            return []
+        ordered_threads = sorted(latest.values(), key=lambda t: (t.created_at, t.thread_key))
+        thread_ids = [t.id for t in ordered_threads]
+
+        members_by_thread: dict[
+            str, list[tuple[ContinuingThreadMembership, datetime]]
+        ] = defaultdict(list)
+        links_by_thread: dict[str, list[ContinuingThreadLink]] = defaultdict(list)
+        for idx in range(0, len(thread_ids), 500):
+            chunk = thread_ids[idx : idx + 500]
+            for mem, sent_at in self.session.execute(
                 select(ContinuingThreadMembership, Message.sent_at)
                 .join(Message, Message.id == ContinuingThreadMembership.message_id)
-                .where(ContinuingThreadMembership.thread_id == thread.id)
+                .where(ContinuingThreadMembership.thread_id.in_(chunk))
                 .order_by(ContinuingThreadMembership.position_in_thread.asc())
-            ).all()
-            links = self.session.scalars(
-                select(ContinuingThreadLink).where(ContinuingThreadLink.thread_id == thread.id)
-            ).all()
+            ).all():
+                members_by_thread[mem.thread_id].append((mem, sent_at))
+            for lk in self.session.scalars(
+                select(ContinuingThreadLink).where(ContinuingThreadLink.thread_id.in_(chunk))
+            ).all():
+                links_by_thread[lk.thread_id].append(lk)
+
+        summaries: list[dict[str, Any]] = []
+        for thread in ordered_threads:
+            member_rows = members_by_thread.get(thread.id, [])
+            links = links_by_thread.get(thread.id, [])
             ep_bounds: dict[int, list[datetime]] = defaultdict(list)
             branches: set[str] = set()
             for mem, sent_at in member_rows:
@@ -1011,10 +1027,48 @@ class AtlasService:
             "unresolved_branch": "unresolved_branches",
         }
 
+        # Batch-load all member turns with strict corpus/snapshot verification (eliminating N+1)
+        member_msg_ids = list(dict.fromkeys(m.message_id for m in members))
+        scoped_turns_by_msg: dict[str, tuple[Message, MessageRevision, Participant | None]] = {}
+        for idx in range(0, len(member_msg_ids), 500):
+            chunk = member_msg_ids[idx : idx + 500]
+            turn_rows = self.session.execute(
+                select(Message, MessageRevision, Participant)
+                .select_from(SnapshotMessageRevision)
+                .join(Message, Message.id == SnapshotMessageRevision.message_id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+                .outerjoin(
+                    Participant,
+                    and_(
+                        Participant.id == Message.sender_id,
+                        Participant.corpus_id == corpus_id,
+                    ),
+                )
+                .where(
+                    SnapshotMessageRevision.snapshot_id == thread.snapshot_id,
+                    SnapshotMessageRevision.message_id.in_(chunk),
+                    Conversation.corpus_id == corpus_id,
+                    MessageRevision.message_id == Message.id,
+                )
+            ).all()
+            for msg, rev, participant in turn_rows:
+                scoped_turns_by_msg[msg.id] = (msg, rev, participant)
+
         for m in members:
-            msg, rev, participant = self._load_scoped_turn(
-                corpus_id, thread.snapshot_id, m.message_id, m.revision_id
-            )
+            scoped_turn = scoped_turns_by_msg.get(m.message_id)
+            if scoped_turn is None:
+                raise InvestigationValidationError(
+                    f"Message '{m.message_id}' does not belong to corpus '{corpus_id}' "
+                    f"snapshot '{thread.snapshot_id}'."
+                )
+            msg, rev, participant = scoped_turn
+            if m.revision_id and rev.id != m.revision_id:
+                raise InvestigationConflictError(
+                    "revision_mismatch",
+                    f"Requested revision '{m.revision_id}' does not match snapshot "
+                    f"'{thread.snapshot_id}' revision '{rev.id}' for message '{m.message_id}'.",
+                )
             identity_status = _sender_identity_status(msg, participant)
             display_name = sender_display_name(msg, participant)
             if m.transition_kind in kind_to_counter:
@@ -1749,6 +1803,8 @@ class AtlasService:
         if latest_cg_run_id is not None and scoped_meta:
             src_smr = aliased(SnapshotMessageRevision)
             tgt_smr = aliased(SnapshotMessageRevision)
+            src_msg = aliased(Message)
+            tgt_msg = aliased(Message)
             discourse_rows = list(
                 self.session.scalars(
                     select(DiscourseRelation)
@@ -1768,10 +1824,15 @@ class AtlasService:
                             tgt_smr.revision_id == DiscourseRelation.target_revision_id,
                         ),
                     )
+                    .join(src_msg, src_msg.id == src_smr.message_id)
+                    .join(tgt_msg, tgt_msg.id == tgt_smr.message_id)
                     .where(
                         DiscourseRelation.snapshot_id == snapshot.id,
                         DiscourseRelation.run_id == latest_cg_run_id,
                         DiscourseRelation.status != "rejected",
+                        src_msg.sender_id.in_((a_id, b_id)),
+                        tgt_msg.sender_id.in_((a_id, b_id)),
+                        src_msg.sender_id != tgt_msg.sender_id,
                     )
                     .order_by(DiscourseRelation.created_at.asc(), DiscourseRelation.id.asc())
                 ).all()

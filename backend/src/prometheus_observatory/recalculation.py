@@ -317,13 +317,18 @@ class RecalculationService:
     ) -> dict[str, Any]:
         if self.session.get(Corpus, corpus_id) is None:
             raise LookupError(f"Corpus '{corpus_id}' was not found.")
-        resolved_snap_id, calculated = self.list_calculated_run_types(
-            corpus_id, snapshot_id=snapshot_id
-        )
-        latest_change = self._latest_structural_change_at(corpus_id)
+        try:
+            _, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
+            resolved_snap_id: str | None = snapshot.id
+        except LookupError:
+            if snapshot_id is not None:
+                raise
+            resolved_snap_id = None
         latest_by_type = (
             self._latest_completed_by_type(resolved_snap_id) if resolved_snap_id else {}
         )
+        calculated = [rt for rt in RECALCULABLE_RUN_ORDER if rt in latest_by_type]
+        latest_change = self._latest_structural_change_at(corpus_id)
         stale_run_types: list[str] = []
         if latest_change is not None:
             for rt in calculated:

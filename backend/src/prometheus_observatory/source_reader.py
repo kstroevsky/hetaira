@@ -5,7 +5,7 @@ import re
 from collections import Counter
 from typing import Any
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from .archive_search import _utf16_offset_map
@@ -447,10 +447,26 @@ class SourceReaderService:
         validated_annotations: dict[str, Annotation] = {}
         annotation_is_candidate_set: dict[str, bool] = {}
         annotation_usage: Counter[str] = Counter()
+        candidate_ann_ids = list(
+            dict.fromkeys(
+                relation.annotation_id
+                for relation, _target_msg, _target_rev, _target_participant in rows
+                if relation.annotation_id
+            )
+        )
+        annotations_by_id: dict[str, Annotation] = {}
+        if candidate_ann_ids:
+            for idx in range(0, len(candidate_ann_ids), 500):
+                chunk = candidate_ann_ids[idx : idx + 500]
+                for ann in self.session.scalars(
+                    select(Annotation).where(Annotation.id.in_(chunk))
+                ).all():
+                    annotations_by_id[ann.id] = ann
+
         for relation, _target_msg, target_rev, _target_participant in rows:
             if not relation.annotation_id:
                 continue
-            annotation = self.session.get(Annotation, relation.annotation_id)
+            annotation = annotations_by_id.get(relation.annotation_id)
             if (
                 annotation is None
                 or annotation.snapshot_id != snapshot_id
@@ -600,25 +616,40 @@ class SourceReaderService:
 
         # Also count any other ResponseRelations in this snapshot sharing the same annotation_id.
         shared_counts: dict[str, int] = {}
-        for ann_id in annotation_usage:
-            total_refs = self.session.scalars(
-                select(ResponseRelation.id).where(
-                    ResponseRelation.snapshot_id == snapshot_id,
-                    ResponseRelation.annotation_id == ann_id,
-                )
-            ).all()
-            shared_counts[ann_id] = len(total_refs)
+        used_ann_ids = list(annotation_usage.keys())
+        if used_ann_ids:
+            for idx in range(0, len(used_ann_ids), 500):
+                chunk = used_ann_ids[idx : idx + 500]
+                count_rows = self.session.execute(
+                    select(ResponseRelation.annotation_id, func.count())
+                    .where(
+                        ResponseRelation.snapshot_id == snapshot_id,
+                        ResponseRelation.annotation_id.in_(chunk),
+                    )
+                    .group_by(ResponseRelation.annotation_id)
+                ).all()
+                for ann_id, cnt in count_rows:
+                    if ann_id is not None:
+                        shared_counts[ann_id] = int(cnt)
+
+        reviews_by_ann_id: dict[str, list[AnnotationReview]] = {}
+        if used_ann_ids:
+            for idx in range(0, len(used_ann_ids), 500):
+                chunk = used_ann_ids[idx : idx + 500]
+                all_reviews = self.session.scalars(
+                    select(AnnotationReview)
+                    .where(AnnotationReview.annotation_id.in_(chunk))
+                    .order_by(AnnotationReview.reviewed_at.asc(), AnnotationReview.id.asc())
+                ).all()
+                for rev_row in all_reviews:
+                    reviews_by_ann_id.setdefault(rev_row.annotation_id, []).append(rev_row)
 
         links: list[ScopedSourceProposedLinkRead] = []
         for relation, target_msg, target_rev, target_participant in rows:
             annotation = validated_annotations.get(relation.id)
             reviews: list[ScopedSourceLinkReviewRead] = []
             if annotation is not None:
-                review_rows = self.session.scalars(
-                    select(AnnotationReview)
-                    .where(AnnotationReview.annotation_id == annotation.id)
-                    .order_by(AnnotationReview.reviewed_at.asc(), AnnotationReview.id.asc())
-                ).all()
+                review_rows = reviews_by_ann_id.get(annotation.id, [])
                 reviews = [
                     ScopedSourceLinkReviewRead(
                         id=rev.id,

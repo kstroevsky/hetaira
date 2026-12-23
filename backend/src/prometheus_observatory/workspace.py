@@ -322,16 +322,22 @@ class WorkspaceService:
         connected = self._connected_derivations(
             membership.snapshot_id, message.id, revision.id, span_ids
         )
-        measurement_rows = [
-            item
-            for result_id in connected.get("measurement", set())
-            if (item := self.session.get(MeasurementResult, result_id)) is not None
-        ]
-        findings = [
-            item
-            for finding_id in connected.get("finding", set())
-            if (item := self.session.get(Finding, finding_id)) is not None
-        ]
+        measurement_ids = sorted(connected.get("measurement", set()))
+        measurement_rows = (
+            list(
+                self.session.scalars(
+                    select(MeasurementResult).where(MeasurementResult.id.in_(measurement_ids))
+                )
+            )
+            if measurement_ids
+            else []
+        )
+        finding_ids = sorted(connected.get("finding", set()))
+        findings = (
+            list(self.session.scalars(select(Finding).where(Finding.id.in_(finding_ids))))
+            if finding_ids
+            else []
+        )
         evidence_chain = [
             EvidenceStage(
                 level="L0",
@@ -427,7 +433,8 @@ class WorkspaceService:
         )
         if corpus is None:
             raise LookupError("no corpus available")
-        messages = self.messages(corpus.id)
+        snapshot = self._snapshot(corpus.id, None)
+        messages = self.messages(corpus.id, snapshot.id)
         if not messages:
             raise LookupError("corpus has no messages")
         selected = messages[min(4, len(messages) - 1)]
@@ -440,12 +447,15 @@ class WorkspaceService:
         participant_count = self.session.scalar(
             select(func.count()).select_from(Participant).where(Participant.corpus_id == corpus.id)
         )
-        snapshot = self._snapshot(corpus.id, None)
         return WorkspaceResponse(
             corpus=CorpusRead.model_validate(corpus),
             messages=messages,
             selected_message_id=selected.id,
-            microscope=self.microscope(selected.id),
+            microscope=self.microscope(
+                selected.id,
+                corpus_id=corpus.id,
+                snapshot_id=snapshot.id,
+            ),
             run=RunRead.model_validate(run) if run else None,
             overview={
                 "message_count": snapshot.message_count,
@@ -468,57 +478,102 @@ class WorkspaceService:
         }
         if not key_labels or not corpus_id:
             return [], []
-        all_annotations = list(
-            self.session.scalars(
-                select(Annotation)
+
+        supporting: list[dict[str, Any]] = []
+        counter: list[dict[str, Any]] = []
+        batch_size = 500
+        offset = 0
+        while len(supporting) < 3 or len(counter) < 3:
+            batch = self.session.execute(
+                select(
+                    Annotation.id,
+                    Annotation.value,
+                    Annotation.evidence,
+                    Annotation.raw_confidence,
+                    Annotation.alternatives,
+                )
                 .where(
                     Annotation.snapshot_id == snapshot_id,
                     Annotation.superseded_by.is_(None),
                     Annotation.kind.in_(["dialogue_act", "epistemic_state"]),
                 )
-                .order_by(Annotation.raw_confidence.desc())
-            )
-        )
-        supporting: list[dict[str, Any]] = []
-        counter: list[dict[str, Any]] = []
-        for annotation in all_annotations:
-            label = annotation.value.get("label")
-            evidence = annotation.evidence[0] if annotation.evidence else None
-            if not evidence:
-                continue
-            span = self.session.scalar(
-                select(Span)
-                .join(MessageRevision, MessageRevision.id == Span.revision_id)
-                .join(Message, Message.id == MessageRevision.message_id)
-                .join(Conversation, Conversation.id == Message.conversation_id)
-                .join(
-                    SnapshotMessageRevision,
-                    and_(
-                        SnapshotMessageRevision.snapshot_id == snapshot_id,
-                        SnapshotMessageRevision.message_id == Message.id,
-                        SnapshotMessageRevision.revision_id == MessageRevision.id,
-                    ),
-                )
-                .where(
-                    Span.id == evidence.get("object_id"),
-                    Conversation.corpus_id == corpus_id,
-                    MessageRevision.message_id == Message.id,
-                )
-            )
-            if not span:
-                continue
-            item = {
-                "annotation_id": annotation.id,
-                "label": label,
-                "text": span.exact_text,
-                "confidence": annotation.raw_confidence,
-            }
-            if label in key_labels and len(supporting) < 3:
-                supporting.append(item)
-            if any(alternative.get("hard_negative") for alternative in annotation.alternatives):
-                counter.append(item)
-            if len(supporting) >= 3 and len(counter) >= 3:
+                .order_by(Annotation.raw_confidence.desc(), Annotation.id.asc())
+                .offset(offset)
+                .limit(batch_size)
+            ).all()
+            if not batch:
                 break
+            offset += len(batch)
+
+            candidates: list[tuple[str, Any, str, Any, bool, bool]] = []
+            span_ids: list[str] = []
+            need_support = len(supporting) < 3
+            for ann_id, value, evidence_list, raw_confidence, alternatives in batch:
+                evidence = evidence_list[0] if evidence_list else None
+                if not evidence:
+                    continue
+                span_id = evidence.get("object_id")
+                if not span_id:
+                    continue
+                label = value.get("label") if isinstance(value, dict) else None
+                is_support = need_support and label in key_labels
+                is_counter = any(
+                    isinstance(alt, dict) and alt.get("hard_negative")
+                    for alt in (alternatives or ())
+                )
+                if not is_support and not is_counter:
+                    continue
+                candidates.append(
+                    (ann_id, label, str(span_id), raw_confidence, is_support, is_counter)
+                )
+                span_ids.append(str(span_id))
+
+            if not candidates:
+                continue
+
+            unique_span_ids = list(dict.fromkeys(span_ids))
+            valid_spans: dict[str, str] = {}
+            for idx in range(0, len(unique_span_ids), 500):
+                chunk = unique_span_ids[idx : idx + 500]
+                span_rows = self.session.execute(
+                    select(Span.id, Span.exact_text)
+                    .join(MessageRevision, MessageRevision.id == Span.revision_id)
+                    .join(Message, Message.id == MessageRevision.message_id)
+                    .join(Conversation, Conversation.id == Message.conversation_id)
+                    .join(
+                        SnapshotMessageRevision,
+                        and_(
+                            SnapshotMessageRevision.snapshot_id == snapshot_id,
+                            SnapshotMessageRevision.message_id == Message.id,
+                            SnapshotMessageRevision.revision_id == MessageRevision.id,
+                        ),
+                    )
+                    .where(
+                        Span.id.in_(chunk),
+                        Conversation.corpus_id == corpus_id,
+                        MessageRevision.message_id == Message.id,
+                    )
+                ).all()
+                for sid, exact_text in span_rows:
+                    valid_spans[sid] = exact_text
+
+            for ann_id, label, span_id, raw_confidence, is_support, is_counter in candidates:
+                span_text = valid_spans.get(span_id)
+                if span_text is None:
+                    continue
+                item = {
+                    "annotation_id": ann_id,
+                    "label": label,
+                    "text": span_text,
+                    "confidence": raw_confidence,
+                }
+                if is_support and len(supporting) < 3:
+                    supporting.append(item)
+                if is_counter:
+                    counter.append(item)
+                if len(supporting) >= 3 and len(counter) >= 3:
+                    return supporting, counter
+
         return supporting, counter
 
     def _snapshot(self, corpus_id: str, snapshot_id: str | None) -> CorpusSnapshot:
@@ -546,20 +601,25 @@ class WorkspaceService:
         }
         frontier = {(kind, item_id) for kind, ids in connected.items() for item_id in ids}
         while frontier:
-            next_frontier: set[tuple[str, str]] = set()
+            by_type: dict[str, list[str]] = {}
             for source_type, source_id in frontier:
-                edges = self.session.scalars(
-                    select(DerivationEdge).where(
-                        DerivationEdge.run_id.in_(run_ids),
-                        DerivationEdge.source_type == source_type,
-                        DerivationEdge.source_id == source_id,
-                    )
-                )
-                for edge in edges:
-                    known = connected.setdefault(edge.target_type, set())
-                    if edge.target_id not in known:
-                        known.add(edge.target_id)
-                        next_frontier.add((edge.target_type, edge.target_id))
+                by_type.setdefault(source_type, []).append(source_id)
+            next_frontier: set[tuple[str, str]] = set()
+            for source_type, source_ids in by_type.items():
+                for idx in range(0, len(source_ids), 500):
+                    chunk = source_ids[idx : idx + 500]
+                    edges = self.session.execute(
+                        select(DerivationEdge.target_type, DerivationEdge.target_id).where(
+                            DerivationEdge.run_id.in_(run_ids),
+                            DerivationEdge.source_type == source_type,
+                            DerivationEdge.source_id.in_(chunk),
+                        )
+                    ).all()
+                    for target_type, target_id in edges:
+                        known = connected.setdefault(target_type, set())
+                        if target_id not in known:
+                            known.add(target_id)
+                            next_frontier.add((target_type, target_id))
             frontier = next_frontier
         return connected
 

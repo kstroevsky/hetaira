@@ -24,14 +24,30 @@ def _prepare_sqlite_path(url: str) -> None:
 
 def create_configured_engine(url: str) -> Engine:
     _prepare_sqlite_path(url)
-    connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
-    configured = create_engine(url, connect_args=connect_args, pool_pre_ping=True)
-    if url.startswith("sqlite"):
+    is_sqlite = url.startswith("sqlite")
+    is_memory_sqlite = is_sqlite and (url.endswith(":memory:") or "mode=memory" in url)
+    connect_args = {"check_same_thread": False} if is_sqlite else {}
+    engine_kwargs: dict[str, object] = {
+        "connect_args": connect_args,
+        "pool_pre_ping": True,
+    }
+    if not is_sqlite:
+        engine_kwargs["pool_size"] = 15
+        engine_kwargs["max_overflow"] = 20
+    configured = create_engine(url, **engine_kwargs)
+    if is_sqlite:
 
         @event.listens_for(configured, "connect")
-        def enable_sqlite_foreign_keys(dbapi_connection, _connection_record) -> None:
+        def enable_sqlite_pragmas(dbapi_connection, _connection_record) -> None:
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA temp_store=MEMORY")
+            cursor.execute("PRAGMA cache_size=-64000")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            if not is_memory_sqlite:
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
+                cursor.execute("PRAGMA mmap_size=268435456")
             cursor.close()
 
     return configured
