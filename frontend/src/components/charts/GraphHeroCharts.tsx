@@ -10,6 +10,7 @@ import { MarkHint } from '../ui/MarkHint'
 import { QuoteStrip } from '../ui/QuoteStrip'
 import { useRovingMarks } from '../ui/useRovingMarks'
 import { LargeArchiveFlowChart } from './LargeArchiveFlowChart'
+import { Skel, SkeletonBox } from '../ui/Skeleton'
 
 type ExplicitReplyEdge = {
   source_message_id: string
@@ -514,7 +515,13 @@ function GraphReplyActivity({
   query: UseQueryResult<GroupPortraitResponse | null>
   onOpenMessage?: (messageId: string) => void
 }) {
-  if (query.isPending) return <p role="status">Считаем ответы по дням…</p>
+  if (query.isPending) {
+    return (
+      <SkeletonBox label="Считаем ответы по дням…">
+        <Skel h={200} r={8} />
+      </SkeletonBox>
+    )
+  }
   if (query.isError) {
     return (
       <div className="mt-error" role="alert">

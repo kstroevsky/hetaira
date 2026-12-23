@@ -11,6 +11,7 @@ import {
 
 import { fetchEpisodeMicroscope } from '../api/client'
 import { MethodTip } from './MethodTip'
+import { SkeletonBox, SkeletonLines } from './ui/Skeleton'
 
 type EpisodeMicroscopeProps = {
   corpusId: string
@@ -55,7 +56,7 @@ export function EpisodeMicroscope({
         </div>
         <button type="button" onClick={onClose} aria-label="Закрыть микроскоп эпизода"><X /></button>
       </header>
-      {microscopeQuery.isLoading ? <div className="episode-loading">Разбираем контекст…</div> : null}
+      {microscopeQuery.isLoading ? <SkeletonBox label="Разбираем контекст…"><SkeletonLines rows={5} /></SkeletonBox> : null}
       {microscopeQuery.error ? (
         <div className="episode-loading error">Не удалось построить разбор эпизода.</div>
       ) : null}

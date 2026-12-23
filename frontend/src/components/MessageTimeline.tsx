@@ -5,6 +5,7 @@ import type { MessageItem } from '../api/types'
 import { MethodTip } from './MethodTip'
 import { countRu, dayYearRu, intRu, timeRu } from './ui/formatRu'
 import { MessageWords } from './ui/MessageAttachments'
+import { SkeletonBox, SkeletonLines } from './ui/Skeleton'
 
 type MessageTimelineProps = {
   messages: MessageItem[]
@@ -65,10 +66,6 @@ export function MessageTimeline({
             </button>
           ) : null}
         </div>
-      ) : loading ? (
-        <p className="ov-note" role="status">
-          Загружаем ленту переписки…
-        </p>
       ) : null}
       {onSearchByMeaning || withFiles.length ? (
         <div className="vw-links">
@@ -97,6 +94,13 @@ export function MessageTimeline({
           {countRu(files.length, 'вложения', 'вложений', 'вложений')}. Штриховка: о вложении
           известно, но файла нет.
         </p>
+      ) : null}
+      {loading && !error ? (
+        <SkeletonBox label="Загружаем ленту переписки…">
+          {Array.from({ length: 6 }, (_, i) => (
+            <SkeletonLines key={i} rows={2 + (i % 2)} />
+          ))}
+        </SkeletonBox>
       ) : null}
       <div className="cs-feed">
         {shown.map((message, index) => {

@@ -7,6 +7,7 @@ import { GhostPreviewSvg, type GhostKind } from '../charts/MethodChrome'
 import { dateRu } from './formatRu'
 import { OpenGuideContext } from './openGuide'
 import type { MoreList } from './useMore'
+import { SkeletonDetail } from './Skeleton'
 
 export function MethodPage({
   label,
@@ -322,11 +323,11 @@ export function MethodEmpty({
   )
 }
 
-export function MethodLoading({ label, children }: { label: string; children: ReactNode }) {
+export function MethodLoading({ label, children }: { label: string; children: string }) {
   return (
     <main className="vw-page mt-page" aria-label={label}>
       <div className="vw-main">
-        <p role="status">{children}</p>
+        <SkeletonDetail label={children} />
       </div>
     </main>
   )

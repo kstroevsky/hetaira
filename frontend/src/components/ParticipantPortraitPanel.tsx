@@ -30,6 +30,7 @@ import {
   ParticipantScoreSvg,
   PartnerReplyWings,
 } from './ui/ParticipantScoreSvg'
+import { Skel, SkeletonBox, SkeletonDetail } from './ui/Skeleton'
 
 type ParticipantPortraitPanelProps = {
   corpusId: string
@@ -298,9 +299,7 @@ export function ParticipantPortraitPanel({
               : String(portraitQuery.error)}
           </div>
         ) : portraitQuery.isLoading ? (
-          <p className="ov-note" role="status">
-            Загружаем портрет…
-          </p>
+          <SkeletonDetail label="Загружаем портрет…" title={!participantName} />
         ) : null}
       </section>
     )
@@ -755,9 +754,9 @@ export function ParticipantPortraitPanel({
               : String(compareQuery.error)}
           </div>
         ) : compareQuery.isLoading ? (
-          <p className="ov-note" role="status">
-            Сравниваем…
-          </p>
+          <SkeletonBox label="Сравниваем…">
+            <Skel h={132} r={8} />
+          </SkeletonBox>
         ) : compareQuery.data ? (
           <ParticipantSliceComparison
             compare={compareQuery.data}

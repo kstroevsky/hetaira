@@ -19,6 +19,7 @@ import { LENS_LABELS } from './ui/lenses'
 import { pluralRu } from './ui/pluralRu'
 import { ListSearch } from './ui/ReadingKit'
 import { WindowedList } from './ui/WindowedList'
+import { SkeletonDetail, SkeletonPicks } from './ui/Skeleton'
 
 type GroupLiveFindingsStripProps = {
   corpusId: string
@@ -286,7 +287,7 @@ export function PeopleInvestigationsView({
     <main className="vw-page" aria-label="Портреты участников и связанные выводы">
       <div className="vw-list">
         <h2>
-          Участники <small>{participants.length}</small>
+          Участники {rosterIsSuccess ? <small>{participants.length}</small> : null}
         </h2>
         {participants.length > 3 ? (
           <ListSearch
@@ -303,7 +304,7 @@ export function PeopleInvestigationsView({
             {rosterError instanceof Error ? rosterError.message : String(rosterError)}
           </div>
         ) : rosterIsLoading ? (
-          <p className="ov-note">Загружаем…</p>
+          <SkeletonPicks label="Загружаем участников…" avatar />
         ) : participants.length === 0 ? (
           <p className="ov-note">Участников с установленным именем пока нет.</p>
         ) : filteredParticipants.length === 0 ? null : (
@@ -404,6 +405,8 @@ export function PeopleInvestigationsView({
             <h3>Портретов пока нет</h3>
             <p>Портрет появится, когда в снимке будут сообщения с установленным автором.</p>
           </div>
+        ) : rosterIsLoading ? (
+          <SkeletonDetail />
         ) : null}
       </div>
     </main>

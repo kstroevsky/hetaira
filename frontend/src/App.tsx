@@ -86,7 +86,6 @@ import { RunStrip } from './components/RunStrip'
 import { ScopeBar } from './components/ScopeBar'
 import { METHOD_GROUPS, type NavigationMode, Sidebar } from './components/Sidebar'
 import { Topbar } from './components/Topbar'
-import { HetairaLogo } from './components/ui/HetairaLogo'
 import { LazyViewBoundary } from './components/ui/LazyViewBoundary'
 import { OpenGuideContext } from './components/ui/openGuide'
 import { selectDefaultCorpus } from './corpusSelection'
@@ -116,8 +115,11 @@ import {
   LazyStatisticalSynthesisWorkbench,
   preloadNavChunk,
 } from './lazyViews'
+import { AppSkeleton, SkeletonDetail, SkeletonPage } from './components/ui/Skeleton'
 
 const NAV_MODE_STORAGE_KEY = 'hetaira.navMode'
+/** Sections with a list on the left. */
+const LIST_NAVS = new Set(['Участники', 'Отношения', 'Идеи и споры', 'Исследования'])
 const PILOT_ONLY_NAVS = new Set(['Обзор', 'Участники', 'Отношения', 'Идеи и споры'])
 
 function readSavedNavMode(): NavigationMode {
@@ -1459,12 +1461,11 @@ function AppWorkspace() {
     !activeOverview
   if (bootLoading) {
     return (
-      <div className="loading-screen">
-        <div className="loading-mark">
-          <HetairaLogo size={32} />
-        </div>
-        <p>Открываем обсерваторию…</p>
-      </div>
+      <AppSkeleton
+        page={
+          activeNav === 'Обзор' ? 'portrait' : LIST_NAVS.has(activeNav) ? 'list' : 'page'
+        }
+      />
     )
   }
 
@@ -2243,7 +2244,7 @@ function AppWorkspace() {
             onOpenMessage={openEvidence}
           />
         ) : activeNav === 'Отношения' ? (
-          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`} list>
           <LazyRelationshipAtlasView
             corpusId={corpus.id}
             snapshotId={effectiveScopeSnapshotId || undefined}
@@ -2306,7 +2307,7 @@ function AppWorkspace() {
           />
           </LazyViewBoundary>
         ) : activeNav === 'Идеи и споры' ? (
-          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`} list>
           <LazyIdeaHistoryView
             corpusId={corpus.id}
             snapshotId={effectiveScopeSnapshotId || undefined}
@@ -2357,7 +2358,7 @@ function AppWorkspace() {
           />
           </LazyViewBoundary>
         ) : activeNav === 'Исследования' ? (
-          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`} list>
           <LazySavedInvestigationsView
             corpusId={corpus.id}
             selectedInvestigationId={selectedInvestigationId}
@@ -2430,9 +2431,7 @@ function AppWorkspace() {
               </div>
             </main>
           ) : messagesLoading ? (
-            <main className="overview-with-findings" role="status">
-              <p className="ov-note">Загружаем сообщения для лингвистического разбора…</p>
-            </main>
+            <SkeletonPage label="Загружаем сообщения для лингвистического разбора…" />
           ) : (
             <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
             <LazyLinguisticWorkbench
@@ -2775,6 +2774,10 @@ function AppWorkspace() {
                         analyzing={analyzeMutation.isPending}
                         analyzeError={analyzeMutation.error}
                       />
+                    ) : messagesLoading || microscopeQuery.isLoading ? (
+                      <div className="cs-wait">
+                        <SkeletonDetail />
+                      </div>
                     ) : null}
                   </div>
                   {microscope ? (

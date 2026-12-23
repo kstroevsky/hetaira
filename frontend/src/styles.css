@@ -483,23 +483,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   border-left: 1px solid var(--slate-200);
 }
 
-.loading-screen {
-  height: 100vh;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  background: var(--surface);
-  color: var(--ink);
-}
-.loading-mark {
-  width: 46px;
-  height: 46px;
-  display: grid;
-  place-items: center;
-  border: 2px solid var(--teal);
-  color: var(--teal);
-  font-weight: 800;
-}
 .observatory {
   min-height: 0;
   overflow-y: auto;

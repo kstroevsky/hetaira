@@ -20,6 +20,7 @@ import { countRu } from '../ui/formatRu'
 import { EvidenceMap } from './EvidenceMap'
 import { AddedMessagesFigure, ShiftFigure } from './SnapshotDrift'
 import { StudyUpdate } from './StudyUpdate'
+import { SkeletonDetail, SkeletonPicks } from '../ui/Skeleton'
 
 type SavedInvestigationsViewProps = {
   corpusId: string
@@ -252,7 +253,7 @@ export function SavedInvestigationsView({
             Не удалось загрузить исследования: {errorText(listQuery.error)}
           </div>
         ) : listQuery.isPending ? (
-          <p className="ov-note">Загружаем…</p>
+          <SkeletonPicks label="Загружаем исследования…" rows={4} />
         ) : (
           <div className="vw-picks" role="listbox" aria-label="Список исследований">
             {items.map((item) => {
@@ -308,9 +309,7 @@ export function SavedInvestigationsView({
             Не удалось открыть исследование: {errorText(detailQuery.error)}
           </div>
         ) : detailQuery.isLoading ? (
-          <p className="ov-note" role="status">
-            Открываем исследование…
-          </p>
+          <SkeletonDetail label="Открываем исследование…" />
         ) : null}
 
         {study ? (

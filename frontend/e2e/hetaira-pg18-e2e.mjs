@@ -193,6 +193,7 @@ async function run() {
       await page.getByRole('button', { name: navLabel, exact: true }).waitFor({ state: 'visible' })
     }
     await page.getByText(/Портрет сообщества/i).waitFor({ state: 'visible' })
+    await page.locator('.sk-hero').waitFor({ state: 'detached', timeout: 15_000 })
     // Verify unresolved sender accounting is visible on Group Portrait
     await page.getByText(/Без установленного автора/i).waitFor({ state: 'visible' })
     console.log('1..10')
@@ -237,6 +238,7 @@ async function run() {
     // Navigate to Обзор then press browser Back -> MUST restore exact deep-link URL & Source Reader!
     await page.getByRole('button', { name: 'Обзор', exact: true }).click()
     await page.getByText(/Портрет сообщества/i).waitFor({ state: 'visible' })
+    await page.locator('.sk-hero').waitFor({ state: 'detached', timeout: 15_000 })
     await page.goBack({ waitUntil: 'networkidle' })
     assert.equal(page.url(), deepLinkUrl, 'Back MUST restore exact scoped source deep-link URL')
     await page.getByLabel('Точный источник и контекст').waitFor({ state: 'visible' })

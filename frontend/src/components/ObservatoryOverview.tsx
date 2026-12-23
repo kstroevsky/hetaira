@@ -16,6 +16,7 @@ import { ConversationHealthStrip } from './ui/InfographicCharts'
 import { MonthBars } from './ui/MonthBars'
 import { monthName } from './ui/monthName'
 import { pluralRu } from './ui/pluralRu'
+import { SkeletonBox, SkeletonLines } from './ui/Skeleton'
 
 type ObservatoryOverviewProps = {
   corpusId: string
@@ -115,7 +116,9 @@ export function ObservatoryOverview({
   if (overviewQuery.isLoading) {
     return (
       <MeasureSection>
-        <p className="ov-note" role="status">Загружаем измерения…</p>
+        <SkeletonBox label="Загружаем измерения…">
+          <SkeletonLines rows={6} />
+        </SkeletonBox>
       </MeasureSection>
     )
   }

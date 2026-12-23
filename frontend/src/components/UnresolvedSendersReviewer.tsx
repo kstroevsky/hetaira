@@ -10,6 +10,7 @@ import type {
   UnresolvedSenderParticipantOption,
 } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
+import { Skel, SkeletonBox } from './ui/Skeleton'
 
 type UnresolvedSendersReviewerProps = {
   corpusId: string
@@ -232,7 +233,10 @@ export function UnresolvedSendersReviewer({
       ) : null}
 
       {query.isLoading ? (
-        <p className="muted-note">Загружаем группы неразрешённых отправителей…</p>
+        <SkeletonBox label="Загружаем группы неразрешённых отправителей…">
+          <Skel h={64} r={8} />
+          <Skel h={64} r={8} />
+        </SkeletonBox>
       ) : null}
 
       {query.isError ? (
