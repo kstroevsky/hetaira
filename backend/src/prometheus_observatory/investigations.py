@@ -34,6 +34,7 @@ from .models import (
     new_id,
     now_utc,
 )
+from .read_cache import has_uncommitted_writes
 from .workspace import sender_display_name
 
 VALID_EVIDENCE_ROLES = frozenset({"support", "exception", "context", "absent_search"})
@@ -2327,6 +2328,7 @@ class InvestigationService:
 
         placements_by_key: dict[str, list[InterpretationPlacement]] = {}
         history_by_key: dict[str, list[InterpretationRevision]] = {}
+        refresh_opts = {} if has_uncommitted_writes(self.session) else {"populate_existing": True}
         for idx in range(0, len(all_keys), 500):
             chunk = all_keys[idx : idx + 500]
             for pl in self.session.scalars(
@@ -2340,6 +2342,7 @@ class InvestigationService:
                     InterpretationPlacement.subject_key.asc(),
                     InterpretationPlacement.lens.asc(),
                 )
+                .execution_options(**refresh_opts)
             ).all():
                 placements_by_key.setdefault(pl.interpretation_key, []).append(pl)
             for rev in self.session.scalars(
@@ -2450,6 +2453,10 @@ class InvestigationService:
         if subject_id is not None:
             base_stmt = base_stmt.where(InterpretationPlacement.subject_key == subject_id)
 
+        # Refresh clean InterpretationPlacement rows when the session has no uncommitted
+        # writes so a stale identity-map entry can never publish superseded versions.
+        if not has_uncommitted_writes(self.session):
+            base_stmt = base_stmt.execution_options(populate_existing=True)
         all_subject_placements = self.session.scalars(base_stmt).all()
         lens_counts: dict[str, int] = {}
         for placement in all_subject_placements:
@@ -2477,13 +2484,28 @@ class InvestigationService:
             items = []
 
         if preloaded_participants is not None:
-            participants = preloaded_participants
+            participant_items = [
+                {
+                    "id": p.id,
+                    "display_name": p.display_name,
+                    "initials": _initials(p.display_name),
+                }
+                for p in preloaded_participants
+            ]
         else:
-            participants = self.session.scalars(
-                select(Participant)
+            part_rows = self.session.execute(
+                select(Participant.id, Participant.display_name)
                 .where(Participant.corpus_id == corpus_id)
                 .order_by(Participant.display_name.asc(), Participant.id.asc())
             ).all()
+            participant_items = [
+                {
+                    "id": pid,
+                    "display_name": display_name,
+                    "initials": _initials(display_name),
+                }
+                for pid, display_name in part_rows
+            ]
 
         return {
             "corpus_id": corpus_id,
@@ -2500,14 +2522,7 @@ class InvestigationService:
                 "personal",
                 "historical",
             ],
-            "participants": [
-                {
-                    "id": p.id,
-                    "display_name": p.display_name,
-                    "initials": _initials(p.display_name),
-                }
-                for p in participants
-            ],
+            "participants": participant_items,
             "items": items,
         }
 

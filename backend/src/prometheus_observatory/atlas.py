@@ -224,6 +224,19 @@ class AtlasService:
             raise InvestigationNotFoundError(f"Corpus '{corpus_id}' has no imported snapshots.")
         return snap
 
+    def _require_participant_exists(self, corpus_id: str, participant_id: str) -> str:
+        found = self.session.scalar(
+            select(Participant.id).where(
+                Participant.id == participant_id,
+                Participant.corpus_id == corpus_id,
+            )
+        )
+        if found is None:
+            raise InvestigationNotFoundError(
+                f"Participant '{participant_id}' not found in corpus '{corpus_id}'."
+            )
+        return found
+
     def _require_participant(self, corpus_id: str, participant_id: str) -> _AtlasPart:
         row = self.session.execute(
             select(Participant.id, Participant.display_name).where(
@@ -1412,6 +1425,10 @@ class AtlasService:
             cache_key,
             lambda: self._compute_list_pairs(corpus_id, snapshot, limit=clamped_limit),
             bypass=bypass,
+            verify_commit=lambda: (
+                snapshot_base_epoch(self.session, corpus_id, snapshot) == base_epoch
+                and corpus_claims_epoch(self.session, corpus_id) == claims_epoch
+            ),
         )
         return payload, etag
 
@@ -1692,8 +1709,8 @@ class AtlasService:
             raise InvestigationValidationError(f"Unsupported lens '{lens}'.")
         pkey = canonical_pair_key(participant_a_id, participant_b_id)
         a_id, b_id = pkey.split(":")
-        pa = self._require_participant(corpus_id, a_id)
-        pb = self._require_participant(corpus_id, b_id)
+        self._require_participant_exists(corpus_id, a_id)
+        self._require_participant_exists(corpus_id, b_id)
         # Preserve original topic_thread_key validation semantics: non-empty whitespace strings
         # must NOT silently broaden into an unfiltered pair atlas on a warm cache.
         if topic_thread_key:
@@ -1728,12 +1745,15 @@ class AtlasService:
                 pkey=pkey,
                 a_id=a_id,
                 b_id=b_id,
-                pa=pa,
-                pb=pb,
                 topic_thread_key=clean_topic,
                 lens=lens,
             ),
             bypass=bypass,
+            verify_commit=lambda: (
+                snapshot_base_epoch(self.session, corpus_id, snapshot) == base_epoch
+                and snapshot_discourse_epoch(self.session, snapshot.id) == disc_epoch
+                and corpus_claims_epoch(self.session, corpus_id) == claims_epoch
+            ),
         )
         return payload, etag
 
@@ -1745,13 +1765,13 @@ class AtlasService:
         pkey: str,
         a_id: str,
         b_id: str,
-        pa: _AtlasPart,
-        pb: _AtlasPart,
         topic_thread_key: str | None,
         lens: str | None,
     ) -> dict[str, Any]:
         # Lightweight metadata scan (no raw_metadata, no full-snapshot text hydration!)
         full_meta, part_by_id = self._snapshot_turn_meta(corpus_id, snapshot.id)
+        pa = part_by_id.get(a_id) or self._require_participant(corpus_id, a_id)
+        pb = part_by_id.get(b_id) or self._require_participant(corpus_id, b_id)
         full_edges = self._snapshot_explicit_replies_meta(snapshot.id, full_meta)
 
         latest_threads = self._latest_threads_map(corpus_id, snapshot.id)
@@ -2034,14 +2054,17 @@ class AtlasService:
         )
         links_by_thread: dict[str, list[ContinuingThreadLink]] = defaultdict(list)
         if threads_to_scan:
+            link_opts = {} if has_uncommitted_writes(self.session) else {"populate_existing": True}
             scan_ids = [t.id for t in threads_to_scan]
             for start in range(0, len(scan_ids), 400):
                 chunk = scan_ids[start : start + 400]
                 for lk in self.session.scalars(
-                    select(ContinuingThreadLink).where(
+                    select(ContinuingThreadLink)
+                    .where(
                         ContinuingThreadLink.thread_id.in_(chunk),
                         ContinuingThreadLink.review_status != "rejected",
                     )
+                    .execution_options(**link_opts)
                 ).all():
                     links_by_thread[lk.thread_id].append(lk)
 
@@ -2227,6 +2250,7 @@ class AtlasService:
             view_type="pair",
             subject_id=pkey,
             lens=lens,
+            preloaded_participants=list(part_by_id.values()),
         )
         linked_comparison_ids = {
             item["revision"]["comparison_id"]

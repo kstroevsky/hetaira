@@ -275,6 +275,19 @@ class PortraitService:
             raise InvestigationNotFoundError(f"Corpus '{corpus_id}' has no imported snapshots.")
         return snap
 
+    def _require_participant_exists(self, corpus_id: str, participant_id: str) -> str:
+        found = self.session.scalar(
+            select(Participant.id).where(
+                Participant.id == participant_id,
+                Participant.corpus_id == corpus_id,
+            )
+        )
+        if found is None:
+            raise InvestigationNotFoundError(
+                f"Participant '{participant_id}' not found in corpus '{corpus_id}'."
+            )
+        return found
+
     def _require_participant(self, corpus_id: str, participant_id: str) -> _LightPart:
         row = self.session.execute(
             select(Participant.id, Participant.display_name).where(
@@ -634,6 +647,9 @@ class PortraitService:
                 censor_window_hours=censor_window_hours,
             ),
             bypass=bypass,
+            verify_commit=lambda: (
+                snapshot_base_epoch(self.session, corpus_id, snapshot) == resolved_base_epoch
+            ),
         )
         if not include_discourse:
             return {
@@ -658,6 +674,9 @@ class PortraitService:
             disc_key,
             lambda: self._load_discourse_context(snapshot, has_messages),
             bypass=bypass,
+            verify_commit=lambda: (
+                snapshot_discourse_epoch(self.session, snapshot.id) == resolved_disc_epoch
+            ),
         )
         return {
             **base_ctx,
@@ -1056,6 +1075,10 @@ class PortraitService:
                 base_epoch=base_epoch,
             ),
             bypass=bypass,
+            verify_commit=lambda: (
+                snapshot_base_epoch(self.session, corpus_id, snapshot) == base_epoch
+                and corpus_claims_epoch(self.session, corpus_id) == claims_epoch
+            ),
         )
         return payload, etag
 
@@ -1833,7 +1856,7 @@ class PortraitService:
         if lens is not None and lens not in VALID_LENSES:
             raise InvestigationValidationError(f"Unsupported lens '{lens}'.")
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
-        participant = self._require_participant(corpus_id, participant_id)
+        verified_participant_id = self._require_participant_exists(corpus_id, participant_id)
         bypass = has_uncommitted_writes(self.session)
         base_epoch = snapshot_base_epoch(self.session, corpus_id, snapshot)
         disc_epoch = snapshot_discourse_epoch(self.session, snapshot.id)
@@ -1841,7 +1864,7 @@ class PortraitService:
         etag_parts = (
             corpus_id,
             snapshot.id,
-            participant.id,
+            verified_participant_id,
             base_epoch,
             disc_epoch,
             claims_epoch,
@@ -1856,7 +1879,7 @@ class PortraitService:
             lambda: self._compute_participant_portrait(
                 corpus_id,
                 snapshot,
-                participant,
+                verified_participant_id,
                 lens=lens,
                 censor_hours=censor_hours,
                 include_linked_accounts=include_linked_accounts,
@@ -1864,6 +1887,11 @@ class PortraitService:
                 discourse_epoch=disc_epoch,
             ),
             bypass=bypass,
+            verify_commit=lambda: (
+                snapshot_base_epoch(self.session, corpus_id, snapshot) == base_epoch
+                and snapshot_discourse_epoch(self.session, snapshot.id) == disc_epoch
+                and corpus_claims_epoch(self.session, corpus_id) == claims_epoch
+            ),
         )
         return payload, etag
 
@@ -1871,7 +1899,7 @@ class PortraitService:
         self,
         corpus_id: str,
         snapshot: CorpusSnapshot,
-        participant: _LightPart,
+        participant_id: str,
         *,
         lens: str | None,
         censor_hours: float,
@@ -1886,6 +1914,9 @@ class PortraitService:
             include_discourse=True,
             base_epoch=base_epoch,
             discourse_epoch=discourse_epoch,
+        )
+        participant = ctx["part_by_id"].get(participant_id) or self._require_participant(
+            corpus_id, participant_id
         )
         msg_map = ctx["msg_map"]
         ordered_ids = ctx["ordered_ids"]
@@ -2439,14 +2470,14 @@ class PortraitService:
         slice_b_clean = slice_b.strip() if slice_b is not None else None
 
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
-        participant = self._require_participant(corpus_id, participant_id)
+        verified_participant_id = self._require_participant_exists(corpus_id, participant_id)
         bypass = has_uncommitted_writes(self.session)
         base_epoch = snapshot_base_epoch(self.session, corpus_id, snapshot)
         disc_epoch = snapshot_discourse_epoch(self.session, snapshot.id)
         etag_parts = (
             corpus_id,
             snapshot.id,
-            participant.id,
+            verified_participant_id,
             base_epoch,
             disc_epoch,
             dim,
@@ -2461,7 +2492,7 @@ class PortraitService:
             lambda: self._compute_participant_slice_compare(
                 corpus_id,
                 snapshot,
-                participant,
+                verified_participant_id,
                 dim=dim,
                 slice_a_clean=slice_a_clean,
                 slice_b_clean=slice_b_clean,
@@ -2470,6 +2501,10 @@ class PortraitService:
                 discourse_epoch=disc_epoch,
             ),
             bypass=bypass,
+            verify_commit=lambda: (
+                snapshot_base_epoch(self.session, corpus_id, snapshot) == base_epoch
+                and snapshot_discourse_epoch(self.session, snapshot.id) == disc_epoch
+            ),
         )
         return payload, etag
 
@@ -2477,7 +2512,7 @@ class PortraitService:
         self,
         corpus_id: str,
         snapshot: CorpusSnapshot,
-        participant: _LightPart,
+        participant_id: str,
         *,
         dim: str,
         slice_a_clean: str | None,
@@ -2493,6 +2528,9 @@ class PortraitService:
             include_discourse=True,
             base_epoch=base_epoch,
             discourse_epoch=discourse_epoch,
+        )
+        participant = ctx["part_by_id"].get(participant_id) or self._require_participant(
+            corpus_id, participant_id
         )
         msg_map = ctx["msg_map"]
         ordered_ids = ctx["ordered_ids"]

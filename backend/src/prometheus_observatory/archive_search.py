@@ -30,7 +30,7 @@ from .read_cache import (
     build_weak_etag,
     db_cache_identity,
     has_uncommitted_writes,
-    snapshot_base_epoch,
+    snapshot_facets_epoch,
 )
 from .text import initials, normalize_text
 from .workspace import sender_display_name
@@ -351,14 +351,17 @@ class ArchiveSearchService:
         if snapshot is None:
             raise LookupError("corpus has no imported snapshot")
         bypass = has_uncommitted_writes(self.session)
-        base_epoch = snapshot_base_epoch(self.session, corpus_id, snapshot)
-        etag_parts = (corpus_id, snapshot.id, base_epoch)
+        facets_epoch = snapshot_facets_epoch(self.session, corpus_id, snapshot)
+        etag_parts = (corpus_id, snapshot.id, facets_epoch)
         etag = build_weak_etag("archive-search-facets-v1", *etag_parts)
         cache_key = ("archive-search-facets-v1", db_cache_identity(self.session), etag_parts)
         payload = READ_MODEL_RESPONSE_CACHE.get_or_compute(
             cache_key,
             lambda: self._compute_facets(corpus_id, snapshot),
             bypass=bypass,
+            verify_commit=lambda: (
+                snapshot_facets_epoch(self.session, corpus_id, snapshot) == facets_epoch
+            ),
         )
         return payload, etag
 

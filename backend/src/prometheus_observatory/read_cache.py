@@ -82,15 +82,16 @@ def db_cache_identity(session: Session) -> tuple[Any, ...]:
     if _is_memory_sqlite_engine(engine):
         # Distinct connections on sqlite:///:memory: (e.g. per-thread SingletonThreadPool)
         # back independent databases and must never share process-wide cache slots.
+        # SQLAlchemy 2 exposes connection_record.info directly on `conn.info`, so this
+        # monotonic UID survives across sessions on the same pooled connection and never
+        # reuses freed object addresses like `id(conn)`.
         conn = session.connection()
-        conn_rec = getattr(conn, "_connection_record", None)
-        if conn_rec is not None:
-            conn_uid = conn_rec.info.get("hetaira_conn_uid")
-            if conn_uid is None:
-                conn_uid = next_connection_uid()
-                conn_rec.info["hetaira_conn_uid"] = conn_uid
-            return ("sqlite-memory", eng_uid, conn_uid)
-        return ("sqlite-memory", eng_uid, id(conn))
+        conn_info = conn.info
+        conn_uid = conn_info.get("hetaira_conn_uid")
+        if conn_uid is None:
+            conn_uid = next_connection_uid()
+            conn_info["hetaira_conn_uid"] = conn_uid
+        return ("sqlite-memory", eng_uid, conn_uid)
     return (eng_uid, str(getattr(engine, "url", "")))
 
 
@@ -106,12 +107,13 @@ def has_uncommitted_writes(session: Session) -> bool:
 
 
 class _Flight:
-    __slots__ = ("event", "value", "error")
+    __slots__ = ("event", "value", "error", "aborted")
 
     def __init__(self) -> None:
         self.event = threading.Event()
         self.value: Any = None
         self.error: BaseException | None = None
+        self.aborted: bool = False
 
 
 class SingleFlightLRUCache:
@@ -134,7 +136,14 @@ class SingleFlightLRUCache:
                 return True, self._entries[key]
         return False, None
 
-    def get_or_compute[T](self, key: Any, producer: Callable[[], T], *, bypass: bool = False) -> T:
+    def get_or_compute[T](
+        self,
+        key: Any,
+        producer: Callable[[], T],
+        *,
+        bypass: bool = False,
+        verify_commit: Callable[[], bool] | None = None,
+    ) -> T:
         if bypass:
             return producer()
 
@@ -153,13 +162,14 @@ class SingleFlightLRUCache:
 
         if existing_flight is not None:
             existing_flight.event.wait()
-            if existing_flight.error is not None:
-                # Re-run independently rather than caching or re-raising a stale failure.
+            if existing_flight.error is not None or existing_flight.aborted:
+                # Re-run independently rather than caching or propagating a stale/failed flight.
                 return producer()
             return existing_flight.value
 
         try:
             result = producer()
+            can_commit = True if verify_commit is None else bool(verify_commit())
         except BaseException as exc:
             with self._lock:
                 flight.error = exc
@@ -168,11 +178,14 @@ class SingleFlightLRUCache:
             raise
 
         with self._lock:
-            self._entries[key] = result
-            self._entries.move_to_end(key)
-            while len(self._entries) > self._maxsize:
-                self._entries.popitem(last=False)
-            flight.value = result
+            if can_commit:
+                self._entries[key] = result
+                self._entries.move_to_end(key)
+                while len(self._entries) > self._maxsize:
+                    self._entries.popitem(last=False)
+                flight.value = result
+            else:
+                flight.aborted = True
             self._inflight.pop(key, None)
             flight.event.set()
         return result
@@ -200,6 +213,33 @@ def clear_all_read_caches() -> None:
 def _hash_tokens(*parts: Any) -> str:
     encoded = json.dumps(parts, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def snapshot_facets_epoch(
+    session: Session,
+    corpus_id: str,
+    snapshot: CorpusSnapshot,
+) -> str:
+    """Minimal DB-verified epoch for archive search facets (participants, conversations, snap)."""
+    part_rows = session.execute(
+        select(Participant.id, Participant.display_name)
+        .where(Participant.corpus_id == corpus_id)
+        .order_by(Participant.id.asc())
+    ).all()
+    conv_rows = session.execute(
+        select(Conversation.id, Conversation.title)
+        .where(Conversation.corpus_id == corpus_id)
+        .order_by(Conversation.id.asc())
+    ).all()
+    return _hash_tokens(
+        "facets-v1",
+        corpus_id,
+        snapshot.id,
+        snapshot.manifest_hash,
+        snapshot.message_count,
+        [(pid, name) for pid, name in part_rows],
+        [(cid, title) for cid, title in conv_rows],
+    )
 
 
 def snapshot_base_epoch(

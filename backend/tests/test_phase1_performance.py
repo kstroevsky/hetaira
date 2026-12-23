@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from sqlalchemy import event, select, text
+from sqlalchemy import event, insert, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from prometheus_observatory.archive_search import ArchiveSearchService
@@ -35,6 +35,7 @@ from prometheus_observatory.models import (
     DerivationEdge,
     DiscourseRelation,
     Finding,
+    InterpretationPlacement,
     Message,
     MessageRevision,
     Participant,
@@ -878,5 +879,329 @@ def test_microscope_chunks_over_1000_connected_findings_on_sqlite(tmp_path: Path
             l3 = next(stage for stage in scope.evidence_chain if stage.level == "L3")
             assert len(l3.items) == 2
             assert l3.items[0]["claim"] == "Finding 0"
+    finally:
+        engine.dispose()
+
+
+def test_savepoints_and_first_statement_dml_keep_uncommitted_cache_bypass(tmp_path: Path) -> None:
+    clear_all_read_caches()
+    engine = create_configured_engine(f"sqlite:///{tmp_path / 'savepoint_dml.db'}")
+    Base.metadata.create_all(engine)
+    SessionFactory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        with SessionFactory() as s:
+            corpus_id, _, part_ids, msg_ids, rev_ids = _seed_synthetic_corpus(s, n_messages=8)
+
+        # Case 1: flush + nested savepoint commit AND rollback must preserve outer write marker.
+        with SessionFactory() as s:
+            snap_sp = CorpusSnapshot(
+                id="snap-sp",
+                corpus_id=corpus_id,
+                source_hash="1" * 64,
+                manifest_hash="2" * 64,
+                message_count=4,
+            )
+            s.add(snap_sp)
+            s.flush()
+            with s.begin_nested():
+                s.execute(text("SELECT 1"))
+            with contextlib.suppress(RuntimeError), s.begin_nested():
+                raise RuntimeError("abort nested only")
+            mid = ArchiveSearchService(s).facets(corpus_id, snapshot_id="snap-sp")
+            assert len(mid["participants"]) == 0
+            for idx in range(4):
+                s.add(
+                    SnapshotMessageRevision(
+                        snapshot_id="snap-sp",
+                        message_id=msg_ids[idx],
+                        revision_id=rev_ids[idx],
+                    )
+                )
+            s.commit()
+
+        with SessionFactory() as fresh:
+            after = ArchiveSearchService(fresh).facets(corpus_id, snapshot_id="snap-sp")
+            assert len(after["participants"]) == len(part_ids)
+
+        # Case 2: first-statement Core INSERT before autobegin must also bypass shared cache.
+        with SessionFactory() as s:
+            s.execute(
+                insert(CorpusSnapshot).values(
+                    id="snap-core-dml",
+                    corpus_id=corpus_id,
+                    source_hash="3" * 64,
+                    manifest_hash="4" * 64,
+                    message_count=4,
+                )
+            )
+            mid2 = ArchiveSearchService(s).facets(corpus_id, snapshot_id="snap-core-dml")
+            assert len(mid2["participants"]) == 0
+            for idx in range(4):
+                s.add(
+                    SnapshotMessageRevision(
+                        snapshot_id="snap-core-dml",
+                        message_id=msg_ids[idx],
+                        revision_id=rev_ids[idx],
+                    )
+                )
+            s.commit()
+
+        with SessionFactory() as fresh:
+            after2 = ArchiveSearchService(fresh).facets(corpus_id, snapshot_id="snap-core-dml")
+            assert len(after2["participants"]) == len(part_ids)
+    finally:
+        engine.dispose()
+
+
+def test_in_memory_sqlite_repeated_session_churn_uses_stable_conn_uid() -> None:
+    clear_all_read_caches()
+    engine = create_configured_engine("sqlite:///:memory:")
+    SessionFactory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    barrier = threading.Barrier(2)
+    observed: dict[str, set[str]] = {"t2024": set(), "t2023": set()}
+
+    def _worker(label: str, year: int) -> None:
+        with SessionFactory() as s:
+            Base.metadata.create_all(s.connection())
+            corpus = Corpus(id="churn-c", name="Same", language="ru")
+            conv = Conversation(
+                id="churn-conv",
+                corpus_id="churn-c",
+                external_id="1",
+                source_namespace="mem",
+                title="Chat",
+                platform="telegram",
+            )
+            snap = CorpusSnapshot(
+                id="churn-snap",
+                corpus_id="churn-c",
+                source_hash="a" * 64,
+                manifest_hash="b" * 64,
+                message_count=1,
+            )
+            part = Participant(
+                id="churn-p",
+                corpus_id="churn-c",
+                display_name="Участник",
+                pseudonym="p",
+            )
+            ts = datetime(year, 5, 1, 10, 0, tzinfo=UTC)
+            msg = Message(
+                id="churn-m",
+                conversation_id="churn-conv",
+                external_id="1",
+                sender_id="churn-p",
+                sent_at=ts,
+                resolved_timestamp=ts,
+                source_local_timestamp=ts.isoformat(),
+                message_type="message",
+                raw_metadata={},
+            )
+            rev = MessageRevision(
+                id="churn-r",
+                message_id="churn-m",
+                revision_number=1,
+                revision_kind="original",
+                text="Тест.",
+                text_hash="c" * 64,
+            )
+            smr = SnapshotMessageRevision(
+                snapshot_id="churn-snap", message_id="churn-m", revision_id="churn-r"
+            )
+            s.add(corpus)
+            s.flush()
+            s.add_all([conv, snap, part])
+            s.flush()
+            s.add(msg)
+            s.flush()
+            s.add(rev)
+            s.flush()
+            s.add(smr)
+            s.commit()
+
+        barrier.wait()
+        # Repeatedly open & close sessions so SQLAlchemy Connection wrapper addresses churn.
+        for _ in range(15):
+            with SessionFactory() as s:
+                facets = ArchiveSearchService(s).facets("churn-c", snapshot_id="churn-snap")
+                observed[label].add(facets["date_bounds"]["min_sent_at"][:4])
+
+    try:
+        t1 = threading.Thread(target=_worker, args=("t2024", 2024))
+        t2 = threading.Thread(target=_worker, args=("t2023", 2023))
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+        assert observed == {"t2024": {"2024"}, "t2023": {"2023"}}
+    finally:
+        engine.dispose()
+
+
+def test_pair_atlas_and_superseded_placement_never_poison_shared_cache(tmp_path: Path) -> None:
+    clear_all_read_caches()
+    engine = create_configured_engine(f"sqlite:///{tmp_path / 'orm_nested.db'}")
+    Base.metadata.create_all(engine)
+    SessionFactory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        with SessionFactory() as s:
+            corpus_id, snap_id, part_ids, msg_ids, rev_ids = _seed_synthetic_corpus(
+                s, n_messages=16
+            )
+            inv = InvestigationService(s)
+            ev = inv.create_evidence_set(
+                corpus_id,
+                snapshot_id=snap_id,
+                title="Опора",
+                items=[
+                    {
+                        "message_id": msg_ids[0],
+                        "revision_id": rev_ids[0],
+                        "role": "support",
+                        "rationale": "тест",
+                    }
+                ],
+            )
+            created = inv.create_interpretation(
+                corpus_id,
+                snapshot_id=snap_id,
+                interpretation_key="live-v1-key",
+                evidence_set_id=ev["id"],
+                lens="social",
+                subject_type="participant",
+                subject_id=part_ids[0],
+                claim="Версия 1",
+                scope_statement="снимок",
+                alternative_explanation="иное",
+                next_question="вопрос",
+                placements=[
+                    {
+                        "view_type": "participant",
+                        "subject_id": part_ids[0],
+                        "lens": "social",
+                    }
+                ],
+            )
+            rev1_id = created["revision"]["id"]
+
+        with SessionFactory() as session_a, SessionFactory() as session_b:
+            # Session A holds stale Participant AND stale InterpretationPlacement in identity map.
+            stale_part = session_a.get(Participant, part_ids[0])
+            stale_pl = session_a.scalar(
+                select(InterpretationPlacement).where(
+                    InterpretationPlacement.interpretation_key == "live-v1-key"
+                )
+            )
+            assert stale_part is not None and stale_pl is not None
+            assert stale_pl.active_revision_id == rev1_id
+
+            # Session B renames Participant AND supersedes InterpretationPlacement v1 -> v2.
+            inv_b = InvestigationService(session_b)
+            inv_b.correct_participant_identity(
+                corpus_id,
+                part_ids[0],
+                display_name="Участник 0 (переименован)",
+                reason="тест атласа",
+            )
+            inv_b.supersede_interpretation(
+                corpus_id,
+                "live-v1-key",
+                predecessor_revision_id=rev1_id,
+                snapshot_id=snap_id,
+                evidence_set_id=ev["id"],
+                lens="social",
+                claim="Версия 2",
+                scope_statement="снимок",
+                alternative_explanation="иное",
+                next_question="вопрос",
+            )
+
+            # Session A computes BOTH pair atlas and participant portrait.
+            atlas_a = AtlasService(session_a).get_pair_atlas(
+                corpus_id, part_ids[0], part_ids[1], snapshot_id=snap_id
+            )
+            claim_part_names = {
+                p["display_name"] for p in atlas_a["live_claims"]["participants"]
+            }
+            assert "Участник 0 (переименован)" in claim_part_names
+            assert "Участник 0" not in claim_part_names
+
+            pp_a = PortraitService(session_a).get_participant_portrait(
+                corpus_id, part_ids[0], snapshot_id=snap_id
+            )
+            assert pp_a["live_claims"]["items"][0]["revision"]["version"] == 2
+            assert pp_a["live_claims"]["items"][0]["revision"]["claim"] == "Версия 2"
+
+        # Fresh Session C reading from warm cache must receive v2 and renamed participant.
+        with SessionFactory() as session_c:
+            pp_c = PortraitService(session_c).get_participant_portrait(
+                corpus_id, part_ids[0], snapshot_id=snap_id
+            )
+            assert pp_c["live_claims"]["items"][0]["revision"]["version"] == 2
+            assert pp_c["participant"]["display_name"] == "Участник 0 (переименован)"
+
+            atlas_c = AtlasService(session_c).get_pair_atlas(
+                corpus_id, part_ids[0], part_ids[1], snapshot_id=snap_id
+            )
+            assert {
+                p["display_name"] for p in atlas_c["live_claims"]["participants"]
+            } == claim_part_names
+    finally:
+        engine.dispose()
+
+
+def test_overlapping_s2_response_relation_does_not_invalidate_s1_facets_etag(
+    tmp_path: Path,
+) -> None:
+    clear_all_read_caches()
+    engine = create_configured_engine(f"sqlite:///{tmp_path / 's1_s2_facets.db'}")
+    Base.metadata.create_all(engine)
+    SessionFactory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        with SessionFactory() as s:
+            corpus_id, snap1_id, _, msg_ids, rev_ids = _seed_synthetic_corpus(s, n_messages=8)
+            snap2 = CorpusSnapshot(
+                id="snap-2-overlap",
+                corpus_id=corpus_id,
+                parent_snapshot_id=snap1_id,
+                source_hash="7" * 64,
+                manifest_hash="8" * 64,
+                message_count=2,
+            )
+            s.add(snap2)
+            s.flush()
+            for idx in range(2):
+                s.add(
+                    SnapshotMessageRevision(
+                        snapshot_id=snap2.id,
+                        message_id=msg_ids[idx],
+                        revision_id=rev_ids[idx],
+                    )
+                )
+            s.commit()
+
+        with SessionFactory() as s:
+            _, etag_before = ArchiveSearchService(s).facets_with_etag(
+                corpus_id, snapshot_id=snap1_id
+            )
+
+        with SessionFactory() as s:
+            s.add(
+                ResponseRelation(
+                    snapshot_id="snap-2-overlap",
+                    source_message_id=msg_ids[1],
+                    target_message_id=msg_ids[0],
+                    source_revision_id=rev_ids[1],
+                    target_revision_id=rev_ids[0],
+                    explicit=True,
+                )
+            )
+            s.commit()
+
+        with SessionFactory() as s:
+            _, etag_after = ArchiveSearchService(s).facets_with_etag(
+                corpus_id, snapshot_id=snap1_id
+            )
+            assert etag_after == etag_before
     finally:
         engine.dispose()
