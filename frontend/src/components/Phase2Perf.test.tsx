@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import App from '../App'
@@ -417,5 +417,88 @@ describe('Phase 2 frontend boot decoupling, lazy folds, and windowed lists', () 
     expect(client.getQueryData(['group-portrait', 'c-del', 's1', '', ''])).toBeUndefined()
     expect(client.getQueryData(['corpus-participants', 'c-del', 's1'])).toBeUndefined()
     expect(client.getQueryData(['group-portrait', 'c-keep', 's2', '', ''])).toEqual({ ok: true })
+  })
+
+  it('shows honest loading and error/retry states on Корпусы when lazy /messages is pending or fails', async () => {
+    let failMessages = true
+    const pendingResolvers: Array<(res: Response) => void> = []
+    let mode: 'pending' | 'error' | 'ok' = 'pending'
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.startsWith('/api/bootstrap')) return jsonResponse(bootstrapPayload)
+        if (url.includes('/group-portrait')) return jsonResponse(minimalGroupPortrait)
+        if (url.includes('/observatory')) return jsonResponse({}, 404)
+        if (url.includes('/recalculation-status')) {
+          return jsonResponse({
+            corpus_id: 'c-large',
+            snapshot_id: 'snap-large',
+            recalculation_state: 'idle',
+            calculated_run_types: [],
+            stale_run_types: [],
+            pending_run_types: [],
+          })
+        }
+        if (url.includes('/corpora/c-large/messages')) {
+          if (mode === 'pending') {
+            return new Promise<Response>((resolve) => {
+              pendingResolvers.push(resolve)
+            })
+          }
+          if (mode === 'error' && failMessages) {
+            return new Response('backend unavailable', { status: 500 })
+          }
+          return jsonResponse([
+            {
+              id: 'msg-5',
+              external_id: '5',
+              sender_id: 'p1',
+              sender_name: 'Анна',
+              sender_initials: 'АН',
+              sent_at: '2025-01-01T10:00:00Z',
+              text: 'Восстановленная реплика',
+              reply_count: 0,
+              attachments: [],
+            },
+          ])
+        }
+        if (url.includes('/microscope')) return jsonResponse({}, 404)
+        return jsonResponse({})
+      }),
+    )
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <App />
+      </QueryClientProvider>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Корпусы' })).toBeVisible()
+    })
+
+    // 1. Pending state shows explicit role="status" loading indicator and NEVER says "0 из 100 000".
+    fireEvent.click(screen.getByRole('button', { name: 'Корпусы' }))
+    expect(await screen.findByText('Загружаем ленту переписки…')).toBeVisible()
+    expect(screen.queryByText(/Загружены 0 реплик/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/0 из 100/)).not.toBeInTheDocument()
+
+    // 2. Rejecting /messages transitions to role="alert" error with retry button (never "0 реплик").
+    mode = 'error'
+    pendingResolvers.shift()?.(new Response('backend unavailable', { status: 500 }))
+    const timeline = screen.getByLabelText('Лента переписки')
+    expect(await within(timeline).findByRole('alert')).toHaveTextContent(
+      /Не удалось загрузить ленту переписки/,
+    )
+    expect(within(timeline).queryByText(/Загружены 0 реплик/)).not.toBeInTheDocument()
+
+    // 3. Clicking «Повторить» recovers and renders loaded timeline messages.
+    failMessages = false
+    mode = 'ok'
+    fireEvent.click(within(timeline).getByRole('button', { name: 'Повторить' }))
+    expect(await within(timeline).findByText('Восстановленная реплика')).toBeVisible()
   })
 })

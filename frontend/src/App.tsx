@@ -1460,6 +1460,8 @@ function AppWorkspace() {
   const messages = bootstrapAvailable
     ? (messagesQuery.data ?? [])
     : (workspaceQuery.data?.messages ?? [])
+  const messagesLoading = needsMessagesFetch && messagesQuery.isPending
+  const messagesError = needsMessagesFetch && messagesQuery.isError ? messagesQuery.error : null
   const wholeSnapshot =
     messages.length > 0 && messages.length === activeOverview.message_count ? messages : undefined
   // Results take the whole page until one of them is opened.
@@ -2399,14 +2401,34 @@ function AppWorkspace() {
           />
           </LazyViewBoundary>
         ) : activeNav === 'Лингвистика' ? (
-          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
-          <LazyLinguisticWorkbench
-            corpusId={corpus.id}
-            messages={messages}
-            initialMessageId={effectiveMessageId}
-            onOpenEvidence={openEvidence}
-          />
-          </LazyViewBoundary>
+          messagesError ? (
+            <main className="overview-with-findings">
+              <div className="search-banner error" role="alert">
+                Не удалось загрузить сообщения для лингвистического разбора:{' '}
+                {messagesError instanceof Error ? messagesError.message : String(messagesError)}{' '}
+                <button
+                  type="button"
+                  className="ov-link"
+                  onClick={() => void messagesQuery.refetch()}
+                >
+                  Повторить
+                </button>
+              </div>
+            </main>
+          ) : messagesLoading ? (
+            <main className="overview-with-findings" role="status">
+              <p className="ov-note">Загружаем сообщения для лингвистического разбора…</p>
+            </main>
+          ) : (
+            <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+            <LazyLinguisticWorkbench
+              corpusId={corpus.id}
+              messages={messages}
+              initialMessageId={effectiveMessageId}
+              onOpenEvidence={openEvidence}
+            />
+            </LazyViewBoundary>
+          )
         ) : activeNav === 'Аргументы' ? (
           <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazyReasoningGraphWorkbench corpusId={corpus.id} />
@@ -2608,6 +2630,9 @@ function AppWorkspace() {
                   messages={messages}
                   selectedId={effectiveMessageId}
                   totalMessageCount={activeOverview.message_count}
+                  loading={messagesLoading}
+                  error={messagesError}
+                  onRetry={() => void messagesQuery.refetch()}
                   onSearchByMeaning={() => {
                     setActiveSourceLink(null)
                     writeSourceDeepLinkToHistory(null, true)
