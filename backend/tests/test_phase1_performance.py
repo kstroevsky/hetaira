@@ -21,6 +21,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
+from prometheus_observatory.archive_search import ArchiveSearchService
+from prometheus_observatory.atlas import AtlasService
 from prometheus_observatory.database import Base, create_configured_engine, get_session
 from prometheus_observatory.investigations import InvestigationService
 from prometheus_observatory.main import app
@@ -30,10 +32,14 @@ from prometheus_observatory.models import (
     Conversation,
     Corpus,
     CorpusSnapshot,
+    DerivationEdge,
     DiscourseRelation,
+    Finding,
     Message,
     MessageRevision,
     Participant,
+    ParticipantAccountLink,
+    ResponseRelation,
     SnapshotMessageRevision,
     Span,
 )
@@ -496,18 +502,23 @@ def test_http_etag_304_not_modified_and_gzip_compression(tmp_path: Path) -> None
                 r1 = client.get(url, headers={"Accept-Encoding": "gzip"})
                 assert r1.status_code == 200, f"{url}: {r1.text}"
                 etag = r1.headers.get("etag")
-                assert etag and etag.startswith('"') and etag.endswith('"'), url
+                assert etag and etag.startswith('W/"') and etag.endswith('"'), url
                 assert "must-revalidate" in (r1.headers.get("cache-control") or ""), url
                 assert "accept-encoding" in (r1.headers.get("vary") or "").lower(), url
                 if len(r1.content) >= 1000:
                     assert r1.headers.get("content-encoding") == "gzip", url
+
+                r_ident = client.get(url, headers={"Accept-Encoding": "identity"})
+                assert r_ident.status_code == 200
+                assert r_ident.headers.get("etag") == etag
 
                 r2 = client.get(url, headers={"If-None-Match": etag})
                 assert r2.status_code == 304, f"{url}: expected 304, got {r2.status_code}"
                 assert r2.content == b""
                 assert r2.headers.get("etag") == etag
 
-            # Security/correctness check: forged If-None-Match: * MUST NEVER bypass 404/422.
+            # Security/correctness check: forged If-None-Match: * MUST NEVER bypass 404/422,
+            # and empty/whitespace parameters must never alias warm-cached unfiltered responses.
             r_missing = client.get(
                 "/api/corpora/does-not-exist/group-portrait",
                 headers={"If-None-Match": "*"},
@@ -520,10 +531,352 @@ def test_http_etag_304_not_modified_and_gzip_compression(tmp_path: Path) -> None
             )
             assert r_bad_dim.status_code == 422
 
+            r_empty_split = client.get(
+                f"/api/corpora/{corpus_id}/group-portrait?snapshot_id={snap_id}&split_at=",
+                headers={"If-None-Match": "*"},
+            )
+            assert r_empty_split.status_code == 422
+
+            r_ws_topic = client.get(
+                f"/api/corpora/{corpus_id}/relationships/{part_ids[0]}/{part_ids[1]}"
+                f"?snapshot_id={snap_id}&topic_thread_key=%20%20%20",
+                headers={"If-None-Match": "*"},
+            )
+            assert r_ws_topic.status_code == 404
+
             # Verify unused import stays clean via direct DB check
             with SessionFactory() as s:
                 assert s.scalar(select(Corpus).where(Corpus.id == corpus_id)) is not None
         finally:
             app.dependency_overrides.clear()
+    finally:
+        engine.dispose()
+
+
+def test_stale_orm_participant_identity_map_does_not_poison_cache(tmp_path: Path) -> None:
+    clear_all_read_caches()
+    engine = create_configured_engine(f"sqlite:///{tmp_path / 'orm_poison.db'}")
+    Base.metadata.create_all(engine)
+    SessionFactory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        with SessionFactory() as s:
+            corpus_id, snap_id, part_ids, _, _ = _seed_synthetic_corpus(s, n_messages=16)
+
+        with SessionFactory() as session_a, SessionFactory() as session_b:
+            # Session A holds Participant 0 in its identity map with the old name.
+            stale_p = session_a.get(Participant, part_ids[0])
+            assert stale_p is not None and stale_p.display_name == "Участник 0"
+
+            # Session B commits an identity correction.
+            InvestigationService(session_b).correct_participant_identity(
+                corpus_id,
+                part_ids[0],
+                display_name="Участник 0 (новое имя)",
+                reason="тест параллельной правки",
+            )
+
+            # Session A requests portrait -> scalar read must never poison the cache with old name.
+            pp_a, etag_a = PortraitService(session_a).get_participant_portrait_with_etag(
+                corpus_id, part_ids[0], snapshot_id=snap_id
+            )
+            assert pp_a["participant"]["display_name"] == "Участник 0 (новое имя)"
+
+        with SessionFactory() as session_c:
+            pp_c, etag_c = PortraitService(session_c).get_participant_portrait_with_etag(
+                corpus_id, part_ids[0], snapshot_id=snap_id
+            )
+            assert pp_c["participant"]["display_name"] == "Участник 0 (новое имя)"
+            assert etag_c == etag_a
+
+            pa_c = AtlasService(session_c).get_pair_atlas(
+                corpus_id, part_ids[0], part_ids[1], snapshot_id=snap_id
+            )
+            names = {pa_c["participant_a"]["display_name"], pa_c["participant_b"]["display_name"]}
+            assert "Участник 0 (новое имя)" in names
+    finally:
+        engine.dispose()
+
+
+def test_reverse_timestamp_account_link_revocations_invalidate_cache(tmp_path: Path) -> None:
+    clear_all_read_caches()
+    engine = create_configured_engine(f"sqlite:///{tmp_path / 'links.db'}")
+    Base.metadata.create_all(engine)
+    SessionFactory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        with SessionFactory() as s:
+            corpus_id, snap_id, part_ids, _, _ = _seed_synthetic_corpus(s, n_messages=16)
+            link1 = ParticipantAccountLink(
+                id="lnk-1",
+                corpus_id=corpus_id,
+                participant_a_id=part_ids[0],
+                participant_b_id=part_ids[1],
+                status="active",
+                reason="test link 1",
+            )
+            link2 = ParticipantAccountLink(
+                id="lnk-2",
+                corpus_id=corpus_id,
+                participant_a_id=part_ids[0],
+                participant_b_id=part_ids[2],
+                status="active",
+                reason="test link 2",
+            )
+            s.add_all([link1, link2])
+            s.commit()
+
+        with SessionFactory() as s:
+            pp0, etag0 = PortraitService(s).get_participant_portrait_with_etag(
+                corpus_id, part_ids[0], snapshot_id=snap_id
+            )
+            assert pp0["linked_accounts_count"] == 2
+
+        # Revoke link1 with newer timestamp t2 first.
+        with SessionFactory() as s:
+            l1 = s.get(ParticipantAccountLink, "lnk-1")
+            assert l1 is not None
+            l1.status = "revoked"
+            l1.revoked_at = datetime(2026, 2, 2, 12, 0, tzinfo=UTC)
+            s.commit()
+
+        with SessionFactory() as s:
+            pp1, etag1 = PortraitService(s).get_participant_portrait_with_etag(
+                corpus_id, part_ids[0], snapshot_id=snap_id
+            )
+            assert etag1 != etag0
+            assert pp1["linked_accounts_count"] == 1
+
+        # Revoke link2 with OLDER timestamp t1 < t2: max(revoked_at) stays t2, yet cache flips.
+        with SessionFactory() as s:
+            l2 = s.get(ParticipantAccountLink, "lnk-2")
+            assert l2 is not None
+            l2.status = "revoked"
+            l2.revoked_at = datetime(2026, 2, 1, 12, 0, tzinfo=UTC)
+            s.commit()
+
+        with SessionFactory() as s:
+            pp2, etag2 = PortraitService(s).get_participant_portrait_with_etag(
+                corpus_id, part_ids[0], snapshot_id=snap_id
+            )
+            assert etag2 != etag1
+            assert pp2["linked_accounts_count"] == 0
+    finally:
+        engine.dispose()
+
+
+def test_flushed_uncommitted_writes_bypass_shared_cache(tmp_path: Path) -> None:
+    clear_all_read_caches()
+    engine = create_configured_engine(f"sqlite:///{tmp_path / 'flush.db'}")
+    Base.metadata.create_all(engine)
+    SessionFactory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        with SessionFactory() as s:
+            corpus_id, _, part_ids, msg_ids, rev_ids = _seed_synthetic_corpus(s, n_messages=8)
+
+        with SessionFactory() as s:
+            snap2 = CorpusSnapshot(
+                id="snap-flushed",
+                corpus_id=corpus_id,
+                source_hash="e" * 64,
+                manifest_hash="f" * 64,
+                message_count=4,
+            )
+            s.add(snap2)
+            s.flush()
+            # Reading facets right after flush (0 memberships yet) must NOT publish 0 to cache.
+            mid_tx = ArchiveSearchService(s).facets(corpus_id, snapshot_id=snap2.id)
+            assert len(mid_tx["participants"]) == 0
+
+            for idx in range(4):
+                s.add(
+                    SnapshotMessageRevision(
+                        snapshot_id=snap2.id,
+                        message_id=msg_ids[idx],
+                        revision_id=rev_ids[idx],
+                    )
+                )
+            s.commit()
+
+        with SessionFactory() as fresh:
+            after_commit = ArchiveSearchService(fresh).facets(corpus_id, snapshot_id="snap-flushed")
+            assert len(after_commit["participants"]) == len(part_ids)
+    finally:
+        engine.dispose()
+
+
+def test_in_memory_sqlite_per_thread_connections_do_not_cross_contaminate_cache() -> None:
+    clear_all_read_caches()
+    engine = create_configured_engine("sqlite:///:memory:")
+    SessionFactory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    barrier = threading.Barrier(2)
+    observed_years: dict[str, str] = {}
+
+    def _run_thread(label: str, year: int) -> None:
+        with SessionFactory() as s:
+            Base.metadata.create_all(s.connection())
+            corpus = Corpus(id="same-c", name="Same", language="ru")
+            conv = Conversation(
+                id="same-conv",
+                corpus_id="same-c",
+                external_id="1",
+                source_namespace="mem",
+                title="Chat",
+                platform="telegram",
+            )
+            snap = CorpusSnapshot(
+                id="same-snap",
+                corpus_id="same-c",
+                source_hash="a" * 64,
+                manifest_hash="b" * 64,
+                message_count=1,
+            )
+            part = Participant(
+                id="same-p",
+                corpus_id="same-c",
+                display_name="Участник",
+                pseudonym="p",
+            )
+            ts = datetime(year, 6, 1, 10, 0, tzinfo=UTC)
+            msg = Message(
+                id="same-m",
+                conversation_id="same-conv",
+                external_id="1",
+                sender_id="same-p",
+                sent_at=ts,
+                resolved_timestamp=ts,
+                source_local_timestamp=ts.isoformat(),
+                message_type="message",
+                raw_metadata={},
+            )
+            rev = MessageRevision(
+                id="same-r",
+                message_id="same-m",
+                revision_number=1,
+                revision_kind="original",
+                text="Тест.",
+                text_hash="c" * 64,
+            )
+            smr = SnapshotMessageRevision(
+                snapshot_id="same-snap", message_id="same-m", revision_id="same-r"
+            )
+            s.add(corpus)
+            s.flush()
+            s.add_all([conv, snap, part])
+            s.flush()
+            s.add(msg)
+            s.flush()
+            s.add(rev)
+            s.flush()
+            s.add(smr)
+            s.commit()
+
+            barrier.wait()
+            facets = ArchiveSearchService(s).facets("same-c", snapshot_id="same-snap")
+            observed_years[label] = facets["date_bounds"]["min_sent_at"][:4]
+
+    try:
+        t1 = threading.Thread(target=_run_thread, args=("t2025", 2025))
+        t2 = threading.Thread(target=_run_thread, args=("t2024", 2024))
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+        assert observed_years == {"t2025": "2025", "t2024": "2024"}
+    finally:
+        engine.dispose()
+
+
+def test_response_relation_in_corpus_b_does_not_invalidate_corpus_a_etag(tmp_path: Path) -> None:
+    clear_all_read_caches()
+    engine = create_configured_engine(f"sqlite:///{tmp_path / 'iso_rr.db'}")
+    Base.metadata.create_all(engine)
+    SessionFactory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        with SessionFactory() as s:
+            ca, sa, _, _, _ = _seed_synthetic_corpus(
+                s, corpus_id="corpus-a", snapshot_id="snap-a", n_messages=16
+            )
+            _, sb, _, mb, rb = _seed_synthetic_corpus(
+                s, corpus_id="corpus-b", snapshot_id="snap-b", n_messages=8
+            )
+
+        with SessionFactory() as s:
+            _, etag_before = PortraitService(s).get_group_portrait_with_etag(ca, snapshot_id=sa)
+            hits_before = READ_MODEL_RESPONSE_CACHE.hits
+
+        with SessionFactory() as s:
+            s.add(
+                ResponseRelation(
+                    snapshot_id=sb,
+                    source_message_id=mb[1],
+                    target_message_id=mb[0],
+                    source_revision_id=rb[1],
+                    target_revision_id=rb[0],
+                    explicit=True,
+                )
+            )
+            s.commit()
+
+        with SessionFactory() as s:
+            _, etag_after = PortraitService(s).get_group_portrait_with_etag(ca, snapshot_id=sa)
+            assert etag_after == etag_before
+            assert READ_MODEL_RESPONSE_CACHE.hits == hits_before + 1
+    finally:
+        engine.dispose()
+
+
+def test_microscope_chunks_over_1000_connected_findings_on_sqlite(tmp_path: Path) -> None:
+    import sqlite3
+
+    engine = create_configured_engine(f"sqlite:///{tmp_path / 'chunk_in.db'}")
+
+    @event.listens_for(engine, "connect")
+    def _cap_vars(dbapi_connection, _rec) -> None:
+        if hasattr(dbapi_connection, "setlimit") and hasattr(
+            sqlite3, "SQLITE_LIMIT_VARIABLE_NUMBER"
+        ):
+            dbapi_connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+
+    Base.metadata.create_all(engine)
+    SessionFactory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        with SessionFactory() as s:
+            corpus_id, snap_id, _, msg_ids, _ = _seed_synthetic_corpus(s, n_messages=4)
+            run_id = f"run-{corpus_id}"
+            findings = [
+                Finding(
+                    id=f"f-{idx:04d}",
+                    run_id=run_id,
+                    claim=f"Finding {idx}",
+                    epistemic_level="descriptive",
+                    causal_status="associational",
+                    dependency_dag_root=f"root-{idx}",
+                    provenance={},
+                )
+                for idx in range(1050)
+            ]
+            edges = [
+                DerivationEdge(
+                    id=f"de-{idx:04d}",
+                    run_id=run_id,
+                    source_type="message",
+                    source_id=msg_ids[0],
+                    target_type="finding",
+                    target_id=f"f-{idx:04d}",
+                    relation="supports",
+                )
+                for idx in range(1050)
+            ]
+            s.bulk_save_objects(findings)
+            s.bulk_save_objects(edges)
+            s.commit()
+
+        with SessionFactory() as s:
+            scope = WorkspaceService(s).microscope(
+                msg_ids[0], corpus_id=corpus_id, snapshot_id=snap_id
+            )
+            assert len(scope.evidence_chain) >= 3
+            l3 = next(stage for stage in scope.evidence_chain if stage.level == "L3")
+            assert len(l3.items) == 2
+            assert l3.items[0]["claim"] == "Finding 0"
     finally:
         engine.dispose()

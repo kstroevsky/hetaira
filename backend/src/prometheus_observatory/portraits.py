@@ -57,7 +57,7 @@ from .read_cache import (
     READ_MODEL_RESPONSE_CACHE,
     SNAPSHOT_CONTEXT_CACHE,
     SNAPSHOT_DISCOURSE_CACHE,
-    build_strong_etag,
+    build_weak_etag,
     corpus_claims_epoch,
     db_cache_identity,
     has_uncommitted_writes,
@@ -275,18 +275,18 @@ class PortraitService:
             raise InvestigationNotFoundError(f"Corpus '{corpus_id}' has no imported snapshots.")
         return snap
 
-    def _require_participant(self, corpus_id: str, participant_id: str) -> Participant:
-        participant = self.session.scalar(
-            select(Participant).where(
+    def _require_participant(self, corpus_id: str, participant_id: str) -> _LightPart:
+        row = self.session.execute(
+            select(Participant.id, Participant.display_name).where(
                 Participant.id == participant_id,
                 Participant.corpus_id == corpus_id,
             )
-        )
-        if participant is None:
+        ).one_or_none()
+        if row is None:
             raise InvestigationNotFoundError(
                 f"Participant '{participant_id}' not found in corpus '{corpus_id}'."
             )
-        return participant
+        return _LightPart(id=row[0], display_name=row[1])
 
     def _load_base_snapshot_context(
         self,
@@ -483,15 +483,19 @@ class PortraitService:
         msg_threads: dict[str, set[str]] = defaultdict(set)
         if latest_threads_by_key:
             thread_id_to_key = {t.id: key for key, t in latest_threads_by_key.items()}
-            membership_rows = self.session.execute(
-                select(
-                    ContinuingThreadMembership.thread_id,
-                    ContinuingThreadMembership.message_id,
-                    ContinuingThreadMembership.revision_id,
-                ).where(
-                    ContinuingThreadMembership.thread_id.in_(list(thread_id_to_key.keys()))
+            thread_ids = list(thread_id_to_key.keys())
+            membership_rows = []
+            for start in range(0, len(thread_ids), 400):
+                chunk = thread_ids[start : start + 400]
+                membership_rows.extend(
+                    self.session.execute(
+                        select(
+                            ContinuingThreadMembership.thread_id,
+                            ContinuingThreadMembership.message_id,
+                            ContinuingThreadMembership.revision_id,
+                        ).where(ContinuingThreadMembership.thread_id.in_(chunk))
+                    ).all()
                 )
-            ).all()
             for mem_tid, mem_mid, mem_rid in membership_rows:
                 if mem_mid not in msg_map:
                     continue
@@ -1021,6 +1025,11 @@ class PortraitService:
         censor_hours = _validate_censor_window(censor_window_hours)
         if lens is not None and lens not in VALID_LENSES:
             raise InvestigationValidationError(f"Unsupported lens '{lens}'.")
+        # Validate explicit split_at BEFORE cache lookup so invalid inputs (including "")
+        # never alias split_at=None in the warm cache.
+        normalized_split_at: str | None = None
+        if split_at is not None:
+            normalized_split_at = _format_dt(_parse_iso_utc(split_at, field_name="split_at"))
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
         bypass = has_uncommitted_writes(self.session)
         base_epoch = snapshot_base_epoch(self.session, corpus_id, snapshot)
@@ -1030,11 +1039,11 @@ class PortraitService:
             snapshot.id,
             base_epoch,
             claims_epoch,
-            split_at or "",
-            lens or "",
+            normalized_split_at,
+            lens,
             censor_hours,
         )
-        etag = build_strong_etag("group-portrait-v1", *etag_parts)
+        etag = build_weak_etag("group-portrait-v1", *etag_parts)
         cache_key = ("group-portrait-v1", db_cache_identity(self.session), etag_parts)
         payload = READ_MODEL_RESPONSE_CACHE.get_or_compute(
             cache_key,
@@ -1840,7 +1849,7 @@ class PortraitService:
             censor_hours,
             bool(include_linked_accounts),
         )
-        etag = build_strong_etag("participant-portrait-v1", *etag_parts)
+        etag = build_weak_etag("participant-portrait-v1", *etag_parts)
         cache_key = ("participant-portrait-v1", db_cache_identity(self.session), etag_parts)
         payload = READ_MODEL_RESPONSE_CACHE.get_or_compute(
             cache_key,
@@ -1862,7 +1871,7 @@ class PortraitService:
         self,
         corpus_id: str,
         snapshot: CorpusSnapshot,
-        participant: Participant,
+        participant: _LightPart,
         *,
         lens: str | None,
         censor_hours: float,
@@ -2441,11 +2450,11 @@ class PortraitService:
             base_epoch,
             disc_epoch,
             dim,
-            slice_a_clean or "",
-            slice_b_clean or "",
+            slice_a_clean,
+            slice_b_clean,
             censor_hours,
         )
-        etag = build_strong_etag("participant-compare-v1", *etag_parts)
+        etag = build_weak_etag("participant-compare-v1", *etag_parts)
         cache_key = ("participant-compare-v1", db_cache_identity(self.session), etag_parts)
         payload = READ_MODEL_RESPONSE_CACHE.get_or_compute(
             cache_key,
@@ -2468,7 +2477,7 @@ class PortraitService:
         self,
         corpus_id: str,
         snapshot: CorpusSnapshot,
-        participant: Participant,
+        participant: _LightPart,
         *,
         dim: str,
         slice_a_clean: str | None,
@@ -2536,7 +2545,7 @@ class PortraitService:
                 )
             partner_a = self._require_participant(corpus_id, partner_a_id)
 
-            partner_b: Participant | None = None
+            partner_b: _LightPart | None = None
             if slice_b_clean is not None:
                 partner_b_id = slice_b_clean
                 if partner_b_id in {participant.id, partner_a.id}:

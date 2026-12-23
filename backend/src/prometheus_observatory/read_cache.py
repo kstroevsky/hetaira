@@ -12,17 +12,20 @@ JSON-serializable projection payloads are cached.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from fastapi import Request, Response
-from sqlalchemy import case, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, case, func, select
+from sqlalchemy.orm import Session, aliased
 
+from .database import next_connection_uid
 from .models import (
     AnalysisRun,
     ContinuingThread,
@@ -37,7 +40,32 @@ from .models import (
     Participant,
     ParticipantAccountLink,
     ResponseRelation,
+    SnapshotMessageRevision,
 )
+
+_ENGINE_UID_LOCK = threading.Lock()
+_ENGINE_UID_COUNTER = itertools.count(1)
+_ENGINE_UIDS: WeakKeyDictionary[Any, int] = WeakKeyDictionary()
+
+
+def _engine_uid(engine: Any) -> int:
+    with _ENGINE_UID_LOCK:
+        uid = _ENGINE_UIDS.get(engine)
+        if uid is None:
+            uid = next(_ENGINE_UID_COUNTER)
+            _ENGINE_UIDS[engine] = uid
+        return uid
+
+
+def _is_memory_sqlite_engine(engine: Any) -> bool:
+    dialect = getattr(engine, "dialect", None)
+    if getattr(dialect, "name", "") != "sqlite":
+        return False
+    url = getattr(engine, "url", None)
+    database = getattr(url, "database", None)
+    if database in (None, "", ":memory:"):
+        return True
+    return "mode=memory" in str(url or "")
 
 
 def _ts_token(value: datetime | None) -> str:
@@ -47,14 +75,34 @@ def _ts_token(value: datetime | None) -> str:
     return normalized.isoformat()
 
 
-def db_cache_identity(session: Session) -> tuple[int, str]:
+def db_cache_identity(session: Session) -> tuple[Any, ...]:
     bind = session.get_bind()
     engine = getattr(bind, "engine", bind)
-    return (id(engine), str(getattr(engine, "url", "")))
+    eng_uid = _engine_uid(engine)
+    if _is_memory_sqlite_engine(engine):
+        # Distinct connections on sqlite:///:memory: (e.g. per-thread SingletonThreadPool)
+        # back independent databases and must never share process-wide cache slots.
+        conn = session.connection()
+        conn_rec = getattr(conn, "_connection_record", None)
+        if conn_rec is not None:
+            conn_uid = conn_rec.info.get("hetaira_conn_uid")
+            if conn_uid is None:
+                conn_uid = next_connection_uid()
+                conn_rec.info["hetaira_conn_uid"] = conn_uid
+            return ("sqlite-memory", eng_uid, conn_uid)
+        return ("sqlite-memory", eng_uid, id(conn))
+    return (eng_uid, str(getattr(engine, "url", "")))
 
 
 def has_uncommitted_writes(session: Session) -> bool:
-    return bool(session.new or session.dirty or session.deleted)
+    if not session.in_transaction():
+        session.info.pop("_hetaira_has_flushed_writes", None)
+    return bool(
+        session.new
+        or session.dirty
+        or session.deleted
+        or session.info.get("_hetaira_has_flushed_writes")
+    )
 
 
 class _Flight:
@@ -170,26 +218,46 @@ def snapshot_base_epoch(
         .where(Conversation.corpus_id == corpus_id)
         .order_by(Conversation.id.asc())
     ).all()
-    link_row = session.execute(
+    link_rows = session.execute(
         select(
-            func.count(ParticipantAccountLink.id),
-            func.max(ParticipantAccountLink.created_at),
-            func.max(ParticipantAccountLink.revoked_at),
-        ).where(ParticipantAccountLink.corpus_id == corpus_id)
-    ).one()
+            ParticipantAccountLink.id,
+            ParticipantAccountLink.participant_a_id,
+            ParticipantAccountLink.participant_b_id,
+            ParticipantAccountLink.relation_kind,
+            ParticipantAccountLink.status,
+            ParticipantAccountLink.revoked_at,
+        )
+        .where(ParticipantAccountLink.corpus_id == corpus_id)
+        .order_by(ParticipantAccountLink.id.asc())
+    ).all()
     inv_row = session.execute(
         select(
             func.count(DependencyInvalidation.id),
             func.max(DependencyInvalidation.created_at),
         ).where(DependencyInvalidation.corpus_id == corpus_id)
     ).one()
+    src_smr = aliased(SnapshotMessageRevision)
+    tgt_smr = aliased(SnapshotMessageRevision)
     rr_row = session.execute(
         select(
             func.count(ResponseRelation.id),
             func.max(ResponseRelation.created_at),
-        ).where(
-            ResponseRelation.explicit.is_(True),
         )
+        .join(
+            src_smr,
+            and_(
+                src_smr.snapshot_id == snapshot.id,
+                src_smr.message_id == ResponseRelation.source_message_id,
+            ),
+        )
+        .join(
+            tgt_smr,
+            and_(
+                tgt_smr.snapshot_id == snapshot.id,
+                tgt_smr.message_id == ResponseRelation.target_message_id,
+            ),
+        )
+        .where(ResponseRelation.explicit.is_(True))
     ).one()
     th_row = session.execute(
         select(
@@ -214,14 +282,17 @@ def snapshot_base_epoch(
     ).one()
 
     return _hash_tokens(
-        "base-v1",
+        "base-v2",
         corpus_id,
         snapshot.id,
         snapshot.manifest_hash,
         snapshot.message_count,
         [(pid, name) for pid, name in part_rows],
         [(cid, title) for cid, title in conv_rows],
-        [int(link_row[0] or 0), _ts_token(link_row[1]), _ts_token(link_row[2])],
+        [
+            (lid, pa, pb, rk, st, _ts_token(rev))
+            for lid, pa, pb, rk, st, rev in link_rows
+        ],
         [int(inv_row[0] or 0), _ts_token(inv_row[1])],
         [int(rr_row[0] or 0), _ts_token(rr_row[1])],
         [int(th_row[0] or 0), _ts_token(th_row[1]), int(th_row[2] or 0)],
@@ -293,9 +364,15 @@ def corpus_claims_epoch(session: Session, corpus_id: str) -> str:
     )
 
 
-def build_strong_etag(namespace: str, *parts: Any) -> str:
+def build_weak_etag(namespace: str, *parts: Any) -> str:
+    """Build an RFC 9110 weak ETag valid across identity and gzip content codings."""
     digest = _hash_tokens(namespace, *parts)[:24]
-    return f'"{digest}"'
+    return f'W/"{digest}"'
+
+
+def build_strong_etag(namespace: str, *parts: Any) -> str:
+    """Deprecated alias kept for backwards compatibility; emits an RFC 9110 weak ETag."""
+    return build_weak_etag(namespace, *parts)
 
 
 def _etag_matches(if_none_match: str | None, etag: str) -> bool:
@@ -320,8 +397,8 @@ def apply_etag_or_304[T](
     etag_parts: tuple[Any, ...],
     cache_control: str = "private, max-age=0, must-revalidate",
 ) -> T | Response:
-    """Attach strong ETag/Cache-Control headers and return 304 if If-None-Match matches."""
-    etag = build_strong_etag(namespace, *etag_parts)
+    """Attach weak ETag/Cache-Control headers and return 304 if If-None-Match matches."""
+    etag = build_weak_etag(namespace, *etag_parts)
     if _etag_matches(request.headers.get("if-none-match"), etag):
         return Response(
             status_code=304,

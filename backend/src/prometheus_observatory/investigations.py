@@ -2859,12 +2859,13 @@ class InvestigationService:
         if not rows:
             return []
         snap_ids = list(dict.fromkeys(r.pinned_snapshot_id for r in rows if r.pinned_snapshot_id))
-        snaps_by_id = {
-            s.id: s
+        snaps_by_id: dict[str, CorpusSnapshot] = {}
+        for start in range(0, len(snap_ids), 400):
+            chunk = snap_ids[start : start + 400]
             for s in self.session.scalars(
-                select(CorpusSnapshot).where(CorpusSnapshot.id.in_(snap_ids))
-            ).all()
-        }
+                select(CorpusSnapshot).where(CorpusSnapshot.id.in_(chunk))
+            ).all():
+                snaps_by_id[s.id] = s
         latest_snap = self._latest_snapshot(corpus_id)
         latest_events = self._latest_invalidations_by_key(corpus_id)
         preload = self._preload_serialization_context(

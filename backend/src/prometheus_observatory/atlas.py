@@ -47,7 +47,7 @@ from .models import (
 )
 from .read_cache import (
     READ_MODEL_RESPONSE_CACHE,
-    build_strong_etag,
+    build_weak_etag,
     corpus_claims_epoch,
     db_cache_identity,
     has_uncommitted_writes,
@@ -224,18 +224,18 @@ class AtlasService:
             raise InvestigationNotFoundError(f"Corpus '{corpus_id}' has no imported snapshots.")
         return snap
 
-    def _require_participant(self, corpus_id: str, participant_id: str) -> Participant:
-        participant = self.session.scalar(
-            select(Participant).where(
+    def _require_participant(self, corpus_id: str, participant_id: str) -> _AtlasPart:
+        row = self.session.execute(
+            select(Participant.id, Participant.display_name).where(
                 Participant.id == participant_id,
                 Participant.corpus_id == corpus_id,
             )
-        )
-        if participant is None:
+        ).one_or_none()
+        if row is None:
             raise InvestigationNotFoundError(
                 f"Participant '{participant_id}' not found in corpus '{corpus_id}'."
             )
-        return participant
+        return _AtlasPart(id=row[0], display_name=row[1])
 
     def _load_scoped_turn(
         self,
@@ -1406,7 +1406,7 @@ class AtlasService:
         base_epoch = snapshot_base_epoch(self.session, corpus_id, snapshot)
         claims_epoch = corpus_claims_epoch(self.session, corpus_id)
         etag_parts = (corpus_id, snapshot.id, base_epoch, claims_epoch, clamped_limit)
-        etag = build_strong_etag("relationship-pairs-v1", *etag_parts)
+        etag = build_weak_etag("relationship-pairs-v1", *etag_parts)
         cache_key = ("relationship-pairs-v1", db_cache_identity(self.session), etag_parts)
         payload = READ_MODEL_RESPONSE_CACHE.get_or_compute(
             cache_key,
@@ -1694,7 +1694,16 @@ class AtlasService:
         a_id, b_id = pkey.split(":")
         pa = self._require_participant(corpus_id, a_id)
         pb = self._require_participant(corpus_id, b_id)
-        clean_topic = topic_thread_key.strip() if topic_thread_key else None
+        # Preserve original topic_thread_key validation semantics: non-empty whitespace strings
+        # must NOT silently broaden into an unfiltered pair atlas on a warm cache.
+        if topic_thread_key:
+            clean_topic: str | None = topic_thread_key.strip()
+            if not clean_topic:
+                raise InvestigationNotFoundError(
+                    f"ContinuingThread '{topic_thread_key}' not found in snapshot '{snapshot.id}'."
+                )
+        else:
+            clean_topic = None
         bypass = has_uncommitted_writes(self.session)
         base_epoch = snapshot_base_epoch(self.session, corpus_id, snapshot)
         disc_epoch = snapshot_discourse_epoch(self.session, snapshot.id)
@@ -1706,10 +1715,10 @@ class AtlasService:
             base_epoch,
             disc_epoch,
             claims_epoch,
-            clean_topic or "",
-            lens or "",
+            clean_topic,
+            lens,
         )
-        etag = build_strong_etag("relationship-pair-atlas-v1", *etag_parts)
+        etag = build_weak_etag("relationship-pair-atlas-v1", *etag_parts)
         cache_key = ("relationship-pair-atlas-v1", db_cache_identity(self.session), etag_parts)
         payload = READ_MODEL_RESPONSE_CACHE.get_or_compute(
             cache_key,
@@ -1736,8 +1745,8 @@ class AtlasService:
         pkey: str,
         a_id: str,
         b_id: str,
-        pa: Participant,
-        pb: Participant,
+        pa: _AtlasPart,
+        pb: _AtlasPart,
         topic_thread_key: str | None,
         lens: str | None,
     ) -> dict[str, Any]:
@@ -1749,16 +1758,18 @@ class AtlasService:
         active_thread: ContinuingThread | None = None
         topic_member_ids: set[str] | None = None
 
-        # Batch-load memberships for ALL latest snapshot threads in one query (no N+1)
+        # Batch-load memberships for ALL latest snapshot threads in chunked queries (no N+1)
         members_by_thread: dict[str, list[ContinuingThreadMembership]] = defaultdict(list)
         if latest_threads:
             all_thread_ids = [t.id for t in latest_threads.values()]
-            for mem in self.session.scalars(
-                select(ContinuingThreadMembership).where(
-                    ContinuingThreadMembership.thread_id.in_(all_thread_ids)
-                )
-            ).all():
-                members_by_thread[mem.thread_id].append(mem)
+            for start in range(0, len(all_thread_ids), 400):
+                chunk = all_thread_ids[start : start + 400]
+                for mem in self.session.scalars(
+                    select(ContinuingThreadMembership).where(
+                        ContinuingThreadMembership.thread_id.in_(chunk)
+                    )
+                ).all():
+                    members_by_thread[mem.thread_id].append(mem)
 
         if topic_thread_key:
             active_thread = latest_threads.get(topic_thread_key.strip())
@@ -2023,13 +2034,16 @@ class AtlasService:
         )
         links_by_thread: dict[str, list[ContinuingThreadLink]] = defaultdict(list)
         if threads_to_scan:
-            for lk in self.session.scalars(
-                select(ContinuingThreadLink).where(
-                    ContinuingThreadLink.thread_id.in_([t.id for t in threads_to_scan]),
-                    ContinuingThreadLink.review_status != "rejected",
-                )
-            ).all():
-                links_by_thread[lk.thread_id].append(lk)
+            scan_ids = [t.id for t in threads_to_scan]
+            for start in range(0, len(scan_ids), 400):
+                chunk = scan_ids[start : start + 400]
+                for lk in self.session.scalars(
+                    select(ContinuingThreadLink).where(
+                        ContinuingThreadLink.thread_id.in_(chunk),
+                        ContinuingThreadLink.review_status != "rejected",
+                    )
+                ).all():
+                    links_by_thread[lk.thread_id].append(lk)
 
         for th in threads_to_scan:
             th_members = {m.message_id: m for m in members_by_thread.get(th.id, [])}
@@ -2219,23 +2233,25 @@ class AtlasService:
             for item in live_claims["items"]
             if item["revision"].get("comparison_id")
         }
-        pair_comparisons = (
-            [
-                InvestigationService(self.session)._serialize_comparison(c)
-                for c in self.session.scalars(
-                    select(ComparisonArtifact)
-                    .where(
-                        ComparisonArtifact.corpus_id == corpus_id,
-                        ComparisonArtifact.snapshot_id == snapshot.id,
-                        ComparisonArtifact.comparison_kind == "pair_baseline",
-                        ComparisonArtifact.id.in_(linked_comparison_ids),
-                    )
-                    .order_by(desc(ComparisonArtifact.created_at))
-                ).all()
-            ]
-            if linked_comparison_ids
-            else []
-        )
+        pair_comparisons: list[dict[str, Any]] = []
+        if linked_comparison_ids:
+            comp_rows: list[ComparisonArtifact] = []
+            sorted_comp_ids = sorted(linked_comparison_ids)
+            for start in range(0, len(sorted_comp_ids), 400):
+                chunk = sorted_comp_ids[start : start + 400]
+                comp_rows.extend(
+                    self.session.scalars(
+                        select(ComparisonArtifact).where(
+                            ComparisonArtifact.corpus_id == corpus_id,
+                            ComparisonArtifact.snapshot_id == snapshot.id,
+                            ComparisonArtifact.comparison_kind == "pair_baseline",
+                            ComparisonArtifact.id.in_(chunk),
+                        )
+                    ).all()
+                )
+            comp_rows.sort(key=lambda c: c.created_at, reverse=True)
+            inv_svc = InvestigationService(self.session)
+            pair_comparisons = [inv_svc._serialize_comparison(c) for c in comp_rows]
 
         linked_clusters = active_linked_clusters(self.session, corpus_id)
         return {

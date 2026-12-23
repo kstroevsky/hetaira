@@ -1,3 +1,5 @@
+import itertools
+import threading
 from collections.abc import Generator
 from pathlib import Path
 
@@ -5,9 +7,57 @@ from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, create_engine, event
-from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, ORMExecuteState, Session, sessionmaker
+from sqlalchemy.sql.elements import TextClause
 
 from .config import get_settings
+
+_UID_LOCK = threading.Lock()
+_CONN_UID_COUNTER = itertools.count(1)
+_RAW_DML_PREFIXES = ("insert", "update", "delete", "replace", "merge")
+
+
+def next_connection_uid() -> int:
+    with _UID_LOCK:
+        return next(_CONN_UID_COUNTER)
+
+
+@event.listens_for(Engine, "connect")
+def _tag_engine_connection_uid(_dbapi_connection, connection_record) -> None:
+    if "hetaira_conn_uid" not in connection_record.info:
+        connection_record.info["hetaira_conn_uid"] = next_connection_uid()
+
+
+@event.listens_for(Session, "after_flush")
+def _mark_session_flushed_writes(session: Session, _flush_context) -> None:
+    if session.in_transaction():
+        session.info["_hetaira_has_flushed_writes"] = True
+
+
+@event.listens_for(Session, "do_orm_execute")
+def _mark_session_dml_execute(orm_execute_state: ORMExecuteState) -> None:
+    stmt = orm_execute_state.statement
+    is_dml = (
+        orm_execute_state.is_update
+        or orm_execute_state.is_delete
+        or bool(getattr(stmt, "is_dml", False))
+    )
+    if not is_dml and isinstance(stmt, TextClause):
+        head = stmt.text.lstrip().split(None, 1)
+        if head and head[0].lower() in _RAW_DML_PREFIXES:
+            is_dml = True
+    if is_dml and orm_execute_state.session.in_transaction():
+        orm_execute_state.session.info["_hetaira_has_flushed_writes"] = True
+
+
+@event.listens_for(Session, "after_commit")
+def _clear_session_flushed_on_commit(session: Session) -> None:
+    session.info.pop("_hetaira_has_flushed_writes", None)
+
+
+@event.listens_for(Session, "after_rollback")
+def _clear_session_flushed_on_rollback(session: Session) -> None:
+    session.info.pop("_hetaira_has_flushed_writes", None)
 
 
 class Base(DeclarativeBase):

@@ -323,21 +323,21 @@ class WorkspaceService:
             membership.snapshot_id, message.id, revision.id, span_ids
         )
         measurement_ids = sorted(connected.get("measurement", set()))
-        measurement_rows = (
-            list(
+        measurement_rows: list[MeasurementResult] = []
+        for start in range(0, len(measurement_ids), 400):
+            chunk = measurement_ids[start : start + 400]
+            measurement_rows.extend(
                 self.session.scalars(
-                    select(MeasurementResult).where(MeasurementResult.id.in_(measurement_ids))
-                )
+                    select(MeasurementResult).where(MeasurementResult.id.in_(chunk))
+                ).all()
             )
-            if measurement_ids
-            else []
-        )
         finding_ids = sorted(connected.get("finding", set()))
-        findings = (
-            list(self.session.scalars(select(Finding).where(Finding.id.in_(finding_ids))))
-            if finding_ids
-            else []
-        )
+        findings: list[Finding] = []
+        for start in range(0, len(finding_ids), 400):
+            chunk = finding_ids[start : start + 400]
+            findings.extend(
+                self.session.scalars(select(Finding).where(Finding.id.in_(chunk))).all()
+            )
         evidence_chain = [
             EvidenceStage(
                 level="L0",
