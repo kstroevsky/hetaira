@@ -2341,6 +2341,8 @@ export type ArchiveSearchRequest = {
   date_to_exclusive?: string | null
   snapshot_id?: string | null
   cursor?: string | null
+  /** Suggestions while typing: one page, and the server does not store the query. */
+  preview?: boolean
 }
 
 export type ArchiveSearchResponse = {

@@ -40,6 +40,8 @@ from .workspace import sender_display_name
 TOKEN_PATTERN = re.compile(r"[\wёЁ-]+", re.UNICODE)
 SQLITE_SCAN_CAP = 250_000
 PHRASE_CANDIDATE_CAP = 5_000
+# A preview shows a handful of hits, so it does not collect thousands to choose them from.
+PREVIEW_CANDIDATE_CAP = 100
 SEARCH_POLICY_VERSION = "archive-search-v2"
 NORMALIZATION_POLICY = "unicode-nfc-lf-casefold-preserve-yo-v1"
 POSTGRES_INDEXED_NORMALIZATION_POLICY = "postgres-trgm-stored-nfc-simple-case-preserve-yo-v1"
@@ -458,13 +460,21 @@ class ArchiveSearchService:
         date_to_exclusive: datetime | None = None,
         snapshot_id: str | None = None,
         cursor: str | None = None,
+        preview: bool = False,
     ) -> ArchiveSearchPage:
+        """Return one page of hits; `preview` neither pages nor stores a `RetrievalTrace`."""
+        if preview and cursor is not None:
+            raise ValueError("a preview has no further pages")
         if mode not in {"lexical", "phrase"}:
             raise ValueError("mode must be lexical or phrase")
         if not 1 <= limit <= 100:
             raise ValueError("limit must be between 1 and 100")
         if not 1 <= candidate_cap <= 10_000:
             raise ValueError("candidate_cap must be between 1 and 10000")
+        phrase_cap = PHRASE_CANDIDATE_CAP
+        if preview:
+            phrase_cap = PREVIEW_CANDIDATE_CAP
+            candidate_cap = min(candidate_cap, PREVIEW_CANDIDATE_CAP)
 
         cursor_payload = _decode_cursor(cursor) if cursor is not None else None
         if cursor_payload is not None:
@@ -532,7 +542,7 @@ class ArchiveSearchService:
                 scan_complete=True,
                 candidate_count=0,
                 candidate_cap=candidate_cap,
-                phrase_cap=PHRASE_CANDIDATE_CAP,
+                phrase_cap=phrase_cap,
                 lexical_candidate_count=0,
                 phrase_candidate_count=0,
                 candidate_set_complete=True,
@@ -590,7 +600,7 @@ class ArchiveSearchService:
                 "effective_mode": effective_mode,
                 "filters": filters,
                 "candidate_cap": candidate_cap,
-                "phrase_cap": PHRASE_CANDIDATE_CAP,
+                "phrase_cap": phrase_cap,
             }
         )
         if cursor_payload is not None and cursor_payload["request_hash"] != request_hash:
@@ -606,6 +616,7 @@ class ArchiveSearchService:
                 normalized_query,
                 query_terms,
                 candidate_cap=candidate_cap,
+                phrase_cap=phrase_cap,
             )
         elif use_postgres_indexed_phrase:
             build = self._postgres_phrase_candidates(
@@ -613,6 +624,7 @@ class ArchiveSearchService:
                 corpus_id,
                 snapshot,
                 normalized_query,
+                phrase_cap=phrase_cap,
             )
         else:
             build = self._bounded_scan_candidates(
@@ -621,6 +633,7 @@ class ArchiveSearchService:
                 query_terms,
                 mode=mode,
                 candidate_cap=candidate_cap,
+                phrase_cap=phrase_cap,
                 strategy_prefix="postgres" if dialect == "postgresql" else "sqlite",
             )
 
@@ -689,7 +702,7 @@ class ArchiveSearchService:
         page_hits = candidates[start_index : start_index + limit]
         has_more = start_index + len(page_hits) < len(candidates)
         next_cursor = None
-        if has_more and page_hits:
+        if has_more and page_hits and not preview:
             last_hit = page_hits[-1]
             next_cursor = _encode_cursor(
                 {
@@ -729,7 +742,7 @@ class ArchiveSearchService:
             )
         status_message = " ".join(status_parts) if status_parts else None
 
-        trace = RetrievalTrace(
+        trace = None if preview else RetrievalTrace(
             corpus_id=corpus_id,
             snapshot_id=snapshot.id,
             snapshot_identity_status="EXPLICIT",
@@ -746,7 +759,7 @@ class ArchiveSearchService:
                 "mode": mode,
                 "effective_mode": effective_mode,
                 "candidate_cap": candidate_cap,
-                "phrase_cap": PHRASE_CANDIDATE_CAP,
+                "phrase_cap": phrase_cap,
                 "candidate_set_hash": candidate_set_hash,
                 "search_policy": SEARCH_POLICY_VERSION,
                 "normalization_policy": active_normalization_policy,
@@ -767,8 +780,9 @@ class ArchiveSearchService:
                 for hit in page_hits
             ],
         )
-        self.session.add(trace)
-        self.session.commit()
+        if trace is not None:
+            self.session.add(trace)
+            self.session.commit()
         return ArchiveSearchPage(
             trace=trace,
             hits=page_hits,
@@ -789,7 +803,7 @@ class ArchiveSearchService:
             scan_complete=build["scan_complete"],
             candidate_count=len(candidates),
             candidate_cap=candidate_cap,
-            phrase_cap=PHRASE_CANDIDATE_CAP,
+            phrase_cap=phrase_cap,
             lexical_candidate_count=build["lexical_candidate_count"],
             phrase_candidate_count=build["phrase_candidate_count"],
             candidate_set_complete=candidate_set_complete,
@@ -1019,6 +1033,7 @@ class ArchiveSearchService:
         query_terms: list[str],
         *,
         candidate_cap: int,
+        phrase_cap: int = PHRASE_CANDIDATE_CAP,
     ) -> dict[str, Any]:
         del query_terms
         required_indexes = {
@@ -1052,10 +1067,10 @@ class ArchiveSearchService:
         phrase_rows = self.session.execute(
             base_statement.where(MessageRevision.text.ilike(f"%{escaped_query}%", escape="\\"))
             .order_by(Message.sent_at.asc(), Message.id.asc())
-            .limit(PHRASE_CANDIDATE_CAP + 1)
+            .limit(phrase_cap + 1)
         ).all()
-        phrase_truncated = len(phrase_rows) > PHRASE_CANDIDATE_CAP
-        phrase_rows = phrase_rows[:PHRASE_CANDIDATE_CAP]
+        phrase_truncated = len(phrase_rows) > phrase_cap
+        phrase_rows = phrase_rows[:phrase_cap]
 
         hits: dict[str, ArchiveSearchHit] = {}
         for message, revision, participant, rank_score in lexical_rows:
@@ -1109,6 +1124,8 @@ class ArchiveSearchService:
         corpus_id: str,
         snapshot: CorpusSnapshot,
         query: str,
+        *,
+        phrase_cap: int = PHRASE_CANDIDATE_CAP,
     ) -> dict[str, Any]:
         required_indexes = {"ix_message_revisions_text_trgm"}
         if not required_indexes.issubset(self._postgres_ready_indexes()):
@@ -1125,10 +1142,10 @@ class ArchiveSearchService:
         rows = self.session.execute(
             base_statement.where(MessageRevision.text.ilike(f"%{escaped_query}%", escape="\\"))
             .order_by(Message.sent_at.asc(), Message.id.asc())
-            .limit(PHRASE_CANDIDATE_CAP + 1)
+            .limit(phrase_cap + 1)
         ).all()
-        truncated = len(rows) > PHRASE_CANDIDATE_CAP
-        rows = rows[:PHRASE_CANDIDATE_CAP]
+        truncated = len(rows) > phrase_cap
+        rows = rows[:phrase_cap]
         hits = []
         for message, revision, participant in rows:
             spans = find_literal_match_spans(revision.text, query)
@@ -1166,6 +1183,7 @@ class ArchiveSearchService:
         *,
         mode: str,
         candidate_cap: int,
+        phrase_cap: int = PHRASE_CANDIDATE_CAP,
         strategy_prefix: str,
     ) -> dict[str, Any]:
         ordered_base = base_statement.order_by(Message.sent_at.asc(), Message.id.asc())
@@ -1229,10 +1247,10 @@ class ArchiveSearchService:
                     single_pass_matches.clear()
             if spans:
                 phrase_count += 1
-                if phrase_count <= PHRASE_CANDIDATE_CAP:
+                if phrase_count <= phrase_cap:
                     phrase_rows.append((message, revision, participant, spans, matched_term_counts))
 
-        phrase_truncated = phrase_count > PHRASE_CANDIDATE_CAP
+        phrase_truncated = phrase_count > phrase_cap
         lexical_truncated = False
         lexical_hits: list[ArchiveSearchHit] = []
         if mode == "lexical" and query_terms:

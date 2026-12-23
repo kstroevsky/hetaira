@@ -1055,6 +1055,8 @@ class ArchiveSearchRequest(BaseModel):
     date_to_exclusive: datetime | None = None
     snapshot_id: str | None = None
     cursor: str | None = None
+    # Suggestions while typing: first page only, and the unfinished query is never stored.
+    preview: bool = False
 
 
 class ArchiveSearchMatchSpanRead(BaseModel):

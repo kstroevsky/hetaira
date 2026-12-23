@@ -1,8 +1,15 @@
 import { Filter, Lock, Pencil, Search, Upload, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
-import type { Corpus, CorpusSnapshotSummary, MessageItem } from '../api/types'
+import type {
+  ArchiveSearchHit,
+  ArchiveSearchResponse,
+  Corpus,
+  CorpusSnapshotSummary,
+  MessageItem,
+} from '../api/types'
 import { CorpusManagePopover } from './dialogs/CorpusManagePopover'
+import { previewOptionId, SearchPreview, useSearchPreview } from './search/SearchPreview'
 import { HetairaLogo } from './ui/HetairaLogo'
 
 type TopbarProps = {
@@ -15,6 +22,11 @@ type TopbarProps = {
   onQueryChange: (value: string) => void
   onSearchSubmit: (submittedQuery?: string) => void
   onSearchClear: () => void
+  /** Finds the first results for the text being typed; without it the field has no suggestions. */
+  loadPreview?: (query: string, signal: AbortSignal) => Promise<ArchiveSearchResponse>
+  /** Changes whenever the same text could give other suggestions. */
+  previewScope?: string
+  onOpenPreviewHit?: (hit: ArchiveSearchHit, response: ArchiveSearchResponse) => void
   filtersOpen: boolean
   activeFilterCount: number
   onToggleFilters: () => void
@@ -69,6 +81,9 @@ export function Topbar({
   onQueryChange,
   onSearchSubmit,
   onSearchClear,
+  loadPreview,
+  previewScope = '',
+  onOpenPreviewHit,
   filtersOpen,
   activeFilterCount,
   onToggleFilters,
@@ -94,6 +109,29 @@ export function Topbar({
   if (syncedProp.query !== query || syncedProp.querySyncKey !== querySyncKey) {
     setSyncedProp({ query, querySyncKey })
     setDraft(query)
+  }
+
+  // Open only while someone types here: restored or cleared text brings no window.
+  const [previewOpen, setPreviewOpen] = useState(false)
+  const [previewIndex, setPreviewIndex] = useState(-1)
+  const preview = useSearchPreview(draft, previewOpen, loadPreview, previewScope)
+  const previewShown =
+    previewOpen && (preview.loading || preview.failed || preview.response !== null)
+  const previewHits = preview.response?.hits ?? []
+  const previewCount = previewHits.length ? previewHits.length + 1 : 0
+  const activePreview = previewIndex < previewCount ? previewIndex : -1
+  const closePreview = () => {
+    setPreviewOpen(false)
+    setPreviewIndex(-1)
+  }
+  const submitSearch = () => {
+    closePreview()
+    onSearchSubmit(draft)
+  }
+  const openPreviewHit = (hit: ArchiveSearchHit, response: ArchiveSearchResponse) => {
+    closePreview()
+    inputRef.current?.blur()
+    onOpenPreviewHit?.(hit, response)
   }
 
   const activeCorpus = corpora.find((c) => c.id === corpusId) ?? null
@@ -260,7 +298,10 @@ export function Topbar({
         role="search"
         onSubmit={(event) => {
           event.preventDefault()
-          onSearchSubmit(draft)
+          submitSearch()
+        }}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) closePreview()
         }}
       >
         <Search aria-hidden="true" size={16} />
@@ -275,7 +316,35 @@ export function Topbar({
             const next = event.target.value
             setDraft(next)
             onQueryChange(next)
+            setPreviewIndex(-1)
+            setPreviewOpen(document.activeElement === event.target)
           }}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return
+            if (event.key === 'ArrowDown' && !previewOpen && draft.trim()) {
+              event.preventDefault()
+              setPreviewOpen(true)
+            } else if (!previewShown) {
+              return
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              closePreview()
+            } else if (previewCount && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+              event.preventDefault()
+              const step = event.key === 'ArrowDown' ? 1 : -1
+              // One extra place, -1, is the field itself.
+              const places = previewCount + 1
+              setPreviewIndex(((activePreview + 1 + step + places) % places) - 1)
+            } else if (event.key === 'Enter' && preview.response && previewHits[activePreview]) {
+              event.preventDefault()
+              openPreviewHit(previewHits[activePreview], preview.response)
+            }
+          }}
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={previewShown}
+          aria-controls={previewShown ? 'search-preview' : undefined}
+          aria-activedescendant={activePreview >= 0 ? previewOptionId(activePreview) : undefined}
           placeholder={onHome ? 'Поиск' : 'Поиск по всему снимку архива…'}
           autoComplete="off"
         />
@@ -286,6 +355,7 @@ export function Topbar({
             aria-label="Очистить поиск"
             onClick={() => {
               setDraft('')
+              closePreview()
               onSearchClear()
             }}
           >
@@ -301,6 +371,15 @@ export function Topbar({
         >
           {searching ? 'Поиск…' : 'Найти'}
         </button>
+        {previewShown ? (
+          <SearchPreview
+            state={preview}
+            activeIndex={activePreview}
+            onActiveIndex={setPreviewIndex}
+            onOpenHit={openPreviewHit}
+            onShowAll={submitSearch}
+          />
+        ) : null}
       </form>
 
       <button

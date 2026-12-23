@@ -2299,6 +2299,7 @@ def search_corpus_archive(
             date_to_exclusive=payload.date_to_exclusive,
             snapshot_id=payload.snapshot_id,
             cursor=payload.cursor,
+            preview=payload.preview,
         )
     except ArchiveSearchRestartRequired as error:
         raise HTTPException(

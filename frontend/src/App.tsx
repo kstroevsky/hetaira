@@ -76,6 +76,7 @@ import {
 } from './components/InvestigationsWorkspace'
 import { MessageTimeline } from './components/MessageTimeline'
 import { TooltipProvider } from './components/MetricTip'
+import { PREVIEW_LIMIT } from './components/search/SearchPreview'
 import { SourceContextReader } from './components/SourceContextReader'
 import { ThreadComposerModal } from './components/ThreadComposerModal'
 import { EvidenceBasketTray } from './components/EvidenceBasketTray'
@@ -1932,6 +1933,36 @@ function AppWorkspace() {
           onSearchClear={() => {
             resetSearchState(true)
           }}
+          loadPreview={(text, signal) =>
+            searchArchive(
+              corpus.id,
+              {
+                query: text,
+                mode: filters.mode,
+                limit: PREVIEW_LIMIT,
+                participant_id: filters.participantId || null,
+                conversation_id: filters.conversationId || null,
+                date_from: dateInputToUtcIso(filters.dateFrom),
+                date_to_exclusive: dateInputToUtcIso(filters.dateToExclusive),
+                snapshot_id: scopeBarSnapshotId || activeSnapshotId || null,
+                preview: true,
+              },
+              signal,
+            )
+          }
+          previewScope={JSON.stringify([
+            corpus.id,
+            scopeBarSnapshotId || activeSnapshotId,
+            filters,
+          ])}
+          onOpenPreviewHit={(hit, response) =>
+            openScopedSourceLink({
+              corpusId: corpus.id,
+              snapshotId: response.snapshot_id ?? activeSnapshotId,
+              messageId: hit.message_id,
+              revisionId: hit.revision_id,
+            })
+          }
           filtersOpen={filtersOpen}
           activeFilterCount={countActiveFilters(filters)}
           onToggleFilters={() => {
