@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { techValue } from './test/tech'
@@ -146,7 +146,10 @@ beforeEach(() => {
   }))
 })
 
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  window.history.replaceState({}, '', '/')
+})
 
 async function openMethod(name: string) {
   fireEvent.click(await screen.findByRole('button', { name: 'Методы и проверка' }))
@@ -201,6 +204,41 @@ describe('Prometheus workbench', () => {
     ]) {
       expect(await screen.findByRole('button', { name })).toBeVisible()
     }
+  })
+
+  it('gives «Корпусы» and every method an address that survives reload and Back', async () => {
+    const open = () =>
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <App />
+        </QueryClientProvider>,
+      )
+    const current = () => document.querySelector('.sidebar [aria-current="page"]')
+    const page = open()
+    await openMethod('Разметка')
+    expect(window.location.search).toBe('?view=methods&corpus=c1&method=reference-annotations')
+    const methodUrl = window.location.search
+
+    fireEvent.click(screen.getByRole('button', { name: 'Корпусы' }))
+    expect(window.location.search).toBe('?view=corpora&corpus=c1')
+    page.unmount()
+    open()
+    expect(await screen.findByLabelText('Разбор реплики')).toBeInTheDocument()
+    expect(current()).toHaveTextContent('Корпусы')
+
+    act(() => {
+      window.history.replaceState({}, '', methodUrl)
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(await screen.findByText('Эталонной разметки ещё нет')).toBeInTheDocument()
+    expect(current()).toHaveTextContent('Разметка')
+
+    // An unknown method leads to the list of methods, not to a blank page.
+    act(() => {
+      window.history.replaceState({}, '', '/?view=methods&corpus=c1&method=nope')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(current()).toHaveTextContent('Методы и проверка')
   })
 
   it('opens the Russian annotation desk from primary navigation', async () => {

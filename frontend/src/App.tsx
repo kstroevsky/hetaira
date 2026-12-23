@@ -87,7 +87,7 @@ import { MobileNavigation } from './components/MobileNavigation'
 import { ObservatoryOverview } from './components/ObservatoryOverview'
 import { RunStrip } from './components/RunStrip'
 import { ScopeBar } from './components/ScopeBar'
-import { type NavigationMode, Sidebar } from './components/Sidebar'
+import { METHOD_GROUPS, type NavigationMode, Sidebar } from './components/Sidebar'
 import { SavedInvestigationsView } from './components/studies/SavedStudiesView'
 import { Topbar } from './components/Topbar'
 import { HetairaLogo } from './components/ui/HetairaLogo'
@@ -138,7 +138,21 @@ const INVESTIGATION_VIEW_PARAMS = [
   'version',
   'idea_snapshot',
   'chapter',
+  'method',
 ] as const
+
+const METHOD_ITEMS: ReadonlyArray<{ label: string; runType: string }> = METHOD_GROUPS.flatMap(
+  ({ items }) => [...items],
+)
+
+/** A method's stable name in the address; undefined for a section that is not a method. */
+function methodKeyOf(nav: string): string | undefined {
+  return METHOD_ITEMS.find(({ label }) => label === nav)?.runType
+}
+
+function methodNavOf(key: string): string {
+  return METHOD_ITEMS.find(({ runType }) => runType === key)?.label ?? 'Методы и проверка'
+}
 
 const VALID_GUIDE_CHAPTERS = new Set<GuideChapterId>([
   'signs',
@@ -157,6 +171,7 @@ type InvestigationViewName =
   | 'investigations'
   | 'methods'
   | 'guide'
+  | 'corpora'
   | ''
 
 function readInvestigationViewFromLocation(): {
@@ -172,6 +187,7 @@ function readInvestigationViewFromLocation(): {
   version: number | null
   ideaSnapshot: string
   chapter: GuideChapterId
+  method: string
 } {
   const params = new URLSearchParams(window.location.search)
   const rawView = params.get('view')
@@ -182,7 +198,8 @@ function readInvestigationViewFromLocation(): {
     rawView === 'ideas' ||
     rawView === 'investigations' ||
     rawView === 'methods' ||
-    rawView === 'guide'
+    rawView === 'guide' ||
+    rawView === 'corpora'
       ? rawView
       : ''
   const corpus = view ? (params.get('corpus') ?? '') : ''
@@ -217,6 +234,7 @@ function readInvestigationViewFromLocation(): {
     version,
     ideaSnapshot,
     chapter,
+    method: params.get('method') ?? '',
   }
 }
 
@@ -251,6 +269,7 @@ function writeInvestigationViewToHistory(
     version?: number | null
     ideaSnapshot?: string
     chapter?: GuideChapterId
+    method?: string
   },
   replace = false,
 ) {
@@ -298,6 +317,9 @@ function writeInvestigationViewToHistory(
   }
   if (params.view === 'guide' && params.chapter) {
     url.searchParams.set('chapter', params.chapter)
+  }
+  if (params.view === 'methods' && params.method) {
+    url.searchParams.set('method', params.method)
   }
   const next = `${url.pathname}${url.search}${url.hash}`
   if (replace) {
@@ -348,7 +370,8 @@ function AppWorkspace() {
     if (initialInvView.view === 'relationships') return 'Отношения'
     if (initialInvView.view === 'ideas') return 'Идеи и споры'
     if (initialInvView.view === 'investigations') return 'Исследования'
-    if (initialInvView.view === 'methods') return 'Методы и проверка'
+    if (initialInvView.view === 'methods') return methodNavOf(initialInvView.method)
+    if (initialInvView.view === 'corpora') return 'Корпусы'
     if (initialInvView.view === 'guide') return 'Как читать'
     if (initialInvView.view === 'group') return 'Обзор'
     return readSavedNavMode() === 'legacy' ? 'Корпусы' : 'Обзор'
@@ -729,7 +752,10 @@ function AppWorkspace() {
           setSelectedIdeaVersion(null)
           setSelectedLens('')
         } else if (invView.view === 'methods') {
-          setActiveNav('Методы и проверка')
+          setActiveNav(methodNavOf(invView.method))
+        } else if (invView.view === 'corpora') {
+          setActiveNav('Корпусы')
+          setSelectedScopeSnapshotId(invView.scopeSnapshot)
         } else if (invView.view === 'guide') {
           setActiveNav('Как читать')
           setGuideChapter(invView.chapter)
@@ -908,6 +934,14 @@ function AppWorkspace() {
     return () => window.removeEventListener('popstate', restoreFromLocation)
   }, [resetSearchState, updateSelection])
 
+  // Closing a search or a source leaves «Корпусы» itself, so its address must name it.
+  useEffect(() => {
+    if (activeNav !== 'Корпусы' || !corpusId) return
+    if (readSearchRefFromLocation() || readSourceDeepLinkFromLocation()) return
+    if (readInvestigationViewFromLocation().view) return
+    writeInvestigationViewToHistory({ view: 'corpora', corpus: corpusId }, true)
+  }, [activeNav, activeSearchRefId, activeSourceLink, corpusId, searchActive])
+
   // Abort any outstanding request on unmount.
   useEffect(() => {
     return () => {
@@ -929,6 +963,8 @@ function AppWorkspace() {
       setSelectedLens('')
       setSelectedInvestigationId('')
       setActiveSourceLink(null)
+      const { view, method, chapter } = readInvestigationViewFromLocation()
+      if (view) writeInvestigationViewToHistory({ view, corpus: nextId, method, chapter }, true)
       setRequestedCorpusId(nextId)
     }
     window.addEventListener('hetaira:select-corpus', handleSelectCorpus)
@@ -1170,8 +1206,15 @@ function AppWorkspace() {
       writeInvestigationViewToHistory({ view: 'investigations', corpus: id }, true)
     } else if (activeNav === 'Обзор') {
       writeInvestigationViewToHistory({ view: 'group', corpus: id }, true)
+    } else if (activeNav === 'Корпусы') {
+      writeInvestigationViewToHistory({ view: 'corpora', corpus: id }, true)
+    } else if (activeNav === 'Как читать') {
+      writeInvestigationViewToHistory({ view: 'guide', corpus: id, chapter: guideChapter }, true)
     } else {
-      stripInvestigationViewParamsInPlace()
+      writeInvestigationViewToHistory(
+        { view: 'methods', corpus: id, method: methodKeyOf(activeNav) },
+        true,
+      )
     }
     setRequestedCorpusId(id)
   }
@@ -1409,6 +1452,11 @@ function AppWorkspace() {
       } else {
         setCommittedSnapshotId(normalized || activeSnapshotId)
       }
+    } else if (activeNav === 'Корпусы' && !activeSourceLink) {
+      writeInvestigationViewToHistory(
+        { view: 'corpora', corpus: corpus.id, scopeSnapshot: normalized },
+        false,
+      )
     }
   }
 
@@ -1438,8 +1486,11 @@ function AppWorkspace() {
     setCommittedSnapshotId('')
     updateSelection(messageId, '')
     setActiveSourceLink(null)
-    writeSourceDeepLinkToHistory(null, true)
     setActiveNav('Корпусы')
+    writeInvestigationViewToHistory(
+      { view: 'corpora', corpus: corpus.id, scopeSnapshot: validatedScopeSnapshotId },
+      false,
+    )
   }
 
   const handleSelectSearchHit = (hit: ArchiveSearchHit) => {
@@ -1504,7 +1555,10 @@ function AppWorkspace() {
     writeSavedNavMode(nextMode)
     if (nextMode === 'legacy' && PILOT_ONLY_NAVS.has(activeNav)) {
       setActiveNav('Корпусы')
-      stripInvestigationViewParamsInPlace()
+      writeInvestigationViewToHistory(
+        { view: 'corpora', corpus: corpus.id, scopeSnapshot: validatedScopeSnapshotId },
+        true,
+      )
     } else if (
       nextMode === 'pilot' &&
       activeNav === 'Корпусы' &&
@@ -1522,6 +1576,13 @@ function AppWorkspace() {
         true,
       )
     }
+  }
+
+  const openCorporaAddress = () => {
+    writeInvestigationViewToHistory(
+      { view: 'corpora', corpus: corpus.id, scopeSnapshot: validatedScopeSnapshotId },
+      false,
+    )
   }
 
   const handleNavChange = (nextNav: string) => {
@@ -1590,10 +1651,10 @@ function AppWorkspace() {
         },
         false,
       )
-    } else if (nextNav === 'Методы и проверка') {
+    } else if (nextNav === 'Методы и проверка' || methodKeyOf(nextNav)) {
       setActiveSourceLink(null)
       writeInvestigationViewToHistory(
-        { view: 'methods', corpus: corpus.id },
+        { view: 'methods', corpus: corpus.id, method: methodKeyOf(nextNav) },
         false,
       )
     } else if (nextNav === 'Как читать') {
@@ -1602,8 +1663,9 @@ function AppWorkspace() {
         { view: 'guide', corpus: corpus.id, chapter: guideChapter },
         false,
       )
-    } else {
-      stripInvestigationViewParamsInPlace()
+    } else if (activeNav !== 'Корпусы') {
+      // Pressed again inside «Корпусы», it keeps the search or the source that is open there.
+      openCorporaAddress()
     }
   }
 
@@ -1624,6 +1686,7 @@ function AppWorkspace() {
     setComposerOpen(false)
     setThreadComposerOpen(false)
     setActiveNav('Корпусы')
+    if (activeNav !== 'Корпусы') openCorporaAddress()
     setSearchActive(true)
     setSearchByMeaning(false)
     // The closed window first returns focus to the button that opened it.
@@ -1663,6 +1726,7 @@ function AppWorkspace() {
           filtersOpen={filtersOpen}
           activeFilterCount={countActiveFilters(filters)}
           onToggleFilters={() => {
+            if (!filtersOpen && activeNav !== 'Корпусы') openCorporaAddress()
             setFiltersOpen((open) => {
               const next = !open
               if (next) {
