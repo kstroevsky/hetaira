@@ -52,11 +52,16 @@ describe('Slice 2: Methods Map Hub & How-to-Read Interactive Explainers', () => 
 
     expect((await screen.findAllByLabelText('Устарело')).length).toBeGreaterThanOrEqual(2)
 
-    fireEvent.click(screen.getByRole('button', { name: /Лингвистика/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Лингвистика Токены/i }))
     expect(onOpenMethod).toHaveBeenCalledWith('Лингвистика')
 
     fireEvent.click(screen.getByRole('button', { name: /Как читать графики и знаки/i }))
     expect(onOpenGuide).toHaveBeenCalledTimes(1)
+
+    // «Разметка» is made by hand: no run builds it, so it must not read as a missing calculation
+    expect(screen.getByRole('button', { name: /Разметка Слепая.*Расчёт не нужен/ })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Позиции, слой «Измерения»' }))
+    expect(onOpenMethod).toHaveBeenLastCalledWith('Позиции')
   })
 
   it('switches across all 6 HowToReadView chapters and drives live UTF-16 & Kitagawa sliders', () => {
@@ -71,7 +76,7 @@ describe('Slice 2: Methods Map Hub & How-to-Read Interactive Explainers', () => 
       />,
     )
 
-    expect(screen.getByText('Четыре знака на всех экранах')).toBeVisible()
+    expect(screen.getByText('Неизвестное никогда не становится нулём')).toBeVisible()
     expect(screen.getByText('Процентный пункт')).toBeVisible()
     expect(screen.getByText('Коэффициент Джини')).toBeVisible()
 
@@ -123,7 +128,7 @@ describe('Slice 2: Methods Map Hub & How-to-Read Interactive Explainers', () => 
         onNavigate={onNavigate}
       />,
     )
-    expect(screen.getByText('Чего программа никогда не делает')).toBeVisible()
+    expect(screen.getByText('Чего программа не делает')).toBeVisible()
 
     rerender(
       <HowToReadView
@@ -132,7 +137,7 @@ describe('Slice 2: Methods Map Hub & How-to-Read Interactive Explainers', () => 
         onNavigate={onNavigate}
       />,
     )
-    fireEvent.click(screen.getByRole('button', { name: 'Открыть рабочее место разметки' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть разметку' }))
     expect(onNavigate).toHaveBeenCalledWith('Разметка')
   })
 })

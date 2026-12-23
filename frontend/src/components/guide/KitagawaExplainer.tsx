@@ -1,8 +1,6 @@
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 
-type KitagawaExplainerProps = {
-  onOpenOverview?: () => void
-}
+import { Figure, GoTo, Units } from './parts'
 
 function fmtSigned(value: number): string {
   const clean = Math.abs(value) < 0.05 ? 0 : value
@@ -14,7 +12,92 @@ function fmtNum(value: number, digits = 1): string {
   return value.toFixed(digits).replace('.', ',')
 }
 
-export function KitagawaExplainer({ onOpenOverview }: KitagawaExplainerProps) {
+function Way({
+  title,
+  hard,
+  easy,
+  children,
+}: {
+  title: string
+  /** [checked, all] before and after */
+  hard: [[number, number], [number, number]]
+  easy: [[number, number], [number, number]]
+  children: ReactNode
+}) {
+  const row = (name: string, [before, after]: typeof hard) => (
+    <>
+      <span>{name}</span>
+      <Units size="big" tone="early" full={before[0]} empty={before[1] - before[0]} />
+      <Units size="big" full={after[0]} empty={after[1] - after[0]} />
+    </>
+  )
+  return (
+    <div className="gd-way">
+      <h3>{title}</h3>
+      <div>
+        <span />
+        <p>
+          <b>Раньше</b>
+          <strong>70 %</strong>
+        </p>
+        <p className="late">
+          <b>Позже</b>
+          <strong>90 %</strong>
+        </p>
+        {row('Трудные', hard)}
+        {row('Лёгкие', easy)}
+      </div>
+      <p>{children}</p>
+    </div>
+  )
+}
+
+/** Column width is the share of a task type, height is how often it was checked. */
+function Mosaic({
+  title,
+  average,
+  share,
+  rates,
+  tone,
+  testId,
+}: {
+  title: string
+  average: number
+  share: number
+  rates: [number, number]
+  tone: 'early' | 'late'
+  testId?: string
+}) {
+  const parts: Array<[string, number, number]> = [
+    ['Миграции', share, rates[0]],
+    ['UI', 1 - share, rates[1]],
+  ]
+  return (
+    <div className="gd-mosaic">
+      <p>
+        <b>{title}</b> <span data-testid={testId}>{fmtNum(average)} %</span>
+      </p>
+      <div className={tone}>
+        {parts.map(([name, width, rate]) => (
+          <div key={name} style={{ flexGrow: width * 100 }}>
+            <i style={{ height: `${rate * 100}%` }} />
+            {width > 0.15 ? <b>{fmtNum(rate * 100, 0)} %</b> : null}
+          </div>
+        ))}
+        <hr style={{ bottom: `${average}%` }} />
+      </div>
+      <p>
+        {parts.map(([name, width]) => (
+          <span key={name} style={{ flexGrow: width * 100 }}>
+            {width > 0.08 ? name : ''}
+          </span>
+        ))}
+      </p>
+    </div>
+  )
+}
+
+export function KitagawaExplainer({ onOpenOverview }: { onOpenOverview: () => void }) {
   const [migrationShare, setMigrationShare] = useState(60)
   const [ruleImproved, setRuleImproved] = useState(true)
   const [unknownEarly, setUnknownEarly] = useState(1)
@@ -63,282 +146,48 @@ export function KitagawaExplainer({ onOpenOverview }: KitagawaExplainerProps) {
 
   const scale60to100 = (pct: number) => Math.max(0, Math.min(100, ((pct - 60) / 40) * 100))
 
+  const stripAt = (value: number) => ((value + 25) / 60) * 100
+  const range = `от ${fmtSigned(lowBound)} до ${fmtSigned(highBound)} п.п.`
+
   return (
-    <div style={{ display: 'grid', gap: '24px' }}>
-      <section className="hx-fig" aria-label="Две истории за одним средним">
-        <header>
-          <h2>Среднее выросло одинаково, а истории разные</h2>
-          <p>
-            Учебный пример: один квадрат — одно решение, закрашен, если его проверили. В обоих
-            сценариях среднее растёт с 70 % до 90 %.
-          </p>
-        </header>
-        <div className="hx-grid-2">
-          <div style={{ display: 'grid', gap: '10px', padding: '14px', borderRadius: '8px', background: 'var(--sunk)' }}>
-            <h3 style={{ margin: 0, fontSize: '16px' }}>1. Стали проверять чаще</h3>
-            <div style={{ display: 'grid', gridTemplateColumns: '80px 1fr 1fr', gap: '8px', alignItems: 'center', fontSize: '13px' }}>
-              <span />
-              <strong>Раньше (70 %)</strong>
-              <strong style={{ color: 'var(--accent-2)' }}>Позже (90 %)</strong>
-              <span>Трудные</span>
-              <div className="hx-units early">
-                {Array.from({ length: 3 }, (_, i) => <i key={`a1-${i}`} />)}
-                {Array.from({ length: 3 }, (_, i) => <i key={`a2-${i}`} className="n" />)}
-              </div>
-              <div className="hx-units">
-                {Array.from({ length: 5 }, (_, i) => <i key={`b1-${i}`} />)}
-                <i className="n" />
-              </div>
-              <span>Лёгкие</span>
-              <div className="hx-units early">
-                {Array.from({ length: 4 }, (_, i) => <i key={`c1-${i}`} />)}
-              </div>
-              <div className="hx-units">
-                {Array.from({ length: 4 }, (_, i) => <i key={`d1-${i}`} />)}
-              </div>
-            </div>
-            <p style={{ margin: 0, fontSize: '13.5px', color: 'var(--ink-2)' }}>
-              Трудных задач столько же, но проверяют их чаще: было 3 из 6, стало 5 из 6.{' '}
-              <strong>Изменилось поведение.</strong>
-            </p>
-          </div>
-
-          <div style={{ display: 'grid', gap: '10px', padding: '14px', borderRadius: '8px', background: 'var(--sunk)' }}>
-            <h3 style={{ margin: 0, fontSize: '16px' }}>2. Просто сменились задачи</h3>
-            <div style={{ display: 'grid', gridTemplateColumns: '80px 1fr 1fr', gap: '8px', alignItems: 'center', fontSize: '13px' }}>
-              <span />
-              <strong>Раньше (70 %)</strong>
-              <strong style={{ color: 'var(--accent-2)' }}>Позже (90 %)</strong>
-              <span>Трудные</span>
-              <div className="hx-units early">
-                {Array.from({ length: 3 }, (_, i) => <i key={`e1-${i}`} />)}
-                {Array.from({ length: 3 }, (_, i) => <i key={`e2-${i}`} className="n" />)}
-              </div>
-              <div className="hx-units">
-                <i />
-                <i className="n" />
-              </div>
-              <span>Лёгкие</span>
-              <div className="hx-units early">
-                {Array.from({ length: 4 }, (_, i) => <i key={`f1-${i}`} />)}
-              </div>
-              <div className="hx-units">
-                {Array.from({ length: 8 }, (_, i) => <i key={`g1-${i}`} />)}
-              </div>
-            </div>
-            <p style={{ margin: 0, fontSize: '13.5px', color: 'var(--ink-2)' }}>
-              Трудные проверяют по-прежнему (каждое второе), но их доля упала с 6 до 2.{' '}
-              <strong>Поведение прежнее.</strong>
-            </p>
-          </div>
+    <>
+      <Figure
+        title="Среднее выросло одинаково, а истории разные"
+        lead="Один квадрат — одно решение, закрашен, если решение проверили. Раньше и позже по 10 решений."
+        caption="Поэтому рядом с ростом Hetaira показывает, что случилось внутри одинаковых групп."
+      >
+        <div className="gd-two wide">
+          <Way title="Стали проверять чаще" hard={[[3, 6], [5, 6]]} easy={[[4, 4], [4, 4]]}>
+            Трудных решений столько же, но проверяют их чаще: было 3 из 6, стало 5 из 6.{' '}
+            <b>Изменилось поведение.</b>
+          </Way>
+          <Way title="Просто сменились задачи" hard={[[3, 6], [1, 2]]} easy={[[4, 4], [8, 8]]}>
+            Трудные проверяют как раньше, каждое второе. Их всего лишь стало меньше: было 6, стало 2.{' '}
+            <b>Поведение прежнее.</b>
+          </Way>
         </div>
-      </section>
+      </Figure>
 
-      <section className="hx-fig" aria-label="Интерактивное разложение Китагавы">
-        <header>
-          <h2>Проверяют чаще или сменились задачи? (Разложение Китагавы)</h2>
-          <p>
-            Ширина столбца — доля типа задач, высота — доля проверенных решений. Подвигайте состав
-            и переключите режим поведения.
-          </p>
-        </header>
-
-        <div className="hx-grid-2">
-          <div style={{ display: 'grid', gap: '16px', alignContent: 'start' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '18px' }}>
-              <div style={{ display: 'grid', gap: '6px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13.5px' }}>
-                  <strong>До правил</strong>
-                  <span className="mono-num">57,1 %</span>
-                </div>
-                <div
-                  style={{
-                    position: 'relative',
-                    display: 'flex',
-                    gap: '3px',
-                    height: '180px',
-                    borderBottom: '1.5px solid var(--ink-3)',
-                  }}
-                >
-                  <div style={{ flex: '8 1 0', position: 'relative', background: 'var(--sunk)' }}>
-                    <div
-                      style={{
-                        position: 'absolute',
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        height: '50%',
-                        background: 'var(--early)',
-                      }}
-                    />
-                    <span
-                      className="mono-num"
-                      style={{
-                        position: 'absolute',
-                        left: 0,
-                        right: 0,
-                        bottom: '6px',
-                        textAlign: 'center',
-                        fontSize: '13px',
-                        fontWeight: 600,
-                        color: 'var(--on-early)',
-                      }}
-                    >
-                      50 %
-                    </span>
-                  </div>
-                  <div style={{ flex: '6 1 0', position: 'relative', background: 'var(--sunk)' }}>
-                    <div
-                      style={{
-                        position: 'absolute',
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        height: '66.7%',
-                        background: 'var(--early)',
-                      }}
-                    />
-                    <span
-                      className="mono-num"
-                      style={{
-                        position: 'absolute',
-                        left: 0,
-                        right: 0,
-                        bottom: '6px',
-                        textAlign: 'center',
-                        fontSize: '13px',
-                        fontWeight: 600,
-                        color: 'var(--on-early)',
-                      }}
-                    >
-                      67 %
-                    </span>
-                  </div>
-                  <span
-                    style={{
-                      position: 'absolute',
-                      left: 0,
-                      right: 0,
-                      bottom: '57.1%',
-                      borderTop: '2px dashed var(--ink)',
-                    }}
-                  />
-                </div>
-                <div style={{ display: 'flex', gap: '3px', fontSize: '12px', color: 'var(--ink-3)' }}>
-                  <span style={{ flex: '8 1 0' }}>Миграции</span>
-                  <span style={{ flex: '6 1 0' }}>UI</span>
-                </div>
-              </div>
-
-              <div style={{ display: 'grid', gap: '6px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13.5px' }}>
-                  <strong>После</strong>
-                  <span className="mono-num" data-testid="kitagawa-r1">
-                    {fmtNum(r1)} %
-                  </span>
-                </div>
-                <div
-                  style={{
-                    position: 'relative',
-                    display: 'flex',
-                    gap: '3px',
-                    height: '180px',
-                    borderBottom: '1.5px solid var(--ink-3)',
-                  }}
-                >
-                  <div
-                    style={{
-                      flex: `${Math.max(q * 100, 0.01)} 1 0`,
-                      position: 'relative',
-                      background: 'var(--sunk)',
-                      overflow: 'hidden',
-                    }}
-                  >
-                    <div
-                      style={{
-                        position: 'absolute',
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        height: `${b[0] * 100}%`,
-                        background: 'var(--accent)',
-                      }}
-                    />
-                    {q > 0.12 ? (
-                      <span
-                        className="mono-num"
-                        style={{
-                          position: 'absolute',
-                          left: 0,
-                          right: 0,
-                          bottom: '6px',
-                          textAlign: 'center',
-                          fontSize: '13px',
-                          fontWeight: 600,
-                          color: 'var(--on)',
-                        }}
-                      >
-                        {fmtNum(b[0] * 100, 0)} %
-                      </span>
-                    ) : null}
-                  </div>
-                  <div
-                    style={{
-                      flex: `${Math.max((1 - q) * 100, 0.01)} 1 0`,
-                      position: 'relative',
-                      background: 'var(--sunk)',
-                      overflow: 'hidden',
-                    }}
-                  >
-                    <div
-                      style={{
-                        position: 'absolute',
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        height: `${b[1] * 100}%`,
-                        background: 'var(--accent)',
-                      }}
-                    />
-                    {q < 0.88 ? (
-                      <span
-                        className="mono-num"
-                        style={{
-                          position: 'absolute',
-                          left: 0,
-                          right: 0,
-                          bottom: '6px',
-                          textAlign: 'center',
-                          fontSize: '13px',
-                          fontWeight: 600,
-                          color: 'var(--on)',
-                        }}
-                      >
-                        {fmtNum(b[1] * 100, 0)} %
-                      </span>
-                    ) : null}
-                  </div>
-                  <span
-                    style={{
-                      position: 'absolute',
-                      left: 0,
-                      right: 0,
-                      bottom: `${r1}%`,
-                      borderTop: '2px dashed var(--ink)',
-                    }}
-                  />
-                </div>
-                <div style={{ display: 'flex', gap: '3px', fontSize: '12px', color: 'var(--ink-3)' }}>
-                  <span style={{ flex: `${Math.max(q * 100, 1)} 1 0`, overflow: 'hidden' }}>Миграции</span>
-                  <span style={{ flex: `${Math.max((1 - q) * 100, 1)} 1 0`, overflow: 'hidden' }}>UI</span>
-                </div>
-              </div>
+      <Figure
+        title="Попробуйте сами: проверяют чаще или сменились задачи?"
+        lead="Ширина столбца — доля типа задач, высота — доля проверенных решений. Подвигайте состав и посмотрите, что будет, если проверять как раньше."
+      >
+        <div className="gd-two wide">
+          <div className="gd-stack">
+            <div className="gd-mosaics">
+              <Mosaic title="До правил" average={r0} share={p} rates={a} tone="early" />
+              <Mosaic
+                title="После"
+                average={r1}
+                share={q}
+                rates={b}
+                tone="late"
+                testId="kitagawa-r1"
+              />
             </div>
-
-            <label style={{ display: 'grid', gap: '6px', fontSize: '13.5px' }}>
+            <label className="gd-range">
               <span>
-                Доля миграций в позднем периоде:{' '}
-                <strong className="mono-num">{migrationShare} %</strong>
+                Доля миграций в позднем периоде: <b>{migrationShare} %</b>
               </span>
               <input
                 type="range"
@@ -346,19 +195,13 @@ export function KitagawaExplainer({ onOpenOverview }: KitagawaExplainerProps) {
                 min={0}
                 max={100}
                 value={migrationShare}
-                onChange={(e) => setMigrationShare(Number(e.target.value))}
-                style={{ width: '100%', accentColor: 'var(--accent)' }}
+                onChange={(event) => setMigrationShare(Number(event.target.value))}
               />
             </label>
-
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-              <div className="hx-seg" role="group" aria-label="Как часто проверяют после">
-                <button
-                  type="button"
-                  aria-pressed={ruleImproved}
-                  onClick={() => setRuleImproved(true)}
-                >
-                  Доли как в архиве
+            <div className="vw-acts">
+              <div className="vw-seg" role="group" aria-label="Как часто проверяют после">
+                <button type="button" aria-pressed={ruleImproved} onClick={() => setRuleImproved(true)}>
+                  Проверяют чаще
                 </button>
                 <button
                   type="button"
@@ -370,226 +213,155 @@ export function KitagawaExplainer({ onOpenOverview }: KitagawaExplainerProps) {
               </div>
               <button
                 type="button"
-                className="secondary-small"
+                className="ov-link"
                 onClick={() => {
                   setMigrationShare(60)
                   setRuleImproved(true)
                 }}
               >
-                Как в архиве
+                Вернуть как было
               </button>
             </div>
           </div>
 
-          <div style={{ display: 'grid', gap: '14px', alignContent: 'start' }}>
-            <div
-              className="mono-num"
-              style={{ fontSize: '30px', fontWeight: 600, letterSpacing: '-0.02em' }}
-              data-testid="kitagawa-total"
-            >
+          <div className="gd-stack">
+            <strong className="gd-big" data-testid="kitagawa-total">
               {fmtSigned(totalShift)} п.п.
-            </div>
-            <p aria-live="polite" style={{ margin: 0, fontSize: '15px', lineHeight: 1.48, minHeight: '60px' }}>
+            </strong>
+            <p className="gd-say" aria-live="polite">
               {kitagawaVerdict}
             </p>
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'minmax(110px, 150px) minmax(0, 1fr) 62px',
-                gap: '10px 12px',
-                alignItems: 'center',
-                fontSize: '13.5px',
-              }}
-            >
-              {[
-                { label: 'Весь сдвиг', val: totalShift, color: 'var(--ink)' },
-                { label: 'Проверяют чаще', val: withinShift, color: 'var(--accent)' },
-                { label: 'Сменился состав', val: compShift, color: 'var(--early)' },
-              ].map((row) => (
-                <div key={row.label} style={{ display: 'contents' }}>
-                  <span>{row.label}</span>
-                  <span style={{ position: 'relative', height: '24px', background: 'var(--sunk)', borderRadius: '4px' }}>
-                    <span
-                      style={{
-                        position: 'absolute',
-                        top: '4px',
-                        height: '16px',
-                        borderRadius: '2px',
-                        background: row.color,
-                        ...barStyle(row.val),
-                      }}
-                    />
-                    <span
-                      style={{
-                        position: 'absolute',
-                        left: '30%',
-                        top: 0,
-                        bottom: 0,
-                        borderLeft: '1.5px solid var(--ink-3)',
-                      }}
-                    />
-                  </span>
-                  <strong className="mono-num" style={{ textAlign: 'right' }}>
-                    {fmtSigned(row.val)}
-                  </strong>
+            <dl className="gd-parts">
+              {(
+                [
+                  ['Весь сдвиг', totalShift, 'ink'],
+                  ['Проверяют чаще', withinShift, 'late'],
+                  ['Сменился состав', compShift, 'early'],
+                ] as const
+              ).map(([label, value, tone]) => (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd>
+                    <span aria-hidden="true">
+                      <i className={tone} style={barStyle(value)} />
+                    </span>
+                    <b>{fmtSigned(value)}</b>
+                  </dd>
                 </div>
               ))}
-            </div>
-            <p className="hx-cap" style={{ margin: 0 }}>
-              Обе части всегда складываются во весь сдвиг: изменение внутри групп взвешено средним
-              составом, изменение состава — средним поведением.
+            </dl>
+            <p className="gd-cap">
+              Обе части всегда складываются во весь сдвиг. Это разложение Китагавы: изменение
+              поведения взвешено средним составом, изменение состава — средним поведением.
             </p>
           </div>
         </div>
-      </section>
+      </Figure>
 
-      <section className="hx-fig" aria-label="Консервативные границы пропусков">
-        <header>
-          <h2>Сколько неизвестного выдержит вывод?</h2>
-          <p>
-            Доля реплик с откликом до и после середины архива. Переведите часть квадратов в
-            «неизвестно» и проверьте, не пересечёт ли граница ноль.
-          </p>
-        </header>
-
-        <div className="hx-grid-2">
-          <div style={{ display: 'grid', gap: '16px', alignContent: 'start' }}>
-            <div style={{ display: 'grid', gap: '6px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13.5px' }}>
-                <strong>Раньше</strong>
-                <span className="mono-num" style={{ color: 'var(--ink-3)' }}>
-                  30 с откликом, {unknownEarly} неизвестно, {12 - unknownEarly} без отклика
-                </span>
+      <Figure
+        title="Сколько неизвестного выдержит вывод?"
+        lead="Доля реплик с откликом до и после середины архива. Переведите часть квадратов в «неизвестно»."
+        caption="Нижняя граница: поздний период без неизвестных откликов минус ранний, где все неизвестные откликнулись. Верхняя — наоборот. Это не доверительный интервал, а честный разброс из-за пропусков."
+      >
+        <div className="gd-two wide">
+          <div className="gd-stack">
+            {(
+              [
+                ['Раньше', 30, 12, unknownEarly, setUnknownEarly, 'early'],
+                ['Позже', 38, 5, unknownLate, setUnknownLate, ''],
+              ] as const
+            ).map(([label, full, rest, unknown, setUnknown, tone]) => (
+              <div key={label} className="gd-unknown">
+                <p>
+                  <b>{label}</b>{' '}
+                  <span>
+                    {full} с откликом, {unknown} неизвестно, {rest - unknown} без отклика
+                  </span>
+                </p>
+                <Units tone={tone} full={full} unknown={unknown} empty={rest - unknown} />
+                <input
+                  type="range"
+                  aria-label={`Неизвестно ${label.toLowerCase()}`}
+                  min={0}
+                  max={rest}
+                  value={unknown}
+                  onChange={(event) => setUnknown(Number(event.target.value))}
+                />
               </div>
-              <div className="hx-units early">
-                {Array.from({ length: 30 }, (_, i) => <i key={`ue-ok-${i}`} />)}
-                {Array.from({ length: 12 }, (_, i) => (
-                  <i key={`ue-r-${i}`} className={i < unknownEarly ? 'u' : 'n'} />
-                ))}
-              </div>
-              <input
-                type="range"
-                aria-label="Неизвестно раньше"
-                min={0}
-                max={12}
-                value={unknownEarly}
-                onChange={(e) => setUnknownEarly(Number(e.target.value))}
-                style={{ width: '100%', accentColor: 'var(--accent)' }}
-              />
-            </div>
-
-            <div style={{ display: 'grid', gap: '6px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13.5px' }}>
-                <strong>Позже</strong>
-                <span className="mono-num" style={{ color: 'var(--ink-3)' }}>
-                  38 с откликом, {unknownLate} неизвестно, {5 - unknownLate} без отклика
-                </span>
-              </div>
-              <div className="hx-units">
-                {Array.from({ length: 38 }, (_, i) => <i key={`ul-ok-${i}`} />)}
-                {Array.from({ length: 5 }, (_, i) => (
-                  <i key={`ul-r-${i}`} className={i < unknownLate ? 'u' : 'n'} />
-                ))}
-              </div>
-              <input
-                type="range"
-                aria-label="Неизвестно позже"
-                min={0}
-                max={5}
-                value={unknownLate}
-                onChange={(e) => setUnknownLate(Number(e.target.value))}
-                style={{ width: '100%', accentColor: 'var(--accent)' }}
-              />
-            </div>
-
+            ))}
             <div>
               <button
                 type="button"
-                className="secondary-small"
+                className="vw-btn sm"
                 onClick={() => {
                   setUnknownEarly(1)
                   setUnknownLate(2)
                 }}
               >
-                Как в архиве
+                Вернуть как было
               </button>
             </div>
           </div>
 
-          <div style={{ display: 'grid', gap: '14px', alignContent: 'start' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '64px 1fr', gap: '10px 12px', alignItems: 'center', fontSize: '13.5px' }}>
-              <span>Раньше</span>
-              <div className="hx-rng" style={{ height: '16px' }}>
-                <i style={{ left: 0, width: `${scale60to100(lEarly)}%`, background: 'var(--early)' }} />
-                <i
-                  className="bound"
-                  style={{
-                    left: `${scale60to100(lEarly)}%`,
-                    width: `${Math.max(scale60to100(uEarly) - scale60to100(lEarly), 0.5)}%`,
-                  }}
-                />
-              </div>
-              <span>Позже</span>
-              <div className="hx-rng" style={{ height: '16px' }}>
-                <i style={{ left: 0, width: `${scale60to100(lLate)}%` }} />
-                <i
-                  className="bound"
-                  style={{
-                    left: `${scale60to100(lLate)}%`,
-                    width: `${Math.max(scale60to100(uLate) - scale60to100(lLate), 0.5)}%`,
-                  }}
-                />
-              </div>
-              <span />
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--ink-3)' }} className="mono-num">
+          <div className="gd-stack">
+            <div className="gd-bounds" aria-hidden="true">
+              {(
+                [
+                  ['Раньше', lEarly, uEarly, 'early'],
+                  ['Позже', lLate, uLate, 'late'],
+                ] as const
+              ).map(([label, low, high, tone]) => (
+                <div key={label}>
+                  <span>{label}</span>
+                  <div>
+                    <i className={tone} style={{ width: `${scale60to100(low)}%` }} />
+                    <i
+                      className="hatch"
+                      style={{ width: `${scale60to100(high) - scale60to100(low)}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+              <p>
                 <span>60 %</span>
                 <span>100 %</span>
-              </div>
+              </p>
             </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: '140px 1fr', gap: '6px 12px', fontSize: '13.5px' }} className="mono-num">
-              <span style={{ color: 'var(--ink-3)' }}>Худший случай</span>
-              <span>
+            <dl className="gd-cases">
+              <dt>Худший случай</dt>
+              <dd>
                 {fmtNum(lLate)} − {fmtNum(uEarly)} ={' '}
-                <strong data-testid="missing-low">{fmtSigned(lowBound)} п.п.</strong>
-              </span>
-              <span style={{ color: 'var(--ink-3)' }}>Лучший случай</span>
-              <span>
+                <b data-testid="missing-low">{fmtSigned(lowBound)} п.п.</b>
+              </dd>
+              <dt>Лучший случай</dt>
+              <dd>
                 {fmtNum(uLate)} − {fmtNum(lEarly)} ={' '}
-                <strong data-testid="missing-high">{fmtSigned(highBound)} п.п.</strong>
-              </span>
+                <b data-testid="missing-high">{fmtSigned(highBound)} п.п.</b>
+              </dd>
+            </dl>
+            <div className="gd-strip" role="img" aria-label={`Границы сдвига: ${range}`}>
+              <i
+                className={boundsCrossZero ? 'crosses' : ''}
+                style={{
+                  left: `${stripAt(lowBound)}%`,
+                  width: `${Math.max(stripAt(highBound) - stripAt(lowBound), 0.8)}%`,
+                }}
+              />
+              <hr style={{ left: `${stripAt(0)}%` }} />
+              <span style={{ left: `${stripAt(0)}%` }}>без изменений</span>
             </div>
-
-            <p
-              aria-live="polite"
-              data-testid="missing-verdict"
-              style={{
-                margin: 0,
-                fontSize: '15px',
-                fontWeight: 600,
-                color: boundsCrossZero ? 'var(--con)' : 'var(--accent-2)',
-              }}
-            >
+            <p className="gd-say" aria-live="polite" data-testid="missing-verdict">
               {boundsCrossZero
-                ? 'Направление неизвестно: нижняя граница дошла до нуля или ниже.'
-                : 'Рост сохраняется при любом исходе неизвестных.'}
+                ? 'Направление неизвестно: граница дошла до нуля или ниже.'
+                : 'Рост есть при любом исходе неизвестных.'}
             </p>
-
-            <p className="hx-cap" style={{ margin: 0 }}>
-              Нижняя граница: [L_позже − U_раньше], верхняя: [U_позже − L_раньше]. Это не
-              доверительный интервал, а честный разброс из-за пропусков и правого цензурирования.
-            </p>
-
-            {onOpenOverview ? (
-              <div>
-                <button type="button" className="link-inline" onClick={onOpenOverview}>
-                  Посмотреть разбор в «Обзоре» →
-                </button>
-              </div>
-            ) : null}
           </div>
         </div>
-      </section>
-    </div>
+      </Figure>
+
+      <div>
+        <GoTo onClick={onOpenOverview}>Где это в архиве: разбор в «Обзоре»</GoTo>
+      </div>
+    </>
   )
 }

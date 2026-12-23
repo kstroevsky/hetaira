@@ -1,11 +1,10 @@
+import { DialogTabs } from '../dialogs/Dialog'
+import { AuthorsExplainer } from './AuthorsExplainer'
 import { ChainExplainer } from './ChainExplainer'
 import { KitagawaExplainer } from './KitagawaExplainer'
+import { ProtocolsExplainer } from './ProtocolsExplainer'
 import { SignsExplainer } from './SignsExplainer'
-import {
-  AuthorsExplainer,
-  ProtocolsExplainer,
-  SnapshotsExplainer,
-} from './SnapshotsAuthorsProtocolsExplainer'
+import { SnapshotsExplainer } from './SnapshotsExplainer'
 
 export type GuideChapterId =
   | 'signs'
@@ -25,32 +24,32 @@ const CHAPTERS: Array<{ id: GuideChapterId; label: string; title: string; lead: 
   {
     id: 'chain',
     label: 'От вывода к тексту',
-    title: 'От вывода к тексту (L3 → L0)',
-    lead: 'Каждый вывод стоит на трёх слоях. По ним можно спуститься до точного места в реплике.',
+    title: 'От вывода к тексту',
+    lead: 'Каждый вывод стоит на трёх слоях. По ним можно спуститься до конкретного места в реплике.',
   },
   {
     id: 'kitagawa',
     label: 'Сдвиг и состав',
     title: 'Сдвиг, состав и неизвестное',
-    lead: 'Среднее может расти, даже если никто не изменился. Проверьте это на живых ползунках.',
+    lead: 'Среднее может расти, даже если никто не изменился. Сначала пример, потом два опыта с ползунками.',
   },
   {
     id: 'snapshots',
     label: 'Снимки',
     title: 'Снимки не переписываются',
-    lead: 'Архив растёт и пополняется, а сохранённое исследование остаётся верным своему снимку.',
+    lead: 'Архив растёт и правится, а сохранённое исследование должно читаться так же, как в день записи.',
   },
   {
     id: 'authors',
     label: 'Авторы',
     title: 'Кто говорит и насколько мы уверены',
-    lead: 'Неизвестные авторы и обратимые связи аккаунтов остаются прозрачными на каждом шаге.',
+    lead: 'Автора можно не знать, а два аккаунта могут принадлежать одному человеку. Обе неопределённости видны и обратимы.',
   },
   {
     id: 'protocols',
     label: 'Протоколы',
     title: 'Как проверка защищена от самообмана',
-    lead: 'Четыре протокола записываются до того, как кто-то увидит итоговые метрики.',
+    lead: 'Четыре протокола записываются до того, как кто-то увидит результат.',
   },
 ]
 
@@ -68,38 +67,35 @@ export function HowToReadView({
   const activeMeta = CHAPTERS.find((c) => c.id === chapter) ?? CHAPTERS[0]
 
   return (
-    <div className="hx-page">
-      <header className="hx-ph">
-        <h1>{activeMeta.title}</h1>
-        <p className="hx-lead">{activeMeta.lead}</p>
-      </header>
+    <div className="vw-page mt-page gd-page">
+      <div className="vw-main">
+        <header className="vw-head">
+          <div>
+            <h1>{activeMeta.title}</h1>
+            <p className="vw-lead">{activeMeta.lead}</p>
+          </div>
+        </header>
+        <div className="gd-tabs">
+          <DialogTabs
+            label="Главы руководства"
+            value={activeMeta.id}
+            tabs={CHAPTERS}
+            onChange={onSelectChapter}
+          />
+          <p>Архив и числа в примерах придуманы, с вашим корпусом они не связаны.</p>
+        </div>
 
-      <div className="hx-seg" role="tablist" aria-label="Главы руководства">
-        {CHAPTERS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            role="tab"
-            aria-selected={item.id === activeMeta.id}
-            aria-pressed={item.id === activeMeta.id}
-            className={item.id === activeMeta.id ? 'active' : undefined}
-            onClick={() => onSelectChapter(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
+        {activeMeta.id === 'signs' ? <SignsExplainer onNavigate={onNavigate} /> : null}
+        {activeMeta.id === 'chain' ? <ChainExplainer /> : null}
+        {activeMeta.id === 'kitagawa' ? (
+          <KitagawaExplainer onOpenOverview={() => onNavigate('Обзор')} />
+        ) : null}
+        {activeMeta.id === 'snapshots' ? <SnapshotsExplainer /> : null}
+        {activeMeta.id === 'authors' ? <AuthorsExplainer onNavigate={onNavigate} /> : null}
+        {activeMeta.id === 'protocols' ? (
+          <ProtocolsExplainer onOpenAnnotations={() => onNavigate('Разметка')} />
+        ) : null}
       </div>
-
-      {activeMeta.id === 'signs' ? <SignsExplainer onNavigate={onNavigate} /> : null}
-      {activeMeta.id === 'chain' ? <ChainExplainer /> : null}
-      {activeMeta.id === 'kitagawa' ? (
-        <KitagawaExplainer onOpenOverview={() => onNavigate('Обзор')} />
-      ) : null}
-      {activeMeta.id === 'snapshots' ? <SnapshotsExplainer /> : null}
-      {activeMeta.id === 'authors' ? <AuthorsExplainer /> : null}
-      {activeMeta.id === 'protocols' ? (
-        <ProtocolsExplainer onOpenAnnotations={() => onNavigate('Разметка')} />
-      ) : null}
     </div>
   )
 }

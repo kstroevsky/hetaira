@@ -17,6 +17,7 @@ import './styles/search.css'
 import './styles/corpora.css'
 import './styles/dialogs.css'
 import './styles/studies.css'
+import './styles/guide.css'
 
 const queryClient = new QueryClient({
   defaultOptions: {
