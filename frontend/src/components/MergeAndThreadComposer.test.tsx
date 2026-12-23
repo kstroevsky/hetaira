@@ -157,7 +157,7 @@ describe('Slice 12: Multi-Export Merge Import & P0.4 Continuing Thread Composer'
       target: { value: 'telegram_html' },
     })
 
-    const fileInput = screen.getByLabelText('Файл') as HTMLInputElement
+    const fileInput = screen.getByLabelText('Выбрать файл') as HTMLInputElement
     expect(fileInput.accept).toContain('.tar.gz')
     expect(fileInput.accept).toContain('.tgz')
     expect(fileInput.accept).not.toContain('.html')
@@ -217,7 +217,7 @@ describe('Slice 12: Multi-Export Merge Import & P0.4 Continuing Thread Composer'
     }) as HTMLButtonElement
     expect(submitBtn.disabled).toBe(true)
 
-    const fileInput = screen.getByLabelText(/Добавить экспорты/i) as HTMLInputElement
+    const fileInput = screen.getByLabelText('Выбрать файлы') as HTMLInputElement
     expect(fileInput.accept).toContain('.json')
     expect(fileInput.accept).toContain('.tar.gz')
     expect(fileInput.accept).not.toContain('.html')
@@ -238,7 +238,7 @@ describe('Slice 12: Multi-Export Merge Import & P0.4 Continuing Thread Composer'
 
     // Enable explicit ordering and swap order
     fireEvent.click(screen.getByLabelText(/Сохранить заданный порядок файлов/i))
-    fireEvent.click(screen.getByLabelText('Переместить export_new.tar.gz выше'))
+    fireEvent.click(screen.getByLabelText('Поднять export_new.tar.gz'))
 
     fireEvent.click(submitBtn)
 
@@ -281,7 +281,7 @@ describe('Slice 12: Multi-Export Merge Import & P0.4 Continuing Thread Composer'
     )
 
     fireEvent.click(screen.getByRole('tab', { name: /Слияние экспортов/i }))
-    const fileInput = screen.getByLabelText(/Добавить экспорты/i)
+    const fileInput = screen.getByLabelText('Выбрать файлы')
     fireEvent.change(fileInput, {
       target: {
         files: [
@@ -367,7 +367,7 @@ describe('Slice 12: Multi-Export Merge Import & P0.4 Continuing Thread Composer'
       </QueryClientProvider>,
     )
 
-    fireEvent.change(screen.getByLabelText('Название ветки / идеи'), {
+    fireEvent.change(screen.getByLabelText('Название ветки'), {
       target: { value: 'Спор о якорях' },
     })
     fireEvent.change(screen.getByLabelText('Категория спора'), {
@@ -376,10 +376,10 @@ describe('Slice 12: Multi-Export Merge Import & P0.4 Continuing Thread Composer'
     fireEvent.change(screen.getByLabelText(/Ключ ветки/i), {
       target: { value: longKey },
     })
-    fireEvent.change(screen.getByLabelText('Номер эпизода для m2'), {
+    fireEvent.change(screen.getByLabelText('Эпизод: реплика m2'), {
       target: { value: '2' },
     })
-    fireEvent.change(screen.getByLabelText('Тип перехода для m2'), {
+    fireEvent.change(screen.getByLabelText('Переход: реплика m2'), {
       target: { value: 'objection' },
     })
 
@@ -388,7 +388,7 @@ describe('Slice 12: Multi-Export Merge Import & P0.4 Continuing Thread Composer'
       target: { value: 'Прямое возражение на тезис из эпизода 1' },
     })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Создать сквозную ветку' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Создать ветку' }))
 
     await waitFor(() => {
       expect(capturedRequests).toHaveLength(1)
@@ -482,20 +482,20 @@ describe('Slice 12: Multi-Export Merge Import & P0.4 Continuing Thread Composer'
 
     // Enter version mode and pick T2
     fireEvent.click(screen.getByRole('tab', { name: /Новая версия существующей/i }))
-    fireEvent.change(screen.getByLabelText('Выбор существующей ветки'), {
+    fireEvent.change(screen.getByLabelText('Какую ветку продолжаем'), {
       target: { value: 'thread-two' },
     })
 
     // Toggle to new mode, clear inputs, then return to version mode -> MUST restore T2 (not T1)
     fireEvent.click(screen.getByRole('tab', { name: /Новая ветка/i }))
-    fireEvent.change(screen.getByLabelText('Название ветки / идеи'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('Название ветки'), { target: { value: '' } })
     fireEvent.click(screen.getByRole('tab', { name: /Новая версия существующей/i }))
 
-    expect((screen.getByLabelText('Название ветки / идеи') as HTMLInputElement).value).toBe(
+    expect((screen.getByLabelText('Название ветки') as HTMLInputElement).value).toBe(
       'Вторая ветка',
     )
     expect(
-      (screen.getByLabelText('Краткое описание темы (необязательно)') as HTMLTextAreaElement)
+      (screen.getByLabelText('Кратко о теме') as HTMLTextAreaElement)
         .value,
     ).toBe('Описание второй ветки')
 
@@ -536,11 +536,11 @@ describe('Slice 12: Multi-Export Merge Import & P0.4 Continuing Thread Composer'
     )
 
     expect(screen.getByText(/смешаны реплики из разных снимков/i)).toBeTruthy()
-    fireEvent.change(screen.getByLabelText('Название ветки / идеи'), {
+    fireEvent.change(screen.getByLabelText('Название ветки'), {
       target: { value: 'Тест' },
     })
     expect(
-      (screen.getByRole('button', { name: 'Создать сквозную ветку' }) as HTMLButtonElement)
+      (screen.getByRole('button', { name: 'Создать ветку' }) as HTMLButtonElement)
         .disabled,
     ).toBe(true)
 
@@ -564,12 +564,12 @@ describe('Slice 12: Multi-Export Merge Import & P0.4 Continuing Thread Composer'
     )
 
     fireEvent.click(screen.getByRole('button', { name: /Добавить связь/i }))
-    fireEvent.change(screen.getByLabelText('Цель связи 1'), { target: { value: 'm2' } })
+    fireEvent.change(screen.getByLabelText('К реплике, связь 1'), { target: { value: 'm2' } })
     expect(
       screen.getByText(/Связь ветки должна соединять две разные реплики/i),
     ).toBeTruthy()
     expect(
-      (screen.getByRole('button', { name: 'Создать сквозную ветку' }) as HTMLButtonElement)
+      (screen.getByRole('button', { name: 'Создать ветку' }) as HTMLButtonElement)
         .disabled,
     ).toBe(true)
   })
@@ -620,10 +620,10 @@ describe('Slice 12: Multi-Export Merge Import & P0.4 Continuing Thread Composer'
     fireEvent.change(screen.getByLabelText('Исследовательский вопрос'), {
       target: { value: 'Проверяем гонку?' },
     })
-    fireEvent.change(screen.getByLabelText('Вывод (интерпретация)'), {
+    fireEvent.change(screen.getByLabelText('Вывод'), {
       target: { value: 'Вывод защищён от размонтирования.' },
     })
-    fireEvent.change(screen.getByLabelText('Границы применимости и ограничения'), {
+    fireEvent.change(screen.getByLabelText('Границы применимости'), {
       target: { value: 'Только снимок snap-1.' },
     })
 
@@ -637,7 +637,7 @@ describe('Slice 12: Multi-Export Merge Import & P0.4 Continuing Thread Composer'
 
     // Basket clear button and Escape must be blocked while publish is in flight
     expect(
-      (screen.getByRole('button', { name: 'Очистить корзину' }) as HTMLButtonElement).disabled,
+      (screen.getByRole('button', { name: 'Очистить' }) as HTMLButtonElement).disabled,
     ).toBe(true)
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(onClose).not.toHaveBeenCalled()
@@ -875,13 +875,13 @@ describe('Slice 12: Multi-Export Merge Import & P0.4 Continuing Thread Composer'
       expect(threadListQueries.some((u) => u.includes('snapshot_id=snap-s1'))).toBe(true)
     })
 
-    fireEvent.change(screen.getByLabelText('Название ветки / идеи'), {
+    fireEvent.change(screen.getByLabelText('Название ветки'), {
       target: { value: 'Историческая ветка из S1' },
     })
     fireEvent.change(screen.getByLabelText(/Ключ ветки/i), {
       target: { value: 's1-historical-thread' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Создать сквозную ветку' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Создать ветку' }))
 
     // Redirected IdeaHistoryView MUST display the newly created S1 thread AND historical banner!
     expect(await screen.findByRole('heading', { name: 'Историческая ветка из S1' })).toBeTruthy()

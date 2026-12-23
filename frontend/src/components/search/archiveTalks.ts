@@ -2,11 +2,11 @@ import type { MessageItem } from '../../api/types'
 
 const TALK_GAP_MS = 8 * 60 * 60 * 1000
 
-export type ArchiveTalk = { from: string; gapDays: number; messages: MessageItem[] }
+export type ArchiveTalk<T = MessageItem> = { from: string; gapDays: number; messages: T[] }
 
 /** Splits messages into conversations at pauses longer than eight hours. */
-export function archiveTalks(messages: MessageItem[]): ArchiveTalk[] {
-  const talks: ArchiveTalk[] = []
+export function archiveTalks<T extends { sent_at: string }>(messages: T[]): ArchiveTalk<T>[] {
+  const talks: ArchiveTalk<T>[] = []
   let last = Number.NaN
   for (const message of messages) {
     const time = new Date(message.sent_at).getTime()

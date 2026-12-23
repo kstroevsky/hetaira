@@ -197,10 +197,10 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
     fireEvent.change(screen.getByLabelText('Исследовательский вопрос'), {
       target: { value: 'Изменилась ли доля ответов?' },
     })
-    fireEvent.change(screen.getByLabelText('Вывод (интерпретация)'), {
+    fireEvent.change(screen.getByLabelText('Вывод'), {
       target: { value: 'Состав вопросов объясняет сдвиг.' },
     })
-    fireEvent.change(screen.getByLabelText('Границы применимости и ограничения'), {
+    fireEvent.change(screen.getByLabelText('Границы применимости'), {
       target: { value: 'Снимок snap-1.' },
     })
 
@@ -209,21 +209,32 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
     expect(
       (screen.getByLabelText('Исследовательский вопрос') as HTMLInputElement).maxLength,
     ).toBe(500)
-    fireEvent.change(screen.getByLabelText('before ключ страты 1'), { target: { value: 'direct' } })
-    fireEvent.change(screen.getByLabelText('before подпись страты 1'), {
-      target: { value: 'Прямые вопросы' },
-    })
+    // Counts start empty, so numbers nobody typed can never be published
+    const publish = screen.getByRole('button', {
+      name: 'Опубликовать исследование',
+    }) as HTMLButtonElement
+    expect(publish.disabled).toBe(true)
+    const fill = (label: string, value: string) =>
+      fireEvent.change(screen.getByLabelText(label), { target: { value } })
+    fill('Что считаем', 'вопросы')
+    fill('До, группа 1: название', 'Прямые вопросы')
+    fill('До, группа 1: всего', '10')
+    fill('До, группа 1: неизвестно', '1')
+    fill('После, группа 1: название', 'Прямые вопросы')
+    expect(publish.disabled).toBe(true)
+    fill('После, группа 1: всего', '12')
+    fill('После, группа 1: подтверждено', '6')
 
     // Verify invalid stratum (confirmed + unresolved > eligible) blocks submit
-    fireEvent.change(screen.getByLabelText('before confirmed страты 1'), { target: { value: '12' } })
-    expect(screen.getByText(/сумма confirmed \+ unresolved превышает eligible/i)).toBeTruthy()
+    fill('До, группа 1: подтверждено', '12')
+    expect(screen.getByText(/подтверждённых и неизвестных вместе больше, чем «всего»/i)).toBeTruthy()
     expect(
       (screen.getByRole('button', { name: 'Опубликовать исследование' }) as HTMLButtonElement)
         .disabled,
     ).toBe(true)
 
     // Fix confirmed back to valid value and publish
-    fireEvent.change(screen.getByLabelText('before confirmed страты 1'), { target: { value: '7' } })
+    fill('До, группа 1: подтверждено', '7')
     fireEvent.click(screen.getByRole('button', { name: 'Опубликовать исследование' }))
 
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
@@ -238,11 +249,20 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
       unit: 'вопросы',
       before_strata: [
         {
-          stratum_key: 'direct',
+          stratum_key: 'Прямые вопросы',
           label: 'Прямые вопросы',
           eligible: 10,
           confirmed: 7,
           unresolved: 1,
+        },
+      ],
+      after_strata: [
+        {
+          stratum_key: 'Прямые вопросы',
+          label: 'Прямые вопросы',
+          eligible: 12,
+          confirmed: 6,
+          unresolved: 0,
         },
       ],
     })
@@ -251,8 +271,8 @@ describe('Slice 13: Comparison Composer, Enriched Challenge/Supersede, P0.2 Iden
 
     // Verify comparison builder state fully resets after success (next open starts clean)
     fireEvent.click(screen.getByLabelText(/Прикрепить количественное сравнение/i))
-    expect((screen.getByLabelText('before ключ страты 1') as HTMLInputElement).value).toBe('main')
-    expect((screen.getByLabelText('before подпись страты 1') as HTMLInputElement).value).toBe('')
+    expect((screen.getByLabelText('До, группа 1: название') as HTMLInputElement).value).toBe('')
+    expect((screen.getByLabelText('До, группа 1: всего') as HTMLInputElement).value).toBe('')
   })
 
   it('attaches contrary Evidence Basket items, keeps dependency ack opt-in, surgically removes only attached items, and reuses Step-1 EvidenceSet on Step-2 retry', async () => {

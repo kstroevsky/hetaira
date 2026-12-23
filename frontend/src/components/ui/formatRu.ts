@@ -19,6 +19,13 @@ export function countRu(n: number, one: string, few: string, many: string): stri
   return `${whole.format(n)} ${pluralRu(n, one, few, many)}`
 }
 
+/** «340 Б», «12,4 КБ», «3 МБ» */
+export function sizeRu(bytes: number): string {
+  const units = ['Б', 'КБ', 'МБ', 'ГБ']
+  const step = bytes > 0 ? Math.min(3, Math.floor(Math.log(bytes) / Math.log(1024))) : 0
+  return `${upToOne.format(bytes / 1024 ** step)}\u00a0${units[step]}`
+}
+
 /** 0..100 → «86,7 %» */
 export function pctRu(value: number | null | undefined): string {
   return missing(value) ? '—' : `${upToOne.format(value)}\u00a0%`

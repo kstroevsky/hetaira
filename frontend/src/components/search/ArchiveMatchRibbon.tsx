@@ -8,6 +8,7 @@ export function ArchiveMatchRibbon({
   messages,
   matches,
   tall = false,
+  label = 'Найденные реплики',
   onOpen,
 }: {
   messages: MessageItem[]
@@ -15,19 +16,21 @@ export function ArchiveMatchRibbon({
   matches: Map<string, number>
   /** Other messages stand almost as high: for matches that have no degree. */
   tall?: boolean
-  onOpen: (messageId: string) => void
+  label?: string
+  /** Left out in a preview: the bars are then only a picture. */
+  onOpen?: (messageId: string) => void
 }) {
   const talks = archiveTalks(messages)
   const marks = useRovingMarks(
     messages.filter((message) => matches.has(message.id)).map((message) => message.id),
-    onOpen,
+    onOpen ?? (() => {}),
   )
   return (
     <div className="lg-scroll">
       <div
         className={tall ? 'lg-talks sr-ribbon tall' : 'lg-talks sr-ribbon'}
-        role="group"
-        aria-label={`Найденные реплики на ленте архива: ${matches.size} из ${messages.length}`}
+        role={onOpen ? 'group' : 'img'}
+        aria-label={`${label} на ленте архива: ${matches.size} из ${messages.length}`}
         style={{
           gridTemplateColumns: talks
             .map(
@@ -51,6 +54,10 @@ export function ArchiveMatchRibbon({
                 return height === undefined ? (
                   <span key={message.id} aria-hidden="true">
                     <i className={message.text ? '' : 'empty'} />
+                  </span>
+                ) : !onOpen ? (
+                  <span key={message.id} className="guess" title={name}>
+                    <i style={{ height: `${height}%` }} />
                   </span>
                 ) : (
                   <button

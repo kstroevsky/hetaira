@@ -1213,6 +1213,8 @@ function AppWorkspace() {
   }
 
   const messages = workspaceQuery.data.messages
+  const wholeSnapshot =
+    messages.length === workspaceQuery.data.overview.message_count ? messages : undefined
   // Results take the whole page until one of them is opened.
   const searchFills = searchActive && !activeSourceLink && !selectedRevisionId
   const scopedMicroscopeBlocked = Boolean(
@@ -1616,6 +1618,16 @@ function AppWorkspace() {
     )
   }
 
+  const openSearchForEvidence = () => {
+    setComposerOpen(false)
+    setThreadComposerOpen(false)
+    setActiveNav('Корпусы')
+    setSearchActive(true)
+    setSearchByMeaning(false)
+    // The closed window first returns focus to the button that opened it.
+    requestAnimationFrame(() => document.getElementById('archive-search-input')?.focus())
+  }
+
   const shell = (
     <div className="app-shell">
       <Sidebar
@@ -1686,6 +1698,7 @@ function AppWorkspace() {
               : null
           }
           onSelectSnapshot={handleSelectScopeSnapshot}
+          messages={wholeSnapshot}
         />
         <div className="scope-strip-stack">
           {!corpus.is_validated_language ? (
@@ -2164,11 +2177,7 @@ function AppWorkspace() {
                   activeWorkspaceSnapshotId={activeSnapshotId}
                   facets={facetsQuery.data}
                   facetsLoading={facetsQuery.isLoading}
-                  messages={
-                    messages.length === workspaceQuery.data.overview.message_count
-                      ? messages
-                      : undefined
-                  }
+                  messages={wholeSnapshot}
                   committedQuery={committedQuery}
                   filtersOpen={filtersOpen}
                   filters={filters}
@@ -2484,6 +2493,8 @@ function AppWorkspace() {
           if (activeCorpusRef.current !== corpus.id) return
           setComposerOpen(false)
         }}
+        messages={wholeSnapshot}
+        onFindEvidence={openSearchForEvidence}
         onCreatedInvestigation={(saved, targetView, subjectId, createdLens) => {
           if (activeCorpusRef.current !== corpus.id) return
           if (saved) {
@@ -2509,6 +2520,8 @@ function AppWorkspace() {
           if (activeCorpusRef.current !== corpus.id) return
           setThreadComposerOpen(false)
         }}
+        messages={wholeSnapshot}
+        onFindEvidence={openSearchForEvidence}
         onCreatedThread={(created) => {
           if (activeCorpusRef.current !== corpus.id) return
           setOriginScope(null)

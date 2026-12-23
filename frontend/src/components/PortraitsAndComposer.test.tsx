@@ -1145,13 +1145,13 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
     fireEvent.change(screen.getByLabelText('Раздел размещения'), {
       target: { value: 'participant' },
     })
-    fireEvent.change(screen.getByLabelText('Вывод (интерпретация)'), {
+    fireEvent.change(screen.getByLabelText('Вывод'), {
       target: { value: 'Анна задаёт больше уточняющих вопросов Борису, но есть исключения.' },
     })
-    fireEvent.change(screen.getByLabelText('Границы применимости и ограничения'), {
+    fireEvent.change(screen.getByLabelText('Границы применимости'), {
       target: { value: 'Только снимок января 2025, n=18.' },
     })
-    fireEvent.change(screen.getByLabelText('Сильнейшее альтернативное объяснение'), {
+    fireEvent.change(screen.getByLabelText('Сильнейшее другое объяснение'), {
       target: { value: 'Различие вызвано темой, а не собеседником.' },
     })
 
@@ -1445,10 +1445,10 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
     fireEvent.change(screen.getByLabelText('Раздел размещения'), {
       target: { value: 'pair' },
     })
-    fireEvent.change(screen.getByLabelText('Вывод (интерпретация)'), {
+    fireEvent.change(screen.getByLabelText('Вывод'), {
       target: { value: 'Сочетают несогласие с подробными уточнениями.' },
     })
-    fireEvent.change(screen.getByLabelText('Границы применимости и ограничения'), {
+    fireEvent.change(screen.getByLabelText('Границы применимости'), {
       target: { value: 'Снимок 1.' },
     })
 
@@ -1519,7 +1519,7 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
 
     expect(screen.getByText('снимок snap-111')).toBeVisible()
     expect(screen.getByText('снимок snap-222')).toBeVisible()
-    fireEvent.click(screen.getByLabelText('Удалить доказательство m-same (snap-111)'))
+    fireEvent.click(screen.getByLabelText('Убрать реплику m-same, снимок snap-111'))
     expect(onRemoveItem).toHaveBeenCalledWith('snap-1111', 'm-same', 'r-same')
   })
 
