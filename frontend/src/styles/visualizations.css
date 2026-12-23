@@ -1208,10 +1208,6 @@
   padding: 6px 8px 18px;
 }
 
-.investigations-sidebar-col {
-  overflow-y: auto;
-}
-
 /* Smooth horizontal scroll on narrow/tablet screens for SessionReplyRibbon */
 .hx-rib-scroll {
   overflow-x: auto;

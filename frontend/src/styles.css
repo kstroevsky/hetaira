@@ -870,17 +870,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   padding: 0 1px;
   border-radius: 2px;
 }
-.revision-chip {
-  font-size: 13px;
-  padding: 1px 5px;
-  border-radius: 3px;
-  margin-left: 5px;
-}
-.revision-chip {
-  background: var(--slate-100);
-  color: var(--slate-500);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
 
 .link-inline {
   margin-left: auto;
@@ -922,168 +911,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   padding: 0;
   background: transparent;
 }
-.investigations-page {
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  background: var(--surface-bg);
-  display: grid;
-  grid-template-columns: 280px minmax(0, 1fr);
-  gap: 20px;
-  padding: 20px 24px 36px;
-  align-items: start;
-}
-.investigations-sidebar-col {
-  position: sticky;
-  top: 0;
-  max-height: calc(100vh - 156px);
-  overflow: hidden;
-  border: 1px solid var(--slate-200);
-  border-radius: 10px;
-  background: var(--surface);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-  padding: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.investigations-main-col {
-  display: grid;
-  gap: 16px;
-  min-width: 0;
-}
-.section-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.section-title-row h2 {
-  margin: 0;
-  font-size: 15px;
-}
-.saved-inv-list {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding-right: 2px;
-}
-.saved-inv-item {
-  width: 100%;
-  text-align: left;
-  border: 1px solid var(--slate-200);
-  border-radius: 7px;
-  background: var(--surface);
-  padding: 8px 10px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  color: var(--ink);
-  font-size: 13px;
-  flex-shrink: 0;
-  transition: background 120ms ease, border-color 120ms ease;
-}
-.saved-inv-item:hover {
-  background: var(--slate-50);
-  border-color: var(--slate-300);
-}
-.saved-inv-item {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-}
-.saved-inv-item.active {
-  border-color: var(--navy-800);
-  background: var(--pro-w);
-  font-weight: 500;
-}
-.empty-workspace-card {
-  border: 1px solid var(--slate-200);
-  border-radius: 12px;
-  background: var(--surface);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-  padding: 32px 28px;
-  max-width: 680px;
-  display: grid;
-  gap: 12px;
-  justify-items: start;
-}
-.empty-workspace-icon {
-  width: 44px;
-  height: 44px;
-  border-radius: 10px;
-  background: var(--pro-w);
-  color: var(--navy-800);
-  display: grid;
-  place-items: center;
-}
-.empty-workspace-card h3 {
-  margin: 0;
-  font-size: 18px;
-  color: var(--ink);
-}
-.empty-workspace-card p {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 1.55;
-  color: var(--slate-600);
-}
-.empty-workspace-steps {
-  margin: 2px 0 6px;
-  padding-left: 20px;
-  display: grid;
-  gap: 6px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--slate-700);
-}
-.shared-section-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.shared-section-header h2 {
-  margin: 2px 0 0;
-  font-size: 18px;
-}
-.shared-claim-badges {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: 13px;
-}
-.claim-status-pill {
-  border-radius: 4px;
-  padding: 2px 8px;
-  font-size: 13px;
-  font-weight: 600;
-  background: var(--slate-100);
-  color: var(--slate-700);
-}
-.claim-status-pill.status-accepted { background: var(--ok-w); color: var(--ok); }
-.claim-status-pill.status-narrowed { background: var(--pro-w); color: var(--pro); }
-.claim-status-pill.status-pending_review { background: var(--warn-w); color: var(--warn); }
-.claim-status-pill.status-insufficient_evidence { background: var(--err-w); color: var(--err); }
-.placement-jump-btn {
-  border: 1px solid var(--slate-300);
-  border-radius: 4px;
-  background: var(--slate-100);
-  color: var(--ink);
-  font-size: 13px;
-  padding: 2px 7px;
-  cursor: pointer;
-}
-.shared-claim-meta {
-  margin: 0;
-  font-size: 13px;
-  color: var(--slate-700);
-}
 .evidence-column {
   display: grid;
   gap: 8px;
@@ -1120,10 +947,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   font-size: 13px;
   color: var(--slate-500);
 }
-.saved-inv-detail {
-  display: grid;
-  gap: 12px;
-}
 .sidebar-section-label {
   padding: 12px 10px 4px;
   font-size: 13px;
@@ -1133,58 +956,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   color: var(--ink-3);
   border-top: 1px solid rgba(255, 255, 255, 0.1);
   margin-top: 8px;
-}
-.atlas-card {
-  border: 1px solid var(--slate-200);
-  border-radius: 6px;
-  background: var(--surface);
-  padding: 14px;
-  display: grid;
-  gap: 10px;
-  align-content: start;
-}
-.atlas-card h3 {
-  margin: 0;
-  font-size: 14px;
-  color: var(--ink);
-}
-.atlas-episodes-list {
-  display: grid;
-  gap: 8px;
-}
-.atlas-episode-row {
-  border: 1px solid var(--slate-200);
-  border-radius: 5px;
-  background: var(--slate-100);
-  padding: 9px 11px;
-  display: grid;
-  gap: 6px;
-}
-.atlas-episode-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-}
-.atlas-episode-excerpt {
-  margin: 0;
-  font-size: 13px;
-  color: var(--ink);
-  line-height: 1.4;
-}
-.atlas-episode-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.branch-unresolved {
-  border-color: var(--warn-l);
-  color: var(--warn);
-}
-.refresh-diff-panel {
-  border-left: 3px solid var(--navy-800);
 }
 .evidence-jump-btn {
   display: inline-flex;
@@ -1202,35 +973,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   opacity: 0.55;
   cursor: not-allowed;
 }
-.claim-status-pill.status-provisional,
-.claim-status-pill.status-snapshot_expanded,
-.claim-status-pill.status-invalidated_pending_review {
-  background: var(--warn-w);
-  color: var(--warn);
-}
-.claim-status-pill.status-strengthened {
-  background: var(--ok-w);
-  color: var(--ok);
-}
-.claim-status-pill.status-weakened,
-.claim-status-pill.status-rejected {
-  background: var(--err-w);
-  color: var(--err);
-}
-.claim-status-pill.status-superseded,
-.claim-status-pill.status-unchanged {
-  background: var(--slate-200);
-  color: var(--slate-700);
-}
 @media (max-width: 900px) {
-  .investigations-page {
-    grid-template-columns: 1fr;
-    padding: 14px 14px 28px;
-  }
-  .investigations-sidebar-col {
-    position: static;
-    max-height: 360px;
-  }
   .overview-with-findings {
     padding: 14px 14px 28px;
   }
@@ -1929,22 +1672,10 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   }
 }
 @media (max-width: 900px) {
-  .investigations-page {
-    grid-template-columns: minmax(0, 1fr);
-    padding: 14px 14px 28px;
-  }
-  .investigations-sidebar-col {
-    position: static;
-    max-height: 360px;
-  }
   .overview-with-findings {
     padding: 14px 14px 28px;
   }
   .slice-compare-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-}
-.composer-launch-btn {
-  width: 100%;
-  justify-content: center;
 }
