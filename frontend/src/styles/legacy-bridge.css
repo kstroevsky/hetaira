@@ -39,7 +39,6 @@
 .microscope-pane,
 .evidence-pane,
 .message-timeline,
-.archive-search-pane,
 .source-context-reader,
 .empty-workspace-card {
   background: var(--surface) !important;
@@ -92,7 +91,6 @@
 .source-text p,
 .timeline-text,
 .message-body p,
-.search-hit-text,
 .source-turn-text,
 .unresolved-sample-body > span:last-child,
 .shared-evidence-excerpt,
@@ -116,15 +114,13 @@ textarea::placeholder {
 }
 
 /* Primary & Secondary Buttons harmonized to Observatory Teal */
-.primary-btn,
-.primary-small {
+.primary-btn {
   background: var(--accent) !important;
   border-color: var(--accent) !important;
   color: var(--on) !important;
 }
 
-.primary-btn:hover:not(:disabled),
-.primary-small:hover:not(:disabled) {
+.primary-btn:hover:not(:disabled) {
   background: var(--accent-2) !important;
   border-color: var(--accent-2) !important;
 }
@@ -222,9 +218,6 @@ dialog.composer-dialog,
 :root[data-theme='dark'] .saved-inv-item,
 :root[data-theme='dark'] .atlas-episode-row,
 :root[data-theme='dark'] .lead-card,
-:root[data-theme='dark'] .search-filters-bar,
-:root[data-theme='dark'] .semantic-search-bar,
-:root[data-theme='dark'] .semantic-hit-card,
 :root[data-theme='dark'] .thread-suggestion-item,
 :root[data-theme='dark'] .unresolved-sample-item,
 :root[data-theme='dark'] .message-row.selected,
