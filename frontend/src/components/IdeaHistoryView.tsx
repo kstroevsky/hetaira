@@ -330,7 +330,7 @@ export function IdeaHistoryView({
           onClick={() => setSuggestionsOpen((prev) => !prev)}
         >
           <b>Предложенные ветки</b>
-          <small>Найдены на этом компьютере, на проверку</small>
+          <small>Найдены на компьютере, где запущена Hetaira, на проверку</small>
         </button>
       </div>
 

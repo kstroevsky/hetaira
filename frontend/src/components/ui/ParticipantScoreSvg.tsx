@@ -4,6 +4,7 @@ import { useMemo } from 'react'
 import { fetchConversationGraph } from '../../api/client'
 import type { MessageItem } from '../../api/types'
 import { pluralRu } from './pluralRu'
+import { MarkHint } from './MarkHint'
 import { QuoteStrip } from './QuoteStrip'
 import { pctRangeRu, pctRu } from './formatRu'
 import { useRovingMarks } from './useRovingMarks'
@@ -552,11 +553,7 @@ export function ParticipantScoreSvg({
         <span>
           <i className="hx-mk hx-mk-round hx-mk-mute" /> Чужой разговор
         </span>
-        <span className="hx-key-hint">
-          {onOpenMessage
-            ? 'Наведите на точку, чтобы прочитать реплику; нажмите, чтобы открыть'
-            : 'Наведите на точку, чтобы прочитать реплику'}
-        </span>
+        <MarkHint on="на точку" what="реплику" opens={Boolean(onOpenMessage)} />
       </div>
     </section>
   )

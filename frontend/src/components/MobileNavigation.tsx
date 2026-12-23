@@ -73,7 +73,7 @@ export function MobileNavigation({
           size="sm"
           onClose={() => setMenuOpen(false)}
           why={
-            <span className="privacy-state" title="Обработка только на этом компьютере">
+            <span className="privacy-state" title="Обработка только на компьютере, где запущена Hetaira">
               <Lock aria-hidden="true" size={14} />
               LOCAL ONLY
             </span>

@@ -56,12 +56,12 @@ export function WorkspaceRecovery({
     : hasNone
       ? [
           'Архивов пока нет',
-          'Создайте архив, а потом загрузите в него выгрузку чата. Всё остаётся на этом компьютере.',
+          'Создайте архив, а потом загрузите в него выгрузку чата. Всё остаётся на компьютере, где запущена Hetaira.',
         ]
       : isMissing
         ? [
             'Этого архива больше нет',
-            'Ссылка ведёт на архив, которого нет на этом компьютере. Возможно, его удалили.',
+            'Ссылка ведёт на архив, которого нет на компьютере, где запущена Hetaira. Возможно, его удалили.',
           ]
         : isEmpty
           ? [
@@ -113,7 +113,7 @@ export function WorkspaceRecovery({
         ) : null}
         {others.length ? (
           <section aria-labelledby="ws-recovery-others">
-            <h2 id="ws-recovery-others">{corpus ? 'Другие архивы' : 'Архивы на этом компьютере'}</h2>
+            <h2 id="ws-recovery-others">{corpus ? 'Другие архивы' : 'Архивы на компьютере, где запущена Hetaira'}</h2>
             <div className="vw-picks">
               {list.shown.map((item) => (
                 <button key={item.id} type="button" onClick={() => onOpenCorpus(item.id)}>

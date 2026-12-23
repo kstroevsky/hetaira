@@ -23,21 +23,21 @@ type ImportDialogProps = {
 const TAR_ENDINGS = '.tar,.tgz,.tar.gz,.tar.bz2,.tar.xz'
 const PACK_COMMAND = 'tar -czf export.tgz ChatExport/'
 
-const SINGLE_FORMATS: Record<ImportPlatform, { label: string; accept: string; drop: string }> = {
+const SINGLE_FORMATS: Record<ImportPlatform, { label: string; accept: string; file: string }> = {
   telegram: {
     label: 'Telegram JSON',
     accept: '.json,application/json',
-    drop: 'Перетащите result.json',
+    file: 'result.json',
   },
   telegram_html: {
     label: 'Telegram HTML (TAR-архив)',
     accept: TAR_ENDINGS,
-    drop: 'Перетащите архив .tar или .tgz',
+    file: 'архив .tar или .tgz',
   },
   whatsapp: {
     label: 'WhatsApp TXT',
     accept: '.txt,text/plain',
-    drop: 'Перетащите файл .txt',
+    file: 'файл .txt',
   },
 }
 
@@ -441,7 +441,12 @@ export function ImportDialog({
             </div>
           ) : (
             <FileDrop
-              title={SINGLE_FORMATS[platform].drop}
+              title={
+                <>
+                  <span className="hx-hint-mouse">{`Перетащите ${SINGLE_FORMATS[platform].file}`}</span>
+                  <span className="hx-hint-touch">{`Выберите ${SINGLE_FORMATS[platform].file}`}</span>
+                </>
+              }
               button="Выбрать файл"
               accept={SINGLE_FORMATS[platform].accept}
               disabled={busy}

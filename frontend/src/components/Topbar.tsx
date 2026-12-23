@@ -301,7 +301,7 @@ export function Topbar({
         ) : null}
       </button>
 
-      <div className="privacy-state" title="Обработка только на этом компьютере">
+      <div className="privacy-state" title="Обработка только на компьютере, где запущена Hetaira">
         <Lock aria-hidden="true" size={14} />
         <span>LOCAL ONLY</span>
       </div>

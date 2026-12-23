@@ -73,6 +73,11 @@ describe('ImportDialog', () => {
     render(<ImportDialog open onClose={vi.fn()} onSubmit={vi.fn()} />)
     const submit = screen.getByRole('button', { name: 'Импортировать' })
     expect(screen.getByText('Выберите файл, чтобы продолжить.')).toBeInTheDocument()
+    expect(screen.getByText('Перетащите result.json')).toHaveClass('hx-hint-mouse')
+    expect(screen.getByText('Выберите result.json')).toHaveClass('hx-hint-touch')
+    expect(
+      screen.getByText(/Файл попадёт только на компьютер, где запущена Hetaira\./),
+    ).toBeInTheDocument()
     const drop = (name: string) =>
       fireEvent.drop(screen.getByText('Перетащите result.json'), {
         dataTransfer: { files: [new File(['{}'], name)] },

@@ -9,6 +9,7 @@ import type {
   RelationshipParticipantBadge,
 } from '../../api/types'
 import type { SourceDeepLink } from '../../sourceLinkState'
+import { MarkHint } from './MarkHint'
 import { QuoteStrip } from './QuoteStrip'
 import { latencyRu, shareRu } from './formatRu'
 import { useElementWidth } from './useElementWidth'
@@ -680,7 +681,7 @@ export function ChronologicalLadderSvg({
               : 'Метки нет'}
           </span>
         ) : null}
-        <span className="hx-key-hint">Наведите на строку, чтобы прочитать ответ</span>
+        <MarkHint on="на строку" what="ответ" />
       </div>
       {ladder.available > LADDER_LIMIT ? (
         <p className="ov-note">

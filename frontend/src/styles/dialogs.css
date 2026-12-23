@@ -310,7 +310,7 @@
 .dl-drop b {
   font-weight: 600;
 }
-.dl-drop span {
+.dl-drop > span {
   color: var(--ink-3);
   font-size: 14px;
 }

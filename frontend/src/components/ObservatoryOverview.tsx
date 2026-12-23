@@ -123,7 +123,7 @@ export function ObservatoryOverview({
           <h3>Измерения ещё не рассчитаны</h3>
           <p>
             Расчёт покажет активность по месяцам, распределение объёма, темы, сообщества и роли.
-            Всё считается на этом компьютере.
+            Всё считается на компьютере, где запущена Hetaira.
           </p>
           <AnalysisPreflight corpusId={corpusId} runType="observatory-overview" />
           <button

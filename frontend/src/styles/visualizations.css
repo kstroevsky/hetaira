@@ -1476,6 +1476,21 @@
   gap: 6px;
 }
 
+/* Wording for the main pointer of the device: a finger cannot point at a mark or drag a file */
+.hx-hint-touch {
+  display: none;
+}
+
+@media (hover: none) {
+  .hx-hint-mouse {
+    display: none;
+  }
+
+  .hx-hint-touch {
+    display: inline;
+  }
+}
+
 .hx-flow-canvas-wrap {
   display: grid;
   gap: 8px;

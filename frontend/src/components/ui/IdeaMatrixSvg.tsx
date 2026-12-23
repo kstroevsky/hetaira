@@ -5,6 +5,7 @@ import type { SourceDeepLink } from '../../sourceLinkState'
 import { IdeaGlyph } from './IdeaGlyph'
 import { branchLabel, TRANSITION_META } from './ideaTransitions'
 import { pluralRu } from './pluralRu'
+import { MarkHint } from './MarkHint'
 import { QuoteStrip } from './QuoteStrip'
 import { useRovingMarks } from './useRovingMarks'
 
@@ -460,7 +461,7 @@ export function IdeaMatrixSvg({
           </span>
         ) : null}
         <span>Знаки объяснены ниже, в порядке появления</span>
-        <span className="hx-key-hint">Наведите на знак, чтобы прочитать реплику; нажмите, чтобы открыть</span>
+        <MarkHint on="на знак" what="реплику" />
       </div>
     </section>
   )

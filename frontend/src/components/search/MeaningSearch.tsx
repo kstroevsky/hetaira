@@ -114,7 +114,8 @@ export function MeaningSearch({
         <p className="sr-local">
           <Lock aria-hidden="true" size={15} />
           <span>
-            <b>LOCAL ONLY.</b> Запрос и реплики остаются на этом компьютере, внешних API нет.
+            <b>LOCAL ONLY.</b> Запрос и реплики остаются на компьютере, где запущена Hetaira, внешних
+            API нет.
           </span>
         </p>
         {participantName ? (

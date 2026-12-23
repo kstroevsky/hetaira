@@ -1,10 +1,10 @@
 import { Upload } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 
 /** Drop zone with a real file input inside its button. */
 export function FileDrop({
   title,
-  hint = 'или',
+  hint,
   button,
   accept,
   multiple = false,
@@ -12,7 +12,8 @@ export function FileDrop({
   disabled,
   onFiles,
 }: {
-  title: string
+  title: ReactNode
+  /** Without it, «или» joins dropping and the button where files can be dragged. */
   hint?: string
   button: string
   /** Comma-separated extensions; a dropped file is checked against them as well. */
@@ -47,7 +48,7 @@ export function FileDrop({
     >
       {compact ? null : <Upload aria-hidden="true" size={26} strokeWidth={1.5} />}
       <b>{title}</b>
-      <span>{hint}</span>
+      {hint ? <span>{hint}</span> : <span className="hx-hint-mouse">или</span>}
       <label className="vw-btn sm">
         {button}
         <input

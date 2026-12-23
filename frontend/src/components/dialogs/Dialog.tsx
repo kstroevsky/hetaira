@@ -217,7 +217,9 @@ export function LocalOnlyNote() {
       <Lock aria-hidden="true" size={20} />
       <div>
         <b>LOCAL ONLY</b>
-        Файл не покинет компьютер. Внешний API для нового корпуса отключён.
+        {/* Hetaira may be open on another device, so the note names where the file goes. */}
+        Файл попадёт только на компьютер, где запущена Hetaira. Внешний API для нового корпуса
+        отключён.
       </div>
     </div>
   )

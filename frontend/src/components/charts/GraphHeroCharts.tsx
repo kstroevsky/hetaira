@@ -5,6 +5,7 @@ import { fetchGroupPortrait } from '../../api/client'
 import type { ConversationGraphMessage, GroupPortraitResponse } from '../../api/types'
 import type { SourceDeepLink } from '../../sourceLinkState'
 import { countRu } from '../ui/formatRu'
+import { MarkHint } from '../ui/MarkHint'
 import { QuoteStrip } from '../ui/QuoteStrip'
 import { useRovingMarks } from '../ui/useRovingMarks'
 import { LargeArchiveFlowChart } from './LargeArchiveFlowChart'
@@ -446,9 +447,7 @@ export function GraphHeroCharts({
             <span>
               <i className="hx-mk hx-mk-dashline" /> Автор одной из реплик неизвестен
             </span>
-            <span className="hx-key-hint">
-              Наведите на точку, чтобы прочитать реплику, нажмите, чтобы открыть
-            </span>
+            <MarkHint on="на точку" what="реплику" />
             {scoreModel.truncated ? (
               <span className="hx-key-hint">
                 Здесь первые 160 реплик. Все реплики — на вкладке «Лента по дням».
