@@ -1,3 +1,5 @@
+import '../styles/guide.css'
+
 import { useQuery } from '@tanstack/react-query'
 import { HelpCircle } from 'lucide-react'
 
