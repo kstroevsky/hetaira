@@ -45,6 +45,15 @@ from .models import (
     new_id,
     now_utc,
 )
+from .read_cache import (
+    READ_MODEL_RESPONSE_CACHE,
+    build_strong_etag,
+    corpus_claims_epoch,
+    db_cache_identity,
+    has_uncommitted_writes,
+    snapshot_base_epoch,
+    snapshot_discourse_epoch,
+)
 from .workspace import sender_display_name
 
 VALID_DEBATE_CATEGORIES = frozenset(
@@ -1377,7 +1386,42 @@ class AtlasService:
         snapshot_id: str | None = None,
         limit: int = 50,
     ) -> dict[str, Any]:
+        payload, _etag = self.list_pairs_with_etag(
+            corpus_id,
+            snapshot_id=snapshot_id,
+            limit=limit,
+        )
+        return payload
+
+    def list_pairs_with_etag(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        limit: int = 50,
+    ) -> tuple[dict[str, Any], str]:
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
+        clamped_limit = max(1, min(limit, 200))
+        bypass = has_uncommitted_writes(self.session)
+        base_epoch = snapshot_base_epoch(self.session, corpus_id, snapshot)
+        claims_epoch = corpus_claims_epoch(self.session, corpus_id)
+        etag_parts = (corpus_id, snapshot.id, base_epoch, claims_epoch, clamped_limit)
+        etag = build_strong_etag("relationship-pairs-v1", *etag_parts)
+        cache_key = ("relationship-pairs-v1", db_cache_identity(self.session), etag_parts)
+        payload = READ_MODEL_RESPONSE_CACHE.get_or_compute(
+            cache_key,
+            lambda: self._compute_list_pairs(corpus_id, snapshot, limit=clamped_limit),
+            bypass=bypass,
+        )
+        return payload, etag
+
+    def _compute_list_pairs(
+        self,
+        corpus_id: str,
+        snapshot: CorpusSnapshot,
+        *,
+        limit: int,
+    ) -> dict[str, Any]:
         part_rows = self.session.execute(
             select(Participant.id, Participant.display_name)
             .where(Participant.corpus_id == corpus_id)
@@ -1623,6 +1667,26 @@ class AtlasService:
         topic_thread_key: str | None = None,
         lens: str | None = None,
     ) -> dict[str, Any]:
+        payload, _etag = self.get_pair_atlas_with_etag(
+            corpus_id,
+            participant_a_id,
+            participant_b_id,
+            snapshot_id=snapshot_id,
+            topic_thread_key=topic_thread_key,
+            lens=lens,
+        )
+        return payload
+
+    def get_pair_atlas_with_etag(
+        self,
+        corpus_id: str,
+        participant_a_id: str,
+        participant_b_id: str,
+        *,
+        snapshot_id: str | None = None,
+        topic_thread_key: str | None = None,
+        lens: str | None = None,
+    ) -> tuple[dict[str, Any], str]:
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
         if lens is not None and lens not in VALID_LENSES:
             raise InvestigationValidationError(f"Unsupported lens '{lens}'.")
@@ -1630,7 +1694,53 @@ class AtlasService:
         a_id, b_id = pkey.split(":")
         pa = self._require_participant(corpus_id, a_id)
         pb = self._require_participant(corpus_id, b_id)
+        clean_topic = topic_thread_key.strip() if topic_thread_key else None
+        bypass = has_uncommitted_writes(self.session)
+        base_epoch = snapshot_base_epoch(self.session, corpus_id, snapshot)
+        disc_epoch = snapshot_discourse_epoch(self.session, snapshot.id)
+        claims_epoch = corpus_claims_epoch(self.session, corpus_id)
+        etag_parts = (
+            corpus_id,
+            snapshot.id,
+            pkey,
+            base_epoch,
+            disc_epoch,
+            claims_epoch,
+            clean_topic or "",
+            lens or "",
+        )
+        etag = build_strong_etag("relationship-pair-atlas-v1", *etag_parts)
+        cache_key = ("relationship-pair-atlas-v1", db_cache_identity(self.session), etag_parts)
+        payload = READ_MODEL_RESPONSE_CACHE.get_or_compute(
+            cache_key,
+            lambda: self._compute_pair_atlas(
+                corpus_id,
+                snapshot,
+                pkey=pkey,
+                a_id=a_id,
+                b_id=b_id,
+                pa=pa,
+                pb=pb,
+                topic_thread_key=clean_topic,
+                lens=lens,
+            ),
+            bypass=bypass,
+        )
+        return payload, etag
 
+    def _compute_pair_atlas(
+        self,
+        corpus_id: str,
+        snapshot: CorpusSnapshot,
+        *,
+        pkey: str,
+        a_id: str,
+        b_id: str,
+        pa: Participant,
+        pb: Participant,
+        topic_thread_key: str | None,
+        lens: str | None,
+    ) -> dict[str, Any]:
         # Lightweight metadata scan (no raw_metadata, no full-snapshot text hydration!)
         full_meta, part_by_id = self._snapshot_turn_meta(corpus_id, snapshot.id)
         full_edges = self._snapshot_explicit_replies_meta(snapshot.id, full_meta)

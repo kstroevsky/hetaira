@@ -53,6 +53,17 @@ from .models import (
     ResponseRelation,
     SnapshotMessageRevision,
 )
+from .read_cache import (
+    READ_MODEL_RESPONSE_CACHE,
+    SNAPSHOT_CONTEXT_CACHE,
+    SNAPSHOT_DISCOURSE_CACHE,
+    build_strong_etag,
+    corpus_claims_epoch,
+    db_cache_identity,
+    has_uncommitted_writes,
+    snapshot_base_epoch,
+    snapshot_discourse_epoch,
+)
 
 VALID_COMPARE_DIMENSIONS = frozenset({"period", "partner", "topic", "purpose"})
 SPARSE_SLICE_THRESHOLD = 5
@@ -177,6 +188,22 @@ class _LightPart:
     display_name: str
 
 
+@dataclass(frozen=True, slots=True)
+class _LightThread:
+    id: str
+    thread_key: str
+    title: str
+    version: int
+    debate_category: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _LightDiscourse:
+    source_message_id: str
+    target_message_id: str
+    relation_type: str
+
+
 def _light_sender_name(msg: _LightMsg, part: _LightPart | None) -> str:
     if part is not None:
         return part.display_name
@@ -261,17 +288,14 @@ class PortraitService:
             )
         return participant
 
-    def _load_snapshot_context(
+    def _load_base_snapshot_context(
         self,
         corpus_id: str,
         snapshot: CorpusSnapshot,
         *,
         censor_window_hours: float,
-        include_discourse: bool = True,
     ) -> dict[str, Any]:
-        """Load snapshot-scoped messages, conversations, participants, replies, and threads
-        using lightweight scalar column tuples (avoiding full ORM & raw_metadata hydration).
-        """
+        """Load session-independent snapshot messages, replies, outcomes, and threads."""
         part_rows = self.session.execute(
             select(Participant.id, Participant.display_name)
             .where(Participant.corpus_id == corpus_id)
@@ -429,102 +453,54 @@ class PortraitService:
             else:
                 reply_outcome_by_msg[msg_id] = ("negative", None)
 
-        # Latest continuing threads on this exact snapshot (key -> (thread, member_msg_ids))
-        all_threads = list(
-            self.session.scalars(
-                select(ContinuingThread)
-                .where(
-                    ContinuingThread.corpus_id == corpus_id,
-                    ContinuingThread.snapshot_id == snapshot.id,
-                )
-                .order_by(ContinuingThread.thread_key.asc(), desc(ContinuingThread.version))
+        # Latest continuing threads on this exact snapshot (stored as pure frozen dataclasses)
+        all_thread_rows = self.session.execute(
+            select(
+                ContinuingThread.id,
+                ContinuingThread.thread_key,
+                ContinuingThread.title,
+                ContinuingThread.version,
+                ContinuingThread.debate_category,
             )
-        )
-        latest_threads_by_key: dict[str, ContinuingThread] = {}
-        for thread in all_threads:
-            latest_threads_by_key.setdefault(thread.thread_key, thread)
+            .where(
+                ContinuingThread.corpus_id == corpus_id,
+                ContinuingThread.snapshot_id == snapshot.id,
+            )
+            .order_by(ContinuingThread.thread_key.asc(), desc(ContinuingThread.version))
+        ).all()
+        latest_threads_by_key: dict[str, _LightThread] = {}
+        for tid, tkey, title, version, debate_category in all_thread_rows:
+            if tkey not in latest_threads_by_key:
+                latest_threads_by_key[tkey] = _LightThread(
+                    id=tid,
+                    thread_key=tkey,
+                    title=title,
+                    version=version,
+                    debate_category=debate_category,
+                )
 
         thread_members_by_key: dict[str, set[str]] = {}
         msg_threads: dict[str, set[str]] = defaultdict(set)
         if latest_threads_by_key:
             thread_id_to_key = {t.id: key for key, t in latest_threads_by_key.items()}
-            memberships = list(
-                self.session.scalars(
-                    select(ContinuingThreadMembership).where(
-                        ContinuingThreadMembership.thread_id.in_(list(thread_id_to_key.keys()))
-                    )
+            membership_rows = self.session.execute(
+                select(
+                    ContinuingThreadMembership.thread_id,
+                    ContinuingThreadMembership.message_id,
+                    ContinuingThreadMembership.revision_id,
+                ).where(
+                    ContinuingThreadMembership.thread_id.in_(list(thread_id_to_key.keys()))
                 )
-            )
-            for mem in memberships:
-                if mem.message_id not in msg_map:
+            ).all()
+            for mem_tid, mem_mid, mem_rid in membership_rows:
+                if mem_mid not in msg_map:
                     continue
-                _, rev, _ = msg_map[mem.message_id]
-                if rev.id != mem.revision_id:
+                _, rev, _ = msg_map[mem_mid]
+                if rev.id != mem_rid:
                     continue
-                tkey = thread_id_to_key[mem.thread_id]
-                thread_members_by_key.setdefault(tkey, set()).add(mem.message_id)
-                msg_threads[mem.message_id].add(tkey)
-
-        # Latest completed ConversationGraph DiscourseRelation rows (for expressed alignment only).
-        # Skip entirely for endpoints (like group-portrait) that do not consume discourse_rows.
-        latest_cg_run_id: str | None = None
-        discourse_rows: list[DiscourseRelation] = []
-        if include_discourse:
-            latest_cg_run_id = self.session.scalar(
-                select(AnalysisRun.id)
-                .where(
-                    AnalysisRun.snapshot_id == snapshot.id,
-                    AnalysisRun.run_type == "conversation-graph",
-                    AnalysisRun.status == "completed",
-                )
-                .order_by(desc(AnalysisRun.created_at), desc(AnalysisRun.id))
-                .limit(1)
-            )
-            if latest_cg_run_id is None:
-                latest_cg_run_id = self.session.scalar(
-                    select(AnalysisRun.id)
-                    .where(
-                        AnalysisRun.snapshot_id == snapshot.id,
-                        AnalysisRun.status == "completed",
-                        AnalysisRun.id.in_(
-                            select(DiscourseRelation.run_id).where(
-                                DiscourseRelation.snapshot_id == snapshot.id
-                            )
-                        ),
-                    )
-                    .order_by(desc(AnalysisRun.created_at), desc(AnalysisRun.id))
-                    .limit(1)
-                )
-            if latest_cg_run_id is not None and msg_map:
-                src_smr = aliased(SnapshotMessageRevision)
-                tgt_smr = aliased(SnapshotMessageRevision)
-                discourse_rows = list(
-                    self.session.scalars(
-                        select(DiscourseRelation)
-                        .join(
-                            src_smr,
-                            and_(
-                                src_smr.snapshot_id == snapshot.id,
-                                src_smr.message_id == DiscourseRelation.source_message_id,
-                                src_smr.revision_id == DiscourseRelation.source_revision_id,
-                            ),
-                        )
-                        .join(
-                            tgt_smr,
-                            and_(
-                                tgt_smr.snapshot_id == snapshot.id,
-                                tgt_smr.message_id == DiscourseRelation.target_message_id,
-                                tgt_smr.revision_id == DiscourseRelation.target_revision_id,
-                            ),
-                        )
-                        .where(
-                            DiscourseRelation.snapshot_id == snapshot.id,
-                            DiscourseRelation.run_id == latest_cg_run_id,
-                            DiscourseRelation.status != "rejected",
-                        )
-                        .order_by(DiscourseRelation.created_at.asc(), DiscourseRelation.id.asc())
-                    )
-                )
+                tkey = thread_id_to_key[mem_tid]
+                thread_members_by_key.setdefault(tkey, set()).add(mem_mid)
+                msg_threads[mem_mid].add(tkey)
 
         return {
             "msg_map": msg_map,
@@ -533,8 +509,8 @@ class PortraitService:
             "participants": participants,
             "part_by_id": part_by_id,
             "edges": sorted(edges),
-            "outgoing_by_msg": outgoing_by_msg,
-            "incoming_by_msg": incoming_by_msg,
+            "outgoing_by_msg": dict(outgoing_by_msg),
+            "incoming_by_msg": dict(incoming_by_msg),
             "missing_reply_target_msg_ids": missing_reply_target_msg_ids,
             "archive_min_dt": archive_min_dt,
             "archive_max_dt": archive_max_dt,
@@ -544,7 +520,143 @@ class PortraitService:
             "reply_outcome_by_msg": reply_outcome_by_msg,
             "latest_threads_by_key": latest_threads_by_key,
             "thread_members_by_key": thread_members_by_key,
-            "msg_threads": msg_threads,
+            "msg_threads": dict(msg_threads),
+        }
+
+    def _load_discourse_context(
+        self,
+        snapshot: CorpusSnapshot,
+        has_messages: bool,
+    ) -> tuple[str | None, tuple[_LightDiscourse, ...]]:
+        """Load session-independent latest completed ConversationGraph DiscourseRelation rows."""
+        latest_cg_run_id = self.session.scalar(
+            select(AnalysisRun.id)
+            .where(
+                AnalysisRun.snapshot_id == snapshot.id,
+                AnalysisRun.run_type == "conversation-graph",
+                AnalysisRun.status == "completed",
+            )
+            .order_by(desc(AnalysisRun.created_at), desc(AnalysisRun.id))
+            .limit(1)
+        )
+        if latest_cg_run_id is None:
+            latest_cg_run_id = self.session.scalar(
+                select(AnalysisRun.id)
+                .where(
+                    AnalysisRun.snapshot_id == snapshot.id,
+                    AnalysisRun.status == "completed",
+                    AnalysisRun.id.in_(
+                        select(DiscourseRelation.run_id).where(
+                            DiscourseRelation.snapshot_id == snapshot.id
+                        )
+                    ),
+                )
+                .order_by(desc(AnalysisRun.created_at), desc(AnalysisRun.id))
+                .limit(1)
+            )
+        if latest_cg_run_id is None or not has_messages:
+            return latest_cg_run_id, ()
+        src_smr = aliased(SnapshotMessageRevision)
+        tgt_smr = aliased(SnapshotMessageRevision)
+        disc_rows = self.session.execute(
+            select(
+                DiscourseRelation.source_message_id,
+                DiscourseRelation.target_message_id,
+                DiscourseRelation.relation_type,
+            )
+            .join(
+                src_smr,
+                and_(
+                    src_smr.snapshot_id == snapshot.id,
+                    src_smr.message_id == DiscourseRelation.source_message_id,
+                    src_smr.revision_id == DiscourseRelation.source_revision_id,
+                ),
+            )
+            .join(
+                tgt_smr,
+                and_(
+                    tgt_smr.snapshot_id == snapshot.id,
+                    tgt_smr.message_id == DiscourseRelation.target_message_id,
+                    tgt_smr.revision_id == DiscourseRelation.target_revision_id,
+                ),
+            )
+            .where(
+                DiscourseRelation.snapshot_id == snapshot.id,
+                DiscourseRelation.run_id == latest_cg_run_id,
+                DiscourseRelation.status != "rejected",
+            )
+            .order_by(DiscourseRelation.created_at.asc(), DiscourseRelation.id.asc())
+        ).all()
+        return latest_cg_run_id, tuple(
+            _LightDiscourse(
+                source_message_id=src_id,
+                target_message_id=tgt_id,
+                relation_type=rel_type,
+            )
+            for src_id, tgt_id, rel_type in disc_rows
+        )
+
+    def _load_snapshot_context(
+        self,
+        corpus_id: str,
+        snapshot: CorpusSnapshot,
+        *,
+        censor_window_hours: float,
+        include_discourse: bool = True,
+        base_epoch: str | None = None,
+        discourse_epoch: str | None = None,
+    ) -> dict[str, Any]:
+        """Return epoch-cached snapshot context shared across group & participant portraits."""
+        bypass = has_uncommitted_writes(self.session)
+        db_id = db_cache_identity(self.session)
+        resolved_base_epoch = (
+            base_epoch
+            if base_epoch is not None
+            else snapshot_base_epoch(self.session, corpus_id, snapshot)
+        )
+        base_key = (
+            "portrait-base-ctx-v1",
+            db_id,
+            corpus_id,
+            snapshot.id,
+            censor_window_hours,
+            resolved_base_epoch,
+        )
+        base_ctx = SNAPSHOT_CONTEXT_CACHE.get_or_compute(
+            base_key,
+            lambda: self._load_base_snapshot_context(
+                corpus_id,
+                snapshot,
+                censor_window_hours=censor_window_hours,
+            ),
+            bypass=bypass,
+        )
+        if not include_discourse:
+            return {
+                **base_ctx,
+                "latest_cg_run_id": None,
+                "discourse_rows": (),
+            }
+        resolved_disc_epoch = (
+            discourse_epoch
+            if discourse_epoch is not None
+            else snapshot_discourse_epoch(self.session, snapshot.id)
+        )
+        has_messages = bool(base_ctx["msg_map"])
+        disc_key = (
+            "portrait-disc-ctx-v1",
+            db_id,
+            snapshot.id,
+            has_messages,
+            resolved_disc_epoch,
+        )
+        latest_cg_run_id, discourse_rows = SNAPSHOT_DISCOURSE_CACHE.get_or_compute(
+            disc_key,
+            lambda: self._load_discourse_context(snapshot, has_messages),
+            bypass=bypass,
+        )
+        return {
+            **base_ctx,
             "latest_cg_run_id": latest_cg_run_id,
             "discourse_rows": discourse_rows,
         }
@@ -888,15 +1000,72 @@ class PortraitService:
         lens: str | None = None,
         censor_window_hours: float = 24.0,
     ) -> dict[str, Any]:
+        payload, _etag = self.get_group_portrait_with_etag(
+            corpus_id,
+            snapshot_id=snapshot_id,
+            split_at=split_at,
+            lens=lens,
+            censor_window_hours=censor_window_hours,
+        )
+        return payload
+
+    def get_group_portrait_with_etag(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        split_at: str | None = None,
+        lens: str | None = None,
+        censor_window_hours: float = 24.0,
+    ) -> tuple[dict[str, Any], str]:
         censor_hours = _validate_censor_window(censor_window_hours)
         if lens is not None and lens not in VALID_LENSES:
             raise InvestigationValidationError(f"Unsupported lens '{lens}'.")
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
+        bypass = has_uncommitted_writes(self.session)
+        base_epoch = snapshot_base_epoch(self.session, corpus_id, snapshot)
+        claims_epoch = corpus_claims_epoch(self.session, corpus_id)
+        etag_parts = (
+            corpus_id,
+            snapshot.id,
+            base_epoch,
+            claims_epoch,
+            split_at or "",
+            lens or "",
+            censor_hours,
+        )
+        etag = build_strong_etag("group-portrait-v1", *etag_parts)
+        cache_key = ("group-portrait-v1", db_cache_identity(self.session), etag_parts)
+        payload = READ_MODEL_RESPONSE_CACHE.get_or_compute(
+            cache_key,
+            lambda: self._compute_group_portrait(
+                corpus_id,
+                snapshot,
+                split_at=split_at,
+                lens=lens,
+                censor_hours=censor_hours,
+                base_epoch=base_epoch,
+            ),
+            bypass=bypass,
+        )
+        return payload, etag
+
+    def _compute_group_portrait(
+        self,
+        corpus_id: str,
+        snapshot: CorpusSnapshot,
+        *,
+        split_at: str | None,
+        lens: str | None,
+        censor_hours: float,
+        base_epoch: str,
+    ) -> dict[str, Any]:
         ctx = self._load_snapshot_context(
             corpus_id,
             snapshot,
             censor_window_hours=censor_hours,
             include_discourse=False,
+            base_epoch=base_epoch,
         )
         msg_map = ctx["msg_map"]
         ordered_ids = ctx["ordered_ids"]
@@ -1631,16 +1800,83 @@ class PortraitService:
         censor_window_hours: float = 24.0,
         include_linked_accounts: bool = False,
     ) -> dict[str, Any]:
+        payload, _etag = self.get_participant_portrait_with_etag(
+            corpus_id,
+            participant_id,
+            snapshot_id=snapshot_id,
+            lens=lens,
+            censor_window_hours=censor_window_hours,
+            include_linked_accounts=include_linked_accounts,
+        )
+        return payload
+
+    def get_participant_portrait_with_etag(
+        self,
+        corpus_id: str,
+        participant_id: str,
+        *,
+        snapshot_id: str | None = None,
+        lens: str | None = None,
+        censor_window_hours: float = 24.0,
+        include_linked_accounts: bool = False,
+    ) -> tuple[dict[str, Any], str]:
         censor_hours = _validate_censor_window(censor_window_hours)
         if lens is not None and lens not in VALID_LENSES:
             raise InvestigationValidationError(f"Unsupported lens '{lens}'.")
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
         participant = self._require_participant(corpus_id, participant_id)
+        bypass = has_uncommitted_writes(self.session)
+        base_epoch = snapshot_base_epoch(self.session, corpus_id, snapshot)
+        disc_epoch = snapshot_discourse_epoch(self.session, snapshot.id)
+        claims_epoch = corpus_claims_epoch(self.session, corpus_id)
+        etag_parts = (
+            corpus_id,
+            snapshot.id,
+            participant.id,
+            base_epoch,
+            disc_epoch,
+            claims_epoch,
+            lens or "",
+            censor_hours,
+            bool(include_linked_accounts),
+        )
+        etag = build_strong_etag("participant-portrait-v1", *etag_parts)
+        cache_key = ("participant-portrait-v1", db_cache_identity(self.session), etag_parts)
+        payload = READ_MODEL_RESPONSE_CACHE.get_or_compute(
+            cache_key,
+            lambda: self._compute_participant_portrait(
+                corpus_id,
+                snapshot,
+                participant,
+                lens=lens,
+                censor_hours=censor_hours,
+                include_linked_accounts=include_linked_accounts,
+                base_epoch=base_epoch,
+                discourse_epoch=disc_epoch,
+            ),
+            bypass=bypass,
+        )
+        return payload, etag
+
+    def _compute_participant_portrait(
+        self,
+        corpus_id: str,
+        snapshot: CorpusSnapshot,
+        participant: Participant,
+        *,
+        lens: str | None,
+        censor_hours: float,
+        include_linked_accounts: bool,
+        base_epoch: str,
+        discourse_epoch: str,
+    ) -> dict[str, Any]:
         ctx = self._load_snapshot_context(
             corpus_id,
             snapshot,
             censor_window_hours=censor_hours,
             include_discourse=True,
+            base_epoch=base_epoch,
+            discourse_epoch=discourse_epoch,
         )
         msg_map = ctx["msg_map"]
         ordered_ids = ctx["ordered_ids"]
@@ -2157,6 +2393,28 @@ class PortraitService:
         slice_b: str | None = None,
         censor_window_hours: float = 24.0,
     ) -> dict[str, Any]:
+        payload, _etag = self.compare_participant_slices_with_etag(
+            corpus_id,
+            participant_id,
+            dimension=dimension,
+            snapshot_id=snapshot_id,
+            slice_a=slice_a,
+            slice_b=slice_b,
+            censor_window_hours=censor_window_hours,
+        )
+        return payload
+
+    def compare_participant_slices_with_etag(
+        self,
+        corpus_id: str,
+        participant_id: str,
+        *,
+        dimension: str,
+        snapshot_id: str | None = None,
+        slice_a: str | None = None,
+        slice_b: str | None = None,
+        censor_window_hours: float = 24.0,
+    ) -> tuple[dict[str, Any], str]:
         dim = dimension.strip().lower()
         if dim not in VALID_COMPARE_DIMENSIONS:
             raise InvestigationValidationError(
@@ -2173,11 +2431,59 @@ class PortraitService:
 
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
         participant = self._require_participant(corpus_id, participant_id)
+        bypass = has_uncommitted_writes(self.session)
+        base_epoch = snapshot_base_epoch(self.session, corpus_id, snapshot)
+        disc_epoch = snapshot_discourse_epoch(self.session, snapshot.id)
+        etag_parts = (
+            corpus_id,
+            snapshot.id,
+            participant.id,
+            base_epoch,
+            disc_epoch,
+            dim,
+            slice_a_clean or "",
+            slice_b_clean or "",
+            censor_hours,
+        )
+        etag = build_strong_etag("participant-compare-v1", *etag_parts)
+        cache_key = ("participant-compare-v1", db_cache_identity(self.session), etag_parts)
+        payload = READ_MODEL_RESPONSE_CACHE.get_or_compute(
+            cache_key,
+            lambda: self._compute_participant_slice_compare(
+                corpus_id,
+                snapshot,
+                participant,
+                dim=dim,
+                slice_a_clean=slice_a_clean,
+                slice_b_clean=slice_b_clean,
+                censor_hours=censor_hours,
+                base_epoch=base_epoch,
+                discourse_epoch=disc_epoch,
+            ),
+            bypass=bypass,
+        )
+        return payload, etag
+
+    def _compute_participant_slice_compare(
+        self,
+        corpus_id: str,
+        snapshot: CorpusSnapshot,
+        participant: Participant,
+        *,
+        dim: str,
+        slice_a_clean: str | None,
+        slice_b_clean: str | None,
+        censor_hours: float,
+        base_epoch: str,
+        discourse_epoch: str,
+    ) -> dict[str, Any]:
         ctx = self._load_snapshot_context(
             corpus_id,
             snapshot,
             censor_window_hours=censor_hours,
             include_discourse=True,
+            base_epoch=base_epoch,
+            discourse_epoch=discourse_epoch,
         )
         msg_map = ctx["msg_map"]
         ordered_ids = ctx["ordered_ids"]

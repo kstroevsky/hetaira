@@ -25,6 +25,13 @@ from .models import (
     RetrievalTrace,
     SnapshotMessageRevision,
 )
+from .read_cache import (
+    READ_MODEL_RESPONSE_CACHE,
+    build_strong_etag,
+    db_cache_identity,
+    has_uncommitted_writes,
+    snapshot_base_epoch,
+)
 from .text import initials, normalize_text
 from .workspace import sender_display_name
 
@@ -334,9 +341,28 @@ class ArchiveSearchService:
         self.session = session
 
     def facets(self, corpus_id: str, snapshot_id: str | None = None) -> dict[str, Any]:
+        payload, _etag = self.facets_with_etag(corpus_id, snapshot_id=snapshot_id)
+        return payload
+
+    def facets_with_etag(
+        self, corpus_id: str, snapshot_id: str | None = None
+    ) -> tuple[dict[str, Any], str]:
         snapshot = self._snapshot(corpus_id, snapshot_id, explicit_required=snapshot_id is not None)
         if snapshot is None:
             raise LookupError("corpus has no imported snapshot")
+        bypass = has_uncommitted_writes(self.session)
+        base_epoch = snapshot_base_epoch(self.session, corpus_id, snapshot)
+        etag_parts = (corpus_id, snapshot.id, base_epoch)
+        etag = build_strong_etag("archive-search-facets-v1", *etag_parts)
+        cache_key = ("archive-search-facets-v1", db_cache_identity(self.session), etag_parts)
+        payload = READ_MODEL_RESPONSE_CACHE.get_or_compute(
+            cache_key,
+            lambda: self._compute_facets(corpus_id, snapshot),
+            bypass=bypass,
+        )
+        return payload, etag
+
+    def _compute_facets(self, corpus_id: str, snapshot: CorpusSnapshot) -> dict[str, Any]:
         participants = self.session.execute(
             select(Participant.id, Participant.display_name)
             .join(Message, Message.sender_id == Participant.id)
