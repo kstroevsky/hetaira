@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -1210,6 +1210,19 @@ class ScopedSourceProposedLinkRead(BaseModel):
     reviewable: bool = False
     target: ScopedSourceTurnRead
     reviews: list[ScopedSourceLinkReviewRead] = Field(default_factory=list)
+
+
+class RevisionLookupRequest(BaseModel):
+    revision_ids: list[Annotated[str, Field(min_length=1, max_length=36)]] = Field(
+        min_length=1, max_length=200
+    )
+
+
+class RevisionLookupResponse(BaseModel):
+    """Requested revisions pinned in the snapshot; an absent one is not part of it."""
+
+    snapshot_id: str
+    items: list[ScopedSourceTurnRead]
 
 
 class ScopedSourceResponse(BaseModel):

@@ -203,7 +203,6 @@ function SemanticIdentityWorkbenchInner({
   })
 
   const data = identity.data
-  const messages = useRevisionMessages(corpusId)
   const pairs = useMemo(() => data?.candidate_pairs ?? [], [data?.candidate_pairs])
   const pairScopes = useMemo(() => [...new Set(pairs.map((pair) => pair.source_scope))].sort().reverse(), [pairs])
   const shownScope = pairScopes.includes(scope) ? scope : (pairScopes[0] ?? '')
@@ -242,6 +241,16 @@ function SemanticIdentityWorkbenchInner({
   const conceptPage = usePagedItems(data?.chronological_concept_mentions ?? [])
   const clusterPage = usePagedItems(clusters)
   const mentions = useMore(data?.chronological_mentions ?? [], 5, 20)
+  const pair = scopedPairs.find((item) => item.id === selectedPairId) ?? scopedPairs[0] ?? null
+  const mentionOf = (id: string) =>
+    data?.chronological_mentions.find((item) => item.id === id) ??
+    data?.chronological_concept_mentions.find((item) => item.id === id)
+  const { messages } = useRevisionMessages(corpusId, data?.run.snapshot_id, [
+    ...mentions.shown.map((mention) => mention.revision_id),
+    ...(pair ? [mentionOf(pair.source_id), mentionOf(pair.target_id)] : []).map(
+      (mention) => mention?.revision_id,
+    ),
+  ])
 
   const selectRun = (id: string) => {
     setSelectedRunId(id)
@@ -344,13 +353,10 @@ function SemanticIdentityWorkbenchInner({
     },
   ]
   const speaker = (mentionId: string) => {
-    const mention =
-      data.chronological_mentions.find((item) => item.id === mentionId) ??
-      data.chronological_concept_mentions.find((item) => item.id === mentionId)
+    const mention = mentionOf(mentionId)
     const message = mention ? messages.get(mention.revision_id) : undefined
     return { name: message?.sender_name, at: mention?.occurred_at, messageId: mention?.message_id }
   }
-  const pair = scopedPairs.find((item) => item.id === selectedPairId) ?? scopedPairs[0] ?? null
   const busy = review.isPending || split.isPending
   const decide = (decision: Decision) =>
     review.mutate({

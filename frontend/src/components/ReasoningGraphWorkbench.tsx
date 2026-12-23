@@ -36,6 +36,7 @@ const COMPONENTS: Record<string, string> = {
 }
 const LABEL = 'Граф аргументации'
 const NOT_LOADED = 'Текст этой реплики не загружен'
+const LOADING = 'Загружаем текст…'
 
 type Fragment = { text: string; name?: string; number?: string; at?: string }
 
@@ -68,10 +69,22 @@ export function ReasoningGraphWorkbench({ corpusId }: { corpusId: string }) {
     onSuccess: () => client.invalidateQueries({ queryKey: ['reasoning-graph', corpusId] }),
   })
   const abstained = (graph.data?.relation_candidates ?? []).filter((item) => !item.proposal_eligible)
-  const messages = useRevisionMessages(corpusId)
   const relations = useMore(graph.data?.relations ?? [], 10)
   const abstentions = useMore(abstained, 3, 20)
   const components = useMore(graph.data?.argument_components ?? [], 20)
+  const spans = new Map(
+    (graph.data?.argument_components ?? []).map((item) => [item.proposition_id, item.evidence[0]]),
+  )
+  const { messages, loading } = useRevisionMessages(
+    corpusId,
+    graph.data?.run.snapshot_id,
+    [
+      ...[...relations.shown, ...abstentions.shown, ...(graph.data?.nli_challengers ?? [])].flatMap(
+        (item) => [item.source_proposition_id, item.target_proposition_id],
+      ),
+      ...components.shown.map((item) => item.proposition_id),
+    ].map((id) => spans.get(id)?.revision_id),
+  )
 
   if (graph.error && !graph.data)
     return (
@@ -94,9 +107,6 @@ export function ReasoningGraphWorkbench({ corpusId }: { corpusId: string }) {
   if (!graph.data) return <MethodLoading label={LABEL}>Загружаем аргументы…</MethodLoading>
   const { data } = graph
   const texts = new Map(data.propositions.map((item) => [item.id, item.text]))
-  const spans = new Map(
-    data.argument_components.map((item) => [item.proposition_id, item.evidence[0]]),
-  )
   /* The result carries texts only for linked fragments; the rest are cut from their own revision. */
   const fragment = (id: string): Fragment => {
     const span = spans.get(id)
@@ -106,7 +116,7 @@ export function ReasoningGraphWorkbench({ corpusId }: { corpusId: string }) {
         ? Array.from(message.text).slice(span.start_codepoint, span.end_codepoint).join('')
         : undefined
     return {
-      text: texts.get(id) ?? cut ?? NOT_LOADED,
+      text: texts.get(id) ?? cut ?? (loading ? LOADING : NOT_LOADED),
       name: message?.sender_name,
       number: message?.external_id,
       at: message?.sent_at,

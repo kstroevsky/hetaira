@@ -134,6 +134,11 @@ export function KnowledgeFlowWorkbench(props: {
   return <KnowledgeFlowWorkbenchInner key={props.corpusId} {...props} />
 }
 
+const originOf = (trace: KnowledgeTrace) =>
+  trace.events.find((event) => event.event_type === 'INTRODUCED') ?? trace.events[0]
+/** Texts for more thoughts than this would slow the page; the rest keep their short id. */
+const TITLED_TRACES = 400
+
 function KnowledgeFlowWorkbenchInner({
   corpusId,
   onOpenEvidence,
@@ -142,7 +147,6 @@ function KnowledgeFlowWorkbenchInner({
   onOpenEvidence: (messageId: string) => void
 }) {
   const queryClient = useQueryClient()
-  const messages = useRevisionMessages(corpusId)
   const nameOf = useParticipantNames(corpusId)
   const mountedRef = useRef(true)
   useEffect(() => {
@@ -395,6 +399,14 @@ function KnowledgeFlowWorkbenchInner({
   const data = knowledgeQuery.data
   const tracePage = usePagedItems(data?.traces ?? [], 8)
   const uptakePage = usePagedItems(data?.uptake_summaries ?? [], 8)
+  const introducedIds = new Set(uptakePage.items.map((item) => item.introduced_event_id))
+  const { messages, loading: textsLoading } = useRevisionMessages(corpusId, data?.run.snapshot_id, [
+    ...tracePage.items.map((trace) => originOf(trace)?.source_revision_id),
+    ...(data?.traces ?? [])
+      .filter((trace) => trace.events.some((event) => introducedIds.has(event.id)))
+      .map((trace) => originOf(trace)?.source_revision_id),
+    ...(data?.traces ?? []).slice(0, TITLED_TRACES).map((trace) => originOf(trace)?.source_revision_id),
+  ])
   const runs = runsQuery.data ?? []
   const outcomeRuns = outcomeRunsQuery.data ?? []
   const selectRun = (id: string) => {
@@ -491,10 +503,12 @@ function KnowledgeFlowWorkbenchInner({
           .join('')
       : null
   }
-  const originOf = (trace: KnowledgeTrace) =>
-    trace.events.find((event) => event.event_type === 'INTRODUCED') ?? trace.events[0]
   const titleOf = (trace: KnowledgeTrace) =>
-    excerptRu(wordsOf(originOf(trace)) ?? `Мысль ${keyOf(trace).slice(0, 8)}, текст не загружен`, 90)
+    excerptRu(
+      wordsOf(originOf(trace)) ??
+        `Мысль ${keyOf(trace).slice(0, 8)}, ${textsLoading ? 'загружаем текст…' : 'текст не загружен'}`,
+      90,
+    )
 
   const traces = data.traces
   const everyone = [

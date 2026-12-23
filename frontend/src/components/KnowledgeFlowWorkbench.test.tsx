@@ -222,7 +222,9 @@ function renderWorkbench(onOpenEvidence = vi.fn()) {
 }
 
 test('shows interaction evidence, evidence limits, alternatives and separated uptake strata', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(artifact), {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
+    String(input).endsWith('/revisions/lookup') ? { snapshot_id: 'snapshot-1', items: [] } : artifact,
+  ), {
     status: 200,
     headers: { 'Content-Type': 'application/json' },
   })))
@@ -237,7 +239,7 @@ test('shows interaction evidence, evidence limits, alternatives and separated up
   expect(screen.getByText(/Это описание снимка, а не мера влияния/)).toBeVisible()
   expect(screen.getByText('Придумали независимо.')).toBeVisible()
   expect(screen.getByText('Узнали вне чата.')).toBeVisible()
-  fireEvent.click(screen.getByText(/текст не загружен$/, { selector: 'summary' }))
+  fireEvent.click(await screen.findByText(/текст не загружен$/, { selector: 'summary' }))
   expect(screen.getByText(/ответил на реплику; прочёл ли мысль, неизвестно/)).toBeVisible()
   expect(screen.getByText(/вероятно видел/)).toBeVisible()
   expect(
@@ -255,6 +257,7 @@ test('creates a knowledge-flow run when the current snapshot has none', async ()
   const requests: Array<{ url: string; init?: RequestInit }> = []
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
+    if (url.endsWith('/revisions/lookup')) return new Response(JSON.stringify({ snapshot_id: 'snapshot-1', items: [] }), { status: 200 })
     requests.push({ url, init })
     if (init?.method === 'POST') {
       return new Response(JSON.stringify(artifact), {
@@ -301,6 +304,7 @@ test('supports outcome_run_id pinning/unpinning with idempotent run pinning, bac
     const url = String(input)
     const method = init?.method ?? 'GET'
     const body = init?.body ? JSON.parse(String(init.body)) : null
+    if (url.endsWith('/revisions/lookup')) return new Response(JSON.stringify({ snapshot_id: 'snapshot-1', items: [] }), { status: 200 })
     requests.push({ url, method, body })
 
     if (url.endsWith('/api/corpora/corpus-1/knowledge-flow/runs')) {
@@ -631,6 +635,7 @@ test('renders temporal_scope, future-bracket proxy tags, consumption_manifest, a
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input)
     if (url.endsWith('/runs')) return new Response(JSON.stringify([]), { status: 200 })
+    if (url.endsWith('/revisions/lookup')) return new Response(JSON.stringify({ snapshot_id: 'snapshot-1', items: [] }), { status: 200 })
     return new Response(JSON.stringify(enriched), { status: 200 })
   }))
 

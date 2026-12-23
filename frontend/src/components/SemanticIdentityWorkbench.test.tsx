@@ -206,7 +206,7 @@ it('keeps similarity provisional while exposing review and chronological identit
   fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }))
 
   await waitFor(() => {
-    const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')
+    const post = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/reviews'))
     expect(post).toBeDefined()
     expect(JSON.parse(String(post?.[1]?.body))).toEqual({
       reviewer: 'reviewer-a',

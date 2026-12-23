@@ -1267,3 +1267,32 @@ def test_proposed_links_reject_contradictory_source_and_revision_identities(
         assert link["review_scope"] == "none", method
         assert link["reviewable"] is False, method
         assert link["status"] == "provisional", method
+
+
+def test_revision_lookup_returns_only_revisions_pinned_in_the_corpus_snapshot(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, other, s1, l1, s2, l2 = _build_history_fixture(db_session, tmp_path)
+    client = _make_client(db_session)
+
+    def lookup(corpus_id: str, snapshot_id: str, ids: list[str]):
+        return client.post(
+            f"/api/corpora/{corpus_id}/snapshots/{snapshot_id}/revisions/lookup",
+            json={"revision_ids": ids},
+        )
+
+    old_first, new_first, third = l1[1][1], l2[1][1], l1[3][1]
+    response = lookup(corpus.id, s1, [third, old_first, old_first, new_first, "missing"])
+    assert response.status_code == 200
+    body = response.json()
+    assert body["snapshot_id"] == s1
+    # Chronological, without repeats; the later edit is not part of the older snapshot.
+    assert [item["revision_id"] for item in body["items"]] == [old_first, third]
+    assert body["items"][0]["text"] == "Первый вопрос в теме."
+    newer = lookup(corpus.id, s2, [old_first, new_first]).json()["items"]
+    assert [item["revision_id"] for item in newer] == [new_first]
+
+    assert lookup(other.id, s1, [old_first]).status_code == 404
+    assert lookup(corpus.id, "missing", [old_first]).status_code == 404
+    assert lookup(corpus.id, s1, []).status_code == 422
+    assert lookup(corpus.id, s1, ["x"] * 201).status_code == 422

@@ -79,6 +79,7 @@ import type {
   SavedInvestigationRead,
   SavedInvestigationRefreshResponse,
   ScopedSource,
+  ScopedSourceTurn,
   SpecificationFamily,
   SplitUnitPolicy,
   Workspace,
@@ -788,6 +789,19 @@ export function fetchConversationGraphEvaluation(
 ): Promise<ConversationGraphEvaluation> {
   const query = new URLSearchParams({ run_id: runId, split })
   return request(`/api/annotation-sets/${annotationSetId}/conversation-graph-evaluation?${query}`)
+}
+
+/** Revisions of one snapshot by id; one that is not part of the snapshot is left out. */
+export function fetchSnapshotRevisions(
+  corpusId: string,
+  snapshotId: string,
+  revisionIds: string[],
+  signal?: AbortSignal,
+): Promise<{ snapshot_id: string; items: ScopedSourceTurn[] }> {
+  return request(
+    `/api/corpora/${encodeURIComponent(corpusId)}/snapshots/${encodeURIComponent(snapshotId)}/revisions/lookup`,
+    { method: 'POST', body: JSON.stringify({ revision_ids: revisionIds }), signal },
+  )
 }
 
 export function fetchConversationMessages(
