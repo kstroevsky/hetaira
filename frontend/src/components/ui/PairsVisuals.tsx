@@ -257,6 +257,7 @@ export function ChronologicalLadderSvg({
   })
 
   const matchingGraph =
+    !topicThreadKey &&
     graphQuery.data &&
     graphQuery.data.run?.snapshot_id === atlas.snapshot_id &&
     Array.isArray(graphQuery.data.messages) &&

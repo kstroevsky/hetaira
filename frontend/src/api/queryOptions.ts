@@ -63,10 +63,16 @@ export function keepSameScopePlaceholder<T extends { corpus_id?: string } | null
 const GUARDED_CLIENTS = new WeakSet<QueryClient>()
 
 /**
- * Prevents hover/intent prefetches (inactive observers) from racing with concurrent mutations:
- * whenever ANY `invalidateQueries` fires on an inactive query whose fetch is still in flight,
- * cancel the stale fetch immediately so its pre-mutation response cannot resolve later and
- * overwrite/clear `isInvalidated` on `staleTime: Infinity` queries.
+ * Prevents in-flight fetches and hover/intent prefetches from resolving pre-mutation data over a
+ * concurrent invalidation on `staleTime: Infinity` queries:
+ * - Cancels ANY matching query whose `fetchStatus === 'fetching'` (active OR inactive, with OR
+ *   without prior `data`, and even when `isInvalidated` was already `true` so `query.invalidate()`
+ *   alone would emit no event) BEFORE delegating to TanStack Query's `invalidateQueries`.
+ * - For active observers, resetting `fetchStatus` to `'idle'` via `cancel({ revert: true })`
+ *   causes `originalInvalidate` to immediately launch a fresh post-mutation request instead of
+ *   reusing the stale initial promise.
+ * - For inactive prefetches, `cancel({ revert: true })` aborts the stale request and
+ *   `originalInvalidate` guarantees `isInvalidated: true`.
  *
  * Idempotent per `QueryClient` instance.
  */
@@ -75,23 +81,22 @@ export function attachPrefetchInvalidationGuard(queryClient: QueryClient): () =>
     return () => {}
   }
   GUARDED_CLIENTS.add(queryClient)
-  const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
-    if (
-      event.type === 'updated' &&
-      event.action.type === 'invalidate' &&
-      event.query.getObserversCount() === 0 &&
-      event.query.state.fetchStatus === 'fetching'
-    ) {
-      // Cancel in-flight inactive prefetches cleanly (`revert: true` resets fetchStatus to 'idle'
-      // without storing an error state), then preserve `isInvalidated: true` so existing cached
-      // data cannot escape invalidation either.
-      void event.query.cancel({ revert: true })
-      event.query.setState({ isInvalidated: true })
+  const originalInvalidate = queryClient.invalidateQueries.bind(queryClient)
+  queryClient.invalidateQueries = ((filters, options) => {
+    const matching = queryClient.getQueryCache().findAll(filters)
+    for (const query of matching) {
+      if (query.state.fetchStatus === 'fetching') {
+        void query.cancel({ revert: true })
+      }
     }
-  })
+    return originalInvalidate(filters, options)
+  }) as typeof queryClient.invalidateQueries
+
   return () => {
-    GUARDED_CLIENTS.delete(queryClient)
-    unsubscribe()
+    if (GUARDED_CLIENTS.has(queryClient)) {
+      queryClient.invalidateQueries = originalInvalidate
+      GUARDED_CLIENTS.delete(queryClient)
+    }
   }
 }
 

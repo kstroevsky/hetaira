@@ -11,7 +11,6 @@ import {
   IMMUTABLE_SNAPSHOT_QUERY,
   LIVE_COORDINATION_QUERY,
   invalidateAfterThreadMutation,
-  keepSameScopePlaceholder,
 } from '../api/queryOptions'
 import type {
   ContinuingThreadDetail,
@@ -194,14 +193,6 @@ export function IdeaHistoryView({
         signal,
       ),
     enabled: detailEnabled,
-    placeholderData: (prev, prevQuery) =>
-      keepSameScopePlaceholder(prev, prevQuery, {
-        corpusId,
-        enabled: detailEnabled,
-        scopeKeyIndex: 2,
-        scopeKey: snapshotId ?? '',
-        predicate: (item) => item.thread_key === effectiveKey,
-      }),
     ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 

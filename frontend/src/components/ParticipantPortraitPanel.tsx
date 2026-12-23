@@ -10,7 +10,6 @@ import {
 import {
   IMMUTABLE_SNAPSHOT_QUERY,
   invalidateAfterIdentityMutation,
-  keepSameScopePlaceholder,
 } from '../api/queryOptions'
 import type {
   EvidenceBasketItem,
@@ -187,14 +186,6 @@ export function ParticipantPortraitPanel({
         signal,
       ),
     enabled: Boolean(corpusId && participantId),
-    placeholderData: (prev, prevQuery) =>
-      keepSameScopePlaceholder(prev, prevQuery, {
-        corpusId,
-        enabled: Boolean(corpusId && participantId),
-        scopeKeyIndex: 3,
-        scopeKey: snapshotId ?? 'latest',
-        predicate: (item) => item.participant.id === participantId,
-      }),
     ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
@@ -265,14 +256,6 @@ export function ParticipantPortraitPanel({
         signal,
       ),
     enabled: canRunCompare,
-    placeholderData: (prev, prevQuery) =>
-      keepSameScopePlaceholder(prev, prevQuery, {
-        corpusId,
-        enabled: canRunCompare,
-        scopeKeyIndex: 3,
-        scopeKey: snapshotId ?? 'latest',
-        predicate: (item) => item.participant.id === participantId,
-      }),
     ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 

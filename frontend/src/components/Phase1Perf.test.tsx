@@ -1,4 +1,4 @@
-import { QueryClient, QueryObserver } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useRef, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -13,10 +13,12 @@ import {
   keepSameCorpus,
   keepSameScopePlaceholder,
 } from '../api/queryOptions'
-import type { Corpus } from '../api/types'
+import type { Corpus, RelationshipPairAtlas } from '../api/types'
 import { preloadNavChunk, retryableLazy } from '../lazyViews'
+import { RecalculationBanner } from './RecalculationBanner'
 import { Topbar } from './Topbar'
 import { LazyViewBoundary } from './ui/LazyViewBoundary'
+import { ChronologicalLadderSvg } from './ui/PairsVisuals'
 
 const SAMPLE_CORPORA: Corpus[] = [
   {
@@ -162,8 +164,230 @@ describe('Phase 1 frontend performance invariants', () => {
     })
     expect(fresh2.version).toBe('fresh-v3')
 
+    // 6. Active observer subscribes to delayed initial prefetch BEFORE invalidation ->
+    // invalidation must cancel the stale request and trigger a fresh second request!
+    let resolveActiveStale!: (value: { version: string }) => void
+    let callCount = 0
+    const activeKey = ['group-portrait', 'corpus-b', 'latest', '', ''] as const
+    const activeQueryFn = () => {
+      callCount += 1
+      if (callCount === 1) {
+        return new Promise<{ version: string }>((resolve) => {
+          resolveActiveStale = resolve
+        })
+      }
+      return Promise.resolve({ version: 'fresh-active-post-mutation' })
+    }
+    const delayedPrefetch = qc.prefetchQuery({
+      queryKey: activeKey,
+      queryFn: activeQueryFn,
+      staleTime: IMMUTABLE_SNAPSHOT_QUERY.staleTime,
+    })
+    const activeObserver = new QueryObserver(qc, {
+      queryKey: activeKey,
+      queryFn: activeQueryFn,
+      ...IMMUTABLE_SNAPSHOT_QUERY,
+    })
+    const unsubActive = activeObserver.subscribe(() => {})
+    await qc.invalidateQueries({ queryKey: ['group-portrait', 'corpus-b'] })
+    resolveActiveStale({ version: 'stale-active-pre-mutation' })
+    await delayedPrefetch
+    expect(callCount).toBe(2)
+    expect(activeObserver.getCurrentResult().data?.version).toBe('fresh-active-post-mutation')
+    unsubActive()
+
+    // 7. Inactive prefetch started on an ALREADY-invalidated cache entry + second invalidateQueries!
+    const repKey = ['group-portrait', 'corpus-c', 'latest', '', ''] as const
+    qc.setQueryData(repKey, { version: 'v0' })
+    await qc.invalidateQueries({ queryKey: ['group-portrait', 'corpus-c'] })
+    let resolveRepeatStale!: (value: { version: string }) => void
+    const repeatPrefetch = qc.prefetchQuery({
+      queryKey: repKey,
+      queryFn: () =>
+        new Promise<{ version: string }>((resolve) => {
+          resolveRepeatStale = resolve
+        }),
+      staleTime: IMMUTABLE_SNAPSHOT_QUERY.staleTime,
+    })
+    await qc.invalidateQueries({ queryKey: ['group-portrait', 'corpus-c'] })
+    resolveRepeatStale({ version: 'stale-repeat' })
+    await repeatPrefetch
+    const freshRepeat = await qc.fetchQuery({
+      queryKey: repKey,
+      queryFn: async () => ({ version: 'fresh-repeat' }),
+      staleTime: IMMUTABLE_SNAPSHOT_QUERY.staleTime,
+    })
+    expect(freshRepeat.version).toBe('fresh-repeat')
+
     detach()
     qc.clear()
+  })
+
+  it('ChronologicalLadderSvg ignores warm cached conversation-graph data when topicThreadKey is active', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    qc.setQueryData(['conversation-graph', 'corpus-a', ''], {
+      run: { id: 'cg-1', snapshot_id: 'snap-1', status: 'completed' },
+      messages: [
+        {
+          id: 'm1',
+          external_id: '1',
+          sender_id: 'p1',
+          sender_name: 'Алиса',
+          sent_at: '2025-01-01T10:00:00Z',
+          text: 'Off-topic message 1',
+          reply_to_external_id: null,
+        },
+        {
+          id: 'm2',
+          external_id: '2',
+          sender_id: 'p2',
+          sender_name: 'Борис',
+          sent_at: '2025-01-01T10:05:00Z',
+          text: 'Off-topic reply 2',
+          reply_to_external_id: '1',
+        },
+      ],
+      explicit_links: [
+        {
+          source_message_id: 'm2',
+          target_message_id: 'm1',
+          relation_type: 'RESPONDS_TO',
+          explicit: true,
+        },
+      ],
+      inferred_links: [],
+      discourse_relations: [],
+    })
+
+    const emptyTopicAtlas = {
+      corpus_id: 'corpus-a',
+      snapshot_id: 'snap-1',
+      pair_key: 'p1:p2',
+      topic_thread_key: 'topic-alpha',
+      topic_thread_title: 'Тема Альфа',
+      available_topics: [],
+      participant_a: { id: 'p1', display_name: 'Алиса', initials: 'А', linked_accounts_count: 0 },
+      participant_b: { id: 'p2', display_name: 'Борис', initials: 'Б', linked_accounts_count: 0 },
+      engagement: {
+        a_to_b_replies: 0,
+        b_to_a_replies: 0,
+        total_directed_replies: 0,
+        direction_balance: null,
+        shared_threads_count: 0,
+        shared_conversations_count: 0,
+        median_response_minutes_a_to_b: null,
+        median_response_minutes_b_to_a: null,
+        interaction_status: 'none',
+        availability_note: '',
+      },
+      expressed_alignment: {
+        agreeing_count: 0,
+        disagreeing_count: 0,
+        clarifying_or_uncertain_count: 0,
+        repair_count: 0,
+        stance_status: 'unavailable',
+        stance_note: '',
+        agreeing_episodes: [],
+        disagreeing_episodes: [],
+        uncertain_or_repair_episodes: [],
+      },
+      triad_context: {
+        available: false,
+        note: '',
+        pair_reply_share_of_a_outgoing: null,
+        pair_reply_share_of_b_outgoing: null,
+        third_party_participants: [],
+        shared_threads_with_others: [],
+      },
+      timeline_examples: [],
+      pair_comparisons: [],
+      live_claims: { items: [], available_lenses: [], participants: [] },
+    } as unknown as RelationshipPairAtlas
+
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <ChronologicalLadderSvg
+          corpusId="corpus-a"
+          atlas={emptyTopicAtlas}
+          topicThreadKey="topic-alpha"
+          hasWorkspaceMessages={true}
+          onOpenSourceAnchor={() => {}}
+        />
+      </QueryClientProvider>,
+    )
+    // Must show empty state (0 replies, no SVG) despite warm global conversation-graph cache.
+    expect(screen.getByText('Прямых ответов в этом снимке нет')).toBeTruthy()
+    expect(container.querySelector('svg')).toBeNull()
+    qc.clear()
+  })
+
+  it('RecalculationBanner invalidates analytical caches when trigger returns completed immediately', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const invSpy = vi.spyOn(qc, 'invalidateQueries')
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/recalculate') && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            corpus_id: 'corpus-a',
+            snapshot_id: 'snap-1',
+            calculated_run_types: ['conversation-graph'],
+            stale_run_types: [],
+            last_structural_change_at: null,
+            latest_run_completed_at: {},
+            status: 'completed',
+            trigger_reason: 'manual_stale_refresh',
+            queued_run_types: ['conversation-graph'],
+            current_run_type: null,
+            completed_run_types: ['conversation-graph'],
+            failed_run_types: {},
+            started_at: '2026-01-01T00:00:00Z',
+            finished_at: '2026-01-01T00:00:01Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(
+        JSON.stringify({
+          corpus_id: 'corpus-a',
+          snapshot_id: 'snap-1',
+          calculated_run_types: [],
+          stale_run_types: ['conversation-graph'],
+          last_structural_change_at: null,
+          latest_run_completed_at: {},
+          status: 'idle',
+          trigger_reason: null,
+          queued_run_types: [],
+          current_run_type: null,
+          completed_run_types: [],
+          failed_run_types: {},
+          started_at: null,
+          finished_at: null,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    })
+
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <RecalculationBanner corpusId="corpus-a" snapshotId="snap-1" />
+        </QueryClientProvider>,
+      )
+      const btn = await screen.findByRole('button', { name: /Пересчитать/i })
+      invSpy.mockClear()
+      fireEvent.click(btn)
+
+      await waitFor(() => {
+        const keys = invSpy.mock.calls.map((c) => JSON.stringify(c[0]?.queryKey))
+        expect(keys).toContain(JSON.stringify(['participant-slice-compare', 'corpus-a']))
+        expect(keys).toContain(JSON.stringify(['group-portrait', 'corpus-a']))
+        expect(keys).toContain(JSON.stringify(['relationship-pair-atlas', 'corpus-a']))
+      })
+    } finally {
+      fetchSpy.mockRestore()
+      qc.clear()
+    }
   })
 
   it('centralized invalidation helpers cover all affected analytical and source prefixes', async () => {

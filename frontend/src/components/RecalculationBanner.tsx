@@ -1,9 +1,35 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Clock, RefreshCw } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 
 import { fetchRecalculationStatus, triggerCorpusRecalculation } from '../api/client'
 import { LIVE_COORDINATION_QUERY } from '../api/queryOptions'
+
+function invalidateRecalculationCaches(queryClient: QueryClient, corpusId: string) {
+  void queryClient.invalidateQueries({ queryKey: ['observatory', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['participant-slice-compare', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['relationship-pairs', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['continuing-threads', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['idea-history', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['archive-search-facets', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['scoped-source', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['microscope'] })
+  void queryClient.invalidateQueries({ queryKey: ['conversation-graph', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['linguistic-analysis', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['reasoning-graph', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['stance-trajectories', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['outcomes', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['knowledge-flow', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['interaction-dynamics', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['semantic-state', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['network-sequence', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['statistical-synthesis', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['experimental-dynamics', corpusId] })
+  void queryClient.invalidateQueries({ queryKey: ['workspace', corpusId] })
+}
 
 const RUN_TYPE_LABELS: Record<string, string> = {
   'deterministic-foundation': 'Базовый разбор',
@@ -42,6 +68,7 @@ type RecalculationBannerProps = {
 export function RecalculationBanner({ corpusId, snapshotId }: RecalculationBannerProps) {
   const queryClient = useQueryClient()
   const prevStatusRef = useRef<string | null>(null)
+  const lastFinishedAtRef = useRef<string | null | undefined>(undefined)
 
   const statusQuery = useQuery({
     queryKey: ['recalculation-status', corpusId, snapshotId || 'latest'],
@@ -55,33 +82,21 @@ export function RecalculationBanner({ corpusId, snapshotId }: RecalculationBanne
 
   useEffect(() => {
     const currStatus = data?.status ?? null
-    if (prevStatusRef.current === 'running' && currStatus && currStatus !== 'running') {
-      void queryClient.invalidateQueries({ queryKey: ['observatory', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['participant-slice-compare', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['relationship-pairs', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['continuing-threads', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['idea-history', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['archive-search-facets', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['scoped-source', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['microscope'] })
-      void queryClient.invalidateQueries({ queryKey: ['conversation-graph', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['linguistic-analysis', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['reasoning-graph', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['stance-trajectories', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['outcomes', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['knowledge-flow', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['interaction-dynamics', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['semantic-state', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['network-sequence', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['statistical-synthesis', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['experimental-dynamics', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['workspace', corpusId] })
+    const currFinishedAt = data?.finished_at ?? null
+    const observedRunningFinish =
+      prevStatusRef.current === 'running' && Boolean(currStatus) && currStatus !== 'running'
+    const observedNewFinishTimestamp =
+      lastFinishedAtRef.current !== undefined &&
+      Boolean(currFinishedAt) &&
+      currFinishedAt !== lastFinishedAtRef.current
+    if (observedRunningFinish || observedNewFinishTimestamp) {
+      invalidateRecalculationCaches(queryClient, corpusId)
     }
     prevStatusRef.current = currStatus
-  }, [corpusId, data?.status, queryClient])
+    if (data !== undefined) {
+      lastFinishedAtRef.current = currFinishedAt
+    }
+  }, [corpusId, data, queryClient])
 
   const triggerMutation = useMutation({
     mutationFn: () =>
@@ -90,7 +105,10 @@ export function RecalculationBanner({ corpusId, snapshotId }: RecalculationBanne
         sync: false,
         reason: 'manual_stale_refresh',
       }),
-    onSuccess: () => {
+    onSuccess: (result) => {
+      if (result.status !== 'running') {
+        invalidateRecalculationCaches(queryClient, corpusId)
+      }
       void queryClient.invalidateQueries({ queryKey: ['recalculation-status', corpusId] })
     },
   })

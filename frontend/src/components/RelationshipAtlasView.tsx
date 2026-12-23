@@ -10,7 +10,6 @@ import {
 import {
   IMMUTABLE_SNAPSHOT_QUERY,
   invalidateAfterConversationGraphChange,
-  keepSameScopePlaceholder,
 } from '../api/queryOptions'
 import type {
   EvidenceBasketItem,
@@ -216,14 +215,6 @@ export function RelationshipAtlasView({
         signal,
       ),
     enabled: detailEnabled,
-    placeholderData: (prev, prevQuery) =>
-      keepSameScopePlaceholder(prev, prevQuery, {
-        corpusId,
-        enabled: detailEnabled,
-        scopeKeyIndex: 4,
-        scopeKey: snapshotId ?? '',
-        predicate: (item) => item.pair_key === effectivePairKey,
-      }),
     ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
