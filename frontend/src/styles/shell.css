@@ -189,7 +189,7 @@
   display: inline-block;
 }
 .hx-st.ok { background: var(--accent); }
-.hx-st.old { background: var(--warn-w); border: 1.5px dashed var(--warn); }
+.hx-st:is(.old, .run) { background: var(--warn-w); border: 1.5px dashed var(--warn); }
 .hx-st.no { border: 1.5px solid var(--ctl); background: transparent; }
 
 .sidebar-bottom {

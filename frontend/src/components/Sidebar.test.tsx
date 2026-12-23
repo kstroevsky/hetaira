@@ -25,7 +25,7 @@ function renderSidebar(status: Record<string, unknown>) {
 describe('Sidebar methods status', () => {
   it.each([
     ['расчётов пока нет', {}],
-    ['рассчитано 2 из 13', { calculated_run_types: ['conversation-graph', 'linguistic-analysis'] }],
+    ['рассчитано 2 из 12', { calculated_run_types: ['conversation-graph', 'linguistic-analysis'] }],
     [
       '2 расчёта устарели',
       {

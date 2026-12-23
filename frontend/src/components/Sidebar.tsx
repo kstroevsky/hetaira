@@ -29,6 +29,7 @@ import {
 import { fetchRecalculationStatus } from '../api/client'
 import type { ThemeMode } from '../hooks/useTheme'
 import { HetairaLogo } from './ui/HetairaLogo'
+import { type MethodStatus, methodStatus, methodStatusTitle, PROTOCOLS } from './ui/methodStatus'
 import { pluralRu } from './ui/pluralRu'
 
 const pilotPrimaryItems = [
@@ -103,8 +104,6 @@ type SidebarProps = {
 const METHOD_LABELS: ReadonlySet<string> = new Set(
   METHOD_GROUPS.flatMap(({ items }) => items.map(({ label }) => label as string)),
 )
-/** Protocols rather than calculations: they never go stale and never wait for a run. */
-const PROTOCOLS: ReadonlySet<string> = new Set(['capabilities', 'recovery-laboratory'])
 
 function SidebarMethods({
   active,
@@ -153,20 +152,7 @@ function SidebarMethods({
     )
   }
 
-  const statusOf = (runType: string): MethodStatus => {
-    if (PROTOCOLS.has(runType)) return 'ok'
-    if (stale.has(runType)) return 'old'
-    return status && !calculated.has(runType) ? 'no' : 'ok'
-  }
-  return <MethodButtons active={active} onChange={onChange} statusOf={statusOf} />
-}
-
-type MethodStatus = 'ok' | 'old' | 'no'
-
-const STATUS_TITLES: Record<MethodStatus, string> = {
-  ok: 'Рассчитано',
-  old: 'Устарело',
-  no: 'Нет расчёта',
+  return <MethodButtons active={active} onChange={onChange} statusOf={(runType) => methodStatus(runType, status)} />
 }
 
 function MethodButtons({
@@ -176,7 +162,7 @@ function MethodButtons({
 }: {
   active: string
   onChange: (value: string) => void
-  statusOf?: (runType: string) => MethodStatus
+  statusOf?: (runType: string) => MethodStatus | undefined
 }) {
   return (
     <>
@@ -200,7 +186,7 @@ function MethodButtons({
               >
                 <span>{label}</span>
                 {status ? (
-                  <i className={`hx-st ${status}`} title={STATUS_TITLES[status]} aria-hidden="true" />
+                  <i className={`hx-st ${status}`} title={methodStatusTitle(runType, status)} aria-hidden="true" />
                 ) : null}
               </button>
             )
