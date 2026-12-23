@@ -2,6 +2,7 @@ import { useQuery, type UseQueryResult } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 
 import { fetchGroupPortrait } from '../../api/client'
+import { IMMUTABLE_SNAPSHOT_QUERY } from '../../api/queryOptions'
 import type { ConversationGraphMessage, GroupPortraitResponse } from '../../api/types'
 import type { SourceDeepLink } from '../../sourceLinkState'
 import { countRu } from '../ui/formatRu'
@@ -159,6 +160,7 @@ export function GraphHeroCharts({
     queryKey: ['group-portrait', corpusId, snapshotId, '', ''],
     queryFn: ({ signal }) => fetchGroupPortrait(corpusId, { snapshotId }, signal),
     enabled: tab === 'flow',
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   // Build compact interactive Reply-Score SVG (up to 160 messages & top 10 lanes for crisp speed)

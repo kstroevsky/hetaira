@@ -191,7 +191,7 @@ export function UnresolvedSendersReviewer({
 
   const handleLinked = (result: UnresolvedSenderLinkResult) => {
     setLastResult(result)
-    void invalidateAfterIdentityMutation(queryClient, corpusId)
+    void invalidateAfterIdentityMutation(queryClient, corpusId, result.target_participant.id)
   }
 
   return (

@@ -138,7 +138,28 @@ export function invalidateAfterThreadMutation(
   ])
 }
 
-/** Invalidate all projections affected when participant identity or unresolved senders change. */
+const WORKBENCH_QUERY_PREFIXES = [
+  'linguistic-analysis',
+  'corpus-linguistics-summary',
+  'reasoning-graph',
+  'stance-trajectories',
+  'outcomes',
+  'outcome-runs',
+  'knowledge-flow',
+  'knowledge-flow-runs',
+  'interaction-dynamics',
+  'semantic-state',
+  'network-sequence',
+  'statistical-synthesis',
+  'experimental-dynamics',
+  'semantic-identity',
+  'semantic-identity-runs',
+  'recovery-lab-reports',
+  'recovery-lab-preflights',
+  'specification-families',
+] as const
+
+/** Invalidate all projections affected when participant identity, unresolved senders, or account links change. */
 export function invalidateAfterIdentityMutation(
   queryClient: QueryClient,
   corpusId: string,
@@ -146,6 +167,8 @@ export function invalidateAfterIdentityMutation(
 ): Promise<void[]> {
   const tasks: Array<Promise<void>> = [
     queryClient.invalidateQueries({ queryKey: ['unresolved-senders', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['participant-account-links', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['corpus-participants', corpusId] }),
     queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] }),
     queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] }),
     queryClient.invalidateQueries({ queryKey: ['participant-slice-compare', corpusId] }),
@@ -159,6 +182,8 @@ export function invalidateAfterIdentityMutation(
     queryClient.invalidateQueries({ queryKey: ['microscope'] }),
     queryClient.invalidateQueries({ queryKey: ['conversation-graph', corpusId] }),
     queryClient.invalidateQueries({ queryKey: ['workspace', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['corpus-messages', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['bootstrap'] }),
     queryClient.invalidateQueries({ queryKey: ['observatory', corpusId] }),
     queryClient.invalidateQueries({ queryKey: ['recalculation-status', corpusId] }),
     queryClient.invalidateQueries({ queryKey: ['saved-investigations', corpusId] }),
@@ -167,6 +192,90 @@ export function invalidateAfterIdentityMutation(
   ]
   if (participantId) {
     tasks.push(queryClient.invalidateQueries({ queryKey: ['participant-identity', participantId] }))
+  } else {
+    tasks.push(queryClient.invalidateQueries({ queryKey: ['participant-identity'] }))
   }
   return Promise.all(tasks)
+}
+
+/** Invalidate all projections affected when a new snapshot is imported or merged into a corpus. */
+export function invalidateAfterImport(
+  queryClient: QueryClient,
+  corpusId: string,
+): Promise<void[]> {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['corpora'] }),
+    queryClient.invalidateQueries({ queryKey: ['bootstrap'] }),
+    queryClient.invalidateQueries({ queryKey: ['workspace', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['corpus-messages', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['corpus-snapshots', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['corpus-participants', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['observatory', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['recalculation-status', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['unresolved-senders', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['participant-account-links', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['participant-identity'] }),
+    queryClient.invalidateQueries({ queryKey: ['archive-search-facets', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['participant-slice-compare', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['relationship-pairs', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['continuing-threads', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['idea-history', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['live-claims', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['saved-investigations', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['saved-investigation', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['saved-investigation-diff', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['scoped-source', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['microscope'] }),
+    queryClient.invalidateQueries({ queryKey: ['conversation-graph', corpusId] }),
+    ...WORKBENCH_QUERY_PREFIXES.map((prefix) =>
+      queryClient.invalidateQueries({ queryKey: [prefix, corpusId] }),
+    ),
+  ])
+}
+
+/** Invalidate all projections and L2 analytical workbenches after recalculation completes. */
+export function invalidateAfterRecalculation(
+  queryClient: QueryClient,
+  corpusId: string,
+): Promise<void[]> {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['observatory', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['participant-slice-compare', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['relationship-pairs', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['continuing-threads', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['idea-history', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['archive-search-facets', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['corpus-participants', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['unresolved-senders', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['participant-account-links', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['live-claims', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['saved-investigations', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['saved-investigation', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['saved-investigation-diff', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['scoped-source', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['microscope'] }),
+    queryClient.invalidateQueries({ queryKey: ['conversation-graph', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['workspace', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['corpus-messages', corpusId] }),
+    queryClient.invalidateQueries({ queryKey: ['bootstrap'] }),
+    ...WORKBENCH_QUERY_PREFIXES.map((prefix) =>
+      queryClient.invalidateQueries({ queryKey: [prefix, corpusId] }),
+    ),
+  ])
+}
+
+/** Evict all cached queries belonging to a deleted corpus so stale Infinity entries do not linger. */
+export function removeDeletedCorpusQueries(queryClient: QueryClient, corpusId: string): void {
+  queryClient.removeQueries({
+    predicate: (query) =>
+      Array.isArray(query.queryKey) && query.queryKey.includes(corpusId),
+  })
+  queryClient.removeQueries({ queryKey: ['microscope'] })
+  queryClient.removeQueries({ queryKey: ['participant-identity'] })
 }

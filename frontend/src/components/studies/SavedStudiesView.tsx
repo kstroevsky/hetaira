@@ -136,7 +136,11 @@ export function SavedInvestigationsView({
     onSuccess: async (res, vars) => {
       setRefreshError(null)
       setCheckedScope('')
-      await queryClient.invalidateQueries({ queryKey: ['saved-investigations', vars.corpusId] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['saved-investigations', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['saved-investigation', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['saved-investigation-diff', vars.corpusId] }),
+      ])
       if (activeCorpusRef.current === vars.corpusId) {
         onSelectInvestigation(res.refreshed_investigation.id)
       }

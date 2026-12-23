@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { RefreshCw, Users } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useDeferredValue, useMemo, useState } from 'react'
 
 import {
   createConversationGraphRun,
@@ -107,6 +107,7 @@ export function RelationshipAtlasView({
 }: RelationshipAtlasViewProps) {
   const queryClient = useQueryClient()
   const [pairFilter, setPairFilter] = useState('')
+  const deferredPairFilter = useDeferredValue(pairFilter)
   const [manualDraft, setManualDraft] = useState<{ corpusId: string; a: string; b: string }>({
     corpusId,
     a: '',
@@ -133,14 +134,14 @@ export function RelationshipAtlasView({
 
   const pairs = useMemo(() => listQuery.data?.pairs ?? [], [listQuery.data?.pairs])
   const filteredPairs = useMemo(() => {
-    const q = pairFilter.trim().toLowerCase()
+    const q = deferredPairFilter.trim().toLowerCase()
     if (!q) return pairs
     return pairs.filter(
       (pair) =>
         pair.participant_a.display_name.toLowerCase().includes(q) ||
         pair.participant_b.display_name.toLowerCase().includes(q),
     )
-  }, [pairs, pairFilter])
+  }, [pairs, deferredPairFilter])
   const participants = useMemo(
     () => listQuery.data?.participants ?? [],
     [listQuery.data?.participants],

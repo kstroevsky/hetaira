@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useDeferredValue, useMemo, useState } from 'react'
 
 import { fetchLiveClaims } from '../api/client'
 import { LIVE_COORDINATION_QUERY } from '../api/queryOptions'
 import type {
   EvidenceBasketItem,
   InterpretationLens,
+  LiveClaimsResponse,
   MessageItem,
   SavedInvestigationRead,
 } from '../api/types'
@@ -23,6 +24,10 @@ type GroupLiveFindingsStripProps = {
   lens: InterpretationLens | ''
   /** `row` folds the findings into one line; the lens itself is chosen in the portrait above. */
   layout?: 'section' | 'row'
+  /** Snapshot-scoped claims already embedded in `group-portrait` (avoids duplicate fetch & S1/S2 skew). */
+  prefetchedClaims?: LiveClaimsResponse
+  /** When true, rely on `prefetchedClaims` once available rather than issuing an unscoped live-claims fetch. */
+  preferPrefetched?: boolean
   onOpenSourceAnchor: (link: SourceDeepLink) => void
   onNavigatePlacement: (
     viewType: 'group' | 'participant' | 'pair' | 'idea',
@@ -41,12 +46,15 @@ export function GroupLiveFindingsStrip({
   corpusId,
   lens,
   layout = 'section',
+  prefetchedClaims,
+  preferPrefetched = false,
   onOpenSourceAnchor,
   onNavigatePlacement,
   onOpenSavedInvestigation,
   basketItems = [],
   onRemoveBasketItems,
 }: GroupLiveFindingsStripProps) {
+  const shouldFetch = Boolean(corpusId) && !prefetchedClaims && !preferPrefetched
   const claimsQuery = useQuery({
     queryKey: ['live-claims', corpusId, 'group', '', lens],
     queryFn: ({ signal }) =>
@@ -55,11 +63,13 @@ export function GroupLiveFindingsStrip({
         { view_type: 'group', ...(lens ? { lens } : {}) },
         signal,
       ),
-    enabled: Boolean(corpusId),
+    enabled: shouldFetch,
     ...LIVE_COORDINATION_QUERY,
   })
 
-  const data = claimsQuery.data
+  const data = prefetchedClaims ?? claimsQuery.data
+  const isLoading = !prefetchedClaims && (preferPrefetched ? false : claimsQuery.isLoading)
+  const isError = !prefetchedClaims && claimsQuery.isError
   const participantNames = useMemo(() => {
     const map: Record<string, string> = {}
     for (const p of data?.participants ?? []) {
@@ -70,8 +80,8 @@ export function GroupLiveFindingsStrip({
 
   // Render nothing when the corpus has zero live group interpretations and no lens filter is active.
   if (
-    !claimsQuery.isLoading &&
-    !claimsQuery.isError &&
+    !isLoading &&
+    !isError &&
     !lens &&
     (!data || (data.items.length === 0 && data.available_lenses.length === 0))
   ) {
@@ -82,7 +92,7 @@ export function GroupLiveFindingsStrip({
   const pending = items.filter((item) => item.live_status === 'pending_review').length
   const body = (
     <>
-      {claimsQuery.isError ? (
+      {isError ? (
         <div className="search-banner error" role="alert">
           Не удалось загрузить выводы группы:{' '}
           {claimsQuery.error instanceof Error ? claimsQuery.error.message : String(claimsQuery.error)}
@@ -116,9 +126,9 @@ export function GroupLiveFindingsStrip({
       <CollapsibleFold
         title="Выводы группы"
         takeaway={
-          claimsQuery.isError ? (
+          isError ? (
             'не удалось загрузить'
-          ) : claimsQuery.isLoading ? (
+          ) : isLoading ? (
             'загружаем…'
           ) : (
             <>
@@ -193,15 +203,16 @@ export function PeopleInvestigationsView({
   })
 
   const [participantFilter, setParticipantFilter] = useState('')
+  const deferredParticipantFilter = useDeferredValue(participantFilter)
   const participants = useMemo(
     () => rosterQuery.data?.participants ?? [],
     [rosterQuery.data?.participants],
   )
   const filteredParticipants = useMemo(() => {
-    const q = participantFilter.trim().toLowerCase()
+    const q = deferredParticipantFilter.trim().toLowerCase()
     if (!q) return participants
     return participants.filter((p) => p.display_name.toLowerCase().includes(q))
-  }, [participants, participantFilter])
+  }, [participants, deferredParticipantFilter])
   const effectiveSubjectId = rosterQuery.isSuccess
     ? participants.some((p) => p.id === selectedSubjectId)
       ? selectedSubjectId

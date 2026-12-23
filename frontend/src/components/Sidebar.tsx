@@ -97,6 +97,7 @@ type SidebarProps = {
   active: string
   onChange: (value: string) => void
   onPrefetchNav?: (value: string) => void
+  onCancelPrefetch?: () => void
   navMode?: NavigationMode
   onToggleNavMode?: () => void
   theme?: ThemeMode
@@ -219,6 +220,7 @@ export function Sidebar({
   active,
   onChange,
   onPrefetchNav,
+  onCancelPrefetch,
   navMode = 'pilot',
   onToggleNavMode,
   theme = 'light',
@@ -259,7 +261,11 @@ export function Sidebar({
   const homeNav = navMode === 'legacy' ? 'Корпусы' : 'Обзор'
 
   return (
-    <aside className="sidebar" aria-label="Основная навигация">
+    <aside
+      className="sidebar"
+      aria-label="Основная навигация"
+      onMouseLeave={() => onCancelPrefetch?.()}
+    >
       <div className="sidebar-top-row">
         <button
           type="button"

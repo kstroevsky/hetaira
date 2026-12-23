@@ -106,9 +106,10 @@ export function ObservatoryOverview({
     ...LIVE_COORDINATION_QUERY,
   })
   const buildMutation = useMutation({
-    mutationFn: () => buildObservatory(corpusId),
-    onSuccess: (overview) => {
-      queryClient.setQueryData(['observatory', corpusId], overview)
+    mutationFn: (targetCorpusId: string) => buildObservatory(targetCorpusId),
+    onSuccess: (overview, targetCorpusId) => {
+      queryClient.setQueryData(['observatory', targetCorpusId], overview)
+      void queryClient.invalidateQueries({ queryKey: ['recalculation-status', targetCorpusId] })
     },
   })
   if (overviewQuery.isLoading) {
@@ -133,7 +134,7 @@ export function ObservatoryOverview({
           <button
             type="button"
             className="primary-btn"
-            onClick={() => buildMutation.mutate()}
+            onClick={() => buildMutation.mutate(corpusId)}
             disabled={buildMutation.isPending || blockedByPreflight}
           >
             <RefreshCw aria-hidden="true" size={16} />{' '}

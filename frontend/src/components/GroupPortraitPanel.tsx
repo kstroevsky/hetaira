@@ -8,6 +8,7 @@ import type {
   ComparisonComputedResult,
   EvidenceBasketItem,
   InterpretationLens,
+  LiveClaimsResponse,
   MessageItem,
   MissingnessBounds,
   SourceAnchorRef,
@@ -42,7 +43,11 @@ type GroupPortraitPanelProps = {
   onOpenTimeline?: () => void
   onOpenMessage?: (messageId: string) => void
   /** Shared group interpretations: a folded row, or an open section while a lens is on. */
-  renderFindings?: (layout: 'row' | 'section') => ReactNode
+  renderFindings?: (
+    layout: 'row' | 'section',
+    prefetchedClaims?: LiveClaimsResponse,
+    waitForPortrait?: boolean,
+  ) => ReactNode
 }
 
 function fmtInt(value: number | null | undefined): string {
@@ -493,7 +498,7 @@ export function GroupPortraitPanel({
         </section>
       ) : null}
 
-      {lens || !ready ? renderFindings?.('section') : null}
+      {lens || !ready ? renderFindings?.('section', data?.live_claims, portraitQuery.isPending) : null}
 
       {ready && data ? (
         <PortraitPeopleRows
@@ -502,7 +507,7 @@ export function GroupPortraitPanel({
           onOpenAnchor={openAnchor}
           onNavigatePlacement={onNavigatePlacement}
           onPinEvidence={onPinEvidence}
-          findings={lens ? null : renderFindings?.('row')}
+          findings={lens ? null : renderFindings?.('row', data.live_claims, false)}
         />
       ) : null}
     </section>

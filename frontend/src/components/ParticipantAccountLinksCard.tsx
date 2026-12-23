@@ -7,6 +7,7 @@ import {
   fetchParticipantAccountLinks,
   revokeParticipantAccountLink,
 } from '../api/client'
+import { invalidateAfterIdentityMutation } from '../api/queryOptions'
 import type { ParticipantAccountLinkRelationKind } from '../api/types'
 import { CollapsibleFold } from './ui/EpistemicMarks'
 import { countRu, dateRu } from './ui/formatRu'
@@ -47,43 +48,47 @@ export function ParticipantAccountLinksCard({
   })
 
   const createMutation = useMutation({
-    mutationFn: () =>
-      createParticipantAccountLink(corpusId, {
-        participant_a_id: participantId,
-        participant_b_id: targetId,
-        relation_kind: relationKind,
-        reason: reason.trim(),
-        snapshot_id: snapshotId ?? null,
+    mutationFn: (vars: {
+      corpusId: string
+      participantId: string
+      targetId: string
+      relationKind: ParticipantAccountLinkRelationKind
+      reason: string
+      snapshotId?: string
+    }) =>
+      createParticipantAccountLink(vars.corpusId, {
+        participant_a_id: vars.participantId,
+        participant_b_id: vars.targetId,
+        relation_kind: vars.relationKind,
+        reason: vars.reason,
+        snapshot_id: vars.snapshotId ?? null,
       }),
-    onSuccess: () => {
+    onSuccess: (_res, vars) => {
       setTargetId('')
       setReason('')
       setSearchFilter('')
       setFormOpenScope(null)
-      void queryClient.invalidateQueries({ queryKey: ['participant-account-links', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['relationship-pairs', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['recalculation-status', corpusId] })
+      void invalidateAfterIdentityMutation(queryClient, vars.corpusId, vars.participantId)
+      void queryClient.invalidateQueries({ queryKey: ['participant-identity', vars.targetId] })
     },
   })
 
   const revokeMutation = useMutation({
-    mutationFn: ({ linkId, revokeWhy }: { linkId: string; revokeWhy: string }) =>
-      revokeParticipantAccountLink(corpusId, linkId, {
-        reason: revokeWhy.trim(),
-        snapshot_id: snapshotId ?? null,
+    mutationFn: (vars: {
+      corpusId: string
+      participantId: string
+      linkId: string
+      revokeWhy: string
+      snapshotId?: string
+    }) =>
+      revokeParticipantAccountLink(vars.corpusId, vars.linkId, {
+        reason: vars.revokeWhy.trim(),
+        snapshot_id: vars.snapshotId ?? null,
       }),
-    onSuccess: () => {
+    onSuccess: (_res, vars) => {
       setRevokingLinkId(null)
       setRevokeReason('')
-      void queryClient.invalidateQueries({ queryKey: ['participant-account-links', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['relationship-pairs', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['recalculation-status', corpusId] })
+      void invalidateAfterIdentityMutation(queryClient, vars.corpusId, vars.participantId)
     },
   })
 
@@ -179,7 +184,13 @@ export function ParticipantAccountLinksCard({
                 onSubmit={(e) => {
                   e.preventDefault()
                   if (revokeReason.trim()) {
-                    revokeMutation.mutate({ linkId: link.id, revokeWhy: revokeReason })
+                    revokeMutation.mutate({
+                      corpusId,
+                      participantId,
+                      linkId: link.id,
+                      revokeWhy: revokeReason,
+                      snapshotId,
+                    })
                   }
                 }}
               >
@@ -274,7 +285,16 @@ export function ParticipantAccountLinksCard({
           aria-label="Новая связь аккаунтов"
           onSubmit={(e) => {
             e.preventDefault()
-            if (canCreate) createMutation.mutate()
+            if (canCreate) {
+              createMutation.mutate({
+                corpusId,
+                participantId,
+                targetId: effectiveTargetId,
+                relationKind,
+                reason: reason.trim(),
+                snapshotId,
+              })
+            }
           }}
         >
           <h3>Новая связь</h3>
