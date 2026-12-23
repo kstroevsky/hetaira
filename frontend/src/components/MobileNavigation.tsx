@@ -1,22 +1,23 @@
 import {
   ArrowLeftRight,
   BookOpen,
-  Compass,
+  ChevronRight,
   Database,
   HelpCircle,
   LayoutDashboard,
+  Lock,
   Moon,
   MoreHorizontal,
   Split,
   Sun,
   Users,
   Workflow,
-  X,
 } from 'lucide-react'
 import { useState } from 'react'
 
 import type { ThemeMode } from '../hooks/useTheme'
-import type { NavigationMode } from './Sidebar'
+import { Dialog } from './dialogs/Dialog'
+import { METHOD_GROUPS, type NavigationMode } from './Sidebar'
 
 type MobileNavigationProps = {
   active: string
@@ -27,11 +28,19 @@ type MobileNavigationProps = {
   onToggleNavMode: () => void
 }
 
-const MOBILE_PRIMARY_TABS = [
+const ARCHIVE_TABS = [
+  { key: 'Корпусы', label: 'Корпусы', icon: Database },
+  { key: 'Исследования', label: 'Исследования', icon: BookOpen },
+]
+const PILOT_TABS = [
   { key: 'Обзор', label: 'Обзор', icon: LayoutDashboard },
   { key: 'Участники', label: 'Участники', icon: Users },
   { key: 'Отношения', label: 'Отношения', icon: ArrowLeftRight },
   { key: 'Идеи и споры', label: 'Идеи', icon: Split },
+]
+const REFERENCE_SECTIONS = [
+  { key: 'Методы и проверка', label: 'Методы и проверка', icon: Workflow },
+  { key: 'Как читать', label: 'Как читать', icon: HelpCircle },
 ]
 
 export function MobileNavigation({
@@ -43,7 +52,13 @@ export function MobileNavigation({
   onToggleNavMode,
 }: MobileNavigationProps) {
   const [menuOpen, setMenuOpen] = useState(false)
-  const isMoreActive = !MOBILE_PRIMARY_TABS.some((tab) => tab.key === active)
+  const tabs = navMode === 'legacy' ? ARCHIVE_TABS : PILOT_TABS
+  const sections =
+    navMode === 'legacy' ? REFERENCE_SECTIONS : [...ARCHIVE_TABS, ...REFERENCE_SECTIONS]
+  const isMoreActive = !tabs.some((tab) => tab.key === active)
+  const activeGroup = METHOD_GROUPS.findIndex(({ items }) =>
+    items.some(({ label }) => label === active),
+  )
 
   const handleSelect = (target: string) => {
     setMenuOpen(false)
@@ -53,90 +68,78 @@ export function MobileNavigation({
   return (
     <>
       {menuOpen ? (
-        <div
-          className="mobile-menu-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Дополнительные разделы"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setMenuOpen(false)
-          }}
+        <Dialog
+          title="Все разделы"
+          size="sm"
+          onClose={() => setMenuOpen(false)}
+          why={
+            <span className="privacy-state" title="Обработка только на этом компьютере">
+              <Lock aria-hidden="true" size={14} />
+              LOCAL ONLY
+            </span>
+          }
+          actions={
+            <button
+              type="button"
+              className="mm-mode"
+              onClick={() => {
+                setMenuOpen(false)
+                onToggleNavMode()
+              }}
+            >
+              {navMode === 'pilot' ? 'Классический режим' : 'Режим Hetaira (пилот)'}
+            </button>
+          }
         >
-          <div className="mobile-menu-sheet">
-            <div className="mobile-menu-head">
-              <strong>Разделы обсерватории</strong>
+          <nav className="mm" aria-label="Остальные разделы">
+            {sections.map(({ key, label, icon: Icon }) => (
               <button
+                key={key}
                 type="button"
-                className="plain-icon"
-                aria-label="Закрыть меню"
-                onClick={() => setMenuOpen(false)}
+                className="mm-item"
+                aria-current={active === key ? 'page' : undefined}
+                onClick={() => handleSelect(key)}
               >
-                <X aria-hidden="true" size={18} />
+                <Icon aria-hidden="true" size={20} />
+                {label}
               </button>
-            </div>
-            <div className="mobile-menu-grid">
-              <button
-                type="button"
-                className={active === 'Корпусы' ? 'mobile-menu-btn active' : 'mobile-menu-btn'}
-                onClick={() => handleSelect('Корпусы')}
-              >
-                <Database aria-hidden="true" size={17} />
-                <span>Корпусы</span>
-              </button>
-              <button
-                type="button"
-                className={active === 'Исследования' ? 'mobile-menu-btn active' : 'mobile-menu-btn'}
-                onClick={() => handleSelect('Исследования')}
-              >
-                <BookOpen aria-hidden="true" size={17} />
-                <span>Исследования</span>
-              </button>
-              <button
-                type="button"
-                className={active === 'Методы и проверка' ? 'mobile-menu-btn active' : 'mobile-menu-btn'}
-                onClick={() => handleSelect('Методы и проверка')}
-              >
-                <Workflow aria-hidden="true" size={17} />
-                <span>Методы (15)</span>
-              </button>
-              <button
-                type="button"
-                className={active === 'Как читать' ? 'mobile-menu-btn active' : 'mobile-menu-btn'}
-                onClick={() => handleSelect('Как читать')}
-              >
-                <HelpCircle aria-hidden="true" size={17} />
-                <span>Как читать</span>
-              </button>
-              <button
-                type="button"
-                className="mobile-menu-btn"
-                onClick={onToggleTheme}
-              >
-                {theme === 'dark' ? (
-                  <Sun aria-hidden="true" size={17} />
-                ) : (
-                  <Moon aria-hidden="true" size={17} />
-                )}
-                <span>{theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}</span>
-              </button>
-              <button
-                type="button"
-                className="mobile-menu-btn"
-                onClick={() => {
-                  setMenuOpen(false)
-                  onToggleNavMode()
-                }}
-              >
-                <Compass aria-hidden="true" size={17} />
-                <span>{navMode === 'pilot' ? 'Классика' : 'Пилот'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
+            ))}
+            <button type="button" className="mm-item" onClick={onToggleTheme}>
+              {theme === 'dark' ? (
+                <Sun aria-hidden="true" size={20} />
+              ) : (
+                <Moon aria-hidden="true" size={20} />
+              )}
+              {theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
+            </button>
+          </nav>
+          {METHOD_GROUPS.map(({ group, items }, index) => (
+            <details key={group} className="mm-group" open={index === (activeGroup < 0 ? 1 : activeGroup)}>
+              <summary>
+                <ChevronRight aria-hidden="true" size={16} />
+                <span>{group}</span>
+                <small>{items.length}</small>
+              </summary>
+              {items.map(({ label, subtitle }) => (
+                <button
+                  key={label}
+                  type="button"
+                  className="mm-method"
+                  aria-label={label}
+                  aria-current={active === label ? 'page' : undefined}
+                  onClick={() => handleSelect(label)}
+                >
+                  <span>{label}</span>
+                  <small>{subtitle}</small>
+                </button>
+              ))}
+            </details>
+          ))}
+        </Dialog>
       ) : null}
 
       <nav className="mobile-bnav" aria-label="Нижняя навигация">
-        {MOBILE_PRIMARY_TABS.map(({ key, label, icon: Icon }) => (
+        {tabs.map(({ key, label, icon: Icon }) => (
           <button
             key={key}
             type="button"
@@ -144,17 +147,18 @@ export function MobileNavigation({
             aria-current={active === key ? 'page' : undefined}
             onClick={() => handleSelect(key)}
           >
-            <Icon aria-hidden="true" size={20} />
+            <Icon aria-hidden="true" size={21} />
             <span>{label}</span>
           </button>
         ))}
         <button
           type="button"
-          className={menuOpen || isMoreActive ? 'mobile-bnav-btn active' : 'mobile-bnav-btn'}
+          className={isMoreActive ? 'mobile-bnav-btn active' : 'mobile-bnav-btn'}
+          aria-haspopup="dialog"
           aria-expanded={menuOpen}
-          onClick={() => setMenuOpen((prev) => !prev)}
+          onClick={() => setMenuOpen(true)}
         >
-          <MoreHorizontal aria-hidden="true" size={20} />
+          <MoreHorizontal aria-hidden="true" size={21} />
           <span>Ещё</span>
         </button>
       </nav>

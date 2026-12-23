@@ -1,8 +1,9 @@
-import { Filter, Pencil, Search, ShieldCheck, Upload, X } from 'lucide-react'
+import { Filter, Lock, Pencil, Search, Upload, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
 import type { Corpus, CorpusSnapshotSummary, MessageItem } from '../api/types'
 import { CorpusManagePopover } from './dialogs/CorpusManagePopover'
+import { HetairaLogo } from './ui/HetairaLogo'
 
 type TopbarProps = {
   corpora: Corpus[]
@@ -28,6 +29,8 @@ type TopbarProps = {
   onSelectSnapshot?: (snapshotId: string) => void
   /** The whole snapshot; left out while only a part of it is loaded. */
   messages?: MessageItem[]
+  /** Set on phones, where the header carries the logo instead of the sidebar. */
+  onHome?: () => void
 }
 
 function formatCorpusOption(corpus: Corpus): string {
@@ -78,6 +81,7 @@ export function Topbar({
   invalidSnapshotId = null,
   onSelectSnapshot,
   messages,
+  onHome,
 }: TopbarProps) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [manageOpen, setManageOpen] = useState(false)
@@ -124,6 +128,16 @@ export function Topbar({
 
   return (
     <header className="topbar">
+      {onHome ? (
+        <button
+          type="button"
+          className="topbar-brand"
+          aria-label="Hetaira — на главную"
+          onClick={onHome}
+        >
+          <HetairaLogo size={26} />
+        </button>
+      ) : null}
       <div
         className={`hx-scope-box${isHistoricalSnapshot ? ' past' : ''}${invalidSnapshotId ? ' bad' : ''}`}
       >
@@ -248,7 +262,7 @@ export function Topbar({
           ref={inputRef}
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
-          placeholder="Поиск по всему снимку архива…"
+          placeholder={onHome ? 'Поиск' : 'Поиск по всему снимку архива…'}
           autoComplete="off"
         />
         {query ? (
@@ -287,10 +301,8 @@ export function Topbar({
         ) : null}
       </button>
 
-      <div className="topbar-spacer" />
-
       <div className="privacy-state" title="Обработка только на этом компьютере">
-        <ShieldCheck aria-hidden="true" size={14} />
+        <Lock aria-hidden="true" size={14} />
         <span>LOCAL ONLY</span>
       </div>
 

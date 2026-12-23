@@ -146,9 +146,35 @@ describe('Redesign Shell & Epistemic UI Primitives', () => {
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Ещё' }))
-    expect(screen.getByRole('dialog', { name: 'Дополнительные разделы' })).toBeVisible()
+    expect(screen.getByRole('dialog', { name: 'Все разделы' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Граф диалога' }))
+    expect(onNavigate).toHaveBeenCalledWith('Граф диалога')
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ещё' }))
     fireEvent.click(screen.getByRole('button', { name: 'Как читать' }))
     expect(onNavigate).toHaveBeenCalledWith('Как читать')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ещё' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Классический режим' }))
+    expect(onToggleNavMode).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the phone bottom bar to the archive sections in the classic mode', () => {
+    render(
+      <MobileNavigation
+        active="Корпусы"
+        navMode="legacy"
+        theme="light"
+        onNavigate={vi.fn()}
+        onToggleTheme={vi.fn()}
+        onToggleNavMode={vi.fn()}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: 'Обзор' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Корпусы' })).toHaveAttribute('aria-current', 'page')
+    fireEvent.click(screen.getByRole('button', { name: 'Ещё' }))
+    expect(screen.getByRole('button', { name: 'Режим Hetaira (пилот)' })).toBeVisible()
   })
 
   it('renders EpistemicMark grammar, UnitSquares, RangeBar, ValiditySteps, and CollapsibleFold', () => {

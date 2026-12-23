@@ -178,7 +178,8 @@ export function LinguisticWorkbench({
     setSelectedMessageId(messageId)
     const at = messages.findIndex((message) => message.id === messageId)
     if (at >= 0) list.setPage(Math.floor(at / LIST_SIZE))
-    mainRef.current?.closest('.vw-page')?.scrollTo?.({ top: 0 })
+    for (const box of ['.vw-page', '.app-main'])
+      mainRef.current?.closest(box)?.scrollTo?.({ top: 0 })
     revealCard(mainRef.current)
   }
 

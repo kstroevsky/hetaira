@@ -94,6 +94,7 @@ import { HetairaLogo } from './components/ui/HetairaLogo'
 import { OpenGuideContext } from './components/ui/openGuide'
 import { selectDefaultCorpus } from './corpusSelection'
 import { useIsMobile } from './hooks/useIsMobile'
+import { usePageScroll } from './hooks/usePageScroll'
 import { useTheme } from './hooks/useTheme'
 
 const NAV_MODE_STORAGE_KEY = 'hetaira.navMode'
@@ -399,6 +400,7 @@ function AppWorkspace() {
   const [searchByMeaning, setSearchByMeaning] = useState(false)
   // On a narrow screen «Корпусы» shows one column at a time.
   const [corpusPart, setCorpusPart] = useState<'list' | 'main' | 'side'>('list')
+  const pageScroll = usePageScroll(activeNav, corpusPart)
   const [searchLoading, setSearchLoading] = useState(false)
   const [searchLoadingMore, setSearchLoadingMore] = useState(false)
   const [searchResponse, setSearchResponse] = useState<ArchiveSearchResponse | null>(null)
@@ -1640,8 +1642,9 @@ function AppWorkspace() {
         corpusId={corpus.id}
         snapshotId={effectiveScopeSnapshotId}
       />
-      <div className="app-main">
+      <div className="app-main" ref={pageScroll.boxRef} onScroll={pageScroll.onScroll}>
         <Topbar
+          onHome={isMobile ? () => handleNavChange(navMode === 'legacy' ? 'Корпусы' : 'Обзор') : undefined}
           corpora={corporaQuery.data ?? [corpus]}
           corpusId={corpus.id}
           query={query}

@@ -70,11 +70,6 @@
   --serif: 'Literata', Georgia, 'Times New Roman', serif;
   --mono: 'IBM Plex Mono', ui-monospace, Menlo, monospace;
 
-  /* Layout metrics */
-  --sidebar-width: 232px;
-  --topbar-height: 60px;
-  --footer-height: 36px;
-
   /* Legacy CSS variable mappings (keeps all existing components harmonized) */
   --navy: var(--rail);
   --navy-active: var(--wash);
@@ -101,6 +96,13 @@
   --green-soft: var(--ok-w);
   --red: var(--err);
   --surface-tint: var(--paper);
+}
+
+/* Apart from the themes, so that narrow screens can override them */
+:root {
+  --sidebar-width: 232px;
+  --topbar-height: 60px;
+  --footer-height: 36px;
 }
 
 @media screen {

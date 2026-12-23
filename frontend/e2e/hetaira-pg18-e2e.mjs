@@ -394,7 +394,7 @@ async function run() {
 
     // Narrow viewport (640x900 <= 700px): Search & Filters MUST remain visible & usable!
     await page.setViewportSize({ width: 640, height: 900 })
-    const narrowSearch = page.getByPlaceholder(/Поиск по всему снимку архива/i)
+    const narrowSearch = page.getByLabel('Поиск по архиву', { exact: true })
     await narrowSearch.waitFor({ state: 'visible' })
     await page.getByRole('button', { name: 'Фильтры', exact: true }).waitFor({ state: 'visible' })
     console.log('ok 6 - E2E_FLOW_6_OK: pilot_legacy_toggle_and_narrow_viewport')
