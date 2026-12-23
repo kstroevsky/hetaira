@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowRight, Bookmark, Check, Copy, X } from 'lucide-reac
 import { useEffect, useState } from 'react'
 
 import { reviewManualAnnotation } from '../api/client'
+import { invalidateAfterConversationGraphChange } from '../api/queryOptions'
 import type {
   EvidenceBasketItem,
   ScopedSource,
@@ -142,14 +143,17 @@ export function SourceContextReader({
     }) => reviewManualAnnotation(annotationId, decision, 'pilot-reviewer'),
     onSuccess: async (_data, variables) => {
       setReviewError(null)
-      await queryClient.invalidateQueries({
-        queryKey: [
-          'scoped-source',
-          variables.scope.corpusId,
-          variables.scope.snapshotId,
-          variables.scope.messageId,
-        ],
-      })
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: [
+            'scoped-source',
+            variables.scope.corpusId,
+            variables.scope.snapshotId,
+            variables.scope.messageId,
+          ],
+        }),
+        invalidateAfterConversationGraphChange(queryClient, variables.scope.corpusId),
+      ])
     },
     onError: (err) => {
       setReviewError(err instanceof Error ? err.message : String(err))

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   ArchiveSearchRestartError,
@@ -23,7 +23,11 @@ import {
   uploadExport,
   uploadMergedExports,
 } from './api/client'
-import { IMMUTABLE_SNAPSHOT_QUERY, LIVE_COORDINATION_QUERY } from './api/queryOptions'
+import {
+  IMMUTABLE_SNAPSHOT_QUERY,
+  LIVE_COORDINATION_QUERY,
+  attachPrefetchInvalidationGuard,
+} from './api/queryOptions'
 import type {
   ArchiveSearchHit,
   ArchiveSearchResponse,
@@ -77,6 +81,7 @@ import { ScopeBar } from './components/ScopeBar'
 import { METHOD_GROUPS, type NavigationMode, Sidebar } from './components/Sidebar'
 import { Topbar } from './components/Topbar'
 import { HetairaLogo } from './components/ui/HetairaLogo'
+import { LazyViewBoundary } from './components/ui/LazyViewBoundary'
 import { OpenGuideContext } from './components/ui/openGuide'
 import { selectDefaultCorpus } from './corpusSelection'
 import { useIsMobile } from './hooks/useIsMobile'
@@ -420,6 +425,7 @@ function AppWorkspace() {
     setQuerySyncKey((key) => key + 1)
   }, [])
   const prefetchTimerRef = useRef<number | null>(null)
+  useEffect(() => attachPrefetchInvalidationGuard(queryClient), [queryClient])
   const [importOpen, setImportOpen] = useState(false)
   const [composerOpen, setComposerOpen] = useState(false)
   const [threadComposerOpen, setThreadComposerOpen] = useState(false)
@@ -632,6 +638,9 @@ function AppWorkspace() {
         queryClient.invalidateQueries({ queryKey: ['saved-investigations', targetCorpusId] }),
         queryClient.invalidateQueries({ queryKey: ['saved-investigation', targetCorpusId] }),
         queryClient.invalidateQueries({ queryKey: ['saved-investigation-diff', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['scoped-source', targetCorpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['microscope'] }),
+        queryClient.invalidateQueries({ queryKey: ['conversation-graph', targetCorpusId] }),
       ])
     },
     [queryClient],
@@ -2131,7 +2140,7 @@ function AppWorkspace() {
             onOpenMessage={openEvidence}
           />
         ) : activeNav === 'Отношения' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazyRelationshipAtlasView
             corpusId={corpus.id}
             snapshotId={effectiveScopeSnapshotId || undefined}
@@ -2192,9 +2201,9 @@ function AppWorkspace() {
             basketItems={evidenceBasket}
             onRemoveBasketItems={handleRemoveBasketItems}
           />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Идеи и споры' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazyIdeaHistoryView
             corpusId={corpus.id}
             snapshotId={effectiveScopeSnapshotId || undefined}
@@ -2243,9 +2252,9 @@ function AppWorkspace() {
             basketItems={evidenceBasket}
             onRemoveBasketItems={handleRemoveBasketItems}
           />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Исследования' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazySavedInvestigationsView
             corpusId={corpus.id}
             selectedInvestigationId={selectedInvestigationId}
@@ -2264,18 +2273,18 @@ function AppWorkspace() {
             messagesSnapshotId={workspaceQuery.data.overview.snapshot_id}
             onOpenGuide={handleOpenGuide}
           />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Методы и проверка' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazyMethodsHubView
             corpusId={corpus.id}
             snapshotId={effectiveScopeSnapshotId || undefined}
             onOpenMethod={handleNavChange}
             onOpenGuide={() => handleOpenGuide('signs')}
           />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Как читать' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazyHowToReadView
             chapter={guideChapter}
             onSelectChapter={(nextChapter) => {
@@ -2287,78 +2296,78 @@ function AppWorkspace() {
             }}
             onNavigate={handleNavChange}
           />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Разметка' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazyAnnotationWorkbench
             corpusId={corpus.id}
           />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Граф диалога' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazyConversationGraphWorkbench
             corpusId={corpus.id}
             onOpenEvidence={openEvidence}
             onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
           />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Лингвистика' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazyLinguisticWorkbench
             corpusId={corpus.id}
             messages={messages}
             initialMessageId={effectiveMessageId}
             onOpenEvidence={openEvidence}
           />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Аргументы' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazyReasoningGraphWorkbench corpusId={corpus.id} />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Идентичность' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazySemanticIdentityWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Позиции' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazyStanceTrajectoryWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Исходы' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazyOutcomeWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Потоки знаний' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazyKnowledgeFlowWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Динамика' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazyInteractionDynamicsWorkbench corpusId={corpus.id} />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Состояния' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazySemanticStateWorkbench corpusId={corpus.id} />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Сети' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazyNetworkSequenceWorkbench corpusId={corpus.id} />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Статистика' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazyStatisticalSynthesisWorkbench corpusId={corpus.id} />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Надёжность' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazyRecoveryLabWorkbench corpusId={corpus.id} />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Возможности' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazyCapabilitiesWorkbench />
-          </Suspense>
+          </LazyViewBoundary>
         ) : activeNav === 'Эксперименты' ? (
-          <Suspense fallback={<div className="overview-with-findings"><p className="ov-note" role="status">Загружаем раздел…</p></div>}>
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
           <LazyExperimentalDynamicsWorkbench corpusId={corpus.id} />
-          </Suspense>
+          </LazyViewBoundary>
         ) : (
           <main className="cs-page" data-part={corpusPart}>
             {searchFills ? null : (
@@ -2674,109 +2683,103 @@ function AppWorkspace() {
           onToggleNavMode={handleToggleNavMode}
         />
       ) : null}
-      {importOpen ? (
-        <ImportDialog
-          key={`import-${corpus.id}`}
-          open={importOpen}
-          corpusId={corpus.id}
-          onClose={() => {
-            if (activeCorpusRef.current !== corpus.id) return
-            setImportOpen(false)
-          }}
-          onSubmit={async (platform, file) => {
-            await importMutation.mutateAsync({ targetCorpusId: corpus.id, platform, file })
-          }}
-          onSubmitMerge={async (files, options) =>
-            mergeImportMutation.mutateAsync({ targetCorpusId: corpus.id, files, options })
+      <ImportDialog
+        key={`import-${corpus.id}`}
+        open={importOpen}
+        corpusId={corpus.id}
+        onClose={() => {
+          if (activeCorpusRef.current !== corpus.id) return
+          setImportOpen(false)
+        }}
+        onSubmit={async (platform, file) => {
+          await importMutation.mutateAsync({ targetCorpusId: corpus.id, platform, file })
+        }}
+        onSubmitMerge={async (files, options) =>
+          mergeImportMutation.mutateAsync({ targetCorpusId: corpus.id, files, options })
+        }
+      />
+      <InvestigationComposerModal
+        key={`investigation-${corpus.id}`}
+        open={composerOpen}
+        corpusId={corpus.id}
+        activeSnapshotId={activeSnapshotId}
+        participants={
+          (facetsQuery.data?.participants ?? []).map((p) => ({
+            id: p.id,
+            display_name: p.display_name,
+          }))
+        }
+        items={evidenceBasket}
+        onUpdateItem={handleUpdateBasketItem}
+        onRemoveItem={handleRemoveBasketItem}
+        onClearBasket={() => {
+          if (activeCorpusRef.current !== corpus.id) return
+          setEvidenceBasket([])
+        }}
+        onClose={() => {
+          if (activeCorpusRef.current !== corpus.id) return
+          setComposerOpen(false)
+        }}
+        messages={wholeSnapshot}
+        onFindEvidence={openSearchForEvidence}
+        onCreatedInvestigation={(saved, targetView, subjectId, createdLens) => {
+          if (activeCorpusRef.current !== corpus.id) return
+          if (saved) {
+            handleOpenSavedInvestigation(saved)
+          } else {
+            handleNavigatePlacement(targetView, subjectId, createdLens)
           }
-        />
-      ) : null}
-      {composerOpen ? (
-        <InvestigationComposerModal
-          key={`investigation-${corpus.id}`}
-          open={composerOpen}
-          corpusId={corpus.id}
-          activeSnapshotId={activeSnapshotId}
-          participants={
-            (facetsQuery.data?.participants ?? []).map((p) => ({
-              id: p.id,
-              display_name: p.display_name,
-            }))
+        }}
+      />
+      <ThreadComposerModal
+        key={`thread-${corpus.id}`}
+        open={threadComposerOpen}
+        corpusId={corpus.id}
+        activeSnapshotId={activeSnapshotId}
+        items={evidenceBasket}
+        existingThreads={composerThreadsQuery.data ?? []}
+        onRemoveItem={handleRemoveBasketItem}
+        onClearBasket={() => {
+          if (activeCorpusRef.current !== corpus.id) return
+          setEvidenceBasket([])
+        }}
+        onClose={() => {
+          if (activeCorpusRef.current !== corpus.id) return
+          setThreadComposerOpen(false)
+        }}
+        messages={wholeSnapshot}
+        onFindEvidence={openSearchForEvidence}
+        onCreatedThread={(created) => {
+          if (activeCorpusRef.current !== corpus.id) return
+          setOriginScope(null)
+          setSearchActive(false)
+          setFiltersOpen(false)
+          const nextScopeSnap =
+            created.snapshot_id && created.snapshot_id !== activeSnapshotId
+              ? created.snapshot_id
+              : ''
+          if (navModeRef.current !== 'pilot') {
+            setNavMode('pilot')
+            writeSavedNavMode('pilot')
           }
-          items={evidenceBasket}
-          onUpdateItem={handleUpdateBasketItem}
-          onRemoveItem={handleRemoveBasketItem}
-          onClearBasket={() => {
-            if (activeCorpusRef.current !== corpus.id) return
-            setEvidenceBasket([])
-          }}
-          onClose={() => {
-            if (activeCorpusRef.current !== corpus.id) return
-            setComposerOpen(false)
-          }}
-          messages={wholeSnapshot}
-          onFindEvidence={openSearchForEvidence}
-          onCreatedInvestigation={(saved, targetView, subjectId, createdLens) => {
-            if (activeCorpusRef.current !== corpus.id) return
-            if (saved) {
-              handleOpenSavedInvestigation(saved)
-            } else {
-              handleNavigatePlacement(targetView, subjectId, createdLens)
-            }
-          }}
-        />
-      ) : null}
-      {threadComposerOpen ? (
-        <ThreadComposerModal
-          key={`thread-${corpus.id}`}
-          open={threadComposerOpen}
-          corpusId={corpus.id}
-          activeSnapshotId={activeSnapshotId}
-          items={evidenceBasket}
-          existingThreads={composerThreadsQuery.data ?? []}
-          onRemoveItem={handleRemoveBasketItem}
-          onClearBasket={() => {
-            if (activeCorpusRef.current !== corpus.id) return
-            setEvidenceBasket([])
-          }}
-          onClose={() => {
-            if (activeCorpusRef.current !== corpus.id) return
-            setThreadComposerOpen(false)
-          }}
-          messages={wholeSnapshot}
-          onFindEvidence={openSearchForEvidence}
-          onCreatedThread={(created) => {
-            if (activeCorpusRef.current !== corpus.id) return
-            setOriginScope(null)
-            setSearchActive(false)
-            setFiltersOpen(false)
-            const nextScopeSnap =
-              created.snapshot_id && created.snapshot_id !== activeSnapshotId
-                ? created.snapshot_id
-                : ''
-            if (navModeRef.current !== 'pilot') {
-              setNavMode('pilot')
-              writeSavedNavMode('pilot')
-            }
-            setActiveSourceLink(null)
-            setSelectedScopeSnapshotId(nextScopeSnap)
-            setSelectedIdeaKey(created.thread_key)
-            setSelectedIdeaVersion(created.version)
-            setActiveNav('Идеи и споры')
-            writeInvestigationViewToHistory(
-              {
-                view: 'ideas',
-                corpus: corpus.id,
-                scopeSnapshot: nextScopeSnap,
-                idea: created.thread_key,
-                version: created.version,
-                lens: selectedLens,
-              },
-              false,
-            )
-          }}
-        />
-      ) : null}
+          setActiveSourceLink(null)
+          setSelectedScopeSnapshotId(nextScopeSnap)
+          setSelectedIdeaKey(created.thread_key)
+          setSelectedIdeaVersion(created.version)
+          setActiveNav('Идеи и споры')
+          writeInvestigationViewToHistory(
+            {
+              view: 'ideas',
+              corpus: corpus.id,
+              scopeSnapshot: nextScopeSnap,
+              idea: created.thread_key,
+              version: created.version,
+              lens: selectedLens,
+            },
+            false,
+          )
+        }}
+      />
     </div>
   )
   return <OpenGuideContext value={openGuideContextValue}>{shell}</OpenGuideContext>

@@ -320,6 +320,7 @@ export function PeopleInvestigationsView({
         {effectiveSubjectId ? (
           <>
             <ParticipantPortraitPanel
+              key={`${corpusId}:${effectiveSubjectId}`}
               corpusId={corpusId}
               participantId={effectiveSubjectId}
               participantName={selectedParticipant?.display_name}

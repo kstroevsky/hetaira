@@ -154,6 +154,22 @@ export function LargeArchiveFlowChart({
   )
   const split = splitAtIso ? toEpochPosition(splitAtIso) : null
 
+  const [dpr, setDpr] = useState(() =>
+    typeof window !== 'undefined' ? Math.min(3, window.devicePixelRatio || 1) : 1,
+  )
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const query = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+    const update = () => setDpr(Math.min(3, window.devicePixelRatio || 1))
+    query.addEventListener?.('change', update)
+    window.addEventListener('resize', update)
+    return () => {
+      query.removeEventListener?.('change', update)
+      window.removeEventListener('resize', update)
+    }
+  }, [dpr])
+
   useEffect(() => {
     if (typeof MutationObserver === 'undefined') return
     const obs = new MutationObserver(() => setThemeTick((t) => t + 1))
@@ -209,14 +225,14 @@ export function LargeArchiveFlowChart({
     const ctx = offscreen.getContext('2d')
     if (!ctx) return
 
-    const dpr = Math.min(3, window.devicePixelRatio || 1)
-    const pixelW = Math.round(width * dpr)
-    const pixelH = Math.round(height * dpr)
+    const effectiveDpr = Math.min(3, window.devicePixelRatio || dpr)
+    const pixelW = Math.round(width * effectiveDpr)
+    const pixelH = Math.round(height * effectiveDpr)
     if (offscreen.width !== pixelW || offscreen.height !== pixelH) {
       offscreen.width = pixelW
       offscreen.height = pixelH
     }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.setTransform(effectiveDpr, 0, 0, effectiveDpr, 0, 0)
     ctx.clearRect(0, 0, width, height)
 
     const t = readThemePalette()
@@ -312,7 +328,7 @@ export function LargeArchiveFlowChart({
       shownYear = year
     }
     setBaseTick((tick) => tick + 1)
-  }, [visible, width, height, plotWidth, scales, unit, split, themeTick])
+  }, [visible, width, height, plotWidth, scales, unit, split, themeTick, dpr])
 
   // Fast composite pass on hover/selection: draw 1-2 highlight bands underneath a single GPU blit
   // of the cached static chart — zero canvas reallocation or style reads on pointermove.
@@ -324,14 +340,14 @@ export function LargeArchiveFlowChart({
     const ctx = canvas.getContext('2d')
     if (!ctx) return
 
-    const dpr = Math.min(3, window.devicePixelRatio || 1)
-    const pixelW = Math.round(width * dpr)
-    const pixelH = Math.round(height * dpr)
+    const effectiveDpr = Math.min(3, window.devicePixelRatio || dpr)
+    const pixelW = Math.round(width * effectiveDpr)
+    const pixelH = Math.round(height * effectiveDpr)
     if (canvas.width !== pixelW || canvas.height !== pixelH) {
       canvas.width = pixelW
       canvas.height = pixelH
     }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.setTransform(effectiveDpr, 0, 0, effectiveDpr, 0, 0)
     ctx.clearRect(0, 0, width, height)
 
     const t = paletteRef.current ?? readThemePalette()
@@ -348,7 +364,7 @@ export function LargeArchiveFlowChart({
     if (hoveredIdx !== null && hoveredIdx !== selectedIdx) band(hoveredIdx, 0.6)
     band(selectedIdx, 1)
     ctx.drawImage(offscreen, 0, 0, width, height)
-  }, [visible.length, firstIdx, width, height, scales, hoveredIdx, selectedIdx, baseTick])
+  }, [visible.length, firstIdx, width, height, scales, hoveredIdx, selectedIdx, baseTick, dpr])
 
   if (buckets.length === 0) return null
 

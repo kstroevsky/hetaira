@@ -1,10 +1,46 @@
-import { type ComponentType, lazy } from 'react'
+import { type ComponentType, createElement, lazy, useContext } from 'react'
 
-function lazyNamed<TProps, TKey extends string>(
+import { LazyRetryContext } from './components/ui/LazyViewBoundary'
+
+/**
+ * Wraps `React.lazy` so a rejected dynamic import (e.g. transient offline error or stale chunk)
+ * surfaces cleanly to `LazyViewBoundary` once, and creates a fresh `React.lazy` wrapper ONLY
+ * when `LazyViewBoundary` advances `LazyRetryContext` (explicit user retry or tab revisit).
+ */
+export function retryableLazy<TProps extends object>(
+  factory: () => Promise<{ default: ComponentType<TProps> }>,
+): ComponentType<TProps> {
+  let failedAtNonce: number | null = null
+  const makeLazy = (nonce: number) =>
+    lazy(async () => {
+      try {
+        return await factory()
+      } catch (err) {
+        failedAtNonce = nonce
+        throw err
+      }
+    })
+  let activeNonce = 0
+  let Inner = makeLazy(activeNonce)
+  return function RetryableLazy(props: TProps) {
+    const retryNonce = useContext(LazyRetryContext)
+    if (failedAtNonce !== null && retryNonce !== failedAtNonce && retryNonce !== activeNonce) {
+      failedAtNonce = null
+      activeNonce = retryNonce
+      Inner = makeLazy(retryNonce)
+    }
+    return createElement(Inner, props)
+  }
+}
+
+function lazyNamed<TProps extends object, TKey extends string>(
   loader: () => Promise<Record<TKey, ComponentType<TProps>>>,
   exportName: TKey,
 ) {
-  return lazy(() => loader().then((mod) => ({ default: mod[exportName] })))
+  return retryableLazy<TProps>(async () => {
+    const mod = await loader()
+    return { default: mod[exportName] }
+  })
 }
 
 // Primary secondary-tab views (lazy-loaded on first navigation or hover-intent prefetch)
@@ -100,6 +136,8 @@ const NAV_CHUNK_LOADERS: Record<string, () => Promise<unknown>> = {
 export function preloadNavChunk(navLabel: string): void {
   const loader = NAV_CHUNK_LOADERS[navLabel]
   if (loader) {
-    void loader()
+    void loader().catch(() => {
+      // Best-effort hover prefetch; real navigation triggers LazyViewBoundary if chunk is missing.
+    })
   }
 }

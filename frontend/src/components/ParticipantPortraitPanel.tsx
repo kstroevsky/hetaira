@@ -7,7 +7,11 @@ import {
   fetchParticipantPortrait,
   fetchParticipantSliceCompare,
 } from '../api/client'
-import { IMMUTABLE_SNAPSHOT_QUERY, keepSameCorpus } from '../api/queryOptions'
+import {
+  IMMUTABLE_SNAPSHOT_QUERY,
+  invalidateAfterIdentityMutation,
+  keepSameScopePlaceholder,
+} from '../api/queryOptions'
 import type {
   EvidenceBasketItem,
   InterpretationLens,
@@ -126,22 +130,7 @@ export function ParticipantPortraitPanel({
       })
     },
     onSuccess: async (result, vars) => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['participant-portrait', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['recalculation-status', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['participant-slice-compare', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['group-portrait', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['live-claims', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['relationship-pairs', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['idea-history', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['workspace', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['archive-search-facets', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['saved-investigations', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['saved-investigation', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['saved-investigation-diff', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['participant-identity', vars.participantId] }),
-      ])
+      await invalidateAfterIdentityMutation(queryClient, vars.corpusId, vars.participantId)
       if (!mountedRef.current || activeScopeRef.current !== vars.scope) {
         return
       }
@@ -198,7 +187,14 @@ export function ParticipantPortraitPanel({
         signal,
       ),
     enabled: Boolean(corpusId && participantId),
-    placeholderData: (prev) => keepSameCorpus(prev, corpusId),
+    placeholderData: (prev, prevQuery) =>
+      keepSameScopePlaceholder(prev, prevQuery, {
+        corpusId,
+        enabled: Boolean(corpusId && participantId),
+        scopeKeyIndex: 3,
+        scopeKey: snapshotId ?? 'latest',
+        predicate: (item) => item.participant.id === participantId,
+      }),
     ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
@@ -269,7 +265,14 @@ export function ParticipantPortraitPanel({
         signal,
       ),
     enabled: canRunCompare,
-    placeholderData: (prev) => keepSameCorpus(prev, corpusId),
+    placeholderData: (prev, prevQuery) =>
+      keepSameScopePlaceholder(prev, prevQuery, {
+        corpusId,
+        enabled: canRunCompare,
+        scopeKeyIndex: 3,
+        scopeKey: snapshotId ?? 'latest',
+        predicate: (item) => item.participant.id === participantId,
+      }),
     ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 

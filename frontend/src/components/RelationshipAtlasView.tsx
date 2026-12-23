@@ -7,7 +7,11 @@ import {
   fetchRelationshipPairAtlas,
   fetchRelationshipPairs,
 } from '../api/client'
-import { IMMUTABLE_SNAPSHOT_QUERY, keepSameCorpus } from '../api/queryOptions'
+import {
+  IMMUTABLE_SNAPSHOT_QUERY,
+  invalidateAfterConversationGraphChange,
+  keepSameScopePlaceholder,
+} from '../api/queryOptions'
 import type {
   EvidenceBasketItem,
   InterpretationLens,
@@ -117,9 +121,7 @@ export function RelationshipAtlasView({
         mode: 'explicit_streaming',
       }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['conversation-graph', corpusId] })
+      void invalidateAfterConversationGraphChange(queryClient, corpusId)
     },
   })
 
@@ -190,6 +192,7 @@ export function RelationshipAtlasView({
       ? manualDraft.b
       : (pairBId || participants[1]?.id || '')
 
+  const detailEnabled = Boolean(corpusId && pairAId && pairBId)
   const detailQuery = useQuery({
     queryKey: [
       'relationship-pair-atlas',
@@ -212,8 +215,15 @@ export function RelationshipAtlasView({
         },
         signal,
       ),
-    enabled: Boolean(corpusId && pairAId && pairBId),
-    placeholderData: (prev) => keepSameCorpus(prev, corpusId),
+    enabled: detailEnabled,
+    placeholderData: (prev, prevQuery) =>
+      keepSameScopePlaceholder(prev, prevQuery, {
+        corpusId,
+        enabled: detailEnabled,
+        scopeKeyIndex: 4,
+        scopeKey: snapshotId ?? '',
+        predicate: (item) => item.pair_key === effectivePairKey,
+      }),
     ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 

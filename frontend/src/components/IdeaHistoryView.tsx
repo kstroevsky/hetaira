@@ -10,7 +10,8 @@ import {
 import {
   IMMUTABLE_SNAPSHOT_QUERY,
   LIVE_COORDINATION_QUERY,
-  keepSameCorpus,
+  invalidateAfterThreadMutation,
+  keepSameScopePlaceholder,
 } from '../api/queryOptions'
 import type {
   ContinuingThreadDetail,
@@ -172,8 +173,16 @@ export function IdeaHistoryView({
   const errorScope = `${corpusId}:${effectiveKey}:${effectiveVersion ?? 'latest'}`
   const reviewError = reviewErrorState?.scope === errorScope ? reviewErrorState.message : null
 
+  const detailEnabled = Boolean(corpusId && listQuery.isSuccess && effectiveKey)
   const detailQuery = useQuery({
-    queryKey: ['idea-history', corpusId, effectiveKey, effectiveVersion ?? 'latest', lens],
+    queryKey: [
+      'idea-history',
+      corpusId,
+      snapshotId ?? '',
+      effectiveKey,
+      effectiveVersion ?? 'latest',
+      lens,
+    ],
     queryFn: ({ signal }) =>
       fetchIdeaHistory(
         corpusId,
@@ -184,8 +193,15 @@ export function IdeaHistoryView({
         },
         signal,
       ),
-    enabled: Boolean(corpusId && listQuery.isSuccess && effectiveKey),
-    placeholderData: (prev) => keepSameCorpus(prev, corpusId),
+    enabled: detailEnabled,
+    placeholderData: (prev, prevQuery) =>
+      keepSameScopePlaceholder(prev, prevQuery, {
+        corpusId,
+        enabled: detailEnabled,
+        scopeKeyIndex: 2,
+        scopeKey: snapshotId ?? '',
+        predicate: (item) => item.thread_key === effectiveKey,
+      }),
     ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
@@ -208,15 +224,7 @@ export function IdeaHistoryView({
       if (activeCorpusRef.current === vars.corpusId) {
         onSelectIdea(updated.thread_key, updated.version)
       }
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['continuing-threads', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['idea-history', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['live-claims', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['saved-investigations', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['saved-investigation', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['saved-investigation-diff', vars.corpusId] }),
-      ])
+      await invalidateAfterThreadMutation(queryClient, vars.corpusId)
     },
     onError: (err, vars) => {
       setReviewErrorState({

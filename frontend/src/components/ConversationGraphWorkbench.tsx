@@ -13,7 +13,10 @@ import {
   resumeConversationGraphRun,
   reviewManualAnnotation,
 } from '../api/client'
-import { IMMUTABLE_SNAPSHOT_QUERY } from '../api/queryOptions'
+import {
+  IMMUTABLE_SNAPSHOT_QUERY,
+  invalidateAfterConversationGraphChange,
+} from '../api/queryOptions'
 import type {
   ConversationGraph,
   ConversationGraphEvaluation,
@@ -240,7 +243,7 @@ export function ConversationGraphWorkbench({
   const graphReference = setsQuery.data?.find(
     (item) => item.sampling_spec?.judgment_protocol === 'single_final_reference_v1',
   )
-  const refresh = () => client.invalidateQueries({ queryKey: ['conversation-graph', corpusId] })
+  const refresh = () => invalidateAfterConversationGraphChange(client, corpusId)
   const activeRunQuery = useQuery({
     queryKey: ['conversation-graph-run', activeRunId],
     queryFn: () => fetchConversationGraphRun(activeRunId),
@@ -285,8 +288,6 @@ export function ConversationGraphWorkbench({
     onSuccess: (created) => {
       setActiveRunId(created.status === 'completed' ? '' : created.id)
       void refresh()
-      void client.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] })
-      void client.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
     },
   })
   const createReference = useMutation({
