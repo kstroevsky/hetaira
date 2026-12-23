@@ -220,7 +220,7 @@ def snapshot_facets_epoch(
     corpus_id: str,
     snapshot: CorpusSnapshot,
 ) -> str:
-    """Minimal DB-verified epoch for archive search facets (participants, conversations, snap)."""
+    """DB-verified epoch for archive search facets (snapshot, participants, convs, invs)."""
     part_rows = session.execute(
         select(Participant.id, Participant.display_name)
         .where(Participant.corpus_id == corpus_id)
@@ -231,14 +231,21 @@ def snapshot_facets_epoch(
         .where(Conversation.corpus_id == corpus_id)
         .order_by(Conversation.id.asc())
     ).all()
+    inv_row = session.execute(
+        select(
+            func.count(DependencyInvalidation.id),
+            func.max(DependencyInvalidation.created_at),
+        ).where(DependencyInvalidation.corpus_id == corpus_id)
+    ).one()
     return _hash_tokens(
-        "facets-v1",
+        "facets-v2",
         corpus_id,
         snapshot.id,
         snapshot.manifest_hash,
         snapshot.message_count,
         [(pid, name) for pid, name in part_rows],
         [(cid, title) for cid, title in conv_rows],
+        [int(inv_row[0] or 0), _ts_token(inv_row[1])],
     )
 
 

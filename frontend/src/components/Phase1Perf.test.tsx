@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useRef, useState } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   IMMUTABLE_SNAPSHOT_QUERY,
@@ -37,6 +37,9 @@ const SAMPLE_CORPORA: Corpus[] = [
 ]
 
 describe('Phase 1 frontend performance invariants', () => {
+  afterEach(() => {
+    cleanup()
+  })
   it('keepSameCorpus retains previous data only within the active corpus', () => {
     const prev = { corpus_id: 'corpus-a', items: [1, 2, 3] }
     expect(keepSameCorpus(prev, 'corpus-a')).toBe(prev)
@@ -384,6 +387,101 @@ describe('Phase 1 frontend performance invariants', () => {
         expect(keys).toContain(JSON.stringify(['group-portrait', 'corpus-a']))
         expect(keys).toContain(JSON.stringify(['relationship-pair-atlas', 'corpus-a']))
       })
+      // Deduplicated: group-portrait for corpus-a must be invalidated ONCE (not twice on matching status).
+      const gpCalls = invSpy.mock.calls.filter(
+        (c) => JSON.stringify(c[0]?.queryKey) === JSON.stringify(['group-portrait', 'corpus-a']),
+      )
+      expect(gpCalls.length).toBe(1)
+    } finally {
+      fetchSpy.mockRestore()
+      qc.clear()
+    }
+  })
+
+  it('RecalculationBanner binds fast-completion invalidation to the initiating corpus across corpus switch', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const invSpy = vi.spyOn(qc, 'invalidateQueries')
+
+    let resolvePostA!: (res: Response) => void
+    const postAPromise = new Promise<Response>((resolve) => {
+      resolvePostA = resolve
+    })
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/corpus-a/recalculate') && init?.method === 'POST') {
+        return postAPromise
+      }
+      const corpusId = url.includes('/corpus-b/') ? 'corpus-b' : 'corpus-a'
+      return new Response(
+        JSON.stringify({
+          corpus_id: corpusId,
+          snapshot_id: `snap-${corpusId}`,
+          calculated_run_types: [],
+          stale_run_types: ['conversation-graph'],
+          last_structural_change_at: null,
+          latest_run_completed_at: {},
+          status: 'idle',
+          trigger_reason: null,
+          queued_run_types: [],
+          current_run_type: null,
+          completed_run_types: [],
+          failed_run_types: {},
+          started_at: null,
+          finished_at: null,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    })
+
+    try {
+      const { rerender } = render(
+        <QueryClientProvider client={qc}>
+          <RecalculationBanner corpusId="corpus-a" snapshotId="snap-corpus-a" />
+        </QueryClientProvider>,
+      )
+      const btn = await screen.findByRole('button', { name: /Пересчитать/i })
+      fireEvent.click(btn)
+
+      // Switch mounted banner to corpus-b BEFORE corpus-a's POST resolves.
+      rerender(
+        <QueryClientProvider client={qc}>
+          <RecalculationBanner corpusId="corpus-b" snapshotId="snap-corpus-b" />
+        </QueryClientProvider>,
+      )
+      invSpy.mockClear()
+
+      resolvePostA(
+        new Response(
+          JSON.stringify({
+            corpus_id: 'corpus-a',
+            snapshot_id: 'snap-corpus-a',
+            calculated_run_types: ['conversation-graph'],
+            stale_run_types: [],
+            last_structural_change_at: null,
+            latest_run_completed_at: {},
+            status: 'completed',
+            trigger_reason: 'manual_stale_refresh',
+            queued_run_types: ['conversation-graph'],
+            current_run_type: null,
+            completed_run_types: ['conversation-graph'],
+            failed_run_types: {},
+            started_at: '2026-01-01T00:00:00Z',
+            finished_at: '2026-01-01T00:00:02Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+
+      await waitFor(() => {
+        const keys = invSpy.mock.calls.map((c) => JSON.stringify(c[0]?.queryKey))
+        expect(keys).toContain(JSON.stringify(['group-portrait', 'corpus-a']))
+        expect(keys).toContain(JSON.stringify(['recalculation-status', 'corpus-a']))
+      })
+      const keysForB = invSpy.mock.calls
+        .map((c) => JSON.stringify(c[0]?.queryKey))
+        .filter((k) => k.includes('"corpus-b"'))
+      expect(keysForB).toEqual([])
     } finally {
       fetchSpy.mockRestore()
       qc.clear()

@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from prometheus_observatory.archive_search import ArchiveSearchService
 from prometheus_observatory.atlas import AtlasService
 from prometheus_observatory.database import Base, create_configured_engine, get_session
+from prometheus_observatory.identity import ParticipantIdentityService
 from prometheus_observatory.investigations import InvestigationService
 from prometheus_observatory.main import app
 from prometheus_observatory.models import (
@@ -1203,5 +1204,95 @@ def test_overlapping_s2_response_relation_does_not_invalidate_s1_facets_etag(
                 corpus_id, snapshot_id=snap1_id
             )
             assert etag_after == etag_before
+    finally:
+        engine.dispose()
+
+
+def test_unresolved_sender_linking_invalidates_facets_cache_and_etag(tmp_path: Path) -> None:
+    clear_all_read_caches()
+    engine = create_configured_engine(f"sqlite:///{tmp_path / 'unlink_facets.db'}")
+    Base.metadata.create_all(engine)
+    SessionFactory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        with SessionFactory() as s:
+            corpus = Corpus(id="c-unres", name="Unres", language="ru")
+            s.add(corpus)
+            s.flush()
+            conv = Conversation(
+                id="conv-unres",
+                corpus_id="c-unres",
+                external_id="1",
+                source_namespace="test",
+                title="Chat",
+                platform="telegram",
+            )
+            snap = CorpusSnapshot(
+                id="snap-unres",
+                corpus_id="c-unres",
+                source_hash="a" * 64,
+                manifest_hash="b" * 64,
+                message_count=1,
+            )
+            # Existing corpus participant currently absent from snapshot messages.
+            existing_part = Participant(
+                id="p-existing",
+                corpus_id="c-unres",
+                display_name="Анна Петрова",
+                pseudonym="anna",
+            )
+            ts = datetime(2025, 3, 1, 12, 0, tzinfo=UTC)
+            msg = Message(
+                id="m-unres-1",
+                conversation_id="conv-unres",
+                external_id="1",
+                sender_id=None,
+                sent_at=ts,
+                resolved_timestamp=ts,
+                source_local_timestamp=ts.isoformat(),
+                message_type="message",
+                raw_metadata={"source_sender_name": "Аня (старый аккаунт)"},
+            )
+            rev = MessageRevision(
+                id="r-unres-1",
+                message_id="m-unres-1",
+                revision_number=1,
+                revision_kind="original",
+                text="Привет из архива.",
+                text_hash="c" * 64,
+            )
+            smr = SnapshotMessageRevision(
+                snapshot_id="snap-unres", message_id="m-unres-1", revision_id="r-unres-1"
+            )
+            s.add_all([conv, snap, existing_part])
+            s.flush()
+            s.add(msg)
+            s.flush()
+            s.add(rev)
+            s.flush()
+            s.add(smr)
+            s.commit()
+
+        with SessionFactory() as s:
+            f0, etag0 = ArchiveSearchService(s).facets_with_etag(
+                "c-unres", snapshot_id="snap-unres"
+            )
+            assert len(f0["participants"]) == 0
+
+        with SessionFactory() as s:
+            ParticipantIdentityService(s).link_unresolved_sender(
+                "c-unres",
+                source_sender_name="Аня (старый аккаунт)",
+                target_participant_id="p-existing",
+                reason="подтверждено по контексту",
+                snapshot_id="snap-unres",
+            )
+
+        with SessionFactory() as s:
+            f1, etag1 = ArchiveSearchService(s).facets_with_etag(
+                "c-unres", snapshot_id="snap-unres"
+            )
+            assert etag1 != etag0
+            assert len(f1["participants"]) == 1
+            assert f1["participants"][0]["id"] == "p-existing"
     finally:
         engine.dispose()
