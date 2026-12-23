@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import gzip
 import json
+import sqlite3
 import struct
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -301,6 +303,15 @@ def test_precompressed_gzip_cache_and_corrupt_l2_recovery(tmp_path: Path) -> Non
             r_recovered = client.get(url, headers={"Accept-Encoding": "gzip"})
             assert r_recovered.status_code == 200
             assert r_recovered.json() == body1
+            assert flush_pending_l2_writes(timeout=5.0)
+
+            # Verify corrupt L2 row self-healed via ON CONFLICT DO UPDATE (F9).
+            with SessionFactory() as s:
+                healed_rows = list(s.scalars(select(SnapshotReadCache)))
+                assert len(healed_rows) >= 1
+                for row in healed_rows:
+                    parsed = json.loads(gzip.decompress(row.payload_gzip).decode("utf-8"))
+                    assert parsed["coverage"]["total_messages"] == 16
         finally:
             app.dependency_overrides.clear()
     finally:
@@ -432,7 +443,20 @@ def test_atlas_historical_pair_claims_do_not_leak_future_snapshot(tmp_path: Path
                 seed["corpus_id"], a_id, b_id, snapshot_id=seed["s2_id"]
             )
             assert len(detail_s1["live_claims"]["items"]) == 0
+            assert detail_s1["live_claims"]["available_lenses"] == []
+            assert detail_s1["live_claims"]["lens_counts"] == {}
             assert len(detail_s2["live_claims"]["items"]) == 1
+            assert detail_s2["live_claims"]["available_lenses"] == ["social"]
+            assert detail_s2["live_claims"]["lens_counts"] == {"social": 1}
+
+            # Filtering by another lens preserves S2's scoped available_lenses/lens_counts while
+            # keeping S1 completely empty.
+            detail_s2_filtered = atlas.get_pair_atlas(
+                seed["corpus_id"], a_id, b_id, snapshot_id=seed["s2_id"], lens="cultural"
+            )
+            assert detail_s2_filtered["live_claims"]["items"] == []
+            assert detail_s2_filtered["live_claims"]["available_lenses"] == ["social"]
+            assert detail_s2_filtered["live_claims"]["lens_counts"] == {"social": 1}
     finally:
         engine.dispose()
 
@@ -647,3 +671,43 @@ def test_explicit_response_relation_uses_sqlite_partial_index_and_facts_pack_edg
             app.dependency_overrides.clear()
     finally:
         engine.dispose()
+
+
+def test_fresh_sqlite_engine_reads_immediately_while_external_writer_holds_lock(
+    tmp_path: Path,
+) -> None:
+    """Fixes Claude R1 F4: opening a fresh SQLite engine while another connection/process holds
+    `BEGIN IMMEDIATE` MUST NOT attempt a write lock (`PRAGMA optimize`) or fail with locked DB."""
+    clear_all_read_caches()
+    db_path = tmp_path / "wal_concurrent_read.db"
+    seed_engine = create_configured_engine(f"sqlite:///{db_path}")
+    Base.metadata.create_all(seed_engine)
+    SeedSession = sessionmaker(bind=seed_engine, autoflush=False, expire_on_commit=False)
+    try:
+        with SeedSession() as s:
+            seed = _seed_corpus_with_snapshots(s, n_messages=10)
+    finally:
+        seed_engine.dispose()
+
+    writer = sqlite3.connect(str(db_path), isolation_level=None)
+    fresh_engine = None
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute(
+            "UPDATE corpora SET name = 'Busy Writer Active' WHERE id = ?",
+            (seed["corpus_id"],),
+        )
+
+        t0 = time.monotonic()
+        fresh_engine = create_configured_engine(f"sqlite:///{db_path}")
+        FreshSession = sessionmaker(bind=fresh_engine, autoflush=False, expire_on_commit=False)
+        with FreshSession() as s:
+            count = s.query(Message).count()
+            assert count == 10
+        elapsed = time.monotonic() - t0
+        assert elapsed < 1.5, f"Fresh SQLite reader stalled {elapsed:.2f}s under active writer"
+    finally:
+        writer.execute("ROLLBACK")
+        writer.close()
+        if fresh_engine is not None:
+            fresh_engine.dispose()

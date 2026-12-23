@@ -1803,8 +1803,8 @@ class AtlasService:
             clean_topic,
             lens,
         )
-        etag = build_weak_etag("relationship-pair-atlas-v2", *etag_parts)
-        cache_key = ("relationship-pair-atlas-v2", db_cache_identity(self.session), etag_parts)
+        etag = build_weak_etag("relationship-pair-atlas-v3", *etag_parts)
+        cache_key = ("relationship-pair-atlas-v3", db_cache_identity(self.session), etag_parts)
         return CachedJsonSpec(
             cache_key=cache_key,
             etag=etag,
@@ -1827,7 +1827,7 @@ class AtlasService:
             l2_session=self.session,
             l2_corpus_id=corpus_id,
             l2_snapshot_id=snapshot.id,
-            l2_namespace="relationship-pair-atlas-v2",
+            l2_namespace="relationship-pair-atlas-v3",
             l2_key_parts=etag_parts,
         )
 
@@ -2368,20 +2368,41 @@ class AtlasService:
             "вовлечённость (ответы) не следует трактовать как согласие."
         )
 
-        raw_live_claims = InvestigationService(self.session).list_live_claims(
+        raw_live_claims_all = InvestigationService(self.session).list_live_claims(
             corpus_id,
             view_type="pair",
             subject_id=pkey,
-            lens=lens,
+            lens=None,
             preloaded_participants=list(part_by_id.values()),
         )
         allowed_snaps = self._allowed_snapshot_ids(corpus_id, snapshot)
-        scoped_claim_items = [
+        scoped_all = [
             item
-            for item in raw_live_claims["items"]
-            if item["revision"]["snapshot_id"] in allowed_snaps
+            for item in raw_live_claims_all.get("items", [])
+            if item.get("revision", {}).get("snapshot_id") in allowed_snaps
         ]
-        live_claims = {**raw_live_claims, "items": scoped_claim_items}
+        lens_counts: dict[str, int] = {}
+        for item in scoped_all:
+            item_lens = item.get("lens") or item.get("revision", {}).get("lens")
+            if item_lens:
+                lens_counts[item_lens] = lens_counts.get(item_lens, 0) + 1
+        available_lenses = sorted(lens_counts.keys())
+        scoped_claim_items = (
+            [
+                item
+                for item in scoped_all
+                if (item.get("lens") or item.get("revision", {}).get("lens")) == lens
+            ]
+            if lens is not None
+            else scoped_all
+        )
+        live_claims = {
+            **raw_live_claims_all,
+            "lens": lens,
+            "items": scoped_claim_items,
+            "available_lenses": available_lenses,
+            "lens_counts": lens_counts,
+        }
         linked_comparison_ids = {
             item["revision"]["comparison_id"]
             for item in live_claims["items"]

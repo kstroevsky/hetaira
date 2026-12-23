@@ -756,7 +756,11 @@ def _execute_l2_write_task(task: _L2WriteTask) -> None:
             "payload_gzip, payload_size, created_at) "
             "VALUES (:cache_key, :corpus_id, :snapshot_id, :namespace, :etag, "
             ":payload_gzip, :payload_size, :created_at) "
-            "ON CONFLICT (cache_key) DO NOTHING"
+            "ON CONFLICT (cache_key) DO UPDATE SET "
+            "payload_gzip = EXCLUDED.payload_gzip, "
+            "payload_size = EXCLUDED.payload_size, "
+            "etag = EXCLUDED.etag, "
+            "created_at = EXCLUDED.created_at"
         ).bindparams(bindparam("created_at", type_=DateTime(timezone=True)))
         prune_sql = text(
             "DELETE FROM snapshot_read_cache "

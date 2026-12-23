@@ -135,7 +135,6 @@ def create_configured_engine(url: str) -> Engine:
                         if not wal_initialized:
                             cursor.execute("PRAGMA journal_mode=WAL")
                             cursor.execute("PRAGMA journal_size_limit=67108864")
-                            cursor.execute("PRAGMA optimize=0x10002")
                             wal_initialized = True
                 cursor.execute("PRAGMA synchronous=NORMAL")
                 cursor.execute("PRAGMA mmap_size=134217728")
