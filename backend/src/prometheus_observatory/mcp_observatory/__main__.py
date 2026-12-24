@@ -19,6 +19,11 @@ from .embeddings import (
 )
 from .harness import LoopbackOpenAIAdapter, Sub9BHarness
 from .profiles import ModelProfile
+from .reranker import (
+    DEFAULT_LOCAL_RERANKER_MODEL,
+    DEFAULT_LOCAL_RERANKER_REVISION,
+    LocalLoopbackRerankerClient,
+)
 from .server import ObservatoryMCPServer
 from .tools import ObservatoryToolbox
 
@@ -100,6 +105,25 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Batch size for --index-embeddings (1..256).",
     )
     parser.add_argument(
+        "--local-reranker-url",
+        default=None,
+        help=(
+            "Optional loopback cross-encoder reranker URL (e.g. http://127.0.0.1:8081/rerank "
+            "for bge-reranker-v2-m3 or RuModernBERT); defaults to "
+            "PROMETHEUS_LOCAL_RERANKER_BASE_URL."
+        ),
+    )
+    parser.add_argument(
+        "--local-reranker-model",
+        default=None,
+        help="Local reranker model name (defaults to BAAI/bge-reranker-v2-m3).",
+    )
+    parser.add_argument(
+        "--local-reranker-revision",
+        default=None,
+        help="Optional model revision tag for the local cross-encoder reranker.",
+    )
+    parser.add_argument(
         "--ask",
         default=None,
         help="Optional one-shot CLI question (runs deterministic/XS_HARNESS and exits).",
@@ -133,12 +157,35 @@ def _resolve_embedding_client(args: argparse.Namespace) -> LocalLoopbackEmbeddin
     )
 
 
+def _resolve_reranker_client(args: argparse.Namespace) -> LocalLoopbackRerankerClient | None:
+    settings = get_settings()
+    base_url = args.local_reranker_url or settings.local_reranker_base_url
+    if not base_url:
+        return None
+    model = (
+        args.local_reranker_model
+        or settings.local_reranker_model
+        or DEFAULT_LOCAL_RERANKER_MODEL
+    )
+    revision = (
+        args.local_reranker_revision
+        or settings.local_reranker_revision
+        or DEFAULT_LOCAL_RERANKER_REVISION
+    )
+    return LocalLoopbackRerankerClient(
+        base_url=base_url,
+        model=model,
+        model_revision=revision,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
     db_url = args.database_url or get_settings().database_url
     embed_client = _resolve_embedding_client(args)
+    reranker_client = _resolve_reranker_client(args)
     if args.index_embeddings and embed_client is None:
         parser.error(
             "--index-embeddings requires --local-embedding-url or "
@@ -178,6 +225,7 @@ def main(argv: list[str] | None = None) -> int:
                 context_tokens=args.context_tokens,
                 model_params_billions=args.model_params_b,
                 dense_scorer=dense_scorer,
+                reranker=reranker_client,
             )
             harness = Sub9BHarness(toolbox, local_llm=local_llm)
             if args.ask:

@@ -45,6 +45,11 @@ from .profiles import (
     compile_compact_tool_catalog,
     resolve_profile,
 )
+from .reranker import (
+    DEFAULT_LOCAL_RERANKER_MODEL,
+    DEFAULT_LOCAL_RERANKER_REVISION,
+    LocalLoopbackRerankerClient,
+)
 from .routed_retrieval import (
     LocalCrossEncoderReranker,
     LocalDenseScorer,
@@ -72,6 +77,8 @@ __all__ = [
     "CONTEXTUAL_TURN_VERSION",
     "DEFAULT_LOCAL_EMBEDDING_MODEL",
     "DEFAULT_LOCAL_EMBEDDING_REVISION",
+    "DEFAULT_LOCAL_RERANKER_MODEL",
+    "DEFAULT_LOCAL_RERANKER_REVISION",
     "INTENT_JSON_SCHEMA",
     "CompiledIntent",
     "EmbeddingIndexStats",
@@ -83,6 +90,7 @@ __all__ = [
     "LocalCrossEncoderReranker",
     "LocalDenseScorer",
     "LocalLoopbackEmbeddingClient",
+    "LocalLoopbackRerankerClient",
     "LocalStructuredLLM",
     "LoopbackOpenAIAdapter",
     "MessageAliasBinding",

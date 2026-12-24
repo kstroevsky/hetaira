@@ -18,7 +18,7 @@ import hashlib
 import math
 import time
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
@@ -26,7 +26,7 @@ from urllib.parse import urlparse
 
 import httpx
 import numpy as np
-from sqlalchemy import Float, and_, bindparam, cast, func, select
+from sqlalchemy import Float, and_, bindparam, cast, func, literal_column, select, text
 from sqlalchemy.orm import Session
 
 from ..models import (
@@ -51,6 +51,8 @@ from .routed_retrieval import (
 CONTEXTUAL_TURN_VERSION = "ctx-turn-v1"
 DEFAULT_LOCAL_EMBEDDING_MODEL = "bge-m3"
 DEFAULT_LOCAL_EMBEDDING_REVISION = "local"
+_PGVECTOR_HALFVEC_INDEXED_DIMS = frozenset({384, 768, 1024})
+_DEFAULT_PGVECTOR_HNSW_MIN_ROWS = 2_000
 
 
 class LocalEmbeddingClientProtocol(Protocol):
@@ -308,8 +310,10 @@ class SnapshotEmbeddingIndexService:
         snapshot_id: str | None = None,
         *,
         batch_size: int = 32,
+        commit_per_batch: bool = True,
+        on_batch_progress: Callable[[int, int, int, str | None], None] | None = None,
     ) -> EmbeddingIndexStats:
-        """Index all missing contextual turns for one immutable snapshot (idempotent)."""
+        """Index all missing contextual turns for one immutable snapshot (resumable/idempotent)."""
         t0 = time.perf_counter()
         corpus, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
         is_pg = self._is_postgres()
@@ -346,6 +350,7 @@ class SnapshotEmbeddingIndexService:
         ).all()
         existing_keys = {(mid, rev_id) for mid, rev_id, _ in existing_rows}
         dims = int(existing_rows[0][2]) if existing_rows else 0
+        already_present = len(existing_keys)
 
         pending: list[tuple[_TurnRow, str, str]] = []
         for r in rows:
@@ -367,8 +372,12 @@ class SnapshotEmbeddingIndexService:
             )
             pending.append((r, ctx_text, _hash_context_text(ctx_text)))
 
+        if on_batch_progress is not None:
+            on_batch_progress(already_present, len(rows), 0, None)
+
         step = max(1, min(int(batch_size), 256))
         indexed_new = 0
+        last_msg_id: str | None = None
         for start in range(0, len(pending), step):
             chunk = pending[start : start + step]
             vecs = self.client.embed_texts([c[1] for c in chunk], batch_size=step)
@@ -398,8 +407,15 @@ class SnapshotEmbeddingIndexService:
                     )
                 )
                 indexed_new += 1
+                last_msg_id = row.message_id
             self.session.flush()
-        if indexed_new > 0:
+            if commit_per_batch:
+                self.session.commit()
+            if on_batch_progress is not None:
+                on_batch_progress(
+                    already_present + indexed_new, len(rows), indexed_new, last_msg_id
+                )
+        if indexed_new > 0 and not commit_per_batch:
             self.session.commit()
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -428,6 +444,8 @@ class PersistentLocalDenseScorer:
         context_version: str = CONTEXTUAL_TURN_VERSION,
         query_cache_size: int = 64,
         doc_cache_size: int = 2,
+        hnsw_min_rows: int = _DEFAULT_PGVECTOR_HNSW_MIN_ROWS,
+        hnsw_max_scan_tuples: int = 40_000,
     ) -> None:
         self.client = client
         self.model = client.model
@@ -435,6 +453,8 @@ class PersistentLocalDenseScorer:
         self.context_version = context_version
         self._query_cache_size = max(0, int(query_cache_size))
         self._doc_cache_size = max(0, int(doc_cache_size))
+        self.hnsw_min_rows = max(1, int(hnsw_min_rows))
+        self.hnsw_max_scan_tuples = max(1_000, int(hnsw_max_scan_tuples))
         self._query_cache: OrderedDict[str, np.ndarray] = OrderedDict()
         self._doc_cache: OrderedDict[tuple[str, ...], np.ndarray] = OrderedDict()
 
@@ -512,6 +532,26 @@ class PersistentLocalDenseScorer:
         if persisted_count == 0:
             return None
 
+        total_snapshot_turns = (
+            session.scalar(
+                select(func.count(SnapshotMessageRevision.message_id))
+                .join(Message, Message.id == SnapshotMessageRevision.message_id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .where(
+                    SnapshotMessageRevision.snapshot_id == snapshot_id,
+                    Conversation.corpus_id == corpus_id,
+                    Message.message_type == "message",
+                )
+            )
+            or 0
+        )
+        coverage_ratio = round(
+            min(1.0, float(persisted_count) / max(int(total_snapshot_turns), 1)), 4
+        )
+        partial_index = bool(
+            int(total_snapshot_turns) > 0 and int(persisted_count) < int(total_snapshot_turns)
+        )
+
         q_vec = self._embed_query(query)
         q_dim = int(q_vec.size)
         df_utc = as_utc(date_from)
@@ -519,13 +559,35 @@ class PersistentLocalDenseScorer:
         is_pg = session.bind is not None and session.bind.dialect.name == "postgresql"
 
         if is_pg:
-            q_param = cast(
-                bindparam("qvec", value=_format_pgvector_literal(q_vec)),
-                _PgVectorType(),
+            use_halfvec_hnsw = (
+                q_dim in _PGVECTOR_HALFVEC_INDEXED_DIMS
+                and int(persisted_count) >= self.hnsw_min_rows
             )
-            dist_expr = SnapshotTurnEmbedding.embedding_vec.op(
-                "<=>", return_type=Float()
-            )(q_param)
+            q_literal = _format_pgvector_literal(q_vec)
+            if use_halfvec_hnsw:
+                # Enable pgvector 0.8+/1.0 iterative scan locally so metadata-filtered HNSW
+                # queries (corpus_id, snapshot_id, participant_id, date window) never under-return!
+                session.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+                session.execute(
+                    text(f"SET LOCAL hnsw.max_scan_tuples = {int(self.hnsw_max_scan_tuples)}")
+                )
+                lhs_expr = literal_column(
+                    f"(snapshot_turn_embeddings.embedding_vec::halfvec({q_dim}))"
+                )
+                rhs_expr = text(f"CAST(:qvec AS halfvec({q_dim}))").bindparams(
+                    bindparam("qvec", value=q_literal)
+                )
+                dist_expr = lhs_expr.op("<=>", return_type=Float())(rhs_expr)
+                pg_backend_name = f"pgvector_halfvec_hnsw_{q_dim}"
+            else:
+                q_param = cast(
+                    bindparam("qvec", value=q_literal),
+                    _PgVectorType(),
+                )
+                dist_expr = SnapshotTurnEmbedding.embedding_vec.op(
+                    "<=>", return_type=Float()
+                )(q_param)
+                pg_backend_name = "pgvector"
             stmt = (
                 select(
                     Message.id,
@@ -608,8 +670,11 @@ class PersistentLocalDenseScorer:
                 turn_rows,
                 {
                     "dense_index_mode": "persisted",
-                    "dense_backend": "pgvector",
+                    "dense_backend": pg_backend_name,
                     "persisted_vectors": int(persisted_count),
+                    "total_snapshot_turns": int(total_snapshot_turns),
+                    "coverage_ratio": coverage_ratio,
+                    "partial_index": partial_index,
                     "dimensions": q_dim,
                     "raw_scores": raw_scores,
                 },
@@ -697,6 +762,9 @@ class PersistentLocalDenseScorer:
                 "dense_index_mode": "persisted",
                 "dense_backend": "sqlite_float32",
                 "persisted_vectors": int(persisted_count),
+                "total_snapshot_turns": int(total_snapshot_turns),
+                "coverage_ratio": coverage_ratio,
+                "partial_index": partial_index,
                 "dimensions": q_dim,
                 "raw_scores": raw_scores,
             },

@@ -752,6 +752,16 @@ def _fit_semantic_matrix_index(
     )
 
 
+def _normalize_rerank_scores(raw_scores: Sequence[float]) -> list[float]:
+    """Normalize cross-encoder scores into [0, 1] (logistic sigmoid for raw logits)."""
+    cleaned = [float(s) if math.isfinite(float(s)) else 0.0 for s in raw_scores]
+    if not cleaned:
+        return []
+    if any(s < 0.0 or s > 1.0 for s in cleaned):
+        return [1.0 / (1.0 + math.exp(-max(-40.0, min(40.0, s)))) for s in cleaned]
+    return cleaned
+
+
 class RoutedRetrievalEngine:
     """Deterministic, read-only 4-channel routed retriever with igraph bi-temporal PPR."""
 
@@ -1263,8 +1273,24 @@ class RoutedRetrievalEngine:
             rerank_texts = [contextual_docs.get(mid, by_id[mid].text) for mid in top_rerank]
             rr_scores = self.reranker.rerank(clean_query, rerank_texts)
             if len(rr_scores) == len(top_rerank):
-                for mid, rr in zip(top_rerank, rr_scores, strict=True):
-                    fused_scores[mid] = 0.35 * fused_scores[mid] + 0.65 * float(rr)
+                # Scale-safe convex combination (Bruch et al., TOIS 2023): normalize both
+                # first-stage RRF and cross-encoder scores to [0, 1] and keep reranked top-50
+                # strictly above the un-reranked tail so negative logits never drop below #51+.
+                norm_rr = _normalize_rerank_scores(rr_scores)
+                base_vals = [fused_scores[mid] for mid in top_rerank]
+                b_min = min(base_vals)
+                b_max = max(base_vals)
+                b_span = b_max - b_min
+                tail_floor = (
+                    max(fused_scores[mid] for mid in ordered_pool[50:])
+                    if len(ordered_pool) > 50
+                    else 0.0
+                )
+                for mid, rr_norm in zip(top_rerank, norm_rr, strict=True):
+                    base_norm = (
+                        (fused_scores[mid] - b_min) / b_span if b_span > 1e-12 else 1.0
+                    )
+                    fused_scores[mid] = tail_floor + 1e-4 + (0.30 * base_norm + 0.70 * rr_norm)
                 ordered_pool = sorted(
                     ordered_pool,
                     key=lambda mid: (-fused_scores[mid], by_id[mid].sent_at, mid),

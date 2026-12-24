@@ -20,6 +20,7 @@ from prometheus_observatory.database import Base, create_configured_engine
 from prometheus_observatory.importers.service import ImportService
 from prometheus_observatory.mcp_observatory import (
     LocalLoopbackEmbeddingClient,
+    LocalLoopbackRerankerClient,
     PersistentLocalDenseScorer,
     RoutedRetrievalEngine,
     SnapshotEmbeddingIndexService,
@@ -497,3 +498,115 @@ def test_unindexed_snapshot_uses_readonly_ephemeral_fallback_without_db_writes(
         assert session.query(RetrievalTrace).count() == 0
     finally:
         session.close()
+
+
+def test_local_loopback_reranker_security_formats_and_scale_safe_fusion(tmp_path: Path) -> None:
+    """Verify loopback /rerank security, vLLM+TEI formats, and negative-logit tail safety."""
+    for bad_url in (
+        "https://api.cohere.com/v1/rerank",
+        "http://localhost:8081/rerank",
+        "https://127.0.0.1:8081/rerank",
+        "http://u:p@127.0.0.1:8081/rerank",
+    ):
+        with pytest.raises(ValueError):
+            LocalLoopbackRerankerClient(base_url=bad_url)
+
+    class _RerankHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            docs = body["documents"]
+            if self.path == "/redirect/rerank":
+                self.send_response(302)
+                self.send_header("Location", "http://example.com/exfil")
+                self.end_headers()
+                return
+            if self.path == "/v1/rerank":
+                # Unordered raw cross-encoder logits (negative & positive!)
+                resp: Any = {
+                    "results": [
+                        {
+                            "index": i,
+                            "relevance_score": (4.5 if "оговоркой" in d else -3.2),
+                        }
+                        for i in reversed(range(len(docs)))
+                        for d in [docs[i]]
+                    ]
+                }
+            elif self.path == "/rerank":
+                # HuggingFace TEI flat list format
+                resp = [
+                    {"index": i, "score": (0.94 if "оговоркой" in d else 0.11)}
+                    for i, d in enumerate(docs)
+                ]
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            raw = json.dumps(resp).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = HTTPServer(("127.0.0.1", 0), _RerankHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        vllm_rr = LocalLoopbackRerankerClient(
+            base_url=f"http://127.0.0.1:{port}/v1",
+            model="BAAI/bge-reranker-v2-m3",
+            model_revision="r1",
+        )
+        tei_rr = LocalLoopbackRerankerClient(
+            base_url=f"http://127.0.0.1:{port}",
+            model="deepvk/RuModernBERT-reranker-ru",
+            model_revision="r1",
+        )
+        docs = ["обычный текст", "важная реплика с оговоркой"]
+        s_vllm = vllm_rr.rerank("оговорка", docs)
+        s_tei = tei_rr.rerank("оговорка", docs)
+        assert 0.0 < s_vllm[0] < 0.1 and 0.95 < s_vllm[1] < 1.0
+        assert abs(s_tei[0] - 0.11) < 1e-6 and abs(s_tei[1] - 0.94) < 1e-6
+
+        redir_rr = LocalLoopbackRerankerClient(base_url=f"http://127.0.0.1:{port}/redirect")
+        with pytest.raises(PermissionError, match="redirects are forbidden"):
+            redir_rr.rerank("q", docs)
+
+        # Scale-safe fusion inside RoutedRetrievalEngine with >50 candidates & negative logits
+        eng = create_configured_engine(f"sqlite:///{tmp_path / 'rerank_scale.db'}")
+        Base.metadata.create_all(eng)
+        with Session(eng, expire_on_commit=False) as session:
+            corpus = Corpus(name="Rerank Scale Corpus", language="ru")
+            session.add(corpus)
+            session.commit()
+            base = datetime(2025, 4, 1, 9, 0, tzinfo=UTC)
+            msgs = [
+                {
+                    "id": i,
+                    "type": "message",
+                    "date": (base + timedelta(minutes=i)).isoformat(),
+                    "from": f"Участник {i % 5}",
+                    "from_id": f"u{i % 5}",
+                    "text": (
+                        "Калибровка выборки работает с оговоркой при малом N."
+                        if i == 15
+                        else f"Калибровка выборки обсуждение номер {i}."
+                    ),
+                }
+                for i in range(1, 65)
+            ]
+            snap_id = _import_payload(session, tmp_path, corpus, msgs, filename="rr.json")
+            ret = RoutedRetrievalEngine(session, reranker=vllm_rr)
+            res = ret.search(corpus.id, "калибровка выборки", snapshot_id=snap_id, limit=5)
+            assert res.hits
+            assert "оговоркой" in res.hits[0].text
+            assert res.provenance["reranker"] == "BAAI/bge-reranker-v2-m3@r1"
+    finally:
+        server.shutdown()
+        server.server_close()
