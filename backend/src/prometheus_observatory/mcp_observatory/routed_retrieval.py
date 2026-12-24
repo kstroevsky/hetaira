@@ -33,7 +33,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..archive_search import TOKEN_PATTERN, _normalized_token, find_literal_match_spans
-from ..local_semantic import _lemmatize_text
+from ..local_semantic import RUSSIAN_STOPWORDS, _lemmatize_text
 from ..models import (
     ContinuingThread,
     ContinuingThreadMembership,
@@ -379,6 +379,38 @@ def _load_scoped_turns(
 
 
 _TSQUERY_SAFE_TOKEN_RE = re.compile(r"^[0-9a-zа-яё]+$", re.U)
+_LEXICAL_STOPWORDS = RUSSIAN_STOPWORDS | frozenset(
+    {
+        "а",
+        "в",
+        "и",
+        "к",
+        "о",
+        "с",
+        "у",
+        "я",
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "for",
+        "from",
+        "in",
+        "is",
+        "it",
+        "of",
+        "on",
+        "or",
+        "that",
+        "the",
+        "to",
+        "with",
+    }
+)
 
 
 def _escape_like(term: str) -> str:
@@ -455,8 +487,19 @@ def _readonly_sql_search(
     df_utc = as_utc(date_from)
     dt_utc = as_utc(date_to_exclusive)
     raw_terms = [m.group(0) for m in TOKEN_PATTERN.finditer(clean_q)]
-    query_lemmas = [_normalized_token(t) for t in raw_terms]
-    query_lemma_set = set(query_lemmas)
+    raw_lemmas = [_normalized_token(t) for t in raw_terms]
+    content_pairs = [
+        (raw_t, lem)
+        for raw_t, lem in zip(raw_terms, raw_lemmas, strict=True)
+        if lem not in _LEXICAL_STOPWORDS and len(lem) >= 2
+    ]
+    if content_pairs:
+        eff_raw_terms = [rt for rt, _ in content_pairs]
+        eff_lemmas = [lem for _, lem in content_pairs]
+    else:
+        eff_raw_terms = raw_terms
+        eff_lemmas = raw_lemmas
+    query_lemma_set = set(eff_lemmas)
     is_pg = session.bind is not None and session.bind.dialect.name == "postgresql"
 
     if mode == "exact":
@@ -483,8 +526,8 @@ def _readonly_sql_search(
     # Lexical mode: PG uses single GIN-friendly Russian FTS OR-query expanded across pymorphy3
     # lexemes (preserving fleeting vowels like 'выборка'/'выборок' & suppletives like
     # 'человек'/'людьми' for 100% SQLite parity!) + escaped ILIKE fallback for stopwords/codes.
-    if is_pg and raw_terms:
-        ts_tokens, ilike_terms = _expand_pg_lexical_candidates(raw_terms, query_lemmas)
+    if is_pg and eff_raw_terms:
+        ts_tokens, ilike_terms = _expand_pg_lexical_candidates(eff_raw_terms, eff_lemmas)
         if (ts_tokens or ilike_terms) and len(ts_tokens) <= 512 and len(ilike_terms) <= 48:
             clauses = []
             if ts_tokens:
@@ -596,6 +639,26 @@ def _load_thread_memberships(
     return out
 
 
+def format_contextual_turn_text(
+    *,
+    conversation_title: str,
+    sent_at: datetime,
+    sender_name: str,
+    text: str,
+    parent_sender_name: str | None = None,
+    parent_text: str | None = None,
+) -> str:
+    """Canonical contextualized turn text shared by retrieval and dense embedding indexing."""
+    parent_ctx = ""
+    if parent_sender_name is not None and parent_text is not None:
+        parent_ctx = f" -> {parent_sender_name}: {_clip(parent_text, 120)}"
+    header = (
+        f"[{conversation_title} | {sent_at.date().isoformat()} | "
+        f"{sender_name}{parent_ctx}] "
+    )
+    return header + text
+
+
 def _build_contextual_turn_data(
     rows: Sequence[_TurnRow],
     by_id: Mapping[str, _TurnRow],
@@ -622,15 +685,15 @@ def _build_contextual_turn_data(
             contextual_docs[mid] = reuse_docs[mid]
             turn_lemmas[mid] = reuse_lemmas[mid]
             continue
-        parent_ctx = ""
-        if parent_id and parent_id in by_id:
-            p_row = by_id[parent_id]
-            parent_ctx = f" -> {p_row.sender_name}: {_clip(p_row.text, 120)}"
-        header = (
-            f"[{r.conversation_title} | {r.sent_at.date().isoformat()} | "
-            f"{r.sender_name}{parent_ctx}] "
+        p_row = by_id.get(parent_id) if parent_id else None
+        ctx_text = format_contextual_turn_text(
+            conversation_title=r.conversation_title,
+            sent_at=r.sent_at,
+            sender_name=r.sender_name,
+            text=r.text,
+            parent_sender_name=p_row.sender_name if p_row is not None else None,
+            parent_text=p_row.text if p_row is not None else None,
         )
-        ctx_text = header + r.text
         contextual_docs[mid] = ctx_text
         turn_lemmas[mid] = tuple(_lemmatize_text(ctx_text))
     return contextual_docs, turn_lemmas
@@ -923,6 +986,9 @@ class RoutedRetrievalEngine:
         extra_parent_links: dict[str, str] = {}
         contextual_docs: Mapping[str, str] = {}
         turn_lemmas: Mapping[str, tuple[str, ...]] = {}
+        precomputed_dense_ranks: dict[str, int] | None = None
+        dense_rel_weights: dict[str, float] = {}
+        dense_meta: dict[str, Any] | None = None
 
         if normalized_mode == "exact":
             exact_rows = tuple(
@@ -954,7 +1020,56 @@ class RoutedRetrievalEngine:
                 date_to_exclusive=date_to_exclusive,
                 conversation_id=conversation_id,
             )
-            extra_ch1 = [r for mid, r in ch1_rows.items() if mid not in base_index.by_id]
+            extra_pool: dict[str, _TurnRow] = {
+                mid: r for mid, r in ch1_rows.items() if mid not in base_index.by_id
+            }
+            # Optional snapshot-backed persistent dense scorer (e.g., PG18 pgvector or
+            # SQLite float32 BLOB) searches the ENTIRE snapshot without 15k truncation!
+            score_snapshot_fn = (
+                getattr(self.dense_scorer, "score_snapshot", None)
+                if self.dense_scorer is not None
+                else None
+            )
+            if callable(score_snapshot_fn):
+                snap_res = score_snapshot_fn(
+                    self.session,
+                    corpus_id,
+                    snapshot.id,
+                    clean_query,
+                    participant_id=participant_id,
+                    conversation_id=conversation_id,
+                    date_from=date_from,
+                    date_to_exclusive=date_to_exclusive,
+                    top_k=max(bounded_limit * 5, 30),
+                )
+                if snap_res is not None:
+                    precomputed_dense_ranks, dense_extra_rows, dense_meta = snap_res
+                    raw_scores = (dense_meta or {}).get("raw_scores")
+                    if dense_meta is not None and "raw_scores" in dense_meta:
+                        dense_meta = {k: v for k, v in dense_meta.items() if k != "raw_scores"}
+                    if isinstance(raw_scores, dict) and raw_scores:
+                        max_sc = max(float(v) for v in raw_scores.values())
+                        if max_sc > 0.0:
+                            floor_sc = max(0.25, max_sc * 0.55)
+                            filtered = [
+                                (mid, rank)
+                                for mid, rank in sorted(
+                                    precomputed_dense_ranks.items(), key=lambda kv: kv[1]
+                                )
+                                if float(raw_scores.get(mid, 0.0)) >= floor_sc
+                            ]
+                            precomputed_dense_ranks = {
+                                mid: new_rank
+                                for new_rank, (mid, _) in enumerate(filtered, start=1)
+                            }
+                            dense_rel_weights = {
+                                mid: (float(raw_scores[mid]) / max_sc) ** 3
+                                for mid in precomputed_dense_ranks
+                            }
+                    for dr in dense_extra_rows:
+                        if dr.message_id not in base_index.by_id:
+                            extra_pool[dr.message_id] = dr
+            extra_ch1 = list(extra_pool.values())
             truncated = base_index.truncated
             total_eligible = base_index.total_eligible
             base_rows = base_index.rows
@@ -1031,20 +1146,27 @@ class RoutedRetrievalEngine:
         query_lemmas = _lemmatize_text(clean_query)
         if normalized_mode != "exact" and indexed_count > 0:
             assert base_index is not None
-            ch2_ranks, semantic_cache_hit = self._contextual_semantic_ranks(
-                base_rows=base_rows,
-                extra_rows=extra_rows,
-                recomputed_base_ids=recomputed_base_ids,
-                contextual_docs=contextual_docs,
-                base_turn_lemmas=base_index.turn_lemmas,
-                turn_lemmas=turn_lemmas,
-                ep_by_msg=ep_by_msg,
-                query=clean_query,
-                query_lemmas=query_lemmas,
-                participant_id=participant_id,
-                top_k=max(bounded_limit * 5, 30),
-                cache_key=(turn_key, participant_id) if turn_key is not None else None,
-            )
+            if precomputed_dense_ranks is not None:
+                ch2_ranks = precomputed_dense_ranks
+                semantic_cache_hit = True
+            else:
+                ch2_ranks, semantic_cache_hit = self._contextual_semantic_ranks(
+                    base_rows=base_rows,
+                    extra_rows=extra_rows,
+                    recomputed_base_ids=recomputed_base_ids,
+                    contextual_docs=contextual_docs,
+                    base_turn_lemmas=base_index.turn_lemmas,
+                    turn_lemmas=turn_lemmas,
+                    ep_by_msg=ep_by_msg,
+                    query=clean_query,
+                    query_lemmas=query_lemmas,
+                    participant_id=participant_id,
+                    top_k=max(bounded_limit * 5, 30),
+                    cache_key=(turn_key, participant_id) if turn_key is not None else None,
+                    dense_rel_out=dense_rel_weights,
+                )
+                if self.dense_scorer is not None and dense_meta is None:
+                    dense_meta = {"dense_index_mode": "ephemeral_in_memory"}
             if ch2_ranks:
                 ch2_name = (
                     f"contextual_dense:{self.dense_scorer.model}"
@@ -1058,9 +1180,19 @@ class RoutedRetrievalEngine:
         if normalized_mode in {"auto", "multi_hop"} and indexed_count >= 2:
             assert base_index is not None
             seed_ids: dict[str, float] = {}
-            for ch_map in channel_ranks.values():
+            dense_active = self.dense_scorer is not None
+            for ch_name, ch_map in channel_ranks.items():
+                if dense_active:
+                    if ch_name == "archive_lexical":
+                        ch_seed_mult = 0.45
+                    elif ch_name == "archive_exact" or ch_name.startswith("contextual_dense:"):
+                        ch_seed_mult = 1.6
+                    else:
+                        ch_seed_mult = 1.0
+                else:
+                    ch_seed_mult = 1.0
                 for mid, rank in list(ch_map.items())[:12]:
-                    seed_ids[mid] = seed_ids.get(mid, 0.0) + 1.0 / (5.0 + rank)
+                    seed_ids[mid] = seed_ids.get(mid, 0.0) + ch_seed_mult / (5.0 + rank)
             ch3_ranks, graph_cache_hit = self._igraph_bitemporal_ppr_ranks(
                 corpus_id=corpus_id,
                 snapshot_id=snapshot.id,
@@ -1082,26 +1214,43 @@ class RoutedRetrievalEngine:
 
         # ---- Reciprocal Rank Fusion (k=60) ----
         channel_weights: dict[str, float] = {}
+        dense_active = self.dense_scorer is not None
         for ch in channel_ranks:
             if ch == "archive_exact":
-                channel_weights[ch] = 1.6
+                channel_weights[ch] = 2.0 if dense_active else 1.6
             elif ch == "archive_lexical":
-                channel_weights[ch] = 1.2
+                if dense_active:
+                    channel_weights[ch] = 0.65 if normalized_mode == "semantic" else 0.8
+                else:
+                    channel_weights[ch] = 1.2
             elif ch == "igraph_bitemporal_ppr":
-                channel_weights[ch] = 1.5 if normalized_mode == "multi_hop" else 0.9
+                if dense_active:
+                    channel_weights[ch] = 1.35 if normalized_mode == "multi_hop" else 0.7
+                else:
+                    channel_weights[ch] = 1.5 if normalized_mode == "multi_hop" else 0.9
+            elif ch.startswith("contextual_dense:"):
+                if normalized_mode == "semantic":
+                    channel_weights[ch] = 2.5
+                elif normalized_mode == "multi_hop":
+                    channel_weights[ch] = 1.9
+                else:
+                    channel_weights[ch] = 2.3
             else:
                 channel_weights[ch] = 1.3 if normalized_mode == "semantic" else 1.1
 
         fused_scores: dict[str, float] = defaultdict(float)
         channels_by_msg: dict[str, list[str]] = defaultdict(list)
+        rrf_k = 12 if dense_active else _RRF_K
         for ch_name, ranks in channel_ranks.items():
             w = channel_weights.get(ch_name, 1.0)
+            is_dense_ch = ch_name.startswith("contextual_dense:")
             for mid, rank in ranks.items():
                 if mid not in by_id:
                     continue
                 if participant_id is not None and by_id[mid].sender_id != participant_id:
                     continue
-                fused_scores[mid] += w / (_RRF_K + rank)
+                rel_mult = dense_rel_weights.get(mid, 1.0) if is_dense_ch else 1.0
+                fused_scores[mid] += (w * rel_mult) / (rrf_k + rank)
                 channels_by_msg[mid].append(ch_name)
 
         ordered_pool = sorted(
@@ -1193,6 +1342,7 @@ class RoutedRetrievalEngine:
                     if self.dense_scorer is not None
                     else "local_contextual_pymorphy3_tfidf_lsa_v1"
                 ),
+                **({"dense_provenance": dense_meta} if dense_meta is not None else {}),
                 "reranker": reranker_provenance,
                 "rrf_k": _RRF_K,
                 "indexed_messages": indexed_count,
@@ -1227,6 +1377,7 @@ class RoutedRetrievalEngine:
         participant_id: str | None,
         top_k: int,
         cache_key: tuple[Any, ...] | None = None,
+        dense_rel_out: dict[str, float] | None = None,
     ) -> tuple[dict[str, int], bool]:
         if self.dense_scorer is not None:
             eligible_rows = [
@@ -1244,14 +1395,19 @@ class RoutedRetrievalEngine:
                 zip(eligible_rows, scores, strict=True),
                 key=lambda item: (-float(item[1]), item[0].sent_at, item[0].message_id),
             )
-            return (
-                {
-                    row.message_id: rank
-                    for rank, (row, score) in enumerate(ranked[:top_k], start=1)
-                    if float(score) > 0.0
-                },
-                False,
-            )
+            max_sc = float(ranked[0][1]) if ranked else 0.0
+            if max_sc <= 0.0:
+                return {}, False
+            floor_sc = max(0.25, max_sc * 0.55)
+            ranks_out: dict[str, int] = {}
+            for row, score in ranked[:top_k]:
+                sc = float(score)
+                if sc < floor_sc:
+                    break
+                ranks_out[row.message_id] = len(ranks_out) + 1
+                if dense_rel_out is not None:
+                    dense_rel_out[row.message_id] = (sc / max_sc) ** 3
+            return ranks_out, False
 
         sem_index: _SemanticMatrixIndex | None = None
         cache_hit = False

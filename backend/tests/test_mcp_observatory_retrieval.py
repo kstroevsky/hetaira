@@ -666,3 +666,120 @@ def test_extra_ch1_rows_outside_index_cap_preserve_semantic_and_graph_caches(
         assert r_anna.hits[0].sender_id == anna.id
     finally:
         session.close()
+
+
+def test_stopword_lexical_noise_does_not_outvote_dense_scorer(tmp_path: Path) -> None:
+    """Verify Russian stopwords ('но', 'на', 'из', 'за') don't drown out dense semantic hits."""
+    engine_db = create_configured_engine(f"sqlite:///{tmp_path / 'stopword_dense.db'}")
+    Base.metadata.create_all(engine_db)
+    session = Session(engine_db, expire_on_commit=False)
+    try:
+        corpus = Corpus(name="Stopword Dense Corpus", language="ru")
+        session.add(corpus)
+        session.commit()
+
+        base = datetime(2025, 2, 1, 10, 0, tzinfo=UTC)
+        msgs: list[dict] = []
+        # 15 unrelated chatter turns packed with Russian stopwords ('но', 'на', 'из', 'за', 'и')
+        for i in range(1, 16):
+            msgs.append(
+                {
+                    "id": i,
+                    "type": "message",
+                    "date": (base + timedelta(minutes=i * 5)).isoformat(),
+                    "from": f"Участник {i % 3}",
+                    "from_id": f"u_{i % 3}",
+                    "text": (
+                        f"Хорошая мысль, но на практике из-за расписания и созвона "
+                        f"обсудим вопрос сообщества позже (заметка {i})."
+                    ),
+                }
+            )
+        # Target idiom message with ZERO lexical overlap with the query
+        msgs.append(
+            {
+                "id": 16,
+                "type": "message",
+                "date": (base + timedelta(hours=5)).isoformat(),
+                "from": "Анна",
+                "from_id": "u_anna",
+                "text": "После той перепалки он хлопнул дверью и вышел из всех каналов.",
+            }
+        )
+        # Exact error code message verifying archive_exact still wins rank #1!
+        msgs.append(
+            {
+                "id": 17,
+                "type": "message",
+                "date": (base + timedelta(hours=6)).isoformat(),
+                "from": "Дима",
+                "from_id": "u_dima",
+                "text": "При импорте возникла ошибка ERR-9041 на старом архиве.",
+            }
+        )
+        snap_id = _import_payload(session, tmp_path, corpus, msgs, filename="sw.json")
+
+        class _MockDenseScorer:
+            model = "mock-bge-m3"
+            model_revision = "rev-test"
+
+            def score_documents(self, query: str, documents: list[str]) -> list[float]:
+                return [
+                    0.95 if "хлопнул дверью" in doc else 0.12 for doc in documents
+                ]
+
+        # 1. Pure lexical search on zero-overlap paraphrase ignores stopwords ('но', 'на')
+        #    and returns ZERO off-topic hits when no content words match!
+        lex_only = rr_mod._readonly_sql_search(
+            session,
+            corpus.id,
+            snap_id,
+            "теоретически красиво, но на практике неработоспособно",
+            mode="lexical",
+            limit=10,
+        )
+        assert all("практике" in r.text or len(lex_only) == 0 for r, *_ in lex_only)
+
+        lex_zero = rr_mod._readonly_sql_search(
+            session,
+            corpus.id,
+            snap_id,
+            "целиком красиво но на ветру из за дождя",
+            mode="lexical",
+            limit=10,
+        )
+        assert lex_zero == []
+
+        # Stopword-only query still works cleanly as fallback
+        lex_sw_only = rr_mod._readonly_sql_search(
+            session, corpus.id, snap_id, "но", mode="lexical", limit=5
+        )
+        assert len(lex_sw_only) == 5
+
+        # 2. Hybrid 4-channel auto with dense scorer keeps the dense bullseye at rank #1
+        #    even when 15 background chatter messages share 'сообщество' + 'из' + 'за'!
+        ret = RoutedRetrievalEngine(session, dense_scorer=_MockDenseScorer())
+        res = ret.search(
+            corpus.id,
+            "участник покинул сообщество из-за конфликта",
+            snapshot_id=snap_id,
+            mode="auto",
+            limit=5,
+        )
+        assert res.hits
+        assert "хлопнул дверью" in res.hits[0].text
+        assert "contextual_dense:mock-bge-m3" in res.active_channels
+
+        # 3. Exact literal error code still ranks #1 even if dense scorer prefers another turn!
+        res_exact = ret.search(
+            corpus.id,
+            "ERR-9041",
+            snapshot_id=snap_id,
+            mode="auto",
+            limit=5,
+        )
+        assert res_exact.hits
+        assert "ERR-9041" in res_exact.hits[0].text
+        assert res_exact.hits[0].exact_match is True
+    finally:
+        session.close()
