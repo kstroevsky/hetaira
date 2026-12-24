@@ -339,7 +339,7 @@
     display: grid;
     justify-items: center;
   }
-  .sr-table.wide :is(.sr-thead > :nth-child(n + 3)) {
+  .sr-table.wide .sr-thead > .sr-lemma {
     text-align: center;
   }
   .sr-table.wide .sr-word-name {
@@ -514,4 +514,21 @@
   .sp-all kbd {
     display: none;
   }
+}
+
+/* How much of the archive the optional local model has read. */
+.sr-model {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  max-width: 68ch;
+  margin-block-end: 24px;
+}
+.sr-model p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.sr-model progress {
+  width: 100%;
+  accent-color: var(--accent);
 }

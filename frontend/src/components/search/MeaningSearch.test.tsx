@@ -134,7 +134,8 @@ describe('search by meaning', () => {
     ask('перенос релиза')
 
     expect(await screen.findByRole('heading', { name: 'К запросу близки 2 реплики' })).toBeVisible()
-    expect(JSON.parse(String(fetched.mock.calls[0][1]?.body))).toMatchObject({
+    const search = fetched.mock.calls.find(([, init]) => init?.method === 'POST')
+    expect(JSON.parse(String(search?.[1]?.body))).toMatchObject({
       query: 'перенос релиза',
       snapshot_id: 's1',
     })

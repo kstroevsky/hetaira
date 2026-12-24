@@ -21,9 +21,10 @@ import numpy as np
 import pymorphy3
 from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
+from .config import get_settings
 from .models import (
     ContinuingThread,
     ContinuingThreadMembership,
@@ -377,10 +378,254 @@ def _infer_transition_kind(index: int, text: str) -> str:
 
 
 class LocalSemanticService:
-    """Offline Russian semantic search and read-only ContinuingThread candidate discovery."""
+    """Offline Russian semantic search, optional local embeddings/reranker, and thread proposals."""
 
     def __init__(self, session: Session) -> None:
         self.session = session
+
+    def _is_postgres(self) -> bool:
+        return self.session.bind is not None and self.session.bind.dialect.name == "postgresql"
+
+    def _configured_embedding_client(self) -> Any | None:
+        settings = get_settings()
+        base_url = settings.local_embedding_base_url
+        if not base_url:
+            return None
+        from .mcp_observatory.embeddings import (
+            DEFAULT_LOCAL_EMBEDDING_MODEL,
+            DEFAULT_LOCAL_EMBEDDING_REVISION,
+            LocalLoopbackEmbeddingClient,
+        )
+
+        revision = (
+            settings.local_embedding_revision
+            if settings.local_embedding_revision
+            and settings.local_embedding_revision != "unversioned"
+            else DEFAULT_LOCAL_EMBEDDING_REVISION
+        )
+        return LocalLoopbackEmbeddingClient(
+            base_url=base_url,
+            model=settings.local_embedding_model or DEFAULT_LOCAL_EMBEDDING_MODEL,
+            model_revision=revision,
+        )
+
+    def _configured_reranker_client(self) -> Any | None:
+        settings = get_settings()
+        base_url = settings.local_reranker_base_url
+        if not base_url:
+            return None
+        from .mcp_observatory.reranker import (
+            DEFAULT_LOCAL_RERANKER_MODEL,
+            DEFAULT_LOCAL_RERANKER_REVISION,
+            LocalLoopbackRerankerClient,
+        )
+
+        return LocalLoopbackRerankerClient(
+            base_url=base_url,
+            model=settings.local_reranker_model or DEFAULT_LOCAL_RERANKER_MODEL,
+            model_revision=settings.local_reranker_revision or DEFAULT_LOCAL_RERANKER_REVISION,
+        )
+
+    def embedding_status(
+        self, corpus_id: str, *, snapshot_id: str | None = None
+    ) -> dict[str, Any]:
+        """Return honest local embedding + reranker configuration, coverage, and latest job."""
+        from .mcp_observatory.embeddings import (
+            CONTEXTUAL_TURN_VERSION,
+            EmbeddingJobService,
+            SnapshotEmbeddingIndexService,
+            serialize_embedding_job,
+        )
+
+        corpus, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
+        embed_client = self._configured_embedding_client()
+        reranker_client = self._configured_reranker_client()
+        backend = "pgvector" if self._is_postgres() else "sqlite_float32"
+
+        if embed_client is None:
+            total_turns = (
+                self.session.scalar(
+                    select(func.count(SnapshotMessageRevision.message_id))
+                    .join(Message, Message.id == SnapshotMessageRevision.message_id)
+                    .join(Conversation, Conversation.id == Message.conversation_id)
+                    .where(
+                        SnapshotMessageRevision.snapshot_id == snapshot.id,
+                        Conversation.corpus_id == corpus.id,
+                        Message.message_type == "message",
+                    )
+                )
+                or 0
+            )
+            return {
+                "corpus_id": corpus.id,
+                "snapshot_id": snapshot.id,
+                "configured": False,
+                "privacy_mode": "LOCAL_ONLY",
+                "backend": backend,
+                "model": None,
+                "model_revision": None,
+                "context_version": CONTEXTUAL_TURN_VERSION,
+                "indexed_turns": 0,
+                "total_turns": int(total_turns),
+                "complete": False,
+                "reranker_configured": reranker_client is not None,
+                "reranker_model": reranker_client.model if reranker_client is not None else None,
+                "latest_job": None,
+            }
+
+        cov = SnapshotEmbeddingIndexService(self.session, embed_client).coverage_stats(
+            corpus.id, snapshot_id=snapshot.id
+        )
+        latest = EmbeddingJobService(self.session, embed_client).latest_job(
+            corpus.id, snapshot.id
+        )
+        return {
+            "corpus_id": corpus.id,
+            "snapshot_id": snapshot.id,
+            "configured": True,
+            "privacy_mode": "LOCAL_ONLY",
+            "backend": cov["backend"],
+            "model": cov["model"],
+            "model_revision": cov["model_revision"],
+            "context_version": cov["context_version"],
+            "indexed_turns": cov["indexed_turns"],
+            "total_turns": cov["total_turns"],
+            "complete": cov["complete"],
+            "reranker_configured": reranker_client is not None,
+            "reranker_model": reranker_client.model if reranker_client is not None else None,
+            "latest_job": serialize_embedding_job(latest) if latest is not None else None,
+        }
+
+    def trigger_embedding_index(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        batch_size: int = 32,
+        sync: bool = False,
+    ) -> dict[str, Any]:
+        """Start or run synchronously a resumable snapshot contextual-embedding job."""
+        from .mcp_observatory.embeddings import (
+            EmbeddingJobService,
+            serialize_embedding_job,
+        )
+
+        embed_client = self._configured_embedding_client()
+        if embed_client is None:
+            raise ValueError(
+                "Локальный сервер эмбеддингов не настроен "
+                "(задайте PROMETHEUS_LOCAL_EMBEDDING_BASE_URL)."
+            )
+        job = EmbeddingJobService(self.session, embed_client).start_job(
+            corpus_id,
+            snapshot_id=snapshot_id,
+            batch_size=batch_size,
+            sync=sync,
+        )
+        return serialize_embedding_job(job)
+
+    def get_embedding_job(self, corpus_id: str, job_id: str) -> dict[str, Any]:
+        """Fetch one corpus-scoped embedding indexing job."""
+        from .mcp_observatory.embeddings import serialize_embedding_job
+        from .models import EmbeddingIndexJob
+
+        job = self.session.scalar(
+            select(EmbeddingIndexJob).where(
+                EmbeddingIndexJob.id == job_id,
+                EmbeddingIndexJob.corpus_id == corpus_id,
+            )
+        )
+        if job is None:
+            raise LookupError("embedding index job not found in corpus")
+        return serialize_embedding_job(job)
+
+    def _dense_semantic_search(
+        self,
+        corpus_id: str,
+        snapshot_id: str,
+        *,
+        clean_query: str,
+        query_lemmas: list[str],
+        participant_id: str | None,
+        bounded_limit: int,
+        embed_client: Any,
+        reranker_client: Any | None,
+    ) -> dict[str, Any]:
+        from .mcp_observatory.embeddings import PersistentLocalDenseScorer
+        from .mcp_observatory.routed_retrieval import RoutedRetrievalEngine
+
+        scorer = PersistentLocalDenseScorer(embed_client)
+        engine = RoutedRetrievalEngine(
+            self.session,
+            dense_scorer=scorer,
+            reranker=reranker_client,
+        )
+        result = engine.search(
+            corpus_id,
+            clean_query,
+            snapshot_id=snapshot_id,
+            mode="semantic",
+            participant_id=participant_id,
+            limit=min(bounded_limit, 40),
+        )
+        hit_ids = [h.message_id for h in result.hits]
+        ext_map: dict[str, str] = {}
+        if hit_ids:
+            ext_map = {
+                mid: ext or ""
+                for mid, ext in self.session.execute(
+                    select(Message.id, Message.external_id).where(Message.id.in_(hit_ids))
+                ).all()
+            }
+        max_fused = max((h.fused_score for h in result.hits), default=1.0) or 1.0
+        query_lemma_set = set(query_lemmas)
+        hits: list[dict[str, Any]] = []
+        for h in result.hits:
+            shared = sorted(query_lemma_set & set(_lemmatize_text(h.text)))[:8]
+            norm_score = round(min(max(h.fused_score / max_fused, 0.0), 1.0), 4)
+            hits.append(
+                {
+                    "message_id": h.message_id,
+                    "revision_id": h.revision_id,
+                    "snapshot_id": snapshot_id,
+                    "external_id": ext_map.get(h.message_id, ""),
+                    "conversation_id": h.conversation_id,
+                    "conversation_title": h.conversation_title,
+                    "sender_id": h.sender_id,
+                    "sender_name": h.sender_name,
+                    "sender_identity_status": h.sender_identity_status,
+                    "sent_at": _as_utc(h.sent_at).isoformat(),
+                    "text": h.text,
+                    "score": norm_score,
+                    "matched_lemmas": shared,
+                }
+            )
+        dense_prov = result.provenance.get("dense_provenance") or {}
+        method = f"local_contextual_dense:{embed_client.model}"
+        if reranker_client is not None:
+            method += f"+rerank:{reranker_client.model}"
+        return {
+            "corpus_id": corpus_id,
+            "snapshot_id": snapshot_id,
+            "query": clean_query,
+            "query_lemmas": query_lemmas,
+            "method": method,
+            "privacy_mode": "LOCAL_ONLY",
+            "scanned_messages": int(
+                dense_prov.get("total_snapshot_turns") or result.total_snapshot_messages
+            ),
+            "indexed_messages": int(
+                dense_prov.get("persisted_vectors") or result.provenance.get("indexed_messages", 0)
+            ),
+            "truncated": bool(
+                result.truncated_index and dense_prov.get("dense_index_mode") != "persisted"
+            ),
+            "dense_backend": dense_prov.get("dense_backend") or dense_prov.get("dense_index_mode"),
+            "dense_coverage": dense_prov.get("coverage_ratio"),
+            "partial_index": bool(dense_prov.get("partial_index", False)),
+            "reranker_model": reranker_client.model if reranker_client is not None else None,
+            "hits": hits,
+        }
 
     def semantic_search(
         self,
@@ -390,10 +635,14 @@ class LocalSemanticService:
         snapshot_id: str | None = None,
         participant_id: str | None = None,
         limit: int = 25,
+        engine_mode: str = "auto",
     ) -> dict[str, Any]:
         clean_query = unicodedata.normalize("NFC", query).strip()
         if not clean_query or len(clean_query) > 500:
             raise ValueError("Запрос должен содержать от 1 до 500 символов.")
+        normalized_engine = (engine_mode or "auto").strip().lower()
+        if normalized_engine not in {"auto", "dense", "tfidf_lsa"}:
+            raise ValueError("engine_mode должен быть одним из: auto, dense, tfidf_lsa.")
         bounded_limit = max(1, min(limit, 100))
 
         _, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
@@ -408,6 +657,32 @@ class LocalSemanticService:
                 raise LookupError("participant not found in corpus")
 
         query_lemmas = _lemmatize_text(clean_query)
+
+        if normalized_engine in {"auto", "dense"}:
+            embed_client = self._configured_embedding_client()
+            if normalized_engine == "dense" and embed_client is None:
+                raise ValueError(
+                    "Локальный сервер эмбеддингов не настроен "
+                    "(задайте PROMETHEUS_LOCAL_EMBEDDING_BASE_URL)."
+                )
+            if embed_client is not None:
+                from .mcp_observatory.embeddings import SnapshotEmbeddingIndexService
+
+                cov = SnapshotEmbeddingIndexService(self.session, embed_client).coverage_stats(
+                    corpus_id, snapshot_id=snapshot.id
+                )
+                if normalized_engine == "dense" or cov["indexed_turns"] > 0:
+                    return self._dense_semantic_search(
+                        corpus_id,
+                        snapshot.id,
+                        clean_query=clean_query,
+                        query_lemmas=query_lemmas,
+                        participant_id=participant_id,
+                        bounded_limit=bounded_limit,
+                        embed_client=embed_client,
+                        reranker_client=self._configured_reranker_client(),
+                    )
+
         query_lemma_set = set(query_lemmas)
         query_doc = " ".join(query_lemmas) if query_lemmas else clean_query.lower()
 

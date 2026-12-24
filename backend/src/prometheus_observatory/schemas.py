@@ -1577,6 +1577,7 @@ class LocalSemanticSearchCreate(BaseModel):
     snapshot_id: str | None = None
     participant_id: str | None = None
     limit: int = Field(default=25, ge=1, le=100)
+    engine_mode: Literal["auto", "dense", "tfidf_lsa"] = "auto"
 
 
 class LocalSemanticSearchHitRead(BaseModel):
@@ -1605,7 +1606,55 @@ class LocalSemanticSearchResponseRead(BaseModel):
     scanned_messages: int
     indexed_messages: int
     truncated: bool = False
+    dense_backend: str | None = None
+    dense_coverage: float | None = None
+    partial_index: bool = False
+    reranker_model: str | None = None
     hits: list[LocalSemanticSearchHitRead] = Field(default_factory=list)
+
+
+class EmbeddingIndexJobRead(BaseModel):
+    id: str
+    corpus_id: str
+    snapshot_id: str
+    model: str
+    model_revision: str
+    context_version: str
+    status: str
+    backend: str
+    total_turns: int
+    processed_turns: int
+    indexed_new: int
+    already_present: int
+    dimensions: int
+    last_message_id: str | None = None
+    error: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+    completed_at: str | None = None
+
+
+class EmbeddingStatusRead(BaseModel):
+    corpus_id: str
+    snapshot_id: str
+    configured: bool
+    privacy_mode: str = "LOCAL_ONLY"
+    backend: str
+    model: str | None = None
+    model_revision: str | None = None
+    context_version: str
+    indexed_turns: int
+    total_turns: int
+    complete: bool
+    reranker_configured: bool = False
+    reranker_model: str | None = None
+    latest_job: EmbeddingIndexJobRead | None = None
+
+
+class EmbeddingIndexTriggerCreate(BaseModel):
+    snapshot_id: str | None = None
+    batch_size: int = Field(default=32, ge=1, le=256)
+    sync: bool = False
 
 
 class ThreadSuggestionMemberRefRead(BaseModel):

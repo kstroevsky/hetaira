@@ -4582,7 +4582,49 @@ export type LocalSemanticSearchResponse = {
   scanned_messages: number
   indexed_messages: number
   truncated: boolean
+  dense_backend?: string | null
+  dense_coverage?: number | null
+  partial_index?: boolean
+  reranker_model?: string | null
   hits: LocalSemanticSearchHit[]
+}
+
+export type EmbeddingIndexJob = {
+  id: string
+  corpus_id: string
+  snapshot_id: string
+  model: string
+  model_revision: string
+  context_version: string
+  status: 'queued' | 'running' | 'completed' | 'failed' | string
+  backend: string
+  total_turns: number
+  processed_turns: number
+  indexed_new: number
+  already_present: number
+  dimensions: number
+  last_message_id: string | null
+  error: string | null
+  created_at: string | null
+  updated_at: string | null
+  completed_at: string | null
+}
+
+export type EmbeddingStatusResponse = {
+  corpus_id: string
+  snapshot_id: string
+  configured: boolean
+  privacy_mode: string
+  backend: string
+  model: string | null
+  model_revision: string | null
+  context_version: string
+  indexed_turns: number
+  total_turns: number
+  complete: boolean
+  reranker_configured: boolean
+  reranker_model: string | null
+  latest_job: EmbeddingIndexJob | null
 }
 
 export type ThreadSuggestionMemberRef = {
