@@ -546,3 +546,123 @@ def test_snapshot_scoped_lru_cache_parity_isolation_and_eviction(tmp_path: Path)
         assert r_evicted.provenance["cache_hits"]["turns"] is False
     finally:
         session.close()
+
+
+def test_extra_ch1_rows_outside_index_cap_preserve_semantic_and_graph_caches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify >_MAX_INDEX_ROWS extra_ch1 hits score via transform/graph-copy without refitting."""
+    engine_db = create_configured_engine(f"sqlite:///{tmp_path / 'extra_ch1_cache.db'}")
+    Base.metadata.create_all(engine_db)
+    session = Session(engine_db, expire_on_commit=False)
+    try:
+        corpus = Corpus(name="Truncated Cache Corpus", language="ru")
+        session.add(corpus)
+        session.commit()
+
+        base = datetime(2025, 1, 1, 9, 0, tzinfo=UTC)
+        msgs: list[dict] = [
+            {
+                "id": 1,
+                "type": "message",
+                "date": base.isoformat(),
+                "from": "Анна",
+                "from_id": "u_anna_old_only",
+                "text": "Старая уникальная заметка про хлорофилл и фотосинтез.",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": (base + timedelta(hours=6)).isoformat(),
+                "from": "Дима",
+                "from_id": "u_dima",
+                "text": "Другая старая заметка про магнетизм и сверхпроводимость.",
+            },
+            {
+                "id": 3,
+                "type": "message",
+                "date": (base + timedelta(hours=12)).isoformat(),
+                "from": "Елена",
+                "from_id": "u_elena",
+                "text": "Третья старая заметка про кристаллизацию раствора.",
+            },
+        ]
+        # 50 newer messages by Борис & Дима so _MAX_INDEX_ROWS=45 puts msgs 1..3 outside base_index
+        # (and n_docs >= 40 exercises TruncatedSVD .transform() too!).
+        for i in range(4, 54):
+            msgs.append(
+                {
+                    "id": i,
+                    "type": "message",
+                    "date": (base + timedelta(days=2, minutes=i * 3)).isoformat(),
+                    "from": "Борис" if i % 2 == 0 else "Дима",
+                    "from_id": "u_boris" if i % 2 == 0 else "u_dima",
+                    "reply_to_message_id": 2 if i == 10 else None,
+                    "text": (
+                        f"Обычное обсуждение фотосинтеза и раствора выпуск {i} "
+                        f"с заметкой про магнетизм и кристаллизацию."
+                    ),
+                }
+            )
+        snap_id = _import_payload(session, tmp_path, corpus, msgs, filename="extra_cache.json")
+        monkeypatch.setattr(rr_mod, "_MAX_INDEX_ROWS", 45)
+
+        ret = RoutedRetrievalEngine(session)
+
+        # Query 1 pulls older msg #1 (хлорофилл) into extra_ch1 — populates base caches ONCE
+        r1 = ret.search(corpus.id, "хлорофилл", snapshot_id=snap_id, mode="auto", limit=5)
+        assert r1.truncated_index is True
+        assert any("хлорофилл" in h.text for h in r1.hits)
+        assert r1.provenance["cache_hits"] == {
+            "turns": False,
+            "semantic": False,
+            "graph": False,
+        }
+
+        # Query 2 pulls a DIFFERENT older msg #2 (сверхпроводимость, which base msg #10 replied to)
+        # MUST hit ALL THREE caches (turns, semantic, graph) with zero refit/rebuild!
+        r2 = ret.search(
+            corpus.id, "сверхпроводимость", snapshot_id=snap_id, mode="auto", limit=5
+        )
+        assert any("сверхпроводимость" in h.text for h in r2.hits)
+        assert r2.provenance["cache_hits"] == {
+            "turns": True,
+            "semantic": True,
+            "graph": True,
+        }
+
+        # Query 3 pulls a THIRD older msg #3 (кристаллизация) in semantic mode — STILL hits cache!
+        r3 = ret.search(
+            corpus.id, "кристаллизацию", snapshot_id=snap_id, mode="semantic", limit=5
+        )
+        assert any("кристаллизацию" in h.text for h in r3.hits)
+        assert r3.provenance["cache_hits"]["turns"] is True
+        assert r3.provenance["cache_hits"]["semantic"] is True
+
+        stats = ret.cache_stats()
+        assert stats["turns"]["misses"] == 1
+        assert stats["semantic"]["misses"] == 1
+        assert stats["graph"]["misses"] == 1
+        assert stats["semantic"]["hits"] == 2
+        assert stats["graph"]["hits"] == 1
+
+        # Edge case: participant who ONLY spoke outside _MAX_INDEX_ROWS (Анна, msg #1)
+        # still gets retrieved accurately when filtering by participant_id!
+        from prometheus_observatory.models import Participant
+
+        anna = session.query(Participant).filter_by(
+            corpus_id=corpus.id, display_name="Анна"
+        ).one()
+        r_anna = ret.search(
+            corpus.id,
+            "хлорофилл",
+            snapshot_id=snap_id,
+            mode="auto",
+            participant_id=anna.id,
+            limit=5,
+        )
+        assert len(r_anna.hits) == 1
+        assert "хлорофилл" in r_anna.hits[0].text
+        assert r_anna.hits[0].sender_id == anna.id
+    finally:
+        session.close()
