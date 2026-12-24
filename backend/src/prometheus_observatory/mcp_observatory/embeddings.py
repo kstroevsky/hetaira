@@ -16,11 +16,12 @@ from __future__ import annotations
 
 import hashlib
 import math
+import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
@@ -31,6 +32,7 @@ from sqlalchemy.orm import Session
 
 from ..models import (
     Conversation,
+    EmbeddingIndexJob,
     Message,
     MessageRevision,
     Participant,
@@ -769,3 +771,201 @@ class PersistentLocalDenseScorer:
                 "raw_scores": raw_scores,
             },
         )
+
+
+class EmbeddingJobConflictError(RuntimeError):
+    """Raised when a matching embedding indexing job is already queued or running."""
+
+
+def serialize_embedding_job(job: EmbeddingIndexJob) -> dict[str, Any]:
+    return {
+        "id": job.id,
+        "corpus_id": job.corpus_id,
+        "snapshot_id": job.snapshot_id,
+        "model": job.model,
+        "model_revision": job.model_revision,
+        "context_version": job.context_version,
+        "status": job.status,
+        "backend": job.backend,
+        "total_turns": int(job.total_turns),
+        "processed_turns": int(job.processed_turns),
+        "indexed_new": int(job.indexed_new),
+        "already_present": int(job.already_present),
+        "dimensions": int(job.dimensions),
+        "last_message_id": job.last_message_id,
+        "error": job.error,
+        "created_at": as_utc(job.created_at).isoformat() if job.created_at else None,
+        "updated_at": as_utc(job.updated_at).isoformat() if job.updated_at else None,
+        "completed_at": as_utc(job.completed_at).isoformat() if job.completed_at else None,
+    }
+
+
+class EmbeddingJobService:
+    """Resumable synchronous or background job runner for SnapshotEmbeddingIndexService."""
+
+    def __init__(
+        self,
+        session: Session,
+        client: LocalEmbeddingClientProtocol,
+        *,
+        context_version: str = CONTEXTUAL_TURN_VERSION,
+    ) -> None:
+        self.session = session
+        self.client = client
+        self.context_version = context_version
+
+    def _backend_label(self) -> str:
+        is_pg = self.session.bind is not None and self.session.bind.dialect.name == "postgresql"
+        return "pgvector" if is_pg else "sqlite_float32"
+
+    def latest_job(
+        self, corpus_id: str, snapshot_id: str
+    ) -> EmbeddingIndexJob | None:
+        return self.session.scalar(
+            select(EmbeddingIndexJob)
+            .where(
+                EmbeddingIndexJob.corpus_id == corpus_id,
+                EmbeddingIndexJob.snapshot_id == snapshot_id,
+                EmbeddingIndexJob.model == self.client.model,
+                EmbeddingIndexJob.model_revision == self.client.model_revision,
+                EmbeddingIndexJob.context_version == self.context_version,
+            )
+            .order_by(EmbeddingIndexJob.created_at.desc(), EmbeddingIndexJob.id.desc())
+            .limit(1)
+        )
+
+    def get_job(self, corpus_id: str, job_id: str) -> EmbeddingIndexJob:
+        job = self.session.scalar(
+            select(EmbeddingIndexJob).where(
+                EmbeddingIndexJob.id == job_id,
+                EmbeddingIndexJob.corpus_id == corpus_id,
+            )
+        )
+        if job is None:
+            raise LookupError("embedding index job not found in corpus")
+        return job
+
+    def start_job(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        batch_size: int = 32,
+        sync: bool = False,
+    ) -> EmbeddingIndexJob:
+        corpus, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
+        active = self.session.scalar(
+            select(EmbeddingIndexJob)
+            .where(
+                EmbeddingIndexJob.corpus_id == corpus.id,
+                EmbeddingIndexJob.snapshot_id == snapshot.id,
+                EmbeddingIndexJob.model == self.client.model,
+                EmbeddingIndexJob.model_revision == self.client.model_revision,
+                EmbeddingIndexJob.context_version == self.context_version,
+                EmbeddingIndexJob.status.in_(("queued", "running")),
+            )
+            .limit(1)
+        )
+        if active is not None:
+            raise EmbeddingJobConflictError(
+                f"Индексация эмбеддингов для снимка уже выполняется (job {active.id[:8]})."
+            )
+
+        now = datetime.now(UTC)
+        job = EmbeddingIndexJob(
+            corpus_id=corpus.id,
+            snapshot_id=snapshot.id,
+            model=self.client.model,
+            model_revision=self.client.model_revision,
+            context_version=self.context_version,
+            status="running" if sync else "queued",
+            backend=self._backend_label(),
+            created_at=now,
+            updated_at=now,
+        )
+        self.session.add(job)
+        self.session.commit()
+
+        if sync:
+            self._execute_job_in_session(self.session, job.id, batch_size=batch_size)
+            self.session.refresh(job)
+            return job
+
+        bind = self.session.get_bind()
+        job_id = job.id
+        client = self.client
+        ctx_ver = self.context_version
+
+        def _bg_worker() -> None:
+            with Session(bind, expire_on_commit=False) as bg_session:
+                svc = EmbeddingJobService(bg_session, client, context_version=ctx_ver)
+                svc._execute_job_in_session(bg_session, job_id, batch_size=batch_size)
+
+        thread = threading.Thread(
+            target=_bg_worker,
+            name=f"hetaira-emb-job-{job.id[:8]}",
+            daemon=True,
+        )
+        thread.start()
+        return job
+
+    def _execute_job_in_session(
+        self, session: Session, job_id: str, *, batch_size: int = 32
+    ) -> None:
+        job = session.get(EmbeddingIndexJob, job_id)
+        if job is None:
+            return
+        job.status = "running"
+        job.updated_at = datetime.now(UTC)
+        session.commit()
+
+        def _on_progress(
+            processed: int, total: int, indexed_new: int, last_msg_id: str | None
+        ) -> None:
+            live = session.get(EmbeddingIndexJob, job_id)
+            if live is None:
+                return
+            live.total_turns = total
+            live.processed_turns = processed
+            live.indexed_new = indexed_new
+            live.already_present = max(0, processed - indexed_new)
+            if last_msg_id is not None:
+                live.last_message_id = last_msg_id
+            live.updated_at = datetime.now(UTC)
+            session.commit()
+
+        try:
+            indexer = SnapshotEmbeddingIndexService(
+                session, self.client, context_version=self.context_version
+            )
+            stats = indexer.index_snapshot(
+                job.corpus_id,
+                snapshot_id=job.snapshot_id,
+                batch_size=batch_size,
+                commit_per_batch=True,
+                on_batch_progress=_on_progress,
+            )
+            done = session.get(EmbeddingIndexJob, job_id)
+            if done is not None:
+                done.status = "completed"
+                done.backend = stats.backend
+                done.total_turns = stats.total_turns
+                done.processed_turns = stats.total_turns
+                done.indexed_new = stats.indexed_new
+                done.already_present = stats.already_present
+                done.dimensions = stats.dimensions
+                done.error = None
+                now_done = datetime.now(UTC)
+                done.updated_at = now_done
+                done.completed_at = now_done
+                session.commit()
+        except Exception as exc:
+            session.rollback()
+            failed = session.get(EmbeddingIndexJob, job_id)
+            if failed is not None:
+                failed.status = "failed"
+                failed.error = str(exc)[:1000]
+                now_fail = datetime.now(UTC)
+                failed.updated_at = now_fail
+                failed.completed_at = now_fail
+                session.commit()

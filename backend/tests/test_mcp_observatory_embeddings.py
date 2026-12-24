@@ -19,6 +19,8 @@ import prometheus_observatory.mcp_observatory.routed_retrieval as rr_mod
 from prometheus_observatory.database import Base, create_configured_engine
 from prometheus_observatory.importers.service import ImportService
 from prometheus_observatory.mcp_observatory import (
+    EmbeddingJobConflictError,
+    EmbeddingJobService,
     LocalLoopbackEmbeddingClient,
     LocalLoopbackRerankerClient,
     PersistentLocalDenseScorer,
@@ -610,3 +612,81 @@ def test_local_loopback_reranker_security_formats_and_scale_safe_fusion(tmp_path
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_resumable_embedding_job_checkpoint_and_sqlite_fts5_prefilter(tmp_path: Path) -> None:
+    """Verify per-batch resume after mid-run failure, conflict check, and SQLite FTS5 sync."""
+    eng = create_configured_engine(f"sqlite:///{tmp_path / 'jobs_fts5.db'}")
+    Base.metadata.create_all(eng)
+    with Session(eng, expire_on_commit=False) as session:
+        corpus = Corpus(name="Resumable FTS5 Corpus", language="ru")
+        session.add(corpus)
+        session.commit()
+        base = datetime(2025, 6, 1, 9, 0, tzinfo=UTC)
+        msgs = [
+            {
+                "id": i,
+                "type": "message",
+                "date": (base + timedelta(minutes=i * 3)).isoformat(),
+                "from": "Анна" if i % 2 == 0 else "Борис",
+                "from_id": "u1" if i % 2 == 0 else "u2",
+                "text": (
+                    f"Заметка #{i} про выборок калибровку и редкую оговорку."
+                    if i == 1
+                    else f"Обычная рабочая запись номер {i} в ленте."
+                ),
+            }
+            for i in range(1, 13)
+        ]
+        snap_id = _import_payload(session, tmp_path, corpus, msgs, filename="j.json")
+
+        # 1. SQLite FTS5 table was installed automatically & matches Russian fleeting vowels!
+        assert rr_mod._sqlite_has_fts5_table(session) is True
+        hits = rr_mod._readonly_sql_search(
+            session, corpus.id, snap_id, "выборка калибровка", mode="lexical", limit=10
+        )
+        assert len(hits) == 1
+        assert "выборок" in hits[0][0].text
+
+        # 2. Simulate failure on 2nd batch -> 1st batch (4 turns) stays committed!
+        class _FailOnceClient(_DeterministicFakeEmbeddingClient):
+            def __init__(self) -> None:
+                super().__init__()
+                self.batch_count = 0
+
+            def embed_texts(self, texts: list[str], *, batch_size: int = 32) -> list[np.ndarray]:
+                self.batch_count += 1
+                if self.batch_count == 2:
+                    raise RuntimeError("simulated loopback timeout on batch 2")
+                return super().embed_texts(texts, batch_size=batch_size)
+
+        flaky = _FailOnceClient()
+        job_svc = EmbeddingJobService(session, flaky)
+        j1 = job_svc.start_job(corpus.id, snapshot_id=snap_id, batch_size=4, sync=True)
+        assert j1.status == "failed"
+        assert "simulated loopback timeout" in (j1.error or "")
+        # First batch of 4 turns was already committed!
+        assert session.query(SnapshotTurnEmbedding).count() == 4
+
+        # Partial coverage is disclosed honestly during search!
+        scorer = PersistentLocalDenseScorer(flaky)
+        ret = RoutedRetrievalEngine(session, dense_scorer=scorer)
+        res_partial = ret.search(corpus.id, "выборка", snapshot_id=snap_id, mode="auto", limit=4)
+        assert res_partial.provenance["dense_provenance"]["partial_index"] is True
+        assert res_partial.provenance["dense_provenance"]["persisted_vectors"] == 4
+        assert res_partial.provenance["dense_provenance"]["total_snapshot_turns"] == 12
+
+        # 3. Resuming embeds ONLY the remaining 8 turns!
+        j2 = job_svc.start_job(corpus.id, snapshot_id=snap_id, batch_size=4, sync=True)
+        assert j2.status == "completed"
+        assert j2.total_turns == 12
+        assert j2.indexed_new == 8
+        assert j2.already_present == 4
+        assert session.query(SnapshotTurnEmbedding).count() == 12
+
+        # 4. Active job conflict guard raises EmbeddingJobConflictError
+        j2.status = "running"
+        session.commit()
+        with pytest.raises(EmbeddingJobConflictError):
+            job_svc.start_job(corpus.id, snapshot_id=snap_id, batch_size=4, sync=True)
+    eng.dispose()

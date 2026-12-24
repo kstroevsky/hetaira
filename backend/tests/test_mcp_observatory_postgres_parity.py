@@ -496,6 +496,45 @@ def test_postgres18_pgvector_contextual_embeddings_parity(tmp_path: Path) -> Non
             assert any("только в S2" in h.text for h in pg_s2_mars.hits)
             assert all("чужого корпуса" not in h.text for h in pg_s2_mars.hits)
             assert pg_db.query(RetrievalTrace).count() == 0
+
+            # Also verify live PG18 pgvector 1.0 halfvec(1024) HNSW + SET LOCAL iterative_scan!
+            def _vec_1024(text_val: str) -> np.ndarray:
+                v = np.full(1024, 0.001, dtype=np.float32)
+                low = text_val.casefold()
+                if any(k in low for k in ("хлопнул двер", "left after argument")):
+                    v[0] = 1.0
+                if any(k in low for k in ("ценник конск", "expensive")):
+                    v[1] = 1.0
+                return v / np.float32(np.linalg.norm(v))
+
+            class _Client1024:
+                model = "bge-m3-1024"
+                model_revision = "hnsw-r1"
+
+                def embed_texts(self, texts: list[str], *, batch_size: int = 32):
+                    return [_vec_1024(t) for t in texts]
+
+            c1024 = _Client1024()
+            st1024 = SnapshotEmbeddingIndexService(pg_db, c1024).index_snapshot(
+                pg_corpus.id, snapshot_id=pg_s1
+            )
+            assert st1024.dimensions == 1024
+            hnsw_scorer = PersistentLocalDenseScorer(c1024, hnsw_min_rows=1)
+            pg_hnsw_ret = RoutedRetrievalEngine(pg_db, dense_scorer=hnsw_scorer)
+            res_hnsw = pg_hnsw_ret.search(
+                pg_corpus.id,
+                "member left after argument",
+                snapshot_id=pg_s1,
+                mode="auto",
+                limit=4,
+            )
+            assert res_hnsw.hits
+            assert "хлопнул дверью" in res_hnsw.hits[0].text
+            assert (
+                res_hnsw.provenance["dense_provenance"]["dense_backend"]
+                == "pgvector_halfvec_hnsw_1024"
+            )
+            assert res_hnsw.provenance["dense_provenance"]["partial_index"] is False
     finally:
         pg_engine.dispose()
         sq_engine.dispose()

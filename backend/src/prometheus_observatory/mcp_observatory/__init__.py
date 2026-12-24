@@ -5,9 +5,12 @@ from .embeddings import (
     DEFAULT_LOCAL_EMBEDDING_MODEL,
     DEFAULT_LOCAL_EMBEDDING_REVISION,
     EmbeddingIndexStats,
+    EmbeddingJobConflictError,
+    EmbeddingJobService,
     LocalLoopbackEmbeddingClient,
     PersistentLocalDenseScorer,
     SnapshotEmbeddingIndexService,
+    serialize_embedding_job,
 )
 from .grounding import (
     ParticipantCandidate,
@@ -82,6 +85,8 @@ __all__ = [
     "INTENT_JSON_SCHEMA",
     "CompiledIntent",
     "EmbeddingIndexStats",
+    "EmbeddingJobConflictError",
+    "EmbeddingJobService",
     "EpistemicGateDecision",
     "EvidenceHandle",
     "ExcerptCard",
@@ -128,5 +133,6 @@ __all__ = [
     "resolve_snapshot_window",
     "sanitize_archive_excerpt",
     "sanitize_inline_label",
+    "serialize_embedding_job",
     "verify_draft_against_skeleton",
 ]

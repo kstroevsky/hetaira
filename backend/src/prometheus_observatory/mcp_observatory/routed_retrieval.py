@@ -29,7 +29,7 @@ import igraph as ig
 import numpy as np
 from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, literal_column, or_, select, text
 from sqlalchemy.orm import Session
 
 from ..archive_search import TOKEN_PATTERN, _normalized_token, find_literal_match_spans
@@ -456,6 +456,47 @@ def _expand_pg_lexical_candidates(
     return sorted(ts_tokens), ilike_terms
 
 
+def _sqlite_has_fts5_table(session: Session) -> bool:
+    if session.bind is None or session.bind.dialect.name != "sqlite":
+        return False
+    found = session.execute(
+        text(
+            "SELECT 1 FROM sqlite_master "
+            "WHERE type = 'table' AND name = 'message_revisions_fts' LIMIT 1"
+        )
+    ).scalar()
+    return found is not None
+
+
+def _build_sqlite_fts5_match_expr(
+    raw_terms: list[str], query_lemmas: list[str]
+) -> str | None:
+    """Expand Russian query terms into a safe SQLite FTS5 unicode61 OR-expression."""
+    tokens: set[str] = set()
+    morph = _get_morph()
+    for term in [*raw_terms, *query_lemmas]:
+        cf = term.casefold()
+        if not cf:
+            continue
+        sub_parts = re.findall(r"[0-9a-zа-яё]+", cf, re.UNICODE)
+        for part in sub_parts:
+            tokens.add(part)
+            if "ё" in part:
+                tokens.add(part.replace("ё", "е"))
+            if re.search(r"[а-яё]", part):
+                parses = morph.parse(part)
+                if parses:
+                    for form in parses[0].lexeme:
+                        w = form.word.casefold()
+                        if _TSQUERY_SAFE_TOKEN_RE.match(w):
+                            tokens.add(w)
+                            if "ё" in w:
+                                tokens.add(w.replace("ё", "е"))
+    if not tokens or len(tokens) > 512:
+        return None
+    return " OR ".join(f'"{tok}"' for tok in sorted(tokens))
+
+
 def _readonly_sql_search(
     session: Session,
     corpus_id: str,
@@ -538,6 +579,25 @@ def _readonly_sql_search(
                 clauses.append(MessageRevision.text.ilike(f"%{_escape_like(t)}%", escape="\\"))
             pg_stmt = stmt.where(or_(*clauses)).order_by(Message.sent_at.asc(), Message.id.asc())
             stream = session.execute(pg_stmt.execution_options(stream_results=True, yield_per=2000))
+        else:
+            stream = session.execute(
+                stmt.order_by(Message.sent_at.asc(), Message.id.asc()).execution_options(
+                    stream_results=True, yield_per=2000
+                )
+            )
+    elif eff_raw_terms and _sqlite_has_fts5_table(session):
+        fts_expr = _build_sqlite_fts5_match_expr(eff_raw_terms, eff_lemmas)
+        if fts_expr:
+            fts_subq = (
+                select(literal_column("rowid"))
+                .select_from(text("message_revisions_fts"))
+                .where(text("message_revisions_fts MATCH :fts_q"))
+                .params(fts_q=fts_expr)
+            )
+            sq_stmt = stmt.where(
+                literal_column("message_revisions.rowid").in_(fts_subq)
+            ).order_by(Message.sent_at.asc(), Message.id.asc())
+            stream = session.execute(sq_stmt.execution_options(stream_results=True, yield_per=2000))
         else:
             stream = session.execute(
                 stmt.order_by(Message.sent_at.asc(), Message.id.asc()).execution_options(

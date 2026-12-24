@@ -2463,6 +2463,86 @@ class SnapshotTurnEmbedding(Base, Timestamped):
     )
 
 
+class EmbeddingIndexJob(Base, Timestamped):
+    """Resumable/background indexing job tracking snapshot_turn_embeddings progress."""
+
+    __tablename__ = "embedding_index_jobs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(ForeignKey("corpora.id", ondelete="CASCADE"), index=True)
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="CASCADE"), index=True
+    )
+    model: Mapped[str] = mapped_column(String(160))
+    model_revision: Mapped[str] = mapped_column(String(120))
+    context_version: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(24), default="queued", index=True)
+    backend: Mapped[str] = mapped_column(String(32), default="sqlite_float32")
+    total_turns: Mapped[int] = mapped_column(Integer, default=0)
+    processed_turns: Mapped[int] = mapped_column(Integer, default=0)
+    indexed_new: Mapped[int] = mapped_column(Integer, default=0)
+    already_present: Mapped[int] = mapped_column(Integer, default=0)
+    dimensions: Mapped[int] = mapped_column(Integer, default=0)
+    last_message_id: Mapped[str | None] = mapped_column(String(36))
+    error: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        Index(
+            "ix_emb_job_scope",
+            "corpus_id",
+            "snapshot_id",
+            "model",
+            "model_revision",
+            "status",
+        ),
+    )
+
+
+@event.listens_for(MessageRevision.__table__, "after_create")
+def _create_sqlite_message_revisions_fts5(_target: Any, connection: Any, **_kw: Any) -> None:
+    """Install synchronized SQLite FTS5 external-content index on Base.metadata.create_all."""
+    if connection.dialect.name != "sqlite":
+        return
+    try:
+        connection.execute(
+            text(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS message_revisions_fts "
+                "USING fts5(text, content='message_revisions', content_rowid='rowid', "
+                "tokenize='unicode61')"
+            )
+        )
+        connection.execute(
+            text(
+                "CREATE TRIGGER IF NOT EXISTS message_revisions_fts_ai "
+                "AFTER INSERT ON message_revisions BEGIN "
+                "INSERT INTO message_revisions_fts(rowid, text) VALUES (new.rowid, new.text); "
+                "END"
+            )
+        )
+        connection.execute(
+            text(
+                "CREATE TRIGGER IF NOT EXISTS message_revisions_fts_ad "
+                "AFTER DELETE ON message_revisions BEGIN "
+                "INSERT INTO message_revisions_fts(message_revisions_fts, rowid, text) "
+                "VALUES ('delete', old.rowid, old.text); "
+                "END"
+            )
+        )
+        connection.execute(
+            text(
+                "CREATE TRIGGER IF NOT EXISTS message_revisions_fts_au "
+                "AFTER UPDATE ON message_revisions BEGIN "
+                "INSERT INTO message_revisions_fts(message_revisions_fts, rowid, text) "
+                "VALUES ('delete', old.rowid, old.text); "
+                "INSERT INTO message_revisions_fts(rowid, text) VALUES (new.rowid, new.text); "
+                "END"
+            )
+        )
+    except Exception:
+        # Gracefully skip on minimal SQLite builds compiled without FTS5.
+        return
+
+
 IMMUTABLE_MODELS = (
     SourceArtifact,
     Message,
