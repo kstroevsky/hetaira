@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..database import create_configured_engine
+from .embeddings import (
+    DEFAULT_LOCAL_EMBEDDING_MODEL,
+    DEFAULT_LOCAL_EMBEDDING_REVISION,
+    LocalLoopbackEmbeddingClient,
+    PersistentLocalDenseScorer,
+    SnapshotEmbeddingIndexService,
+)
 from .harness import LoopbackOpenAIAdapter, Sub9BHarness
 from .profiles import ModelProfile
 from .server import ObservatoryMCPServer
@@ -56,6 +64,42 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Model name on the local loopback server.",
     )
     parser.add_argument(
+        "--local-embedding-url",
+        default=None,
+        help=(
+            "Optional loopback embedding URL (e.g. http://127.0.0.1:11434/v1 for local Ollama "
+            "bge-m3). Falls back to PROMETHEUS_LOCAL_EMBEDDING_BASE_URL when set."
+        ),
+    )
+    parser.add_argument(
+        "--local-embedding-model",
+        default=None,
+        help=(
+            "Local embedding model name (defaults to bge-m3 when --local-embedding-url is passed, "
+            "or PROMETHEUS_LOCAL_EMBEDDING_MODEL when configured via environment)."
+        ),
+    )
+    parser.add_argument(
+        "--local-embedding-revision",
+        default=None,
+        help="Optional model revision tag pinned onto persisted snapshot_turn_embeddings.",
+    )
+    parser.add_argument(
+        "--index-embeddings",
+        action="store_true",
+        help=(
+            "Explicitly index contextual turn embeddings for the pinned snapshot into "
+            "snapshot_turn_embeddings (pgvector on PostgreSQL 18 / float32 BLOB on SQLite) "
+            "and print JSON stats."
+        ),
+    )
+    parser.add_argument(
+        "--embedding-batch-size",
+        type=int,
+        default=32,
+        help="Batch size for --index-embeddings (1..256).",
+    )
+    parser.add_argument(
         "--ask",
         default=None,
         help="Optional one-shot CLI question (runs deterministic/XS_HARNESS and exits).",
@@ -63,14 +107,59 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_embedding_client(args: argparse.Namespace) -> LocalLoopbackEmbeddingClient | None:
+    settings = get_settings()
+    base_url = args.local_embedding_url or settings.local_embedding_base_url
+    if not base_url:
+        return None
+    if args.local_embedding_model:
+        model = args.local_embedding_model
+    elif args.local_embedding_url:
+        model = DEFAULT_LOCAL_EMBEDDING_MODEL
+    else:
+        model = settings.local_embedding_model or DEFAULT_LOCAL_EMBEDDING_MODEL
+    revision = args.local_embedding_revision
+    if not revision:
+        revision = (
+            settings.local_embedding_revision
+            if settings.local_embedding_revision
+            and settings.local_embedding_revision != "unversioned"
+            else DEFAULT_LOCAL_EMBEDDING_REVISION
+        )
+    return LocalLoopbackEmbeddingClient(
+        base_url=base_url,
+        model=model,
+        model_revision=revision,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
     db_url = args.database_url or get_settings().database_url
+    embed_client = _resolve_embedding_client(args)
+    if args.index_embeddings and embed_client is None:
+        parser.error(
+            "--index-embeddings requires --local-embedding-url or "
+            "PROMETHEUS_LOCAL_EMBEDDING_BASE_URL"
+        )
+
     engine = create_configured_engine(db_url)
     try:
         with Session(engine, expire_on_commit=False) as session:
+            if args.index_embeddings:
+                assert embed_client is not None
+                indexer = SnapshotEmbeddingIndexService(session, embed_client)
+                stats = indexer.index_snapshot(
+                    args.corpus_id,
+                    snapshot_id=args.snapshot_id,
+                    batch_size=args.embedding_batch_size,
+                )
+                sys.stdout.write(json.dumps(stats.as_dict(), ensure_ascii=False, indent=2) + "\n")
+                if not args.ask:
+                    return 0
+
             local_llm = None
             if args.local_llm_url:
                 local_llm = LoopbackOpenAIAdapter(
@@ -78,6 +167,9 @@ def main(argv: list[str] | None = None) -> int:
                     model=args.local_llm_model,
                     context_window=args.context_tokens,
                 )
+            dense_scorer = (
+                PersistentLocalDenseScorer(embed_client) if embed_client is not None else None
+            )
             toolbox = ObservatoryToolbox(
                 session,
                 args.corpus_id,
@@ -85,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
                 profile=args.profile,
                 context_tokens=args.context_tokens,
                 model_params_billions=args.model_params_b,
+                dense_scorer=dense_scorer,
             )
             harness = Sub9BHarness(toolbox, local_llm=local_llm)
             if args.ask:

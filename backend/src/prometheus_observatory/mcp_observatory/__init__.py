@@ -1,5 +1,14 @@
 """Adaptive MCP Observatory for Hetaira (0B to 70B+ across 4k-128k+ contexts)."""
 
+from .embeddings import (
+    CONTEXTUAL_TURN_VERSION,
+    DEFAULT_LOCAL_EMBEDDING_MODEL,
+    DEFAULT_LOCAL_EMBEDDING_REVISION,
+    EmbeddingIndexStats,
+    LocalLoopbackEmbeddingClient,
+    PersistentLocalDenseScorer,
+    SnapshotEmbeddingIndexService,
+)
 from .grounding import (
     ParticipantCandidate,
     ParticipantResolution,
@@ -60,8 +69,12 @@ from .verifier import (
 )
 
 __all__ = [
+    "CONTEXTUAL_TURN_VERSION",
+    "DEFAULT_LOCAL_EMBEDDING_MODEL",
+    "DEFAULT_LOCAL_EMBEDDING_REVISION",
     "INTENT_JSON_SCHEMA",
     "CompiledIntent",
+    "EmbeddingIndexStats",
     "EpistemicGateDecision",
     "EvidenceHandle",
     "ExcerptCard",
@@ -69,6 +82,7 @@ __all__ = [
     "HarnessAnswer",
     "LocalCrossEncoderReranker",
     "LocalDenseScorer",
+    "LocalLoopbackEmbeddingClient",
     "LocalStructuredLLM",
     "LoopbackOpenAIAdapter",
     "MessageAliasBinding",
@@ -81,10 +95,12 @@ __all__ = [
     "ParticipantAliasBinding",
     "ParticipantCandidate",
     "ParticipantResolution",
+    "PersistentLocalDenseScorer",
     "ProfileConfig",
     "RoutedHit",
     "RoutedRetrievalEngine",
     "RoutedRetrievalResult",
+    "SnapshotEmbeddingIndexService",
     "SnapshotWindow",
     "Sub9BHarness",
     "TemporalBounds",

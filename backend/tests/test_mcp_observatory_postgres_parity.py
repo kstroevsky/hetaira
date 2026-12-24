@@ -322,3 +322,181 @@ def test_postgres18_adaptive_mcp_observatory_parity(tmp_path: Path) -> None:
     finally:
         engine.dispose()
         _cleanup_corpora(url)
+
+
+def test_postgres18_pgvector_contextual_embeddings_parity(tmp_path: Path) -> None:
+    """Verify native PG18 pgvector <=> cosine ranking parity with SQLite float32 + isolation."""
+    import numpy as np
+
+    from prometheus_observatory.database import Base as SqlBase
+    from prometheus_observatory.mcp_observatory import (
+        PersistentLocalDenseScorer,
+        RoutedRetrievalEngine,
+        SnapshotEmbeddingIndexService,
+    )
+    from prometheus_observatory.models import RetrievalTrace
+
+    url = _postgres_url()
+    _ensure_postgres_head(url)
+    _cleanup_corpora(url)
+
+    def _toy_vec(text_val: str) -> np.ndarray:
+        low = text_val.casefold()
+        v = np.asarray([0.05, 0.05, 0.05, 0.05], dtype=np.float32)
+        if any(k in low for k in ("хлопнул двер", "left after argument", "покинул")):
+            v[0] += 1.0
+        if any(k in low for k in ("ценник конск", "высокая стоимость", "expensive")):
+            v[1] += 1.0
+        if any(k in low for k in ("модерац", "флуд")):
+            v[2] += 1.0
+        if any(k in low for k in ("космодром", "марсианск")):
+            v[3] += 1.0
+        return v / np.float32(np.linalg.norm(v))
+
+    class _ParityClient:
+        model = "bge-m3"
+        model_revision = "pg18-parity-r1"
+
+        def embed_texts(self, texts: list[str], *, batch_size: int = 32) -> list[np.ndarray]:
+            return [_toy_vec(t) for t in texts]
+
+    base = datetime(2025, 3, 1, 9, 0, tzinfo=UTC)
+    s1_messages = [
+        {
+            "id": 1,
+            "type": "message",
+            "date": base.isoformat(),
+            "from": "Анна",
+            "from_id": "u1",
+            "text": "После той перепалки он хлопнул дверью и вышел из всех каналов.",
+        },
+        {
+            "id": 2,
+            "type": "message",
+            "date": (base + timedelta(hours=1)).isoformat(),
+            "from": "Дима",
+            "from_id": "u2",
+            "text": "Предлагаю обсудить модерацию флуда в основном канале.",
+        },
+        {
+            "id": 3,
+            "type": "message",
+            "date": (base + timedelta(hours=1, minutes=5)).isoformat(),
+            "from": "Елена",
+            "from_id": "u3",
+            "reply_to_message_id": 2,
+            "text": "Не согласна, это убьёт живое общение!",
+        },
+        {
+            "id": 4,
+            "type": "message",
+            "date": (base + timedelta(days=5)).isoformat(),
+            "from": "Борис",
+            "from_id": "u4",
+            "text": "Ценник конский, по карману ударит жёстко.",
+        },
+    ]
+    s2_messages = [dict(m) for m in s1_messages]
+    s2_messages[0] = {
+        **s2_messages[0],
+        "edited": (base + timedelta(days=15)).isoformat(),
+        "text": "Построили марсианский космодром только в S2.",
+    }
+
+    pg_engine = create_configured_engine(url)
+    sq_engine = create_configured_engine(f"sqlite:///{tmp_path / 'pgvec_parity_sq.db'}")
+    SqlBase.metadata.create_all(sq_engine)
+    client = _ParityClient()
+    try:
+        with (
+            Session(pg_engine, expire_on_commit=False) as pg_db,
+            Session(sq_engine, expire_on_commit=False) as sq_db,
+        ):
+            pg_corpus = Corpus(name="PGVec Corpus", language="ru")
+            pg_foreign = Corpus(name="PGVec Foreign", language="ru")
+            pg_db.add_all([pg_corpus, pg_foreign])
+            pg_db.commit()
+
+            sq_corpus = Corpus(name="SQVec Corpus", language="ru")
+            sq_db.add(sq_corpus)
+            sq_db.commit()
+
+            pg_store = ContentAddressedStore(tmp_path / "pg_vec_obj")
+            sq_store = ContentAddressedStore(tmp_path / "sq_vec_obj")
+
+            def _imp(sess: Session, st: ContentAddressedStore, corp: Corpus, msgs: list, fn: str):
+                raw_json = json.dumps(
+                    {"id": 701, "name": "Клуб", "messages": msgs}, ensure_ascii=False
+                ).encode("utf-8")
+                obj = st.put_stream(io.BytesIO(raw_json))
+                return ImportService(sess).import_object(
+                    corp, obj, fn, "application/json", "telegram"
+                ).snapshot_id
+
+            pg_s1 = _imp(pg_db, pg_store, pg_corpus, s1_messages, "s1.json")
+            pg_s2 = _imp(pg_db, pg_store, pg_corpus, s2_messages, "s2.json")
+            pg_fx = _imp(
+                pg_db,
+                pg_store,
+                pg_foreign,
+                [
+                    {
+                        "id": 1,
+                        "type": "message",
+                        "date": base.isoformat(),
+                        "from": "Чужак",
+                        "from_id": "fx1",
+                        "text": "Секретный марсианский космодром из чужого корпуса.",
+                    }
+                ],
+                "fx.json",
+            )
+            sq_s1 = _imp(sq_db, sq_store, sq_corpus, s1_messages, "s1.json")
+
+            pg_indexer = SnapshotEmbeddingIndexService(pg_db, client)
+            sq_indexer = SnapshotEmbeddingIndexService(sq_db, client)
+
+            pg_stats = pg_indexer.index_snapshot(pg_corpus.id, snapshot_id=pg_s1)
+            assert pg_stats.backend == "pgvector"
+            assert pg_stats.indexed_new == 4
+            pg_indexer.index_snapshot(pg_corpus.id, snapshot_id=pg_s2)
+            pg_indexer.index_snapshot(pg_foreign.id, snapshot_id=pg_fx)
+
+            sq_stats = sq_indexer.index_snapshot(sq_corpus.id, snapshot_id=sq_s1)
+            assert sq_stats.backend == "sqlite_float32"
+            assert sq_stats.indexed_new == 4
+
+            pg_ret = RoutedRetrievalEngine(pg_db, dense_scorer=PersistentLocalDenseScorer(client))
+            sq_ret = RoutedRetrievalEngine(sq_db, dense_scorer=PersistentLocalDenseScorer(client))
+
+            for query in (
+                "member left after argument",
+                "высокая стоимость и бюджет",
+                "модерация флуда",
+            ):
+                pg_res = pg_ret.search(
+                    pg_corpus.id, query, snapshot_id=pg_s1, mode="auto", limit=4
+                )
+                sq_res = sq_ret.search(
+                    sq_corpus.id, query, snapshot_id=sq_s1, mode="auto", limit=4
+                )
+                assert pg_res.provenance["dense_provenance"]["dense_backend"] == "pgvector"
+                assert sq_res.provenance["dense_provenance"]["dense_backend"] == "sqlite_float32"
+                assert [h.text for h in pg_res.hits] == [h.text for h in sq_res.hits], query
+
+            # Strict S1 vs S2 & foreign isolation on native pgvector!
+            pg_s1_mars = pg_ret.search(
+                pg_corpus.id, "марсианский космодром", snapshot_id=pg_s1, mode="auto", limit=4
+            )
+            assert all("космодром" not in h.text for h in pg_s1_mars.hits)
+
+            pg_s2_mars = pg_ret.search(
+                pg_corpus.id, "марсианский космодром", snapshot_id=pg_s2, mode="auto", limit=4
+            )
+            assert any("только в S2" in h.text for h in pg_s2_mars.hits)
+            assert all("чужого корпуса" not in h.text for h in pg_s2_mars.hits)
+            assert pg_db.query(RetrievalTrace).count() == 0
+    finally:
+        pg_engine.dispose()
+        sq_engine.dispose()
+        _cleanup_corpora(url)
