@@ -17,12 +17,14 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    cast,
     event,
     inspect,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.orm import Session as SASession
+from sqlalchemy.types import UserDefinedType
 
 from .database import Base
 
@@ -2404,6 +2406,63 @@ class SnapshotReadCache(Base):
     )
 
 
+class _PgVectorType(UserDefinedType):
+    """Unconstrained pgvector column on PostgreSQL; paired with Text variant on SQLite."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **_kw: Any) -> str:
+        return "vector"
+
+    def bind_expression(self, bindvalue: Any) -> Any:
+        return cast(bindvalue, self)
+
+
+class SnapshotTurnEmbedding(Base, Timestamped):
+    """Append-only, snapshot/revision/model-pinned contextual turn embedding vector."""
+
+    __tablename__ = "snapshot_turn_embeddings"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(ForeignKey("corpora.id", ondelete="CASCADE"), index=True)
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="CASCADE"), index=True
+    )
+    message_id: Mapped[str] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), index=True
+    )
+    revision_id: Mapped[str] = mapped_column(
+        ForeignKey("message_revisions.id", ondelete="CASCADE"), index=True
+    )
+    model: Mapped[str] = mapped_column(String(160))
+    model_revision: Mapped[str] = mapped_column(String(120))
+    context_version: Mapped[str] = mapped_column(String(32))
+    context_hash: Mapped[str] = mapped_column(String(64))
+    dimensions: Mapped[int] = mapped_column(Integer)
+    embedding_blob: Mapped[bytes] = mapped_column(LargeBinary)
+    embedding_vec: Mapped[str | None] = mapped_column(
+        _PgVectorType().with_variant(Text(), "sqlite"), nullable=True
+    )
+    __table_args__ = (
+        UniqueConstraint(
+            "snapshot_id",
+            "message_id",
+            "revision_id",
+            "model",
+            "model_revision",
+            "context_version",
+            name="uq_snap_turn_emb_identity",
+        ),
+        Index(
+            "ix_snap_turn_emb_scope",
+            "corpus_id",
+            "snapshot_id",
+            "model",
+            "model_revision",
+            "context_version",
+        ),
+    )
+
+
 IMMUTABLE_MODELS = (
     SourceArtifact,
     Message,
@@ -2458,6 +2517,7 @@ IMMUTABLE_MODELS = (
     ContinuingThread,
     ContinuingThreadMembership,
     ContinuingThreadLink,
+    SnapshotTurnEmbedding,
 )
 
 
