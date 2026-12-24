@@ -202,6 +202,77 @@ def test_postgres_archive_search_source_reader_and_investigations_parity(
             assert len(pct_hits) == 1 and pct_hits[0]["message_id"] == yo_hits[0]["message_id"]
             assert len(short_hits) == 1
 
+            # 2b. Lexical Russian morphology parity on PG18 (fleeting vowels, suppletives,
+            # irregular verbs, and multi-word partial matching match SQLite semantics).
+            morph_corpus = Corpus(name="PG18 Morph Parity", language="ru")
+            db.add(morph_corpus)
+            db.commit()
+            morph_rows = [
+                dict(
+                    base,
+                    id=101,
+                    text="Для малых выборок нужна ручная проверка смещения.",
+                ),
+                dict(
+                    base,
+                    id=102,
+                    date="2025-01-03T09:01:00+00:00",
+                    text="Людьми в чате движет любопытство, а не спор.",
+                ),
+                dict(
+                    base,
+                    id=103,
+                    date="2025-01-03T09:02:00+00:00",
+                    text="Проблема с детьми участников на офлайн-встрече решена.",
+                ),
+                dict(
+                    base,
+                    id=104,
+                    date="2025-01-03T09:03:00+00:00",
+                    text="Мы сожгли половину лимита времени на согласования.",
+                ),
+                dict(
+                    base,
+                    id=105,
+                    date="2025-01-03T09:04:00+00:00",
+                    text="Сложная ситуация со льдом на дороге сорвала выезд.",
+                ),
+            ]
+            morph_obj = store.put_stream(
+                io.BytesIO(
+                    json.dumps(
+                        {"id": "chat-pg-morph", "name": "Morph", "messages": morph_rows},
+                        ensure_ascii=False,
+                    ).encode()
+                )
+            )
+            morph_s1 = (
+                ImportService(db)
+                .import_object(
+                    morph_corpus, morph_obj, "morph.json", "application/json", "telegram"
+                )
+                .snapshot_id
+            )
+            for morph_query, expected_substr in (
+                ("калибровка выборки", "малых выборок"),
+                ("человек в чате", "Людьми в чате"),
+                ("ребёнок на офлайн-встрече", "детьми участников"),
+                ("сжечь лимит времени", "сожгли половину"),
+                ("лёд на дороге", "льдом на дороге"),
+            ):
+                m_res = client.post(
+                    f"/api/corpora/{morph_corpus.id}/archive-search",
+                    json={"query": morph_query, "mode": "lexical", "snapshot_id": morph_s1},
+                )
+                assert m_res.status_code == 200, m_res.text
+                m_body = m_res.json()
+                assert m_body["strategy"] == "postgres-fts-trigram-v2"
+                assert m_body["hits"], f"No PG18 hits for Russian query: {morph_query}"
+                assert any(expected_substr in h["text"] for h in m_body["hits"]), (
+                    morph_query,
+                    [h["text"] for h in m_body["hits"]],
+                )
+
             # 3. Scoped exact-source reader & microscope on PostgreSQL 18.
             hit51 = yo_hits[0]
             span = hit51["match_spans"][0]

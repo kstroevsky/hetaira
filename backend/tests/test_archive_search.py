@@ -1073,3 +1073,31 @@ def test_preview_finds_partial_words_and_stores_nothing(
     assert paged.status_code == 422
     foreign = client.post(f"/api/corpora/{other.id}/archive-search", json=payload)
     assert foreign.status_code == 422
+
+
+def test_pg_russian_lexeme_expansion_covers_fleeting_vowels_suppletives_and_codes() -> None:
+    from prometheus_observatory.archive_search import _expand_pg_russian_lexemes, _tokens
+
+    # Fleeting vowels, suppletives, and irregular Russian verb forms expand into GIN tsquery tokens
+    for query, expected_form in (
+        ("калибровка выборки", "выборок"),
+        ("человек в чате", "людьми"),
+        ("ребёнок на офлайн-встрече", "детьми"),
+        ("сжечь лимит времени", "сожгли"),
+        ("лёд на дороге", "льдом"),
+    ):
+        ts_tokens, ilike_terms = _expand_pg_russian_lexemes(query.split(), _tokens(query))
+        assert expected_form in ts_tokens, (query, expected_form)
+        # Single-letter Russian stopwords ('в', 'на') must NOT flood ILIKE terms on content queries
+        assert "в" not in ilike_terms
+        assert "на" not in ilike_terms
+
+    # Hyphenated / punctuated code tokens preserve escaped ILIKE coverage alongside split ts_tokens
+    ts_code, ilike_code = _expand_pg_russian_lexemes(["ERR-4092"], _tokens("ERR-4092"))
+    assert "ERR-4092" in ilike_code
+    assert "4092" in ts_code
+
+    # Stopword-only queries fall back cleanly to ILIKE without crashing
+    ts_sw, ilike_sw = _expand_pg_russian_lexemes(["да"], _tokens("да"))
+    assert ts_sw == []
+    assert "да" in ilike_sw

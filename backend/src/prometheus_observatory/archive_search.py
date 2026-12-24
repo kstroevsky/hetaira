@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Any
 
-from sqlalchemy import and_, func, select, text
+from sqlalchemy import and_, func, literal, or_, select, text
 from sqlalchemy.orm import Session
 
 from .models import (
@@ -48,19 +48,113 @@ POSTGRES_INDEXED_NORMALIZATION_POLICY = "postgres-trgm-stored-nfc-simple-case-pr
 SCAN_ORDER_POLICY = "sent_at_asc_message_id_asc"
 
 _morph_analyzer: Any | None = None
+_PG_TSQUERY_TOKEN_RE = re.compile(r"^[0-9a-zа-яё]+$", re.UNICODE)
+_MAX_PG_TS_TOKENS = 512
+_MAX_PG_ILIKE_TERMS = 24
+_PG_RU_SHORT_STOPWORDS = frozenset(
+    {
+        "а", "без", "бы", "в", "во", "вот", "вы", "да", "до", "его", "ее", "её",
+        "ей", "ему", "же", "за", "и", "из", "или", "им", "их", "к", "как", "ко",
+        "кто", "ли", "мы", "на", "над", "не", "нет", "ни", "ним", "но", "ну",
+        "о", "об", "он", "она", "они", "оно", "от", "по", "под", "при", "про",
+        "с", "со", "так", "там", "те", "тем", "то", "тут", "ты", "у", "уж",
+        "что", "эта", "эти", "это", "я",
+    }
+)
 
 
-@lru_cache(maxsize=100_000)
-def _normalized_token(token: str) -> str:
+def _get_morph_analyzer() -> Any:
     global _morph_analyzer
-    normalized = normalize_text(token).casefold()
-    if not re.search(r"[а-яё]", normalized):
-        return normalized
     if _morph_analyzer is None:
         import pymorphy3
 
         _morph_analyzer = pymorphy3.MorphAnalyzer()
-    return _morph_analyzer.parse(normalized)[0].normal_form
+    return _morph_analyzer
+
+
+@lru_cache(maxsize=100_000)
+def _normalized_token(token: str) -> str:
+    normalized = normalize_text(token).casefold()
+    if not re.search(r"[а-яё]", normalized):
+        return normalized
+    return _get_morph_analyzer().parse(normalized)[0].normal_form
+
+
+def _escape_like(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _expand_pg_russian_lexemes(
+    raw_terms: list[str],
+    normalized_terms: list[str],
+) -> tuple[list[str], list[str]]:
+    """Expand Russian query terms via pymorphy3 lexemes into GIN-friendly PG tsquery OR-tokens
+    and escaped ILIKE terms for punctuated/code/stopword-only queries.
+
+    Closes PG18 Snowball FTS recall gaps on fleeting vowels ('выборка'/'выборок', 'лёд'/'льдом'),
+    suppletives ('человек'/'людьми', 'ребёнок'/'детьми'), irregular verbs ('сжечь'/'сожгли'),
+    and multi-word partial matching so PG18 matches SQLite lexical semantics.
+    """
+    ts_tokens: set[str] = set()
+    base_ts_tokens: set[str] = set()
+    ilike_terms: list[str] = []
+    seen_ilike: set[str] = set()
+
+    def _add_ilike(val: str) -> None:
+        cf = val.casefold()
+        if cf and cf not in seen_ilike:
+            seen_ilike.add(cf)
+            ilike_terms.append(val)
+
+    morph = _get_morph_analyzer()
+    all_inputs = [*raw_terms, *normalized_terms]
+    for term in all_inputs:
+        cf = normalize_text(term).casefold()
+        if not cf:
+            continue
+        if _PG_TSQUERY_TOKEN_RE.match(cf):
+            if cf not in _PG_RU_SHORT_STOPWORDS:
+                ts_tokens.add(cf)
+                base_ts_tokens.add(cf)
+        else:
+            # Punctuated / hyphenated / underscore tokens (ERR-4092, checksums_v3, офлайн-встрече)
+            if len(cf) >= 3:
+                _add_ilike(term)
+            for part in re.findall(r"[0-9a-zа-яё]+", cf, re.UNICODE):
+                if part not in _PG_RU_SHORT_STOPWORDS:
+                    ts_tokens.add(part)
+                    base_ts_tokens.add(part)
+                    if re.search(r"[а-яё]", part):
+                        parses = morph.parse(part)
+                        if parses:
+                            for form in parses[0].lexeme:
+                                w = form.word.casefold()
+                                if (
+                                    _PG_TSQUERY_TOKEN_RE.match(w)
+                                    and w not in _PG_RU_SHORT_STOPWORDS
+                                ):
+                                    ts_tokens.add(w)
+            continue
+
+        if re.search(r"[а-яё]", cf) and cf not in _PG_RU_SHORT_STOPWORDS:
+            parses = morph.parse(cf)
+            if parses:
+                for form in parses[0].lexeme:
+                    w = form.word.casefold()
+                    if _PG_TSQUERY_TOKEN_RE.match(w) and w not in _PG_RU_SHORT_STOPWORDS:
+                        ts_tokens.add(w)
+
+    # If the query has only short stopwords/tokens stripped by Snowball (e.g. "ок", "да"),
+    # fall back to escaped ILIKE terms so recall stays intact without flooding multi-word queries.
+    if not ts_tokens and not ilike_terms:
+        for term in all_inputs:
+            if term.strip():
+                _add_ilike(term)
+
+    ordered_ts = sorted(ts_tokens)
+    if len(ordered_ts) > _MAX_PG_TS_TOKENS:
+        ordered_ts = sorted(base_ts_tokens)[:_MAX_PG_TS_TOKENS]
+    return ordered_ts, ilike_terms[:_MAX_PG_ILIKE_TERMS]
 
 
 def _tokens(value: str) -> list[str]:
@@ -1035,7 +1129,6 @@ class ArchiveSearchService:
         candidate_cap: int,
         phrase_cap: int = PHRASE_CANDIDATE_CAP,
     ) -> dict[str, Any]:
-        del query_terms
         required_indexes = {
             "ix_message_revisions_fts_ru",
             "ix_message_revisions_text_trgm",
@@ -1051,19 +1144,39 @@ class ArchiveSearchService:
                 "index_status": "missing_required_indexes",
             }
 
-        query_expression = func.plainto_tsquery("russian", query)
+        raw_terms = [m.group(0) for m in TOKEN_PATTERN.finditer(normalize_text(query))]
+        ts_tokens, ilike_terms = _expand_pg_russian_lexemes(raw_terms, query_terms)
         vector = func.to_tsvector("russian", MessageRevision.text)
-        rank = func.ts_rank_cd(vector, query_expression)
-        lexical_rows = self.session.execute(
-            base_statement.add_columns(rank)
-            .where(vector.op("@@")(query_expression))
-            .order_by(rank.desc(), Message.sent_at.asc(), Message.id.asc())
-            .limit(candidate_cap + 1)
-        ).all()
+        clauses = []
+        if ts_tokens:
+            query_expression = func.to_tsquery("russian", " | ".join(ts_tokens))
+            rank = func.ts_rank_cd(vector, query_expression)
+            clauses.append(vector.op("@@")(query_expression))
+        else:
+            rank = literal(0.0)
+        for term in ilike_terms:
+            clauses.append(MessageRevision.text.ilike(f"%{_escape_like(term)}%", escape="\\"))
+
+        if clauses:
+            lexical_rows = self.session.execute(
+                base_statement.add_columns(rank)
+                .where(or_(*clauses))
+                .order_by(rank.desc(), Message.sent_at.asc(), Message.id.asc())
+                .limit(candidate_cap + 1)
+            ).all()
+        else:
+            query_expression = func.plainto_tsquery("russian", query)
+            rank = func.ts_rank_cd(vector, query_expression)
+            lexical_rows = self.session.execute(
+                base_statement.add_columns(rank)
+                .where(vector.op("@@")(query_expression))
+                .order_by(rank.desc(), Message.sent_at.asc(), Message.id.asc())
+                .limit(candidate_cap + 1)
+            ).all()
         lexical_truncated = len(lexical_rows) > candidate_cap
         lexical_rows = lexical_rows[:candidate_cap]
 
-        escaped_query = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        escaped_query = _escape_like(query)
         phrase_rows = self.session.execute(
             base_statement.where(MessageRevision.text.ilike(f"%{escaped_query}%", escape="\\"))
             .order_by(Message.sent_at.asc(), Message.id.asc())
@@ -1072,31 +1185,87 @@ class ArchiveSearchService:
         phrase_truncated = len(phrase_rows) > phrase_cap
         phrase_rows = phrase_rows[:phrase_cap]
 
-        hits: dict[str, ArchiveSearchHit] = {}
-        for message, revision, participant, rank_score in lexical_rows:
+        # Score GIN/trigram candidates with exact pymorphy3 TF-IDF + literal bonus matching
+        # SQLite's _bounded_scan_candidates semantics while enforcing exact NFC spans.
+        indexed_revision_count = self._snapshot_revision_count(corpus_id, snapshot)
+        query_set = set(query_terms)
+        candidate_records: dict[
+            str,
+            tuple[
+                Message,
+                MessageRevision,
+                Participant | None,
+                Counter[str],
+                list[str],
+                list[ArchiveSearchMatchSpan],
+            ],
+        ] = {}
+        document_frequency: Counter[str] = Counter()
+
+        for message, revision, participant, _rank_score in lexical_rows:
             spans = find_literal_match_spans(revision.text, query)
-            hits[message.id] = self._build_hit(
+            frequencies = Counter(_tokens(revision.text)) if query_set else Counter()
+            matched_terms = sorted(query_set.intersection(frequencies)) if query_set else []
+            if not matched_terms and not spans:
+                continue
+            candidate_records[message.id] = (
                 message,
                 revision,
                 participant,
-                score=float(rank_score) + (3.0 if spans else 0.0),
-                match_spans=spans,
+                frequencies,
+                matched_terms,
+                spans,
             )
+            for term in matched_terms:
+                document_frequency[term] += 1
+
         for message, revision, participant in phrase_rows:
-            if message.id in hits:
+            if message.id in candidate_records:
                 continue
             spans = find_literal_match_spans(revision.text, query)
             if not spans:
                 continue
-            hits[message.id] = self._build_hit(
+            frequencies = Counter(_tokens(revision.text)) if query_set else Counter()
+            matched_terms = sorted(query_set.intersection(frequencies)) if query_set else []
+            candidate_records[message.id] = (
                 message,
                 revision,
                 participant,
-                score=3.0,
-                match_spans=spans,
+                frequencies,
+                matched_terms,
+                spans,
+            )
+            for term in matched_terms:
+                document_frequency[term] += 1
+
+        total_documents = max(indexed_revision_count, len(candidate_records), 1)
+        hits: list[ArchiveSearchHit] = []
+        for (
+            message,
+            revision,
+            participant,
+            frequencies,
+            matched_terms,
+            spans,
+        ) in candidate_records.values():
+            score = sum(
+                (1 + math.log(frequencies[term]))
+                * math.log(1 + total_documents / (1 + document_frequency[term]))
+                for term in matched_terms
+            )
+            if spans:
+                score += 3.0
+            hits.append(
+                self._build_hit(
+                    message,
+                    revision,
+                    participant,
+                    score=score,
+                    match_spans=spans,
+                )
             )
         ordered = sorted(
-            hits.values(),
+            hits,
             key=lambda hit: (
                 -hit.lexical_score,
                 _utc(hit.sent_at) or datetime.min.replace(tzinfo=UTC),
@@ -1108,7 +1277,7 @@ class ArchiveSearchService:
             "hits": ordered,
             "strategy": "postgres-fts-trigram-v2",
             "index_status": "gin_ready",
-            "indexed_revision_count": self._snapshot_revision_count(corpus_id, snapshot),
+            "indexed_revision_count": indexed_revision_count,
             "scanned_message_count": None,
             "scan_cap": None,
             "scan_complete": True,
