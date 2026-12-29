@@ -60,13 +60,13 @@ _OPEN = re.compile(
 )
 # "в феврале и марте", "сравни январь и февраль"
 _TWO_MONTHS = re.compile(
-    rf"\b(?P<first>{_MONTH})\s+(?:и|с|со)\s+(?:во?\s+)?(?P<last>{_MONTH})", re.I | re.U
+    rf"(?<!\d\s)\b(?P<first>{_MONTH})\s+(?:и|с|со)\s+(?:во?\s+)?(?P<last>{_MONTH})", re.I | re.U
 )
 _SINGLE = re.compile(
     rf"(?<![\d.])\d{{1,2}}\.\d{{1,2}}\.(?:19|20)\d{{2}}(?!\d)|{_DAY}\s+{_MONTH}",
     re.I | re.U,
 )
-_PATTERNS = (_SHARED_MONTH_RANGE, _RANGE, _OPEN, _SINGLE, _TWO_MONTHS)
+_PATTERNS = (_SHARED_MONTH_RANGE, _RANGE, _TWO_MONTHS, _OPEN, _SINGLE)
 
 
 @dataclass(frozen=True, slots=True)

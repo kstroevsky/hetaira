@@ -34,7 +34,7 @@ from ..model_gateway import (
 )
 from ..models import Participant
 from ..ontology import PrivacyPolicy
-from .calendar_dates import RU_MONTH_WORD_ALT, find_calendar_expression
+from .calendar_dates import RU_MONTH_WORD_ALT, find_calendar_expression, from_first_to_last
 from .follow_up import (
     bare_topic,
     borrowed_note,
@@ -52,11 +52,22 @@ from .question_routing import (
     asks_about_change,
     asks_about_the_whole_chat,
     asks_about_topics,
+    asks_about_unanswered,
+    asks_about_volume_change,
     asks_for_a_day,
+    asks_for_a_digest,
+    asks_for_the_least,
     asks_how_often_mentioned,
     asks_what_happened,
+    compares_how_much_they_write,
+    compares_with_before,
+    comparison_topic,
     counting_intent,
+    edge_messages,
+    first_or_last_topic,
     named_topic,
+    not_measured,
+    only_compares_periods,
     ranking_mismatch,
     topic_summary_mismatch,
     unread_time_words,
@@ -782,12 +793,24 @@ class Sub9BHarness:
                 "Вопрос понят как самостоятельный. Чтобы продолжить прошлый ответ, передайте его "
                 "номер досье (@D*) в continues.",
             )
+        if previous and previous.topic and not named and references.topic is None:
+            time_expr = _extract_time_expr(clean)
+            own_topic = named_topic(clean, time_expr, set())
+            if own_topic is None and first_or_last_topic(clean, time_expr, None, previous.topic):
+                return CompiledIntent(
+                    intent="idea_history",
+                    topic=previous.topic,
+                    time_expr=time_expr,
+                    compiler_source="follow_up",
+                    asked=clean,
+                    notes=borrowed_note(topic=previous.topic),
+                )
         compiled = self._compile_standalone(references.question)
         return replace(
             compiled,
             time_expr=compiled.time_expr or references.period,
             asked=references.question,
-            notes=notes,
+            notes=notes + compiled.notes,
         )
 
     def _compile_follow_up(
@@ -892,6 +915,15 @@ class Sub9BHarness:
             if word in forms or _ru_name_forms(word) & forms
         }
 
+    def _without_people(self, question: str, people: list[str]) -> str:
+        names = self._person_tokens(question, people)
+        return re.sub(
+            r"[а-яёa-z0-9@]+",
+            lambda word: " " if word.group(0).casefold() in names else word.group(0),
+            question,
+            flags=re.I,
+        )
+
     def _compile_intent_deterministic(self, clean: str) -> CompiledIntent:
         low = clean.casefold()
         time_expr = _extract_time_expr(clean)
@@ -905,6 +937,18 @@ class Sub9BHarness:
 
         if _wants_manski_triage(low):
             return CompiledIntent(intent="triage_manski", time_expr=time_expr)
+
+        if len(people) == 2 and compares_how_much_they_write(clean):
+            return CompiledIntent(intent="participant_ranking", time_expr=time_expr)
+
+        if len(people) <= 1 and only_compares_periods(
+            self._without_people(clean, people), time_expr
+        ):
+            both_months = from_first_to_last(time_expr or "")
+            if not person or both_months != time_expr:
+                return CompiledIntent(
+                    intent="activity_counts", person_a=person, time_expr=both_months
+                )
 
         if len(people) >= 2:
             return CompiledIntent(
@@ -930,10 +974,8 @@ class Sub9BHarness:
                 intent="culture_welcomes", person_a=person, time_expr=time_expr
             )
 
-        if any(
-            k in low
-            for k in ("без ответа", "не отвечают", "игнор", "unanswered", "сколько вопросов")
-        ):
+        # "Анне не отвечают?" is about her reply rate; her portrait has it.
+        if asks_about_unanswered(clean) and (not person or "вопрос" in low or loo):
             return CompiledIntent(
                 intent="period_change" if asks_about_change(clean) else "unanswered_questions",
                 person_a=person,
@@ -941,6 +983,34 @@ class Sub9BHarness:
                 exclude_top_speaker=loo,
             )
 
+        if not named and asks_about_volume_change(clean):
+            # "В марте стали писать меньше?" needs the months before March as well.
+            before = compares_with_before(clean)
+            return CompiledIntent(
+                intent="activity_counts",
+                person_a=person,
+                time_expr=None if before else time_expr,
+                notes=(
+                    (f"Период «{time_expr}» показан вместе с остальными месяцами для сравнения.",)
+                    if before and time_expr
+                    else ()
+                ),
+            )
+        first_or_last = first_or_last_topic(clean, time_expr, named)
+        if first_or_last:
+            return CompiledIntent(
+                intent="idea_history",
+                person_a=person,
+                topic=first_or_last,
+                time_expr=time_expr,
+            )
+
+        compared = comparison_topic(clean, time_expr)
+        if compared and not person:
+            return CompiledIntent(intent="quote_search", topic=compared)
+
+        counted = counting_intent(clean)
+        about_topics = asks_about_topics(clean, time_expr, named)
         # "Сколько раз упоминали X" needs every mention, not the best-ranked quotes.
         if (named and asks_how_often_mentioned(clean)) or any(
             k in low
@@ -950,7 +1020,7 @@ class Sub9BHarness:
                 "проследи",
                 "история термина",
                 "история идеи",
-                "как менял",
+                *(() if about_topics or (counted and not named) else ("как менял",)),
                 "оговорк",
                 "условие",
             )
@@ -962,10 +1032,9 @@ class Sub9BHarness:
                 time_expr=time_expr,
             )
 
-        if asks_about_topics(clean, time_expr, named):
+        if about_topics:
             return CompiledIntent(intent="top_topics", person_a=person, time_expr=time_expr)
 
-        counted = counting_intent(clean)
         if person and counted == "participant_ranking":
             counted = "pair_ranking"  # "Кто чаще всего отвечает Анне?" ranks her partners
         if counted and not named and not loo:
@@ -998,7 +1067,9 @@ class Sub9BHarness:
                 intent="period_change", time_expr=time_expr, exclude_top_speaker=loo
             )
 
-        if any(k in low for k in ("обзор", "портрет сообществ", "общее", "статистик", "overview")):
+        if asks_for_a_digest(clean, time_expr) or any(
+            k in low for k in ("обзор", "портрет сообществ", "общее", "статистик", "overview")
+        ):
             return CompiledIntent(intent="community_overview", time_expr=time_expr)
 
         if "период" in low:
@@ -1008,6 +1079,10 @@ class Sub9BHarness:
             not named and asks_what_happened(clean, time_expr)
         ):
             return CompiledIntent(intent="community_overview", time_expr=time_expr)
+
+        gap = not_measured(clean, named)
+        if gap and not named:
+            return CompiledIntent(intent=gap.closest_intent, time_expr=time_expr)
 
         return CompiledIntent(intent="quote_search", topic=topic or clean, time_expr=time_expr)
 
@@ -1031,8 +1106,14 @@ class Sub9BHarness:
                 f"Участник «{sanitize_inline_label(compiled.person_a, max_chars=60)}» не учтён: "
                 "ответ охватывает всех."
             )
+        gap = not_measured(question, compiled.topic if it == "quote_search" else None)
+        if gap:
+            unapplied.append(f"{gap.note} Показаны ближайшие доступные данные.")
         if it == "participant_ranking":
-            unapplied.extend(ranking_mismatch(question))
+            unapplied.extend(
+                sanitize_inline_label(note, max_chars=240)
+                for note in ranking_mismatch(question, compiled.time_expr)
+            )
         if it == "activity_counts" and asks_for_a_day(question):
             unapplied.append("Подсчёт по дням не ведётся: показаны месяцы.")
         if it == "top_topics":
@@ -1101,6 +1182,7 @@ class Sub9BHarness:
                     view=_VIEW_BY_INTENT[it],
                     period=compiled.time_expr,
                     person=compiled.person_a,
+                    least_active_first=asks_for_the_least(question),
                 )
             elif it == "person_profile" and compiled.person_a:
                 res = self.toolbox.inspect_person(
@@ -1108,6 +1190,7 @@ class Sub9BHarness:
                     compare_by="none",
                     include_linked_accounts=compiled.include_linked_accounts,
                     period=compiled.time_expr,
+                    edge_messages=edge_messages(question),
                 )
             elif it == "person_compare" and compiled.person_a:
                 res = self.toolbox.inspect_person(
