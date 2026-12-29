@@ -11,10 +11,17 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from prometheus_observatory.database import Base, create_configured_engine
+from prometheus_observatory.database import (
+    Base,
+    create_configured_engine,
+    create_read_only_engine,
+)
 from prometheus_observatory.importers.service import ImportService
 from prometheus_observatory.mcp_observatory import (
     LoopbackOpenAIAdapter,
@@ -1628,3 +1635,61 @@ def test_audit_hardening_harness_views_handles_grounding_packer_and_stdio(
         assert resps[1] == {"jsonrpc": "2.0", "id": 99, "result": {}}
     finally:
         session.close()
+
+
+def test_server_works_on_a_connection_that_refuses_writes(tmp_path: Path) -> None:
+    """Read-only is enforced by the database, and no transaction outlives a request."""
+    db_url, writable, corpus_id, s1_id, _s2_id = _build_community_archive(tmp_path)
+    writable.close()
+    postgres = create_read_only_engine("postgresql+psycopg://user@127.0.0.1:1/none")
+    assert postgres.get_execution_options()["postgresql_readonly"] is True
+
+    engine = create_read_only_engine(db_url)
+    with Session(engine, expire_on_commit=False) as session:
+        with pytest.raises(OperationalError, match="readonly"):
+            session.execute(text("DELETE FROM messages"))
+        session.rollback()
+
+        toolbox = ObservatoryToolbox(
+            session, corpus_id, snapshot_id=s1_id, profile=ModelProfile.L_DEEP, context_tokens=65536
+        )
+        server = ObservatoryMCPServer(toolbox)
+
+        def call(name: str, **arguments: Any) -> dict[str, Any]:
+            out = io.StringIO()
+            request = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            }
+            server.serve_stdio(stdin=io.StringIO(json.dumps(request) + "\n"), stdout=out)
+            assert not session.in_transaction()
+            return json.loads(out.getvalue())["result"]
+
+        calls: list[tuple[str, dict[str, Any]]] = [
+            ("inspect_community", {"question_focus": "overview"}),
+            ("inspect_community", {"question_focus": "period_change"}),
+            ("find_evidence", {"query": "вопрос"}),
+            ("inspect_person", {"person": "@P1"}),
+            ("inspect_pair", {"person_a": "@P1", "person_b": "@P2"}),
+            ("trace_idea_or_term", {"query_or_thread": "вопрос"}),
+            ("query_observatory_views", {"view": "reply_pairs"}),
+            ("read_and_check", {"action": "read_context", "target": "@M1"}),
+            ("combine_handles", {"operation": "list"}),
+            ("ask_community", {"question": "Как встречают новичков?"}),
+        ]
+        for name, arguments in calls:
+            result = call(name, **arguments)
+            assert result["isError"] is False, (name, result["content"][0]["text"])
+
+        # An optional model that is down is explained to the client, not an internal error.
+        def refuse(*_args: Any, **_kwargs: Any) -> None:
+            raise httpx.ConnectError("вымышленный текст реплики")
+
+        toolbox.retriever.search = refuse  # type: ignore[method-assign]
+        down = call("find_evidence", query="вопрос")
+        assert down["isError"] is True
+        assert "локальная модель недоступна" in down["content"][0]["text"]
+        assert "вымышленный" not in down["content"][0]["text"]
+    engine.dispose()

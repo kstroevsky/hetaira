@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+import httpx
 from sqlalchemy import and_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -334,6 +335,15 @@ class ObservatoryToolbox:
             SourceRevisionMismatchError,
         ) as e:
             return self._steering_error(name, str(e))
+        except httpx.HTTPError as error:
+            # Imported here: embeddings and tools both build on routed_retrieval.
+            from .embeddings import describe_local_model_error
+
+            return self._steering_error(
+                name,
+                f"Поиск не выполнен: {describe_local_model_error(error)}. Запустите локальный "
+                "сервер эмбеддингов/реранкера или перезапустите MCP-сервер без него.",
+            )
         except SQLAlchemyError as db_err:
             self.session.rollback()
             return self._steering_error(

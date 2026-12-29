@@ -9,7 +9,7 @@ import sys
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from ..database import create_configured_engine
+from ..database import create_configured_engine, create_read_only_engine
 from .embeddings import (
     DEFAULT_LOCAL_EMBEDDING_MODEL,
     DEFAULT_LOCAL_EMBEDDING_REVISION,
@@ -192,21 +192,26 @@ def main(argv: list[str] | None = None) -> int:
             "PROMETHEUS_LOCAL_EMBEDDING_BASE_URL"
         )
 
-    engine = create_configured_engine(db_url)
-    try:
-        with Session(engine, expire_on_commit=False) as session:
-            if args.index_embeddings:
-                assert embed_client is not None
-                indexer = SnapshotEmbeddingIndexService(session, embed_client)
-                stats = indexer.index_snapshot(
+    if args.index_embeddings:
+        assert embed_client is not None
+        # The only path that writes; everything below runs on a read-only connection.
+        writable = create_configured_engine(db_url)
+        try:
+            with Session(writable, expire_on_commit=False) as session:
+                stats = SnapshotEmbeddingIndexService(session, embed_client).index_snapshot(
                     args.corpus_id,
                     snapshot_id=args.snapshot_id,
                     batch_size=args.embedding_batch_size,
                 )
-                sys.stdout.write(json.dumps(stats.as_dict(), ensure_ascii=False, indent=2) + "\n")
-                if not args.ask:
-                    return 0
+        finally:
+            writable.dispose()
+        sys.stdout.write(json.dumps(stats.as_dict(), ensure_ascii=False, indent=2) + "\n")
+        if not args.ask:
+            return 0
 
+    engine = create_read_only_engine(db_url)
+    try:
+        with Session(engine, expire_on_commit=False) as session:
             local_llm = None
             if args.local_llm_url:
                 local_llm = LoopbackOpenAIAdapter(

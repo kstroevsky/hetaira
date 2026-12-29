@@ -363,6 +363,9 @@ class ObservatoryMCPServer:
             return
         try:
             resp = self.handle_message(decoded)
+            # Reading opens a transaction; left open between requests it would hold back
+            # PostgreSQL vacuum and migrations for as long as the client stays connected.
+            self.toolbox.session.rollback()
         except Exception as exc:  # Defensive final barrier so one bad message never kills stdio
             fallback_id: Any = None
             if isinstance(decoded, dict):
@@ -373,6 +376,7 @@ class ObservatoryMCPServer:
                     and not _has_lone_surrogate(cand_id)
                 ):
                     fallback_id = cand_id
+            self.toolbox.session.rollback()
             resp = self._error_response(
                 fallback_id, -32603, f"Internal error ({type(exc).__name__})"
             )

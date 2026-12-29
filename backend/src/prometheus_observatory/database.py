@@ -143,6 +143,21 @@ def create_configured_engine(url: str) -> Engine:
     return configured
 
 
+def create_read_only_engine(url: str) -> Engine:
+    """Return an engine on which the database itself refuses every write."""
+    configured = create_configured_engine(url)
+    if configured.dialect.name == "postgresql":
+        return configured.execution_options(postgresql_readonly=True)
+
+    @event.listens_for(configured, "connect")
+    def refuse_sqlite_writes(dbapi_connection, _connection_record) -> None:
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA query_only=ON")
+        cursor.close()
+
+    return configured
+
+
 def assert_postgres_migration_current(configured_engine: Engine) -> None:
     if configured_engine.dialect.name != "postgresql":
         return
