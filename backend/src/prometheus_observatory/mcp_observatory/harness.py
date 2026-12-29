@@ -35,9 +35,21 @@ from ..model_gateway import (
 from ..models import Participant
 from ..ontology import PrivacyPolicy
 from .calendar_dates import RU_MONTH_WORD_ALT, find_calendar_expression
-from .grounding import _get_morph, _name_token_forms, _ru_normal_forms
+from .grounding import _get_morph, _name_token_forms, _ru_name_forms
 from .packer import pack_dossier, sanitize_archive_excerpt, sanitize_inline_label
 from .profiles import ModelProfile, check_epistemic_preflight
+from .question_routing import (
+    asks_about_change,
+    asks_about_the_whole_chat,
+    asks_for_a_day,
+    asks_how_often_mentioned,
+    asks_what_happened,
+    counting_intent,
+    named_topic,
+    ranking_mismatch,
+    unread_time_words,
+    without_time,
+)
 from .tools import ObservatoryToolbox, ToolExecutionResult
 from .verifier import VerificationReport, verify_draft_against_skeleton
 
@@ -54,6 +66,9 @@ INTENT_JSON_SCHEMA: dict[str, Any] = {
                 "person_profile",
                 "person_compare",
                 "pair_relation",
+                "participant_ranking",
+                "pair_ranking",
+                "activity_counts",
                 "idea_history",
                 "quote_search",
                 "abstain_unsupported",
@@ -85,6 +100,20 @@ VERBALIZE_JSON_SCHEMA: dict[str, Any] = {
     },
     "required": ["answer_ru"],
     "additionalProperties": False,
+}
+
+
+# Measures without a person filter; a person named in the question is reported as not applied.
+_INTENTS_ABOUT_EVERYONE = {
+    "culture_welcomes",
+    "idea_history",
+    "period_change",
+    "unanswered_questions",
+}
+_VIEW_BY_INTENT = {
+    "participant_ranking": "participants_summary",
+    "pair_ranking": "reply_pairs",
+    "activity_counts": "monthly_activity",
 }
 
 
@@ -550,7 +579,7 @@ def _find_mentioned_participants(toolbox: ObservatoryToolbox, question: str) -> 
         if _overlaps(m.start(), m.end()):
             continue
         tok = m.group(0)
-        tf = _ru_normal_forms(tok)
+        tf = _ru_name_forms(tok)
         matched_dns = [dn for dn, pf in p_form_table if tf & pf]
         if not matched_dns:
             continue
@@ -684,25 +713,17 @@ class Sub9BHarness:
                 jsonschema.validate(raw, INTENT_JSON_SCHEMA)
                 low = clean.casefold()
                 intent = str(raw["intent"])
-                person_a = raw.get("person_a") or None
-                person_b = raw.get("person_b") or None
+                # Small models often leave slots empty. A person or period found in the question
+                # is filled in, so that the answer never silently covers everyone or all time.
+                det = self._compile_intent_deterministic(clean)
+                person_a = raw.get("person_a") or det.person_a
+                person_b = raw.get("person_b") or det.person_b
                 topic = raw.get("topic") or None
-                time_expr = raw.get("time_expr") or None
-                # Backfill missing required slots from deterministic parser so small models
-                # returning e.g. {"intent": "person_profile", "person_a": null} don't silently
-                # fall through into unrelated quote_search.
-                if (
-                    (intent in {"person_profile", "person_compare"} and not person_a)
-                    or (intent == "pair_relation" and (not person_a or not person_b))
+                time_expr = raw.get("time_expr") or det.time_expr
+                if (intent in {"person_profile", "person_compare"} and not person_a) or (
+                    intent == "pair_relation" and (not person_a or not person_b)
                 ):
-                    det = self._compile_intent_deterministic(clean)
-                    person_a = person_a or det.person_a
-                    person_b = person_b or det.person_b
-                    if (
-                        (intent in {"person_profile", "person_compare"} and not person_a)
-                        or (intent == "pair_relation" and (not person_a or not person_b))
-                    ):
-                        return det
+                    return det
                 return CompiledIntent(
                     intent=intent,
                     person_a=person_a,
@@ -718,11 +739,25 @@ class Sub9BHarness:
 
         return self._compile_intent_deterministic(clean)
 
+    def _person_tokens(self, question: str, people: list[str]) -> set[str]:
+        """Words of the question that are the names of the people it mentions."""
+        forms: set[str] = set()
+        for name in people:
+            forms |= _name_token_forms(name) | {name.casefold()}
+        return {
+            word
+            for word in re.findall(r"[а-яёa-z0-9@]+", question.casefold())
+            if word in forms or _ru_name_forms(word) & forms
+        }
+
     def _compile_intent_deterministic(self, clean: str) -> CompiledIntent:
         low = clean.casefold()
-        people = _find_mentioned_participants(self.toolbox, clean)
         time_expr = _extract_time_expr(clean)
-        topic = _extract_quoted_or_topic(clean)
+        # Without the period, so that "в марте" is not read as a participant called "Марта".
+        people = _find_mentioned_participants(self.toolbox, without_time(clean, time_expr))
+        person = people[0] if people else None
+        named = named_topic(clean, time_expr, self._person_tokens(clean, people))
+        topic = named or _extract_quoted_or_topic(without_time(clean, time_expr) or clean)
         loo = _wants_leave_one_out(low)
         linked = _wants_linked_accounts(low)
 
@@ -734,7 +769,7 @@ class Sub9BHarness:
                 intent="pair_relation",
                 person_a=people[0],
                 person_b=people[1],
-                topic=topic,
+                topic=named,
                 time_expr=time_expr,
             )
 
@@ -749,19 +784,23 @@ class Sub9BHarness:
                 "культур",
             )
         ):
-            return CompiledIntent(intent="culture_welcomes", time_expr=time_expr)
-
-        if any(k in low for k in ("без ответа", "не отвечают", "игнор", "unanswered")):
-            if any(
-                k in low
-                for k in ("стал", "измен", "раньше", "реже", "чаще", "сравн", "динамик")
-            ):
-                return CompiledIntent(
-                    intent="period_change", time_expr=time_expr, exclude_top_speaker=loo
-                )
-            return CompiledIntent(intent="unanswered_questions", time_expr=time_expr)
+            return CompiledIntent(
+                intent="culture_welcomes", person_a=person, time_expr=time_expr
+            )
 
         if any(
+            k in low
+            for k in ("без ответа", "не отвечают", "игнор", "unanswered", "сколько вопросов")
+        ):
+            return CompiledIntent(
+                intent="period_change" if asks_about_change(clean) else "unanswered_questions",
+                person_a=person,
+                time_expr=time_expr,
+                exclude_top_speaker=loo,
+            )
+
+        # "Сколько раз упоминали X" needs every mention, not the best-ranked quotes.
+        if (named and asks_how_often_mentioned(clean)) or any(
             k in low
             for k in (
                 "эволюц",
@@ -774,43 +813,42 @@ class Sub9BHarness:
                 "условие",
             )
         ):
-            return CompiledIntent(intent="idea_history", topic=topic or clean, time_expr=time_expr)
+            return CompiledIntent(
+                intent="idea_history",
+                person_a=person,
+                topic=topic or clean,
+                time_expr=time_expr,
+            )
 
-        if len(people) == 1:
-            if not linked and any(
-                k in low for k in ("сравн", "менял", "отлича", "раньше", "срез", "по периодам")
+        counted = counting_intent(clean)
+        if person and counted == "participant_ranking":
+            counted = "pair_ranking"  # "Кто чаще всего отвечает Анне?" ranks her partners
+        if counted and not named and not loo:
+            return CompiledIntent(intent=counted, person_a=person, time_expr=time_expr)
+
+        if person:
+            if not linked and (
+                asks_about_change(clean)
+                or any(k in low for k in ("отлича", "срез", "по периодам"))
             ):
                 return CompiledIntent(
                     intent="person_compare",
-                    person_a=people[0],
-                    topic=topic,
+                    person_a=person,
+                    topic=named,
                     time_expr=time_expr,
-                    include_linked_accounts=linked,
+                )
+            if named and not linked:
+                return CompiledIntent(
+                    intent="quote_search", person_a=person, topic=named, time_expr=time_expr
                 )
             return CompiledIntent(
                 intent="person_profile",
-                person_a=people[0],
-                topic=topic,
+                person_a=person,
                 time_expr=time_expr,
                 include_linked_accounts=linked,
             )
 
-        if loo or any(
-            k in low
-            for k in (
-                "стал",
-                "изменил",
-                "сдвиг",
-                "спад",
-                "тренд",
-                "жёстче",
-                "жестче",
-                "реже отвечает",
-                "период",
-                "раньше",
-                "сравн",
-            )
-        ):
+        if loo or asks_about_change(clean):
             return CompiledIntent(
                 intent="period_change", time_expr=time_expr, exclude_top_speaker=loo
             )
@@ -818,24 +856,53 @@ class Sub9BHarness:
         if any(k in low for k in ("обзор", "портрет сообществ", "общее", "статистик", "overview")):
             return CompiledIntent(intent="community_overview", time_expr=time_expr)
 
-        return CompiledIntent(
-            intent="quote_search",
-            person_a=people[0] if people else None,
-            topic=topic or clean,
-            time_expr=time_expr,
-        )
+        if "период" in low:
+            return CompiledIntent(intent="period_change", time_expr=time_expr)
+
+        if asks_about_the_whole_chat(named) or (
+            not named and asks_what_happened(clean, time_expr)
+        ):
+            return CompiledIntent(intent="community_overview", time_expr=time_expr)
+
+        return CompiledIntent(intent="quote_search", topic=topic or clean, time_expr=time_expr)
 
     def _execute_compiled_intent(
         self, question: str, compiled: CompiledIntent
     ) -> ToolExecutionResult:
         it = compiled.intent
+        # Parts of the question that the chosen measure cannot take into account.
+        unapplied: list[str] = []
+        if compiled.time_expr and it in {"culture_welcomes", "idea_history"}:
+            unapplied.append(
+                f"Период «{compiled.time_expr}» не применён: ответ охватывает весь архив."
+            )
+        elif not compiled.time_expr and (words := unread_time_words(question)):
+            unapplied.append(
+                f"Период «{words}» не применён: назовите дату, месяц или диапазон."
+            )
+        if compiled.person_a and it in _INTENTS_ABOUT_EVERYONE:
+            unapplied.append(
+                f"Участник «{sanitize_inline_label(compiled.person_a, max_chars=60)}» не учтён: "
+                "ответ охватывает всех."
+            )
+        if it == "participant_ranking":
+            unapplied.extend(ranking_mismatch(question))
+        if it == "activity_counts" and asks_for_a_day(question):
+            unapplied.append("Подсчёт по дням не ведётся: показаны месяцы.")
+        if compiled.topic and it == "pair_relation":
+            unapplied.append(
+                f"Тема «{sanitize_inline_label(compiled.topic, max_chars=60)}» не применена: "
+                "ответ охватывает все темы пары."
+            )
         try:
             if it == "abstain_unsupported":
                 blocked = self.toolbox._preflight_block_result("ask_community", question)
                 if blocked is not None:
                     return blocked
                 res = self.toolbox.inspect_community(
-                    question_focus="overview", causal_query=question
+                    question_focus="overview",
+                    period=compiled.time_expr if it == "community_overview" else None,
+                    causal_query=question,
                 )
             elif it == "triage_manski":
                 base_res = self.toolbox.inspect_community(
@@ -851,7 +918,9 @@ class Sub9BHarness:
                     res = base_res
             elif it == "community_overview":
                 res = self.toolbox.inspect_community(
-                    question_focus="overview", causal_query=question
+                    question_focus="overview",
+                    period=compiled.time_expr if it == "community_overview" else None,
+                    causal_query=question,
                 )
             elif it == "period_change":
                 res = self.toolbox.inspect_community(
@@ -866,13 +935,22 @@ class Sub9BHarness:
                 )
             elif it == "unanswered_questions":
                 res = self.toolbox.inspect_community(
-                    question_focus="unanswered", causal_query=question
+                    question_focus="unanswered",
+                    period=compiled.time_expr,
+                    causal_query=question,
+                )
+            elif it in _VIEW_BY_INTENT:
+                res = self.toolbox.query_observatory_views(
+                    view=_VIEW_BY_INTENT[it],
+                    period=compiled.time_expr,
+                    person=compiled.person_a,
                 )
             elif it == "person_profile" and compiled.person_a:
                 res = self.toolbox.inspect_person(
                     person=compiled.person_a,
                     compare_by="none",
                     include_linked_accounts=compiled.include_linked_accounts,
+                    period=compiled.time_expr,
                 )
             elif it == "person_compare" and compiled.person_a:
                 res = self.toolbox.inspect_person(
@@ -885,6 +963,7 @@ class Sub9BHarness:
                 res = self.toolbox.inspect_pair(
                     person_a=compiled.person_a,
                     person_b=compiled.person_b,
+                    period=compiled.time_expr,
                 )
             elif it == "idea_history":
                 res = self.toolbox.trace_idea_or_term(
@@ -905,12 +984,15 @@ class Sub9BHarness:
         # Uniform DEFER-CAUSAL post-hook across ALL intent routes (R2-6 fix!)
         if res.ok and res.skeleton is not None:
             gate = check_epistemic_preflight(question)
-            if (
+            needs_caution = bool(
                 gate.status == "causal_caution"
                 and gate.reason_ru
                 and gate.reason_ru not in res.skeleton.limitations
-            ):
+            )
+            if needs_caution:
                 self.toolbox._apply_causal_caution(res.skeleton, question)
+            res.skeleton.limitations[:0] = unapplied
+            if needs_caution or unapplied:
                 return self.toolbox._pack_and_record(
                     res.tool_name,
                     res.skeleton,

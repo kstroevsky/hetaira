@@ -249,6 +249,22 @@ def _ru_normal_forms(token: str) -> frozenset[str]:
     return frozenset(forms)
 
 
+def _ru_name_forms(token: str) -> frozenset[str]:
+    """Normal forms of a word that may name a person in a question.
+
+    First names can rank below homonyms: "Анне" is parsed as "Анна" only in seventh place. The
+    draft verifier keeps the narrower ``_ru_normal_forms``, because there every extra match is
+    read as a claim about who spoke.
+    """
+    forms = set(_ru_normal_forms(token))
+    if re.search(r"[а-яё]", token, re.I):
+        for parse in _get_morph().parse(token.casefold())[3:]:
+            if "Name" in parse.tag:
+                name = parse.normal_form.casefold()
+                forms |= {name, name.replace("ё", "е")}
+    return frozenset(forms)
+
+
 def _name_token_forms(value: str) -> set[str]:
     out: set[str] = set()
     for match in _WORD_RE.finditer(unicodedata.normalize("NFC", value)):
@@ -410,7 +426,7 @@ def resolve_participant_fuzzy(
     ] or raw_tokens
     q_forms = set()
     for tok in filtered_tokens:
-        q_forms.update(_ru_normal_forms(tok))
+        q_forms.update(_ru_name_forms(tok))
 
     scored_raw: list[tuple[float, Participant, tuple[str, ...]]] = []
     for p in participants:

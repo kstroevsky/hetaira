@@ -33,7 +33,7 @@ from prometheus_observatory.models import Corpus
 from prometheus_observatory.object_store import ContentAddressedStore
 
 ANNA, BORIS, VERA = "Анна Петрова", "Борис Ильин", "Вера Соколова"
-_SENDER_IDS = {ANNA: "u1", BORIS: "u2", VERA: "u3"}
+_SENDER_IDS = {ANNA: "u1", BORIS: "u2", VERA: "u3", "Марта Лис": "u4"}
 
 _ARCHIVE: tuple[tuple[int, str, str | None, int | None, str], ...] = (
     (1, "2025-01-10T10:00", ANNA, None, "Составили бюджет на квартал, посмотрите таблицу."),
@@ -228,6 +228,22 @@ def test_ordinary_numbers_are_not_dates(question: str) -> None:
         ("Что обсуждали 15 февраля 2025 года?", "community_overview", None, None),
         ("Сколько раз упоминали бюджет?", "idea_history", None, "бюджет"),
         ("Когда впервые упомянули бюджет?", "idea_history", None, "бюджет"),
+        ("Сколько сообщений про бюджет?", "idea_history", None, "бюджет"),
+        ("Кто писал о бюджете чаще всего?", "quote_search", None, "бюджете"),
+        ("Что в 2025 году писали про бюджет в феврале?", "quote_search", None, "бюджет"),
+        ("Что обсуждали в 2025 году в марте?", "community_overview", None, None),
+        ("Кто отвечает Анне чаще всего?", "pair_ranking", ANNA, None),
+        ("Кому чаще всего отвечает Анна?", "pair_ranking", ANNA, None),
+        ("Кто чаще всего отвечает Анне?", "pair_ranking", ANNA, None),
+        ("Кто отвечает на вопросы чаще всего?", "participant_ranking", None, None),
+        ("Когда Анна пишет чаще всего?", "activity_counts", ANNA, None),
+        ("Сколько сообщений написала Анна в феврале?", "activity_counts", ANNA, None),
+        ("Сколько вопросов задали в феврале?", "unanswered_questions", None, None),
+        ("Сколько участников в чате?", "participant_ranking", None, None),
+        ("Анна стала писать реже?", "person_compare", ANNA, None),
+        ("Какой месяц самый активный?", "activity_counts", None, None),
+        ("В какой день было больше всего сообщений?", "activity_counts", None, None),
+        ("Расскажи про чат", "community_overview", None, None),
     ],
 )
 def test_question_goes_to_the_tool_that_answers_it(
@@ -238,6 +254,52 @@ def test_question_goes_to_the_tool_that_answers_it(
     assert compiled.person_a == person_a
     if topic is not None:
         assert compiled.topic == topic
+
+
+def test_a_month_is_not_mistaken_for_a_person_of_the_same_name(tmp_path: Path) -> None:
+    rows = (
+        (1, "2025-02-01T10:00", "Марта Лис", None, "Принесла плакаты."),
+        (2, "2025-03-01T10:00", ANNA, None, "Повесили плакаты."),
+    )
+    session, corpus_id = _import_archive(tmp_path, rows)
+    try:
+        marta = Sub9BHarness(_toolbox(session, corpus_id))
+        about_month = marta.compile_intent("Что обсуждали в марте 2025?")
+        about_person = marta.compile_intent("Как Марта общалась в феврале 2025?")
+    finally:
+        session.close()
+    assert (about_month.intent, about_month.person_a) == ("community_overview", None)
+    assert (about_person.intent, about_person.person_a) == ("person_profile", "Марта Лис")
+
+
+class _ForgetfulModel:
+    """A small local model that names the intent and leaves the other slots empty."""
+
+    model = "forgetful"
+    is_local = True
+
+    def __init__(self, intent: str) -> None:
+        self.intent = intent
+
+    def generate_json(
+        self, *, task: str, prompt: str, output_schema: dict[str, Any]
+    ) -> dict[str, Any]:
+        return {"intent": self.intent}
+
+
+@pytest.mark.parametrize(
+    ("question", "intent"),
+    [
+        ("Как Анна общалась в феврале 2025?", "person_profile"),
+        ("Что Анна писала про бюджет в феврале 2025?", "quote_search"),
+    ],
+)
+def test_person_and_period_survive_a_model_that_leaves_them_out(
+    toolbox: ObservatoryToolbox, question: str, intent: str
+) -> None:
+    compiled = Sub9BHarness(toolbox, local_llm=_ForgetfulModel(intent)).compile_intent(question)
+    assert (compiled.intent, compiled.person_a) == (intent, ANNA)
+    assert compiled.time_expr == "феврале 2025"
 
 
 # --- Answers -----------------------------------------------------------------------------------
@@ -282,12 +344,23 @@ def test_question_goes_to_the_tool_that_answers_it(
         ("Сколько сообщений было в феврале 2025?", ("Всего сообщений (2025-02): 7",), ()),
         ("Сколько сообщений было 15 февраля 2025?", ("Всего сообщений (2025-02-15): 3",), ()),
         ("Когда чат наиболее активен?", ("Самый активный месяц: 2025-02 (7 сообщ.)",), ()),
-        ("Кто с кем чаще всего общается?", ("0 / 1 (всего 1)", "(всего 3)"), ()),
+        ("Кто с кем чаще всего общается?", ("пар (весь снимок): 2", "(всего 3)", "(всего 1)"), ()),
         (
             "Что Анна писала про бюджет?",
             ("Составили бюджет", "Бюджет на месяц закрыт"),
-            ("Бюджет урезали", "бюджет сходится", "расписание"),
+            ("Бюджет урезали", "бюджет сходится"),
         ),
+        (
+            "Когда Анна пишет чаще всего?",
+            ("@P1 Анна Петрова", "Самый активный месяц: 2025-02 (3 сообщ.)"),
+            (),
+        ),
+        (
+            "Сколько сообщений написала Анна в феврале?",
+            ("Всего сообщений (2025-02, @P1 Анна Петрова): 3",),
+            (),
+        ),
+        ("Сколько вопросов задали в феврале?", ("без явного ответа: 1 из 2",), ()),
     ],
 )
 def test_answer_covers_exactly_what_was_asked(
@@ -324,6 +397,12 @@ def test_period_without_messages_says_so_and_names_the_archive_range(
         ("Как встречают новичков в феврале 2025?", "Период «феврале 2025» не применён"),
         ("Как менялась идея «бюджет» в феврале 2025?", "Период «феврале 2025» не применён"),
         ("Что Анна и Борис писали про бюджет?", "Тема «бюджет» не применена"),
+        ("Сколько сообщений про бюджет в феврале?", "Период «феврале» не применён"),
+        ("Кто задаёт больше всего вопросов?", "по числу сообщений, а не вопросов"),
+        ("Кто меньше всех пишет?", "начиная с самых активных"),
+        ("В какой день было больше всего сообщений?", "Подсчёт по дням не ведётся"),
+        ("Какие вопросы Анны остались без ответа?", "Участник «Анна Петрова» не учтён"),
+        ("Когда Анна впервые упомянула бюджет?", "Участник «Анна Петрова» не учтён"),
     ],
 )
 def test_part_of_the_question_that_was_not_applied_is_named(

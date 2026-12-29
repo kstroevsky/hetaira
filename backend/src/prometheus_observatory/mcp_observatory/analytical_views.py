@@ -295,7 +295,9 @@ def _view_monthly_activity(
     filtered: list[tuple[str, str | None, str | None, datetime]],
     tb: TemporalBounds,
     lim: int,
+    person_label: str | None,
 ) -> AnalyticalViewOutput:
+    scope = f"{tb.label}, {person_label}" if person_label else tb.label
     by_month: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     month_authors: dict[str, set[str]] = defaultdict(set)
     for _mid, rsid, _pname, dt_utc in filtered:
@@ -312,15 +314,24 @@ def _view_monthly_activity(
     omitted_months = total_months - len(shown_months)
     if omitted_months > 0:
         summary_line = (
-            f"Помесячная активность ({tb.label}): всего месяцев — {total_months}, "
+            f"Помесячная активность ({scope}): всего месяцев — {total_months}, "
             f"показаны последние {len(shown_months)} "
             f"(более ранние {omitted_months} скрыты по лимиту limit={lim})."
         )
     else:
         summary_line = (
-            f"Помесячная активность ({tb.label}): месяцев с сообщениями — {total_months}."
+            f"Помесячная активность ({scope}): месяцев с сообщениями — {total_months}."
         )
-    facts = [summary_line]
+    total_messages = sum(total for total, _unresolved in by_month.values())
+    facts = [summary_line, f"Всего сообщений ({scope}): {total_messages}."]
+    if total_months > 1:
+        most = max(total for total, _unresolved in by_month.values())
+        busiest = [ym for ym in ordered_months if by_month[ym][0] == most]
+        facts.append(
+            f"Самый активный месяц: {busiest[0]} ({most} сообщ.)."
+            if len(busiest) == 1
+            else f"Самые активные месяцы: {', '.join(busiest)} (по {most} сообщ.)."
+        )
     rows_out: list[dict[str, Any]] = []
     for ym in shown_months:
         total_m, unres_m = by_month[ym]
@@ -338,7 +349,7 @@ def _view_monthly_activity(
             f"{unres_m} неразреш. сообщ."
         )
     skeleton = FactSkeleton(
-        title=f"Представление: активность по месяцам ({tb.label})",
+        title=f"Представление: активность по месяцам ({scope})",
         corpus_id=corpus_id,
         snapshot_id=snapshot_id,
         facts=facts,
@@ -447,6 +458,7 @@ def execute_observatory_view(
     )
 
     participant_id: str | None = None
+    pr = None
     if person:
         pr = resolve_participant_fuzzy(session, corpus_id, person, session_state=state)
         if pr.status != "resolved":
@@ -550,6 +562,11 @@ def execute_observatory_view(
             filtered=filtered,
             tb=tb,
             lim=lim,
+            person_label=(
+                f"{pr.alias} {sanitize_inline_label(pr.display_name or '', max_chars=40)}"
+                if pr is not None
+                else None
+            ),
         )
 
     return _view_unresolved_audit(

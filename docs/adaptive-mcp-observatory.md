@@ -38,21 +38,38 @@ This document describes Hetaira's read-only, immutable-snapshot-pinned **Adaptiv
 
 ## 3. Curated Community Questions Supported
 
+### How a question's period, person and topic are used
+
+`question_routing.py` picks the measure, `calendar_dates.py` and `grounding.py` read the dates, and `period_dossiers.py` counts within them.
+
+- **Dates** are read exactly: `15 февраля`, `15.02.2025`, `с 10 по 20 февраля`, `с января по март 2025`, `до 5 марта`. A month or season without a year is the latest one the archive can contain. An impossible date is refused.
+- **`period`** limits `inspect_person`, `inspect_pair`, and `inspect_community` (`overview`, `unanswered`) to those dates. A message belongs to the period by its send date; it counts as answered even if the reply came later. Combinations that would ignore the period (`period_change`, `compare_by`) are refused with a hint.
+- **Anything that cannot be applied is named in `LIMITS`**, for example «Период «феврале 2025» не применён: ответ охватывает весь архив». Agreement, disagreement and triads are counted only for the whole archive.
+- A person or period that a small local model leaves out is filled in from the question.
+
+`backend/tests/test_mcp_observatory_questions.py` lists the covered phrasings with hand-counted answers. Not covered yet: ranking topics («О чём чаще всего говорят?») and counting by day.
+
 ### A. Community Health, Norms & Period Shifts (`inspect_community`, `ask_community`)
 - *«Правда ли, что за последний год группа стала реже отвечать на вопросы?»* (Kitagawa within-stratum vs composition shift + Manski bounds + continuing cohort)
 - *«Не держится ли этот сдвиг только на одном самом активном участнике?»* (`exclude_top_speaker=true`)
 - *«Как в этом сообществе встречают первые наблюдаемые появления новых участников?»* (`question_focus="culture_welcomes"`)
-- *«Какие вопросы чаще всего остаются без явного ответа в снимке?»* (`question_focus="unanswered"`)
+- *«Какие вопросы остались без ответа в феврале?»* (`question_focus="unanswered"`, `period`)
+- *«Что обсуждали 15 февраля 2025 года?»*, *«Обзор за март»* (`question_focus="overview"`, `period`)
+- *«Сколько сообщений было в феврале?»*, *«Когда чат наиболее активен?»* (`view="monthly_activity"`)
 - *«Какие неразрешённые реплики могут перевернуть знак сдвига в решающей страте Мански?»* (`triage_ambiguous`)
 
 ### B. Participant Portraits & Within-Person Context Contrasts (`inspect_person`)
 - *«Как Дима обычно участвует в обсуждениях и как часто ему отвечают?»* (bidirectional portrait + group baseline + Manski reply bounds + representative & atypical turns)
+- *«Как Анна общалась в феврале?»* (`period`; counts for the period next to everyone else's)
+- *«Что Анна писала про бюджет?»* (`find_evidence` limited to her messages)
+- *«Кто больше всех пишет?»* (`view="participants_summary"`)
 - *«Меняется ли стиль Анны в разных периодах / с конкретным собеседником / в вопросах vs утверждениях?»* (`compare_by="period"|"partner"|"topic"|"purpose"`)
 - *«Что меняется, если объединить подтверждённые связанные аккаунты участника?»* (`include_linked_accounts=true`)
 
 ### C. Directional Relationships & Triads (`inspect_pair`, `query_observatory_views`)
 - *«Как складывается общение между Анной и Димой: они часто спорят или соглашаются?»* (separates directed engagement from expressed alignment + personal baselines + triad episodes)
-- *«Какие пары в снимке наиболее активны по направленным ответам?»* (`view="reply_pairs"`)
+- *«Кто с кем чаще всего общается?»*, *«Кто чаще всего отвечает Анне?»* (`view="reply_pairs"`)
+- *«Как Анна и Дима общались в феврале?»* (`period`; replies each way)
 
 ### D. Ideas, Terms, Qualifications & Source Provenance (`trace_idea_or_term`, `find_evidence`, `read_and_check`)
 - *«Кто и когда впервые в снимке упомянул "калибровку выборки", и какие оговорки потом исчезли?»*
