@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from prometheus_observatory import main
@@ -19,6 +19,7 @@ from prometheus_observatory.database import Base, create_configured_engine, get_
 from prometheus_observatory.importers.service import ImportInterrupted, ImportService
 from prometheus_observatory.models import (
     Corpus,
+    CorpusReadEpoch,
     CorpusSnapshot,
     ImportRun,
     SnapshotReadCache,
@@ -63,6 +64,19 @@ def client(factory: sessionmaker[Session]) -> Iterator[TestClient]:
     # Not entered as a context manager, so the lifespan never touches the configured database.
     yield TestClient(main.app)
     main.app.dependency_overrides.pop(get_session, None)
+
+
+@pytest.fixture
+def start_app(
+    engine: Engine,
+    factory: sessionmaker[Session],
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[[], TestClient]:
+    """Return an app whose lifespan runs against the temporary database."""
+    monkeypatch.setattr(main, "engine", engine)
+    monkeypatch.setattr(main, "SessionLocal", factory)
+    return lambda: TestClient(main.app)
 
 
 class PortraitProbe:
@@ -325,6 +339,69 @@ def test_warm_ups_never_overlap_and_only_the_newest_waiting_snapshot_runs(
     assert probe.max_active == 1
 
 
+def test_start_up_prepares_the_latest_snapshot_of_the_most_recently_used_corpus(
+    client, factory, probe, start_app, monkeypatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "warm_up_portraits", False)
+    used, newer = _add_corpus(factory, "Используемый"), _add_corpus(factory, "Новый")
+    _import(client, used, "a", 4)
+    latest = _import(client, used, "a", 6)
+    _import(client, newer, "b", 6)
+    with factory() as session:
+        session.execute(
+            update(CorpusReadEpoch)
+            .where(CorpusReadEpoch.corpus_id == used)
+            .values(updated_at=datetime.now(UTC) + timedelta(minutes=1))
+        )
+        session.commit()
+    assert probe.calls == []
+
+    monkeypatch.setattr(get_settings(), "warm_up_portraits", True)
+    with start_app():
+        _settle()
+    assert probe.calls == [(used, latest["snapshot_id"])]
+    # The first opening uses the default window, without a split date or a lens.
+    assert probe.arguments[0]["split_at"] is None
+    assert probe.arguments[0]["lens"] is None
+    assert probe.arguments[0]["censor_hours"] == 24.0
+
+
+def test_start_up_counts_viewing_a_corpus_as_using_it(
+    client, factory, probe, start_app, monkeypatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "warm_up_portraits", False)
+    viewed, imported = _add_corpus(factory, "Первый"), _add_corpus(factory, "Второй")
+    snapshot_id = _import(client, viewed, "a", 6)["snapshot_id"]
+    _import(client, imported, "b", 6)
+    assert client.get(f"/api/corpora/{viewed}/group-portrait?lens=social").status_code == 200
+    assert flush_pending_l2_writes()
+    probe.calls.clear()
+
+    monkeypatch.setattr(get_settings(), "warm_up_portraits", True)
+    with start_app():
+        _settle()
+    assert probe.calls == [(viewed, snapshot_id)]
+
+
+def test_start_up_does_not_wait_and_shutdown_stops_the_worker(
+    client, factory, probe, start_app, monkeypatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "warm_up_portraits", False)
+    corpus_id = _add_corpus(factory)
+    result = _import(client, corpus_id)
+    monkeypatch.setattr(get_settings(), "warm_up_portraits", True)
+
+    probe.release.clear()
+    with start_app() as started:
+        assert probe.started.wait(WAIT_S)
+        assert started.get("/api/health").status_code == 200
+        assert probe.active == 1
+        threading.Timer(0.2, probe.release.set).start()
+    assert probe.active == 0
+    assert "hetaira-portrait-warm-up" not in {t.name for t in threading.enumerate()}
+    assert _stored(factory) == {(corpus_id, result["snapshot_id"])}
+
+
 def test_stop_drops_waiting_work_and_returns_after_its_timeout(client, factory, probe) -> None:
     first, second = _add_corpus(factory, "Первый"), _add_corpus(factory, "Второй")
     probe.release.clear()
@@ -338,3 +415,35 @@ def test_stop_drops_waiting_work_and_returns_after_its_timeout(client, factory, 
     probe.release.set()
     _settle()
     assert [corpus_id for corpus_id, _ in probe.calls] == [first]
+
+
+def test_start_up_skips_a_portrait_that_is_already_stored(
+    client, factory, probe, start_app
+) -> None:
+    corpus_id = _add_corpus(factory)
+    _import(client, corpus_id)
+    _settle()
+    assert len(probe.calls) == 1
+
+    clear_all_read_caches()  # a new process starts with an empty memory cache
+    with start_app():
+        _settle()
+    assert len(probe.calls) == 1
+
+
+def test_start_up_without_an_imported_corpus_is_quiet(factory, probe, start_app, caplog) -> None:
+    caplog.set_level(logging.WARNING)
+    _add_corpus(factory)
+    with start_app():
+        _settle()
+    assert probe.calls == []
+    assert "warm-up" not in caplog.text
+
+
+def test_warm_up_can_be_switched_off(client, factory, probe, start_app, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "warm_up_portraits", False)
+    corpus_id = _add_corpus(factory)
+    _import(client, corpus_id)
+    with start_app():
+        _settle()
+    assert probe.calls == []

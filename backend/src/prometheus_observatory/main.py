@@ -11,6 +11,7 @@ from .api import router
 from .codebooks import register_codebooks
 from .config import get_settings
 from .database import Base, SessionLocal, assert_postgres_migration_current, engine
+from .portrait_warm_up import portrait_warm_up
 from .read_cache import shutdown_l2_writer
 from .seed import seed_demo
 
@@ -25,9 +26,12 @@ async def lifespan(_app: FastAPI):
         register_codebooks(session)
         if get_settings().seed_demo:
             seed_demo(session)
+    portrait_warm_up.schedule(engine)
     try:
         yield
     finally:
+        # Stop the warm-up first: its finished result still has to reach the L2 writer.
+        portrait_warm_up.stop(timeout=5.0)
         shutdown_l2_writer(timeout=2.0)
 
 
