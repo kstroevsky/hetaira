@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from ..identity import active_linked_clusters
 from ..models import Conversation, Message, Participant, SnapshotMessageRevision
+from .calendar_dates import parse_calendar_expression
 from .session_state import ObservatorySessionState
 
 _WORD_RE = re.compile(r"[а-яёa-z0-9]+", re.I | re.U)
@@ -631,7 +632,7 @@ def _parse_relative_duration(low: str, raw: str) -> timedelta:
     )
     allowed_singular_prefix = (
         r"(?:последн(?:ий|юю|ее|его|ей)|перв(?:ый|ую|ое|ого|ой)|"
-        r"прошл(?:ый|ую|ое|ого|ой)|минувш(?:ий|ую|ее|его|ей)|"
+        r"прошл(?:ый|ую|ое|ого|ой|ом)|минувш(?:ий|ую|ее|его|ей)|"
         r"текущ(?:ий|ую|ее|его|ей)|этот|эту|это|за|last|past|recent|first)"
     )
     for s_pat, days_per_unit in singular_unit_specs:
@@ -730,6 +731,24 @@ def parse_russian_time_expr(
             )
     except ValueError:
         pass
+
+    # 3a. Exact days, day ranges and open "since/until" dates, never widened to their month.
+    span = parse_calendar_expression(raw, max_utc)
+    if span is not None:
+        split_dt = span.start or span.end_exclusive
+        assert split_dt is not None
+        shown_from = span.start or min_utc
+        shown_to = span.end_exclusive - timedelta(days=1) if span.end_exclusive else max_utc
+        first = shown_from.date().isoformat() if shown_from else ""
+        last = shown_to.date().isoformat() if shown_to else ""
+        return TemporalBounds(
+            raw_expr=raw,
+            date_from=span.start,
+            date_to_exclusive=span.end_exclusive,
+            split_at_iso=split_dt.isoformat(),
+            label=first if first == last else f"{first}..{last}",
+            anchor_note=f"точные даты {first}..{last} (UTC)",
+        )
 
     # 4. Explicit calendar year + season / quarter / half-year / month ALWAYS take priority
     #    over relative duration phrases (e.g. "в течение двух недель в марте 2024",
@@ -847,6 +866,9 @@ def parse_russian_time_expr(
             elif re.search(r"\bпрошл\w*\s+", low):
                 m_year = max_utc.year - 1
                 y_note = f"прошлый год относительно {max_utc.year}"
+            elif matched_m > max_utc.month:
+                m_year = max_utc.year - 1
+                y_note = f"последний такой месяц до конца снимка {anchor_iso}"
             else:
                 m_year = max_utc.year
                 y_note = f"год конца снимка {max_utc.year}"
@@ -984,6 +1006,8 @@ def parse_russian_time_expr(
     if target_year is not None:
         for pat, (start_m, end_m) in _RUSSIAN_SEASON_PATTERNS:
             if pat.search(low):
+                if start_m != 12 and max_utc is not None and start_m > max_utc.month:
+                    target_year -= 1
                 if start_m == 12:
                     start_dt = datetime(target_year - 1, 12, 1, tzinfo=UTC)
                     _, end_dt = _month_bounds(target_year, 2)

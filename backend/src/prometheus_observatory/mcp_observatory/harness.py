@@ -34,6 +34,7 @@ from ..model_gateway import (
 )
 from ..models import Participant
 from ..ontology import PrivacyPolicy
+from .calendar_dates import RU_MONTH_WORD_ALT, find_calendar_expression
 from .grounding import _get_morph, _name_token_forms, _ru_normal_forms
 from .packer import pack_dossier, sanitize_archive_excerpt, sanitize_inline_label
 from .profiles import ModelProfile, check_epistemic_preflight
@@ -184,11 +185,13 @@ _WORD_COUNT_ALT = (
     r"двенадцать|двенадцати|пятнадцать|двадцать|тридцать|сорок|пятьдесят|сто)"
 )
 
-_RU_MONTH_WORD_ALT = (
-    r"(?:январ(?:ь|я|ю|ём|ем|е)|феврал(?:ь|я|ю|ём|ем|е)|март(?:а|у|ом|е)?|"
-    r"апрел(?:ь|я|ю|ём|ем|е)|ма(?:й|я|ю|ем|ём|е)|июн(?:ь|я|ю|ём|ем|е)|"
-    r"июл(?:ь|я|ю|ём|ем|е)|август(?:а|у|ом|е)?|сентябр(?:ь|я|ю|ём|ем|е)|"
-    r"октябр(?:ь|я|ю|ём|ем|е)|ноябр(?:ь|я|ю|ём|ем|е)|декабр(?:ь|я|ю|ём|ем|е))"
+_BARE_MONTH_RE = re.compile(
+    rf"\b(?:в|во|за)\s+((?:прошл\w+\s+)?{RU_MONTH_WORD_ALT})\b", re.I | re.U
+)
+_BARE_SEASON_RE = re.compile(
+    r"\b((?:(?:поза)?прошл\w+\s+)?(?:весной|летом|осенью|зимой)|"
+    r"за\s+(?:весну|лето|осень|зиму))\b",
+    re.I | re.U,
 )
 
 _TIME_EXTRACT_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -205,13 +208,13 @@ _TIME_EXTRACT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
         rf"\b((?:перв\w+|втор\w+|трет\w+|четв[её]рт\w+|последн\w+)\s+"
         rf"(?:{_WORD_COUNT_ALT}\s+)?(?:недел\w*|дн\w*|день|дня|дней)\s+"
-        rf"{_RU_MONTH_WORD_ALT}"
+        rf"{RU_MONTH_WORD_ALT}"
         r"(?:\s+(?:в\s+)?(?:20\d{2}|(?:поза)?прошл\w*\s+год\w*))?)\b",
         re.I | re.U,
     ),
     # 2b. Named month + explicit/relative year or point-in-time "назад"
     re.compile(
-        rf"\b({_RU_MONTH_WORD_ALT}\s+(?:в\s+)?(?:20\d{{2}}|(?:поза)?прошл\w*\s+год\w*|"
+        rf"\b({RU_MONTH_WORD_ALT}\s+(?:в\s+)?(?:20\d{{2}}|(?:поза)?прошл\w*\s+год\w*|"
         rf"{_WORD_COUNT_ALT}\s+(?:год\w*|лет|месяц\w*)\s+назад))\b",
         re.I | re.U,
     ),
@@ -244,8 +247,15 @@ _TIME_EXTRACT_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"первая\s+половина|вторая\s+половина)\b",
         re.I | re.U,
     ),
+    # 5. A month, season, or previous week/month named without a year
+    re.compile(
+        r"\b((?:в|на|за)\s+прошл\w+\s+(?:недел\w*|месяц\w*|квартал\w*))\b", re.I | re.U
+    ),
+    _BARE_MONTH_RE,
+    _BARE_SEASON_RE,
     re.compile(r"\b(20\d{2})\b"),
 )
+_YEAR_MAY_BE_ELSEWHERE = (_TIME_EXTRACT_PATTERNS[3], _BARE_MONTH_RE, _BARE_SEASON_RE)
 
 
 # Morphology-backed year vs count/currency disambiguation (R8-2 + R9-1 + R9-4 + R10-4 + R11-2/3!):
@@ -406,7 +416,37 @@ def _is_bare_year_actually_count(
     )
 
 
+def _with_year_from(expr: str, remainder: str) -> str:
+    """Append the year named elsewhere in the question when ``expr`` has none (R8-2, R9-1, R10-4).
+
+    Marked years win over bare ones, which are checked morphologically against counts and
+    currencies; relative years come last.
+    """
+    if _HAS_YEAR_IN_EXPR_RE.search(expr):
+        return expr
+    marked = _MARKED_EXPLICIT_YEAR_RE.search(remainder)
+    if marked:
+        return f"{expr} {next(g for g in marked.groups() if g is not None)}"
+    for bare in _BARE_EXPLICIT_YEAR_RE.finditer(remainder):
+        year = next(g for g in bare.groups() if g is not None)
+        if not _is_bare_year_actually_count(
+            remainder[bare.end() :], num_str=year, before_text=remainder[: bare.start()]
+        ):
+            return f"{expr} {year}"
+    relative = _SECONDARY_REL_YEAR_RE.search(remainder)
+    if relative:
+        before_last = "позапрошл" in relative.group(1).casefold()
+        return f"{expr} {'позапрошлого года' if before_last else 'прошлого года'}"
+    return expr
+
+
 def _extract_time_expr(question: str) -> str | None:
+    exact = find_calendar_expression(question)
+    if exact:
+        return _with_year_from(
+            exact.group(0).strip(),
+            question[: exact.start()] + " " + question[exact.end() :],
+        )
     last_idx = len(_TIME_EXTRACT_PATTERNS) - 1
     for idx, pat in enumerate(_TIME_EXTRACT_PATTERNS):
         if idx == last_idx:
@@ -432,35 +472,9 @@ def _extract_time_expr(question: str) -> str | None:
         m = pat.search(question)
         if m:
             expr = m.group(1).strip()
-            # When a named-month sub-period (idx == 3) has no year attached inside the match,
-            # look in the remaining question for marked years first, then bare years validated
-            # morphologically against counts/currencies, then relative years (R8-2, R9-1, R10-4!).
-            if idx == 3 and not _HAS_YEAR_IN_EXPR_RE.search(expr):
-                remainder = question[: m.start()] + " " + question[m.end() :]
-                yr_found: str | None = None
-                ym_marked = _MARKED_EXPLICIT_YEAR_RE.search(remainder)
-                if ym_marked:
-                    yr_found = next(g for g in ym_marked.groups() if g is not None)
-                else:
-                    for bm in _BARE_EXPLICIT_YEAR_RE.finditer(remainder):
-                        cand_yr = next(g for g in bm.groups() if g is not None)
-                        if not _is_bare_year_actually_count(
-                            remainder[bm.end() :],
-                            num_str=cand_yr,
-                            before_text=remainder[: bm.start()],
-                        ):
-                            yr_found = cand_yr
-                            break
-                if yr_found:
-                    expr = f"{expr} {yr_found}"
-                else:
-                    ym_rel = _SECONDARY_REL_YEAR_RE.search(remainder)
-                    if ym_rel:
-                        rel_txt = ym_rel.group(1).casefold()
-                        norm_rel = (
-                            "позапрошлого года" if "позапрошл" in rel_txt else "прошлого года"
-                        )
-                        expr = f"{expr} {norm_rel}"
+            # A month sub-period or a bare month/season may have its year elsewhere in the question.
+            if pat in _YEAR_MAY_BE_ELSEWHERE:
+                expr = _with_year_from(expr, question[: m.start()] + " " + question[m.end() :])
             return expr
     return None
 
