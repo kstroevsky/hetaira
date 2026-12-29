@@ -362,7 +362,9 @@ def test_xs_harness_inverted_loop_hallucination_recovery_and_micro_classifier(
             profile=ModelProfile.XS_HARNESS,
             context_tokens=4096,
         )
-        h1 = Sub9BHarness(tb1, local_llm=_MockHallucinatingTinyLLM("fix_on_retry"))
+        h1 = Sub9BHarness(
+            tb1, local_llm=_MockHallucinatingTinyLLM("fix_on_retry"), reword_answers=True
+        )
         ans1 = h1.answer_question("Правда ли, что группа стала реже отвечать?")
         assert ans1.used_llm_verbalizer is True
         assert ans1.retried is True
@@ -379,7 +381,9 @@ def test_xs_harness_inverted_loop_hallucination_recovery_and_micro_classifier(
             profile=ModelProfile.XS_HARNESS,
             context_tokens=4096,
         )
-        h2 = Sub9BHarness(tb2, local_llm=_MockHallucinatingTinyLLM("always_hallucinate"))
+        h2 = Sub9BHarness(
+            tb2, local_llm=_MockHallucinatingTinyLLM("always_hallucinate"), reword_answers=True
+        )
         ans2 = h2.answer_question("Правда ли, что группа стала реже отвечать?")
         assert ans2.verification is not None
         assert ans2.verification.passed is False
@@ -1256,7 +1260,7 @@ def test_r2_subprocess_stdio_fuzz_laundering_causal_monthly_and_xs_next_steps(
             profile=ModelProfile.S_TIGHT,
             context_tokens=8192,
         )
-        h_st = Sub9BHarness(tb_st, local_llm=_SafeStubLLM())
+        h_st = Sub9BHarness(tb_st, local_llm=_SafeStubLLM(), reword_answers=True)
         ans_st = h_st.answer_question("Правда ли, что группа стала реже отвечать?")
         assert ans_st.used_llm_verbalizer is True
         assert "Черновой пересказ локальной модели" in ans_st.final_text

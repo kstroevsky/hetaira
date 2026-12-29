@@ -65,6 +65,8 @@ def _score(
     adapter: LoopbackOpenAIAdapter | None,
     profile: ModelProfile,
     label: str,
+    *,
+    reword_answers: bool = False,
 ) -> list[Outcome]:
     directory.mkdir()
     session, corpus_id = import_archive(directory, ARCHIVE)
@@ -72,7 +74,8 @@ def _score(
     try:
         for number, asked in enumerate(questions, start=1):
             toolbox = toolbox_for(session, corpus_id, profile=profile)
-            outcomes.append(ask(Sub9BHarness(toolbox, local_llm=adapter), asked))
+            harness = Sub9BHarness(toolbox, local_llm=adapter, reword_answers=reword_answers)
+            outcomes.append(ask(harness, asked))
             print(f"\r{label}: {number}/{len(questions)}", end="", file=sys.stderr, flush=True)
     finally:
         session.close()
@@ -85,6 +88,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--local-llm-url", help="For example http://127.0.0.1:11434/v1 (Ollama).")
     parser.add_argument("--local-llm-model", default="qwen3:4b")
     parser.add_argument(
+        "--reword-answers",
+        action="store_true",
+        help="Also let the model reword the answers, and count the drafts that the checks accept.",
+    )
+    parser.add_argument(
         "--profile",
         default=ModelProfile.XS_HARNESS.value,
         choices=[profile.value for profile in ModelProfile if profile != ModelProfile.ZERO_LLM],
@@ -94,6 +102,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.every < 1:
         parser.error("--every must be at least 1")
+    if args.reword_answers and not args.local_llm_url:
+        parser.error("--reword-answers requires --local-llm-url")
 
     adapter = (
         _connect(args.local_llm_url, args.local_llm_model, args.timeout_seconds)
@@ -113,7 +123,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         for name, questions in parts.items():
             rules = _score(questions, temporary / f"{name}-rules", None, profile, f"{name}, rules")
             model = (
-                _score(questions, temporary / f"{name}-model", adapter, profile, f"{name}, model")
+                _score(
+                    questions,
+                    temporary / f"{name}-model",
+                    adapter,
+                    profile,
+                    f"{name}, model",
+                    reword_answers=args.reword_answers,
+                )
                 if adapter
                 else None
             )

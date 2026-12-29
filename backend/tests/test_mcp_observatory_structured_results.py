@@ -263,7 +263,8 @@ def test_the_unverified_draft_of_a_local_model_stays_out_of_the_data(
             return {"answer_ru": "Анна общалась спокойно."}
 
     toolbox = toolbox_for(*session)
-    server = ObservatoryMCPServer(toolbox, harness=Sub9BHarness(toolbox, local_llm=Model()))
+    harness = Sub9BHarness(toolbox, local_llm=Model(), reword_answers=True)
+    server = ObservatoryMCPServer(toolbox, harness=harness)
     response = server.handle_message(
         {
             "jsonrpc": "2.0",

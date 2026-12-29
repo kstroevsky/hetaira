@@ -55,13 +55,16 @@ def test_a_model_is_compared_with_the_rules(
 
     with model_server(answer) as server:
         report = _report(script, capsys, "--every", "10", *_with(server))
+        reworded = _report(script, capsys, "--every", "10", "--reword-answers", *_with(server))
     seen = report["seen"]
     assert report["model"] == "stand-in"
     # This model takes every question for one about topics.
     assert seen["right"]["model"] < seen["right"]["rules"]
     assert seen["questions_read_by_the_model"] > 0
-    assert seen["rewordings"]["rejected"] > 0
-    assert seen["rewordings"]["accepted_at_once"] == 0
+    assert "rewordings" not in seen
+    assert reworded["seen"]["right"] == seen["right"]
+    assert reworded["seen"]["rewordings"]["rejected"] > 0
+    assert reworded["seen"]["rewordings"]["accepted_at_once"] == 0
     assert report["seconds_per_question"]["median"] >= 0
     # The wrong answers of the part used for fixing are listed; of the other part only the number.
     assert len(seen["wrong_with_the_model"]) == seen["questions"] - seen["right"]["model"]

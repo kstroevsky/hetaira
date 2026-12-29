@@ -69,6 +69,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Model name on the local loopback server.",
     )
     parser.add_argument(
+        "--reword-answers",
+        action="store_true",
+        help=(
+            "Let the local model put a short draft above the facts of each answer. "
+            "The draft can be wrong. Requires --local-llm-url."
+        ),
+    )
+    parser.add_argument(
         "--local-embedding-url",
         default=None,
         help=(
@@ -182,6 +190,8 @@ def _resolve_reranker_client(args: argparse.Namespace) -> LocalLoopbackRerankerC
 def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+    if args.reword_answers and not args.local_llm_url:
+        parser.error("--reword-answers requires --local-llm-url")
 
     db_url = args.database_url or get_settings().database_url
     embed_client = _resolve_embedding_client(args)
@@ -232,7 +242,9 @@ def main(argv: list[str] | None = None) -> int:
                 dense_scorer=dense_scorer,
                 reranker=reranker_client,
             )
-            harness = Sub9BHarness(toolbox, local_llm=local_llm)
+            harness = Sub9BHarness(
+                toolbox, local_llm=local_llm, reword_answers=args.reword_answers
+            )
             if args.ask:
                 ans = harness.answer_question(args.ask)
                 sys.stdout.write(ans.final_text + "\n")

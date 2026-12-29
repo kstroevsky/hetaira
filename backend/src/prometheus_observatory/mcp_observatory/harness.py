@@ -701,11 +701,17 @@ class Sub9BHarness:
         toolbox: ObservatoryToolbox,
         *,
         local_llm: LocalStructuredLLM | None = None,
+        reword_answers: bool = False,
     ) -> None:
+        """``reword_answers`` puts a draft by ``local_llm`` above the facts of each answer.
+
+        It is off by default: the checks of a draft miss false statements made of real numbers.
+        """
         if local_llm is not None and not getattr(local_llm, "is_local", False):
             raise PermissionError("LOCAL_ONLY policy requires local_llm.is_local == True")
         self.toolbox = toolbox
         self.local_llm = local_llm
+        self.reword_answers = reword_answers
         self._previous: CompiledIntent | None = None
         self._answered: dict[str, CompiledIntent] = {}
         self.toolbox.set_ask_handler(self._as_tool_result)
@@ -1247,6 +1253,7 @@ class Sub9BHarness:
 
         if (
             self.local_llm is None
+            or not self.reword_answers
             or self.toolbox.profile_config.profile == ModelProfile.ZERO_LLM
             or not tool_res.ok
             or tool_res.skeleton is None

@@ -15,6 +15,7 @@ from prometheus_observatory.mcp_observatory import (
     ObservatoryToolbox,
     Sub9BHarness,
 )
+from prometheus_observatory.mcp_observatory.__main__ import main
 
 _SCHEMA = {"type": "object", "properties": {"intent": {"type": "string"}}}
 
@@ -152,14 +153,49 @@ def test_an_answer_to_something_else_is_not_reworded(
     toolbox: ObservatoryToolbox, question: str
 ) -> None:
     # A model turns "not measured" into a claim: 15 messages became "15 photos".
-    answer = Sub9BHarness(toolbox, local_llm=_Rewording()).answer_question(question)
+    harness = Sub9BHarness(toolbox, local_llm=_Rewording(), reword_answers=True)
+    answer = harness.answer_question(question)
     assert answer.used_llm_verbalizer is False
     assert answer.final_text == answer.tool_result.text
 
 
-def test_an_answer_to_the_question_is_reworded(toolbox: ObservatoryToolbox) -> None:
-    answer = Sub9BHarness(toolbox, local_llm=_Rewording()).answer_question(
-        "Сколько сообщений было в феврале?"
-    )
-    assert answer.used_llm_verbalizer is True
-    assert "В чате это бывает по-разному." in answer.final_text
+def test_an_answer_is_reworded_only_on_request(toolbox: ObservatoryToolbox) -> None:
+    question = "Сколько сообщений было в феврале?"
+    as_it_is = Sub9BHarness(toolbox, local_llm=_Rewording()).answer_question(question)
+    assert as_it_is.used_llm_verbalizer is False
+    assert as_it_is.final_text == as_it_is.tool_result.text
+
+    harness = Sub9BHarness(toolbox, local_llm=_Rewording(), reword_answers=True)
+    reworded = harness.answer_question(question)
+    assert reworded.used_llm_verbalizer is True
+    assert "В чате это бывает по-разному." in reworded.final_text
+
+
+@pytest.mark.parametrize("on_request", [False, True])
+def test_the_command_line_rewords_only_on_request(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], on_request: bool
+) -> None:
+    session, corpus_id = import_archive(tmp_path, ARCHIVE)
+    session.close()
+    with model_server(lambda _prompt: {"answer_ru": "В чате это бывает по-разному."}) as server:
+        code = main(
+            [
+                *("--database-url", f"sqlite:///{tmp_path / 'questions.db'}"),
+                *("--corpus-id", corpus_id, "--profile", "xs_harness"),
+                *("--local-llm-url", server.url, "--local-llm-model", "stand-in"),
+                *("--ask", "Сколько сообщений было в феврале?"),
+                *(("--reword-answers",) if on_request else ()),
+            ]
+        )
+    text = capsys.readouterr().out
+    assert code == 0
+    assert "2025-02: 7" in text
+    assert ("В чате это бывает по-разному." in text) is on_request
+    # The rules know this question, so without rewording the model has nothing to do.
+    assert len(server.requests) == (1 if on_request else 0)
+
+
+def test_rewording_needs_a_model(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        main(["--corpus-id", "any", "--ask", "Бюджет", "--reword-answers"])
+    assert "--reword-answers requires --local-llm-url" in capsys.readouterr().err

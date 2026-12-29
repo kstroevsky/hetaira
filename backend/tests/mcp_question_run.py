@@ -64,8 +64,9 @@ def summarise(rules: Sequence[Outcome], model: Sequence[Outcome] | None) -> dict
     if model is not None:
         right["model"] = sum(not outcome.problems for outcome in model)
         summary["questions_read_by_the_model"] = sum(o.read_by_the_model for o in model)
-        summary["rewordings"] = {
-            kind: sum(outcome.rewording == kind for outcome in model)
-            for kind in (ACCEPTED_AT_ONCE, ACCEPTED_AFTER_A_RETRY, REJECTED)
-        }
+        if any(outcome.rewording for outcome in model):
+            summary["rewordings"] = {
+                kind: sum(outcome.rewording == kind for outcome in model)
+                for kind in (ACCEPTED_AT_ONCE, ACCEPTED_AFTER_A_RETRY, REJECTED)
+            }
     return summary
