@@ -154,7 +154,8 @@ def all_tool_definitions() -> dict[str, dict[str, Any]]:
             "name": "ask_community",
             "description": (
                 "Answer a Russian or English community question end-to-end with deterministic "
-                "grounding, Kitagawa/Manski bounds, verbatim @M* quotes, and verification."
+                "grounding, Kitagawa/Manski bounds, verbatim @M* quotes, and verification. "
+                "A short follow-up ('А в марте?') continues the previous question."
             ),
             "inputSchema": {
                 "type": "object",

@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 import jsonschema
@@ -35,6 +35,15 @@ from ..model_gateway import (
 from ..models import Participant
 from ..ontology import PrivacyPolicy
 from .calendar_dates import RU_MONTH_WORD_ALT, find_calendar_expression
+from .follow_up import (
+    bare_topic,
+    borrowed_note,
+    covers_all_time,
+    has_only_new_slots,
+    is_with,
+    points_to_another,
+    resolve_references,
+)
 from .grounding import _get_morph, _name_token_forms, _ru_name_forms
 from .packer import pack_dossier, sanitize_archive_excerpt, sanitize_inline_label
 from .profiles import ModelProfile, check_epistemic_preflight
@@ -112,6 +121,13 @@ _INTENTS_ABOUT_EVERYONE = {
     "idea_history",
     "period_change",
     "unanswered_questions",
+}
+# The closest measure for one person when a follow-up narrows a question about everyone.
+_PERSON_VERSION = {
+    "community_overview": "person_profile",
+    "pair_relation": "person_profile",
+    "participant_ranking": "activity_counts",
+    "period_change": "person_compare",
 }
 _VIEW_BY_INTENT = {
     "participant_ranking": "participants_summary",
@@ -197,6 +213,9 @@ class CompiledIntent:
     compiler_source: str = "deterministic_rules"
     exclude_top_speaker: bool = False
     include_linked_accounts: bool = False
+    # The full question whose measure is used; a follow-up keeps the one it continues.
+    asked: str | None = None
+    notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -650,6 +669,10 @@ def _wants_manski_triage(low: str) -> bool:
     return has_manski_cue and has_unresolved_cue
 
 
+def _people_of(compiled: CompiledIntent) -> tuple[str, ...]:
+    return tuple(person for person in (compiled.person_a, compiled.person_b) if person)
+
+
 class Sub9BHarness:
     """Inverted-control-loop harness for 0B (deterministic) and 1B-4B local models."""
 
@@ -663,6 +686,7 @@ class Sub9BHarness:
             raise PermissionError("LOCAL_ONLY policy requires local_llm.is_local == True")
         self.toolbox = toolbox
         self.local_llm = local_llm
+        self._previous: CompiledIntent | None = None
         self.toolbox.set_ask_handler(self._as_tool_result)
 
     def _as_tool_result(self, question: str) -> ToolExecutionResult:
@@ -689,7 +713,10 @@ class Sub9BHarness:
         )
 
     def compile_intent(self, question: str) -> CompiledIntent:
-        """Step 1: Compile Russian question into flat intent+slots (LLM + rule fallback)."""
+        """Step 1: Compile Russian question into flat intent+slots (LLM + rule fallback).
+
+        A short question may continue the last one answered by this harness.
+        """
         clean = unicodedata.normalize("NFC", question or "").strip()
         gate = check_epistemic_preflight(clean)
         if gate.blocked:
@@ -697,8 +724,89 @@ class Sub9BHarness:
                 intent="abstain_unsupported",
                 topic=clean,
                 compiler_source="epistemic_preflight",
+                asked=clean,
             )
+        follow_up = self._compile_follow_up(clean)
+        if follow_up is not None:
+            return follow_up
 
+        previous = self._previous
+        rest = without_time(clean, _extract_time_expr(clean))
+        named = _find_mentioned_participants(self.toolbox, rest)
+        earlier = _people_of(previous) if previous else ()
+        if named and not (
+            len(named) == 1
+            and named[0] not in earlier
+            and points_to_another(rest, self._person_tokens(rest, named))
+        ):
+            earlier = ()
+        references = resolve_references(
+            clean,
+            people=earlier,
+            topic=previous.topic if previous else None,
+            period=previous.time_expr if previous else None,
+        )
+        notes = borrowed_note(references.people, references.topic, references.period)
+        if references.unclear and not named:
+            notes += (
+                f"«{references.unclear}»: не ясно, о ком речь, поэтому ответ охватывает всех. "
+                "Назовите участника.",
+            )
+        compiled = self._compile_standalone(references.question)
+        return replace(
+            compiled,
+            time_expr=compiled.time_expr or references.period,
+            asked=references.question,
+            notes=notes,
+        )
+
+    def _compile_follow_up(self, clean: str) -> CompiledIntent | None:
+        """Repeat the previous question with the slots that this one changes."""
+        previous = self._previous
+        if previous is None:
+            return None
+        time_expr = _extract_time_expr(clean)
+        rest = without_time(clean, time_expr)
+        people = _find_mentioned_participants(self.toolbox, rest)
+        person_words = self._person_tokens(rest, people)
+        topic = named_topic(clean, time_expr, person_words)
+        if topic is None and previous.topic and not people:
+            topic = bare_topic(rest)
+        all_time = covers_all_time(clean)
+        if not (time_expr or people or topic or all_time) or not has_only_new_slots(
+            rest, topic, person_words
+        ):
+            return None
+        if previous.intent == "abstain_unsupported":
+            return replace(previous, compiler_source="follow_up")
+
+        intent = previous.intent
+        person_a, person_b = previous.person_a, previous.person_b
+        if len(people) == 2:
+            person_a, person_b, intent = people[0], people[1], "pair_relation"
+        elif people and person_a and people[0] != person_a and is_with(rest, person_words):
+            person_b, intent = people[0], "pair_relation"
+        elif people:
+            person_a, person_b = people[0], None
+            intent = _PERSON_VERSION.get(intent, intent)
+        if topic and intent not in {"quote_search", "idea_history", "pair_relation"}:
+            intent = "quote_search"
+
+        kept_people = tuple(p for p in (person_a, person_b) if p and p not in people)
+        kept_period = None if time_expr or all_time else previous.time_expr
+        kept_topic = None if topic else previous.topic
+        return replace(
+            previous,
+            intent=intent,
+            person_a=person_a,
+            person_b=person_b,
+            topic=topic or previous.topic,
+            time_expr=time_expr or kept_period,
+            compiler_source="follow_up",
+            notes=borrowed_note(kept_people, kept_topic, kept_period),
+        )
+
+    def _compile_standalone(self, clean: str) -> CompiledIntent:
         if (
             self.local_llm is not None
             and self.toolbox.profile_config.profile != ModelProfile.ZERO_LLM
@@ -876,8 +984,9 @@ class Sub9BHarness:
         self, question: str, compiled: CompiledIntent
     ) -> ToolExecutionResult:
         it = compiled.intent
-        # Parts of the question that the chosen measure cannot take into account.
-        unapplied: list[str] = []
+        question = compiled.asked or question
+        # What was borrowed from the previous question, and what the measure cannot use.
+        unapplied = [sanitize_inline_label(note, max_chars=240) for note in compiled.notes]
         if compiled.time_expr and it in {"culture_welcomes", "idea_history"}:
             unapplied.append(
                 f"Период «{compiled.time_expr}» не применён: ответ охватывает весь архив."
@@ -1021,6 +1130,7 @@ class Sub9BHarness:
     def answer_question(self, question: str) -> HarnessAnswer:
         """Execute full inverted control loop with deterministic verification and safe fallback."""
         compiled = self.compile_intent(question)
+        self._previous = compiled
         tool_res = self._execute_compiled_intent(question, compiled)
 
         if (

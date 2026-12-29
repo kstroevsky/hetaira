@@ -49,7 +49,7 @@ _YEAR_TAIL_RE = re.compile(
 )
 # Words that carry no topic in "Что интересного обсуждали в чате …?"
 _NO_TOPIC_RE = re.compile(
-    r"\b(?:что|о|об|ч[её]м|чего|обсужда\w*|говори\w*|писа\w*|общал\w*|было|происходи\w*|"
+    r"\b(?:что|о|об|ч[её]м|чего|обсужда\w*|говор\w*|писа\w*|общал\w*|было|происходи\w*|"
     r"спори\w*|пиш\w*|болта\w*|"
     r"случил\w*|интересн\w*|нов\w*|важн\w*|главн\w*|вообще|тут|там|в|во|на|за|и|а|ну|но|"
     r"чат\w*|групп\w*|сообществ\w*|участник\w*|люди|вс[её]|покажи|расскажи|мне)\b",
@@ -108,8 +108,10 @@ def asks_about_change(question: str) -> bool:
 
 def asks_what_happened(question: str, time_expr: str | None) -> bool:
     """True for "Что обсуждали 15 февраля?": a period and no topic of its own."""
-    if time_expr is None:
-        return False
+    return time_expr is not None and _names_nothing(question, time_expr)
+
+
+def _names_nothing(question: str, time_expr: str | None) -> bool:
     rest = _NO_TOPIC_RE.sub(" ", without_time(question, time_expr))
     return not re.search(r"[а-яёa-z0-9]", rest, re.I)
 
@@ -119,7 +121,7 @@ def asks_about_topics(question: str, time_expr: str | None, topic: str | None) -
     if topic is not None:
         return bool(_TOPICS_RE.search(topic))
     return bool(_TOPICS_RE.search(question)) or (
-        asks_what_happened(question, time_expr) and bool(_TALK_RE.search(question))
+        bool(_TALK_RE.search(question)) and _names_nothing(question, time_expr)
     )
 
 

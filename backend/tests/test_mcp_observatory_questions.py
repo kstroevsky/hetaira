@@ -28,7 +28,7 @@ from prometheus_observatory.mcp_observatory import (
     Sub9BHarness,
 )
 from prometheus_observatory.mcp_observatory.grounding import parse_russian_time_expr
-from prometheus_observatory.mcp_observatory.harness import _extract_time_expr
+from prometheus_observatory.mcp_observatory.harness import HarnessAnswer, _extract_time_expr
 from prometheus_observatory.models import Corpus
 from prometheus_observatory.object_store import ContentAddressedStore
 
@@ -232,6 +232,7 @@ def test_ordinary_numbers_are_not_dates(question: str) -> None:
         ("Что обсуждали в 2025 году в марте?", "top_topics", None, None),
         ("Что нового в марте?", "community_overview", None, None),
         ("О чём чаще всего говорят в чате?", "top_topics", None, None),
+        ("Что говорят в феврале?", "top_topics", None, None),
         ("Какие темы обсуждали в феврале?", "top_topics", None, None),
         ("Главные темы за март", "top_topics", None, None),
         ("Расскажи о темах чата", "top_topics", None, None),
@@ -434,6 +435,7 @@ def test_period_without_messages_says_so_and_names_the_archive_range(
         ("Кто меньше всех пишет?", "начиная с самых активных"),
         ("О чём спорили в феврале?", "Споры отдельно не выделены"),
         ("О чём общаются Анна и Борис?", "Темы пары не выделены"),
+        ("Что она писала про бюджет?", "«она»: не ясно, о ком речь"),
         ("В какой день было больше всего сообщений?", "Подсчёт по дням не ведётся"),
         ("Какие вопросы Анны остались без ответа?", "Участник «Анна Петрова» не учтён"),
         ("Когда Анна впервые упомянула бюджет?", "Участник «Анна Петрова» не учтён"),
@@ -512,3 +514,181 @@ def test_period_that_would_be_ignored_is_refused(
     result = toolbox.call_tool(tool, arguments)
     assert result.is_error
     assert hint in result.text
+
+
+# --- Follow-up questions -----------------------------------------------------------------------
+
+
+def _ask_in_turn(toolbox: ObservatoryToolbox, questions: tuple[str, ...]) -> HarnessAnswer:
+    harness = Sub9BHarness(toolbox)
+    answers = [harness.answer_question(question) for question in questions]
+    return answers[-1]
+
+
+_ABOUT_ANNA = "Как Анна общалась в феврале 2025?"
+
+
+@pytest.mark.parametrize(
+    ("questions", "intent", "people", "topic", "period"),
+    [
+        ((_ABOUT_ANNA, "А в марте?"), "person_profile", (ANNA, None), None, "марте"),
+        ((_ABOUT_ANNA, "А Борис?"), "person_profile", (BORIS, None), None, "феврале 2025"),
+        ((_ABOUT_ANNA, "А у Бориса в марте?"), "person_profile", (BORIS, None), None, "марте"),
+        ((_ABOUT_ANNA, "А за всё время?"), "person_profile", (ANNA, None), None, None),
+        ((_ABOUT_ANNA, "А в марте?", "А Вера?"), "person_profile", (VERA, None), None, "марте"),
+        ((_ABOUT_ANNA, "А с Верой?"), "pair_relation", (ANNA, VERA), None, "феврале 2025"),
+        ((_ABOUT_ANNA, "А про бюджет?"), "quote_search", (ANNA, None), "бюджет", "феврале 2025"),
+        (
+            (_ABOUT_ANNA, "А что она писала про бюджет?"),
+            "quote_search",
+            (ANNA, None),
+            "бюджет",
+            None,
+        ),
+        ((_ABOUT_ANNA, "О чём она писала в марте?"), "top_topics", (ANNA, None), None, "марте"),
+        ((_ABOUT_ANNA, "Кто ей чаще всего отвечает?"), "pair_ranking", (ANNA, None), None, None),
+        (
+            ("Что Анна писала про бюджет?", "А в феврале?"),
+            "quote_search",
+            (ANNA, None),
+            "бюджет",
+            "феврале",
+        ),
+        (
+            ("Что Анна писала про бюджет?", "А про расписание?"),
+            "quote_search",
+            (ANNA, None),
+            "расписание",
+            None,
+        ),
+        (
+            ("Что писали про бюджет?", "Кто об этом писал в марте?"),
+            "quote_search",
+            (None, None),
+            "бюджет",
+            "марте",
+        ),
+        (
+            ("Как общались Анна и Борис?", "А в феврале?"),
+            "pair_relation",
+            (ANNA, BORIS),
+            None,
+            "феврале",
+        ),
+        (
+            ("Как общались Анна и Борис в феврале?", "Как они общались в марте?"),
+            "pair_relation",
+            (ANNA, BORIS),
+            None,
+            "марте",
+        ),
+        (
+            ("Кто больше всех пишет?", "А в марте?"),
+            "participant_ranking",
+            (None, None),
+            None,
+            "марте",
+        ),
+        (
+            ("Сколько сообщений в феврале?", "А у Анны?"),
+            "activity_counts",
+            (ANNA, None),
+            None,
+            "феврале",
+        ),
+        (("О чём чаще всего говорят?", "А Анна?"), "top_topics", (ANNA, None), None, None),
+        (("Обзор за март 2025", "А Анна?"), "person_profile", (ANNA, None), None, "март 2025"),
+        # A pronoun next to somebody else's name still means the earlier person.
+        (
+            ("Как Вера общалась?", "Как она общалась с Борисом?"),
+            "pair_relation",
+            (VERA, BORIS),
+            None,
+            None,
+        ),
+        ((_ABOUT_ANNA, "Что Борис ей ответил?"), "pair_relation", (BORIS, ANNA), None, None),
+        # Here it means the person named in the same question.
+        (
+            (_ABOUT_ANNA, "Как Борис общался, когда он пришёл?"),
+            "person_profile",
+            (BORIS, None),
+            None,
+            None,
+        ),
+        # A bare noun replaces the topic, if there was one.
+        (("Кто впервые упомянул бюджет?", "А зал?"), "idea_history", (None, None), "зал", None),
+        (
+            ("Что Анна писала про бюджет в феврале?", "А расписание?"),
+            "quote_search",
+            (ANNA, None),
+            "расписание",
+            "феврале",
+        ),
+        # A question of its own starts afresh.
+        ((_ABOUT_ANNA, "Обзор сообщества"), "community_overview", (None, None), None, None),
+        ((_ABOUT_ANNA, "Кто больше всех пишет?"), "participant_ranking", (None, None), None, None),
+        ((_ABOUT_ANNA, "Что писали про зал?"), "quote_search", (None, None), "зал", None),
+        # With nothing before it, a short question is answered as it stands.
+        (("А в марте?",), "community_overview", (None, None), None, "марте"),
+        (("А Борис?",), "person_profile", (BORIS, None), None, None),
+    ],
+)
+def test_a_follow_up_keeps_what_it_does_not_change(
+    toolbox: ObservatoryToolbox,
+    questions: tuple[str, ...],
+    intent: str,
+    people: tuple[str | None, str | None],
+    topic: str | None,
+    period: str | None,
+) -> None:
+    compiled = _ask_in_turn(toolbox, questions).compiled_intent
+    assert compiled.intent == intent
+    assert (compiled.person_a, compiled.person_b) == people
+    assert compiled.time_expr == period
+    if topic is not None:
+        assert compiled.topic == topic
+
+
+def test_a_follow_up_says_what_it_took_from_the_question_before(
+    toolbox: ObservatoryToolbox,
+) -> None:
+    answer = _ask_in_turn(toolbox, (_ABOUT_ANNA, "А в марте?"))
+    assert "Из прошлого вопроса: участник «Анна Петрова»." in answer.final_text
+    assert "За 2025-03" in answer.final_text
+    answer = _ask_in_turn(toolbox, (_ABOUT_ANNA, "А Борис?"))
+    assert "Из прошлого вопроса: период «феврале 2025»." in answer.final_text
+
+
+def test_an_unclear_pronoun_is_not_searched_for(toolbox: ObservatoryToolbox) -> None:
+    answer = _ask_in_turn(toolbox, ("Что они обсуждали?",))
+    assert answer.compiled_intent.intent == "top_topics"
+    assert "«они»: не ясно, о ком речь" in answer.final_text
+
+
+def test_a_follow_up_to_a_refused_question_is_refused_too(toolbox: ObservatoryToolbox) -> None:
+    refused = "Кто самый токсичный участник чата?"
+    first = _ask_in_turn(toolbox, (refused,))
+    second = _ask_in_turn(toolbox, (_ABOUT_ANNA, refused, "А в марте?"))
+    assert first.compiled_intent.intent == second.compiled_intent.intent == "abstain_unsupported"
+    assert second.tool_result.is_error == first.tool_result.is_error
+    assert "2025-03" not in second.final_text
+
+
+def test_a_local_model_does_not_lose_the_thread(toolbox: ObservatoryToolbox) -> None:
+    harness = Sub9BHarness(toolbox, local_llm=_ForgetfulModel("person_profile"))
+    harness.answer_question(_ABOUT_ANNA)
+    harness.local_llm = _ForgetfulModel("community_overview")
+    compiled = harness.compile_intent("А в марте?")
+    assert (compiled.intent, compiled.person_a) == ("person_profile", ANNA)
+
+
+def test_ask_community_remembers_the_question_before(tmp_path: Path) -> None:
+    session, corpus_id = _import_archive(tmp_path, _ARCHIVE)
+    try:
+        own = _toolbox(session, corpus_id)
+        Sub9BHarness(own)
+        own.call_tool("ask_community", {"question": _ABOUT_ANNA})
+        result = own.call_tool("ask_community", {"question": "А в марте?"})
+    finally:
+        session.close()
+    assert "За 2025-03 @P1 Анна Петрова: 1 сообщ. из 6" in result.text
