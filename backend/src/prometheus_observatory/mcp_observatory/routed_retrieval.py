@@ -32,7 +32,12 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sqlalchemy import and_, func, literal_column, or_, select, text
 from sqlalchemy.orm import Session
 
-from ..archive_search import TOKEN_PATTERN, _normalized_token, find_literal_match_spans
+from ..archive_search import (
+    TOKEN_PATTERN,
+    ArchiveSearchMatchSpan,
+    _normalized_token,
+    find_literal_match_spans,
+)
 from ..local_semantic import RUSSIAN_STOPWORDS, _lemmatize_text
 from ..models import (
     ContinuingThread,
@@ -554,7 +559,7 @@ def _readonly_sql_search(
             if not _in_date_window(sent_utc, df_utc, dt_utc):
                 continue
             text_nfc = unicodedata.normalize("NFC", raw[10] or "")
-            spans = find_literal_match_spans(text_nfc, clean_q)
+            spans = _spans_from_word_start(text_nfc, clean_q)
             if not spans:
                 continue
             row = _row_from_tuple(raw)
@@ -619,7 +624,7 @@ def _readonly_sql_search(
         if not _in_date_window(sent_utc, df_utc, dt_utc):
             continue
         text_nfc = unicodedata.normalize("NFC", raw[10] or "")
-        spans = find_literal_match_spans(text_nfc, clean_q)
+        spans = _spans_from_word_start(text_nfc, clean_q)
         if not query_lemma_set and not spans:
             continue
         doc_tokens = [_normalized_token(t) for t in TOKEN_PATTERN.findall(text_nfc)]
@@ -646,6 +651,21 @@ def _readonly_sql_search(
             scored.append((row, score, exact, tuple(span_dicts)))
     scored.sort(key=lambda item: (-item[1], item[0].sent_at, item[0].message_id))
     return scored[:limit]
+
+
+def _spans_from_word_start(text: str, query: str) -> list[ArchiveSearchMatchSpan]:
+    """Literal matches that begin a word: «зал» is not in «урезали», «калибр» is in «калибровка»."""
+    found = find_literal_match_spans(text, query, max_spans=50)
+    if not query[:1].isalnum():
+        return found[:5]
+    return [sp for sp in found if not text[: sp.start_codepoint][-1:].isalnum()][:5]
+
+
+def _names_whole_words(text: str, query: str) -> bool:
+    return any(
+        not query[-1:].isalnum() or not text[sp.end_codepoint :][:1].isalnum()
+        for sp in _spans_from_word_start(text, query)
+    )
 
 
 def _assign_episodes(
@@ -2017,6 +2037,8 @@ class RoutedRetrievalEngine:
         )
 
         match_rows: list[_TurnRow] = []
+        # Words that only begin with the query; they count when nothing matches it as a word.
+        prefix_rows: list[_TurnRow] = []
         stmt = _base_scoped_select(corpus_id, snapshot.id).order_by(
             Message.sent_at.asc(), Message.id.asc()
         )
@@ -2024,7 +2046,7 @@ class RoutedRetrievalEngine:
             stmt.execution_options(stream_results=True, yield_per=2000)
         ):
             text_nfc = unicodedata.normalize("NFC", raw[10] or "")
-            if find_literal_match_spans(text_nfc, clean_q):
+            if _names_whole_words(text_nfc, clean_q):
                 match_rows.append(_row_from_tuple(raw))
                 continue
             if content_lemma_set:
@@ -2035,7 +2057,11 @@ class RoutedRetrievalEngine:
                     }
                 if len(content_lemma_set & doc_lemmas) >= min_required:
                     match_rows.append(_row_from_tuple(raw))
+                    continue
+            if _spans_from_word_start(text_nfc, clean_q):
+                prefix_rows.append(_row_from_tuple(raw))
 
+        match_rows = match_rows or prefix_rows
         ep_map = _assign_episodes(match_rows)
 
         def _row_to_hit(r: _TurnRow, *, role: str, is_ce: bool) -> RoutedHit:
@@ -2056,7 +2082,7 @@ class RoutedRetrievalEngine:
                 reply_to_excerpt=None,
                 fused_score=1.0,
                 channels=("full_snapshot_lexical",),
-                exact_match=bool(find_literal_match_spans(r.text, clean_q)),
+                exact_match=bool(_spans_from_word_start(r.text, clean_q)),
                 is_counterexample=is_ce,
                 role_tag=role,
             )

@@ -240,6 +240,12 @@ _WORD_COUNT_ALT = (
 _BARE_MONTH_RE = re.compile(
     rf"\b(?:в|во|за)\s+((?:прошл\w+\s+)?{RU_MONTH_WORD_ALT})\b", re.I | re.U
 )
+# "Топ авторов февраля". "Марта" and "Мая" are also names, so these two need a small letter.
+_LONE_MONTH_RE = re.compile(
+    r"(?<![\w-])((?i:январ[ья]|феврал[ья]|апрел[ья]|июн[ья]|июл[ья]|августа?|сентябр[ья]|"
+    r"октябр[ья]|ноябр[ья]|декабр[ья])|марта?|ма[йя])(?![\w-])",
+    re.U,
+)
 _BARE_SEASON_RE = re.compile(
     r"\b((?:(?:поза)?прошл\w+\s+)?(?:весной|летом|осенью|зимой)|"
     r"за\s+(?:весну|лето|осень|зиму))\b",
@@ -305,9 +311,15 @@ _TIME_EXTRACT_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
     _BARE_MONTH_RE,
     _BARE_SEASON_RE,
+    _LONE_MONTH_RE,
     re.compile(r"\b(20\d{2})\b"),
 )
-_YEAR_MAY_BE_ELSEWHERE = (_TIME_EXTRACT_PATTERNS[3], _BARE_MONTH_RE, _BARE_SEASON_RE)
+_YEAR_MAY_BE_ELSEWHERE = (
+    _TIME_EXTRACT_PATTERNS[3],
+    _BARE_MONTH_RE,
+    _BARE_SEASON_RE,
+    _LONE_MONTH_RE,
+)
 
 
 # Morphology-backed year vs count/currency disambiguation (R8-2 + R9-1 + R9-4 + R10-4 + R11-2/3!):

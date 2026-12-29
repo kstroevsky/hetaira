@@ -58,11 +58,15 @@ _OPEN = re.compile(
     rf"\b(?P<word>с|со|после|до)\s+(?P<edge>{_EDGE})",
     re.I | re.U,
 )
+# "в феврале и марте", "сравни январь и февраль"
+_TWO_MONTHS = re.compile(
+    rf"\b(?P<first>{_MONTH})\s+(?:и|с|со)\s+(?:во?\s+)?(?P<last>{_MONTH})", re.I | re.U
+)
 _SINGLE = re.compile(
     rf"(?<![\d.])\d{{1,2}}\.\d{{1,2}}\.(?:19|20)\d{{2}}(?!\d)|{_DAY}\s+{_MONTH}",
     re.I | re.U,
 )
-_PATTERNS = (_SHARED_MONTH_RANGE, _RANGE, _OPEN, _SINGLE)
+_PATTERNS = (_SHARED_MONTH_RANGE, _RANGE, _OPEN, _SINGLE, _TWO_MONTHS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +96,12 @@ def find_calendar_expression(text: str) -> re.Match[str] | None:
         if match:
             return match
     return None
+
+
+def from_first_to_last(expr: str) -> str:
+    """ "январь и март" as "с январь по март"; anything else is returned as it is."""
+    match = _TWO_MONTHS.fullmatch(expr.strip())
+    return f"с {match.group('first')} по {match.group('last')}" if match else expr
 
 
 def _month_number(text: str) -> int:
@@ -141,10 +151,14 @@ def parse_calendar_expression(raw: str, archive_max: datetime | None) -> Calenda
     anchor_year = archive_max.year if archive_max is not None else None
     groups = match.groupdict()
     try:
-        if match.re in (_SHARED_MONTH_RANGE, _RANGE):
+        if match.re in (_SHARED_MONTH_RANGE, _RANGE, _TWO_MONTHS):
             last = _read_edge(groups["last"] or groups["last_dash"], anchor_year)
             found = match.group(0).casefold()
-            if " и " in found and not found.startswith("между"):
+            if (
+                match.re is not _TWO_MONTHS
+                and " и " in found
+                and not found.startswith("между")
+            ):
                 raise ValueError(f"В «{raw}» две даты. Укажите один день или диапазон «с … по …».")
             first_text = groups["first"] or groups["first_dash"]
             if match.re is _SHARED_MONTH_RANGE:
@@ -153,6 +167,10 @@ def parse_calendar_expression(raw: str, archive_max: datetime | None) -> Calenda
                 first = _Edge(last.year, last.month, int(day.group(0)))
             else:
                 first = _read_edge(first_text, anchor_year)
+            if match.re is _TWO_MONTHS and (last.month - first.month) % 12 != 1:
+                raise ValueError(
+                    f"В «{raw}» два отдельных месяца. Укажите один или диапазон «с … по …»."
+                )
             wraps = first.month > last.month
             if last.year is not None:
                 last_year = last.year

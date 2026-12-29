@@ -63,6 +63,8 @@ def _day(year: int, month: int, day: int) -> datetime:
         ("после 5 марта 2025", _day(2025, 3, 6), None),
         ("до 5 марта 2025", None, _day(2025, 3, 5)),
         ("с марта 2025", _day(2025, 3, 1), None),
+        ("феврале и марте", _day(2025, 2, 1), _day(2025, 4, 1)),
+        ("декабрь и январь", _day(2024, 12, 1), _day(2025, 2, 1)),
         # The archive ends in March 2025, so an unmarked November can only be the one before.
         ("ноябре", _day(2024, 11, 1), _day(2024, 12, 1)),
         ("15 ноября", _day(2024, 11, 15), _day(2024, 11, 16)),
@@ -80,7 +82,14 @@ def test_exact_days_and_ranges_are_not_widened_to_a_month(
 
 @pytest.mark.parametrize(
     "expr",
-    ["31 февраля 2025", "45 марта", "с 20 по 10 февраля 2025", "31.02.2025", "10 и 20 февраля"],
+    [
+        "31 февраля 2025",
+        "45 марта",
+        "с 20 по 10 февраля 2025",
+        "31.02.2025",
+        "10 и 20 февраля",
+        "январе и марте",
+    ],
 )
 def test_impossible_dates_are_refused(expr: str) -> None:
     with pytest.raises(ValueError):
@@ -99,6 +108,8 @@ def test_impossible_dates_are_refused(expr: str) -> None:
         ("Что писали с 5 марта?", _day(2025, 3, 5), None),
         ("Как Анна общалась в феврале?", _day(2025, 2, 1), _day(2025, 3, 1)),
         ("Обзор за март", _day(2025, 3, 1), _day(2025, 4, 1)),
+        ("Топ авторов февраля", _day(2025, 2, 1), _day(2025, 3, 1)),
+        ("Борис в феврале и марте", _day(2025, 2, 1), _day(2025, 4, 1)),
         ("Что было зимой?", _day(2024, 12, 1), _day(2025, 3, 1)),
         ("Что было в прошлом месяце?", _day(2025, 2, 18), None),
         ("Что было на прошлой неделе?", _day(2025, 3, 13), None),
@@ -335,6 +346,13 @@ def test_answer_covers_exactly_what_was_asked(
         assert fragment in answer.final_text
     for fragment in forbidden:
         assert fragment not in answer.final_text
+
+
+def test_a_word_is_not_counted_inside_another_word(harness: Sub9BHarness) -> None:
+    # «урезали» in message 2 holds the letters «зал».
+    text = harness.answer_question("Сколько раз упоминали «зал»?").final_text
+    assert "ключи от зала" in text
+    assert "урезали" not in text
 
 
 def test_period_without_messages_says_so_and_names_the_archive_range(
