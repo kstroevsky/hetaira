@@ -186,7 +186,7 @@ export function StanceTrajectoryWorkbench({
             <MethodTip tip="stanceTrajectories" />
           </>
         }
-        sub="Каждый знак — реплика с выраженным отношением. Штриховка — месяц, где человек отношения не высказал."
+        sub="Каждый знак — реплика с выраженным отношением. Чёрточка — месяц, где человек отношения не высказал."
         cap="Каждая реплика относится к своему утверждению, поэтому знаки в одной строке нельзя читать как смену мнения. Последнее «за» не переносится вперёд."
       >
         {stances.length ? (
@@ -255,7 +255,7 @@ export function StanceTrajectoryWorkbench({
                 </li>
               ))}
               <li>
-                <span className="lab-cell unknown" aria-hidden="true" /> Не высказывался
+                <span className="st-cell none" aria-hidden="true" /> Не высказывался
               </li>
             </ul>
             <p className="ov-note">Нажмите на знак, чтобы открыть реплику.</p>
