@@ -65,6 +65,43 @@ describe('SessionReplyRibbon', () => {
     expect(screen.getByRole('slider', { name: /Ответы по времени/ })).toBeInTheDocument()
   })
 
+  it('opens a conversation by its date and shows the words that set it apart', () => {
+    const onSelectMessage = vi.fn()
+    const messages = [message('a', '2025-01-01T10:00:00Z', 0), message('b', '2025-01-03T10:00:00Z', 1)]
+    const { rerender } = render(
+      <SessionReplyRibbon
+        activity={{
+          ...activity,
+          talk_words: [
+            { first_message_id: 'a', words: ['стенд', 'миграция'] },
+            { first_message_id: 'b', words: [] },
+          ],
+        }}
+        messages={messages}
+        totals={totals}
+        splitAtIso="2025-01-02T00:00:00Z"
+        onSelectMessage={onSelectMessage}
+      />,
+    )
+    expect(screen.getByText('стенд, миграция')).toBeVisible()
+    expect(screen.getByText(/Это подсказка, а не тема/)).toBeVisible()
+    expect(screen.getByText(/^До 2 января 2025/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть разговор: 3 января 2025' }))
+    expect(onSelectMessage).toHaveBeenCalledWith('b')
+
+    // The boundary stands after the only message of its day, so that day is in the first period
+    rerender(
+      <SessionReplyRibbon
+        activity={activity}
+        messages={messages}
+        totals={totals}
+        splitAtIso="2025-01-01T12:00:00Z"
+      />,
+    )
+    expect(screen.getByText(/^По 1 января 2025/)).toBeVisible()
+    expect(screen.queryByText(/Это подсказка, а не тема/)).toBeNull()
+  })
+
   it('takes the period numbers from the whole snapshot', () => {
     render(<SessionReplyRibbon activity={activity} totals={totals} splitAtIso="2025-01-02T00:00:00Z" />)
     expect(screen.getByText(/^800 из 1.200$/)).toBeVisible()

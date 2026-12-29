@@ -9,6 +9,7 @@ explicit human confirmation before creating ContinuingThread records.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import unicodedata
 from collections import Counter, defaultdict
@@ -297,6 +298,46 @@ def _topic_lemma_weights(texts: list[str]) -> Counter[str]:
             boost = 2 if (pos in TOPIC_PREFERRED_POS and len(lemma) >= 4) else 1
             weights[lemma] += boost
     return weights
+
+
+def distinctive_words(
+    groups: list[list[str]], *, skip: frozenset[str] = frozenset(), limit: int = 2
+) -> list[list[str]]:
+    """Words that each group of texts uses more often than the others: a hint, not its topic.
+
+    A word counts when it is a noun or not Russian, occurs at least twice in the group and makes
+    up a larger share of the group's words than of all the words. `skip` holds lowercase words
+    that must not appear, such as the names of the participants.
+    """
+    counted: list[Counter[str]] = []
+    for texts in groups:
+        counts: Counter[str] = Counter()
+        for text in texts:
+            for match in TOKEN_RE.finditer(text):
+                lemma, pos = _lemmatize_token_with_pos(match.group(0))
+                if len(lemma) < 3 or lemma.isdigit() or lemma in RUSSIAN_STOPWORDS:
+                    continue
+                if lemma in skip or match.group(0).lower() in skip:
+                    continue
+                if pos == "NOUN" or pos is None:
+                    counts[lemma] += 1
+        counted.append(counts)
+    if len(groups) < 2:
+        return [[] for _ in groups]
+    overall = sum(counted, Counter())
+    all_words = sum(overall.values())
+    groups_with = Counter(lemma for counts in counted for lemma in counts)
+    result: list[list[str]] = []
+    for counts in counted:
+        words = sum(counts.values())
+        scored = [
+            (count * math.log((len(groups) + 1) / groups_with[lemma]), lemma)
+            for lemma, count in counts.items()
+            if count >= 2 and count * all_words > overall[lemma] * words
+        ]
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        result.append([lemma for _score, lemma in scored[:limit]])
+    return result
 
 
 def _as_utc(value: datetime) -> datetime:

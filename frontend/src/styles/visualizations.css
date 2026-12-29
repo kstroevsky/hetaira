@@ -2,9 +2,13 @@
 
 /* 1:1 Session Reply-Ribbon Hero & 3-Column Kitagawa (Overview) */
 .hx-ribbon-wrap {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: 18px;
+  min-width: 0;
+}
+.hx-ribbon-wrap > * {
+  min-width: 0;
 }
 .hx-rib {
   display: grid;
@@ -104,12 +108,41 @@
   color: var(--ink-3);
   font-size: 13px;
 }
+.hx-rib-meta b button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .hx-rib-meta b button:hover {
+    text-decoration-color: currentColor;
+  }
+}
+.hx-rib-meta .hx-rib-words {
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.hx-rib-words-note {
+  flex-basis: 100%;
+  color: var(--ink-3);
+  font-size: 13px;
+}
 .hx-rib-brackets {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px 32px;
   border-top: 1px solid var(--line);
   padding-top: 14px;
+}
+.hx-rib + .hx-rib-brackets {
+  margin-top: 14px;
 }
 .hx-rib-bracket p {
   margin: 0;
@@ -1085,6 +1118,44 @@
     padding: 0;
   }
 }
+/* The sessions stand in a row: a bracket under each period joins its number to its marks */
+@media (min-width: 1301px) {
+  .hx-rib-brackets.aligned {
+    margin-top: 18px;
+    padding-top: 0;
+    border-top: 0;
+  }
+  .aligned > .hx-rib-bracket {
+    position: relative;
+    padding-top: 10px;
+    border-top: 1.5px solid var(--ink-3);
+  }
+  .aligned > .hx-rib-bracket::before,
+  .aligned > .hx-rib-bracket::after {
+    content: '';
+    position: absolute;
+    top: -9px;
+    height: 8px;
+    border-left: 1.5px solid var(--ink-3);
+  }
+  .aligned > .hx-rib-bracket::before {
+    left: 0;
+  }
+  .aligned > .hx-rib-bracket::after {
+    right: 0;
+  }
+  .aligned > .hx-rib-bracket.late,
+  .aligned > .hx-rib-bracket.late::before,
+  .aligned > .hx-rib-bracket.late::after {
+    border-color: var(--accent);
+  }
+}
+@media (max-width: 1300px) {
+  .hx-rib-brackets.aligned {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    column-gap: 32px !important;
+  }
+}
 @media (max-width: 700px) {
   .hx-rib {
     gap: 10px;
@@ -1101,8 +1172,22 @@
     flex-wrap: wrap;
     gap: 0 8px;
   }
-  .hx-rib-brackets {
-    grid-template-columns: minmax(0, 1fr);
+  .hx-rib-brackets,
+  .hx-rib-brackets.aligned {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  /* A mark is thinner than a finger, so a tap anywhere on the row opens the conversation */
+  .hx-rib-ses {
+    position: relative;
+  }
+  .hx-tick {
+    pointer-events: none;
+  }
+  .hx-rib-meta b button::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 2;
   }
 }
 

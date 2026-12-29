@@ -2586,6 +2586,10 @@ def test_reply_activity_day_boundary_detail_limit_and_snapshot_isolation(tmp_pat
     s1 = client.get(url).json()
     assert [d["date"] for d in s1["reply_activity"]["days"]] == ["2025-03-01", "2025-03-02"]
     assert len(s1["reply_activity"]["message_outcomes"]) == 2
+    # One second across midnight is one conversation, and there is no other to compare it with.
+    assert s1["reply_activity"]["talk_words"] == [
+        {"first_message_id": s1["reply_activity"]["message_outcomes"][0]["message_id"], "words": []}
+    ]
 
     later = [_msg(i, f"2025-04-01T{i // 60:02d}:{i % 60:02d}:00Z") for i in range(3, 202)]
     _import_json(session, tmp_path, corpus, first + later)
@@ -2593,6 +2597,7 @@ def test_reply_activity_day_boundary_detail_limit_and_snapshot_isolation(tmp_pat
     assert s2["snapshot_id"] != s1["snapshot_id"]
     assert s2["coverage"]["total_messages"] == 201
     assert s2["reply_activity"]["message_outcomes"] is None  # one message over the limit
+    assert s2["reply_activity"]["talk_words"] is None
 
     pinned = client.get(url, params={"snapshot_id": s1["snapshot_id"]}).json()
     assert pinned["reply_activity"] == s1["reply_activity"]
