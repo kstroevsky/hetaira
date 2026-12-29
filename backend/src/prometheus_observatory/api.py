@@ -3794,6 +3794,8 @@ def local_semantic_search(
 ) -> LocalSemanticSearchResponseRead:
     import httpx
 
+    from .mcp_observatory.embeddings import describe_local_model_error
+
     try:
         return LocalSemanticSearchResponseRead(
             **LocalSemanticService(session).semantic_search(
@@ -3813,7 +3815,7 @@ def local_semantic_search(
         raise HTTPException(403, str(error)) from error
     except (httpx.HTTPError, RuntimeError) as error:
         raise HTTPException(
-            503, f"Локальный сервис эмбеддингов/реранкера недоступен: {error}"
+            503, f"Поиск по смыслу не выполнен: {describe_local_model_error(error)}."
         ) from error
 
 

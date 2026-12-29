@@ -10,9 +10,11 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
+import httpx
 import numpy as np
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import prometheus_observatory.mcp_observatory.routed_retrieval as rr_mod
@@ -28,7 +30,18 @@ from prometheus_observatory.mcp_observatory import (
     SnapshotEmbeddingIndexService,
 )
 from prometheus_observatory.mcp_observatory.__main__ import main as mcp_cli_main
-from prometheus_observatory.models import Corpus, RetrievalTrace, SnapshotTurnEmbedding
+from prometheus_observatory.mcp_observatory.embeddings import (
+    JOB_INTERRUPTED,
+    describe_local_model_error,
+    serialize_embedding_job,
+    stop_embedding_jobs,
+)
+from prometheus_observatory.models import (
+    Corpus,
+    EmbeddingIndexJob,
+    RetrievalTrace,
+    SnapshotTurnEmbedding,
+)
 from prometheus_observatory.object_store import ContentAddressedStore
 
 
@@ -664,7 +677,8 @@ def test_resumable_embedding_job_checkpoint_and_sqlite_fts5_prefilter(tmp_path: 
         job_svc = EmbeddingJobService(session, flaky)
         j1 = job_svc.start_job(corpus.id, snapshot_id=snap_id, batch_size=4, sync=True)
         assert j1.status == "failed"
-        assert "simulated loopback timeout" in (j1.error or "")
+        # The exception text never reaches the stored job: database errors quote messages.
+        assert j1.error == "внутренняя ошибка (RuntimeError)"
         # First batch of 4 turns was already committed!
         assert session.query(SnapshotTurnEmbedding).count() == 4
 
@@ -690,3 +704,103 @@ def test_resumable_embedding_job_checkpoint_and_sqlite_fts5_prefilter(tmp_path: 
         with pytest.raises(EmbeddingJobConflictError):
             job_svc.start_job(corpus.id, snapshot_id=snap_id, batch_size=4, sync=True)
     eng.dispose()
+
+
+def test_embedding_jobs_recover_after_restart_and_never_run_twice(tmp_path: Path) -> None:
+    """A job killed with the app is given up; a live one, a race and a shutdown are respected."""
+    eng = create_configured_engine(f"sqlite:///{tmp_path / 'jobs.db'}")
+    Base.metadata.create_all(eng)
+    with Session(eng, expire_on_commit=False) as session:
+        corpus = Corpus(name="Задачи", privacy_policy="LOCAL_ONLY")
+        session.add(corpus)
+        session.commit()
+        base = datetime(2025, 6, 1, 9, 0, tzinfo=UTC)
+        snap_id = _import_payload(
+            session,
+            tmp_path,
+            corpus,
+            [
+                {
+                    "id": i,
+                    "type": "message",
+                    "date": (base + timedelta(minutes=i)).isoformat(),
+                    "from": "Анна",
+                    "from_id": "u1",
+                    "text": f"Рабочая запись номер {i}.",
+                }
+                for i in range(1, 9)
+            ],
+            filename="jobs.json",
+        )
+
+        def leftover(status: str, silent_for: timedelta) -> EmbeddingIndexJob:
+            job = EmbeddingIndexJob(
+                corpus_id=corpus.id,
+                snapshot_id=snap_id,
+                model="bge-m3",
+                model_revision="rev-unit-1",
+                context_version="ctx-turn-v1",
+                status=status,
+                updated_at=datetime.now(UTC) - silent_for,
+            )
+            session.add(job)
+            session.commit()
+            return job
+
+        # 1. A silent job is shown as interrupted and gives way to a new one.
+        dead = leftover("running", timedelta(minutes=6))
+        assert serialize_embedding_job(dead)["status"] == "failed"
+        service = EmbeddingJobService(session, _DeterministicFakeEmbeddingClient())
+        assert service.start_job(corpus.id, snapshot_id=snap_id, sync=True).status == "completed"
+        session.refresh(dead)
+        assert (dead.status, dead.error) == ("failed", JOB_INTERRUPTED)
+
+        # 2. A job that reported recently still blocks, also at the database level.
+        alive = leftover("running", timedelta(minutes=1))
+        with pytest.raises(EmbeddingJobConflictError):
+            service.start_job(corpus.id, snapshot_id=snap_id, sync=True)
+        with pytest.raises(IntegrityError):
+            leftover("queued", timedelta(0))
+        session.rollback()
+        alive.status = "failed"
+        session.commit()
+
+        # 3. Stopping the app ends a background job after its batch and keeps the batch.
+        session.query(SnapshotTurnEmbedding).delete()
+        session.commit()
+        entered, release = threading.Event(), threading.Event()
+
+        class _SlowClient(_DeterministicFakeEmbeddingClient):
+            def embed_texts(self, texts: list[str], *, batch_size: int = 32) -> list[np.ndarray]:
+                entered.set()
+                assert release.wait(10)
+                return super().embed_texts(texts, batch_size=batch_size)
+
+        job = EmbeddingJobService(session, _SlowClient()).start_job(
+            corpus.id, snapshot_id=snap_id, batch_size=2
+        )
+        assert entered.wait(10)
+        assert stop_embedding_jobs(timeout=0.01) is False
+        release.set()
+        assert stop_embedding_jobs(timeout=10) is True
+        session.refresh(job)
+        assert (job.status, job.error) == ("failed", JOB_INTERRUPTED)
+        assert session.query(SnapshotTurnEmbedding).count() == 2
+    eng.dispose()
+
+
+def test_local_model_errors_never_quote_the_exception() -> None:
+    request = httpx.Request("POST", "http://127.0.0.1:1/v1/embeddings")
+    secret = "вымышленный текст реплики"
+    cases = {
+        httpx.ReadTimeout(secret, request=request): "локальная модель не ответила вовремя",
+        httpx.ConnectError(secret, request=request): "локальная модель недоступна",
+        httpx.HTTPStatusError(
+            secret, request=request, response=httpx.Response(500, request=request)
+        ): "локальная модель ответила ошибкой 500",
+        IntegrityError("INSERT", {"text": secret}, ValueError(secret)): (
+            "внутренняя ошибка (IntegrityError)"
+        ),
+    }
+    for error, expected in cases.items():
+        assert describe_local_model_error(error) == expected

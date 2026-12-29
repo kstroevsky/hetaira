@@ -2495,6 +2495,18 @@ class EmbeddingIndexJob(Base, Timestamped):
             "model_revision",
             "status",
         ),
+        # At most one live job per snapshot and model, even when two requests race.
+        Index(
+            "uq_emb_job_active",
+            "corpus_id",
+            "snapshot_id",
+            "model",
+            "model_revision",
+            "context_version",
+            unique=True,
+            sqlite_where=text("status IN ('queued', 'running')"),
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
     )
 
 

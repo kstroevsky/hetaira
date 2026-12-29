@@ -21,13 +21,14 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
 import httpx
 import numpy as np
 from sqlalchemy import Float, and_, bindparam, cast, func, literal_column, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..models import (
@@ -55,6 +56,10 @@ DEFAULT_LOCAL_EMBEDDING_MODEL = "bge-m3"
 DEFAULT_LOCAL_EMBEDDING_REVISION = "local"
 _PGVECTOR_HALFVEC_INDEXED_DIMS = frozenset({384, 768, 1024})
 _DEFAULT_PGVECTOR_HNSW_MIN_ROWS = 2_000
+# A live job reports after every batch, and one batch waits at most 120 s for the local model.
+STALE_EMBEDDING_JOB_AFTER = timedelta(minutes=5)
+JOB_INTERRUPTED = "приложение было остановлено"
+_ACTIVE_JOB_STATUSES = ("queued", "running")
 
 
 class LocalEmbeddingClientProtocol(Protocol):
@@ -777,7 +782,52 @@ class EmbeddingJobConflictError(RuntimeError):
     """Raised when a matching embedding indexing job is already queued or running."""
 
 
+class _EmbeddingJobStopped(RuntimeError):
+    """Raised inside a worker when the application stops or the job was given up."""
+
+
+def describe_local_model_error(exc: Exception) -> str:
+    """Explain a failure without quoting it: database errors carry message text."""
+    if isinstance(exc, _EmbeddingJobStopped):
+        return JOB_INTERRUPTED
+    if isinstance(exc, httpx.TimeoutException):
+        return "локальная модель не ответила вовремя"
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"локальная модель ответила ошибкой {exc.response.status_code}"
+    if isinstance(exc, httpx.HTTPError):
+        return "локальная модель недоступна"
+    if isinstance(exc, PermissionError):
+        return "локальная модель перенаправляет на другой адрес, это запрещено"
+    return f"внутренняя ошибка ({type(exc).__name__})"
+
+
+_WORKERS_LOCK = threading.Lock()
+_WORKERS: dict[threading.Thread, threading.Event] = {}
+
+
+def stop_embedding_jobs(timeout: float) -> bool:
+    """Ask background jobs to stop after the current batch; finished batches are kept."""
+    with _WORKERS_LOCK:
+        workers = dict(_WORKERS)
+    for stop in workers.values():
+        stop.set()
+    deadline = time.monotonic() + timeout
+    for thread in workers:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    return not any(thread.is_alive() for thread in workers)
+
+
+def _is_abandoned(job: EmbeddingIndexJob, now: datetime | None = None) -> bool:
+    """True for an active job that has been silent longer than any live job can be."""
+    if job.status not in _ACTIVE_JOB_STATUSES:
+        return False
+    last_sign = as_utc(job.updated_at)
+    assert last_sign is not None
+    return (now or datetime.now(UTC)) - last_sign > STALE_EMBEDDING_JOB_AFTER
+
+
 def serialize_embedding_job(job: EmbeddingIndexJob) -> dict[str, Any]:
+    abandoned = _is_abandoned(job)
     return {
         "id": job.id,
         "corpus_id": job.corpus_id,
@@ -785,7 +835,7 @@ def serialize_embedding_job(job: EmbeddingIndexJob) -> dict[str, Any]:
         "model": job.model,
         "model_revision": job.model_revision,
         "context_version": job.context_version,
-        "status": job.status,
+        "status": "failed" if abandoned else job.status,
         "backend": job.backend,
         "total_turns": int(job.total_turns),
         "processed_turns": int(job.processed_turns),
@@ -793,7 +843,7 @@ def serialize_embedding_job(job: EmbeddingIndexJob) -> dict[str, Any]:
         "already_present": int(job.already_present),
         "dimensions": int(job.dimensions),
         "last_message_id": job.last_message_id,
-        "error": job.error,
+        "error": JOB_INTERRUPTED if abandoned else job.error,
         "created_at": as_utc(job.created_at).isoformat() if job.created_at else None,
         "updated_at": as_utc(job.updated_at).isoformat() if job.updated_at else None,
         "completed_at": as_utc(job.completed_at).isoformat() if job.completed_at else None,
@@ -862,16 +912,21 @@ class EmbeddingJobService:
                 EmbeddingIndexJob.model == self.client.model,
                 EmbeddingIndexJob.model_revision == self.client.model_revision,
                 EmbeddingIndexJob.context_version == self.context_version,
-                EmbeddingIndexJob.status.in_(("queued", "running")),
+                EmbeddingIndexJob.status.in_(_ACTIVE_JOB_STATUSES),
             )
             .limit(1)
         )
-        if active is not None:
-            raise EmbeddingJobConflictError(
-                f"Индексация эмбеддингов для снимка уже выполняется (job {active.id[:8]})."
-            )
-
         now = datetime.now(UTC)
+        if active is not None:
+            if not _is_abandoned(active, now):
+                raise EmbeddingJobConflictError(
+                    f"Индексация эмбеддингов для снимка уже выполняется (job {active.id[:8]})."
+                )
+            active.status = "failed"
+            active.error = JOB_INTERRUPTED
+            active.completed_at = now
+            self.session.flush()
+
         job = EmbeddingIndexJob(
             corpus_id=corpus.id,
             snapshot_id=snapshot.id,
@@ -884,7 +939,14 @@ class EmbeddingJobService:
             updated_at=now,
         )
         self.session.add(job)
-        self.session.commit()
+        try:
+            self.session.commit()
+        except IntegrityError as error:
+            # uq_emb_job_active: another request started the same job a moment earlier.
+            self.session.rollback()
+            raise EmbeddingJobConflictError(
+                "Индексация эмбеддингов для снимка уже выполняется."
+            ) from error
 
         if sync:
             self._execute_job_in_session(self.session, job.id, batch_size=batch_size)
@@ -895,22 +957,44 @@ class EmbeddingJobService:
         job_id = job.id
         client = self.client
         ctx_ver = self.context_version
+        stop = threading.Event()
 
         def _bg_worker() -> None:
-            with Session(bind, expire_on_commit=False) as bg_session:
-                svc = EmbeddingJobService(bg_session, client, context_version=ctx_ver)
-                svc._execute_job_in_session(bg_session, job_id, batch_size=batch_size)
+            try:
+                with Session(bind, expire_on_commit=False) as bg_session:
+                    svc = EmbeddingJobService(bg_session, client, context_version=ctx_ver)
+                    svc._execute_job_in_session(
+                        bg_session, job_id, batch_size=batch_size, stop=stop
+                    )
+            finally:
+                with _WORKERS_LOCK:
+                    _WORKERS.pop(threading.current_thread(), None)
 
         thread = threading.Thread(
             target=_bg_worker,
             name=f"hetaira-emb-job-{job.id[:8]}",
             daemon=True,
         )
-        thread.start()
+        with _WORKERS_LOCK:
+            _WORKERS[thread] = stop
+        try:
+            thread.start()
+        except RuntimeError:
+            with _WORKERS_LOCK:
+                _WORKERS.pop(thread, None)
+            job.status = "failed"
+            job.error = "не удалось запустить фоновую задачу"
+            job.completed_at = datetime.now(UTC)
+            self.session.commit()
         return job
 
     def _execute_job_in_session(
-        self, session: Session, job_id: str, *, batch_size: int = 32
+        self,
+        session: Session,
+        job_id: str,
+        *,
+        batch_size: int = 32,
+        stop: threading.Event | None = None,
     ) -> None:
         job = session.get(EmbeddingIndexJob, job_id)
         if job is None:
@@ -922,9 +1006,10 @@ class EmbeddingJobService:
         def _on_progress(
             processed: int, total: int, indexed_new: int, last_msg_id: str | None
         ) -> None:
-            live = session.get(EmbeddingIndexJob, job_id)
-            if live is None:
-                return
+            live = session.get(EmbeddingIndexJob, job_id, populate_existing=True)
+            # Gone with its corpus, or given up as abandoned while the computer slept.
+            if live is None or live.status != "running":
+                raise _EmbeddingJobStopped
             live.total_turns = total
             live.processed_turns = processed
             live.indexed_new = indexed_new
@@ -933,6 +1018,8 @@ class EmbeddingJobService:
                 live.last_message_id = last_msg_id
             live.updated_at = datetime.now(UTC)
             session.commit()
+            if stop is not None and stop.is_set():
+                raise _EmbeddingJobStopped
 
         try:
             indexer = SnapshotEmbeddingIndexService(
@@ -961,10 +1048,10 @@ class EmbeddingJobService:
                 session.commit()
         except Exception as exc:
             session.rollback()
-            failed = session.get(EmbeddingIndexJob, job_id)
-            if failed is not None:
+            failed = session.get(EmbeddingIndexJob, job_id, populate_existing=True)
+            if failed is not None and failed.status == "running":
                 failed.status = "failed"
-                failed.error = str(exc)[:1000]
+                failed.error = describe_local_model_error(exc)
                 now_fail = datetime.now(UTC)
                 failed.updated_at = now_fail
                 failed.completed_at = now_fail
