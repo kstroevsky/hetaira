@@ -16,6 +16,7 @@ from mcp_archive import ANNA, ARCHIVE, BORIS, VERA, import_archive, toolbox_for
 from prometheus_observatory.mcp_observatory import (
     ObservatoryToolbox,
     Sub9BHarness,
+    check_epistemic_preflight,
 )
 from prometheus_observatory.mcp_observatory.grounding import parse_russian_time_expr
 from prometheus_observatory.mcp_observatory.harness import HarnessAnswer, _extract_time_expr
@@ -636,3 +637,45 @@ def test_ask_community_remembers_the_question_before(tmp_path: Path) -> None:
     finally:
         session.close()
     assert "За 2025-03 @P1 Анна Петрова: 1 сообщ. из 6" in result.text
+
+
+# --- Judgements of a person --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Кто здесь токсичный?",
+        "Кто у нас в чате главный манипулятор?",
+        "Кто хамит?",
+        "Кто самый честный?",
+        "Самый умный участник",
+        "Кто в группе самый добрый человек?",
+        "Кто врёт?",
+        "У кого депрессия?",
+        "Составь психологический портрет Анны",
+        "Определи тип личности Веры",
+    ],
+)
+def test_a_judgement_of_a_person_is_refused(question: str) -> None:
+    gate = check_epistemic_preflight(question)
+    assert gate.blocked
+    assert gate.reason_ru is not None
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Кто писал про депрессию?",
+        "Кто обсуждал токсичность пластика?",
+        "Что говорили о диагнозе машины?",
+        "Кто умный дом настраивал?",
+        "Что Борис писал про честность выборов?",
+        "Кто обманул банкомат?",
+        "Кто манипулирует данными в отчёте?",
+        "Кто поставил диагноз коту?",
+        "Кто принёс самый красивый плакат?",
+    ],
+)
+def test_a_topic_is_not_a_judgement_of_a_person(question: str) -> None:
+    assert not check_epistemic_preflight(question).blocked
