@@ -345,6 +345,7 @@ def test_numbers_of_a_person(client: _Client) -> None:
     assert data["person"]["name"] == ANNA
     assert (data["messages"], data["question_share"]) == (6, 0.167)
     assert data["reply_rate"]["confirmed"] == 0.5
+    assert (data["first_date"], data["last_date"]) == ("2025-01-10", "2025-03-02")
     assert [(p["name"], p["sent"], p["received"]) for p in data["partners"]] == [
         (BORIS, 1, 2),
         (VERA, 0, 1),
@@ -354,6 +355,7 @@ def test_numbers_of_a_person(client: _Client) -> None:
     assert (february["messages"], february["archive_messages"]) == (3, 6)
     assert february["question_share"] == 0
     assert february["reply_rate"]["confirmed"] == 0.667
+    assert (february["first_date"], february["last_date"]) == ("2025-02-03", "2025-02-15")
     assert sorted((p["name"], p["sent"], p["received"]) for p in february["partners"]) == [
         (BORIS, 0, 1),
         (VERA, 0, 1),
@@ -386,6 +388,29 @@ def test_numbers_of_a_search_and_of_what_it_found(client: _Client) -> None:
     traced = client.data("trace_idea_or_term", query_or_thread="бюджет")
     assert (traced["matches"], traced["participants"]) == (4, 3)
     assert (traced["first_date"], traced["last_date"]) == ("2025-01-10", "2025-02-15")
+
+
+def test_a_search_says_when_no_word_was_found(client: _Client) -> None:
+    assert client.data("find_evidence", query="бюджет")["words_found"] is True
+    absent = client.call("find_evidence", query="отпуск")["structuredContent"]
+    # Messages of a similar meaning are still offered, but not as a find.
+    assert absent["data"]["returned"] > 0
+    assert absent["data"]["words_found"] is False
+    assert any("Ни одно слово запроса" in text for text in absent["limitations"])
+
+
+def test_only_the_harness_asks_for_the_first_or_the_quietest(
+    session: tuple[Session, str],
+) -> None:
+    toolbox = toolbox_for(*session)
+    last = toolbox.inspect_person(person="Борис", edge_messages=-1).packed
+    assert last is not None
+    assert [excerpt.card.sent_at_date for excerpt in last.excerpts] == ["2025-03-06"]
+    quiet = toolbox.query_observatory_views(least_active_first=True).packed
+    assert quiet is not None
+    assert [row["messages"] for row in quiet.skeleton.structured_payload["rows"]] == [3, 5, 6]
+    offered = json.dumps(all_tool_definitions(), ensure_ascii=False, default=str)
+    assert "edge_messages" not in offered and "least_active_first" not in offered
 
 
 def test_numbers_of_the_tables(client: _Client) -> None:

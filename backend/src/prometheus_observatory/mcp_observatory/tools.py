@@ -57,6 +57,7 @@ from .period_dossiers import (
     PeriodDossier,
     PeriodScope,
     community_in_period,
+    first_and_last_fact,
     pair_in_period,
     person_in_period,
     topics_in_period,
@@ -642,6 +643,38 @@ class ObservatoryToolbox:
             priority=priority,
         )
 
+    def _messages_by_date(self, participant_ids: set[str]) -> list[tuple[str, str, datetime]]:
+        """Message, its revision in this snapshot and its date, for everything these people sent."""
+        rows = self.session.execute(
+            select(Message.id, MessageRevision.id, Message.sent_at)
+            .select_from(SnapshotMessageRevision)
+            .join(Message, Message.id == SnapshotMessageRevision.message_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(
+                MessageRevision,
+                and_(
+                    MessageRevision.id == SnapshotMessageRevision.revision_id,
+                    MessageRevision.message_id == Message.id,
+                ),
+            )
+            .join(
+                Participant,
+                and_(
+                    Participant.id == Message.sender_id,
+                    Participant.corpus_id == self.corpus.id,
+                ),
+            )
+            .where(
+                SnapshotMessageRevision.snapshot_id == self.snapshot.id,
+                Conversation.corpus_id == self.corpus.id,
+                Message.message_type == "message",
+                Message.sender_id.in_(participant_ids),
+            )
+            .order_by(Message.sent_at.asc(), Message.id.asc())
+        ).all()
+        dated = ((mid, rev_id, as_utc(sent_at)) for mid, rev_id, sent_at in rows)
+        return [(mid, rev_id, sent) for mid, rev_id, sent in dated if sent is not None]
+
     def _bind_message_ids(self, msg_ids: list[str]) -> list[str]:
         """Bind snapshot-scoped message IDs directly from DB and return their @M* aliases."""
         if not msg_ids:
@@ -858,9 +891,20 @@ class ObservatoryToolbox:
             )
             or "нет совпадений"
         )
+        # The other channels rank messages by similar meaning, so they always return something.
+        words_found = any(name.startswith("archive_") for name in result.active_channels)
+        safe_query = sanitize_inline_label(result.query, max_chars=60)
+        summary = (
+            f"По запросу «{safe_query}» найдено {result.total_candidates} кандидатов; "
+            f"отобрано {len(result.hits)} реплик ({handle_id or 'без выборки'})."
+            if words_found or not result.hits
+            else f"Слова запроса «{safe_query}» в сообщениях не найдены; показаны близкие по "
+            f"смыслу реплики: {len(result.hits)} ({handle_id or 'без выборки'})."
+        )
         facts = [
             (
-                f"Найдено кандидатов: {result.total_candidates}, отобрано: {len(result.hits)} "
+                f"{'Найдено' if words_found else 'Близких по смыслу'} кандидатов: "
+                f"{result.total_candidates}, отобрано: {len(result.hits)} "
                 f"(режим={result.effective_mode}, "
                 f"каналы={','.join(result.active_channels) or 'none'})."
             ),
@@ -870,6 +914,7 @@ class ObservatoryToolbox:
         numbers: dict[str, Any] = {
             "total_candidates": result.total_candidates,
             "returned": len(result.hits),
+            "words_found": words_found,
             **period_numbers(tb.label, tb.date_from, tb.date_to_exclusive),
         }
         if handle_id:
@@ -890,6 +935,12 @@ class ObservatoryToolbox:
             "Поиск строго только для чтения в текущем снимке "
             "(LOCAL_ONLY; без записи запросов в БД)."
         ]
+        if result.hits and not words_found:
+            limitations.insert(
+                0,
+                "Ни одно слово запроса в сообщениях не найдено. Показаны сообщения, близкие по "
+                "смыслу; они могут быть о другом.",
+            )
         if result.truncated_index:
             indexed_n = result.provenance.get("indexed_messages", 0)
             limitations.append(
@@ -933,11 +984,7 @@ class ObservatoryToolbox:
             untrusted_strings={query, result.query},
             limitations=limitations,
             excerpts=excerpts,
-            verified_summary_rail=(
-                f"По запросу «{sanitize_inline_label(result.query, max_chars=60)}» найдено "
-                f"{result.total_candidates} кандидатов; отобрано {len(result.hits)} реплик "
-                f"({handle_id or 'без выборки'})."
-            ),
+            verified_summary_rail=summary,
             handle_id=handle_id,
             total_available_excerpts=result.total_candidates,
             next_steps=next_steps,
@@ -1498,7 +1545,13 @@ class ObservatoryToolbox:
         include_linked_accounts: bool = False,
         slice_target: str | None = None,
         period: str | None = None,
+        edge_messages: int = 0,
     ) -> ToolExecutionResult:
+        """Portrait of one person.
+
+        ``edge_messages`` is set by the harness and is not a tool argument: 1 shows only the
+        person's first message, -1 only the last one.
+        """
         res = resolve_participant_fuzzy(
             self.session, self.corpus.id, person, session_state=self.state
         )
@@ -1507,17 +1560,17 @@ class ObservatoryToolbox:
                 "inspect_person", res.steering_message or f"Участник '{person}' не найден."
             )
 
+        accounts = {res.participant_id}
+        if include_linked_accounts:
+            accounts |= active_linked_clusters(self.session, self.corpus.id).get(
+                res.participant_id, set()
+            )
         if period:
             if (compare_by or "none").strip().lower() != "none":
                 return self._steering_error(
                     "inspect_person",
                     "period ограничивает портрет одним периодом и не сочетается с compare_by. "
                     "Для сравнения периодов укажите compare_by='period' и дату в slice_target.",
-                )
-            accounts = {res.participant_id}
-            if include_linked_accounts:
-                accounts |= active_linked_clusters(self.session, self.corpus.id).get(
-                    res.participant_id, set()
                 )
             scope = self._period_scope(period)
             subject = self._person_label(scope, res.participant_id)
@@ -1529,6 +1582,7 @@ class ObservatoryToolbox:
                     accounts,
                     participant_id=res.participant_id,
                     person_label=partial(self._person_label, scope),
+                    edge_messages=edge_messages,
                 ),
             )
 
@@ -1604,7 +1658,23 @@ class ObservatoryToolbox:
                 )
             facts.append("Основные собеседники: " + "; ".join(partner_parts) + ".")
 
+        timeline = self._messages_by_date(accounts)
+        if timeline:
+            first, last = timeline[0][2].date().isoformat(), timeline[-1][2].date().isoformat()
+            numbers |= {"first_date": first, "last_date": last}
+            facts.append(first_and_last_fact(first, last))
+
         excerpts: list[ExcerptCard] = []
+        if edge_messages:
+            shown = timeline[:edge_messages] if edge_messages > 0 else timeline[edge_messages:]
+            role = "first_message" if edge_messages > 0 else "last_message"
+            for idx, (mid, rev_id, _sent_at) in enumerate(shown):
+                card = self._bind_turn_dict(
+                    {"message_id": mid, "revision_id": rev_id}, role_tag=role, priority=9.0 - idx
+                )
+                if card:
+                    excerpts.append(card)
+            out = {**out, "representative_turns": [], "atypical_or_exception_turns": []}
         for idx, t in enumerate(out.get("representative_turns", [])[:3]):
             card = self._bind_turn_dict(t, role_tag="representative", priority=9.0 - idx)
             if card:
@@ -2671,7 +2741,9 @@ class ObservatoryToolbox:
         period: str | None = None,
         person: str | None = None,
         limit: int = 15,
+        least_active_first: bool = False,
     ) -> ToolExecutionResult:
+        """One table. ``least_active_first`` is set by the harness and is not a tool argument."""
         out = execute_observatory_view(
             session=self.session,
             atlas=self.atlas,
@@ -2684,6 +2756,7 @@ class ObservatoryToolbox:
             period=period,
             person=person,
             limit=limit,
+            least_active_first=least_active_first,
         )
         if not out.ok or out.skeleton is None:
             return self._steering_error(

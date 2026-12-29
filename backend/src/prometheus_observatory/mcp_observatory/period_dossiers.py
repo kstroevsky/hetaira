@@ -334,13 +334,24 @@ def topics_in_period(
     return dossier
 
 
+def first_and_last_fact(first: str, last: str) -> str:
+    return f"Первое сообщение: {first}, последнее: {last}."
+
+
+def edge_of(ids: list[str], count: int) -> list[str]:
+    """The first ``count`` of the chronological ``ids``, or the last ones when it is negative."""
+    return ids[:count] if count > 0 else ids[count:]
+
+
 def person_in_period(
     scope: PeriodScope,
     account_ids: set[str],
     *,
     participant_id: str,
     person_label: Callable[[str], str],
+    edge_messages: int = 0,
 ) -> PeriodDossier:
+    """One person in one period. ``edge_messages`` shows only the first or last messages."""
     subject = person_label(participant_id)
     archive_total = sum(1 for mid in scope.archive_ids if scope.sender(mid) in account_ids)
     own = [mid for mid in scope.ids if scope.sender(mid) in account_ids]
@@ -384,7 +395,11 @@ def person_in_period(
         f"На сообщения участника за период {outcomes.describe()}; "
         f"у других {others_outcomes.describe()}.",
     ]
+    first, last = (scope.messages[mid][0].sent_at.date().isoformat() for mid in (own[0], own[-1]))
+    facts.append(first_and_last_fact(first, last))
     numbers |= {
+        "first_date": first,
+        "last_date": last,
         "question_share": share(questions),
         "substantive_share": share(substantive),
         "median_length": length,
@@ -425,6 +440,11 @@ def person_in_period(
         for mid in own
         if mid not in discussed and scope.outcome(mid) == "negative"
     )
+    if edge_messages:
+        turns = [
+            scope.pick(mid, "first_message" if edge_messages > 0 else "last_message")
+            for mid in edge_of(own, edge_messages)
+        ]
     return PeriodDossier(
         facts=facts,
         turns=turns[:_MAX_EXCERPTS],

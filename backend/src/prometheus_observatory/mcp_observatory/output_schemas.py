@@ -63,6 +63,7 @@ _DATA: dict[str, dict[str, Any]] = {
     "find_evidence": {
         "total_candidates": _COUNT,
         "returned": _COUNT,
+        "words_found": _FLAG,
         "period": _PERIOD,
         "episodes": _COUNT,
         "participants": _COUNT,
@@ -110,6 +111,8 @@ _DATA: dict[str, dict[str, Any]] = {
         "period": _PERIOD,
         "messages": _COUNT,
         "archive_messages": _COUNT,
+        "first_date": _TEXT,
+        "last_date": _TEXT,
         **_SPEECH,
         "median_length": _NUMBER,
         "reply_rate": _REPLY_RATE,

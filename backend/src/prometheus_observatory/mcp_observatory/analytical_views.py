@@ -276,6 +276,7 @@ def _view_participants_summary(
     filtered: list[tuple[str, str | None, str | None, datetime]],
     tb: TemporalBounds,
     lim: int,
+    least_active_first: bool,
 ) -> AnalyticalViewOutput:
     counts: Counter[tuple[str, str]] = Counter()
     unresolved_cnt = 0
@@ -284,10 +285,12 @@ def _view_participants_summary(
             unresolved_cnt += 1
         else:
             counts[(rsid, pname)] += 1
-    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0][1].casefold(), kv[0][0]))
+    sign = 1 if least_active_first else -1
+    ranked = sorted(counts.items(), key=lambda kv: (sign * kv[1], kv[0][1].casefold(), kv[0][0]))
     facts = [
         f"Сводка участников ({tb.label}): {len(ranked)} разрешённых участников, "
         f"неразрешённых сообщений исключено: {unresolved_cnt}."
+        + (" Список начинается с тех, кто пишет меньше всех." if least_active_first else "")
     ]
     rows_out: list[dict[str, Any]] = []
     for (pid, pname), cnt in ranked[:lim]:
@@ -302,7 +305,14 @@ def _view_participants_summary(
         corpus_id=corpus_id,
         snapshot_id=snapshot_id,
         facts=facts,
-        limitations=["Неразрешённые отправители исключены из таблицы участников."],
+        limitations=[
+            "Неразрешённые отправители исключены из таблицы участников.",
+            *(
+                ["Участники, которые не написали ни одного сообщения, не показаны."]
+                if least_active_first
+                else []
+            ),
+        ],
         verified_summary_rail=facts[0],
         structured_payload={
             **_period(tb),
@@ -484,6 +494,7 @@ def execute_observatory_view(
     period: str | None = None,
     person: str | None = None,
     limit: int = 15,
+    least_active_first: bool = False,
 ) -> AnalyticalViewOutput:
     """Execute one read-only typed analytical view over snapshot-scoped scalar projections."""
     v = (view or "participants_summary").strip().lower()
@@ -605,6 +616,7 @@ def execute_observatory_view(
             filtered=filtered,
             tb=tb,
             lim=lim,
+            least_active_first=least_active_first,
         )
 
     if v == "monthly_activity":
