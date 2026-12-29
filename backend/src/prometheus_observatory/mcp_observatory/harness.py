@@ -41,12 +41,14 @@ from .profiles import ModelProfile, check_epistemic_preflight
 from .question_routing import (
     asks_about_change,
     asks_about_the_whole_chat,
+    asks_about_topics,
     asks_for_a_day,
     asks_how_often_mentioned,
     asks_what_happened,
     counting_intent,
     named_topic,
     ranking_mismatch,
+    topic_summary_mismatch,
     unread_time_words,
     without_time,
 )
@@ -60,6 +62,7 @@ INTENT_JSON_SCHEMA: dict[str, Any] = {
             "type": "string",
             "enum": [
                 "community_overview",
+                "top_topics",
                 "period_change",
                 "culture_welcomes",
                 "unanswered_questions",
@@ -820,6 +823,9 @@ class Sub9BHarness:
                 time_expr=time_expr,
             )
 
+        if asks_about_topics(clean, time_expr, named):
+            return CompiledIntent(intent="top_topics", person_a=person, time_expr=time_expr)
+
         counted = counting_intent(clean)
         if person and counted == "participant_ranking":
             counted = "pair_ranking"  # "Кто чаще всего отвечает Анне?" ranks her partners
@@ -889,6 +895,10 @@ class Sub9BHarness:
             unapplied.extend(ranking_mismatch(question))
         if it == "activity_counts" and asks_for_a_day(question):
             unapplied.append("Подсчёт по дням не ведётся: показаны месяцы.")
+        if it == "top_topics":
+            unapplied.extend(topic_summary_mismatch(question))
+        if it == "pair_relation" and asks_about_topics(question, None, None):
+            unapplied.append("Темы пары не выделены: показаны ответы участников друг другу.")
         if compiled.topic and it == "pair_relation":
             unapplied.append(
                 f"Тема «{sanitize_inline_label(compiled.topic, max_chars=60)}» не применена: "
@@ -920,6 +930,13 @@ class Sub9BHarness:
                 res = self.toolbox.inspect_community(
                     question_focus="overview",
                     period=compiled.time_expr if it == "community_overview" else None,
+                    causal_query=question,
+                )
+            elif it == "top_topics":
+                res = self.toolbox.inspect_community(
+                    question_focus="top_topics",
+                    period=compiled.time_expr,
+                    person=compiled.person_a,
                     causal_query=question,
                 )
             elif it == "period_change":

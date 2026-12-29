@@ -158,9 +158,7 @@ def test_exact_days_and_ranges_are_not_widened_to_a_month(
 )
 def test_impossible_dates_are_refused(expr: str) -> None:
     with pytest.raises(ValueError):
-        parse_russian_time_expr(
-            expr, archive_min=_day(2025, 1, 10), archive_max=_day(2025, 3, 20)
-        )
+        parse_russian_time_expr(expr, archive_min=_day(2025, 1, 10), archive_max=_day(2025, 3, 20))
 
 
 @pytest.mark.parametrize(
@@ -225,13 +223,23 @@ def test_ordinary_numbers_are_not_dates(question: str) -> None:
         ("Стало ли больше вопросов без ответа?", "period_change", None, None),
         ("Группа стала реже отвечать на вопросы?", "period_change", None, None),
         ("Обзор сообщества за период 2025-01..2025-02", "community_overview", None, None),
-        ("Что обсуждали 15 февраля 2025 года?", "community_overview", None, None),
+        ("Что обсуждали 15 февраля 2025 года?", "top_topics", None, None),
         ("Сколько раз упоминали бюджет?", "idea_history", None, "бюджет"),
         ("Когда впервые упомянули бюджет?", "idea_history", None, "бюджет"),
         ("Сколько сообщений про бюджет?", "idea_history", None, "бюджет"),
         ("Кто писал о бюджете чаще всего?", "quote_search", None, "бюджете"),
         ("Что в 2025 году писали про бюджет в феврале?", "quote_search", None, "бюджет"),
-        ("Что обсуждали в 2025 году в марте?", "community_overview", None, None),
+        ("Что обсуждали в 2025 году в марте?", "top_topics", None, None),
+        ("Что нового в марте?", "community_overview", None, None),
+        ("О чём чаще всего говорят в чате?", "top_topics", None, None),
+        ("Какие темы обсуждали в феврале?", "top_topics", None, None),
+        ("Главные темы за март", "top_topics", None, None),
+        ("Расскажи о темах чата", "top_topics", None, None),
+        ("О чём спорили в феврале?", "top_topics", None, None),
+        ("О чём чаще всего пишет Анна?", "top_topics", ANNA, None),
+        ("О чём писала Анна в феврале?", "top_topics", ANNA, None),
+        ("О чём общаются Анна и Борис?", "pair_relation", ANNA, None),
+        ("Кто поднимал тему отпуска?", "quote_search", None, None),
         ("Кто отвечает Анне чаще всего?", "pair_ranking", ANNA, None),
         ("Кому чаще всего отвечает Анна?", "pair_ranking", ANNA, None),
         ("Кто чаще всего отвечает Анне?", "pair_ranking", ANNA, None),
@@ -268,7 +276,7 @@ def test_a_month_is_not_mistaken_for_a_person_of_the_same_name(tmp_path: Path) -
         about_person = marta.compile_intent("Как Марта общалась в феврале 2025?")
     finally:
         session.close()
-    assert (about_month.intent, about_month.person_a) == ("community_overview", None)
+    assert (about_month.intent, about_month.person_a) == ("top_topics", None)
     assert (about_person.intent, about_person.person_a) == ("person_profile", "Марта Лис")
 
 
@@ -361,6 +369,30 @@ def test_person_and_period_survive_a_model_that_leaves_them_out(
             (),
         ),
         ("Сколько вопросов задали в феврале?", ("без явного ответа: 1 из 2",), ()),
+        (
+            "О чём чаще всего говорят?",
+            (
+                "«бюджет» (рядом: чек): 4 сообщ., участников: 3",
+                "«зал»: 4 сообщ., участников: 3",
+                "«расписание»: 3 сообщ., участников: 2",
+            ),
+            ("«чек»:", "«пакет»"),
+        ),
+        (
+            "Какие темы обсуждали в феврале?",
+            ("7 сообщ. из 15", "«расписание»: 3 сообщ., участников: 2", "«зал»: 2 сообщ."),
+            ("Составили бюджет",),
+        ),
+        (
+            "О чём чаще всего пишет Анна?",
+            ("«бюджет»: 2 сообщ.", "«расписание»: 2 сообщ."),
+            ("«зал»", "бюджет сходится"),
+        ),
+        (
+            "Что обсуждали 5 марта 2025?",
+            ("Повторяющихся тем нет", "Принёс мячи и сетку"),
+            (),
+        ),
     ],
 )
 def test_answer_covers_exactly_what_was_asked(
@@ -400,6 +432,8 @@ def test_period_without_messages_says_so_and_names_the_archive_range(
         ("Сколько сообщений про бюджет в феврале?", "Период «феврале» не применён"),
         ("Кто задаёт больше всего вопросов?", "по числу сообщений, а не вопросов"),
         ("Кто меньше всех пишет?", "начиная с самых активных"),
+        ("О чём спорили в феврале?", "Споры отдельно не выделены"),
+        ("О чём общаются Анна и Борис?", "Темы пары не выделены"),
         ("В какой день было больше всего сообщений?", "Подсчёт по дням не ведётся"),
         ("Какие вопросы Анны остались без ответа?", "Участник «Анна Петрова» не учтён"),
         ("Когда Анна впервые упомянула бюджет?", "Участник «Анна Петрова» не учтён"),
@@ -439,6 +473,11 @@ def test_unanswered_count_is_not_capped_at_the_examples_shown(tmp_path: Path) ->
             {"question_focus": "unanswered", "period": "2025-02"},
             "без явного ответа: 1 из 2",
         ),
+        (
+            "inspect_community",
+            {"question_focus": "top_topics", "person": "Анна", "period": "2025-02"},
+            "«расписание»: 2 сообщ.",
+        ),
     ],
 )
 def test_tools_accept_a_period(
@@ -464,6 +503,7 @@ def test_tools_accept_a_period(
             {"person": "Анна", "compare_by": "period", "period": "2025-02"},
             "slice_target",
         ),
+        ("inspect_community", {"question_focus": "unanswered", "person": "Анна"}, "top_topics"),
     ],
 )
 def test_period_that_would_be_ignored_is_refused(

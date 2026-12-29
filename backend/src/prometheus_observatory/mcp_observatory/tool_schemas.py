@@ -228,7 +228,8 @@ def all_tool_definitions() -> dict[str, dict[str, Any]]:
             "name": "inspect_community",
             "description": (
                 "Compute community overview, period shift (Kitagawa + Manski bounds + "
-                "continuing cohort + leave-one-out sensitivity), welcomes, or unanswered turns."
+                "continuing cohort + leave-one-out sensitivity), welcomes, unanswered turns, "
+                "or top_topics: what everyone or one person talks about."
             ),
             "inputSchema": {
                 "type": "object",
@@ -247,9 +248,13 @@ def all_tool_definitions() -> dict[str, dict[str, Any]]:
                     "period": {
                         "type": "string",
                         "description": (
-                            "Limit overview or unanswered to one period. "
+                            "Limit overview, unanswered or top_topics to one period. "
                             "Examples: '2025-02', '15 февраля 2025', 'с 10 по 20 февраля'."
                         ),
+                    },
+                    "person": {
+                        "type": "string",
+                        "description": "Only with top_topics: the topics of one participant.",
                     },
                     "split_period": {
                         "type": "string",

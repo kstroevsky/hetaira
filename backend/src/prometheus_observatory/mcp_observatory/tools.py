@@ -59,6 +59,7 @@ from .period_dossiers import (
     community_in_period,
     pair_in_period,
     person_in_period,
+    topics_in_period,
     unanswered_questions,
 )
 from .profiles import (
@@ -102,6 +103,7 @@ from .tool_schemas import (
 from .tool_schemas import (
     to_float as _to_float,
 )
+from .topics import TopicIndex, load_topic_index
 from .verifier import verify_draft_against_skeleton
 
 
@@ -143,6 +145,7 @@ class ObservatoryToolbox:
             model_params_billions=model_params_billions,
         )
         self.window = resolve_snapshot_window(session, corpus.id, snapshot.id)
+        self._topic_index: TopicIndex | None = None
         self.state = ObservatorySessionState(
             corpus_id=corpus.id,
             corpus_name=corpus.name,
@@ -260,6 +263,7 @@ class ObservatoryToolbox:
                         or "overview"
                     ),
                     period=_parse_str(args.get("period"), "period"),
+                    person=_parse_str(args.get("person"), "person"),
                     split_period=_parse_str(args.get("split_period"), "split_period"),
                     exclude_top_speaker=_parse_bool(
                         args.get("exclude_top_speaker"), "exclude_top_speaker", default=False
@@ -924,6 +928,7 @@ class ObservatoryToolbox:
         *,
         question_focus: str = "overview",
         period: str | None = None,
+        person: str | None = None,
         split_period: str | None = None,
         exclude_top_speaker: bool = False,
         causal_query: str | None = None,
@@ -941,6 +946,12 @@ class ObservatoryToolbox:
                 "Неизвестный question_focus. Допустимо: overview, period_change, "
                 "culture_welcomes, unanswered, top_topics.",
             )
+        if person and focus != "top_topics":
+            return self._steering_error(
+                "inspect_community",
+                "person работает только с question_focus='top_topics'. "
+                "Портрет одного участника даёт inspect_person.",
+            )
         if period:
             if focus == "period_change" or split_period or exclude_top_speaker:
                 return self._steering_error(
@@ -948,12 +959,15 @@ class ObservatoryToolbox:
                     "period ограничивает обзор одним периодом. Для сравнения «до и после» "
                     "уберите period и укажите split_period.",
                 )
-            if focus not in {"overview", "unanswered"}:
+            if focus == "culture_welcomes":
                 return self._steering_error(
                     "inspect_community",
                     f"question_focus='{focus}' считается только по всему архиву: уберите period. "
-                    "За период доступны overview и unanswered.",
+                    "За период доступны overview, unanswered и top_topics.",
                 )
+        if focus == "top_topics":
+            return self._topic_summary(person=person, period=period, causal_query=causal_query)
+        if period:
             scope = self._period_scope(period)
             return self._pack_period_dossier(
                 "inspect_community",
@@ -1127,7 +1141,7 @@ class ObservatoryToolbox:
                     f"{_pp(loo_bounds.get('diff_upper_pp'))}]."
                 )
 
-        if focus in {"overview", "top_topics"} and top_part_aliases:
+        if focus == "overview" and top_part_aliases:
             facts.append(
                 "Топ разрешённых участников по активности: "
                 + "; ".join(top_part_aliases[:4])
@@ -1190,26 +1204,6 @@ class ObservatoryToolbox:
                 )
                 if card:
                     excerpts.append(card)
-
-        if focus == "top_topics":
-            threads_prev = gp.get("continuing_threads_preview", [])
-            if threads_prev:
-                t_labels: list[str] = []
-                for th in threads_prev[:5]:
-                    tb_bind = self.state.bind_thread(
-                        corpus_id=self.corpus.id,
-                        snapshot_id=self.snapshot.id,
-                        thread_id=th["id"],
-                        thread_key=th["thread_key"],
-                        title=th["title"],
-                    )
-                    safe_tt = sanitize_inline_label(tb_bind.title, max_chars=50)
-                    t_labels.append(
-                        f"{tb_bind.alias} «{safe_tt}» ({th.get('member_count', 0)} репл.)"
-                    )
-                facts.append("Продолжающиеся темы: " + "; ".join(t_labels) + ".")
-            else:
-                facts.append("В снимке нет сохранённых продолжающихся тем (ContinuingThread).")
 
         limitations = [
             f"Неразрешённые отправители ({ov['unresolved_sender_messages']} сообщений) "
@@ -1282,6 +1276,69 @@ class ObservatoryToolbox:
         )
         return PeriodScope(ctx, bounds)
 
+    def _topic_summary(
+        self, *, person: str | None, period: str | None, causal_query: str | None
+    ) -> ToolExecutionResult:
+        scope = self._period_scope(period)
+        person_id = label = None
+        if person:
+            found = resolve_participant_fuzzy(
+                self.session, self.corpus.id, person, session_state=self.state
+            )
+            if found.status != "resolved" or not found.participant_id:
+                return self._steering_error(
+                    "inspect_community", found.steering_message or "Участник не найден."
+                )
+            person_id = found.participant_id
+            label = self._person_label(scope, person_id)
+        if self._topic_index is None:
+            self._topic_index = load_topic_index(
+                self.session,
+                self.corpus.id,
+                self.snapshot.id,
+                names=[p.display_name or "" for p in scope.ctx["participants"]],
+            )
+        dossier = topics_in_period(
+            scope, self._topic_index, person_id=person_id, subject=label
+        )
+        if not person and not period:
+            dossier.facts.extend(self._saved_threads(scope))
+        for word in dossier.data["topics"][:1]:
+            slots = "".join(
+                f", {name}='{value}'"
+                for name, value in (
+                    ("person", label.split(" ", 1)[0] if label else None),
+                    ("period", scope.label if period else None),
+                )
+                if value
+            )
+            dossier.next_steps.append(
+                (f"find_evidence(query='{word}'{slots})", "Показать сообщения по теме")
+            )
+        about = f" ({label})" if label else ""
+        return self._pack_period_dossier(
+            "inspect_community",
+            f"Темы разговоров{about}: {scope.label}",
+            dossier,
+            causal_query=causal_query,
+        )
+
+    def _saved_threads(self, scope: PeriodScope) -> list[str]:
+        """Threads that the user saved in the app, as one fact."""
+        labels: list[str] = []
+        for key, thread in list(scope.ctx["latest_threads_by_key"].items())[:5]:
+            bound = self.state.bind_thread(
+                corpus_id=self.corpus.id,
+                snapshot_id=self.snapshot.id,
+                thread_id=thread.id,
+                thread_key=key,
+                title=thread.title,
+            )
+            members = len(scope.ctx["thread_members_by_key"].get(key, ()))
+            title = sanitize_inline_label(bound.title, max_chars=50)
+            labels.append(f"{bound.alias} «{title}» ({members} репл.)")
+        return [f"Темы, сохранённые в приложении: {'; '.join(labels)}."] if labels else []
+
     def _person_label(self, scope: PeriodScope, participant_id: str) -> str:
         bound = self.state.bind_participant(
             corpus_id=self.corpus.id,
@@ -1310,16 +1367,14 @@ class ObservatoryToolbox:
                 )
             )
         ]
-        next_steps = (
-            [
+        next_steps = [NextStepOption(call, reason) for call, reason in dossier.next_steps]
+        if excerpts:
+            next_steps.append(
                 NextStepOption(
                     f"read_and_check(action='read_context', target='{excerpts[0].alias}')",
                     "Открыть исходный контекст ±3 реплики",
                 )
-            ]
-            if excerpts
-            else []
-        )
+            )
         skeleton = FactSkeleton(
             title=title,
             corpus_id=self.corpus.id,
@@ -1328,6 +1383,7 @@ class ObservatoryToolbox:
             causal_status="descriptive",
             facts=dossier.facts,
             limitations=dossier.limitations,
+            untrusted_strings=dossier.untrusted,
             excerpts=excerpts,
             verified_summary_rail=dossier.facts[0],
             total_available_excerpts=len(excerpts),

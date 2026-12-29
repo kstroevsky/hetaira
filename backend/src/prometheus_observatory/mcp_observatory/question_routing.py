@@ -50,9 +50,18 @@ _YEAR_TAIL_RE = re.compile(
 # Words that carry no topic in "Что интересного обсуждали в чате …?"
 _NO_TOPIC_RE = re.compile(
     r"\b(?:что|о|об|ч[её]м|чего|обсужда\w*|говори\w*|писа\w*|общал\w*|было|происходи\w*|"
-    r"случил\w*|интересн\w*|нов\w*|важн\w*|главн\w*|вообще|тут|там|в|во|на|за|и|"
+    r"спори\w*|пиш\w*|болта\w*|"
+    r"случил\w*|интересн\w*|нов\w*|важн\w*|главн\w*|вообще|тут|там|в|во|на|за|и|а|ну|но|"
     r"чат\w*|групп\w*|сообществ\w*|участник\w*|люди|вс[её]|покажи|расскажи|мне)\b",
     re.I | re.U,
+)
+_TOPICS_RE = re.compile(
+    r"\bо\s+ч[её]м\b|\b(?:темы|темам|темами|темах)\b|"
+    r"\b(?:главн|основн|популярн|частая)\w*\s+тема\b|\bтоп\w*\s+тем\b",
+    re.I | re.U,
+)
+_TALK_RE = re.compile(
+    r"\b(?:обсужда\w*|говор\w*|писа\w*|пиш\w*|общал\w*|спори\w*|болта\w*)\b", re.I | re.U
 )
 _UNREAD_TIME_RE = re.compile(
     r"\b(?:сегодня|вчера|позавчера|недавно|"
@@ -103,6 +112,25 @@ def asks_what_happened(question: str, time_expr: str | None) -> bool:
         return False
     rest = _NO_TOPIC_RE.sub(" ", without_time(question, time_expr))
     return not re.search(r"[а-яёa-z0-9]", rest, re.I)
+
+
+def asks_about_topics(question: str, time_expr: str | None, topic: str | None) -> bool:
+    """True for "О чём говорят?", "Главные темы" and "Что обсуждали 15 февраля?"."""
+    if topic is not None:
+        return bool(_TOPICS_RE.search(topic))
+    return bool(_TOPICS_RE.search(question)) or (
+        asks_what_happened(question, time_expr) and bool(_TALK_RE.search(question))
+    )
+
+
+def topic_summary_mismatch(question: str) -> list[str]:
+    """Say what a topic summary leaves out of the question."""
+    notes: list[str] = []
+    if re.search(r"\bспор", question, re.I):
+        notes.append("Споры отдельно не выделены: показаны все темы.")
+    if asks_about_change(question):
+        notes.append("Темы разных периодов не сравниваются: показаны темы одного периода.")
+    return notes
 
 
 def counting_intent(question: str) -> str | None:

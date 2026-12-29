@@ -18,6 +18,7 @@ from typing import Any
 from ..portraits import SUBSTANTIVE_MIN_CHARS
 from .grounding import TemporalBounds, as_utc
 from .tool_schemas import pct
+from .topics import TopicIndex, summarise_topics
 
 _TOP_PEOPLE = 5
 _MAX_EXCERPTS = 5
@@ -41,6 +42,8 @@ class PeriodDossier:
     turns: list[TurnPick] = field(default_factory=list)
     limitations: list[str] = field(default_factory=list)
     data: dict[str, Any] = field(default_factory=dict)
+    next_steps: list[tuple[str, str]] = field(default_factory=list)
+    untrusted: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +220,63 @@ def community_in_period(
         if mid not in discussed
     )
     dossier.turns = dossier.turns[:_MAX_EXCERPTS]
+    return dossier
+
+
+def topics_in_period(
+    scope: PeriodScope,
+    index: TopicIndex,
+    *,
+    person_id: str | None = None,
+    subject: str | None = None,
+) -> PeriodDossier:
+    """What was talked about in the scope, by everyone or by one person."""
+    archive_ids = scope.archive_ids
+    ids = scope.ids
+    if person_id is not None:
+        archive_ids = [mid for mid in archive_ids if scope.sender(mid) == person_id]
+        ids = [mid for mid in ids if scope.sender(mid) == person_id]
+    whose = f" у {subject}" if subject else ""
+    if not ids:
+        return PeriodDossier(
+            facts=[f"За {scope.label}{whose} сообщений нет; {scope.archive_range()}."],
+            data={"topics": []},
+        )
+    size = (
+        f"Весь архив{whose}: {len(ids)} сообщ."
+        if len(ids) == len(archive_ids)
+        else f"За {scope.label}{whose}: {len(ids)} сообщ. из {len(archive_ids)} в архиве."
+    )
+    topics = summarise_topics(index, ids, one_person=person_id is not None)
+    dossier = PeriodDossier(facts=[size], data={"topics": [t.word for t in topics]})
+    if not topics:
+        dossier.facts.append(
+            "Повторяющихся тем нет: ни одно слово не выделяется. Показаны отдельные сообщения."
+        )
+        dossier.turns = [
+            scope.pick(mid, "most_replied" if scope.replies_from_others(mid) else "longest")
+            for mid in scope.most_discussed(ids, _MAX_EXCERPTS)
+        ]
+        return dossier
+
+    dossier.facts[0] += f" Главные темы: {', '.join(t.word for t in topics)}."
+    shown: set[str] = set()
+    for topic in topics:
+        beside = f" (рядом: {', '.join(topic.related)})" if topic.related else ""
+        people = "" if person_id is not None else f", участников: {topic.people}."
+        dossier.facts.append(f"«{topic.word}»{beside}: {topic.messages} сообщ.{people}")
+        dossier.untrusted.update((topic.word, *topic.related))
+        examples = scope.most_discussed(
+            [mid for mid in topic.message_ids if mid in scope and mid not in shown], 1
+        )
+        if examples and len(dossier.turns) < _MAX_EXCERPTS:
+            shown.update(examples)
+            dossier.turns.append(scope.pick(examples[0], f"тема «{topic.word}»"))
+    dossier.limitations.append(
+        "Темы выделены по словам, а не по смыслу: показаны слова, которые подхватывают другие "
+        "участники или которые здесь звучат заметно чаще обычного. Одну тему могут называть "
+        "разными словами."
+    )
     return dossier
 
 
