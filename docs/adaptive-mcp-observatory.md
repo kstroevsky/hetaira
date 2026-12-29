@@ -47,7 +47,7 @@ This document describes Hetaira's read-only, immutable-snapshot-pinned **Adaptiv
 - **Anything that cannot be applied is named in `LIMITS`**, for example «Период «феврале 2025» не применён: ответ охватывает весь архив». Agreement, disagreement and triads are counted only for the whole archive.
 - A person or period that a small local model leaves out is filled in from the question.
 - **Topics** (`inspect_community(question_focus="top_topics")`, also with `period` and `person`) are words, not meanings. `topics.py` keeps a noun when other people repeat it within the next 10 messages of the same conversation, or in a reply, clearly more often than chance. For a period or a person, a word used there clearly more often than in the whole archive also counts. Only words are kept in memory, not message text. The first topic question of a session reads the whole snapshot: about 10 seconds for 100,000 messages.
-- **Follow-up questions** (`follow_up.py`): `ask_community` remembers the previous question of the session. «А в марте?», «А Борис?» or «А про зал?» repeat it with that part replaced. «Что она писала про бюджет?», «об этом» and «тогда» take the person, topic or period from it. `LIMITS` names everything taken («Из прошлого вопроса: участник «Анна Петрова»»). An unclear pronoun is reported, and a short follow-up to a refused question is refused too.
+- **Follow-up questions** (`follow_up.py`): `ask_community` remembers the previous question of the session. A client that names an earlier answer in `continues` (`continues="@D3"`) continues that one instead; with protocol `2026-07-28`, which has no session, this is the only way. «А в марте?», «А Борис?» or «А про зал?» repeat it with that part replaced. «Что она писала про бюджет?», «об этом» and «тогда» take the person, topic or period from it. `LIMITS` names everything taken («Из прошлого вопроса: участник «Анна Петрова»»). An unclear pronoun is reported, and a short follow-up to a refused question is refused too.
 
 `backend/tests/test_mcp_observatory_questions.py` lists the covered phrasings with hand-counted answers. Not covered yet: topics of a pair, separating arguments from other talk, and counting by day.
 
@@ -121,6 +121,18 @@ PYTHONPATH=backend/src backend/.venv/bin/python -m prometheus_observatory.mcp_ob
 - The web search uses the model only once the whole snapshot is read. If the model is down, it compares word forms instead and returns the cause in `fallback_reason`; `engine_mode="dense"` never falls back.
 - Models of the E5 family get their `query: ` and `passage: ` prefixes; other models get plain text.
 - MCP tools never fall back: if a configured model is down, the tool returns an error that names the cause.
+
+### What an MCP Client Gets
+- **Protocol versions:** `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25` start with `initialize`. `2026-07-28` has no session: every request names its version in `_meta`, and `server/discover` describes the server. An unsupported version gets an error that lists the supported ones. The server sends no change notifications, because a snapshot never changes, so `subscriptions/listen` is not offered.
+- **Read-only labels:** every tool is marked `readOnlyHint: true` and `openWorldHint: false`, so a client may ask for permission less often. The label is only a hint; the database connection is what refuses writes.
+- **Structured results** (from `2025-06-18`): `structuredContent` repeats the facts, caveats and excerpts of the text and adds the numbers under fixed names in `data`.
+  - Shares run from 0 to 1, and fields that end in `_pp` are percentage points. Both are rounded as in the text.
+  - `answered_by` names the tool that computed the answer. For `ask_community`, `data` has the form of that tool.
+  - `null` means that the value cannot be computed, for example a reply rate without messages.
+  - Archive text stands only in `untrusted_text`, cut and cleaned as in the text. Names, topic words and thread titles also come from the archive.
+  - An error has no structured result. The unverified draft of a local model stays in the text only.
+- **Schemas:** only `l_deep` lists an `outputSchema` for each tool, because the schemas take about three times more room than the rest of the list. The other profiles return the same data without it.
+- **Short names live as long as the server process.** After a restart `@M1`, `@H1` or `@D1` can mean something else, so a client should not keep them.
 
 ### Exposed MCP Resources & Prompts
 - `hetaira://scope` — pinned corpus, snapshot, manifest hash, UTC bounds, `LOCAL_ONLY`, `read_only: true`
