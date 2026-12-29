@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { type KeyboardEvent, useMemo, useRef, useState } from 'react'
 
 import { fetchConversationGraph } from '../../api/client'
 import { IMMUTABLE_SNAPSHOT_QUERY } from '../../api/queryOptions'
@@ -13,6 +13,7 @@ import type { SourceDeepLink } from '../../sourceLinkState'
 import { MarkHint } from './MarkHint'
 import { QuoteStrip } from './QuoteStrip'
 import { latencyRu, shareRu } from './formatRu'
+import { shortColNames, shortRowNames } from './shortNames'
 import { useElementWidth } from './useElementWidth'
 import { useRovingMarks } from './useRovingMarks'
 
@@ -35,22 +36,6 @@ function formatSessionDateWithYear(iso: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso.slice(0, 10)
   return `${d.getUTCDate()} ${MONTHS_GEN[d.getUTCMonth()]} ${d.getUTCFullYear()}`
-}
-
-function shortColName(name: string): string {
-  const parts = name.trim().split(/\s+/)
-  if (parts.length >= 2 && parts[1].startsWith('(')) {
-    return `${parts[0].slice(0, 1)}${parts[1].slice(1, 2).toLowerCase()}`
-  }
-  return parts[0].slice(0, 2)
-}
-
-function shortRowName(name: string): string {
-  const parts = name.trim().split(/\s+/)
-  if (parts.length >= 2 && parts[1].includes('тел')) {
-    return `${parts[0].slice(0, 2)}. (т)`
-  }
-  return parts[0].length > 9 ? `${parts[0].slice(0, 8)}…` : parts[0]
 }
 
 /* Compute light/dark shading with WCAG >= 4.55 foreground text contrast */
@@ -140,9 +125,49 @@ export function DyadMatrixHeatmap({
     return { activePeople, directed, maxVal, selA, selB, truncated: participants.length > 8 }
   }, [participants, pairs, selectedPairKey])
 
+  // The matrix is one Tab stop; arrows move between its cells.
+  const [focused, setFocused] = useState('')
+  const cells = useRef(new Map<string, HTMLButtonElement>())
+
   if (!matrixData) return null
 
   const { activePeople, directed, maxVal, selA, selB, truncated } = matrixData
+  const names = activePeople.map((person) => person.display_name)
+  const rowNames = shortRowNames(names)
+  const colNames = shortColNames(names)
+  const last = activePeople.length - 1
+  const at = (row: number, col: number) => `${row}:${col}`
+  const selectedRow = activePeople.findIndex((person) => person.id === selA)
+  const selectedCol = activePeople.findIndex((person) => person.id === selB)
+  const inMatrix = focused.split(':').every((index) => index !== '' && Number(index) <= last)
+  const tabStop = inMatrix
+    ? focused
+    : selectedRow >= 0 && selectedCol >= 0
+      ? at(selectedRow, selectedCol)
+      : at(0, 1)
+
+  const moveFrom = (event: KeyboardEvent, row: number, col: number) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return
+    const step = {
+      ArrowRight: [0, 1],
+      ArrowLeft: [0, -1],
+      ArrowDown: [1, 0],
+      ArrowUp: [-1, 0],
+      Home: [0, 1],
+      End: [0, -1],
+    }[event.key]
+    if (!step) return
+    event.preventDefault()
+    const [down, right] = step
+    let nextRow = row + down
+    let nextCol = event.key === 'Home' ? 0 : event.key === 'End' ? last : col + right
+    // Nobody answers themselves, so the diagonal has no cell to stop on.
+    if (nextRow === nextCol) {
+      nextRow += down
+      nextCol += right
+    }
+    cells.current.get(at(nextRow, nextCol))?.focus()
+  }
 
   return (
     <div className="hx-dyad-matrix-wrap">
@@ -158,22 +183,35 @@ export function DyadMatrixHeatmap({
         role="grid"
         aria-label="Матрица направленных ответов между участниками"
       >
-        <span />
-        {activePeople.map((col) => (
-          <span key={`col-${col.id}`} className="hx-dm-col" title={col.display_name}>
-            {shortColName(col.display_name)}
+        <div className="hx-dm-row" role="row">
+          <span role="columnheader">
+            <span className="sr-only">Кто отвечает</span>
           </span>
-        ))}
-
-        {activePeople.map((row) => (
-          <div className="hx-dm-row" key={`row-${row.id}`} role="row">
-            <span className="hx-dm-row-label" title={row.display_name}>
-              {shortRowName(row.display_name)}
+          {activePeople.map((col, c) => (
+            <span
+              key={col.id}
+              className="hx-dm-col"
+              role="columnheader"
+              aria-label={col.display_name}
+              title={col.display_name}
+            >
+              {colNames[c]}
             </span>
-            {activePeople.map((col) => {
-              if (row.id === col.id) {
-                return <span key={`${row.id}-${col.id}`} className="hx-dm-diag" aria-hidden="true" />
-              }
+          ))}
+        </div>
+
+        {activePeople.map((row, r) => (
+          <div className="hx-dm-row" key={row.id} role="row">
+            <span
+              className="hx-dm-row-label"
+              role="rowheader"
+              aria-label={row.display_name}
+              title={row.display_name}
+            >
+              {rowNames[r]}
+            </span>
+            {activePeople.map((col, c) => {
+              if (row.id === col.id) return <span key={col.id} className="hx-dm-diag" role="gridcell" />
               const count = directed.get(`${row.id}->${col.id}`) ?? 0
               const [first, second] = [row.id, col.id].sort()
               const canonicalKey = `${first}:${second}`
@@ -183,26 +221,35 @@ export function DyadMatrixHeatmap({
               const dark = count > 0 ? computeCellShade(count / maxVal, true) : null
 
               return (
-                <button
-                  key={`${row.id}-${col.id}`}
-                  type="button"
-                  className={`hx-dm-cell${count > 0 ? ' hx-hc' : ' zero'}${isSelected ? ' selected' : ''}`}
-                  title={`${row.display_name} → ${col.display_name}: ${count}`}
-                  aria-label={`${row.display_name} отвечает ${col.display_name}: ${count}`}
-                  style={
-                    light && dark
-                      ? ({
-                          '--k': light.pct,
-                          '--kt': light.fg,
-                          '--kd': dark.pct,
-                          '--kdt': dark.fg,
-                        } as React.CSSProperties)
-                      : undefined
-                  }
-                  onClick={() => onSelectPair(canonicalKey)}
-                >
-                  {count > 0 ? count : '·'}
-                </button>
+                <span key={col.id} className="hx-dm-gridcell" role="gridcell">
+                  <button
+                    ref={(element) => {
+                      if (element) cells.current.set(at(r, c), element)
+                      else cells.current.delete(at(r, c))
+                    }}
+                    type="button"
+                    tabIndex={at(r, c) === tabStop ? 0 : -1}
+                    aria-current={isSelected ? 'true' : undefined}
+                    className={`hx-dm-cell${count > 0 ? ' hx-hc' : ' zero'}${isSelected ? ' selected' : ''}`}
+                    title={`${row.display_name} → ${col.display_name}: ${count}`}
+                    aria-label={`${row.display_name} отвечает ${col.display_name}: ${count}`}
+                    style={
+                      light && dark
+                        ? ({
+                            '--k': light.pct,
+                            '--kt': light.fg,
+                            '--kd': dark.pct,
+                            '--kdt': dark.fg,
+                          } as React.CSSProperties)
+                        : undefined
+                    }
+                    onFocus={() => setFocused(at(r, c))}
+                    onKeyDown={(event) => moveFrom(event, r, c)}
+                    onClick={() => onSelectPair(canonicalKey)}
+                  >
+                    {count > 0 ? count : '·'}
+                  </button>
+                </span>
               )
             })}
           </div>

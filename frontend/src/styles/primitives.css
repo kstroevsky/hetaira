@@ -324,3 +324,46 @@ input[list]::-webkit-calendar-picker-indicator {
   .hx-fsec > summary .hx-fsec-takeaway { grid-column: 2; }
   .hx-fsec > .hx-fsec-body { padding-left: 12px; }
 }
+
+/* A wide table or chart: the edge fades while there is more on that side (ScrollArea) */
+.hx-scroll {
+  position: relative; /* keeps hidden labels inside the scroller */
+  min-width: 0;
+  overflow-x: auto;
+}
+.hx-scroll[data-overflow='start']:not(:focus-visible) {
+  mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent);
+}
+.hx-scroll[data-overflow='middle']:not(:focus-visible) {
+  mask-image: linear-gradient(to right, transparent, #000 44px calc(100% - 44px), transparent);
+}
+.hx-scroll[data-overflow='end']:not(:focus-visible) {
+  mask-image: linear-gradient(to left, #000 calc(100% - 44px), transparent);
+}
+.hx-scroll:focus-visible {
+  outline-offset: -2px;
+}
+/* Rows of numbers keep their name in sight while the columns scroll */
+.hx-scroll[data-overflow] .named :is(th:first-child, td:first-child, .hx-hmat-row-lbl) {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 96px;
+  max-width: 150px;
+  background: var(--paper);
+}
+.hx-fig .hx-scroll[data-overflow] .named :is(th:first-child, td:first-child, .hx-hmat-row-lbl) {
+  background: var(--surface);
+}
+.hx-scroll[data-overflow] .hx-hmat-row-lbl {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  box-shadow: 0 0 0 2px var(--surface); /* the gaps of the grid */
+}
+.hx-scroll[data-overflow='middle']:has(.named):not(:focus-visible) {
+  mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent);
+}
+.hx-scroll[data-overflow='end']:has(.named) {
+  mask-image: none;
+}

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 
 import type { MessageItem, ReplyActivity, ReplyActivityState } from '../../api/types'
 import { LargeArchiveFlowChart } from '../charts/LargeArchiveFlowChart'
+import { ScrollArea } from './ScrollArea'
 
 export type RibbonSession = {
   id: number
@@ -176,7 +177,7 @@ export function SessionReplyRibbon({
           onOpenMessage={onOpenMessage}
         />
       ) : (
-        <div className="hx-rib-scroll">
+        <ScrollArea className="hx-rib-scroll" label="Лента реплик">
           <div
             className="hx-rib"
             style={{ gridTemplateColumns: colTemplate }}
@@ -215,7 +216,7 @@ export function SessionReplyRibbon({
               </div>
             ))}
           </div>
-        </div>
+        </ScrollArea>
       )}
 
       {hovered && !byDay ? (

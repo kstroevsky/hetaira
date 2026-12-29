@@ -824,6 +824,11 @@
   padding-right: 4px;
 }
 
+.hx-dm-gridcell {
+  display: grid;
+  min-width: 0;
+}
+
 .hx-dm-diag {
   height: 24px;
   border-radius: 2px;
@@ -1028,11 +1033,6 @@
   padding: 6px 8px 18px;
 }
 
-/* Smooth horizontal scroll on narrow/tablet screens for SessionReplyRibbon */
-.hx-rib-scroll {
-  overflow-x: auto;
-}
-
 .hx-rib {
   min-width: 780px;
 }
@@ -1219,6 +1219,7 @@
 /* Kaplan-Meier Curve */
 .hx-km-wrap {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -1231,10 +1232,9 @@
 
 /* Interactive Heatmap Grid */
 .hx-hmat-wrap {
-  position: relative; /* keeps the hidden cell labels inside the scroller */
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
-  overflow-x: auto;
 }
 
 .hx-hmat {
@@ -1269,7 +1269,6 @@
   font-variant-numeric: tabular-nums;
   font-size: 13px;
   font-weight: 500;
-  cursor: pointer;
 }
 
 .hx-hmat-cell.zero {
@@ -1281,7 +1280,6 @@
 .hx-hmat-cell.hatched {
   background: var(--hatch-soft);
   border: 1px dashed var(--line-2);
-  cursor: default;
 }
 
 .hx-hmat-cell.hx-hc.tone-accent {
@@ -1305,6 +1303,8 @@
 }
 
 .hx-chart-hover-strip {
+  margin: 0;
+  max-width: none;
   padding: 8px 12px;
   border-radius: 6px;
   background: var(--sunk);

@@ -8,6 +8,7 @@ import { dateRu } from './formatRu'
 import { OpenGuideContext } from './openGuide'
 import type { MoreList } from './useMore'
 import { SkeletonDetail } from './Skeleton'
+import { ScrollArea } from './ScrollArea'
 
 export function MethodPage({
   label,
@@ -161,8 +162,8 @@ export function MethodTable({
 }) {
   const cls = (index: number) => (numeric.includes(index) ? 'num' : undefined)
   return (
-    <div className="ov-table-wrap">
-      <table className="ov-table" style={{ minWidth }}>
+    <ScrollArea className="ov-table-wrap" label={`Таблица: ${head[0].toLowerCase()} и ещё ${head.length - 1}`}>
+      <table className={numeric.length ? 'ov-table named' : 'ov-table'} style={{ minWidth }}>
         <thead>
           <tr>
             {head.map((name, index) => (
@@ -184,7 +185,7 @@ export function MethodTable({
           ))}
         </tbody>
       </table>
-    </div>
+    </ScrollArea>
   )
 }
 
