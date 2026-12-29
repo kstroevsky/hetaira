@@ -50,6 +50,7 @@ from .model_routing import measure_prompt, measure_schema, measures_to_offer
 from .packer import pack_dossier, sanitize_archive_excerpt, sanitize_inline_label
 from .profiles import ModelProfile, check_epistemic_preflight
 from .question_routing import (
+    NotMeasured,
     asks_about_change,
     asks_about_the_whole_chat,
     asks_about_topics,
@@ -671,6 +672,27 @@ def _people_of(compiled: CompiledIntent) -> tuple[str, ...]:
     return tuple(person for person in (compiled.person_a, compiled.person_b) if person)
 
 
+def _gap(question: str, compiled: CompiledIntent) -> NotMeasured | None:
+    return not_measured(question, compiled.topic if compiled.intent == "quote_search" else None)
+
+
+def _answers_something_else(question: str, compiled: CompiledIntent) -> bool:
+    """Whether the facts are a refusal or only the closest thing to what was asked.
+
+    A model that rewords them makes a claim out of «не измеряется»: «Сколько фотографий
+    отправили?» became the number of messages, called photos.
+    """
+    question = compiled.asked or question
+    return (
+        compiled.intent == "abstain_unsupported"
+        or _gap(question, compiled) is not None
+        or (
+            compiled.intent == "participant_ranking"
+            and bool(ranking_mismatch(question, compiled.time_expr))
+        )
+    )
+
+
 class Sub9BHarness:
     """Inverted-control-loop harness for 0B (deterministic) and 1B-4B local models."""
 
@@ -1080,8 +1102,7 @@ class Sub9BHarness:
                 f"Участник «{sanitize_inline_label(compiled.person_a, max_chars=60)}» не учтён: "
                 "ответ охватывает всех."
             )
-        gap = not_measured(question, compiled.topic if it == "quote_search" else None)
-        if gap:
+        if gap := _gap(question, compiled):
             unapplied.append(f"{gap.note} Показаны ближайшие доступные данные.")
         if it == "participant_ranking":
             unapplied.extend(
@@ -1229,6 +1250,7 @@ class Sub9BHarness:
             or self.toolbox.profile_config.profile == ModelProfile.ZERO_LLM
             or not tool_res.ok
             or tool_res.skeleton is None
+            or _answers_something_else(question, compiled)
         ):
             return HarnessAnswer(
                 question=question,

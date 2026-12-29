@@ -124,3 +124,42 @@ def test_a_server_that_does_not_know_the_setting_is_asked_again_without_it() -> 
         reply = adapter.generate_json(task="test", prompt="?", output_schema=_SCHEMA)
     assert reply == {"intent": "quote_search"}
     assert ["reasoning_effort" in request for request in server.requests] == [True, False]
+
+
+class _Rewording:
+    """Rewords every answer with a sentence that the checks accept."""
+
+    model = "stub"
+    is_local = True
+
+    def generate_json(
+        self, *, task: str, prompt: str, output_schema: dict[str, Any]
+    ) -> dict[str, Any]:
+        return {"answer_ru": "В чате это бывает по-разному."}
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Сколько фотографий отправили?",
+        "Какое настроение было в феврале?",
+        "В какое время суток пишет Анна?",
+        "Кто чаще всего шутит?",
+        "Кто самый токсичный участник чата?",
+    ],
+)
+def test_an_answer_to_something_else_is_not_reworded(
+    toolbox: ObservatoryToolbox, question: str
+) -> None:
+    # A model turns "not measured" into a claim: 15 messages became "15 photos".
+    answer = Sub9BHarness(toolbox, local_llm=_Rewording()).answer_question(question)
+    assert answer.used_llm_verbalizer is False
+    assert answer.final_text == answer.tool_result.text
+
+
+def test_an_answer_to_the_question_is_reworded(toolbox: ObservatoryToolbox) -> None:
+    answer = Sub9BHarness(toolbox, local_llm=_Rewording()).answer_question(
+        "Сколько сообщений было в феврале?"
+    )
+    assert answer.used_llm_verbalizer is True
+    assert "В чате это бывает по-разному." in answer.final_text
