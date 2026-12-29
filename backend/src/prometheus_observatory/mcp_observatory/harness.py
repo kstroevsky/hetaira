@@ -186,6 +186,8 @@ class LoopbackOpenAIAdapter:
                     context_window=context_window,
                 ),
                 timeout_seconds=timeout_seconds,
+                # Hidden reasoning takes a 4B model about a minute for each short reply.
+                reasoning_effort="none",
             )
         except ValueError as error:
             raise PermissionError(

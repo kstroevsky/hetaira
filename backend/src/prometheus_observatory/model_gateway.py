@@ -169,6 +169,8 @@ class OpenAICompatibleAdapter:
     input_price_per_million: float = 0
     output_price_per_million: float = 0
     is_local: bool = False
+    # "none" switches off the hidden reasoning of models that have it.
+    reasoning_effort: str | None = None
 
     def __post_init__(self) -> None:
         self._validate_base_url()
@@ -206,17 +208,18 @@ class OpenAICompatibleAdapter:
                 "type": "json_schema",
                 "json_schema": {"name": "annotation", "schema": output_schema},
             }
+        if self.reasoning_effort is not None:
+            body["reasoning_effort"] = self.reasoning_effort
         started = time.monotonic()
         with httpx.Client(
             timeout=self.timeout_seconds,
             follow_redirects=False,
             trust_env=False,
         ) as client:
-            response = client.post(
-                f"{self.base_url.rstrip('/')}/chat/completions",
-                headers=headers,
-                json=body,
-            )
+            url = f"{self.base_url.rstrip('/')}/chat/completions"
+            response = client.post(url, headers=headers, json=body)
+            if response.status_code == 400 and body.pop("reasoning_effort", None):
+                response = client.post(url, headers=headers, json=body)  # an older server
             if response.is_redirect:
                 raise PermissionError("model endpoint redirects are forbidden")
             response.raise_for_status()
