@@ -26,7 +26,7 @@ async def lifespan(_app: FastAPI):
         register_codebooks(session)
         if get_settings().seed_demo:
             seed_demo(session)
-    portrait_warm_up.schedule(engine)
+    portrait_warm_up.schedule_all(engine)
     try:
         yield
     finally:

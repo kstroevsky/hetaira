@@ -14,6 +14,7 @@ from sqlalchemy import Engine, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from prometheus_observatory import main
+from prometheus_observatory import portrait_warm_up as portrait_warm_up_module
 from prometheus_observatory.config import get_settings
 from prometheus_observatory.database import Base, create_configured_engine, get_session
 from prometheus_observatory.importers.service import ImportInterrupted, ImportService
@@ -22,12 +23,17 @@ from prometheus_observatory.models import (
     CorpusReadEpoch,
     CorpusSnapshot,
     ImportRun,
+    Participant,
     SnapshotReadCache,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.portrait_warm_up import portrait_warm_up
 from prometheus_observatory.portraits import PortraitService
-from prometheus_observatory.read_cache import clear_all_read_caches, flush_pending_l2_writes
+from prometheus_observatory.read_cache import (
+    SNAPSHOT_CONTEXT_CACHE,
+    clear_all_read_caches,
+    flush_pending_l2_writes,
+)
 
 SECRET_TEXT = "Секретная реплика про план"
 SECRET_NAME = "Аглая Тестовая"
@@ -91,6 +97,7 @@ class PortraitProbe:
         self.release = threading.Event()
         self.release.set()
         self.error: Exception | None = None
+        self.failing_corpus_id: str | None = None
         self.active = 0
         self.max_active = 0
         self.lock = threading.Lock()
@@ -107,6 +114,8 @@ class PortraitProbe:
             assert self.release.wait(WAIT_S)
             if self.error is not None:
                 raise self.error
+            if corpus_id == self.failing_corpus_id:
+                raise RuntimeError("synthetic failure")
             return self.original(service, corpus_id, snapshot, **kwargs)
         finally:
             with self.lock:
@@ -339,14 +348,14 @@ def test_warm_ups_never_overlap_and_only_the_newest_waiting_snapshot_runs(
     assert probe.max_active == 1
 
 
-def test_start_up_prepares_the_latest_snapshot_of_the_most_recently_used_corpus(
+def test_start_up_prepares_the_latest_snapshot_of_every_corpus_most_recently_used_first(
     client, factory, probe, start_app, monkeypatch
 ) -> None:
     monkeypatch.setattr(get_settings(), "warm_up_portraits", False)
     used, newer = _add_corpus(factory, "Используемый"), _add_corpus(factory, "Новый")
     _import(client, used, "a", 4)
     latest = _import(client, used, "a", 6)
-    _import(client, newer, "b", 6)
+    other = _import(client, newer, "b", 6)
     with factory() as session:
         session.execute(
             update(CorpusReadEpoch)
@@ -359,7 +368,9 @@ def test_start_up_prepares_the_latest_snapshot_of_the_most_recently_used_corpus(
     monkeypatch.setattr(get_settings(), "warm_up_portraits", True)
     with start_app():
         _settle()
-    assert probe.calls == [(used, latest["snapshot_id"])]
+    assert probe.calls == [(used, latest["snapshot_id"]), (newer, other["snapshot_id"])]
+    assert _stored(factory) == set(probe.calls)
+    assert probe.max_active == 1
     # The first opening uses the default window, without a split date or a lens.
     assert probe.arguments[0]["split_at"] is None
     assert probe.arguments[0]["lens"] is None
@@ -380,7 +391,113 @@ def test_start_up_counts_viewing_a_corpus_as_using_it(
     monkeypatch.setattr(get_settings(), "warm_up_portraits", True)
     with start_app():
         _settle()
-    assert probe.calls == [(viewed, snapshot_id)]
+    assert probe.calls[0] == (viewed, snapshot_id)
+
+
+def _import_quietly(
+    client: TestClient, factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch, count: int
+) -> list[tuple[str, str]]:
+    """Import `count` corpora without preparing them; the most recently used one comes first."""
+    monkeypatch.setattr(get_settings(), "warm_up_portraits", False)
+    targets = []
+    for index in range(count):
+        corpus_id = _add_corpus(factory, f"Архив {index}")
+        result = _import(client, corpus_id, f"chat{index}", 4 + index)
+        targets.insert(0, (corpus_id, result["snapshot_id"]))
+    monkeypatch.setattr(get_settings(), "warm_up_portraits", True)
+    return targets
+
+
+def test_a_new_import_is_prepared_before_the_rest_of_the_start_up_queue(
+    client, factory, probe, start_app, monkeypatch
+) -> None:
+    recent, middle, oldest = _import_quietly(client, factory, monkeypatch, 3)
+    probe.release.clear()
+    with start_app():
+        assert probe.started.wait(WAIT_S)
+        renewed = _import(client, oldest[0], "chat0", 9)
+        probe.release.set()
+        _settle()
+    assert probe.calls == [recent, (oldest[0], renewed["snapshot_id"]), middle]
+
+
+def _corpora_with_messages_in_memory() -> set[str]:
+    return {key[2] for key in SNAPSHOT_CONTEXT_CACHE.current_keys()}
+
+
+def test_start_up_keeps_messages_in_memory_only_for_the_most_recently_used_corpus(
+    client, factory, probe, start_app, monkeypatch
+) -> None:
+    targets = _import_quietly(client, factory, monkeypatch, 3)
+    with start_app():
+        _settle()
+    assert _stored(factory) == set(targets)
+    assert _corpora_with_messages_in_memory() == {targets[0][0]}
+
+
+def test_start_up_does_not_release_messages_that_a_reader_already_loaded(
+    client, factory, probe, start_app, monkeypatch
+) -> None:
+    targets = _import_quietly(client, factory, monkeypatch, 3)
+    recent, opened = targets[0][0], targets[2][0]
+    probe.release.clear()
+    with start_app():
+        assert probe.started.wait(WAIT_S)
+        with factory() as session:
+            participant_id = session.scalar(
+                select(Participant.id).where(Participant.corpus_id == opened).limit(1)
+            )
+        portrait = client.get(f"/api/corpora/{opened}/participants/{participant_id}/portrait")
+        assert portrait.status_code == 200
+        probe.release.set()
+        _settle()
+    assert _corpora_with_messages_in_memory() == {recent, opened}
+
+
+def test_one_failing_corpus_does_not_stop_the_others_at_start_up(
+    client, factory, probe, start_app, monkeypatch, caplog
+) -> None:
+    targets = _import_quietly(client, factory, monkeypatch, 3)
+    probe.failing_corpus_id = targets[0][0]
+    with start_app():
+        _settle()
+    assert probe.calls == targets
+    assert _stored(factory) == set(targets[1:])
+    failures = [r for r in caplog.records if "warm-up failed" in r.getMessage()]
+    assert len(failures) == 1
+    assert targets[0][0] in failures[0].getMessage()
+
+
+def test_shutdown_drops_the_rest_of_the_start_up_queue(
+    client, factory, probe, start_app, monkeypatch
+) -> None:
+    targets = _import_quietly(client, factory, monkeypatch, 3)
+    probe.release.clear()
+    with start_app():
+        assert probe.started.wait(WAIT_S)
+        threading.Timer(0.2, probe.release.set).start()
+    assert probe.calls == targets[:1]
+    assert _stored(factory) == set(targets[:1])
+
+
+def test_shutdown_while_the_corpora_are_being_listed_starts_nothing(
+    client, factory, probe, start_app, monkeypatch
+) -> None:
+    _import_quietly(client, factory, monkeypatch, 2)
+    listing, release = threading.Event(), threading.Event()
+    original = portrait_warm_up_module.corpus_ids_by_recent_use
+
+    def _slow_listing(session: Session) -> list[str]:
+        listing.set()
+        assert release.wait(WAIT_S)
+        return original(session)
+
+    monkeypatch.setattr(portrait_warm_up_module, "corpus_ids_by_recent_use", _slow_listing)
+    with start_app():
+        assert listing.wait(WAIT_S)
+        threading.Timer(0.2, release.set).start()
+    _settle()
+    assert probe.calls == []
 
 
 def test_start_up_does_not_wait_and_shutdown_stops_the_worker(
