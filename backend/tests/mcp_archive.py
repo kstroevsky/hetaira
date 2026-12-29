@@ -153,7 +153,8 @@ def save_thread(session: Session, corpus_id: str) -> None:
     )
 
 
-def toolbox_for(session: Session, corpus_id: str) -> ObservatoryToolbox:
-    return ObservatoryToolbox(
-        session, corpus_id, profile=ModelProfile.L_DEEP, context_tokens=65_536
-    )
+def toolbox_for(
+    session: Session, corpus_id: str, *, profile: ModelProfile = ModelProfile.L_DEEP
+) -> ObservatoryToolbox:
+    context_tokens = 65_536 if profile == ModelProfile.L_DEEP else 8_192
+    return ObservatoryToolbox(session, corpus_id, profile=profile, context_tokens=context_tokens)

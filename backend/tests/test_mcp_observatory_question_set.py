@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 from mcp_archive import ARCHIVE, BORIS, import_archive, toolbox_for
-from mcp_question_set import SEEN, UNSEEN, Asked, problems_with
+from mcp_question_run import ask
+from mcp_question_set import SEEN, UNSEEN, Asked
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.mcp_observatory import Sub9BHarness
-from prometheus_observatory.mcp_observatory.structured_results import structured_result
 
 # Unseen questions that the rules must keep answering. Raise it when they answer more.
 UNSEEN_FLOOR = 11
@@ -26,20 +26,15 @@ def archive(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[Session,
         session.close()
 
 
-def _problems(archive: tuple[Session, str], asked: Asked) -> list[str]:
-    harness = Sub9BHarness(toolbox_for(*archive))
-    for question in asked.turns:
-        answer = harness.answer_question(question).tool_result
-    if answer.is_error or answer.packed is None:
-        return [f"error: {answer.text}"]
-    return list(problems_with(asked, structured_result(answer.packed)))
+def _problems(archive: tuple[Session, str], asked: Asked) -> tuple[str, ...]:
+    return ask(Sub9BHarness(toolbox_for(*archive)), asked).problems
 
 
 @pytest.mark.parametrize("asked", SEEN, ids=lambda asked: asked.name)
 def test_a_question_gets_the_answer_counted_by_hand(
     archive: tuple[Session, str], asked: Asked
 ) -> None:
-    assert _problems(archive, asked) == []
+    assert _problems(archive, asked) == ()
 
 
 def test_most_phrasings_that_nobody_planned_for_work(archive: tuple[Session, str]) -> None:
