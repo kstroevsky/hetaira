@@ -19,9 +19,10 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
-from prometheus_observatory.database import create_configured_engine
+from prometheus_observatory.database import create_configured_engine, create_read_only_engine
 from prometheus_observatory.importers.service import ImportService
 from prometheus_observatory.mcp_observatory import (
     ModelProfile,
@@ -29,7 +30,7 @@ from prometheus_observatory.mcp_observatory import (
     ObservatoryToolbox,
     Sub9BHarness,
 )
-from prometheus_observatory.models import Corpus
+from prometheus_observatory.models import Corpus, CorpusSnapshot, EmbeddingIndexJob
 from prometheus_observatory.object_store import ContentAddressedStore
 
 ROOT = Path(__file__).parents[2]
@@ -538,4 +539,53 @@ def test_postgres18_pgvector_contextual_embeddings_parity(tmp_path: Path) -> Non
     finally:
         pg_engine.dispose()
         sq_engine.dispose()
+        _cleanup_corpora(url)
+
+
+def test_postgres18_refuses_mcp_writes_and_a_second_live_embedding_job() -> None:
+    url = _postgres_url()
+    _ensure_postgres_head(url)
+    _cleanup_corpora(url)
+    engine, read_only = create_configured_engine(url), create_read_only_engine(url)
+    try:
+        with Session(engine) as session:
+            corpus = Corpus(name="Задачи", privacy_policy="LOCAL_ONLY")
+            session.add(corpus)
+            session.flush()
+            snapshot = CorpusSnapshot(
+                corpus_id=corpus.id, source_hash="0" * 64, manifest_hash="0" * 64
+            )
+            session.add(snapshot)
+            session.commit()
+
+            def add_job(status: str) -> None:
+                session.add(
+                    EmbeddingIndexJob(
+                        corpus_id=corpus.id,
+                        snapshot_id=snapshot.id,
+                        model="bge-m3",
+                        model_revision="r1",
+                        context_version="ctx-turn-v1",
+                        status=status,
+                    )
+                )
+                session.commit()
+
+            add_job("failed")
+            add_job("running")
+            with pytest.raises(IntegrityError, match="uq_emb_job_active"):
+                add_job("queued")
+            session.rollback()
+
+        with Session(read_only) as session:
+            assert session.scalar(text("SELECT count(*) FROM embedding_index_jobs")) == 2
+            with pytest.raises(DBAPIError, match="read-only transaction"):
+                session.execute(text("DELETE FROM embedding_index_jobs"))
+            session.rollback()
+            # Still refused after a rollback, when the pooled connection starts a new transaction.
+            with pytest.raises(DBAPIError, match="read-only transaction"):
+                session.execute(text("DELETE FROM embedding_index_jobs"))
+    finally:
+        engine.dispose()
+        read_only.dispose()
         _cleanup_corpora(url)
