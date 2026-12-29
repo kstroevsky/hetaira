@@ -205,7 +205,7 @@ def all_tool_definitions() -> dict[str, dict[str, Any]]:
                         "type": "string",
                         "description": (
                             "Optional period: YYYY, YYYY-MM, YYYY-MM..YYYY-MM, "
-                            "or Russian relative expression ('последний месяц', 'осенью 2025')."
+                            "'15 февраля 2025', 'с 10 по 20 февраля', 'последний месяц'."
                         ),
                     },
                     "mode": {
@@ -243,6 +243,13 @@ def all_tool_definitions() -> dict[str, dict[str, Any]]:
                             "top_topics",
                         ],
                         "default": "overview",
+                    },
+                    "period": {
+                        "type": "string",
+                        "description": (
+                            "Limit overview or unanswered to one period. "
+                            "Examples: '2025-02', '15 февраля 2025', 'с 10 по 20 февраля'."
+                        ),
                     },
                     "split_period": {
                         "type": "string",
@@ -292,6 +299,13 @@ def all_tool_definitions() -> dict[str, dict[str, Any]]:
                         "type": "string",
                         "description": "Optional target partner/date/thread for compare_by.",
                     },
+                    "period": {
+                        "type": "string",
+                        "description": (
+                            "Limit the portrait to one period (only with compare_by='none'). "
+                            "Examples: '2025-02', '15 февраля 2025', 'с 10 по 20 февраля'."
+                        ),
+                    },
                 },
                 "required": ["person"],
                 "additionalProperties": False,
@@ -311,6 +325,13 @@ def all_tool_definitions() -> dict[str, dict[str, Any]]:
                     "topic": {
                         "type": "string",
                         "description": "Optional @T* thread alias or thread key filter.",
+                    },
+                    "period": {
+                        "type": "string",
+                        "description": (
+                            "Count only replies sent in one period. "
+                            "Examples: '2025-02', '15 февраля 2025', 'с 10 по 20 февраля'."
+                        ),
                     },
                 },
                 "required": ["person_a", "person_b"],

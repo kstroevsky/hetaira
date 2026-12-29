@@ -247,6 +247,17 @@ def test_postgres18_adaptive_mcp_observatory_parity(tmp_path: Path) -> None:
             assert r_pair.ok is True
             assert "Направленное взаимодействие" in r_pair.text
 
+            # 5a. The same tools for one period, with timestamptz bounds
+            january = "с 10 по 12 января 2025"
+            r_comm_jan = tb.call_tool("inspect_community", {"period": january})
+            assert "За 2025-01-10..2025-01-12: 3 сообщ." in r_comm_jan.text
+            r_pers_jan = tb.call_tool("inspect_person", {"person": "Анна", "period": january})
+            assert "Анна: 2 сообщ." in r_pers_jan.text
+            r_pair_jan = tb.call_tool(
+                "inspect_pair", {"person_a": "Анна", "person_b": "Дима", "period": january}
+            )
+            assert r_pair_jan.data == {"a_to_b": 1, "b_to_a": 1}
+
             # 6. Typed analytical view excludes unresolved sender from participant summary
             r_view = tb.call_tool("query_observatory_views", {"view": "participants_summary"})
             assert r_view.ok is True

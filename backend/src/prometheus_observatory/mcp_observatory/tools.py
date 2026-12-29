@@ -17,6 +17,7 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 import httpx
@@ -25,6 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ..atlas import AtlasService
+from ..identity import active_linked_clusters
 from ..investigations import compute_comparison_result
 from ..models import (
     Conversation,
@@ -50,6 +52,14 @@ from .packer import (
     PackedDossier,
     pack_dossier,
     sanitize_inline_label,
+)
+from .period_dossiers import (
+    PeriodDossier,
+    PeriodScope,
+    community_in_period,
+    pair_in_period,
+    person_in_period,
+    unanswered_questions,
 )
 from .profiles import (
     ModelProfile,
@@ -249,6 +259,7 @@ class ObservatoryToolbox:
                         )
                         or "overview"
                     ),
+                    period=_parse_str(args.get("period"), "period"),
                     split_period=_parse_str(args.get("split_period"), "split_period"),
                     exclude_top_speaker=_parse_bool(
                         args.get("exclude_top_speaker"), "exclude_top_speaker", default=False
@@ -268,6 +279,7 @@ class ObservatoryToolbox:
                         default=False,
                     ),
                     slice_target=_parse_str(args.get("slice_target"), "slice_target"),
+                    period=_parse_str(args.get("period"), "period"),
                 )
 
             if name == "inspect_pair":
@@ -278,6 +290,7 @@ class ObservatoryToolbox:
                     person_a=person_a,
                     person_b=person_b,
                     topic=_parse_str(args.get("topic"), "topic"),
+                    period=_parse_str(args.get("period"), "period"),
                 )
 
             if name == "trace_idea_or_term":
@@ -910,6 +923,7 @@ class ObservatoryToolbox:
         self,
         *,
         question_focus: str = "overview",
+        period: str | None = None,
         split_period: str | None = None,
         exclude_top_speaker: bool = False,
         causal_query: str | None = None,
@@ -926,6 +940,28 @@ class ObservatoryToolbox:
                 "inspect_community",
                 "Неизвестный question_focus. Допустимо: overview, period_change, "
                 "culture_welcomes, unanswered, top_topics.",
+            )
+        if period:
+            if focus == "period_change" or split_period or exclude_top_speaker:
+                return self._steering_error(
+                    "inspect_community",
+                    "period ограничивает обзор одним периодом. Для сравнения «до и после» "
+                    "уберите period и укажите split_period.",
+                )
+            if focus not in {"overview", "unanswered"}:
+                return self._steering_error(
+                    "inspect_community",
+                    f"question_focus='{focus}' считается только по всему архиву: уберите period. "
+                    "За период доступны overview и unanswered.",
+                )
+            scope = self._period_scope(period)
+            return self._pack_period_dossier(
+                "inspect_community",
+                f"Портрет сообщества ({focus}) за {scope.label}",
+                community_in_period(
+                    scope, focus=focus, person_label=partial(self._person_label, scope)
+                ),
+                causal_query=causal_query,
             )
 
         split_at: str | None = None
@@ -1105,8 +1141,8 @@ class ObservatoryToolbox:
 
         if focus == "culture_welcomes":
             facts.append(
-                f"Первые наблюдаемые приветствия в снимке: {len(welcomes)}; "
-                f"совместные многосторонние обмены: {len(joint)}."
+                f"Показано первых наблюдаемых приветствий: {len(welcomes)}, совместных "
+                f"многосторонних обменов: {len(joint)} (не больше 5 каждого вида)."
             )
             for idx, w in enumerate(welcomes[:4]):
                 card = self._bind_turn_dict(
@@ -1126,7 +1162,7 @@ class ObservatoryToolbox:
                 if card:
                     excerpts.append(card)
         elif focus == "unanswered":
-            facts.append(f"Наблюдаемых вопросов без явного ответа в снимке: {len(unanswered)}.")
+            facts.append(unanswered_questions(self._period_scope(None))[1])
             for idx, u in enumerate(unanswered[:4]):
                 card = self._bind_turn_dict(u, role_tag="unanswered_question", priority=9.0 - idx)
                 if card:
@@ -1237,6 +1273,70 @@ class ObservatoryToolbox:
             },
         )
 
+    def _period_scope(self, period: str | None) -> PeriodScope:
+        bounds = parse_russian_time_expr(
+            period, archive_min=self.window.archive_min, archive_max=self.window.archive_max
+        )
+        ctx = self.portraits._load_snapshot_context(
+            self.corpus.id, self.snapshot, censor_window_hours=24.0, include_discourse=False
+        )
+        return PeriodScope(ctx, bounds)
+
+    def _person_label(self, scope: PeriodScope, participant_id: str) -> str:
+        bound = self.state.bind_participant(
+            corpus_id=self.corpus.id,
+            participant_id=participant_id,
+            display_name=scope.name(participant_id),
+        )
+        return f"{bound.alias} {sanitize_inline_label(bound.display_name, max_chars=40)}"
+
+    def _pack_period_dossier(
+        self,
+        tool_name: str,
+        title: str,
+        dossier: PeriodDossier,
+        *,
+        causal_query: str | None = None,
+    ) -> ToolExecutionResult:
+        excerpts = [
+            card
+            for idx, turn in enumerate(dossier.turns)
+            if (
+                card := self._bind_turn_dict(
+                    {"message_id": turn.message_id, "revision_id": turn.revision_id},
+                    role_tag=turn.role_tag,
+                    is_counterexample=turn.is_counterexample,
+                    priority=9.0 - idx,
+                )
+            )
+        ]
+        next_steps = (
+            [
+                NextStepOption(
+                    f"read_and_check(action='read_context', target='{excerpts[0].alias}')",
+                    "Открыть исходный контекст ±3 реплики",
+                )
+            ]
+            if excerpts
+            else []
+        )
+        skeleton = FactSkeleton(
+            title=title,
+            corpus_id=self.corpus.id,
+            snapshot_id=self.snapshot.id,
+            epistemic_level="L2_MEASUREMENT",
+            causal_status="descriptive",
+            facts=dossier.facts,
+            limitations=dossier.limitations,
+            excerpts=excerpts,
+            verified_summary_rail=dossier.facts[0],
+            total_available_excerpts=len(excerpts),
+            next_steps=next_steps,
+        )
+        if causal_query:
+            self._apply_causal_caution(skeleton, causal_query)
+        return self._pack_and_record(tool_name, skeleton, data=dossier.data)
+
     def _leave_one_out_period_shift(
         self,
         *,
@@ -1280,6 +1380,7 @@ class ObservatoryToolbox:
         compare_by: str = "none",
         include_linked_accounts: bool = False,
         slice_target: str | None = None,
+        period: str | None = None,
     ) -> ToolExecutionResult:
         res = resolve_participant_fuzzy(
             self.session, self.corpus.id, person, session_state=self.state
@@ -1287,6 +1388,31 @@ class ObservatoryToolbox:
         if res.status != "resolved" or res.participant_id is None:
             return self._steering_error(
                 "inspect_person", res.steering_message or f"Участник '{person}' не найден."
+            )
+
+        if period:
+            if (compare_by or "none").strip().lower() != "none":
+                return self._steering_error(
+                    "inspect_person",
+                    "period ограничивает портрет одним периодом и не сочетается с compare_by. "
+                    "Для сравнения периодов укажите compare_by='period' и дату в slice_target.",
+                )
+            accounts = {res.participant_id}
+            if include_linked_accounts:
+                accounts |= active_linked_clusters(self.session, self.corpus.id).get(
+                    res.participant_id, set()
+                )
+            scope = self._period_scope(period)
+            subject = self._person_label(scope, res.participant_id)
+            return self._pack_period_dossier(
+                "inspect_person",
+                f"Портрет за {scope.label}: {subject}",
+                person_in_period(
+                    scope,
+                    accounts,
+                    subject=subject,
+                    person_label=partial(self._person_label, scope),
+                ),
             )
 
         pp = self.portraits.get_participant_portrait(
@@ -1501,6 +1627,7 @@ class ObservatoryToolbox:
         person_a: str,
         person_b: str,
         topic: str | None = None,
+        period: str | None = None,
     ) -> ToolExecutionResult:
         ra = resolve_participant_fuzzy(
             self.session, self.corpus.id, person_a, session_state=self.state
@@ -1525,6 +1652,30 @@ class ObservatoryToolbox:
         if topic:
             tb = self.state.get_thread(topic)
             topic_key = tb.thread_key if tb else topic.strip()
+
+        if period:
+            scope = self._period_scope(period)
+            topic_members: set[str] | None = None
+            if topic_key:
+                if topic_key not in scope.ctx["latest_threads_by_key"]:
+                    return self._steering_error(
+                        "inspect_pair", f"Тема '{topic_key}' не найдена в этом снимке."
+                    )
+                topic_members = scope.ctx["thread_members_by_key"].get(topic_key, set())
+            label_a = self._person_label(scope, ra.participant_id)
+            label_b = self._person_label(scope, rb.participant_id)
+            return self._pack_period_dossier(
+                "inspect_pair",
+                f"Пара за {scope.label}: {label_a} <-> {label_b}",
+                pair_in_period(
+                    scope,
+                    ra.participant_id,
+                    rb.participant_id,
+                    label_a=label_a.split(" ", 1)[0],
+                    label_b=label_b.split(" ", 1)[0],
+                    topic_members=topic_members,
+                ),
+            )
 
         pa = self.atlas.get_pair_atlas(
             self.corpus.id,
