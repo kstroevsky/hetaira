@@ -68,7 +68,7 @@ This document describes Hetaira's read-only, immutable-snapshot-pinned **Adaptiv
 
 ## 4. Running the Zero-Dependency Stdio MCP Server
 
-> **LOCAL_ONLY Stdio Host Boundary:** The MCP server itself is strictly read-only (zero DB writes, zero query logging, zero external HTTP egress) and restricts optional `--local-llm-url` adapters to literal loopback IPs (`127.0.0.1` / `[::1]`, no URL credentials). However, stdio MCP transmits archive excerpts to whichever MCP host attaches to its stdin/stdout pipe—under `LOCAL_ONLY`, operators **must** attach only local-model clients (never cloud-backed LLM hosts).
+> **LOCAL_ONLY Stdio Host Boundary:** The MCP server itself is strictly read-only (zero query logging, zero external HTTP egress). The database enforces this: SQLite connections run with `query_only`, PostgreSQL transactions are `READ ONLY`, and only the separate `--index-embeddings` step writes. The server also ends its transaction after every request and restricts optional `--local-llm-url` adapters to literal loopback IPs (`127.0.0.1` / `[::1]`, no URL credentials). However, stdio MCP transmits archive excerpts to whichever MCP host attaches to its stdin/stdout pipe—under `LOCAL_ONLY`, operators **must** attach only local-model clients (never cloud-backed LLM hosts).
 
 ```bash
 # 7B-14B local model on 8k context (6 flat compound tools, Lean Markdown <= 1.4k tok)
@@ -94,6 +94,13 @@ PYTHONPATH=backend/src backend/.venv/bin/python -m prometheus_observatory.mcp_ob
   --profile zero_llm \
   --ask "Правда ли, что группа стала реже отвечать на вопросы?"
 ```
+
+### Optional Local Embeddings and Reranker
+- Set `PROMETHEUS_LOCAL_EMBEDDING_BASE_URL` (and `PROMETHEUS_LOCAL_RERANKER_BASE_URL`), then run `--index-embeddings` once, or start the reading from «По смыслу» in the web app. Finished batches are kept, so an interrupted run continues where it stopped.
+- One job per snapshot and model can be live. A job that has been silent for five minutes counts as interrupted and no longer blocks a new start.
+- The web search uses the model only once the whole snapshot is read. If the model is down, it compares word forms instead and returns the cause in `fallback_reason`; `engine_mode="dense"` never falls back.
+- Models of the E5 family get their `query: ` and `passage: ` prefixes; other models get plain text.
+- MCP tools never fall back: if a configured model is down, the tool returns an error that names the cause.
 
 ### Exposed MCP Resources & Prompts
 - `hetaira://scope` — pinned corpus, snapshot, manifest hash, UTC bounds, `LOCAL_ONLY`, `read_only: true`
