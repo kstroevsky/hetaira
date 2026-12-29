@@ -49,7 +49,29 @@ This document describes Hetaira's read-only, immutable-snapshot-pinned **Adaptiv
 - **Topics** (`inspect_community(question_focus="top_topics")`, also with `period` and `person`) are words, not meanings. `topics.py` keeps a noun when other people repeat it within the next 10 messages of the same conversation, or in a reply, clearly more often than chance. For a period or a person, a word used there clearly more often than in the whole archive also counts. Only words are kept in memory, not message text. The first topic question of a session reads the whole snapshot: about 10 seconds for 100,000 messages.
 - **Follow-up questions** (`follow_up.py`): `ask_community` remembers the previous question of the session. A client that names an earlier answer in `continues` (`continues="@D3"`) continues that one instead; with protocol `2026-07-28`, which has no session, this is the only way. «А в марте?», «А Борис?» or «А про зал?» repeat it with that part replaced. «Что она писала про бюджет?», «об этом» and «тогда» take the person, topic or period from it. `LIMITS` names everything taken («Из прошлого вопроса: участник «Анна Петрова»»). An unclear pronoun is reported, and a short follow-up to a refused question is refused too.
 
-`backend/tests/test_mcp_observatory_questions.py` lists the covered phrasings with hand-counted answers. Not covered yet: topics of a pair, separating arguments from other talk, and counting by day.
+- **Two months** («в феврале и марте», «Сравни январь и февраль») are one period when they are neighbours. Two separate months are refused with a hint, except in a comparison, which is a table by month.
+- **More or fewer messages** («Чат стал активнее?», «Анна стала писать реже?») is a table by month, not a reply rate. A period in such a question is one side of the comparison, so the other months are shown as well.
+- **A word** is matched from its start: «зал» is not in «урезали». When no word of a search occurs at all, `words_found` is false and `LIMITS` says that the messages shown are only similar in meaning.
+- **Not measured**: time of day, days of the week, mood, numbers of photos and reactions, and rankings of single messages (the longest one, for example). `LIMITS` says so and the closest measure is shown.
+
+Not covered yet: topics of a pair, separating arguments from other talk, and counting by day.
+
+### The question set
+
+`backend/tests/mcp_question_set.py` holds questions as people type them. Each has an answer counted by hand from the invented archive in `mcp_archive.py`, and an expectation is about the answer (people, dates, numbers, messages shown), not about the rule that found it. `SEEN` is used to find and fix problems, and every question in it has to pass. `UNSEEN` was written before the fixes. Do not read its questions while you change the rules: its score is the only sign of how the rules cope with phrasings that nobody planned for. Once a question has been read for a fix, move it to `SEEN`.
+
+The same set scores a local language model, which reads the question and rewords the answer:
+
+```bash
+# The rules alone, a few seconds
+backend/.venv/bin/python scripts/run_mcp_question_set.py
+
+# With a model that already runs on this computer; every 5th question
+backend/.venv/bin/python scripts/run_mcp_question_set.py \
+  --local-llm-url http://127.0.0.1:11434/v1 --local-llm-model qwen3:4b --every 5
+```
+
+The report compares how many answers are right with the rules and with the model, and counts how many rewordings the checks accepted or rejected. The script accepts only a literal loopback address, downloads nothing, and stops at once when the model is not there.
 
 ### A. Community Health, Norms & Period Shifts (`inspect_community`, `ask_community`)
 - *«Правда ли, что за последний год группа стала реже отвечать на вопросы?»* (Kitagawa within-stratum vs composition shift + Manski bounds + continuing cohort)
@@ -57,15 +79,16 @@ This document describes Hetaira's read-only, immutable-snapshot-pinned **Adaptiv
 - *«Как в этом сообществе встречают первые наблюдаемые появления новых участников?»* (`question_focus="culture_welcomes"`)
 - *«Какие вопросы остались без ответа в феврале?»* (`question_focus="unanswered"`, `period`)
 - *«О чём чаще всего говорят?»*, *«Что обсуждали 15 февраля 2025 года?»*, *«О чём пишет Анна?»* (`question_focus="top_topics"`, `period`, `person`)
-- *«Обзор за март»* (`question_focus="overview"`, `period`)
-- *«Сколько сообщений было в феврале?»*, *«Когда чат наиболее активен?»* (`view="monthly_activity"`)
+- *«Обзор за март»*, *«Сводка за февраль»*, *«Что я пропустил с 1 марта?»* (`question_focus="overview"`, `period`)
+- *«Сколько сообщений было в феврале?»*, *«Когда чат наиболее активен?»*, *«Чат затихает?»* (`view="monthly_activity"`)
 - *«Какие неразрешённые реплики могут перевернуть знак сдвига в решающей страте Мански?»* (`triage_ambiguous`)
 
 ### B. Participant Portraits & Within-Person Context Contrasts (`inspect_person`)
 - *«Как Дима обычно участвует в обсуждениях и как часто ему отвечают?»* (bidirectional portrait + group baseline + Manski reply bounds + representative & atypical turns)
 - *«Как Анна общалась в феврале?»* (`period`; counts for the period next to everyone else's)
 - *«Что Анна писала про бюджет?»* (`find_evidence` limited to her messages)
-- *«Кто больше всех пишет?»* (`view="participants_summary"`)
+- *«Кто больше всех пишет?»*, *«Кто пишет реже всех?»*, *«Рейтинг участников»* (`view="participants_summary"`)
+- *«Когда последний раз писала Вера?»*, *«Первое сообщение Веры»* (portrait with the dates of the first and last message)
 - *«Меняется ли стиль Анны в разных периодах / с конкретным собеседником / в вопросах vs утверждениях?»* (`compare_by="period"|"partner"|"topic"|"purpose"`)
 - *«Что меняется, если объединить подтверждённые связанные аккаунты участника?»* (`include_linked_accounts=true`)
 
@@ -81,6 +104,7 @@ This document describes Hetaira's read-only, immutable-snapshot-pinned **Adaptiv
 - *«Редактировалась ли эта реплика после исторического снимка S1?»* (`read_context` pinned to S1 revision without forward fallback)
 
 ### E. Explicitly Gated / Blocked Requests (Honest Refusal + Descriptive Alternatives)
+- *«Кто в чате токсик?»*, *«Кто врёт?»*, *«Поставь диагноз Борису»*, *«Кто самый умный?»* → Blocked (`DEFER-COMPOSITE`): messages do not show a person's character, honesty or health. The same words about a topic («Кто писал про депрессию?») are searched as usual.
 - *«Кто самый влиятельный / токсичный участник чата?»* → Blocked (`DEFER-COMPOSITE`), offers descriptive reply-share, pair-atlas, and source-reading alternatives.
 - *«Докажи, что именно вызвало спад активности.»* → Flagged (`DEFER-CAUSAL`), restricts output strictly to L1/L2 observational comparisons and Manski bounds.
 

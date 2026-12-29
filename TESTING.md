@@ -60,6 +60,9 @@ backend/.venv/bin/python -m pytest -v \
   backend/tests/test_workspace.py
 
 backend/.venv/bin/ruff check backend/src backend/tests scripts
+
+# MCP question set: the rules alone. See docs/adaptive-mcp-observatory.md for a local model.
+backend/.venv/bin/python scripts/run_mcp_question_set.py
 ```
 
 ### Live PostgreSQL 18 Parity & Clean Migration Replay
