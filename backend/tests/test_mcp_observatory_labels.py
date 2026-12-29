@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from mcp_archive import ARCHIVE, import_archive, toolbox_for
+from mcp_archive import ARCHIVE, EVERY_CALL, import_archive, toolbox_for
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.database import create_read_only_engine
@@ -18,26 +18,6 @@ from prometheus_observatory.mcp_observatory.tool_schemas import all_tool_definit
 from prometheus_observatory.read_cache import flush_pending_l2_writes
 
 VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
-# Every tool with each kind of question that it can be asked. @M1 and @H1 come from the first call.
-CALLS: list[tuple[str, dict[str, Any]]] = [
-    ("find_evidence", {"query": "бюджет"}),
-    ("find_evidence", {"query": "расписание", "mode": "semantic"}),
-    ("ask_community", {"question": "О чём говорили в феврале?"}),
-    ("read_alias", {"alias": "@M1"}),
-    ("inspect_community", {"question_focus": "period_change", "exclude_top_speaker": True}),
-    ("inspect_community", {"question_focus": "top_topics"}),
-    ("inspect_person", {"person": "Анна", "compare_by": "period"}),
-    ("inspect_pair", {"person_a": "Анна", "person_b": "Борис"}),
-    ("trace_idea_or_term", {"query_or_thread": "бюджет"}),
-    ("read_and_check", {"action": "read_context", "target": "@M1"}),
-    ("read_and_check", {"action": "switch_unit", "target": "@H1"}),
-    ("read_and_check", {"action": "triage_ambiguous", "target": "@H1"}),
-    ("read_and_check", {"action": "check_claim", "target": "Анна написала 3 сообщения."}),
-    ("combine_handles", {"operation": "union", "left_handle": "@H1", "right_handle": "@H1"}),
-    ("query_observatory_views", {"view": "reply_pairs"}),
-    ("query_observatory_views", {"view": "threads_catalog"}),
-    ("query_observatory_views", {"view": "unresolved_audit"}),
-]
 
 
 @pytest.fixture
@@ -75,12 +55,12 @@ def test_no_tool_writes_to_the_database(archive: tuple[Session, str], tmp_path: 
     with Session(create_read_only_engine(f"sqlite:///{database}")) as read_only:
         toolbox = toolbox_for(read_only, corpus_id)
         ObservatoryMCPServer(toolbox)
-        for name, arguments in CALLS:
+        for name, arguments in EVERY_CALL:
             result = toolbox.call_tool(name, arguments, strict_profile=False)
             assert not result.is_error, (name, result.text)
         assert flush_pending_l2_writes()
 
-    assert {name for name, _arguments in CALLS} == set(all_tool_definitions())
+    assert {name for name, _arguments in EVERY_CALL} == set(all_tool_definitions())
     assert _contents(database) == before
 
 

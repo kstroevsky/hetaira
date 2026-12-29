@@ -15,12 +15,14 @@ import json
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from prometheus_observatory.atlas import AtlasService
 from prometheus_observatory.database import Base, create_configured_engine
 from prometheus_observatory.importers.service import ImportService
 from prometheus_observatory.mcp_observatory import ModelProfile, ObservatoryToolbox
-from prometheus_observatory.models import Corpus
+from prometheus_observatory.models import Corpus, CorpusSnapshot, Message
 from prometheus_observatory.object_store import ContentAddressedStore
 
 ANNA, BORIS, VERA = "Анна Петрова", "Борис Ильин", "Вера Соколова"
@@ -42,6 +44,62 @@ ARCHIVE: tuple[tuple[int, str, str | None, int | None, str], ...] = (
     (13, "2025-03-06T10:00", BORIS, None, "Зал проветрили, всё готово."),
     (14, "2025-03-10T10:00", None, None, "Оставили пакет у входа."),
     (15, "2025-03-20T10:00", VERA, None, "Спасибо всем за сезон."),
+)
+
+
+# Every tool with each kind of question that it answers in its own way. The first two calls give
+# the names @M1 and @H1 that later calls use, and the third gives the answer @D3.
+EVERY_CALL: tuple[tuple[str, dict[str, Any]], ...] = (
+    ("find_evidence", {"query": "бюджет", "mode": "exact"}),
+    ("find_evidence", {"query": "расписание", "period": "2025-02"}),
+    ("ask_community", {"question": "Как Анна общалась в феврале 2025?"}),
+    ("ask_community", {"question": "Кто больше всех пишет?"}),
+    ("ask_community", {"question": "Кто самый токсичный участник чата?"}),
+    ("read_alias", {"alias": "@M1"}),
+    ("read_alias", {"alias": "@H1"}),
+    ("inspect_community", {}),
+    ("inspect_community", {"period": "2025-02"}),
+    ("inspect_community", {"period": "2020-02"}),
+    ("inspect_community", {"question_focus": "culture_welcomes"}),
+    ("inspect_community", {"question_focus": "unanswered"}),
+    ("inspect_community", {"question_focus": "unanswered", "period": "2025-02"}),
+    (
+        "inspect_community",
+        {
+            "question_focus": "period_change",
+            "split_period": "2025-02-01",
+            "exclude_top_speaker": True,
+        },
+    ),
+    ("inspect_community", {"question_focus": "top_topics"}),
+    ("inspect_community", {"question_focus": "top_topics", "person": "Анна"}),
+    ("inspect_person", {"person": "Анна"}),
+    ("inspect_person", {"person": "Анна", "period": "2025-02"}),
+    ("inspect_person", {"person": "Анна", "period": "2020-02"}),
+    ("inspect_person", {"person": "Анна", "compare_by": "period"}),
+    ("inspect_person", {"person": "Анна", "compare_by": "partner", "slice_target": "Борис"}),
+    ("inspect_pair", {"person_a": "Анна", "person_b": "Борис"}),
+    ("inspect_pair", {"person_a": "Анна", "person_b": "Борис", "period": "2025-02"}),
+    ("trace_idea_or_term", {"query_or_thread": "бюджет"}),
+    ("trace_idea_or_term", {"query_or_thread": "жираф"}),
+    ("trace_idea_or_term", {"query_or_thread": "расписание"}),
+    ("trace_idea_or_term", {"query_or_thread": "Кто самый токсичный участник чата?"}),
+    ("find_evidence", {"query": "Кто самый токсичный участник чата?"}),
+    ("read_and_check", {"action": "read_context", "target": "@M1"}),
+    ("read_and_check", {"action": "switch_unit", "target": "@H1"}),
+    ("read_and_check", {"action": "triage_ambiguous", "target": "@H1"}),
+    (
+        "read_and_check",
+        {"action": "check_claim", "target": "Анна написала 77 сообщений.", "extra": "@D3"},
+    ),
+    ("combine_handles", {"operation": "list"}),
+    ("combine_handles", {"operation": "union", "left_handle": "@H1", "right_handle": "@H2"}),
+    ("query_observatory_views", {"view": "participants_summary"}),
+    ("query_observatory_views", {"view": "monthly_activity"}),
+    ("query_observatory_views", {"view": "reply_pairs"}),
+    ("query_observatory_views", {"view": "threads_catalog"}),
+    ("query_observatory_views", {"view": "threads_catalog", "period": "2025-02"}),
+    ("query_observatory_views", {"view": "unresolved_audit"}),
 )
 
 
@@ -78,6 +136,21 @@ def import_archive(
         corpus, stored, "archive.json", "application/json", "telegram"
     )
     return session, corpus.id
+
+
+def save_thread(session: Session, corpus_id: str) -> None:
+    """Save messages 4, 5 and 6 as a continuing thread, as a user does in the app."""
+    members = session.scalars(
+        select(Message.id).where(Message.external_id.in_(["4", "5", "6"])).order_by(Message.sent_at)
+    ).all()
+    snapshot_id = session.scalars(select(CorpusSnapshot.id)).one()
+    AtlasService(session).create_thread(
+        corpus_id,
+        snapshot_id=snapshot_id,
+        thread_key="schedule",
+        title="Расписание тренировок",
+        memberships=[{"message_id": message_id} for message_id in members],
+    )
 
 
 def toolbox_for(session: Session, corpus_id: str) -> ObservatoryToolbox:

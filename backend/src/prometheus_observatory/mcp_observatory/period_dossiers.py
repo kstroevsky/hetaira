@@ -17,6 +17,7 @@ from typing import Any
 
 from ..portraits import SUBSTANTIVE_MIN_CHARS
 from .grounding import TemporalBounds, as_utc
+from .structured_results import period, person, reply_rate, share
 from .tool_schemas import pct
 from .topics import TopicIndex, summarise_topics
 
@@ -42,6 +43,7 @@ class PeriodDossier:
     turns: list[TurnPick] = field(default_factory=list)
     limitations: list[str] = field(default_factory=list)
     data: dict[str, Any] = field(default_factory=dict)
+    numbers: dict[str, Any] = field(default_factory=dict)
     next_steps: list[tuple[str, str]] = field(default_factory=list)
     untrusted: set[str] = field(default_factory=set)
 
@@ -55,6 +57,13 @@ class ReplyOutcomes:
     @property
     def total(self) -> int:
         return self.answered + self.unanswered + self.unknown
+
+    def rate(self) -> dict[str, float | None]:
+        if self.total == 0:
+            return reply_rate(None, None)
+        return reply_rate(
+            self.answered / self.total, (self.answered + self.unknown) / self.total
+        )
 
     def describe(self) -> str:
         if self.total == 0:
@@ -74,6 +83,7 @@ class PeriodScope:
     def __init__(self, ctx: dict[str, Any], bounds: TemporalBounds) -> None:
         self.ctx = ctx
         self.label = bounds.label
+        self.period = period(bounds.label, bounds.date_from, bounds.date_to_exclusive)
         self.messages: dict[str, tuple[Any, Any, Any]] = {
             mid: row for mid, row in ctx["msg_map"].items() if row[0].message_type != "service"
         }
@@ -154,8 +164,8 @@ def _within(sent_at: datetime, bounds: TemporalBounds) -> bool:
     return bounds.date_to_exclusive is None or moment < bounds.date_to_exclusive
 
 
-def unanswered_questions(scope: PeriodScope) -> tuple[list[str], str]:
-    """Unanswered questions, longest first, and one sentence that counts them."""
+def unanswered_questions(scope: PeriodScope) -> tuple[list[str], str, dict[str, int]]:
+    """Unanswered questions, longest first, and their counts as one sentence and as numbers."""
     questions = [
         mid
         for mid in scope.ids
@@ -169,7 +179,18 @@ def unanswered_questions(scope: PeriodScope) -> tuple[list[str], str]:
     text = f"Вопросов без явного ответа: {len(unanswered)} из {len(questions)}"
     if unknown:
         text += f"; исход неизвестен: {unknown}"
-    return unanswered, text + "."
+    numbers = {
+        "questions": len(questions),
+        "unanswered_questions": len(unanswered),
+        "questions_with_unknown_outcome": unknown,
+    }
+    return unanswered, text + ".", numbers
+
+
+def _person(
+    scope: PeriodScope, person_label: Callable[[str], str], participant_id: str
+) -> dict[str, str]:
+    return person(person_label(participant_id).split(" ", 1)[0], scope.name(participant_id))
 
 
 def community_in_period(
@@ -179,10 +200,11 @@ def community_in_period(
         return PeriodDossier(
             facts=[f"За {scope.label} сообщений нет; {scope.archive_range()}."],
             data={"messages": 0},
+            numbers={**scope.period, "messages": 0},
         )
     resolved = [mid for mid in scope.ids if scope.sender(mid) is not None]
     by_person = Counter(scope.sender(mid) for mid in resolved)
-    unanswered, unanswered_text = unanswered_questions(scope)
+    unanswered, unanswered_text, question_numbers = unanswered_questions(scope)
     headline = (
         f"За {scope.label}: {len(scope.ids)} сообщ. из {len(scope.archive_ids)} в архиве, "
         f"участников: {len(by_person)}, ответов другим: {len(scope.replies_sent())}."
@@ -195,6 +217,15 @@ def community_in_period(
         facts=[headline, unanswered_text],
         limitations=[unresolved_note, REPLY_TIMING_NOTE],
         data={"messages": len(scope.ids), "unanswered": len(unanswered)},
+        numbers={
+            **scope.period,
+            "messages": len(scope.ids),
+            "archive_messages": len(scope.archive_ids),
+            "participants": len(by_person),
+            "replies": len(scope.replies_sent()),
+            "unresolved_sender_messages": len(scope.ids) - len(resolved),
+            **question_numbers,
+        },
     )
     if focus == "unanswered":
         dossier.turns = [
@@ -202,13 +233,18 @@ def community_in_period(
         ]
         return dossier
 
-    dossier.facts.append(f"Среди сообщений участников {scope.outcomes(resolved).describe()}.")
-    ranked = sorted(by_person.items(), key=lambda item: (-item[1], str(item[0])))
+    outcomes = scope.outcomes(resolved)
+    dossier.facts.append(f"Среди сообщений участников {outcomes.describe()}.")
+    dossier.numbers["reply_rate"] = outcomes.rate()
+    ranked = sorted(by_person.items(), key=lambda item: (-item[1], str(item[0])))[:_TOP_PEOPLE]
     dossier.facts.append(
         "Самые активные: "
-        + "; ".join(f"{person_label(str(pid))}: {count}" for pid, count in ranked[:_TOP_PEOPLE])
+        + "; ".join(f"{person_label(str(pid))}: {count}" for pid, count in ranked)
         + "."
     )
+    dossier.numbers["most_active"] = [
+        {**_person(scope, person_label, str(pid)), "messages": count} for pid, count in ranked
+    ]
     discussed = scope.most_discussed(scope.ids, _MAX_EXCERPTS - 1)
     dossier.turns = [
         scope.pick(mid, "most_replied" if scope.replies_from_others(mid) else "longest")
@@ -241,6 +277,7 @@ def topics_in_period(
         return PeriodDossier(
             facts=[f"За {scope.label}{whose} сообщений нет; {scope.archive_range()}."],
             data={"topics": []},
+            numbers={**scope.period, "messages": 0, "topics": []},
         )
     size = (
         f"Весь архив{whose}: {len(ids)} сообщ."
@@ -248,7 +285,24 @@ def topics_in_period(
         else f"За {scope.label}{whose}: {len(ids)} сообщ. из {len(archive_ids)} в архиве."
     )
     topics = summarise_topics(index, ids, one_person=person_id is not None)
-    dossier = PeriodDossier(facts=[size], data={"topics": [t.word for t in topics]})
+    dossier = PeriodDossier(
+        facts=[size],
+        data={"topics": [t.word for t in topics]},
+        numbers={
+            **scope.period,
+            "messages": len(ids),
+            "archive_messages": len(archive_ids),
+            "topics": [
+                {
+                    "word": t.word,
+                    "related": list(t.related),
+                    "messages": t.messages,
+                    **({} if person_id is not None else {"people": t.people}),
+                }
+                for t in topics
+            ],
+        },
+    )
     if not topics:
         dossier.facts.append(
             "Повторяющихся тем нет: ни одно слово не выделяется. Показаны отдельные сообщения."
@@ -284,11 +338,18 @@ def person_in_period(
     scope: PeriodScope,
     account_ids: set[str],
     *,
-    subject: str,
+    participant_id: str,
     person_label: Callable[[str], str],
 ) -> PeriodDossier:
+    subject = person_label(participant_id)
     archive_total = sum(1 for mid in scope.archive_ids if scope.sender(mid) in account_ids)
     own = [mid for mid in scope.ids if scope.sender(mid) in account_ids]
+    numbers: dict[str, Any] = {
+        "person": _person(scope, person_label, participant_id),
+        **scope.period,
+        "messages": len(own),
+        "archive_messages": archive_total,
+    }
     if not own:
         return PeriodDossier(
             facts=[
@@ -296,13 +357,14 @@ def person_in_period(
                 f"{scope.archive_range()}."
             ],
             data={"messages": 0},
+            numbers=numbers,
         )
     others = [mid for mid in scope.ids if scope.sender(mid) not in account_ids | {None}]
 
-    def share(ids: list[str], predicate: Callable[[Any], bool]) -> str:
+    def part(ids: list[str], predicate: Callable[[Any], bool]) -> float | None:
         if not ids:
-            return pct(None)
-        return pct(sum(1 for mid in ids if predicate(scope.messages[mid][1])) / len(ids))
+            return None
+        return sum(1 for mid in ids if predicate(scope.messages[mid][1])) / len(ids)
 
     def is_question(rev: Any) -> bool:
         return bool(rev.is_question)
@@ -311,14 +373,29 @@ def person_in_period(
         return bool(rev.char_count >= SUBSTANTIVE_MIN_CHARS)
 
     length = median(scope.messages[mid][1].char_count for mid in own)
+    questions, others_questions = part(own, is_question), part(others, is_question)
+    substantive, others_substantive = part(own, is_substantive), part(others, is_substantive)
+    outcomes, others_outcomes = scope.outcomes(own), scope.outcomes(others)
     facts = [
         f"За {scope.label} {subject}: {len(own)} сообщ. из {archive_total} в архиве "
-        f"(вопросов {share(own, is_question)}, у других за тот же период "
-        f"{share(others, is_question)}; содержательных {share(own, is_substantive)}, у других "
-        f"{share(others, is_substantive)}; медиана длины {length:g} симв.).",
-        f"На сообщения участника за период {scope.outcomes(own).describe()}; "
-        f"у других {scope.outcomes(others).describe()}.",
+        f"(вопросов {pct(questions)}, у других за тот же период "
+        f"{pct(others_questions)}; содержательных {pct(substantive)}, у других "
+        f"{pct(others_substantive)}; медиана длины {length:g} симв.).",
+        f"На сообщения участника за период {outcomes.describe()}; "
+        f"у других {others_outcomes.describe()}.",
     ]
+    numbers |= {
+        "question_share": share(questions),
+        "substantive_share": share(substantive),
+        "median_length": length,
+        "reply_rate": outcomes.rate(),
+        "messages_with_unknown_outcome": outcomes.unknown,
+        "others": {
+            "question_share": share(others_questions),
+            "substantive_share": share(others_substantive),
+            "reply_rate": others_outcomes.rate(),
+        },
+    }
     sent: Counter[str] = Counter()
     received: Counter[str] = Counter()
     for src, tgt in scope.replies_sent():
@@ -328,6 +405,10 @@ def person_in_period(
         elif target in account_ids and source not in account_ids:
             received[source] += 1
     partners = sorted(sent.keys() | received.keys(), key=lambda p: (-(sent[p] + received[p]), p))
+    numbers["partners"] = [
+        {**_person(scope, person_label, pid), "sent": sent[pid], "received": received[pid]}
+        for pid in partners[:_TOP_PEOPLE]
+    ]
     if partners:
         facts.append(
             "Ответы за период: "
@@ -349,6 +430,7 @@ def person_in_period(
         turns=turns[:_MAX_EXCERPTS],
         limitations=[REPLY_TIMING_NOTE],
         data={"messages": len(own)},
+        numbers=numbers,
     )
 
 
@@ -357,11 +439,11 @@ def pair_in_period(
     person_a: str,
     person_b: str,
     *,
-    label_a: str,
-    label_b: str,
+    person_label: Callable[[str], str],
     topic_members: set[str] | None = None,
 ) -> PeriodDossier:
-    """``label_*`` are the short aliases that the facts use for each direction."""
+    a, b = _person(scope, person_label, person_a), _person(scope, person_label, person_b)
+    label_a, label_b = a["alias"], b["alias"]
     replies = scope.replies_sent()
 
     def directed(source: str, target: str) -> list[str]:
@@ -394,4 +476,15 @@ def pair_in_period(
             "эпизоды считаются только по всему архиву, без period."
         ],
         data={"a_to_b": len(a_to_b), "b_to_a": len(b_to_a)},
+        numbers={
+            "person_a": a,
+            "person_b": b,
+            **scope.period,
+            "a_to_b": len(a_to_b),
+            "b_to_a": len(b_to_a),
+            "a_messages": messages[person_a],
+            "b_messages": messages[person_b],
+            "a_replies": sent[person_a],
+            "b_replies": sent[person_b],
+        },
     )

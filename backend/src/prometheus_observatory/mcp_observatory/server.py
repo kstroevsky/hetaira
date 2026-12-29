@@ -30,8 +30,10 @@ from .protocol import (
     agree_on_session_version,
     as_sessionless_result,
     is_sessionless,
+    knows_structured_results,
     tool_for_version,
 )
+from .structured_results import structured_result
 from .tools import ObservatoryToolbox
 
 MCP_SERVER_NAME = "hetaira-adaptive-mcp-observatory"
@@ -305,7 +307,7 @@ class ObservatoryMCPServer:
             tools = self.toolbox.list_tool_definitions()
             return {"tools": [tool_for_version(tool, version) for tool in tools]}
         if method == "tools/call":
-            return self._call_tool(params, sessionless=sessionless)
+            return self._call_tool(params, version)
         if method == "resources/list":
             return {"resources": self._resources_list()}
         if method == "resources/read":
@@ -328,7 +330,8 @@ class ObservatoryMCPServer:
                 raise ProtocolError(INVALID_PARAMS, str(error)) from error
         raise ProtocolError(METHOD_NOT_FOUND, f"Method not found: {method}")
 
-    def _call_tool(self, params: dict[str, Any], *, sessionless: bool) -> dict[str, Any]:
+    def _call_tool(self, params: dict[str, Any], version: str) -> dict[str, Any]:
+        sessionless = version in SESSIONLESS_VERSIONS
         name, arguments = params.get("name"), params.get("arguments")
         if not isinstance(name, str):
             raise ProtocolError(INVALID_PARAMS, "Invalid params: 'name' string required")
@@ -343,7 +346,10 @@ class ObservatoryMCPServer:
                     f"Available: {', '.join(offered) or 'none'}",
                 )
         res = self.toolbox.call_tool(name, arguments or {}, session_memory=not sessionless)
-        return {"content": [{"type": "text", "text": res.text}], "isError": res.is_error}
+        result = {"content": [{"type": "text", "text": res.text}], "isError": res.is_error}
+        if knows_structured_results(version) and not res.is_error and res.packed is not None:
+            result["structuredContent"] = structured_result(res.packed)
+        return result
 
     def _safe_write_json(self, out_stream: TextIO, payload: dict[str, Any]) -> None:
         encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False)

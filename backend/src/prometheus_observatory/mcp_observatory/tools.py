@@ -75,6 +75,9 @@ from .routed_retrieval import (
     RoutedRetrievalEngine,
 )
 from .session_state import ObservatorySessionState
+from .structured_results import change, points, reply_rate, sample, share
+from .structured_results import period as period_numbers
+from .structured_results import person as person_ref
 from .tool_schemas import (
     TOOL_RETURN_SHAPES as _TOOL_RETURN_SHAPES,
 )
@@ -479,6 +482,7 @@ class ObservatoryToolbox:
         data: dict[str, Any] | None = None,
         record_as_last_skeleton: bool = True,
     ) -> ToolExecutionResult:
+        skeleton.answered_by = tool_name
         skeleton.next_steps = self._adapt_next_steps_for_profile(skeleton.next_steps)
         self._populate_trusted_numeric_values(skeleton)
         if record_as_last_skeleton:
@@ -729,6 +733,7 @@ class ObservatoryToolbox:
                 NextStepOption("inspect_community(question_focus='overview')", alt)
                 for alt in gate.descriptive_alternatives[:3]
             ],
+            structured_payload={"blocked_by_policy": gate.policy_code},
         )
         return self._pack_and_record(
             tool_name,
@@ -862,8 +867,18 @@ class ObservatoryToolbox:
             f"Период: {tb.label} ({tb.anchor_note}){person_note}.",
             f"Временные деревья эпизодов: {forest_summary}.",
         ]
+        numbers: dict[str, Any] = {
+            "total_candidates": result.total_candidates,
+            "returned": len(result.hits),
+            **period_numbers(tb.label, tb.date_from, tb.date_to_exclusive),
+        }
         if handle_id:
             units = self.state.unit_counts(handle_id)
+            numbers |= {
+                name: count
+                for name, count in sample(units).items()
+                if name in {"episodes", "participants", "unresolved_sender_messages"}
+            }
             facts.append(
                 f"Единицы выборки {handle_id}: {units['message_count']} реплик, "
                 f"{units['distinct_episodes']} эпизодов, "
@@ -926,6 +941,7 @@ class ObservatoryToolbox:
             handle_id=handle_id,
             total_available_excerpts=result.total_candidates,
             next_steps=next_steps,
+            structured_payload=numbers,
         )
         self._apply_causal_caution(skeleton, query)
         return self._pack_and_record(
@@ -1013,6 +1029,14 @@ class ObservatoryToolbox:
         att = gp["attention_and_roles"]
         cult = gp["cultural_and_social_entries"]
 
+        numbers: dict[str, Any] = {
+            "messages": ov["total_messages"],
+            "participants": ov["resolved_participants_count"],
+            "replies": ov["explicit_replies_in_snapshot"],
+            "questions": ov["question_messages_count"],
+            "unresolved_sender_messages": ov["unresolved_sender_messages"],
+        }
+        most_active: list[dict[str, Any]] = []
         top_part_aliases: list[str] = []
         top_speaker_id: str | None = None
         top_speaker_name: str | None = None
@@ -1027,6 +1051,7 @@ class ObservatoryToolbox:
                 top_speaker_name = prow["display_name"]
             msg_cnt = prow.get("messages_sent", prow.get("messages_count", 0))
             safe_dn = sanitize_inline_label(pb.display_name, max_chars=40)
+            most_active.append({**person_ref(pb.alias, pb.display_name), "messages": msg_cnt})
             top_part_aliases.append(
                 f"{pb.alias} {safe_dn}: {msg_cnt} репл. "
                 f"(ответов получено {_pct(prow.get('incoming_reply_rate_confirmed'))})"
@@ -1065,10 +1090,17 @@ class ObservatoryToolbox:
                 f"{_pct(res.get('pooled_before'))} -> {_pct(res.get('pooled_after'))} "
                 f"({_pp(res.get('total_change_pp'))})."
             )
+            shift: dict[str, Any] = {
+                "split_at": pc["split_at"],
+                **change(res),
+                "direction_ambiguous": direction_ambiguous,
+            }
+            numbers["reply_rate_change"] = shift
             if kit.get("status") == "available":
                 # Exact keys emitted by investigations.compute_comparison_result (F1 fix!)
                 within_pp = kit.get("within_context_change_pp")
                 comp_pp = kit.get("composition_change_pp")
+                shift |= {"within_context_pp": points(within_pp), "composition_pp": points(comp_pp)}
                 facts.append(
                     f"Разложение Китагавы (общая опора): внутри страт "
                     f"{_pp(within_pp)}, сдвиг состава {_pp(comp_pp)}"
@@ -1082,6 +1114,10 @@ class ObservatoryToolbox:
             cont = pc.get("continuing_participants") or {}
             if cont.get("available") and cont.get("result"):
                 cr = cont["result"]
+                shift["continuing_participants"] = {
+                    "participants": pc["continuing_participants_count"],
+                    **change(cr),
+                }
                 facts.append(
                     f"Постоянная когорта ({pc['continuing_participants_count']} участников в обоих "
                     f"периодах): {_pct(cr.get('pooled_before'))} -> {_pct(cr.get('pooled_after'))} "
@@ -1148,6 +1184,10 @@ class ObservatoryToolbox:
             if loo_payload is not None:
                 loo_bounds = loo_payload.get("missingness_bounds") or {}
                 safe_top = sanitize_inline_label(top_speaker_name or "", max_chars=40)
+                numbers["reply_rate_change"]["without_most_active"] = {
+                    "person": {key: most_active[0][key] for key in ("alias", "name")},
+                    **change(loo_payload),
+                }
                 facts.append(
                     f"Проверка устойчивости без самого активного участника ({safe_top}): "
                     f"{_pct(loo_payload.get('pooled_before'))} -> "
@@ -1158,6 +1198,7 @@ class ObservatoryToolbox:
                 )
 
         if focus == "overview" and top_part_aliases:
+            numbers["most_active"] = most_active[:4]
             facts.append(
                 "Топ разрешённых участников по активности: "
                 + "; ".join(top_part_aliases[:4])
@@ -1192,7 +1233,9 @@ class ObservatoryToolbox:
                 if card:
                     excerpts.append(card)
         elif focus == "unanswered":
-            facts.append(unanswered_questions(self._period_scope(None))[1])
+            _ids, counted, question_numbers = unanswered_questions(self._period_scope(None))
+            facts.append(counted)
+            numbers |= question_numbers
             for idx, u in enumerate(unanswered[:4]):
                 card = self._bind_turn_dict(u, role_tag="unanswered_question", priority=9.0 - idx)
                 if card:
@@ -1263,6 +1306,7 @@ class ObservatoryToolbox:
             limitations=limitations,
             excerpts=excerpts,
             verified_summary_rail=" ".join(summary_rail_parts) or facts[0],
+            structured_payload=numbers,
             handle_id=decisive_handle_id,
             total_available_excerpts=len(excerpts),
             next_steps=next_steps,
@@ -1404,6 +1448,7 @@ class ObservatoryToolbox:
             verified_summary_rail=dossier.facts[0],
             total_available_excerpts=len(excerpts),
             next_steps=next_steps,
+            structured_payload=dossier.numbers,
         )
         if causal_query:
             self._apply_causal_caution(skeleton, causal_query)
@@ -1482,7 +1527,7 @@ class ObservatoryToolbox:
                 person_in_period(
                     scope,
                     accounts,
-                    subject=subject,
+                    participant_id=res.participant_id,
                     person_label=partial(self._person_label, scope),
                 ),
             )
@@ -1497,6 +1542,24 @@ class ObservatoryToolbox:
         inc = pp["incoming_reception"]
         base = out["group_baseline"]
         safe_dn = sanitize_inline_label(res.display_name or "", max_chars=48)
+        numbers: dict[str, Any] = {
+            "person": person_ref(res.alias or "", res.display_name or ""),
+            "messages": out["messages_sent"],
+            "question_share": share(out.get("question_rate")),
+            "substantive_share": share(out.get("substantive_rate")),
+            "median_length": out.get("median_message_chars"),
+            "reply_rate": reply_rate(
+                inc.get("incoming_reply_rate_confirmed"), inc.get("incoming_reply_rate_upper_bound")
+            ),
+            "messages_with_unknown_outcome": inc["unresolved_outcome_messages"],
+            "replies_received": inc["explicit_replies_received"],
+            "people_replying": inc["distinct_partners_replying"],
+            "others": {
+                "question_share": share(base.get("question_rate")),
+                "substantive_share": share(base.get("substantive_rate")),
+            },
+            "partners": [],
+        }
 
         facts: list[str] = [
             (
@@ -1531,6 +1594,13 @@ class ObservatoryToolbox:
                     f"{pb.alias} {sanitize_inline_label(pb.display_name, max_chars=36)} "
                     f"(отправил {tp.get('sent_to_partner', 0)}, "
                     f"получил {tp.get('received_from_partner', 0)})"
+                )
+                numbers["partners"].append(
+                    {
+                        **person_ref(pb.alias, pb.display_name),
+                        "sent": tp.get("sent_to_partner", 0),
+                        "received": tp.get("received_from_partner", 0),
+                    }
                 )
             facts.append("Основные собеседники: " + "; ".join(partner_parts) + ".")
 
@@ -1612,6 +1682,18 @@ class ObservatoryToolbox:
                 return self._steering_error("inspect_person", str(exc))
             sa = sc["slice_a"]
             sb = sc["slice_b"]
+            comparison: dict[str, Any] = {
+                "by": dim,
+                **{
+                    name: {
+                        "label": sanitize_inline_label(part["label"], max_chars=80),
+                        "messages": part["eligible_messages"],
+                        "reply_rate": share(part.get("reply_rate_confirmed")),
+                    }
+                    for name, part in (("a", sa), ("b", sb))
+                },
+            }
+            numbers["comparison"] = comparison
             facts.append(
                 f"Внутриличностное сравнение ({dim}): «{sa['label']}» "
                 f"({sa['eligible_messages']} репл., ответы {_pct(sa.get('reply_rate_confirmed'))}) "
@@ -1625,6 +1707,12 @@ class ObservatoryToolbox:
                 tot_pp = _to_float(comp.get("total_change_pp"))
                 if tot_pp is not None:
                     observed_change_sign = -1 if tot_pp < 0 else (1 if tot_pp > 0 else 0)
+                comparison |= {
+                    "change_pp": points(tot_pp),
+                    "lower_pp": points(bounds.get("diff_lower_pp")),
+                    "upper_pp": points(bounds.get("diff_upper_pp")),
+                    "direction_ambiguous": direction_ambiguous,
+                }
                 facts.append(
                     f"Сдвиг между срезами: {_pp(comp.get('total_change_pp'))}; "
                     f"границы Мански [{_pp(bounds.get('diff_lower_pp'))}, "
@@ -1678,6 +1766,7 @@ class ObservatoryToolbox:
             ],
             excerpts=excerpts,
             verified_summary_rail=facts[0],
+            structured_payload=numbers,
             total_available_excerpts=len(excerpts),
             next_steps=next_steps,
             direction_ambiguous=direction_ambiguous,
@@ -1743,8 +1832,7 @@ class ObservatoryToolbox:
                     scope,
                     ra.participant_id,
                     rb.participant_id,
-                    label_a=label_a.split(" ", 1)[0],
-                    label_b=label_b.split(" ", 1)[0],
+                    person_label=partial(self._person_label, scope),
                     topic_members=topic_members,
                 ),
             )
@@ -1798,6 +1886,23 @@ class ObservatoryToolbox:
 
         # Bind BOTH alignment episodes (speaker_id/message_id) AND engagement episodes
         # (anchor_message_id/anchor_revision_id) through authoritative DB lookup (F2 fix!).
+        # The atlas keeps a pair in one fixed order; the data follows the order of the question.
+        sides = [
+            (
+                person_ref(pa_bind.alias, pa_bind.display_name),
+                de["a_to_b_replies"],
+                share(bl.get("a_share_directed_to_b")),
+            ),
+            (
+                person_ref(pb_bind.alias, pb_bind.display_name),
+                de["b_to_a_replies"],
+                share(bl.get("b_share_directed_to_a")),
+            ),
+        ]
+        if pa["participant_a"]["id"] != ra.participant_id:
+            sides.reverse()
+        (side_a, a_to_b, a_share), (side_b, b_to_a, b_share) = sides
+
         excerpts: list[ExcerptCard] = []
         seen_aliases: set[str] = set()
         for idx, ep in enumerate((al.get("agreeing_episodes") or [])[:2]):
@@ -1854,6 +1959,20 @@ class ObservatoryToolbox:
             ],
             excerpts=excerpts,
             verified_summary_rail=facts[0],
+            structured_payload={
+                "person_a": side_a,
+                "person_b": side_b,
+                "a_to_b": a_to_b,
+                "b_to_a": b_to_a,
+                "a_share_to_b": a_share,
+                "b_share_to_a": b_share,
+                "sustained_exchanges": de["sustained_exchange_count"],
+                "agreement_status": al["status"],
+                "agreeing": al["agreeing_count"],
+                "disagreeing": al["disagreeing_count"],
+                "uncertain": al["uncertain_or_repair_count"],
+                "three_way_episodes": len(triads),
+            },
             total_available_excerpts=len(excerpts),
             next_steps=next_steps,
         )
@@ -1883,6 +2002,7 @@ class ObservatoryToolbox:
             return blocked
 
         facts: list[str] = []
+        numbers: dict[str, Any] = {}
         excerpts: list[ExcerptCard] = []
         bound_aliases: list[str] = []
 
@@ -1911,6 +2031,12 @@ class ObservatoryToolbox:
             )
             turns = matched_thread.get("turns") or []
             branches = matched_thread.get("branches") or []
+            numbers["thread"] = {
+                "alias": tb.alias,
+                "title": sanitize_inline_label(tb.title, max_chars=50),
+                "messages": len(turns),
+                "branches": len(branches),
+            }
             facts.append(
                 f"Сохранённая продолжающаяся тема {tb.alias} "
                 f"«{sanitize_inline_label(tb.title, max_chars=50)}»: "
@@ -1941,6 +2067,16 @@ class ObservatoryToolbox:
         latest = evo["latest_turn"]
         quals = evo["qualification_or_objection_turns"]
         total_direct = evo.get("total_direct_matches", len(chrono))
+        numbers |= {
+            "matches": total_direct,
+            "episodes": evo["distinct_episodes"],
+            "participants": evo["distinct_resolved_speakers"],
+            "qualifications": len(quals),
+        }
+        for end, hit in (("first", earliest), ("last", latest)):
+            if hit is not None:
+                numbers[f"{end}_date"] = hit.sent_at.date().isoformat()
+                numbers[f"{end}_author"] = sanitize_inline_label(hit.sender_name, max_chars=48)
 
         safe_q = sanitize_inline_label(query_str, max_chars=60)
         facts.append(
@@ -2058,6 +2194,7 @@ class ObservatoryToolbox:
             handle_id=handle_id,
             total_available_excerpts=max(total_direct, len(excerpts)),
             next_steps=next_steps,
+            structured_payload=numbers,
         )
         self._apply_causal_caution(skeleton, raw)
         return self._pack_and_record(
@@ -2155,6 +2292,17 @@ class ObservatoryToolbox:
                 causal_status="observed",
                 facts=facts,
                 limitations=["Показан точный неизменяемый текст ревизии, закреплённой в снимке."],
+                structured_payload={
+                    "message": {
+                        "alias": binding.alias,
+                        "sent_at": anchor_iso,
+                        "author": safe_sender,
+                        "author_status": anchor.sender_identity_status,
+                        "revision": anchor.revision_number,
+                        "newer_revision_exists": bool(scoped.newer_revision_exists),
+                        "reply_target_status": scoped.reply_target_status,
+                    }
+                },
                 excerpts=excerpts,
                 verified_summary_rail=facts[0],
                 total_available_excerpts=len(excerpts),
@@ -2207,6 +2355,7 @@ class ObservatoryToolbox:
                     "Неразрешённые отправители учтены отдельно и не входят в число участников."
                 ],
                 verified_summary_rail=facts[1],
+                structured_payload=sample(units),
             )
             return self._pack_and_record(
                 "read_and_check",
@@ -2280,6 +2429,10 @@ class ObservatoryToolbox:
                 verified_summary_rail=facts[0],
                 handle_id=handle.handle_id,
                 total_available_excerpts=len(unresolved_aliases),
+                structured_payload={
+                    "messages": len(handle.message_aliases),
+                    "unresolved": len(unresolved_aliases),
+                },
                 next_steps=[
                     NextStepOption(
                         f"read_and_check(action='read_context', target='{excerpts[0].alias}')",
@@ -2356,6 +2509,10 @@ class ObservatoryToolbox:
                 causal_status="observed",
                 facts=facts,
                 verified_summary_rail=facts[0],
+                structured_payload={
+                    "passed": report.passed,
+                    "issues": sorted({issue.code for issue in report.issues}),
+                },
             )
             # CRITICAL (F4 fix): NEVER overwrite self.last_skeleton with the check_claim report!
             return self._pack_and_record(
@@ -2404,6 +2561,16 @@ class ObservatoryToolbox:
                 causal_status="observed",
                 facts=facts,
                 verified_summary_rail=facts[0],
+                structured_payload={
+                    "samples": [
+                        {
+                            "handle_id": h.handle_id,
+                            "messages": len(h.message_aliases),
+                            "summary": sanitize_inline_label(h.summary, max_chars=50),
+                        }
+                        for h in handles
+                    ]
+                },
             )
             return self._pack_and_record(
                 "combine_handles", skeleton, record_as_last_skeleton=False
@@ -2481,6 +2648,11 @@ class ObservatoryToolbox:
             ],
             excerpts=excerpts,
             verified_summary_rail=f"{new_h.handle_id}: {units['message_count']} реплик.",
+            structured_payload={
+                "messages": units["message_count"],
+                "episodes": units["distinct_episodes"],
+                "participants": units["distinct_resolved_contributors"],
+            },
             handle_id=new_h.handle_id,
             total_available_excerpts=len(new_h.message_aliases),
         )

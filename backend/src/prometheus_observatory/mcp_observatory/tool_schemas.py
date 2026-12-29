@@ -8,6 +8,7 @@ import unicodedata
 from fractions import Fraction
 from typing import Any
 
+from .output_schemas import output_schema
 from .profiles import ModelProfile
 
 TOOL_RETURN_SHAPES: dict[str, str] = {
@@ -171,7 +172,12 @@ def parse_int(
 def all_tool_definitions() -> dict[str, dict[str, Any]]:
     """Return canonical MCP JSON Schema definitions for all Adaptive Observatory tools."""
     return {
-        name: {**tool, "title": _TOOL_TITLES[name], "annotations": dict(_READ_ONLY)}
+        name: {
+            **tool,
+            "title": _TOOL_TITLES[name],
+            "annotations": dict(_READ_ONLY),
+            "outputSchema": output_schema(name),
+        }
         for name, tool in _tool_inputs().items()
     }
 
@@ -544,5 +550,14 @@ def tool_names_for_profile(profile: ModelProfile) -> tuple[str, ...]:
 
 
 def list_tool_definitions_for_profile(profile: ModelProfile) -> list[dict[str, Any]]:
+    """The tools of a profile. Only the largest one gets the output schemas.
+
+    They take several times more room than the rest of the list, and a client may show the whole
+    list to its model. Every profile gets the structured results themselves.
+    """
     all_defs = all_tool_definitions()
-    return [all_defs[n] for n in tool_names_for_profile(profile)]
+    offered = [all_defs[n] for n in tool_names_for_profile(profile)]
+    if profile is not ModelProfile.L_DEEP:
+        for tool in offered:
+            del tool["outputSchema"]
+    return offered

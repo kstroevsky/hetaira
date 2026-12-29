@@ -30,6 +30,7 @@ from .grounding import (
 )
 from .packer import FactSkeleton, sanitize_inline_label
 from .session_state import ObservatorySessionState
+from .structured_results import period, person
 from .tool_schemas import pct
 
 
@@ -40,6 +41,10 @@ class AnalyticalViewOutput:
     handle_id: str | None = None
     data: dict[str, Any] = field(default_factory=dict)
     error_message: str | None = None
+
+
+def _period(tb: TemporalBounds) -> dict[str, Any]:
+    return dict(period(tb.label, tb.date_from, tb.date_to_exclusive))
 
 
 def _view_reply_pairs(
@@ -92,6 +97,7 @@ def _view_reply_pairs(
     )
     total_pairs = len(ranked_pairs)
     rows_out: list[dict[str, Any]] = []
+    numbers: list[dict[str, Any]] = []
     facts = [
         f"Всего активных направленных пар ({tb.label}): {total_pairs} "
         f"(показано до {min(lim, total_pairs)})."
@@ -117,6 +123,14 @@ def _view_reply_pairs(
             "total": ab + ba,
         }
         rows_out.append(row)
+        numbers.append(
+            {
+                "a": person(pa_b.alias, pa_b.display_name),
+                "b": person(pb_b.alias, pb_b.display_name),
+                "a_to_b": ab,
+                "b_to_a": ba,
+            }
+        )
         facts.append(f"{row['a']} <-> {row['b']}: {ab} / {ba} (всего {ab + ba})")
     skeleton = FactSkeleton(
         title=f"Представление: направленные пары ({tb.label})",
@@ -125,6 +139,7 @@ def _view_reply_pairs(
         facts=facts,
         limitations=["Только разрешённые участники; вовлечённость ≠ согласие."],
         verified_summary_rail=facts[0],
+        structured_payload={**_period(tb), "rows": numbers, "total_rows": total_pairs},
     )
     return AnalyticalViewOutput(
         ok=True,
@@ -206,6 +221,7 @@ def _view_threads_catalog(
         f"(показано до {min(lim, total_threads)})."
     ]
     rows_out: list[dict[str, Any]] = []
+    numbers: list[dict[str, Any]] = []
     for th, matched_n in filtered_threads[:lim]:
         tb_bind = state.bind_thread(
             corpus_id=corpus_id,
@@ -230,12 +246,20 @@ def _view_threads_catalog(
         else:
             facts.append(f"{tb_bind.alias} «{safe_t}» ({total_members} репл.)")
         rows_out.append(row)
+        numbers.append(
+            {
+                "thread": {"alias": tb_bind.alias, "title": safe_t},
+                "messages": total_members,
+                **({"matching_messages": matched_n} if matched_n is not None else {}),
+            }
+        )
     skeleton = FactSkeleton(
         title=f"Представление: каталог тем ({tb.label})",
         corpus_id=corpus_id,
         snapshot_id=snapshot_id,
         facts=facts,
         verified_summary_rail=facts[0],
+        structured_payload={**_period(tb), "rows": numbers, "total_rows": total_threads},
     )
     return AnalyticalViewOutput(
         ok=True,
@@ -280,6 +304,15 @@ def _view_participants_summary(
         facts=facts,
         limitations=["Неразрешённые отправители исключены из таблицы участников."],
         verified_summary_rail=facts[0],
+        structured_payload={
+            **_period(tb),
+            "rows": [
+                {"person": person(row["alias"], row["name"]), "messages": row["messages"]}
+                for row in rows_out
+            ],
+            "total_rows": len(ranked),
+            "unresolved_sender_messages": unresolved_cnt,
+        },
     )
     return AnalyticalViewOutput(
         ok=True,
@@ -362,6 +395,20 @@ def _view_monthly_activity(
             else []
         ),
         verified_summary_rail=summary_line,
+        structured_payload={
+            **_period(tb),
+            "rows": [
+                {
+                    "month": row["month"],
+                    "messages": row["messages"],
+                    "participants": row["resolved_authors"],
+                    "unresolved_sender_messages": row["unresolved_messages"],
+                }
+                for row in rows_out
+            ],
+            "total_rows": total_months,
+            "messages": total_messages,
+        },
     )
     return AnalyticalViewOutput(
         ok=True,
@@ -410,6 +457,11 @@ def _view_unresolved_audit(
         ],
         verified_summary_rail=facts[0],
         handle_id=handle_id,
+        structured_payload={
+            **_period(tb),
+            "messages": len(filtered),
+            "unresolved_sender_messages": len(unres_ids),
+        },
     )
     return AnalyticalViewOutput(
         ok=True,
