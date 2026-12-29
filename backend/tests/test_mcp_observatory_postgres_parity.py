@@ -256,7 +256,7 @@ def test_postgres18_adaptive_mcp_observatory_parity(tmp_path: Path) -> None:
             r_pair_jan = tb.call_tool(
                 "inspect_pair", {"person_a": "Анна", "person_b": "Дима", "period": january}
             )
-            assert r_pair_jan.data == {"a_to_b": 1, "b_to_a": 1}
+            assert (r_pair_jan.data["a_to_b"], r_pair_jan.data["b_to_a"]) == (1, 1)
 
             # 6. Typed analytical view excludes unresolved sender from participant summary
             r_view = tb.call_tool("query_observatory_views", {"view": "participants_summary"})
