@@ -30,6 +30,7 @@ import {
   RunButton,
 } from './ui/MethodFrame'
 import { availabilityRu, hindsightRu, outcomeStateRu, reasonRu } from './ui/methodLabels'
+import { ScrollArea } from './ui/ScrollArea'
 
 const LABEL = 'Потоки знаний'
 const PEOPLE_SHOWN = 9
@@ -589,7 +590,7 @@ function KnowledgeFlowWorkbenchInner({
       >
         {traces.length ? (
           <>
-            <div className="ov-table-wrap">
+            <ScrollArea className="ov-table-wrap" label="Кто мог увидеть каждую мысль">
               <table className="kf-grid">
                 <thead>
                   <tr>
@@ -625,7 +626,7 @@ function KnowledgeFlowWorkbenchInner({
                   })}
                 </tbody>
               </table>
-            </div>
+            </ScrollArea>
             <CollectionPagination label="мысли" pagination={tracePage} />
             <ul className="lab-key">
               {usedCells.map((cell) => (

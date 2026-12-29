@@ -11,6 +11,7 @@ import { QuoteStrip } from '../ui/QuoteStrip'
 import { useRovingMarks } from '../ui/useRovingMarks'
 import { LargeArchiveFlowChart } from './LargeArchiveFlowChart'
 import { Skel, SkeletonBox } from '../ui/Skeleton'
+import { ScrollArea } from '../ui/ScrollArea'
 
 type ExplicitReplyEdge = {
   source_message_id: string
@@ -325,7 +326,7 @@ export function GraphHeroCharts({
 
       {tab === 'score' && scoreModel ? (
         <>
-          <div className="hx-svg-scroll" tabIndex={0} role="group" aria-label="Партитура явных ответов">
+          <ScrollArea className="hx-svg-scroll" label="Партитура явных ответов">
             <svg
               viewBox={`0 0 ${scoreModel.W} ${scoreModel.H}`}
               className="hx-score-svg"
@@ -420,7 +421,7 @@ export function GraphHeroCharts({
                 )
               })}
             </svg>
-          </div>
+          </ScrollArea>
 
           <QuoteStrip
             floating

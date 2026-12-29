@@ -101,9 +101,6 @@
   line-height: 1.45;
   color: var(--ink-2);
 }
-.st-map-scroll {
-  overflow-x: auto;
-}
 .st-map {
   width: 100%;
   border-collapse: collapse;

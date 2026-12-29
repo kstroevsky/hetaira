@@ -31,6 +31,7 @@ import { SourceQuote } from './ui/DomainKit'
 import { countRu, dateRu, dateTimeRu, dayYearRu, intRu } from './ui/formatRu'
 import { Fold, MethodFigure, MethodTable } from './ui/MethodFrame'
 import { numRu } from './ui/methodLabels'
+import { ScrollArea } from './ui/ScrollArea'
 
 type ReferencePanelTab = 'splits' | 'acquisition' | 'drift' | 'chronological'
 
@@ -159,22 +160,24 @@ function SplitFigure({ units, totalUnits }: { units: AnnotationUnit[]; totalUnit
         .filter(Boolean)
         .join(' ')}
     >
-      <ul className="an-sessions">
-        {sessions.slice(0, SESSIONS_SHOWN).map((session) => (
-          <li key={session.id}>
-            <i
-              className={session.splits.length > 1 ? 'mixed' : session.splits[0]}
-              style={{ height: 24 + (session.count / most) * 100 }}
-            />
-            <b>{dayYearRu(session.from)}</b>
-            <span>
-              {countRu(session.count, 'реплика', 'реплики', 'реплик')}
-              <br />
-              {session.splits.map((split) => SPLITS[split].toLowerCase()).join(', ')}
-            </span>
-          </li>
-        ))}
-      </ul>
+      <ScrollArea label="Сессии набора">
+        <ul className="an-sessions">
+          {sessions.slice(0, SESSIONS_SHOWN).map((session) => (
+            <li key={session.id}>
+              <i
+                className={session.splits.length > 1 ? 'mixed' : session.splits[0]}
+                style={{ height: 24 + (session.count / most) * 100 }}
+              />
+              <b>{dayYearRu(session.from)}</b>
+              <span>
+                {countRu(session.count, 'реплика', 'реплики', 'реплик')}
+                <br />
+                {session.splits.map((split) => SPLITS[split].toLowerCase()).join(', ')}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </ScrollArea>
       {waiting ? null : (
         <ul className="an-three">
           {SPLIT_ORDER.map((split) => (

@@ -1,5 +1,6 @@
 import { DotCiForestChart } from '../charts/D3ScientificCharts'
 import { ExampleRibbon, Figure, Key } from './parts'
+import { ScrollArea } from '../ui/ScrollArea'
 
 const CHANGES = [
   ['импортируете продолжение', 'Новый снимок', 'Не меняется', 'Нужны для нового снимка'],
@@ -15,7 +16,7 @@ export function SnapshotsExplainer() {
         title="Новый импорт ложится рядом, а не поверх"
         caption="Снимок определяется отпечатком всего содержимого. Изменится хоть одна реплика — отпечаток станет другим."
       >
-        <div className="gd-scroll">
+        <ScrollArea className="gd-scroll" label="Как новый импорт ложится рядом">
           <svg
             className="gd-svg wide"
             viewBox="0 0 1080 218"
@@ -44,7 +45,7 @@ export function SnapshotsExplainer() {
             <text x="902" y="172" className="b">Обзор и портреты</text>
             <text x="902" y="192">читают текущий</text>
           </svg>
-        </div>
+        </ScrollArea>
       </Figure>
 
       <Figure
@@ -122,7 +123,7 @@ export function SnapshotsExplainer() {
 
       <section className="ov-sec vw-rule" aria-labelledby="guide-changes">
         <h2 id="guide-changes">Что меняется, а что нет</h2>
-        <div className="gd-scroll">
+        <ScrollArea className="gd-scroll" label="Что меняется, а что нет">
           <table className="gd-table">
             <thead>
               <tr>
@@ -143,7 +144,7 @@ export function SnapshotsExplainer() {
               ))}
             </tbody>
           </table>
-        </div>
+        </ScrollArea>
       </section>
     </>
   )

@@ -1,4 +1,5 @@
 import { ExampleRibbon, Figure, GoTo, Key } from './parts'
+import { ScrollArea } from '../ui/ScrollArea'
 
 const FOUR_MARKS = [
   ['solid', 'Наблюдалось', 'Это видно в тексте архива.'],
@@ -53,7 +54,7 @@ export function SignsExplainer({ onNavigate }: { onNavigate: (nav: string) => vo
         lead="Участник молчал в апреле и мае. Мы не знаем, что он думал, и не дорисовываем."
         aside={<GoTo onClick={() => onNavigate('Позиции')}>Открыть «Позиции»</GoTo>}
       >
-        <div className="gd-scroll">
+        <ScrollArea className="gd-scroll" label="Позиции с пропусками">
           <svg
             viewBox="0 0 920 156"
             role="img"
@@ -152,7 +153,7 @@ export function SignsExplainer({ onNavigate }: { onNavigate: (nav: string) => vo
               )
             })}
           </svg>
-        </div>
+        </ScrollArea>
         <Key
           items={[
             ['con', 'Возражает'],

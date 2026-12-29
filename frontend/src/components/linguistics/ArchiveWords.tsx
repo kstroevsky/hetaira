@@ -5,6 +5,7 @@ import { pluralRu } from '../ui/pluralRu'
 import { useMore } from '../ui/useMore'
 import { useRovingMarks } from '../ui/useRovingMarks'
 import { guessBasisRu, posRu } from './tokens'
+import { ScrollArea } from '../ui/ScrollArea'
 
 const SESSION_GAP_MS = 8 * 60 * 60 * 1000
 /** More bars than this are thinner than a pixel on a laptop. */
@@ -50,7 +51,7 @@ function WordBars({
     onSelect,
   )
   return (
-    <div className="lg-scroll">
+    <ScrollArea className="lg-scroll" label="Слова по репликам">
       <div
         className="lg-talks"
         role="group"
@@ -93,7 +94,7 @@ function WordBars({
           ]
         })}
       </div>
-    </div>
+    </ScrollArea>
   )
 }
 

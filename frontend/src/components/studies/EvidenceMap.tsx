@@ -1,6 +1,7 @@
 import type { EvidenceSetItem, SavedInvestigationPinnedRevision } from '../../api/types'
 import { countRu, dateRu, excerptRu } from '../ui/formatRu'
 import { evidenceColumns, evidenceMapTitle } from './evidenceColumns'
+import { ScrollArea } from '../ui/ScrollArea'
 
 const complicates = (item: EvidenceSetItem) => item.role === 'exception'
 
@@ -50,7 +51,7 @@ export function EvidenceMap({
             : ' Снимок прочитан не целиком, поэтому показаны только разговоры с доказательствами.'}
         </p>
       </div>
-      <div className="st-map-scroll">
+      <ScrollArea className="st-map-scroll" label="Карта доказательств">
         <table className="st-map">
           <thead>
             <tr>
@@ -118,7 +119,7 @@ export function EvidenceMap({
             ))}
           </tbody>
         </table>
-      </div>
+      </ScrollArea>
       <div className="hx-key">
         <span className="hx-key-item">
           <i className="hx-mk" aria-hidden="true" /> Поддерживает вывод

@@ -24,6 +24,7 @@ import {
 } from './ui/MethodFrame'
 import { calendarMonths, monthRu, monthShortRu, numRu } from './ui/methodLabels'
 import { useMore } from './ui/useMore'
+import { ScrollArea } from './ui/ScrollArea'
 
 const LABEL = 'Позиции'
 
@@ -190,7 +191,7 @@ export function StanceTrajectoryWorkbench({
       >
         {stances.length ? (
           <>
-            <div className="ov-table-wrap">
+            <ScrollArea className="ov-table-wrap" label="Позиции участников по месяцам">
               <table className="st-grid" style={{ minWidth: months.length > 9 ? 170 + months.length * 60 : undefined }}>
                 <thead>
                   <tr>
@@ -246,7 +247,7 @@ export function StanceTrajectoryWorkbench({
                   ))}
                 </tbody>
               </table>
-            </div>
+            </ScrollArea>
             <ul className="lab-key">
               {signs.map((sign) => (
                 <li key={sign.name}>

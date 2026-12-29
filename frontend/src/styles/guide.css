@@ -90,9 +90,6 @@
   gap: 18px;
   align-content: start;
 }
-.gd-scroll {
-  overflow-x: auto;
-}
 
 .gd-tabs {
   display: grid;

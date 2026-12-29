@@ -269,7 +269,6 @@
   grid-auto-flow: column;
   grid-auto-columns: minmax(44px, 1fr);
   gap: 6px;
-  overflow-x: auto;
   font-size: 13px;
   text-align: center;
   color: var(--ink-3);
@@ -906,7 +905,6 @@
   align-items: end;
   margin: 0;
   padding: 0;
-  overflow-x: auto;
   list-style: none;
   font-size: 14px;
 }
@@ -1220,7 +1218,6 @@
   font-weight: 600;
 }
 .lg-scroll {
-  overflow-x: auto;
   padding: 3px 3px 6px;
 }
 .lg-talks {
@@ -1789,9 +1786,6 @@
   white-space: nowrap;
 }
 /* Below this width the chart text would be under 13 px, so it scrolls instead. */
-.mt-page .hx-km-wrap {
-  overflow-x: auto;
-}
 .mt-page .hx-km-svg {
   min-width: 480px;
 }

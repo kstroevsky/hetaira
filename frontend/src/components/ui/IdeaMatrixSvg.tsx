@@ -8,6 +8,7 @@ import { pluralRu } from './pluralRu'
 import { MarkHint } from './MarkHint'
 import { QuoteStrip } from './QuoteStrip'
 import { useRovingMarks } from './useRovingMarks'
+import { ScrollArea } from './ScrollArea'
 
 const MONTHS_SHORT = [
   'янв.',
@@ -278,7 +279,7 @@ export function IdeaMatrixSvg({
         </p>
       </header>
 
-      <div className="hx-svg-scroll" tabIndex={0} role="group" aria-label="Траектория ветки">
+      <ScrollArea className="hx-svg-scroll" label="Траектория ветки">
         <svg
           viewBox={`0 0 ${layout.W} ${layout.H}`}
           className="hx-idea-svg"
@@ -431,7 +432,7 @@ export function IdeaMatrixSvg({
             )
           })}
         </svg>
-      </div>
+      </ScrollArea>
 
       <QuoteStrip
         floating
