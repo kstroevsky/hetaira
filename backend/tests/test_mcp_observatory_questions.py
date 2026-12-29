@@ -1,105 +1,31 @@
 """Typical questions must be answered for the person, period and topic that they name.
 
-The archive below is small enough to count by hand:
-
-            Анна  Борис  Вера  unresolved  total
-  2025-01     2      1     0           0      3
-  2025-02     3      2     2           0      7
-  2025-03     1      2     1           1      5
+The archive in ``mcp_archive.py`` is small enough to count by hand.
 """
 
 from __future__ import annotations
 
-import io
-import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy.orm import Session
+from mcp_archive import ANNA, ARCHIVE, BORIS, VERA, import_archive, toolbox_for
 
-from prometheus_observatory.database import Base, create_configured_engine
-from prometheus_observatory.importers.service import ImportService
 from prometheus_observatory.mcp_observatory import (
-    ModelProfile,
     ObservatoryToolbox,
     Sub9BHarness,
 )
 from prometheus_observatory.mcp_observatory.grounding import parse_russian_time_expr
 from prometheus_observatory.mcp_observatory.harness import HarnessAnswer, _extract_time_expr
-from prometheus_observatory.models import Corpus
-from prometheus_observatory.object_store import ContentAddressedStore
-
-ANNA, BORIS, VERA = "Анна Петрова", "Борис Ильин", "Вера Соколова"
-_SENDER_IDS = {ANNA: "u1", BORIS: "u2", VERA: "u3", "Марта Лис": "u4"}
-
-_ARCHIVE: tuple[tuple[int, str, str | None, int | None, str], ...] = (
-    (1, "2025-01-10T10:00", ANNA, None, "Составили бюджет на квартал, посмотрите таблицу."),
-    (2, "2025-01-10T10:10", BORIS, 1, "Бюджет урезали, остаток меньше обычного."),
-    (3, "2025-01-12T10:00", ANNA, None, "Кто возьмёт дежурство на выходных?"),
-    (4, "2025-02-03T10:00", ANNA, None, "Обновили расписание тренировок."),
-    (5, "2025-02-03T10:15", BORIS, 4, "Расписание удобное, спасибо."),
-    (6, "2025-02-05T10:00", ANNA, None, "Добавила вторую группу в расписание."),
-    (7, "2025-02-15T09:00", ANNA, None, "Бюджет на месяц закрыт, чеки у меня."),
-    (8, "2025-02-15T09:20", VERA, 7, "Чеки получила, бюджет сходится."),
-    (9, "2025-02-15T12:00", VERA, None, "Кто принесёт ключи от зала?"),
-    (10, "2025-02-20T10:00", BORIS, None, "Когда откроют новый зал?"),
-    (11, "2025-03-02T10:00", ANNA, 10, "Новый зал откроют весной."),
-    (12, "2025-03-05T10:00", BORIS, None, "Принёс мячи и сетку."),
-    (13, "2025-03-06T10:00", BORIS, None, "Зал проветрили, всё готово."),
-    (14, "2025-03-10T10:00", None, None, "Оставили пакет у входа."),
-    (15, "2025-03-20T10:00", VERA, None, "Спасибо всем за сезон."),
-)
-
-
-def _import_archive(
-    tmp_path: Path, rows: tuple[tuple[int, str, str | None, int | None, str], ...]
-) -> tuple[Session, str]:
-    engine = create_configured_engine(f"sqlite:///{tmp_path / 'questions.db'}")
-    Base.metadata.create_all(engine)
-    session = Session(engine, expire_on_commit=False)
-    corpus = Corpus(name="Клуб", language="ru")
-    session.add(corpus)
-    session.commit()
-    messages: list[dict[str, Any]] = []
-    for ext_id, sent_at, sender, reply_to, body in rows:
-        message: dict[str, Any] = {
-            "id": ext_id,
-            "type": "message",
-            "date": f"{sent_at}:00+00:00",
-            "from": sender,
-            "from_id": _SENDER_IDS[sender] if sender else None,
-            "text": body,
-        }
-        if reply_to is not None:
-            message["reply_to_message_id"] = reply_to
-        messages.append(message)
-    stored = ContentAddressedStore(tmp_path / "objects").put_stream(
-        io.BytesIO(
-            json.dumps(
-                {"id": 700, "name": "Клуб", "messages": messages}, ensure_ascii=False
-            ).encode("utf-8")
-        )
-    )
-    ImportService(session).import_object(
-        corpus, stored, "archive.json", "application/json", "telegram"
-    )
-    return session, corpus.id
-
-
-def _toolbox(session: Session, corpus_id: str) -> ObservatoryToolbox:
-    return ObservatoryToolbox(
-        session, corpus_id, profile=ModelProfile.L_DEEP, context_tokens=65_536
-    )
 
 
 @pytest.fixture(scope="module")
 def toolbox(tmp_path_factory: pytest.TempPathFactory) -> Iterator[ObservatoryToolbox]:
-    session, corpus_id = _import_archive(tmp_path_factory.mktemp("questions"), _ARCHIVE)
+    session, corpus_id = import_archive(tmp_path_factory.mktemp("questions"), ARCHIVE)
     try:
-        yield _toolbox(session, corpus_id)
+        yield toolbox_for(session, corpus_id)
     finally:
         session.close()
 
@@ -270,9 +196,9 @@ def test_a_month_is_not_mistaken_for_a_person_of_the_same_name(tmp_path: Path) -
         (1, "2025-02-01T10:00", "Марта Лис", None, "Принесла плакаты."),
         (2, "2025-03-01T10:00", ANNA, None, "Повесили плакаты."),
     )
-    session, corpus_id = _import_archive(tmp_path, rows)
+    session, corpus_id = import_archive(tmp_path, rows)
     try:
-        marta = Sub9BHarness(_toolbox(session, corpus_id))
+        marta = Sub9BHarness(toolbox_for(session, corpus_id))
         about_month = marta.compile_intent("Что обсуждали в марте 2025?")
         about_person = marta.compile_intent("Как Марта общалась в феврале 2025?")
     finally:
@@ -399,9 +325,9 @@ def test_person_and_period_survive_a_model_that_leaves_them_out(
 def test_answer_covers_exactly_what_was_asked(
     tmp_path: Path, question: str, expected: tuple[str, ...], forbidden: tuple[str, ...]
 ) -> None:
-    session, corpus_id = _import_archive(tmp_path, _ARCHIVE)
+    session, corpus_id = import_archive(tmp_path, ARCHIVE)
     try:
-        answer = Sub9BHarness(_toolbox(session, corpus_id)).answer_question(question)
+        answer = Sub9BHarness(toolbox_for(session, corpus_id)).answer_question(question)
     finally:
         session.close()
     assert answer.tool_result.ok, answer.final_text
@@ -452,9 +378,9 @@ def test_unanswered_count_is_not_capped_at_the_examples_shown(tmp_path: Path) ->
         (100 + i, f"2025-02-{10 + i}T18:00", BORIS, None, f"Кто придёт на занятие номер {i}?")
         for i in range(7)
     )
-    session, corpus_id = _import_archive(tmp_path, (*_ARCHIVE[:-1], *extra, _ARCHIVE[-1]))
+    session, corpus_id = import_archive(tmp_path, (*ARCHIVE[:-1], *extra, ARCHIVE[-1]))
     try:
-        text = _toolbox(session, corpus_id).inspect_community(question_focus="unanswered").text
+        text = toolbox_for(session, corpus_id).inspect_community(question_focus="unanswered").text
     finally:
         session.close()
     # Seven new ones, the duty roster and the keys; ten questions in all.
@@ -683,9 +609,9 @@ def test_a_local_model_does_not_lose_the_thread(toolbox: ObservatoryToolbox) -> 
 
 
 def test_ask_community_remembers_the_question_before(tmp_path: Path) -> None:
-    session, corpus_id = _import_archive(tmp_path, _ARCHIVE)
+    session, corpus_id = import_archive(tmp_path, ARCHIVE)
     try:
-        own = _toolbox(session, corpus_id)
+        own = toolbox_for(session, corpus_id)
         Sub9BHarness(own)
         own.call_tool("ask_community", {"question": _ABOUT_ANNA})
         result = own.call_tool("ask_community", {"question": "А в марте?"})
