@@ -23,11 +23,14 @@ from .packer import sanitize_inline_label
 from .protocol import (
     INVALID_PARAMS,
     METHOD_NOT_FOUND,
+    SESSION_VERSIONS,
+    SESSIONLESS_VERSIONS,
     SUPPORTED_VERSIONS,
     ProtocolError,
     agree_on_session_version,
     as_sessionless_result,
     is_sessionless,
+    tool_for_version,
 )
 from .tools import ObservatoryToolbox
 
@@ -82,6 +85,8 @@ class ObservatoryMCPServer:
     ) -> None:
         self.toolbox = toolbox
         self.harness = harness or Sub9BHarness(toolbox)
+        # Until a client says otherwise in ``initialize``.
+        self._session_version = SESSION_VERSIONS[0]
 
     def _error_response(
         self, req_id: Any, code: int, message: str, data: dict[str, Any] | None = None
@@ -272,19 +277,20 @@ class ObservatoryMCPServer:
 
         try:
             sessionless = is_sessionless(method, params)
-            result = self._result_of(method, params, sessionless=sessionless)
+            version = SESSIONLESS_VERSIONS[0] if sessionless else self._session_version
+            result = self._result_of(method, params, version)
         except ProtocolError as error:
             return self._error_response(req_id, error.code, str(error), error.data)
         if sessionless:
             result = as_sessionless_result(result, method, params, _SERVER_INFO)
         return self._ok_response(req_id, result)
 
-    def _result_of(
-        self, method: str, params: dict[str, Any], *, sessionless: bool
-    ) -> dict[str, Any]:
+    def _result_of(self, method: str, params: dict[str, Any], version: str) -> dict[str, Any]:
+        sessionless = version in SESSIONLESS_VERSIONS
         if method == "initialize":
+            self._session_version = agree_on_session_version(params.get("protocolVersion"))
             return {
-                "protocolVersion": agree_on_session_version(params.get("protocolVersion")),
+                "protocolVersion": self._session_version,
                 "capabilities": _CAPABILITIES,
                 "serverInfo": _SERVER_INFO,
             }
@@ -296,7 +302,8 @@ class ObservatoryMCPServer:
         if method == "ping" and not sessionless:
             return {}
         if method == "tools/list":
-            return {"tools": self.toolbox.list_tool_definitions()}
+            tools = self.toolbox.list_tool_definitions()
+            return {"tools": [tool_for_version(tool, version) for tool in tools]}
         if method == "tools/call":
             return self._call_tool(params, sessionless=sessionless)
         if method == "resources/list":

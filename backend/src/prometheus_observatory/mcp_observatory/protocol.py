@@ -28,6 +28,9 @@ _CACHEABLE_METHODS = frozenset(
 )
 _CHANGING_RESOURCES = frozenset({"hetaira://session/ledger"})
 
+# The first version that has each field of a tool. ISO dates compare as text.
+_TOOL_FIELD_SINCE = {"annotations": "2025-03-26", "title": "2025-06-18"}
+
 
 class ProtocolError(Exception):
     """A request that is answered with a JSON-RPC error."""
@@ -40,6 +43,10 @@ class ProtocolError(Exception):
 
 def agree_on_session_version(requested: Any) -> str:
     return requested if requested in SESSION_VERSIONS else SESSION_VERSIONS[0]
+
+
+def tool_for_version(tool: dict[str, Any], version: str) -> dict[str, Any]:
+    return {k: v for k, v in tool.items() if version >= _TOOL_FIELD_SINCE.get(k, "")}
 
 
 def is_sessionless(method: str, params: dict[str, Any]) -> bool:

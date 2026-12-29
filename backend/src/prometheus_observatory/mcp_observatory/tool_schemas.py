@@ -33,6 +33,27 @@ TOOL_RETURN_SHAPES: dict[str, str] = {
     "query_observatory_views": "TypedViewTable(rows, totals, scope_caveats)",
 }
 
+# Shown to the user, for example when a client asks for permission to run a tool.
+_TOOL_TITLES: dict[str, str] = {
+    "ask_community": "Ответить на вопрос об архиве",
+    "read_alias": "Открыть сообщение или выборку",
+    "find_evidence": "Найти сообщения",
+    "inspect_community": "Показать сводку по сообществу",
+    "inspect_person": "Показать портрет участника",
+    "inspect_pair": "Показать общение двух участников",
+    "trace_idea_or_term": "Проследить тему во времени",
+    "read_and_check": "Открыть контекст или проверить утверждение",
+    "combine_handles": "Объединить или сузить выборки",
+    "query_observatory_views": "Показать таблицу с подсчётами",
+}
+# The server opens the database so that it refuses writes, and reads nothing but this archive.
+_READ_ONLY = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": False,
+}
+
 
 def to_float(value: Any) -> float | None:
     if value is None:
@@ -149,6 +170,13 @@ def parse_int(
 
 def all_tool_definitions() -> dict[str, dict[str, Any]]:
     """Return canonical MCP JSON Schema definitions for all Adaptive Observatory tools."""
+    return {
+        name: {**tool, "title": _TOOL_TITLES[name], "annotations": dict(_READ_ONLY)}
+        for name, tool in _tool_inputs().items()
+    }
+
+
+def _tool_inputs() -> dict[str, dict[str, Any]]:
     return {
         "ask_community": {
             "name": "ask_community",
