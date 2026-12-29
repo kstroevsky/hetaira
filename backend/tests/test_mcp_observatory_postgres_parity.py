@@ -329,6 +329,19 @@ def test_postgres18_adaptive_mcp_observatory_parity(tmp_path: Path) -> None:
                             r[0].text for r in sq_hits
                         ], f"PG18/SQLite lexical parity mismatch for {multi_q!r}"
                         assert len(pg_hits) >= 2
+
+                    # 9. Topic summaries read the whole snapshot the same way on both databases
+                    pg_topics, sq_topics = (
+                        ObservatoryToolbox(
+                            session, corpus_id, snapshot_id=snapshot_id
+                        ).call_tool("inspect_community", {"question_focus": "top_topics"})
+                        for session, corpus_id, snapshot_id in (
+                            (db, corpus.id, s1_id),
+                            (sq_db, sq_corpus.id, sq_s1),
+                        )
+                    )
+                    assert pg_topics.ok and sq_topics.ok
+                    assert pg_topics.data["topics"] == sq_topics.data["topics"]
             finally:
                 sq_engine.dispose()
     finally:
