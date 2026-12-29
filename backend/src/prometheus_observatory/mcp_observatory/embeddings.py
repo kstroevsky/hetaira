@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -126,6 +127,18 @@ def _decode_blob(blob: bytes, dims: int) -> np.ndarray:
 
 def _format_pgvector_literal(arr: np.ndarray) -> str:
     return "[" + ",".join(f"{float(x):.8g}" for x in arr.tolist()) + "]"
+
+
+def embedding_input_prefixes(model: str) -> tuple[str, str]:
+    """Return the (query, passage) prefixes that the model was trained with.
+
+    E5 models rank noticeably worse without them; bge-m3 and most others take plain text.
+    The instruction-tuned E5 variants use another format, so they are left alone.
+    """
+    name = model.casefold().rsplit("/", 1)[-1]
+    if re.search(r"(^|[-_])e5([-_:]|$)", name) and "instruct" not in name:
+        return "query: ", "passage: "
+    return "", ""
 
 
 def _hash_context_text(ctx_text: str) -> str:
@@ -383,11 +396,14 @@ class SnapshotEmbeddingIndexService:
             on_batch_progress(already_present, len(rows), 0, None)
 
         step = max(1, min(int(batch_size), 256))
+        passage_prefix = embedding_input_prefixes(self.client.model)[1]
         indexed_new = 0
         last_msg_id: str | None = None
         for start in range(0, len(pending), step):
             chunk = pending[start : start + step]
-            vecs = self.client.embed_texts([c[1] for c in chunk], batch_size=step)
+            vecs = self.client.embed_texts(
+                [passage_prefix + c[1] for c in chunk], batch_size=step
+            )
             if len(vecs) != len(chunk):
                 raise RuntimeError("Local embedding client returned mismatched batch length")
             for (row, _ctx_text, ctx_hash), vec in zip(chunk, vecs, strict=True):
@@ -458,6 +474,7 @@ class PersistentLocalDenseScorer:
         self.model = client.model
         self.model_revision = client.model_revision
         self.context_version = context_version
+        self._query_prefix, self._passage_prefix = embedding_input_prefixes(client.model)
         self._query_cache_size = max(0, int(query_cache_size))
         self._doc_cache_size = max(0, int(doc_cache_size))
         self.hnsw_min_rows = max(1, int(hnsw_min_rows))
@@ -470,7 +487,7 @@ class PersistentLocalDenseScorer:
         if cached is not None:
             self._query_cache.move_to_end(query)
             return cached
-        vecs = self.client.embed_texts([query], batch_size=1)
+        vecs = self.client.embed_texts([self._query_prefix + query], batch_size=1)
         if len(vecs) != 1:
             raise RuntimeError("Expected exactly one query embedding vector")
         vec = vecs[0]
@@ -490,7 +507,9 @@ class PersistentLocalDenseScorer:
         if doc_mat is not None:
             self._doc_cache.move_to_end(doc_key)
         else:
-            vecs = self.client.embed_texts(documents, batch_size=32)
+            vecs = self.client.embed_texts(
+                [self._passage_prefix + doc for doc in documents], batch_size=32
+            )
             if len(vecs) != len(documents):
                 raise RuntimeError("Embedding client returned mismatched document count")
             doc_mat = np.vstack(vecs).astype(np.float32, copy=False)

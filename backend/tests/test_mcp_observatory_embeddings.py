@@ -33,6 +33,7 @@ from prometheus_observatory.mcp_observatory.__main__ import main as mcp_cli_main
 from prometheus_observatory.mcp_observatory.embeddings import (
     JOB_INTERRUPTED,
     describe_local_model_error,
+    embedding_input_prefixes,
     serialize_embedding_job,
     stop_embedding_jobs,
 )
@@ -804,3 +805,16 @@ def test_local_model_errors_never_quote_the_exception() -> None:
     }
     for error, expected in cases.items():
         assert describe_local_model_error(error) == expected
+
+
+def test_e5_models_get_their_trained_prefixes_and_others_get_plain_text() -> None:
+    e5 = ("query: ", "passage: ")
+    assert embedding_input_prefixes("intfloat/multilingual-e5-small") == e5
+    assert embedding_input_prefixes("multilingual-e5-large:latest") == e5
+    assert embedding_input_prefixes("bge-m3") == ("", "")
+    assert embedding_input_prefixes("intfloat/multilingual-e5-large-instruct") == ("", "")
+
+    client = _DeterministicFakeEmbeddingClient()
+    client.model = "intfloat/multilingual-e5-small"
+    PersistentLocalDenseScorer(client).score_documents("бюджет", ["стоимость"])
+    assert client.calls == [["passage: стоимость"], ["query: бюджет"]]
