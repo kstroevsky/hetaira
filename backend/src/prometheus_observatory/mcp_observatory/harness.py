@@ -46,6 +46,7 @@ from .follow_up import (
     starts_as_follow_up,
 )
 from .grounding import _get_morph, _name_token_forms, _ru_name_forms
+from .model_routing import measure_prompt, measure_schema, measures_to_offer
 from .packer import pack_dossier, sanitize_archive_excerpt, sanitize_inline_label
 from .profiles import ModelProfile, check_epistemic_preflight
 from .question_routing import (
@@ -75,37 +76,6 @@ from .question_routing import (
 )
 from .tools import ObservatoryToolbox, ToolExecutionResult
 from .verifier import VerificationReport, verify_draft_against_skeleton
-
-INTENT_JSON_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "intent": {
-            "type": "string",
-            "enum": [
-                "community_overview",
-                "top_topics",
-                "period_change",
-                "culture_welcomes",
-                "unanswered_questions",
-                "person_profile",
-                "person_compare",
-                "pair_relation",
-                "participant_ranking",
-                "pair_ranking",
-                "activity_counts",
-                "idea_history",
-                "quote_search",
-                "abstain_unsupported",
-            ],
-        },
-        "person_a": {"type": ["string", "null"]},
-        "person_b": {"type": ["string", "null"]},
-        "topic": {"type": ["string", "null"]},
-        "time_expr": {"type": ["string", "null"]},
-    },
-    "required": ["intent"],
-    "additionalProperties": False,
-}
 
 MICRO_CLASSIFY_SCHEMA_TEMPLATE: dict[str, Any] = {
     "type": "object",
@@ -230,6 +200,8 @@ class CompiledIntent:
     # The full question whose measure is used; a follow-up keeps the one it continues.
     asked: str | None = None
     notes: tuple[str, ...] = ()
+    # No rule recognised a measure; this is the most general one that fits.
+    guessed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -863,48 +835,42 @@ class Sub9BHarness:
         )
 
     def _compile_standalone(self, clean: str) -> CompiledIntent:
+        compiled = self._compile_intent_deterministic(clean)
         if (
-            self.local_llm is not None
-            and self.toolbox.profile_config.profile != ModelProfile.ZERO_LLM
+            not compiled.guessed
+            or self.local_llm is None
+            or self.toolbox.profile_config.profile == ModelProfile.ZERO_LLM
         ):
-            try:
-                raw = self.local_llm.generate_json(
-                    task="compile_intent_slots",
-                    prompt=(
-                        "Extract one intent enum and optional raw Russian slots "
-                        "(person_a, person_b, topic, time_expr) from the user question. "
-                        f"Question: {clean}"
-                    ),
-                    output_schema=INTENT_JSON_SCHEMA,
-                )
-                jsonschema.validate(raw, INTENT_JSON_SCHEMA)
-                low = clean.casefold()
-                intent = str(raw["intent"])
-                # Small models often leave slots empty. A person or period found in the question
-                # is filled in, so that the answer never silently covers everyone or all time.
-                det = self._compile_intent_deterministic(clean)
-                person_a = raw.get("person_a") or det.person_a
-                person_b = raw.get("person_b") or det.person_b
-                topic = raw.get("topic") or None
-                time_expr = raw.get("time_expr") or det.time_expr
-                if (intent in {"person_profile", "person_compare"} and not person_a) or (
-                    intent == "pair_relation" and (not person_a or not person_b)
-                ):
-                    return det
-                return CompiledIntent(
-                    intent=intent,
-                    person_a=person_a,
-                    person_b=person_b,
-                    topic=topic,
-                    time_expr=time_expr,
-                    compiler_source=f"local_llm:{self.local_llm.model}",
-                    exclude_top_speaker=_wants_leave_one_out(low),
-                    include_linked_accounts=_wants_linked_accounts(low),
-                )
-            except Exception:
-                pass
+            return compiled
+        return self._measure_from_model(self.local_llm, clean, compiled)
 
-        return self._compile_intent_deterministic(clean)
+    def _measure_from_model(
+        self, model: LocalStructuredLLM, clean: str, compiled: CompiledIntent
+    ) -> CompiledIntent:
+        """Let the model name the measure; the person, the period and the words stay."""
+        offered = measures_to_offer(person_named=compiled.person_a is not None)
+        schema = measure_schema(offered)
+        try:
+            raw = model.generate_json(
+                task="compile_intent_slots",
+                prompt=measure_prompt(clean, offered),
+                output_schema=schema,
+            )
+            jsonschema.validate(raw, schema)
+        except Exception:
+            return compiled
+        intent = str(raw["intent"])
+        topic = None
+        if intent in {"quote_search", "idea_history"}:
+            words = without_time(clean, compiled.time_expr) or clean
+            topic = compiled.topic or _extract_quoted_or_topic(words) or clean
+        return replace(
+            compiled,
+            intent=intent,
+            topic=topic,
+            compiler_source=f"local_llm:{model.model}",
+            guessed=False,
+        )
 
     def _person_tokens(self, question: str, people: list[str]) -> set[str]:
         """Words of the question that are the names of the people it mentions."""
@@ -1062,6 +1028,7 @@ class Sub9BHarness:
                 person_a=person,
                 time_expr=time_expr,
                 include_linked_accounts=linked,
+                guessed=not linked and not_measured(clean, named) is None,
             )
 
         if loo or asks_about_change(clean):
@@ -1086,7 +1053,12 @@ class Sub9BHarness:
         if gap and not named:
             return CompiledIntent(intent=gap.closest_intent, time_expr=time_expr)
 
-        return CompiledIntent(intent="quote_search", topic=topic or clean, time_expr=time_expr)
+        return CompiledIntent(
+            intent="quote_search",
+            topic=topic or clean,
+            time_expr=time_expr,
+            guessed=named is None,
+        )
 
     def _execute_compiled_intent(
         self, question: str, compiled: CompiledIntent

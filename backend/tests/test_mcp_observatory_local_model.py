@@ -2,11 +2,111 @@
 
 from __future__ import annotations
 
-from local_model_server import model_server
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
 
-from prometheus_observatory.mcp_observatory import LoopbackOpenAIAdapter
+import pytest
+from local_model_server import model_server
+from mcp_archive import ANNA, ARCHIVE, import_archive, toolbox_for
+
+from prometheus_observatory.mcp_observatory import (
+    LoopbackOpenAIAdapter,
+    ObservatoryToolbox,
+    Sub9BHarness,
+)
 
 _SCHEMA = {"type": "object", "properties": {"intent": {"type": "string"}}}
+
+# The rules know no measure for these and would only search for the words or show a portrait.
+_UNCLEAR = "Кто тут заводила?"
+_UNCLEAR_ABOUT_ANNA = "Анна душа компании?"
+
+
+class _Model:
+    """Names one measure and remembers what it was asked."""
+
+    model = "stub"
+    is_local = True
+
+    def __init__(self, intent: str) -> None:
+        self.intent = intent
+        self.asked: list[tuple[str, list[str]]] = []
+
+    def generate_json(
+        self, *, task: str, prompt: str, output_schema: dict[str, Any]
+    ) -> dict[str, Any]:
+        self.asked.append((prompt, output_schema["properties"]["intent"]["enum"]))
+        return {"intent": self.intent}
+
+
+@pytest.fixture
+def toolbox(tmp_path: Path) -> Iterator[ObservatoryToolbox]:
+    session, corpus_id = import_archive(tmp_path, ARCHIVE)
+    try:
+        yield toolbox_for(session, corpus_id)
+    finally:
+        session.close()
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Кто больше всех пишет?",
+        "Что Анна писала про бюджет в феврале?",
+        "Как Анна и Борис общались в феврале?",
+        "Сколько фотографий отправили?",
+    ],
+)
+def test_a_question_that_the_rules_know_is_not_given_to_the_model(
+    toolbox: ObservatoryToolbox, question: str
+) -> None:
+    model = _Model("culture_welcomes")
+    compiled = Sub9BHarness(toolbox, local_llm=model).compile_intent(question)
+    assert model.asked == []
+    assert compiled == Sub9BHarness(toolbox).compile_intent(question)
+
+
+def test_the_model_reads_a_question_that_the_rules_do_not_know(
+    toolbox: ObservatoryToolbox,
+) -> None:
+    compiled = Sub9BHarness(toolbox, local_llm=_Model("participant_ranking")).compile_intent(
+        _UNCLEAR
+    )
+    assert (compiled.intent, compiled.compiler_source) == ("participant_ranking", "local_llm:stub")
+
+
+def test_the_model_cannot_drop_the_person_or_the_period(toolbox: ObservatoryToolbox) -> None:
+    model = _Model("activity_counts")
+    compiled = Sub9BHarness(toolbox, local_llm=model).compile_intent(
+        f"{_UNCLEAR_ABOUT_ANNA[:-1]} в феврале?"
+    )
+    assert (compiled.intent, compiled.person_a, compiled.time_expr) == (
+        "activity_counts",
+        ANNA,
+        "феврале",
+    )
+    [(_prompt, choices)] = model.asked
+    assert "person_profile" in choices
+    assert not {"community_overview", "participant_ranking", "period_change"} & set(choices)
+
+
+def test_a_measure_that_was_not_offered_is_not_used(toolbox: ObservatoryToolbox) -> None:
+    compiled = Sub9BHarness(toolbox, local_llm=_Model("community_overview")).compile_intent(
+        _UNCLEAR_ABOUT_ANNA
+    )
+    assert (compiled.intent, compiled.person_a) == ("person_profile", ANNA)
+    assert compiled.compiler_source == "deterministic_rules"
+
+
+def test_the_model_is_told_what_every_choice_means(toolbox: ObservatoryToolbox) -> None:
+    model = _Model("quote_search")
+    harness = Sub9BHarness(toolbox, local_llm=model)
+    for question in (_UNCLEAR, _UNCLEAR_ABOUT_ANNA):
+        harness.compile_intent(question)
+    assert len(model.asked) == 2
+    for prompt, choices in model.asked:
+        assert all(f"- {choice}: " in prompt for choice in choices)
 
 
 def test_the_model_is_asked_to_answer_without_thinking_aloud() -> None:

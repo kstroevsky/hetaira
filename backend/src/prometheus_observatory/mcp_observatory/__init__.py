@@ -23,7 +23,6 @@ from .grounding import (
     resolve_snapshot_window,
 )
 from .harness import (
-    INTENT_JSON_SCHEMA,
     CompiledIntent,
     HarnessAnswer,
     LocalStructuredLLM,
@@ -82,7 +81,6 @@ __all__ = [
     "DEFAULT_LOCAL_EMBEDDING_REVISION",
     "DEFAULT_LOCAL_RERANKER_MODEL",
     "DEFAULT_LOCAL_RERANKER_REVISION",
-    "INTENT_JSON_SCHEMA",
     "CompiledIntent",
     "EmbeddingIndexStats",
     "EmbeddingJobConflictError",

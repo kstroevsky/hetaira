@@ -313,12 +313,11 @@ def test_xs_harness_inverted_loop_hallucination_recovery_and_micro_classifier(
 
         def __init__(self, mode: str) -> None:
             self.mode = mode
-            self.calls = 0
+            self.drafts = 0
 
         def generate_json(
             self, *, task: str, prompt: str, output_schema: dict[str, Any]
         ) -> dict[str, Any]:
-            self.calls += 1
             if task == "compile_intent_slots":
                 return {
                     "intent": "period_change",
@@ -328,9 +327,10 @@ def test_xs_harness_inverted_loop_hallucination_recovery_and_micro_classifier(
                     "time_expr": None,
                 }
             if task == "grounded_verbalize":
+                self.drafts += 1
                 if self.mode == "always_hallucinate":
                     return {"answer_ru": "Доля ответов упала на 87.6% по секретным данным @M99."}
-                if self.mode == "fix_on_retry" and self.calls == 2:
+                if self.mode == "fix_on_retry" and self.drafts == 1:
                     return {"answer_ru": "Доля ответов упала на 87.6%."}
                 return {
                     "answer_ru": (

@@ -5,15 +5,12 @@ from __future__ import annotations
 import importlib.util
 import json
 import socket
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread
 from types import ModuleType
 from typing import Any
 
 import pytest
+from local_model_server import ModelServer, model_server
 
 SCRIPT = Path(__file__).parents[2] / "scripts" / "run_mcp_question_set.py"
 
@@ -27,39 +24,8 @@ def script() -> ModuleType:
     return module
 
 
-@contextmanager
-def _model_server(answer: Callable[[str], Any]) -> Iterator[str]:
-    """An OpenAI-compatible server with one model, ``stand-in``, that replies ``answer(prompt)``."""
-
-    class Handler(BaseHTTPRequestHandler):
-        def _send(self, body: dict[str, Any]) -> None:
-            raw = json.dumps(body).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
-
-        def do_GET(self) -> None:
-            self._send({"data": [{"id": "stand-in"}]})
-
-        def do_POST(self) -> None:
-            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            content = answer(request["messages"][0]["content"])
-            self._send({"choices": [{"message": {"content": json.dumps(content)}}]})
-
-        def log_message(self, format: str, *args: Any) -> None:
-            """Keep the test output clean."""
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}/v1"
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
+def _with(server: ModelServer) -> tuple[str, ...]:
+    return ("--local-llm-url", server.url, "--local-llm-model", "stand-in")
 
 
 def _report(script: ModuleType, capsys: pytest.CaptureFixture[str], *args: str) -> dict[str, Any]:
@@ -84,16 +50,14 @@ def test_a_model_is_compared_with_the_rules(
 ) -> None:
     def answer(prompt: str) -> dict[str, Any]:
         if "Task: compile_intent_slots" in prompt:
-            return {"intent": "community_overview"}
+            return {"intent": "top_topics"}
         return {"answer_ru": "В чате ровно 987654 сообщения."}  # a number that no fact has
 
-    with _model_server(answer) as url:
-        report = _report(
-            script, capsys, "--every", "10", "--local-llm-url", url, "--local-llm-model", "stand-in"
-        )
+    with model_server(answer) as server:
+        report = _report(script, capsys, "--every", "10", *_with(server))
     seen = report["seen"]
     assert report["model"] == "stand-in"
-    # A model that reads every question as a request for an overview is wrong most of the time.
+    # This model takes every question for one about topics.
     assert seen["right"]["model"] < seen["right"]["rules"]
     assert seen["questions_read_by_the_model"] > 0
     assert seen["rewordings"]["rejected"] > 0
@@ -107,10 +71,8 @@ def test_a_model_is_compared_with_the_rules(
 def test_a_model_that_answers_nonsense_leaves_the_rules_in_charge(
     script: ModuleType, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    with _model_server(lambda _prompt: "нет") as url:
-        report = _report(
-            script, capsys, "--every", "20", "--local-llm-url", url, "--local-llm-model", "stand-in"
-        )
+    with model_server(lambda _prompt: "нет") as server:
+        report = _report(script, capsys, "--every", "20", *_with(server))
     seen = report["seen"]
     assert seen["questions_read_by_the_model"] == 0
     assert seen["right"]["model"] == seen["right"]["rules"]
@@ -131,7 +93,7 @@ def test_it_stops_at_once_when_no_model_runs(script: ModuleType) -> None:
 
 def test_it_does_not_download_a_missing_model(script: ModuleType) -> None:
     with (
-        _model_server(lambda _prompt: {}) as url,
+        model_server(lambda _prompt: {}) as server,
         pytest.raises(SystemExit, match="has no model 'absent'.*stand-in"),
     ):
-        script.main(["--local-llm-url", url, "--local-llm-model", "absent"])
+        script.main(["--local-llm-url", server.url, "--local-llm-model", "absent"])
