@@ -328,20 +328,23 @@ export function IdeaHistoryView({
             ))}
           </div>
         ) : null}
-        {onOpenThreadComposer ? (
+        {/* What stands below the list appears with it instead of moving. */}
+        {onOpenThreadComposer && !listQuery.isLoading ? (
           <button type="button" className="vw-btn" onClick={onOpenThreadComposer}>
             <Plus aria-hidden="true" size={16} /> Собрать ветку спора{basketNote}
           </button>
         ) : null}
-        <button
-          type="button"
-          className="vw-sugg"
-          aria-expanded={suggestionsOpen}
-          onClick={() => setSuggestionsOpen((prev) => !prev)}
-        >
-          <b>Предложенные ветки</b>
-          <small>Найдены на компьютере, где запущена Hetaira, на проверку</small>
-        </button>
+        {listQuery.isLoading ? null : (
+          <button
+            type="button"
+            className="vw-sugg"
+            aria-expanded={suggestionsOpen}
+            onClick={() => setSuggestionsOpen((prev) => !prev)}
+          >
+            <b>Предложенные ветки</b>
+            <small>Найдены на компьютере, где запущена Hetaira, на проверку</small>
+          </button>
+        )}
       </div>
 
       <div className="vw-main">

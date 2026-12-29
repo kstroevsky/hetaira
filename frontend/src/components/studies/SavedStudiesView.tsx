@@ -295,7 +295,7 @@ export function SavedInvestigationsView({
             })}
           </div>
         )}
-        {onOpenComposer ? (
+        {onOpenComposer && !listQuery.isPending ? (
           <button type="button" className="vw-btn" onClick={onOpenComposer}>
             <Plus aria-hidden="true" size={16} />
             {composerLabel('Собрать исследование')}

@@ -51,6 +51,10 @@
 .sk-picks > .sk-shapes {
   gap: 2px;
 }
+.sk-find {
+  height: 40px;
+  border-radius: 6px;
+}
 .sk-pick {
   display: flex;
   align-items: center;
@@ -118,6 +122,41 @@
   .sk-nav > span {
     flex-direction: column;
     gap: 8px;
+  }
+}
+
+@media (max-width: 900px) {
+  /* The list stands above the page here. Where its height is not known yet, the page waits for it. */
+  .vw-page:has(> .vw-list .sk-picks):not(:has(.sk-find)) > .vw-main {
+    display: none;
+  }
+  .sk-picks > .sk-shapes {
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  }
+}
+@media (max-width: 700px) {
+  /* The bottom line of the window stays out of sight until the page has its height. */
+  .vw-page:has(.sk-box) {
+    min-height: 100dvh;
+  }
+  .sk-find {
+    height: 44px;
+  }
+  .sk-picks > .sk-shapes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* A long list is a strip here, see .vw-picks */
+  .sk-picks > .sk-shapes:has(> :nth-child(5)) {
+    display: flex;
+    gap: 8px;
+    margin-right: -16px;
+    padding: 3px 0;
+    overflow: hidden;
+  }
+  .sk-picks > .sk-shapes:has(> :nth-child(5)) .sk-pick {
+    flex: 0 0 150px;
+    border: 1px solid var(--line-2);
+    border-radius: 6px;
   }
 }
 

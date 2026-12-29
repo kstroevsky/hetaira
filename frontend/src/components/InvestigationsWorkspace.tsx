@@ -304,7 +304,7 @@ export function PeopleInvestigationsView({
             {rosterError instanceof Error ? rosterError.message : String(rosterError)}
           </div>
         ) : rosterIsLoading ? (
-          <SkeletonPicks label="Загружаем участников…" avatar />
+          <SkeletonPicks label="Загружаем участников…" avatar search />
         ) : participants.length === 0 ? (
           <p className="ov-note">Участников с установленным именем пока нет.</p>
         ) : filteredParticipants.length === 0 ? null : (
@@ -360,21 +360,20 @@ export function PeopleInvestigationsView({
 
       <div className="vw-main">
         {effectiveSubjectId ? (
-          <>
-            <ParticipantPortraitPanel
-              key={`${corpusId}:${effectiveSubjectId}`}
-              corpusId={corpusId}
-              participantId={effectiveSubjectId}
-              participantName={selectedParticipant?.display_name}
-              snapshotId={snapshotId}
-              lens={lens}
-              onOpenSourceAnchor={onOpenSourceAnchor}
-              onNavigatePlacement={onNavigatePlacement}
-              onPinEvidence={onPinEvidence}
-              messages={messages}
-              hasWorkspaceMessages={hasWorkspaceMessages}
-              onOpenMessage={onOpenMessage}
-            />
+          <ParticipantPortraitPanel
+            key={`${corpusId}:${effectiveSubjectId}`}
+            corpusId={corpusId}
+            participantId={effectiveSubjectId}
+            participantName={selectedParticipant?.display_name}
+            snapshotId={snapshotId}
+            lens={lens}
+            onOpenSourceAnchor={onOpenSourceAnchor}
+            onNavigatePlacement={onNavigatePlacement}
+            onPinEvidence={onPinEvidence}
+            messages={messages}
+            hasWorkspaceMessages={hasWorkspaceMessages}
+            onOpenMessage={onOpenMessage}
+          >
             <ClaimSection
               label="Живые выводы об участнике"
               about="об участнике"
@@ -399,7 +398,7 @@ export function PeopleInvestigationsView({
               onNavigatePlacement={onNavigatePlacement}
               onOpenSavedInvestigation={onOpenSavedInvestigation}
             />
-          </>
+          </ParticipantPortraitPanel>
         ) : rosterIsSuccess ? (
           <div className="vw-none">
             <h3>Портретов пока нет</h3>

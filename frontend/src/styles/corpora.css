@@ -141,7 +141,11 @@ button:is(.cs-msg, .cs-turn) {
 .cs-msg {
   grid-template-columns: 50px minmax(0, 1fr);
   content-visibility: auto;
-  contain-intrinsic-size: auto 72px;
+  contain-intrinsic-size: auto 96px;
+}
+/* The first screen is measured at once: a guessed height would move the feed on opening. */
+.cs-feed > :nth-child(-n + 12) > .cs-msg {
+  content-visibility: visible;
 }
 .cs-msg[aria-current] {
   background: var(--wash);

@@ -178,6 +178,10 @@
   content-visibility: auto;
   contain-intrinsic-size: auto 48px;
 }
+/* The rows of the first screen are measured at once: a guessed height would move what is below. */
+.vw-picks button:nth-child(-n + 30) {
+  content-visibility: visible;
+}
 .vw-picks button:hover {
   background: var(--sunk);
 }
@@ -988,7 +992,7 @@ textarea.vw-in {
   }
   .vw-list > .vw-picks:has(> :nth-child(5)) button {
     flex: none;
-    max-width: 240px;
+    max-width: 280px;
     border: 1px solid var(--line-2);
   }
   .vw-list > .vw-picks:has(> :nth-child(5)) button[aria-selected='true'] {

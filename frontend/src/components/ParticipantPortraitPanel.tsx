@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, Fingerprint } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import {
   correctParticipantIdentity,
@@ -49,6 +49,8 @@ type ParticipantPortraitPanelProps = {
   messages?: MessageItem[]
   hasWorkspaceMessages?: boolean
   onOpenMessage?: (messageId: string) => void
+  /** Goes below the portrait and waits for it, so that it is not pushed down later. */
+  children?: ReactNode
 }
 
 const DIMENSION_LABELS: Record<ParticipantSliceDimension, string> = {
@@ -77,6 +79,7 @@ export function ParticipantPortraitPanel({
   messages,
   hasWorkspaceMessages = false,
   onOpenMessage,
+  children,
 }: ParticipantPortraitPanelProps) {
   const queryClient = useQueryClient()
   const scopeKey = `${corpusId}:${participantId}`
@@ -301,6 +304,7 @@ export function ParticipantPortraitPanel({
         ) : portraitQuery.isLoading ? (
           <SkeletonDetail label="Загружаем портрет…" title={!participantName} />
         ) : null}
+        {portraitQuery.isLoading ? null : children}
       </section>
     )
   }
@@ -810,6 +814,8 @@ export function ParticipantPortraitPanel({
           onNavigatePlacement('participant', nextParticipantId, lens)
         }
       />
+
+      {children}
     </section>
   )
 }

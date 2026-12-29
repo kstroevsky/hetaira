@@ -54,20 +54,30 @@ export function SkeletonPicks({
   label,
   rows = 7,
   avatar = false,
+  search = false,
 }: {
   label?: string
   rows?: number
   avatar?: boolean
+  /** The list comes with a search box above it. */
+  search?: boolean
 }) {
   return (
-    <SkeletonBox label={label} className="sk-picks">
-      {Array.from({ length: rows }, (_, i) => (
-        <span className="sk-pick" key={i}>
-          {avatar ? <Skel w={32} h={32} r={16} /> : null}
-          <Skel w={['68%', '54%', '74%', '60%'][i % 4]} />
-        </span>
-      ))}
-    </SkeletonBox>
+    <>
+      {search ? (
+        <SkeletonBox>
+          <span className="sk sk-find" />
+        </SkeletonBox>
+      ) : null}
+      <SkeletonBox label={label} className="sk-picks">
+        {Array.from({ length: rows }, (_, i) => (
+          <span className="sk-pick" key={i}>
+            {avatar ? <Skel w={32} h={32} r={16} /> : null}
+            <Skel w={['68%', '54%', '74%', '60%'][i % 4]} />
+          </span>
+        ))}
+      </SkeletonBox>
+    </>
   )
 }
 
