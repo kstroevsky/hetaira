@@ -10,7 +10,16 @@ from typing import Any, Literal
 
 import ijson
 import yaml
-from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+)
 from lxml import etree
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -77,6 +86,7 @@ from .ontology import PrivacyPolicy
 from .opportunities import OpportunityPolicy, OpportunityService
 from .outcomes import OutcomeService
 from .populations import PopulationManifestService
+from .portrait_warm_up import portrait_warm_up
 from .portraits import PortraitService
 from .read_cache import apply_etag_or_304, serve_conditional_json
 from .reasoning_graph import ReasoningGraphService
@@ -1117,9 +1127,22 @@ def _safe_upload_suffix(filename: str) -> str:
     return ""
 
 
+def _warm_up_after_import(
+    background_tasks: BackgroundTasks, session: Session, result: ImportResult
+) -> None:
+    """Prepare the overview of the imported snapshot once the response has been sent."""
+    background_tasks.add_task(
+        portrait_warm_up.schedule,
+        session.get_bind().engine,
+        result.corpus_id,
+        result.snapshot_id,
+    )
+
+
 @router.post("/corpora/{corpus_id}/imports/merge", response_model=MergeImportResult)
 def import_merged_corpus(
     corpus_id: str,
+    background_tasks: BackgroundTasks,
     files: list[UploadFile] = File(...),
     platform: Literal["auto", "telegram", "telegram_html"] = "auto",
     preserve_input_order: bool = False,
@@ -1149,7 +1172,7 @@ def import_merged_corpus(
                         label=safe_label,
                     )
                 )
-            return ImportService(session).import_merged_exports(
+            result = ImportService(session).import_merged_exports(
                 corpus,
                 export_inputs,
                 store=store,
@@ -1173,12 +1196,15 @@ def import_merged_corpus(
             session.rollback()
             detail = str(error).replace(tmp_dir, "<upload>")
             raise HTTPException(422, detail) from error
+    _warm_up_after_import(background_tasks, session, result)
+    return result
 
 
 @router.post("/corpora/{corpus_id}/imports/{platform}", response_model=ImportResult)
 def import_corpus(
     corpus_id: str,
     platform: str,
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     session: Session = Depends(get_session),
 ) -> ImportResult:
@@ -1190,7 +1216,7 @@ def import_corpus(
     settings = get_settings()
     stored = ContentAddressedStore(settings.object_store).put_stream(file.file)
     try:
-        return ImportService(session).import_object(
+        result = ImportService(session).import_object(
             corpus,
             stored,
             file.filename or f"{platform}-export",
@@ -1200,6 +1226,8 @@ def import_corpus(
     except (ValueError, KeyError) as error:
         session.rollback()
         raise HTTPException(422, str(error)) from error
+    _warm_up_after_import(background_tasks, session, result)
+    return result
 
 
 @router.get("/corpora/{corpus_id}/imports", response_model=list[ImportRunRead])
@@ -1216,13 +1244,19 @@ def list_imports(corpus_id: str, session: Session = Depends(get_session)) -> lis
 
 
 @router.post("/imports/{import_run_id}/resume", response_model=ImportResult)
-def resume_import(import_run_id: str, session: Session = Depends(get_session)) -> ImportResult:
+def resume_import(
+    import_run_id: str,
+    background_tasks: BackgroundTasks,
+    session: Session = Depends(get_session),
+) -> ImportResult:
     try:
-        return ImportService(session).resume_import(import_run_id)
+        result = ImportService(session).resume_import(import_run_id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except (ValueError, FileNotFoundError, RuntimeError) as error:
         raise HTTPException(422, str(error)) from error
+    _warm_up_after_import(background_tasks, session, result)
+    return result
 
 
 @router.post("/corpora/{corpus_id}/analyze", response_model=RunRead)

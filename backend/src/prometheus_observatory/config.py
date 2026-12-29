@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./backend/data/prometheus.db"
     object_store: Path = Path("./backend/data/objects")
     seed_demo: bool = True
+    warm_up_portraits: bool = True
     cors_origins: str = "http://localhost:5173"
     ontology_version: str = "0.1.0"
     pipeline_version: str = "0.1.0"
