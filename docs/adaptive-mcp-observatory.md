@@ -43,18 +43,21 @@ This document describes Hetaira's read-only, immutable-snapshot-pinned **Adaptiv
 `question_routing.py` picks the measure, `calendar_dates.py` and `grounding.py` read the dates, and `period_dossiers.py` counts within them.
 
 - **Dates** are read exactly: `15 февраля`, `15.02.2025`, `с 10 по 20 февраля`, `с января по март 2025`, `до 5 марта`. A month or season without a year is the latest one the archive can contain. An impossible date is refused.
-- **`period`** limits `inspect_person`, `inspect_pair`, and `inspect_community` (`overview`, `unanswered`) to those dates. A message belongs to the period by its send date; it counts as answered even if the reply came later. Combinations that would ignore the period (`period_change`, `compare_by`) are refused with a hint.
+- **`period`** limits `inspect_person`, `inspect_pair`, and `inspect_community` (`overview`, `unanswered`, `top_topics`) to those dates. A message belongs to the period by its send date; it counts as answered even if the reply came later. Combinations that would ignore the period (`period_change`, `compare_by`) are refused with a hint.
 - **Anything that cannot be applied is named in `LIMITS`**, for example «Период «феврале 2025» не применён: ответ охватывает весь архив». Agreement, disagreement and triads are counted only for the whole archive.
 - A person or period that a small local model leaves out is filled in from the question.
+- **Topics** (`inspect_community(question_focus="top_topics")`, also with `period` and `person`) are words, not meanings. `topics.py` keeps a noun when other people repeat it within the next 10 messages of the same conversation, or in a reply, clearly more often than chance. For a period or a person, a word used there clearly more often than in the whole archive also counts. Only words are kept in memory, not message text. The first topic question of a session reads the whole snapshot: about 10 seconds for 100,000 messages.
+- **Follow-up questions** (`follow_up.py`): `ask_community` remembers the previous question of the session. «А в марте?», «А Борис?» or «А про зал?» repeat it with that part replaced. «Что она писала про бюджет?», «об этом» and «тогда» take the person, topic or period from it. `LIMITS` names everything taken («Из прошлого вопроса: участник «Анна Петрова»»). An unclear pronoun is reported, and a short follow-up to a refused question is refused too.
 
-`backend/tests/test_mcp_observatory_questions.py` lists the covered phrasings with hand-counted answers. Not covered yet: ranking topics («О чём чаще всего говорят?») and counting by day.
+`backend/tests/test_mcp_observatory_questions.py` lists the covered phrasings with hand-counted answers. Not covered yet: topics of a pair, separating arguments from other talk, and counting by day.
 
 ### A. Community Health, Norms & Period Shifts (`inspect_community`, `ask_community`)
 - *«Правда ли, что за последний год группа стала реже отвечать на вопросы?»* (Kitagawa within-stratum vs composition shift + Manski bounds + continuing cohort)
 - *«Не держится ли этот сдвиг только на одном самом активном участнике?»* (`exclude_top_speaker=true`)
 - *«Как в этом сообществе встречают первые наблюдаемые появления новых участников?»* (`question_focus="culture_welcomes"`)
 - *«Какие вопросы остались без ответа в феврале?»* (`question_focus="unanswered"`, `period`)
-- *«Что обсуждали 15 февраля 2025 года?»*, *«Обзор за март»* (`question_focus="overview"`, `period`)
+- *«О чём чаще всего говорят?»*, *«Что обсуждали 15 февраля 2025 года?»*, *«О чём пишет Анна?»* (`question_focus="top_topics"`, `period`, `person`)
+- *«Обзор за март»* (`question_focus="overview"`, `period`)
 - *«Сколько сообщений было в феврале?»*, *«Когда чат наиболее активен?»* (`view="monthly_activity"`)
 - *«Какие неразрешённые реплики могут перевернуть знак сдвига в решающей страте Мански?»* (`triage_ambiguous`)
 
