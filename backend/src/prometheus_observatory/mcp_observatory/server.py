@@ -1,7 +1,8 @@
 """Zero-dependency standard-library JSON-RPC 2.0 stdio MCP server for Hetaira.
 
 Exposes Hetaira's Adaptive MCP Observatory over clean newline-delimited JSON-RPC 2.0:
-- initialize / notifications/initialized / ping
+- initialize / notifications/initialized / ping, or server/discover for clients of 2026-07-28,
+  which have no session (see protocol.py)
 - tools/list & tools/call (strictly enforcing active profile tool surface!)
 - resources/list & resources/read (hetaira://scope, hetaira://profile,
   hetaira://schema/compact, hetaira://session/ledger)
@@ -19,11 +20,25 @@ from typing import Any, TextIO
 
 from .harness import Sub9BHarness
 from .packer import sanitize_inline_label
+from .protocol import (
+    INVALID_PARAMS,
+    METHOD_NOT_FOUND,
+    SUPPORTED_VERSIONS,
+    ProtocolError,
+    agree_on_session_version,
+    as_sessionless_result,
+    is_sessionless,
+)
 from .tools import ObservatoryToolbox
 
 MCP_SERVER_NAME = "hetaira-adaptive-mcp-observatory"
 MCP_SERVER_VERSION = "0.1.0"
-SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
+_SERVER_INFO = {"name": MCP_SERVER_NAME, "version": MCP_SERVER_VERSION}
+_CAPABILITIES: dict[str, Any] = {
+    "tools": {"listChanged": False},
+    "resources": {"subscribe": False, "listChanged": False},
+    "prompts": {"listChanged": False},
+}
 MAX_REQUEST_LINE_BYTES = 1_000_000
 
 
@@ -57,7 +72,7 @@ def _valid_rpc_id(raw_id: Any) -> Any:
 
 
 class ObservatoryMCPServer:
-    """Stateless-transport, snapshot-pinned JSON-RPC 2.0 MCP server."""
+    """Snapshot-pinned JSON-RPC 2.0 MCP server for clients with and without a session."""
 
     def __init__(
         self,
@@ -68,12 +83,13 @@ class ObservatoryMCPServer:
         self.toolbox = toolbox
         self.harness = harness or Sub9BHarness(toolbox)
 
-    def _error_response(self, req_id: Any, code: int, message: str) -> dict[str, Any]:
-        return {
-            "jsonrpc": "2.0",
-            "id": _valid_rpc_id(req_id),
-            "error": {"code": code, "message": message},
-        }
+    def _error_response(
+        self, req_id: Any, code: int, message: str, data: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        error: dict[str, Any] = {"code": code, "message": message}
+        if data is not None:
+            error["data"] = data
+        return {"jsonrpc": "2.0", "id": _valid_rpc_id(req_id), "error": error}
 
     def _ok_response(self, req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
         return {"jsonrpc": "2.0", "id": _valid_rpc_id(req_id), "result": result}
@@ -254,85 +270,73 @@ class ObservatoryMCPServer:
         if msg.get("id") is None and method.startswith("notifications/"):
             return None
 
+        try:
+            sessionless = is_sessionless(method, params)
+            result = self._result_of(method, params, sessionless=sessionless)
+        except ProtocolError as error:
+            return self._error_response(req_id, error.code, str(error), error.data)
+        if sessionless:
+            result = as_sessionless_result(result, method, params, _SERVER_INFO)
+        return self._ok_response(req_id, result)
+
+    def _result_of(
+        self, method: str, params: dict[str, Any], *, sessionless: bool
+    ) -> dict[str, Any]:
         if method == "initialize":
-            raw_ver = params.get("protocolVersion")
-            requested_ver = (
-                raw_ver if isinstance(raw_ver, str) and raw_ver else SUPPORTED_PROTOCOL_VERSIONS[0]
-            )
-            negotiated = (
-                requested_ver
-                if requested_ver in SUPPORTED_PROTOCOL_VERSIONS
-                else SUPPORTED_PROTOCOL_VERSIONS[0]
-            )
-            return self._ok_response(
-                req_id,
-                {
-                    "protocolVersion": negotiated,
-                    "capabilities": {
-                        "tools": {"listChanged": False},
-                        "resources": {"subscribe": False, "listChanged": False},
-                        "prompts": {"listChanged": False},
-                    },
-                    "serverInfo": {
-                        "name": MCP_SERVER_NAME,
-                        "version": MCP_SERVER_VERSION,
-                    },
-                },
-            )
-
-        if method == "ping":
-            return self._ok_response(req_id, {})
-
+            return {
+                "protocolVersion": agree_on_session_version(params.get("protocolVersion")),
+                "capabilities": _CAPABILITIES,
+                "serverInfo": _SERVER_INFO,
+            }
+        if method == "server/discover":
+            return {
+                "supportedVersions": list(SUPPORTED_VERSIONS),
+                "capabilities": _CAPABILITIES,
+            }
+        if method == "ping" and not sessionless:
+            return {}
         if method == "tools/list":
-            return self._ok_response(req_id, {"tools": self.toolbox.list_tool_definitions()})
-
+            return {"tools": self.toolbox.list_tool_definitions()}
         if method == "tools/call":
-            if not isinstance(params.get("name"), str):
-                return self._error_response(
-                    req_id, -32602, "Invalid params: 'name' string required"
-                )
-            arguments = params.get("arguments")
-            if arguments is not None and not isinstance(arguments, dict):
-                return self._error_response(
-                    req_id, -32602, "Invalid params: 'arguments' must be an object"
-                )
-            res = self.toolbox.call_tool(params["name"], arguments or {}, strict_profile=True)
-            return self._ok_response(
-                req_id,
-                {
-                    "content": [{"type": "text", "text": res.text}],
-                    "isError": res.is_error,
-                },
-            )
-
+            return self._call_tool(params, sessionless=sessionless)
         if method == "resources/list":
-            return self._ok_response(req_id, {"resources": self._resources_list()})
-
+            return {"resources": self._resources_list()}
         if method == "resources/read":
             uri = params.get("uri")
             if not isinstance(uri, str) or not uri:
-                return self._error_response(req_id, -32602, "Invalid params: 'uri' required")
+                raise ProtocolError(INVALID_PARAMS, "Invalid params: 'uri' required")
             try:
-                return self._ok_response(req_id, self._read_resource(uri))
+                return self._read_resource(uri)
             except LookupError as error:
-                return self._error_response(req_id, -32602, str(error))
-
+                raise ProtocolError(INVALID_PARAMS, str(error)) from error
         if method == "prompts/list":
-            return self._ok_response(req_id, {"prompts": self._prompts_list()})
-
+            return {"prompts": self._prompts_list()}
         if method == "prompts/get":
-            p_name = params.get("name")
-            if not isinstance(p_name, str) or not p_name:
-                return self._error_response(req_id, -32602, "Invalid params: 'name' required")
+            name = params.get("name")
+            if not isinstance(name, str) or not name:
+                raise ProtocolError(INVALID_PARAMS, "Invalid params: 'name' required")
             try:
-                return self._ok_response(
-                    req_id,
-                    self._get_prompt(p_name, params.get("arguments")),
-                )
+                return self._get_prompt(name, params.get("arguments"))
             except (LookupError, ValueError) as error:
-                return self._error_response(req_id, -32602, str(error))
+                raise ProtocolError(INVALID_PARAMS, str(error)) from error
+        raise ProtocolError(METHOD_NOT_FOUND, f"Method not found: {method}")
 
-        return self._error_response(req_id, -32601, f"Method not found: {method}")
+    def _call_tool(self, params: dict[str, Any], *, sessionless: bool) -> dict[str, Any]:
+        name, arguments = params.get("name"), params.get("arguments")
+        if not isinstance(name, str):
+            raise ProtocolError(INVALID_PARAMS, "Invalid params: 'name' string required")
+        if arguments is not None and not isinstance(arguments, dict):
+            raise ProtocolError(INVALID_PARAMS, "Invalid params: 'arguments' must be an object")
+        if sessionless:
+            offered = [tool["name"] for tool in self.toolbox.list_tool_definitions()]
+            if name not in offered:
+                raise ProtocolError(
+                    INVALID_PARAMS,
+                    f"Unknown tool: {sanitize_inline_label(name, max_chars=80)}. "
+                    f"Available: {', '.join(offered) or 'none'}",
+                )
+        res = self.toolbox.call_tool(name, arguments or {}, session_memory=not sessionless)
+        return {"content": [{"type": "text", "text": res.text}], "isError": res.is_error}
 
     def _safe_write_json(self, out_stream: TextIO, payload: dict[str, Any]) -> None:
         encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False)

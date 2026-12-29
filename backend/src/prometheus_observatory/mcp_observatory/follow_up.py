@@ -38,8 +38,6 @@ _SAME_PERIOD_RE = re.compile(
 _ABOUT_START_RE = re.compile(
     r"\b(?:про|о|об|обо|насч[её]т)\s+(?!(?:н[её]м|ней|них|этом|том|ч[её]м|ком)\b)", re.I
 )
-
-
 _BARE_START_RE = re.compile(r"^\s*(?:ну\s+)?(?:а|и)\s+", re.I | re.U)
 
 
@@ -52,6 +50,10 @@ class References:
     topic: str | None = None
     period: str | None = None
     unclear: str | None = None
+
+
+def starts_as_follow_up(question: str) -> bool:
+    return bool(_BARE_START_RE.match(question))
 
 
 def covers_all_time(question: str) -> bool:

@@ -155,7 +155,7 @@ def all_tool_definitions() -> dict[str, dict[str, Any]]:
             "description": (
                 "Answer a Russian or English community question end-to-end with deterministic "
                 "grounding, Kitagawa/Manski bounds, verbatim @M* quotes, and verification. "
-                "A short follow-up ('А в марте?') continues the previous question."
+                "A short follow-up ('А в марте?') needs 'continues': the @D* id of the last answer."
             ),
             "inputSchema": {
                 "type": "object",
@@ -163,7 +163,14 @@ def all_tool_definitions() -> dict[str, dict[str, Any]]:
                     "question": {
                         "type": "string",
                         "description": "Natural-language question about the community archive.",
-                    }
+                    },
+                    "continues": {
+                        "type": "string",
+                        "description": (
+                            "For a follow-up: the dossier id (@D*) of the ask_community answer "
+                            "that it continues."
+                        ),
+                    },
                 },
                 "required": ["question"],
                 "additionalProperties": False,
@@ -392,7 +399,10 @@ def all_tool_definitions() -> dict[str, dict[str, Any]]:
                     },
                     "extra": {
                         "type": "string",
-                        "description": "Optional context radius (int) or reference @H*.",
+                        "description": (
+                            "read_context: how many messages around it (0-10). "
+                            "check_claim: the @D* answer to check against."
+                        ),
                     },
                 },
                 "required": ["action", "target"],

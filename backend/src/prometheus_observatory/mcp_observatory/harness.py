@@ -43,6 +43,7 @@ from .follow_up import (
     is_with,
     points_to_another,
     resolve_references,
+    starts_as_follow_up,
 )
 from .grounding import _get_morph, _name_token_forms, _ru_name_forms
 from .packer import pack_dossier, sanitize_archive_excerpt, sanitize_inline_label
@@ -687,10 +688,11 @@ class Sub9BHarness:
         self.toolbox = toolbox
         self.local_llm = local_llm
         self._previous: CompiledIntent | None = None
+        self._answered: dict[str, CompiledIntent] = {}
         self.toolbox.set_ask_handler(self._as_tool_result)
 
-    def _as_tool_result(self, question: str) -> ToolExecutionResult:
-        ans = self.answer_question(question)
+    def _as_tool_result(self, question: str, continues: str | None = None) -> ToolExecutionResult:
+        ans = self.answer_question(question, continues=continues)
         return ToolExecutionResult(
             ok=ans.tool_result.ok,
             tool_name="ask_community",
@@ -712,11 +714,23 @@ class Sub9BHarness:
             is_error=ans.tool_result.is_error,
         )
 
-    def compile_intent(self, question: str) -> CompiledIntent:
+    def _question_before(self, continues: str | None) -> CompiledIntent | None:
+        if continues is None:
+            return self._previous if self.toolbox.session_memory else None
+        if continues not in self._answered:
+            raise LookupError(
+                f"Нет ответа '{continues}', который можно продолжить. Передайте в continues номер "
+                "досье (@D*) из ответа ask_community или задайте вопрос полностью."
+            )
+        return self._answered[continues]
+
+    def compile_intent(self, question: str, *, continues: str | None = None) -> CompiledIntent:
         """Step 1: Compile Russian question into flat intent+slots (LLM + rule fallback).
 
-        A short question may continue the last one answered by this harness.
+        A short question may continue the answer ``continues`` (``@D*``) or, within a session,
+        the last question answered by this harness.
         """
+        previous = self._question_before(continues)
         clean = unicodedata.normalize("NFC", question or "").strip()
         gate = check_epistemic_preflight(clean)
         if gate.blocked:
@@ -726,11 +740,10 @@ class Sub9BHarness:
                 compiler_source="epistemic_preflight",
                 asked=clean,
             )
-        follow_up = self._compile_follow_up(clean)
+        follow_up = self._compile_follow_up(clean, previous)
         if follow_up is not None:
             return follow_up
 
-        previous = self._previous
         rest = without_time(clean, _extract_time_expr(clean))
         named = _find_mentioned_participants(self.toolbox, rest)
         earlier = _people_of(previous) if previous else ()
@@ -752,6 +765,11 @@ class Sub9BHarness:
                 f"«{references.unclear}»: не ясно, о ком речь, поэтому ответ охватывает всех. "
                 "Назовите участника.",
             )
+        if continues is None and not self.toolbox.session_memory and starts_as_follow_up(clean):
+            notes += (
+                "Вопрос понят как самостоятельный. Чтобы продолжить прошлый ответ, передайте его "
+                "номер досье (@D*) в continues.",
+            )
         compiled = self._compile_standalone(references.question)
         return replace(
             compiled,
@@ -760,9 +778,10 @@ class Sub9BHarness:
             notes=notes,
         )
 
-    def _compile_follow_up(self, clean: str) -> CompiledIntent | None:
+    def _compile_follow_up(
+        self, clean: str, previous: CompiledIntent | None
+    ) -> CompiledIntent | None:
         """Repeat the previous question with the slots that this one changes."""
-        previous = self._previous
         if previous is None:
             return None
         time_expr = _extract_time_expr(clean)
@@ -1127,11 +1146,14 @@ class Sub9BHarness:
                 )
         return res
 
-    def answer_question(self, question: str) -> HarnessAnswer:
+    def answer_question(self, question: str, *, continues: str | None = None) -> HarnessAnswer:
         """Execute full inverted control loop with deterministic verification and safe fallback."""
-        compiled = self.compile_intent(question)
-        self._previous = compiled
+        compiled = self.compile_intent(question, continues=continues)
+        if self.toolbox.session_memory:
+            self._previous = compiled
         tool_res = self._execute_compiled_intent(question, compiled)
+        if dossier_id := tool_res.data.get("dossier_id"):
+            self._answered[dossier_id] = compiled
 
         if (
             self.local_llm is None

@@ -133,7 +133,7 @@ class ObservatoryToolbox:
         model_params_billions: float | None = None,
         dense_scorer: LocalDenseScorer | None = None,
         reranker: LocalCrossEncoderReranker | None = None,
-        ask_handler: Callable[[str], ToolExecutionResult] | None = None,
+        ask_handler: Callable[[str, str | None], ToolExecutionResult] | None = None,
     ) -> None:
         self.session = session
         corpus, snapshot = resolve_corpus_snapshot(session, corpus_id, snapshot_id)
@@ -169,8 +169,12 @@ class ObservatoryToolbox:
         self.source_reader = SourceReaderService(session)
         self._ask_handler = ask_handler
         self.last_skeleton: FactSkeleton | None = None
+        # False while a request is served that may not rely on the requests before it.
+        self.session_memory = True
 
-    def set_ask_handler(self, handler: Callable[[str], ToolExecutionResult]) -> None:
+    def set_ask_handler(
+        self, handler: Callable[[str, str | None], ToolExecutionResult]
+    ) -> None:
         self._ask_handler = handler
 
     # ------------------------------------------------------------------
@@ -200,6 +204,16 @@ class ObservatoryToolbox:
         arguments: dict[str, Any] | None = None,
         *,
         strict_profile: bool = True,
+        session_memory: bool = True,
+    ) -> ToolExecutionResult:
+        self.session_memory = session_memory
+        try:
+            return self._call_tool(name, arguments, strict_profile=strict_profile)
+        finally:
+            self.session_memory = True
+
+    def _call_tool(
+        self, name: str, arguments: dict[str, Any] | None, *, strict_profile: bool
     ) -> ToolExecutionResult:
         if not isinstance(name, str) or not name.strip():
             return self._steering_error("unknown", "Имя инструмента должно быть строкой.")
@@ -225,7 +239,9 @@ class ObservatoryToolbox:
                     return self._steering_error(
                         name, "ask_community handler не привязан к этой сессии."
                     )
-                return self._ask_handler(question)
+                return self._ask_handler(
+                    question, _parse_str(args.get("continues"), "continues")
+                )
 
             if name == "read_alias":
                 alias = _parse_str(args.get("alias"), "alias", required=True)
@@ -2290,6 +2306,11 @@ class ObservatoryToolbox:
                         "read_and_check",
                         f"Досье '{dossier_ref}' не найдено в текущей сессии.",
                     )
+            elif not self.session_memory:
+                return self._steering_error(
+                    "read_and_check",
+                    "Укажите в extra номер досье (@D*), по которому проверить утверждение.",
+                )
             else:
                 ref_skeleton = self.state.get_dossier() or self.last_skeleton
             if ref_skeleton is None:
