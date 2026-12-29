@@ -198,7 +198,7 @@ export function ArchiveSearchPanel({
     mutationFn: () => triggerEmbeddingIndex(corpusId!, { snapshot_id: resolvedSnapshotId || null }),
     onSettled: () => queryClient.invalidateQueries({ queryKey: modelStatusKey }),
   })
-  const modelReady = Boolean(modelStatus.data?.configured && modelStatus.data.indexed_turns > 0)
+  const modelReady = Boolean(modelStatus.data?.configured && modelStatus.data.complete)
   // Links and pins need the snapshot the hits came from, so results of another one are dropped.
   const meaningResult =
     meaningSearch.data?.snapshot_id === resolvedSnapshotId ? meaningSearch.data : undefined

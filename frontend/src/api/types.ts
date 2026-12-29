@@ -4582,6 +4582,7 @@ export type LocalSemanticSearchResponse = {
   scanned_messages: number
   indexed_messages: number
   truncated: boolean
+  fallback_reason?: string | null
   dense_backend?: string | null
   dense_coverage?: number | null
   partial_index?: boolean

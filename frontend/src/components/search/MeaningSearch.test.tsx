@@ -155,6 +155,15 @@ describe('search by meaning', () => {
     })
   })
 
+  it('says so when the local model could not answer', async () => {
+    answer({ hits: [hit('1', 0.33, ['перенос'])], fallback_reason: 'локальная модель недоступна' })
+    show()
+    ask('перенос релиза')
+    expect(
+      await screen.findByText('Искали по начальным формам слов: локальная модель недоступна.'),
+    ).toBeVisible()
+  })
+
   it('explains an empty answer, and separately a query without comparable words', async () => {
     answer({})
     show()

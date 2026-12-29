@@ -84,9 +84,7 @@ export function MeaningSearch({
     ) : null
   const byModel = result !== null && rankedByModel(result)
   const compared = byModel
-    ? `Модель сравнила ${countRu(result.indexed_messages, 'реплику', 'реплики', 'реплик')} из ${intRu(result.scanned_messages)}.${
-        result.partial_index ? ' Среди остальных искали только по словам.' : ''
-      }`
+    ? `Модель сравнила ${countRu(result.indexed_messages, 'реплику', 'реплики', 'реплик')} из ${intRu(result.scanned_messages)}.`
     : result
       ? `Сравнили ${countRu(result.indexed_messages, 'реплику', 'реплики', 'реплик')} из ${intRu(result.scanned_messages)}.${
         result.indexed_messages < result.scanned_messages
@@ -234,6 +232,12 @@ export function MeaningSearch({
           onPin={onPin}
         />
       )}
+
+      {result?.fallback_reason ? (
+        <p className="ov-note" role="status">
+          Искали по начальным формам слов: {result.fallback_reason}.
+        </p>
+      ) : null}
 
       {result && byModel ? (
         <Fold title="Как выбран порядок">

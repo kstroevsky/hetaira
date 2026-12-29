@@ -1602,6 +1602,8 @@ class LocalSemanticSearchResponseRead(BaseModel):
     query: str
     query_lemmas: list[str] = Field(default_factory=list)
     method: str
+    # Set when the configured local model could not answer and word forms were compared instead.
+    fallback_reason: str | None = None
     privacy_mode: str = "LOCAL_ONLY"
     scanned_messages: int
     indexed_messages: int

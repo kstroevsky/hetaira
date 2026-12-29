@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.api import router
@@ -20,6 +20,7 @@ from prometheus_observatory.models import (
     MessageRevision,
     Participant,
     SnapshotMessageRevision,
+    SnapshotTurnEmbedding,
     new_id,
 )
 
@@ -509,6 +510,37 @@ def test_embedding_status_indexing_and_dense_reranker_api_endpoints(
         assert s_tfidf.status_code == 200
         assert s_tfidf.json()["method"] == "local_russian_pymorphy3_tfidf_lsa_v1"
         assert s_tfidf.json()["dense_backend"] is None
+        assert s_tfidf.json()["fallback_reason"] is None
+
+        # A partly read archive keeps the full word search: the model would hide unread turns.
+        search_url = f"/api/corpora/{a['corpus_id']}/semantic-search"
+        unread = db_session.scalars(select(SnapshotTurnEmbedding.id).limit(1)).one()
+        db_session.execute(delete(SnapshotTurnEmbedding).where(SnapshotTurnEmbedding.id == unread))
+        db_session.commit()
+        partial = client.post(search_url, json={"query": "сон память"}).json()
+        assert partial["method"] == "local_russian_pymorphy3_tfidf_lsa_v1"
+        assert partial["fallback_reason"] is None
+        forced = client.post(search_url, json={"query": "сон память", "engine_mode": "dense"})
+        assert forced.json()["partial_index"] is True
+        client.post(f"/api/corpora/{a['corpus_id']}/embeddings/index", json={"sync": True})
+
+        # Nothing read yet: refuse instead of embedding the whole archive in one request.
+        unindexed = client.post(
+            f"/api/corpora/{b['corpus_id']}/semantic-search",
+            json={"query": "сон память", "engine_mode": "dense"},
+        )
+        assert unindexed.status_code == 422
+
+        # The model goes away: the default search still answers and says how it searched.
+        monkeypatch.setattr(settings, "local_embedding_base_url", "http://127.0.0.1:1/v1")
+        down = client.post(search_url, json={"query": "сон память"})
+        assert down.status_code == 200
+        assert down.json()["method"] == "local_russian_pymorphy3_tfidf_lsa_v1"
+        assert down.json()["fallback_reason"] == "локальная модель недоступна"
+        assert down.json()["hits"]
+        forced_down = client.post(search_url, json={"query": "сон память", "engine_mode": "dense"})
+        assert forced_down.status_code == 503
+        assert "127.0.0.1" not in forced_down.json()["detail"]
     finally:
         srv.shutdown()
         srv.server_close()

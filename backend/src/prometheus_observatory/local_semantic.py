@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Any
 
+import httpx
 import numpy as np
 import pymorphy3
 from sklearn.decomposition import TruncatedSVD
@@ -657,6 +658,7 @@ class LocalSemanticService:
                 raise LookupError("participant not found in corpus")
 
         query_lemmas = _lemmatize_text(clean_query)
+        fallback_reason: str | None = None
 
         if normalized_engine in {"auto", "dense"}:
             embed_client = self._configured_embedding_client()
@@ -666,22 +668,34 @@ class LocalSemanticService:
                     "(задайте PROMETHEUS_LOCAL_EMBEDDING_BASE_URL)."
                 )
             if embed_client is not None:
-                from .mcp_observatory.embeddings import SnapshotEmbeddingIndexService
+                from .mcp_observatory.embeddings import (
+                    SnapshotEmbeddingIndexService,
+                    describe_local_model_error,
+                )
 
                 cov = SnapshotEmbeddingIndexService(self.session, embed_client).coverage_stats(
                     corpus_id, snapshot_id=snapshot.id
                 )
-                if normalized_engine == "dense" or cov["indexed_turns"] > 0:
-                    return self._dense_semantic_search(
-                        corpus_id,
-                        snapshot.id,
-                        clean_query=clean_query,
-                        query_lemmas=query_lemmas,
-                        participant_id=participant_id,
-                        bounded_limit=bounded_limit,
-                        embed_client=embed_client,
-                        reranker_client=self._configured_reranker_client(),
-                    )
+                if normalized_engine == "dense" and cov["indexed_turns"] == 0:
+                    # Without stored vectors every turn would be embedded inside this request.
+                    raise ValueError("Локальная модель ещё не прочитала этот снимок архива.")
+                # A partial index would silently hide the turns the model has not read yet.
+                if normalized_engine == "dense" or (cov["complete"] and cov["indexed_turns"] > 0):
+                    try:
+                        return self._dense_semantic_search(
+                            corpus_id,
+                            snapshot.id,
+                            clean_query=clean_query,
+                            query_lemmas=query_lemmas,
+                            participant_id=participant_id,
+                            bounded_limit=bounded_limit,
+                            embed_client=embed_client,
+                            reranker_client=self._configured_reranker_client(),
+                        )
+                    except httpx.HTTPError as error:
+                        if normalized_engine == "dense":
+                            raise
+                        fallback_reason = describe_local_model_error(error)
 
         query_lemma_set = set(query_lemmas)
         query_doc = " ".join(query_lemmas) if query_lemmas else clean_query.lower()
@@ -796,6 +810,7 @@ class LocalSemanticService:
                 "query": clean_query,
                 "query_lemmas": query_lemmas,
                 "method": "local_russian_pymorphy3_tfidf_lsa_v1",
+                "fallback_reason": fallback_reason,
                 "privacy_mode": "LOCAL_ONLY",
                 "scanned_messages": scanned,
                 "indexed_messages": 0,
@@ -861,6 +876,7 @@ class LocalSemanticService:
             "query": clean_query,
             "query_lemmas": query_lemmas,
             "method": "local_russian_pymorphy3_tfidf_lsa_v1",
+            "fallback_reason": fallback_reason,
             "privacy_mode": "LOCAL_ONLY",
             "scanned_messages": scanned,
             "indexed_messages": len(records),
