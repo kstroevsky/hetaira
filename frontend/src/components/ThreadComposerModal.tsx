@@ -15,7 +15,8 @@ import type {
 } from '../api/types'
 import { BasketHead, BasketQuote } from './dialogs/BasketQuote'
 import { basketItemKey, basketItemName } from './dialogs/basketItem'
-import { Dialog, DialogTabs, Field } from './dialogs/Dialog'
+import { Dialog, Field } from './dialogs/Dialog'
+import { Tabs } from './ui/Tabs'
 import { ArchiveMatchRibbon } from './search/ArchiveMatchRibbon'
 import { archiveTalks } from './search/archiveTalks'
 import { countRu, excerptRu } from './ui/formatRu'
@@ -605,7 +606,7 @@ export function ThreadComposerModal({
         </section>
       ) : null}
 
-      <DialogTabs
+      <Tabs
         label="Версия ветки"
         value={effectiveMode}
         tabs={[

@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { ConversationGraphWorkbench } from './ConversationGraphWorkbench'
@@ -190,7 +190,9 @@ it('draws replies by day from the whole snapshot of the run, not from the loaded
       <ConversationGraphWorkbench corpusId="c1" onOpenEvidence={() => undefined} onOpenSourceAnchor={onOpenSourceAnchor} />
     </QueryClientProvider>,
   )
-  const tab = await screen.findByRole('tab', { name: /^Лента/ })
+  const tab = await screen.findByRole('button', { name: /^Лента/ })
+  const modes = screen.getByRole('table', { name: 'Сравнение двух способов расчёта' })
+  expect(within(modes).getByRole('row', { name: /^Догадки о неотмеченных ответах .*Есть, на проверку Не ищет$/ })).toBeVisible()
   expect(urls.some((url) => url.includes('/group-portrait'))).toBe(false)
   fireEvent.click(tab)
   fireEvent.click(await screen.findByRole('button', { name: 'Открыть первое сообщение дня' }))

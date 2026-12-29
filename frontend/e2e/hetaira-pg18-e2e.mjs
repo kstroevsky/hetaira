@@ -707,9 +707,9 @@ async function run() {
 
     await page.getByLabel('Транш').selectOption('F')
     await page.getByText('DOM-04-D1', { exact: true }).waitFor({ state: 'visible' })
-    await page.getByRole('button', { name: 'Исторические (1)' }).click()
+    await page.getByRole('tab', { name: 'Исторические (1)' }).click()
     await page.getByText('FIX-03-A', { exact: true }).waitFor({ state: 'visible' })
-    await page.getByRole('button', { name: 'Отложенные (25)' }).click()
+    await page.getByRole('tab', { name: 'Отложенные (25)' }).click()
     await page.getByLabel('Найти', { exact: true }).fill('DEFER-LLM')
     await page.getByText('DEFER-LLM', { exact: true }).waitFor({ state: 'visible' })
 

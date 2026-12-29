@@ -367,3 +367,42 @@ input[list]::-webkit-calendar-picker-indicator {
 .hx-scroll[data-overflow='end']:has(.named) {
   mask-image: none;
 }
+
+/* Tabs */
+.hx-tabs {
+  display: flex;
+  gap: 4px;
+  /* A scrolling row has no height of its own in a grid that is itself too tall. */
+  min-height: 43px;
+  overflow: auto hidden;
+  border-bottom: 1px solid var(--line);
+  scrollbar-width: none;
+}
+.hx-tabs button {
+  flex: none;
+  min-height: 42px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 15px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.hx-tabs button[aria-selected='true'] {
+  border-bottom-color: var(--accent);
+  color: var(--ink);
+  font-weight: 600;
+}
+.hx-tabs button:hover:not(:disabled) {
+  color: var(--ink);
+}
+.hx-tabs button:disabled:not([aria-selected='true']) {
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+.hx-tabs button:focus-visible {
+  outline-offset: -2px;
+}

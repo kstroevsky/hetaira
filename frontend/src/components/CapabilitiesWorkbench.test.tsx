@@ -254,13 +254,13 @@ describe('CapabilitiesWorkbench', () => {
     })
 
     // Historical tab displays FIX-03-A separately from current active obligations
-    fireEvent.click(screen.getByRole('button', { name: 'Исторические (1)' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Исторические (1)' }))
     expect(await screen.findByText('FIX-03-A')).toBeVisible()
     expect(screen.getByText('FIX-03-C1')).toBeVisible()
     expect(screen.getByText(/Историческая стадия/)).toBeVisible()
 
     // Deferred tab displays exact deferral reason and unlock condition inside the record list
-    fireEvent.click(screen.getByRole('button', { name: 'Отложенные (1)' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Отложенные (1)' }))
     const list = screen.getByRole('region', { name: 'Записи реестра' })
     expect(await within(list).findByText('DEFER-LLM')).toBeVisible()
     fireEvent.click(within(list).getByText(/^Генеративные модели/))

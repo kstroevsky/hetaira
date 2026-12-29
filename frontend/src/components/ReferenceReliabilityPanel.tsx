@@ -32,6 +32,7 @@ import { countRu, dateRu, dateTimeRu, dayYearRu, intRu } from './ui/formatRu'
 import { Fold, MethodFigure, MethodTable } from './ui/MethodFrame'
 import { numRu } from './ui/methodLabels'
 import { ScrollArea } from './ui/ScrollArea'
+import { Tabs } from './ui/Tabs'
 
 type ReferencePanelTab = 'splits' | 'acquisition' | 'drift' | 'chronological'
 
@@ -572,19 +573,12 @@ export function ReferenceReliabilityPanel({
           Четыре протокола. Слепая очередь скрывает причины отбора и повторный контроль.
         </p>
       </header>
-      <div className="vw-seg" role="tablist" aria-label="Протоколы надёжности">
-        {tabs.map(([id, name, count]) => (
-          <button
-            key={id}
-            role="tab"
-            type="button"
-            aria-selected={tab === id}
-            onClick={() => setTab(id)}
-          >
-            {name} ({count})
-          </button>
-        ))}
-      </div>
+      <Tabs
+        label="Протоколы надёжности"
+        value={tab}
+        tabs={tabs.map(([id, name, count]) => ({ id, label: `${name} (${count})` }))}
+        onChange={setTab}
+      />
       {loadError ? (
         <p className="mt-error" role="alert">
           Протоколы не загрузились: {loadError.message}

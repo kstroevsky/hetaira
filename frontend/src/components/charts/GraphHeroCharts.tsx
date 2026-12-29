@@ -296,27 +296,24 @@ export function GraphHeroCharts({
           </p>
         </div>
 
-        <div className="vw-seg" role="tablist" aria-label="Вид графика графа диалога">
+        <div className="vw-seg" role="group" aria-label="Вид графика графа диалога">
           <button
             type="button"
-            role="tab"
-            aria-selected={tab === 'score'}
+            aria-pressed={tab === 'score'}
             onClick={() => setTab('score')}
           >
             Партитура
           </button>
           <button
             type="button"
-            role="tab"
-            aria-selected={tab === 'chains'}
+            aria-pressed={tab === 'chains'}
             onClick={() => setTab('chains')}
           >
             Длины цепочек
           </button>
           <button
             type="button"
-            role="tab"
-            aria-selected={tab === 'flow'}
+            aria-pressed={tab === 'flow'}
             onClick={() => setTab('flow')}
           >
             Лента по дням
