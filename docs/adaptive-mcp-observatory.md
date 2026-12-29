@@ -60,18 +60,38 @@ Not covered yet: topics of a pair, separating arguments from other talk, and cou
 
 `backend/tests/mcp_question_set.py` holds questions as people type them. Each has an answer counted by hand from the invented archive in `mcp_archive.py`, and an expectation is about the answer (people, dates, numbers, messages shown), not about the rule that found it. `SEEN` is used to find and fix problems, and every question in it has to pass. `UNSEEN` was written before the fixes. Do not read its questions while you change the rules: its score is the only sign of how the rules cope with phrasings that nobody planned for. Once a question has been read for a fix, move it to `SEEN`.
 
-The same set scores a local language model, which reads the question and rewords the answer:
+The same set scores a local language model (see below for what the model does):
 
 ```bash
 # The rules alone, a few seconds
 backend/.venv/bin/python scripts/run_mcp_question_set.py
 
-# With a model that already runs on this computer; every 5th question
+# With a model that already runs on this computer; every 5th question (all of them: about 15 minutes)
 backend/.venv/bin/python scripts/run_mcp_question_set.py \
   --local-llm-url http://127.0.0.1:11434/v1 --local-llm-model qwen3:4b --every 5
 ```
 
 The report compares how many answers are right with the rules and with the model, and counts how many rewordings the checks accepted or rejected. The script accepts only a literal loopback address, downloads nothing, and stops at once when the model is not there.
+
+### What a local language model does
+
+`--local-llm-url` gives a small model two jobs. Its hidden reasoning is switched off, because it took `qwen3:4b` about a minute for each short reply.
+
+1. **Naming the measure** (`model_routing.py`), only when the rules recognise none and would guess. The model picks from a described list that keeps the person named in the question. It never supplies people, dates or words: the rules take those from the question and check them against the archive.
+2. **Rewording the answer.** The text is labelled as a draft and the Fact Card follows it. Refusals and answers that show only the closest measure are not reworded.
+
+Measured with `qwen3:4b` (Q4_K_M, 2.5 GB, Ollama 0.33.2, Apple M1 Max) on the question set, December 2026:
+
+| | Rules alone | With the model |
+|---|---|---|
+| `SEEN`, used to fix the rules | 131 of 131 | 127 of 131 |
+| `UNSEEN` | 11 of 16 | 11 of 16 |
+| `SEEN` with the rules as they were before the fixes | 82 of 131 | 96 of 131 |
+| Time per question | under 0.1 s | 5 s (median), 19 s (longest) |
+
+The third row is the fairest one for new phrasings, because neither side had been fitted to the questions. Even so, the descriptions in `model_routing.py` were written by someone who had read them.
+
+**The checks do not make a rewording true.** They catch invented numbers, quotes and names, not a wrong statement built from real ones. Of 121 accepted rewordings read by hand, 14 said something false («Анна задала 6 вопросов» for 6 messages with one question). Four of them came from questions that are no longer reworded, which leaves 10 of 114. Rely on the Fact Card, not on the draft.
 
 ### A. Community Health, Norms & Period Shifts (`inspect_community`, `ask_community`)
 - *«Правда ли, что за последний год группа стала реже отвечать на вопросы?»* (Kitagawa within-stratum vs composition shift + Manski bounds + continuing cohort)
