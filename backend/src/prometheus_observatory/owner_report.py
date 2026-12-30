@@ -16,12 +16,13 @@ import numpy as np
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session, aliased
 
-from chat_rules import ChatMessage, group_talks, is_question, order_key
+from chat_rules import ChatMessage, group_talks, is_question, message_kinds, order_key
 
 from .config import get_settings
 from .excluded_people import as_utc, list_excluded_ids
 from .identity import active_linked_clusters
 from .models import (
+    AttachmentRef,
     Conversation,
     Corpus,
     CorpusSnapshot,
@@ -34,6 +35,14 @@ from .models import (
     SnapshotMessageObservation,
     SnapshotMessageRevision,
     now_utc,
+)
+from .read_cache import (
+    CachedJsonSpec,
+    build_weak_etag,
+    db_cache_identity,
+    has_uncommitted_writes,
+    read_snapshot_epochs,
+    resolve_cached_json_dict,
 )
 from .selectors import resolve_corpus_snapshot
 
@@ -699,6 +708,232 @@ def community(archive: Archive) -> dict[str, Any]:
     }
 
 
+# Pattern
+
+PATTERN_KINDS: tuple[tuple[str, str], ...] = (
+    ("long", "30 и больше слов"),
+    ("medium", "От 8 до 29 слов"),
+    ("asks_question", "Задаёт вопрос"),
+    ("answers_question", "Отвечает на вопрос"),
+    ("other_reply", "Другой ответ"),
+    ("thanks", "Благодарит"),
+    ("link", "Содержит ссылку"),
+    ("media_only", "Медиа без текста"),
+)
+PATTERN_MIN_PERSON = 30
+PATTERN_MIN_KIND = 100
+PATTERN_RESAMPLES = 1000
+PATTERN_SEED = 1
+PATTERN_NOTE = (
+    "Так бывает в этом чате в среднем. Это внимание, а не уважение, и это не доказывает причину."
+)
+PATTERN_NAMESPACE = "owner-pattern-v1"
+
+
+def _media_of(session: Session, corpus_id: str, snapshot_id: str) -> dict[str, str]:
+    found: dict[str, str] = {}
+    rows = session.execute(
+        select(AttachmentRef.message_id, AttachmentRef.media_type)
+        .join(
+            SnapshotMessageRevision,
+            SnapshotMessageRevision.message_id == AttachmentRef.message_id,
+        )
+        .join(Message, Message.id == AttachmentRef.message_id)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .where(
+            SnapshotMessageRevision.snapshot_id == snapshot_id,
+            Conversation.corpus_id == corpus_id,
+        )
+    )
+    for message_id, media_type in rows:
+        kind = (media_type or "").lower()
+        if kind.startswith("image"):
+            label = "photo"
+        elif kind.startswith("video"):
+            label = "video"
+        elif kind.startswith("audio"):
+            label = "voice"
+        else:
+            label = "file"
+        found.setdefault(message_id, label)
+    return found
+
+
+def _whole_archive(session: Session, archive: Archive) -> tuple[list[ChatMessage], list[int]]:
+    corpus_id, snapshot_id = archive.scope.corpus_id, archive.snapshot_id
+    media = _media_of(session, corpus_id, snapshot_id)
+    details: dict[str, tuple[str, bool, int, str | None]] = {}
+    missing: list[str] = []
+    query = _with_observation(
+        _snapshot_query(
+            corpus_id,
+            snapshot_id,
+            *_detail_columns(),
+            Message.raw_metadata["source"]["media_type"].as_string(),
+        ),
+        snapshot_id,
+    ).execution_options(yield_per=5000)
+    for message_id, text, forwarded, observed, reactions, source_media in session.execute(query):
+        if observed is None:
+            missing.append(message_id)
+        label = media.get(message_id) or (str(source_media) if source_media else None)
+        details[message_id] = (text or "", bool(forwarded), reaction_count(reactions), label)
+    for message_id, count in _fallback_reactions(session, corpus_id, snapshot_id, missing).items():
+        text, forwarded, _, label = details[message_id]
+        details[message_id] = (text, forwarded, count, label)
+    messages: list[ChatMessage] = []
+    counts: list[int] = []
+    for row in archive.rows:
+        text, forwarded, count, label = details.get(row.message_id, ("", False, 0, None))
+        messages.append(
+            ChatMessage(
+                row.chat_id,
+                row.sender,
+                row.at,
+                text,
+                row.reply_to,
+                forwarded=forwarded,
+                media=label,
+            )
+        )
+        counts.append(count)
+    return messages, counts
+
+
+def _solve(matrix: np.ndarray, target: np.ndarray) -> np.ndarray:
+    try:
+        return np.linalg.solve(matrix, target[..., None])[..., 0]
+    except np.linalg.LinAlgError:
+        return (np.linalg.pinv(matrix) @ target[..., None])[..., 0]
+
+
+def fit_pattern(
+    messages: Sequence[ChatMessage], reactions: Sequence[int], me: str
+) -> dict[str, Any]:
+    """Effects of each kind of message inside each person, with ranges over resampled people."""
+    by_id = {message.id: message for message in messages}
+    replied: set[str] = set()
+    for message in messages:
+        target = by_id.get(message.reply_to) if message.reply_to else None
+        if target is not None and target.sender != message.sender and message.at <= target.at + DAY:
+            replied.add(target.id)
+    keys = [key for key, _ in PATTERN_KINDS]
+    features: list[list[bool]] = []
+    reacted: list[bool] = []
+    answered: list[bool] = []
+    groups: dict[str, list[int]] = defaultdict(list)
+    for message, count in zip(messages, reactions, strict=True):
+        if message.sender is None or message.forwarded:
+            continue
+        target = by_id.get(message.reply_to) if message.reply_to else None
+        kinds = message_kinds(message, target)
+        groups[message.sender].append(len(features))
+        features.append([key in kinds for key in keys])
+        reacted.append(count > 0)
+        answered.append(message.id in replied)
+    empty: dict[str, Any] = {"kinds": [], "people": 0, "messages": len(features)}
+    usable = [
+        np.array(groups[person])
+        for person in sorted(groups)
+        if len(groups[person]) >= PATTERN_MIN_PERSON
+    ]
+    if len(usable) < 2:
+        return empty
+    x = np.array(features, dtype=float)
+    outcomes = {"reply": np.array(answered, dtype=float)}
+    if any(reacted):
+        outcomes = {"reaction": np.array(reacted, dtype=float), **outcomes}
+    xtx = np.empty((len(usable), len(keys), len(keys)))
+    xty = {name: np.empty((len(usable), len(keys))) for name in outcomes}
+    for index, members in enumerate(usable):
+        block = x[members]
+        centered = block - block.mean(axis=0)
+        xtx[index] = centered.T @ centered
+        for name, outcome in outcomes.items():
+            values = outcome[members]
+            xty[name][index] = centered.T @ (values - values.mean())
+
+    rng = np.random.default_rng(PATTERN_SEED)
+    people = len(usable)
+    weights = rng.multinomial(people, np.full(people, 1 / people), size=PATTERN_RESAMPLES)
+    weights = weights.astype(float)
+    sampled = (weights @ xtx.reshape(people, -1)).reshape(-1, len(keys), len(keys))
+    fitted: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    for name in outcomes:
+        effect = _solve(xtx.sum(axis=0), xty[name].sum(axis=0))
+        samples = _solve(sampled, weights @ xty[name])
+        low, high = np.percentile(samples, [2.5, 97.5], axis=0)
+        fitted[name] = (effect, low, high)
+
+    mine = np.array(groups.get(me, []), dtype=int)
+    totals = x.sum(axis=0)
+    shown = []
+    for index, (key, label) in enumerate(PATTERN_KINDS):
+        if totals[index] < PATTERN_MIN_KIND:
+            continue
+        effects = {}
+        for name, (effect, low, high) in fitted.items():
+            if low[index] <= 0 <= high[index]:
+                continue
+            own = mine[x[mine, index] > 0] if len(mine) else mine
+            effects[name] = {
+                "effect": round(float(effect[index]), 4),
+                "low": round(float(low[index]), 4),
+                "high": round(float(high[index]), 4),
+                "mine": {"count": int(outcomes[name][own].sum()), "cases": len(own)},
+            }
+        if effects:
+            shown.append(
+                {"kind": key, "label": label, "messages": int(totals[index]), "effects": effects}
+            )
+    return {"kinds": shown, "people": people, "messages": len(features)}
+
+
+def _pattern_block(pattern: dict[str, Any], replay: Replay | None) -> dict[str, Any]:
+    kinds = pattern["kinds"]
+    if replay is not None:
+        ranges = replay.check("pattern").get("range")
+        if isinstance(ranges, dict):
+            kept = []
+            for item in kinds:
+                per_kind = ranges.get(item["kind"])
+                if not isinstance(per_kind, dict):
+                    continue
+                effects = {}
+                for name, effect in item["effects"].items():
+                    span = _range(per_kind.get(name))
+                    if span is not None and not span[0] <= 0 <= span[1]:
+                        effects[name] = effect
+                if effects:
+                    kept.append({**item, "effects": effects})
+            kinds = kept
+    return {**pattern, "kinds": kinds, "note": PATTERN_NOTE}
+
+
+def _cache_spec(
+    session: Session,
+    scope: OwnerScope,
+    snapshot: CorpusSnapshot,
+    namespace: str,
+    parts: tuple[Any, ...],
+    producer: Callable[[], dict[str, Any]],
+) -> CachedJsonSpec:
+    base = read_snapshot_epochs(session, scope.corpus_id, snapshot).base
+    key = (scope.corpus_id, snapshot.id, base, *parts)
+    return CachedJsonSpec(
+        cache_key=(namespace, db_cache_identity(session), key),
+        etag=build_weak_etag(namespace, *key),
+        bypass_cache=has_uncommitted_writes(session),
+        producer=producer,
+        verify_commit=lambda: read_snapshot_epochs(session, scope.corpus_id, snapshot).base == base,
+        l2_session=session,
+        l2_corpus_id=scope.corpus_id,
+        l2_snapshot_id=snapshot.id,
+        l2_namespace=namespace,
+        l2_key_parts=key,
+    )
+
+
 # Report
 
 
@@ -752,6 +987,21 @@ class OwnerReportService:
         self, scope: OwnerScope, snapshot: CorpusSnapshot, replay: Replay | None
     ) -> dict[str, Any]:
         archive = load_archive(self.session, scope, snapshot.id)
+        pattern = resolve_cached_json_dict(
+            _cache_spec(
+                self.session,
+                scope,
+                snapshot,
+                PATTERN_NAMESPACE,
+                (
+                    tuple(sorted(scope.ignored)),
+                    tuple(sorted(scope.excluded)),
+                    tuple(sorted(scope.accounts)),
+                    scope.me,
+                ),
+                lambda: fit_pattern(*_whole_archive(self.session, archive), scope.me),
+            )
+        )
         today = self.clock()
         age = archive_age(archive, today)
         return {
@@ -763,6 +1013,7 @@ class OwnerReportService:
             "warnings": warnings_for(archive, replay, today),
             "replay_available": replay is not None,
             "position": position(archive),
+            "pattern": _pattern_block(pattern, replay),
             "community": community(archive),
             "notes": [ATTENTION_NOTE, QUESTION_NOTE],
         }

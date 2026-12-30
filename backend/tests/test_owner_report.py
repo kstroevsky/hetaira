@@ -8,16 +8,19 @@ import pytest
 from owner_archive import END, Chat, latest_snapshot, people, small_chat
 from sqlalchemy.orm import Session
 
+from chat_rules import ChatMessage
 from prometheus_observatory.identity import ParticipantIdentityService, active_linked_clusters
 from prometheus_observatory.models import ExcludedPerson, SnapshotMessageObservation
 from prometheus_observatory.owner_assistant import OwnerAssistantService
 from prometheus_observatory.owner_report import (
+    PATTERN_NOTE,
     REPLAY_MISSING,
     STALE_WARNING,
     TOO_FEW_PEOPLE,
     OwnerAssistantConflict,
     OwnerAssistantNotFound,
     OwnerReportService,
+    fit_pattern,
     read_replay,
 )
 
@@ -228,3 +231,78 @@ def test_warnings_replay_and_isolation(db_session: Session, tmp_path: Path) -> N
     assert read_replay(corpus_id, path) is None
     path.write_text(json.dumps({"corpus_id": corpus_id}), encoding="utf-8")
     assert read_replay(corpus_id, path) is None
+
+
+def _pattern_messages(effect: bool) -> tuple[list[ChatMessage], list[int]]:
+    messages: list[ChatMessage] = []
+    reactions: list[int] = []
+    long_text = " ".join(["слово"] * 32)
+    for index in range(40):
+        for who in range(8):
+            is_long = index % 2 == 0
+            number = len(messages)
+            messages.append(
+                ChatMessage(
+                    str(number),
+                    f"p{who}",
+                    END + timedelta(minutes=number),
+                    long_text if is_long else "коротко",
+                )
+            )
+            hit = is_long if effect else (index // 2) % 2 == 0
+            reactions.append(int(hit))
+    messages.append(ChatMessage("x", "p0", END, long_text, forwarded=True))
+    reactions.append(5)
+    return messages, reactions
+
+
+def test_pattern_finds_a_built_in_effect() -> None:
+    messages, reactions = _pattern_messages(True)
+    found = fit_pattern(messages, reactions, "p0")
+    assert found["messages"] == 320
+    (kind,) = found["kinds"]
+    assert kind["kind"] == "long" and kind["messages"] == 160
+    reaction = kind["effects"]["reaction"]
+    assert reaction["effect"] == 1.0 and reaction["low"] > 0
+    assert reaction["mine"] == {"count": 20, "cases": 20}
+    assert "reply" not in kind["effects"]
+
+    messages, reactions = _pattern_messages(False)
+    assert fit_pattern(messages, reactions, "p0")["kinds"] == []
+
+
+def test_pattern_in_the_report(db_session: Session, tmp_path: Path) -> None:
+    chat = Chat()
+    for index in range(30):
+        for who in range(1, 9):
+            if index % 2 == 0:
+                chat.say(
+                    who,
+                    60 - index,
+                    "",
+                    minutes=who * 20,
+                    photo="photos/a.jpg",
+                    reactions=[{"emoji": "👍", "count": 1}],
+                )
+            else:
+                chat.say(who, 60 - index, "коротко", minutes=who * 20)
+    chat.say(1, 0, forwarded_from="Канал")
+    corpus_id = chat.store(db_session, tmp_path)
+    pattern = _report(db_session, corpus_id)["pattern"]
+    assert pattern["note"] == PATTERN_NOTE
+    assert pattern["messages"] == 240
+    assert [item["kind"] for item in pattern["kinds"]] == ["media_only"]
+    assert pattern["kinds"][0]["effects"]["reaction"]["mine"] == {"count": 15, "cases": 15}
+
+    path = replay_file(
+        tmp_path,
+        corpus_id,
+        pattern={
+            "value": {},
+            "range": {"media_only": {"reaction": [-0.1, 0.2]}},
+            "cases": 240,
+            "passed": False,
+        },
+    )
+    filtered = OwnerReportService(db_session, clock=lambda: END, replay_path=path)
+    assert filtered.report(corpus_id)["pattern"]["kinds"] == []
