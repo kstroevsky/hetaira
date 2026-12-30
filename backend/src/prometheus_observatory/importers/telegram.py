@@ -56,9 +56,12 @@ def _rich_plain(value: Any) -> str:
     kind = value.get("type")
     if kind == "empty":
         return ""
-    if kind == "math":
-        source = value.get("source")
-        return source if isinstance(source, str) else ""
+    if kind in {"math", "mathematical_expression"}:
+        for key in ("source", "expression", "formula"):
+            raw = value.get(key)
+            if isinstance(raw, str) and raw:
+                return raw
+        return ""
     if "text" in value:
         return _rich_plain(value.get("text"))
     return ""
@@ -104,7 +107,7 @@ def _rich_block_plain(block: Any) -> str:
     if not isinstance(block, dict):
         return _rich_plain(block)
     parts: list[str] = []
-    for key in ("title", "author", "text", "formula"):
+    for key in ("title", "summary", "author", "text", "formula", "expression"):
         if key in block:
             parts.append(_rich_plain(block.get(key)))
     if "block" in block:
