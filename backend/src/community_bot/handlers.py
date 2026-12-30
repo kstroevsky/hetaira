@@ -224,6 +224,7 @@ class Bot:
             if isinstance(user_id, int) and not self.config.history_visible:
                 self.state.set_joined_at(user_id, now, now)
         self.buffer.add_telegram(message, now=now, bot_username=self.bot_username)
+        self._note_desk_reply(message)
         parsed = parse_command(message, self.bot_username)
         if parsed is None:
             if message.get("reply_to_message") and _hide_reply(message):
@@ -693,6 +694,7 @@ class Bot:
                 return
             target = _id_from_link(argument)
             if target:
+                self._remember_hidden_reply(target)
                 self.buffer.hide(target)
             return
         reply = _dict(message.get("reply_to_message"))
@@ -709,6 +711,7 @@ class Bot:
             )
         )
         if allowed:
+            self._remember_hidden_reply(str(target_id))
             self.buffer.hide(str(target_id))
             self._confirm(
                 message,
@@ -717,6 +720,32 @@ class Bot:
                 private=False,
                 start="privacy",
             )
+
+    def _note_desk_reply(self, message: dict[str, Any]) -> None:
+        reply = _dict(message.get("reply_to_message"))
+        question_id = reply.get("message_id")
+        if not isinstance(question_id, int):
+            return
+        sender = sender_key(message)
+        asker = sender_key(reply)
+        question = self.buffer.get(str(question_id))
+        if question is not None and question.message.sender:
+            asker = question.message.sender
+        if sender is None or sender == asker:
+            return
+        replied_at = self._message_time(message) or self.now()
+        self.state.note_desk_reply(question_id, replied_at)
+
+    def _remember_hidden_reply(self, message_id: str) -> None:
+        item = self.buffer.get(message_id)
+        if item is None or not item.message.reply_to:
+            return
+        question = self.buffer.get(item.message.reply_to)
+        asker = None if question is None else question.message.sender
+        if item.message.sender is None or item.message.sender == asker:
+            return
+        if item.message.reply_to.isdigit():
+            self.state.note_desk_reply(int(item.message.reply_to), item.message.at)
 
     def _hide_from_reply(self, message: dict[str, Any]) -> None:
         return None
@@ -805,6 +834,7 @@ class Bot:
         if name == "hide":
             target = _id_from_link(argument)
             if target:
+                self._remember_hidden_reply(target)
                 self.buffer.hide(target)
                 self._send_private(self.config.owner_user_id, "Скрыл это сообщение.")
 

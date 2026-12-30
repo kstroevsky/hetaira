@@ -230,18 +230,22 @@ def _refresh_open(bot: Any, now: datetime) -> None:
             for item in replies.get(str(question_id), [])
             if item.sender is not None and item.sender != asker
         ]
-        if others and row["closed_at"] is None:
-            first = min(others, key=lambda item: item.at)
-            answered = 1 if first.at <= asked + FOLLOW else 0
+        noted = bot.state.desk_reply_at(question_id)
+        reply_times = [item.at for item in others]
+        if noted is not None:
+            reply_times.append(noted)
+        if reply_times and row["closed_at"] is None:
+            first = min(reply_times)
+            answered = 1 if first <= asked + FOLLOW else 0
             bot.state.close_desk_case(case_id, now, answered=answered)
             continue
         if row["closed_at"] is not None:
             continue
         if now < asked + FOLLOW:
-            if others:
+            if reply_times:
                 bot.state.set_desk_answered(case_id, 1)
             continue
-        if row["answered_within_24h"] is None and others:
+        if row["answered_within_24h"] is None and reply_times:
             bot.state.close_desk_case(case_id, now, answered=1)
         elif row["answered_within_24h"] is None:
             known = 0 if question is not None else None
@@ -265,7 +269,10 @@ def _open_cases(bot: Any, now: datetime, coin: Callable[[], bool]) -> None:
     for message in messages:
         if not message.id.isdigit() or int(message.id) in known:
             continue
-        if not _eligible(message, messages, replies, opted, now, bot.config.timezone):
+        noted = bot.state.desk_reply_at(int(message.id)) is not None
+        if not _eligible(
+            message, messages, replies, opted, now, bot.config.timezone, noted=noted
+        ):
             continue
         ready.append(message)
     ready.sort(key=order_key, reverse=True)
@@ -447,6 +454,8 @@ def _eligible(
     opted: set[str],
     now: datetime,
     timezone: str,
+    *,
+    noted: bool = False,
 ) -> bool:
     if not question.sender or not question.sender.isdigit():
         return False
@@ -464,6 +473,8 @@ def _eligible(
         reply.sender is not None and reply.sender != question.sender
         for reply in replies.get(question.id, [])
     ):
+        return False
+    if noted:
         return False
     window_end = question.at + WAIT
     for message in messages:

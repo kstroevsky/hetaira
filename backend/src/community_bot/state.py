@@ -7,7 +7,8 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+REPLY_KEEP = timedelta(days=14)
 JOINED_KEEP = timedelta(days=14)
 ACTION_KEEP = timedelta(days=90)
 REMOVAL_KEEP = timedelta(days=90)
@@ -104,6 +105,18 @@ class State:
                 "ON desk_cases(question_message_id)"
             )
             self._db.execute("PRAGMA user_version=2")
+            self._db.commit()
+            version = 2
+        if version < 3:
+            self._db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS desk_replies (
+                    question_message_id INTEGER PRIMARY KEY,
+                    replied_at TEXT NOT NULL
+                )
+                """
+            )
+            self._db.execute("PRAGMA user_version=3")
             self._db.commit()
 
     def get_setting(self, key: str) -> str | None:
@@ -317,6 +330,7 @@ class State:
         action_cut = _iso(now - ACTION_KEEP)
         removal_cut = _iso(now - REMOVAL_KEEP)
         desk_cut = _iso(now - DESK_KEEP)
+        reply_cut = _iso(now - REPLY_KEEP)
         self._db.execute(
             "UPDATE people SET joined_at = NULL WHERE joined_at IS NOT NULL AND joined_at < ?",
             (joined_cut,),
@@ -330,6 +344,10 @@ class State:
         self._db.execute(
             "DELETE FROM desk_cases WHERE COALESCE(asked_at, closed_at) < ?",
             (desk_cut,),
+        )
+        self._db.execute(
+            "DELETE FROM desk_replies WHERE replied_at < ?",
+            (reply_cut,),
         )
         self._db.commit()
 
@@ -470,6 +488,28 @@ class State:
             (answered, case_id),
         )
         self._db.commit()
+
+    def note_desk_reply(self, question_message_id: int, replied_at: datetime) -> None:
+        self._db.execute(
+            """
+            INSERT INTO desk_replies(question_message_id, replied_at) VALUES(?, ?)
+            ON CONFLICT(question_message_id) DO UPDATE SET
+                replied_at = CASE
+                    WHEN excluded.replied_at < desk_replies.replied_at
+                    THEN excluded.replied_at
+                    ELSE desk_replies.replied_at
+                END
+            """,
+            (question_message_id, _iso(replied_at)),
+        )
+        self._db.commit()
+
+    def desk_reply_at(self, question_message_id: int) -> datetime | None:
+        row = self._db.execute(
+            "SELECT replied_at FROM desk_replies WHERE question_message_id = ?",
+            (question_message_id,),
+        ).fetchone()
+        return None if row is None else _parse(row["replied_at"])
 
     def desk_cases_on_day(self, start: datetime, end: datetime) -> list[sqlite3.Row]:
         return list(

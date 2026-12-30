@@ -2061,3 +2061,39 @@ def test_second_look_switches_off_when_the_interval_includes_zero(tmp_path: Path
     notes = [item["text"] for item in harness.fake.sent() if item.get("chat_id") == OWNER]
     assert any("выключ" in text.lower() for text in notes)
     harness.close()
+
+
+def test_opted_out_reply_still_counts_as_answered(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    harness.say(OTHER, "/stop", command=True, private=True)
+    asked = harness.say(MEMBER, "Подскажите кто знает где ключи от зала?")
+    harness.say(
+        OTHER,
+        "вот ответ на вопрос",
+        reply_to_message={
+            "message_id": asked["message_id"],
+            "from": {"id": MEMBER, "first_name": "Анна"},
+        },
+    )
+    harness.clock.advance(61 * 60)
+    harness.tick()
+    assert harness.owner_hints() == []
+    harness.close()
+
+
+def test_hidden_reply_still_counts_as_answered(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    asked = harness.say(MEMBER, "Подскажите кто знает где ключи от зала?")
+    reply = harness.say(
+        OTHER,
+        "вот ответ на вопрос",
+        reply_to_message={
+            "message_id": asked["message_id"],
+            "from": {"id": MEMBER, "first_name": "Анна"},
+        },
+    )
+    harness.buffer.hide(str(reply["message_id"]))
+    harness.clock.advance(61 * 60)
+    harness.tick()
+    assert harness.owner_hints() == []
+    harness.close()
