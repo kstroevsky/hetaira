@@ -840,6 +840,8 @@ class Bot:
                 if sender.isdigit():
                     self.state.set_opted_out(int(sender), True, self.now())
                     self.state.drop_desk_user(int(sender))
+                elif sender.startswith("chat:") and sender[5:].lstrip("-").isdigit():
+                    self.state.hide_sender_id(int(sender[5:]), self.now())
                 self.buffer.drop_sender(sender)
                 self.state.close_desk_questions(asked, self.now())
                 self._send_private(self.config.owner_user_id, "Скрыл сообщения этого автора.")

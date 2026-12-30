@@ -689,7 +689,7 @@ class Harness:
         self.buffer = Buffer(
             days=14,
             max_messages=5000,
-            opted_out=lambda sender: sender.isdigit() and self.state.opted_out(int(sender)),
+            opted_out=self.state.sender_blocked,
             started_at=T0,
         )
         self.bot = Bot(
@@ -2458,3 +2458,38 @@ def test_digest_waits_until_a_later_stop_or_hide_in_the_backlog(tmp_path: Path) 
     assert "скрытое сообщение" not in blob
     assert harness.state.opted_out(MEMBER)
     harness.close()
+
+
+def test_hide_sender_on_a_channel_lasts_across_restart(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    channel = _tg_message(1, None, T0, "пост канала который надо скрыть")
+    channel["sender_chat"] = {"id": -100999, "title": "Канал"}
+    harness.push({"message": channel})
+    harness.say(
+        OWNER,
+        "/hide_sender https://t.me/c/1234567890/1",
+        command=True,
+        private=True,
+    )
+    assert harness.buffer.get("1") is None
+    later = _tg_message(2, None, T0 + timedelta(minutes=1), "новый пост того же канала")
+    later["sender_chat"] = {"id": -100999, "title": "Канал"}
+    harness.push({"message": later})
+    assert harness.buffer.get("2") is None
+    harness.close()
+
+    state = State(tmp_path / "state.db")
+    buffer = Buffer(
+        days=14,
+        max_messages=5000,
+        opted_out=lambda sender: (
+            sender.isdigit() and state.opted_out(int(sender))
+        )
+        or (sender.startswith("chat:") and state.sender_hidden(sender)),
+        started_at=T0,
+    )
+    again = _tg_message(3, None, T0 + timedelta(minutes=2), "пост канала после перезапуска")
+    again["sender_chat"] = {"id": -100999, "title": "Канал"}
+    stored = buffer.add_telegram(again, now=T0 + timedelta(minutes=2), bot_username="missed_bot")
+    assert stored is None
+    state.close()

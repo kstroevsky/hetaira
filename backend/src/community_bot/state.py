@@ -7,7 +7,7 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 REPLY_KEEP = timedelta(days=14)
 JOINED_KEEP = timedelta(days=14)
 ACTION_KEEP = timedelta(days=90)
@@ -118,6 +118,18 @@ class State:
             )
             self._db.execute("PRAGMA user_version=3")
             self._db.commit()
+            version = 3
+        if version < 4:
+            self._db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS hidden_senders (
+                    sender_id INTEGER PRIMARY KEY,
+                    hidden_at TEXT NOT NULL
+                )
+                """
+            )
+            self._db.execute("PRAGMA user_version=4")
+            self._db.commit()
 
     def get_setting(self, key: str) -> str | None:
         row = self._db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
@@ -170,7 +182,37 @@ class State:
 
     def any_opted_out(self) -> bool:
         row = self._db.execute("SELECT 1 FROM people WHERE opted_out = 1 LIMIT 1").fetchone()
+        if row is not None:
+            return True
+        hidden = self._db.execute("SELECT 1 FROM hidden_senders LIMIT 1").fetchone()
+        return hidden is not None
+
+    def hide_sender_id(self, sender_id: int, now: datetime) -> None:
+        self._db.execute(
+            """
+            INSERT INTO hidden_senders(sender_id, hidden_at) VALUES(?, ?)
+            ON CONFLICT(sender_id) DO UPDATE SET hidden_at = excluded.hidden_at
+            """,
+            (sender_id, _iso(now)),
+        )
+        self._db.commit()
+
+    def sender_hidden(self, sender: str) -> bool:
+        if not sender.startswith("chat:"):
+            return False
+        raw = sender[5:]
+        if not raw.lstrip("-").isdigit():
+            return False
+        row = self._db.execute(
+            "SELECT 1 FROM hidden_senders WHERE sender_id = ?",
+            (int(raw),),
+        ).fetchone()
         return row is not None
+
+    def sender_blocked(self, sender: str) -> bool:
+        if sender.isdigit():
+            return self.opted_out(int(sender))
+        return self.sender_hidden(sender)
 
     def set_opted_out(self, user_id: int, opted_out: bool, now: datetime) -> None:
         self.ensure_person(user_id, now)

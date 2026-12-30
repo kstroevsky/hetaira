@@ -141,7 +141,7 @@ def build_bot(
     buffer = Buffer(
         days=settings.buffer_days,
         max_messages=settings.buffer_max_messages,
-        opted_out=lambda sender: sender.isdigit() and state.opted_out(int(sender)),
+        opted_out=state.sender_blocked,
         started_at=started,
     )
     if not settings.history_visible:
