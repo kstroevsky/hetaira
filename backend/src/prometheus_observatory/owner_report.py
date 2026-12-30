@@ -217,6 +217,7 @@ def owner_scope(session: Session, profile: OwnerProfile) -> OwnerScope:
 @dataclass(frozen=True, slots=True)
 class Replay:
     created_at: str
+    digest: str
     checks: dict[str, dict[str, Any]]
 
     def check(self, key: str) -> dict[str, Any]:
@@ -250,8 +251,9 @@ def read_replay(
     """The replay results of this corpus snapshot, or ``None`` when none can be used."""
     source = Path(path) if path is not None else get_settings().assistant_replay_path
     try:
-        payload = json.loads(source.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = source.read_bytes()
+        payload = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
         return None
     if not isinstance(payload, dict) or payload.get("corpus_id") != corpus_id:
         return None
@@ -265,7 +267,7 @@ def read_replay(
         if not isinstance(entry, dict) or not isinstance(entry.get("passed"), bool):
             return None
         checks[key] = entry
-    return Replay(payload["created_at"], checks)
+    return Replay(payload["created_at"], hashlib.sha256(raw).hexdigest(), checks)
 
 
 # Archive
@@ -1127,6 +1129,7 @@ class OwnerReportService:
             updated.isoformat() if updated else None,
             hashlib.sha256(json.dumps(links).encode()).hexdigest(),
             replay.created_at if replay else None,
+            replay.digest if replay else None,
             tuple(sorted(scope.ignored)),
             tuple(sorted(scope.excluded)),
             age,

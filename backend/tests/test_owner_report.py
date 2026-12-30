@@ -13,6 +13,7 @@ from prometheus_observatory.identity import ParticipantIdentityService, active_l
 from prometheus_observatory.models import ExcludedPerson, SnapshotMessageObservation
 from prometheus_observatory.owner_assistant import OwnerAssistantService
 from prometheus_observatory.owner_report import (
+    COVERAGE_WARNING,
     PATTERN_NOTE,
     REPLAY_MISSING,
     STALE_WARNING,
@@ -23,6 +24,7 @@ from prometheus_observatory.owner_report import (
     fit_pattern,
     read_replay,
 )
+from prometheus_observatory.read_cache import resolve_cached_json_dict
 
 
 def _check(value: dict, span: list[float] | None = None, passed: bool = True) -> dict:
@@ -242,6 +244,29 @@ def test_warnings_replay_and_isolation(db_session: Session, tmp_path: Path) -> N
     assert mismatched["replay_available"] is False
     assert REPLAY_MISSING in [w["text"] for w in mismatched["warnings"]]
     assert read_replay(corpus_id, path, snapshot_id=snapshot_id) is None
+
+
+def test_cached_report_follows_a_rewritten_replay_file(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus_id = small_chat().store(db_session, tmp_path)
+    _report(db_session, corpus_id)
+    snapshot_id = latest_snapshot(db_session, corpus_id)
+    path = replay_file(tmp_path, corpus_id, snapshot_id)
+    service = OwnerReportService(db_session, clock=lambda: END, replay_path=path)
+    first = resolve_cached_json_dict(service.report_cache_spec(corpus_id))
+    assert COVERAGE_WARNING not in [w["text"] for w in first["warnings"]]
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["coverage"]["value"]["share_without_author"] = 0.5
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    second = resolve_cached_json_dict(
+        OwnerReportService(db_session, clock=lambda: END, replay_path=path).report_cache_spec(
+            corpus_id
+        )
+    )
+    assert COVERAGE_WARNING in [w["text"] for w in second["warnings"]]
+    assert second["replay_available"] is True
 
 
 def _pattern_messages(effect: bool) -> tuple[list[ChatMessage], list[int]]:
