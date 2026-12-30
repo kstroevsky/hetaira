@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import logging
+import os
+import signal
 import sys
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from .buffer import Buffer
 from .config import (
+    BotConfig,
     BotSettings,
     SettingsError,
     ensure_private_dir,
@@ -19,7 +24,13 @@ from .config import (
 from .desk import tick as desk_tick
 from .handlers import Bot
 from .state import State
-from .telegram_client import UPDATES_PAGE, TelegramClient, TelegramError, TelegramStop
+from .telegram_client import (
+    ALLOWED_UPDATES,
+    UPDATES_PAGE,
+    TelegramClient,
+    TelegramError,
+    TelegramStop,
+)
 from .texts_ru import unfilled_member_texts
 
 GATES = ("G-BOT", "G-DESK", "G-PUBLIC")
@@ -66,13 +77,23 @@ def start_checks(
         raise SettingsError("the state file must not sit inside Git")
     if state.path.exists() and state.file_mode() != 0o600:
         raise SettingsError("the state file must have mode 0600")
-    me = client.call("getMe")
+    bind_state_chat(state, settings.allowed_chat_id)
+    try:
+        me = client.call("getMe")
+    except TelegramError as error:
+        raise SettingsError("getMe failed") from error
     if not isinstance(me, dict):
         raise SettingsError("getMe failed")
-    chat = client.call("getChat", {"chat_id": settings.allowed_chat_id})
+    try:
+        chat = client.call("getChat", {"chat_id": settings.allowed_chat_id})
+    except TelegramError as error:
+        raise SettingsError("cannot read the allowed chat") from error
     if not isinstance(chat, dict) or chat.get("type") != "supergroup":
         raise SettingsError("turn the group into a supergroup, then start the bot again")
-    webhook = client.call("getWebhookInfo")
+    try:
+        webhook = client.call("getWebhookInfo")
+    except TelegramError as error:
+        raise SettingsError("cannot read webhook status") from error
     if isinstance(webhook, dict) and webhook.get("url"):
         raise SettingsError("a webhook is set; remove it before long polling")
     member = None
@@ -91,7 +112,65 @@ def start_checks(
     return {"me": me, "chat": chat}
 
 
-def register_commands(client: TelegramClient, settings: BotSettings) -> None:
+def bind_state_chat(state: State, allowed_chat_id: int) -> None:
+    stored = state.get_setting("allowed_chat_id")
+    wanted = str(allowed_chat_id)
+    if stored is None:
+        state.set_setting("allowed_chat_id", wanted)
+        return
+    if stored != wanted:
+        raise SettingsError(
+            "this state file belongs to another chat; set ALLOWED_CHAT_ID to that chat "
+            "or start with a new state file"
+        )
+
+
+def acquire_state_lock(path: Any) -> int:
+    lock_path = path.with_name(path.name + ".lock")
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as error:
+        os.close(fd)
+        raise SettingsError("another copy is already running") from error
+    return fd
+
+
+def install_stop_signals(bot: Bot) -> None:
+    def _stop(_signum: int, _frame: object) -> None:
+        bot.stopped = True
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+
+def register_owner_commands(client: TelegramClient, config: BotConfig | BotSettings) -> None:
+    owner_user_id = config.owner_user_id
+    owner = [
+        {"command": "missed", "description": "Что я пропустил"},
+        {"command": "privacy", "description": "Что хранит бот"},
+        {"command": "stop", "description": "Не хранить мои сообщения"},
+        {"command": "resume", "description": "Снова хранить сообщения"},
+        {"command": "forget_me", "description": "Удалить мои данные"},
+        {"command": "start", "description": "Помощь"},
+        {"command": "panel", "description": "Кнопка для закрепа"},
+        {"command": "status", "description": "Состояние бота"},
+        {"command": "pause", "description": "Остановить ответы"},
+        {"command": "unpause", "description": "Снова отвечать"},
+        {"command": "hide", "description": "Скрыть сообщение по ссылке"},
+        {"command": "hide_sender", "description": "Скрыть автора сообщения"},
+        {"command": "removed", "description": "Отметить удаление из архива"},
+    ]
+    client.call(
+        "setMyCommands",
+        {
+            "commands": owner,
+            "scope": {"type": "chat", "chat_id": owner_user_id},
+        },
+    )
+
+
+def register_commands(client: TelegramClient, settings: BotSettings) -> bool:
     group = [
         {"command": "missed", "description": "Что я пропустил", "is_ephemeral": True},
         {"command": "privacy", "description": "Что хранит бот", "is_ephemeral": True},
@@ -108,16 +187,6 @@ def register_commands(client: TelegramClient, settings: BotSettings) -> None:
         {"command": "forget_me", "description": "Удалить мои данные"},
         {"command": "start", "description": "Помощь"},
     ]
-    owner = [
-        *private,
-        {"command": "panel", "description": "Кнопка для закрепа"},
-        {"command": "status", "description": "Состояние бота"},
-        {"command": "pause", "description": "Остановить ответы"},
-        {"command": "unpause", "description": "Снова отвечать"},
-        {"command": "hide", "description": "Скрыть сообщение по ссылке"},
-        {"command": "hide_sender", "description": "Скрыть автора сообщения"},
-        {"command": "removed", "description": "Отметить удаление из архива"},
-    ]
     client.call(
         "setMyCommands",
         {
@@ -129,13 +198,12 @@ def register_commands(client: TelegramClient, settings: BotSettings) -> None:
         "setMyCommands",
         {"commands": private, "scope": {"type": "all_private_chats"}},
     )
-    client.call(
-        "setMyCommands",
-        {
-            "commands": owner,
-            "scope": {"type": "chat", "chat_id": settings.owner_user_id},
-        },
-    )
+    try:
+        register_owner_commands(client, settings)
+    except TelegramError:
+        log.warning("owner command scope is not ready yet")
+        return False
+    return True
 
 
 def build_bot(
@@ -181,7 +249,17 @@ def build_bot(
 def poll_forever(bot: Bot, client: TelegramClient, state: State, clock: Clock) -> None:
     offset: int | None = None
     while not bot.stopped:
-        updates = client.get_updates(offset)
+        try:
+            updates = client.get_updates(offset)
+        except TelegramStop:
+            raise
+        except TelegramError as error:
+            if error.status == 403 or error.error_code == 403:
+                log.warning("getUpdates refused")
+                bot.stopped = True
+                return
+            log.warning("getUpdates failed kind=%s", type(error).__name__)
+            continue
         now = clock.now()
         if bot.last_poll_at is not None and now - bot.last_poll_at > PAUSE_GAP:
             if not bot.config.history_visible:
@@ -210,6 +288,17 @@ def poll_forever(bot: Bot, client: TelegramClient, state: State, clock: Clock) -
         bot.last_poll_at = now
         state.set_setting("last_poll_at", now.isoformat())
         bot.sweep()
+    if offset is not None:
+        with suppress(TelegramError):
+            client.call(
+                "getUpdates",
+                {
+                    "offset": offset,
+                    "timeout": 0,
+                    "allowed_updates": ALLOWED_UPDATES,
+                },
+                timeout=10,
+            )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -242,19 +331,28 @@ def main(argv: list[str] | None = None) -> int:
         print("TOKEN is required", file=sys.stderr)
         return 2
     ensure_private_dir(settings.state_path.parent)
+    lock_fd: int | None = None
     state = State(settings.state_path)
     client = TelegramClient(token)
     try:
+        lock_fd = acquire_state_lock(settings.state_path)
         info = start_checks(settings, client, state)
-        register_commands(client, settings)
+        owner_ready = register_commands(client, settings)
         bot = build_bot(settings, client, state, clock, info["me"], info["chat"])
+        bot.owner_commands_pending = not owner_ready
+        install_stop_signals(bot)
         poll_forever(bot, client, state, clock)
     except (SettingsError, TelegramStop) as error:
+        print(str(error), file=sys.stderr)
+        return 2
+    except TelegramError as error:
         print(str(error), file=sys.stderr)
         return 2
     finally:
         client.close()
         state.close()
+        if lock_fd is not None:
+            os.close(lock_fd)
     return 0
 
 

@@ -129,5 +129,7 @@ def folder_inside_git(path: Path) -> bool:
 
 
 def ensure_private_dir(path: Path) -> None:
+    created = not path.exists()
     path.mkdir(parents=True, exist_ok=True)
-    os.chmod(path, 0o700)
+    if created or path.resolve() == HOME_DIR.resolve():
+        os.chmod(path, 0o700)

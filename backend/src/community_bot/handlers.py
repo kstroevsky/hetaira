@@ -128,7 +128,13 @@ class Bot:
     desk_held: bool = False
     digest_held: bool = False
     send_uncertain: bool = False
+    owner_commands_pending: bool = False
     _pending_digests: list[DigestJob] = field(default_factory=list)
+    _answered_callbacks: set[str] = field(default_factory=set)
+    _last_private_confirm: dict[int, datetime] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self._deletes = self.state.list_pending_deletes()
 
     def now(self) -> datetime:
         return self.clock.now()
@@ -164,40 +170,69 @@ class Bot:
             except Exception as error:
                 self.broken_updates += 1
                 log.warning("digest_failed kind=%s", type(error).__name__)
+                self.state.log_action(
+                    at=self.now(),
+                    kind="digest_failed",
+                    result=type(error).__name__,
+                    error_code=1,
+                )
 
     def handle_update(self, update: dict[str, Any], jobs: list[DigestJob]) -> None:
         if self.stopped:
             return
-        if "my_chat_member" in update:
-            self._on_membership(_dict(update.get("my_chat_member")))
+        update_id = update.get("update_id")
+        duplicate = isinstance(update_id, int) and self.state.update_seen(update_id)
+        if duplicate:
+            self._reingest(update)
             return
-        if "callback_query" in update:
-            self._on_callback(_dict(update.get("callback_query")), jobs)
-            return
+        try:
+            if "my_chat_member" in update:
+                self._on_membership(_dict(update.get("my_chat_member")))
+                return
+            if "callback_query" in update:
+                self._on_callback(_dict(update.get("callback_query")), jobs)
+                return
+            if "edited_message" in update:
+                edited = _dict(update.get("edited_message"))
+                if self._chat_id(edited) == self.config.allowed_chat_id:
+                    self.buffer.apply_edit(edited, now=self.now())
+                return
+            raw_message = update.get("message")
+            if raw_message is None:
+                return
+            if not isinstance(raw_message, dict):
+                raise ValueError("bad message")
+            message = raw_message
+            chat = _dict(message.get("chat"))
+            chat_id = chat.get("id")
+            migrate = message.get("migrate_to_chat_id")
+            if isinstance(migrate, int) and chat_id == self.config.allowed_chat_id:
+                self.stopped = True
+                self._tell_owner(f"Чат переехал. Поставьте ALLOWED_CHAT_ID={migrate}.")
+                return
+            if chat.get("type") == "private":
+                self._on_private(message, jobs)
+                return
+            if chat_id != self.config.allowed_chat_id:
+                return
+            self._on_group(message, jobs)
+        finally:
+            if isinstance(update_id, int):
+                self.state.mark_update(update_id, self.now())
+
+    def _reingest(self, update: dict[str, Any]) -> None:
         if "edited_message" in update:
             edited = _dict(update.get("edited_message"))
             if self._chat_id(edited) == self.config.allowed_chat_id:
                 self.buffer.apply_edit(edited, now=self.now())
             return
         raw_message = update.get("message")
-        if raw_message is None:
-            return
         if not isinstance(raw_message, dict):
-            raise ValueError("bad message")
-        message = raw_message
-        chat = _dict(message.get("chat"))
-        chat_id = chat.get("id")
-        migrate = message.get("migrate_to_chat_id")
-        if isinstance(migrate, int) and chat_id == self.config.allowed_chat_id:
-            self.stopped = True
-            self._tell_owner(f"Чат переехал. Поставьте ALLOWED_CHAT_ID={migrate}.")
             return
-        if chat.get("type") == "private":
-            self._on_private(message, jobs)
-            return
-        if chat_id != self.config.allowed_chat_id:
-            return
-        self._on_group(message, jobs)
+        if self._chat_id(raw_message) == self.config.allowed_chat_id:
+            self.buffer.add_telegram(
+                raw_message, now=self.now(), bot_username=self.bot_username
+            )
 
     def sweep(self) -> None:
         now = self.now()
@@ -211,21 +246,51 @@ class Bot:
                         "deleteMessage",
                         {"chat_id": chat_id, "message_id": message_id},
                     )
+                self.state.drop_pending_delete(chat_id, message_id)
             else:
                 keep.append((chat_id, message_id, due))
         self._deletes = keep
+        self._resend_removal_notices()
         desk_tick(self, now=now)
+        self._remember_desk_askers()
+
+    def _remember_desk_askers(self) -> None:
+        for row in self.state.desk_cases():
+            question_id = row["question_message_id"]
+            if not isinstance(question_id, int):
+                continue
+            item = self.buffer.get(str(question_id))
+            sender = None if item is None else item.message.sender
+            if sender and sender.isdigit():
+                self.state.set_desk_asker(int(row["id"]), int(sender))
+
+    def _desk_ids_for(self, user_id: int) -> list[int]:
+        self._remember_desk_askers()
+        asked = [
+            int(message.id)
+            for message in self.buffer.messages()
+            if message.sender == str(user_id) and message.id.isdigit()
+        ]
+        for question_id in self.state.desk_question_ids_for_asker(user_id):
+            if question_id not in asked:
+                asked.append(question_id)
+        return asked
 
     def _on_membership(self, raw: dict[str, Any]) -> None:
         chat = _dict(raw.get("chat"))
         chat_id = chat.get("id")
+        chat_type = chat.get("type")
         new = _dict(raw.get("new_chat_member"))
         status = new.get("status")
-        if chat_id != self.config.allowed_chat_id and status in {
-            "member",
-            "administrator",
-            "restricted",
-        }:
+        if chat_id == self.config.allowed_chat_id and status in {"left", "kicked"}:
+            self.stopped = True
+            self._tell_owner("Бота исключили из чата. Проверьте ALLOWED_CHAT_ID.")
+            return
+        if (
+            chat_id != self.config.allowed_chat_id
+            and chat_type in {"group", "supergroup", "channel"}
+            and status in {"member", "administrator", "restricted"}
+        ):
             with suppress(TelegramError):
                 self.client.call("leaveChat", {"chat_id": chat_id})
 
@@ -248,11 +313,26 @@ class Bot:
         self._dispatch(message, name, argument, jobs, private=False)
 
     def _on_private(self, message: dict[str, Any], jobs: list[DigestJob]) -> None:
+        user_id = self._user_id(message)
+        if (
+            self.owner_commands_pending
+            and user_id == self.config.owner_user_id
+        ):
+            self._retry_owner_commands()
         parsed = parse_command(message, self.bot_username)
         if parsed is None:
             return
         name, argument = parsed
         self._dispatch(message, name, argument, jobs, private=True)
+
+    def _retry_owner_commands(self) -> None:
+        from .__main__ import register_owner_commands
+
+        try:
+            register_owner_commands(self.client, self.config)
+        except TelegramError:
+            return
+        self.owner_commands_pending = False
 
     def _dispatch(
         self,
@@ -329,34 +409,23 @@ class Bot:
             return
         if name == "stop":
             self.state.set_opted_out(user_id, True, self.now())
-            asked = [
-                int(message.id)
-                for message in self.buffer.messages()
-                if message.sender == str(user_id) and message.id.isdigit()
-            ]
+            asked = self._desk_ids_for(user_id)
             self.buffer.drop_sender(str(user_id))
             self.state.close_desk_questions(asked, self.now())
+            self.state.forget_desk_questions(asked, self.now())
+            self.state.unlink_desk_asker(user_id, self.now())
             self.state.drop_desk_user(user_id)
             self._confirm(message, user_id, STOP_TEXT, private=private, start="stop")
             return
         if name == "forget_me":
-            asked = [
-                int(message.id)
-                for message in self.buffer.messages()
-                if message.sender == str(user_id) and message.id.isdigit()
-            ]
+            asked = self._desk_ids_for(user_id)
             self.buffer.drop_sender(str(user_id))
             self.state.forget_desk_questions(asked, self.now())
+            self.state.unlink_desk_asker(user_id, self.now())
             self.state.forget_person(user_id, self.now())
-            self.state.add_removal_request(user_id, self.now())
-            self._tell_owner(
-                f"Просьба удалить из архива: {user_id}",
-                reply_markup={
-                    "inline_keyboard": [
-                        [{"text": "Готово", "callback_data": f"removed:{user_id}"}]
-                    ]
-                },
-            )
+            newly_opened = self.state.add_removal_request(user_id, self.now())
+            if newly_opened:
+                self._notify_removal(user_id)
             self._confirm(message, user_id, FORGET_TEXT, private=private, start="forget_me")
 
     def _start(
@@ -457,6 +526,8 @@ class Bot:
             if self.state.opted_out(user_id):
                 self._answer_callback(callback_id, STOP_TEXT[:200])
                 return
+            if self.digest_held:
+                self._answer_callback(callback_id, None)
             jobs.append(
                 DigestJob(
                     user_id=user_id,
@@ -519,6 +590,10 @@ class Bot:
             if job.callback_id:
                 self._answer_callback(job.callback_id, LIMIT_NOTICE[:200])
             return
+        if not job.private and not self._allow_group_send(now):
+            if job.callback_id:
+                self._answer_callback(job.callback_id, LIMIT_NOTICE[:200])
+            return
         last_id, previous_id, last_at = self.state.digest_marks(job.user_id)
         repeat = (
             job.period is None
@@ -571,6 +646,7 @@ class Bot:
                 result=digest.kind,
             )
         self._digest_times.setdefault(job.user_id, []).append(now)
+        self.state.record_digest_send(job.user_id, now)
 
     def _deliver_digest(self, job: DigestJob, html: str) -> bool:
         if job.private:
@@ -583,6 +659,8 @@ class Bot:
             )
             if ok:
                 return True
+            if self.send_uncertain:
+                return False
             self._answer_callback(job.callback_id, ASK_PRIVATE)
             return False
         if job.ephemeral_id is not None:
@@ -593,6 +671,8 @@ class Bot:
             )
             if ok:
                 return True
+            if self.send_uncertain:
+                return False
         self._plain_fallback()
         return False
 
@@ -619,8 +699,12 @@ class Bot:
             },
         )
         if result and isinstance(result.get("message_id"), int):
+            due = now + DELETE_AFTER
             self._deletes.append(
-                (self.config.allowed_chat_id, result["message_id"], now + DELETE_AFTER)
+                (self.config.allowed_chat_id, result["message_id"], due)
+            )
+            self.state.save_pending_delete(
+                self.config.allowed_chat_id, result["message_id"], due
             )
             self._plain_until = now + PLAIN_GAP
             self._group_sends.append(now)
@@ -646,10 +730,20 @@ class Bot:
         if ephemeral_message_id is not None:
             payload["reply_parameters"] = {"ephemeral_message_id": ephemeral_message_id}
             payload["ephemeral_message_parameters"] = {"receiver_user_id": receiver_user_id}
+        now = self.now()
+        if not self._allow_group_send(now, pace=html != LIMIT_NOTICE):
+            return False
+        self.send_uncertain = False
         try:
             self.client.call("sendMessage", payload)
+            self._group_sends.append(now)
             return True
-        except TelegramError:
+        except TelegramUncertain:
+            self.send_uncertain = True
+            self._log_send_error(None, uncertain=True)
+            return False
+        except TelegramError as error:
+            self._log_send_error(error)
             return False
 
     def _send_html(
@@ -677,10 +771,20 @@ class Bot:
             result = self.client.call("sendMessage", payload, retry_if=retry_if)
         except TelegramUncertain:
             self.send_uncertain = True
+            self._log_send_error(None, uncertain=True)
             return None
-        except TelegramError:
+        except TelegramError as error:
+            self._log_send_error(error)
             return None
         return result if isinstance(result, dict) else None
+
+    def _log_send_error(self, error: TelegramError | None, *, uncertain: bool = False) -> None:
+        self.state.log_action(
+            at=self.now(),
+            kind="send_uncertain" if uncertain else "send_failed",
+            result=None if error is None else type(error).__name__,
+            error_code=1 if error is None else (error.error_code or error.status or 1),
+        )
 
     def _send_private(self, user_id: int, text: str) -> None:
         self._send_html(user_id, text)
@@ -699,7 +803,7 @@ class Bot:
         late = sent_at is not None and now - sent_at > LATE
         ephemeral_id = _ephemeral_id(message)
         if private:
-            if user_id is not None:
+            if user_id is not None and self._allow_private_confirm(user_id, now):
                 self._send_private(user_id, text)
             return
         if ephemeral_id is not None:
@@ -725,8 +829,12 @@ class Bot:
                 reply_to=reply_to if isinstance(reply_to, int) and reply_to > 0 else None,
             )
             if result and isinstance(result.get("message_id"), int):
+                due = now + DELETE_AFTER
                 self._deletes.append(
-                    (self.config.allowed_chat_id, result["message_id"], now + DELETE_AFTER)
+                    (self.config.allowed_chat_id, result["message_id"], due)
+                )
+                self.state.save_pending_delete(
+                    self.config.allowed_chat_id, result["message_id"], due
                 )
                 self._group_sends.append(now)
             if user_id is not None:
@@ -753,12 +861,17 @@ class Bot:
                     text, receiver_user_id=from_id, ephemeral_message_id=ephemeral_id
                 )
             return
+        now = self.now()
+        if not self._allow_group_send(now):
+            return
         reply_to = message.get("message_id")
-        self._send_html(
+        result = self._send_html(
             self.config.allowed_chat_id,
             text,
             reply_to=reply_to if isinstance(reply_to, int) and reply_to > 0 else None,
         )
+        if result:
+            self._group_sends.append(now)
 
     def _hide_command(
         self,
@@ -875,6 +988,10 @@ class Bot:
                 f"Сводку за 7 дней открывали: {self.state.digest_users_since(since)}. "
                 f"Ошибок: {self.state.error_count_since(since)}."
             )
+            open_ids = self.state.open_removal_ids()
+            if open_ids:
+                listed = ", ".join(str(item) for item in open_ids)
+                text = f"{text} Открытые просьбы об удалении: {listed}."
             self._send_private(self.config.owner_user_id, text)
             return
         if name == "panel":
@@ -947,21 +1064,34 @@ class Bot:
             self.state.set_setting("panel_message_id", str(result["message_id"]))
 
     def _allow_digest(self, user_id: int, now: datetime) -> bool:
-        times = [
+        persisted = self.state.digest_sends_since(user_id, now - timedelta(days=1))
+        memory = [
             stamp
             for stamp in self._digest_times.get(user_id, [])
             if now - stamp < timedelta(days=1)
         ]
+        times = sorted({*persisted, *memory})
         self._digest_times[user_id] = times
         if times and now - times[-1] < DIGEST_GAP:
             return False
         return len(times) < DIGEST_DAY
 
-    def _allow_group_send(self, now: datetime) -> bool:
+    def _allow_private_confirm(self, user_id: int, now: datetime) -> bool:
+        last = self._last_private_confirm.get(user_id)
+        if last is not None and now - last < NOTICE_GAP:
+            return False
+        self._last_private_confirm[user_id] = now
+        return True
+
+    def _allow_group_send(self, now: datetime, *, pace: bool = True) -> bool:
         self._group_sends = [
             stamp for stamp in self._group_sends if now - stamp < timedelta(minutes=1)
         ]
-        if self._group_sends and now - self._group_sends[-1] < timedelta(seconds=1):
+        if (
+            pace
+            and self._group_sends
+            and now - self._group_sends[-1] < timedelta(seconds=1)
+        ):
             return False
         return len(self._group_sends) < 20
 
@@ -1025,17 +1155,35 @@ class Bot:
         text: str,
         *,
         reply_markup: dict[str, Any] | None = None,
-    ) -> None:
-        self._send_html(self.config.owner_user_id, text, reply_markup=reply_markup)
+    ) -> bool:
+        sent = self._send_html(self.config.owner_user_id, text, reply_markup=reply_markup)
+        return sent is not None or self.send_uncertain
+
+    def _notify_removal(self, user_id: int) -> None:
+        delivered = self._tell_owner(
+            f"Просьба удалить из архива: {user_id}",
+            reply_markup={
+                "inline_keyboard": [
+                    [{"text": "Готово", "callback_data": f"removed:{user_id}"}]
+                ]
+            },
+        )
+        if delivered:
+            self.state.mark_removal_notified(user_id, self.now())
+
+    def _resend_removal_notices(self) -> None:
+        for user_id in self.state.unnotified_removal_ids():
+            self._notify_removal(user_id)
 
     def _answer_callback(self, callback_id: str | None, text: str | None) -> None:
-        if not callback_id:
+        if not callback_id or callback_id in self._answered_callbacks:
             return
         payload: dict[str, Any] = {"callback_query_id": callback_id}
         if text:
             payload["text"] = text[:200]
         with suppress(TelegramError):
             self.client.call("answerCallbackQuery", payload)
+        self._answered_callbacks.add(callback_id)
 
     def _link(self, message_id: str) -> str:
         topic = None
