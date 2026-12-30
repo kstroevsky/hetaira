@@ -404,6 +404,7 @@ class Bot:
             self._send_private(user_id, NOT_MEMBER)
             return
         if self.state.opted_out(user_id):
+            self._tell_opted_out(message, user_id, private=private)
             return
         chat_id = self.config.allowed_chat_id if not private else user_id
         jobs.append(
@@ -421,6 +422,21 @@ class Bot:
             )
         )
 
+    def _tell_opted_out(
+        self, message: dict[str, Any], user_id: int, *, private: bool
+    ) -> None:
+        if private:
+            self._send_private(user_id, STOP_TEXT)
+            return
+        ephemeral_id = _ephemeral_id(message)
+        if ephemeral_id is not None and self._send_ephemeral(
+            STOP_TEXT,
+            receiver_user_id=user_id,
+            ephemeral_message_id=ephemeral_id,
+        ):
+            return
+        self._send_private(user_id, STOP_TEXT)
+
     def _on_callback(self, raw: dict[str, Any], jobs: list[DigestJob]) -> None:
         data = raw.get("data")
         callback_id = raw.get("id")
@@ -435,12 +451,11 @@ class Bot:
             self._answer_callback(callback_id, None)
             return
         if data == "missed":
-            if (
-                self.state.paused()
-                or not self.config.digest_enabled
-                or self.state.opted_out(user_id)
-            ):
+            if self.state.paused() or not self.config.digest_enabled:
                 self._answer_callback(callback_id, None)
+                return
+            if self.state.opted_out(user_id):
+                self._answer_callback(callback_id, STOP_TEXT[:200])
                 return
             jobs.append(
                 DigestJob(

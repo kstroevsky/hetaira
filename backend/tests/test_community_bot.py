@@ -2541,3 +2541,30 @@ def test_status_counts_a_broken_update(tmp_path: Path) -> None:
     status = [item["text"] for item in harness.fake.sent() if item.get("chat_id") == OWNER]
     assert any("Ошибок: 1" in text for text in status)
     harness.close()
+
+
+def test_missed_after_stop_answers_privately_about_resume(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.say(OTHER, "сообщение для сводки после стопа")
+    harness.say(MEMBER, "/stop", command=True, private=True)
+    before = len(harness.fake.sent())
+    harness.say(MEMBER, "/missed", command=True, ephemeral=True)
+    sent = harness.fake.sent()[before:]
+    digest = [
+        item
+        for item in sent
+        if "Пока вас не было" in item.get("text", "") or "Новых сообщений" in item.get("text", "")
+    ]
+    assert digest == []
+    assert [
+        item
+        for item in sent
+        if item.get("chat_id") == CHAT and not item.get("ephemeral_message_parameters")
+    ] == []
+    private = [
+        item["text"]
+        for item in sent
+        if item.get("chat_id") == MEMBER or item.get("ephemeral_message_parameters")
+    ]
+    assert any("/resume" in text for text in private)
+    harness.close()
