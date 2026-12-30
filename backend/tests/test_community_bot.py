@@ -1903,3 +1903,14 @@ def test_desk_waits_for_the_whole_backlog(tmp_path: Path) -> None:
     _open_question(harness, asker=7)
     assert len(harness.owner_hints()) == 1
     harness.close()
+
+
+def test_desk_sends_nothing_after_the_chat_moved(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    harness.say(MEMBER, "Подскажите кто знает где ключи от зала?")
+    harness.clock.advance(61 * 60)
+    harness.say(OTHER, "", migrate_to_chat_id=-1009876543210)
+    assert harness.bot.stopped
+    assert harness.owner_hints() == []
+    assert harness.desk_rows() == []
+    harness.close()

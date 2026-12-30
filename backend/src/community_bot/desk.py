@@ -74,7 +74,7 @@ def tick(
     now: datetime | None = None,
     coin: Callable[[], bool] | None = None,
 ) -> None:
-    if bot is None or bot.desk_held:
+    if bot is None or bot.desk_held or bot.stopped:
         return
     run(bot, now=now or bot.now(), coin=coin or bot.desk_coin)
 
