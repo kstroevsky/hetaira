@@ -125,3 +125,90 @@ it('adds a person by number', async () => {
     )
   })
 })
+
+it('shows a Russian error when the places list does not load', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/excluded-people' && (!init?.method || init.method === 'GET')) {
+        return Response.json([
+          {
+            id: 'ex-1',
+            external_id: 'user101',
+            created_at: '2026-01-01T00:00:00Z',
+            checked_corpus_ids: [],
+          },
+        ])
+      }
+      if (url === '/api/excluded-people/ex-1/places') {
+        return Response.json({ detail: 'Не удалось прочитать места' }, { status: 500 })
+      }
+      return Response.json({ detail: 'unexpected' }, { status: 500 })
+    }),
+  )
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <ExcludedPeoplePanel corpora={[corpus]} />
+    </QueryClientProvider>,
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Удаление участника из архива' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Не удалось загрузить список мест, где человек ещё есть',
+  )
+  expect(screen.queryByText('Список мест пуст. Удаление из архивов закончено.')).toBeNull()
+})
+
+it('shows a Russian error when deleting an archive fails', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/excluded-people' && (!init?.method || init.method === 'GET')) {
+        return Response.json([
+          {
+            id: 'ex-1',
+            external_id: 'user101',
+            created_at: '2026-01-01T00:00:00Z',
+            checked_corpus_ids: [],
+          },
+        ])
+      }
+      if (url === '/api/excluded-people/ex-1/places') {
+        return Response.json({
+          id: 'ex-1',
+          external_id: 'user101',
+          finished: false,
+          incomplete_reason: null,
+          places: [
+            {
+              corpus_id: 'c-old',
+              corpus_name: 'Старый архив',
+              message_count: 2,
+              cannot_verify: false,
+              cannot_verify_note: null,
+              checked: false,
+              is_date_slice: false,
+            },
+          ],
+        })
+      }
+      if (url.startsWith('/api/corpora/c-old') && init?.method === 'DELETE') {
+        return Response.json({ detail: 'Корпус сейчас занят' }, { status: 409 })
+      }
+      return Response.json({ detail: 'unexpected' }, { status: 500 })
+    }),
+  )
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <ExcludedPeoplePanel corpora={[corpus]} />
+    </QueryClientProvider>,
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Удаление участника из архива' }))
+  expect(await screen.findByText('Где человек ещё есть: user101')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Удалить этот корпус' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Подтвердить удаление' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось удалить корпус')
+  expect(screen.getByText('Где человек ещё есть: user101')).toBeVisible()
+  expect(screen.queryByText('Список мест пуст. Удаление из архивов закончено.')).toBeNull()
+})

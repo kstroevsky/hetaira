@@ -147,6 +147,18 @@ export function ExcludedPeoplePanel({
               ))}
             </ul>
           ) : null}
+          {selected && placesQuery.isLoading ? (
+            <p role="status">Загружаем, где человек ещё есть…</p>
+          ) : null}
+          {selected && placesQuery.isError ? (
+            <p role="alert">
+              Не удалось загрузить список мест, где человек ещё есть. Человек может оставаться в
+              архиве.{' '}
+              <button type="button" onClick={() => void placesQuery.refetch()}>
+                Повторить
+              </button>
+            </p>
+          ) : null}
           {selected && placesQuery.data ? (
             <PlacesBlock
               person={selected}
@@ -166,6 +178,9 @@ export function ExcludedPeoplePanel({
                 checkMutation.mutate({ personId: selected.id, corpusId })
               }
             />
+          ) : null}
+          {deleteCorpusMutation.isError ? (
+            <p role="alert">Не удалось удалить корпус. Человек может оставаться в архиве.</p>
           ) : null}
           <h3>Что сделать</h3>
           <ol>
