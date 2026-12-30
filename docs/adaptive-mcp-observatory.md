@@ -10,9 +10,9 @@ This document describes Hetaira's read-only, immutable-snapshot-pinned **Adaptiv
 |---|---|---|---:|---|
 | `zero_llm` | **0B (No LLM)** | Direct Fact Cards (0 MCP tools) | 650–1,200 tok | Pure deterministic Hetaira manual-first cards |
 | `xs_harness` | **1B–4B**, `4k–8k` ctx | **2 ultra-flat tools**: `ask_community`, `read_alias` | 450–750 tok | **Inverted control loop** (`Keel` + `Noēsis`): single-step GBNF intent compiler → deterministic grounding & Fact Skeleton → split-rendered Fact Card + Model-Free Verifier |
-| `s_tight` | **7B–14B**, `4k–16k` ctx | **6 flat compound tools** (≤5 scalar params, zero nested JSON, zero UUIDs) | 750–1,400 tok | **Server-heavy compound dossiers** + Lean Markdown + `@P/@M/@H/@T` aliases + HATEOAS next-step menu |
-| `m_balanced` | **24B–32B**, `16k–32k` ctx | **8 tools** (+ `combine_handles`, `query_observatory_views`) | 1,600–4,500 tok | Handle set algebra + safe read-only typed analytical views + TSCG return-shape stubs |
-| `l_deep` | **70B+**, `64k–128k+` ctx | **9 tools** (full suite + `ask_community`) | 4,000–16,000 tok | Full multi-branch exploration, deep sensitivity checks, large Temporal Evidence Forests |
+| `s_tight` | **7B–14B**, `4k–16k` ctx | **7 flat compound tools** (≤5 scalar params, zero nested JSON, zero UUIDs) | 750–1,400 tok | **Server-heavy compound dossiers** + Lean Markdown + `@P/@M/@H/@T` aliases + HATEOAS next-step menu |
+| `m_balanced` | **24B–32B**, `16k–32k` ctx | **9 tools** (+ `combine_handles`, `query_observatory_views`) | 1,600–4,500 tok | Handle set algebra + safe read-only typed analytical views + TSCG return-shape stubs |
+| `l_deep` | **70B+**, `64k–128k+` ctx | **10 tools** (full suite + `ask_community`) | 4,000–16,000 tok | Full multi-branch exploration, deep sensitivity checks, large Temporal Evidence Forests |
 
 ---
 
@@ -124,6 +124,13 @@ The third row is the fairest one for new phrasings, because neither side had bee
 - *«Эта тема реально массовая по людям и эпизодам, или её повторяют двое участников?»* (`switch_unit`)
 - *«Редактировалась ли эта реплика после исторического снимка S1?»* (`read_context` pinned to S1 revision without forward fallback)
 
+### The Owner's Plan (`review_owner_plan`)
+
+`review_owner_plan` takes no arguments and shows the date of the archive, the owner as an `@P*`
+alias, the active goal, this week's steps with their reasons and cautions, and the owner's position
+over the last 28 days of the archive. It only reads the plan that was made in the app. Without a
+profile, or before the database migration, it answers with a short text that says what to do.
+
 ### E. Explicitly Gated / Blocked Requests (Honest Refusal + Descriptive Alternatives)
 - *«Кто в чате токсик?»*, *«Кто врёт?»*, *«Поставь диагноз Борису»*, *«Кто самый умный?»* → Blocked (`DEFER-COMPOSITE`): messages do not show a person's character, honesty or health. The same words about a topic («Кто писал про депрессию?») are searched as usual.
 - *«Кто самый влиятельный / токсичный участник чата?»* → Blocked (`DEFER-COMPOSITE`), offers descriptive reply-share, pair-atlas, and source-reading alternatives.
@@ -136,7 +143,7 @@ The third row is the fairest one for new phrasings, because neither side had bee
 > **LOCAL_ONLY Stdio Host Boundary:** The MCP server itself is strictly read-only (zero query logging, zero external HTTP egress). The database enforces this: SQLite connections run with `query_only`, PostgreSQL transactions are `READ ONLY`, and only the separate `--index-embeddings` step writes. The server also ends its transaction after every request and restricts optional `--local-llm-url` adapters to literal loopback IPs (`127.0.0.1` / `[::1]`, no URL credentials). However, stdio MCP transmits archive excerpts to whichever MCP host attaches to its stdin/stdout pipe—under `LOCAL_ONLY`, operators **must** attach only local-model clients (never cloud-backed LLM hosts).
 
 ```bash
-# 7B-14B local model on 8k context (6 flat compound tools, Lean Markdown <= 1.4k tok)
+# 7B-14B local model on 8k context (7 flat compound tools, Lean Markdown <= 1.4k tok)
 PYTHONPATH=backend/src backend/.venv/bin/python -m prometheus_observatory.mcp_observatory \
   --database-url "postgresql+psycopg://postgres:postgres@127.0.0.1:55432/hetaira_local_ui" \
   --corpus-id "<CORPUS_UUID>" \

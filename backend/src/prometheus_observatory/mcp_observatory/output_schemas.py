@@ -59,6 +59,8 @@ _SAMPLE = {
 }
 _SPEECH = {"question_share": _SHARE, "substantive_share": _SHARE}
 
+_PLAN_VALUE = _object({"value": _NUMBER, "count": _COUNT, "cases": _COUNT}, optional=("cases",))
+
 _DATA: dict[str, dict[str, Any]] = {
     "find_evidence": {
         "total_candidates": _COUNT,
@@ -229,6 +231,35 @@ _DATA: dict[str, dict[str, Any]] = {
         "total_rows": _COUNT,
         "messages": _COUNT,
         "unresolved_sender_messages": _COUNT,
+    },
+    "review_owner_plan": {
+        "archive_last_date": _TEXT,
+        "owner": _TEXT,
+        "week_start": _TEXT,
+        "goal": _any_of({"kind": _TEXT, "label": _TEXT, "text": _TEXT}),
+        "steps": _list(
+            _object(
+                {
+                    "kind": _TEXT,
+                    "state": _TEXT,
+                    "cautions": _list(_TEXT),
+                    "candidates": _list(_TEXT),
+                }
+            )
+        ),
+        "position": _list(
+            _object(
+                {
+                    "key": _TEXT,
+                    "mine": _PLAN_VALUE,
+                    "earlier": _PLAN_VALUE,
+                    "group": _object(
+                        {"median": _NUMBER, "q1": _NUMBER, "q3": _NUMBER, "people": _COUNT}
+                    ),
+                },
+                optional=("group",),
+            )
+        ),
     },
 }
 _DATA["read_alias"] = _DATA["read_and_check"]

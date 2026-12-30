@@ -22,8 +22,9 @@ from prometheus_observatory.atlas import AtlasService
 from prometheus_observatory.database import Base, create_configured_engine
 from prometheus_observatory.importers.service import ImportService
 from prometheus_observatory.mcp_observatory import ModelProfile, ObservatoryToolbox
-from prometheus_observatory.models import Corpus, CorpusSnapshot, Message
+from prometheus_observatory.models import Corpus, CorpusSnapshot, Message, ParticipantIdentity
 from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.owner_assistant import OwnerAssistantService
 
 ANNA, BORIS, VERA = "Анна Петрова", "Борис Ильин", "Вера Соколова"
 SENDER_IDS = {ANNA: "u1", BORIS: "u2", VERA: "u3", "Марта Лис": "u4"}
@@ -100,6 +101,7 @@ EVERY_CALL: tuple[tuple[str, dict[str, Any]], ...] = (
     ("query_observatory_views", {"view": "threads_catalog"}),
     ("query_observatory_views", {"view": "threads_catalog", "period": "2025-02"}),
     ("query_observatory_views", {"view": "unresolved_audit"}),
+    ("review_owner_plan", {}),
 )
 
 
@@ -135,7 +137,23 @@ def import_archive(
     ImportService(session).import_object(
         corpus, stored, "archive.json", "application/json", "telegram"
     )
+    _save_owner_plan(session, corpus.id, tmp_path / "no-replay.json")
     return session, corpus.id
+
+
+def _save_owner_plan(session: Session, corpus_id: str, replay_path: Path) -> None:
+    """The first sender's plan, for ``review_owner_plan``."""
+    owner = session.scalars(
+        select(ParticipantIdentity.participant_id)
+        .where(ParticipantIdentity.corpus_id == corpus_id)
+        .order_by(ParticipantIdentity.external_id)
+    ).first()
+    if owner is None:
+        return
+    service = OwnerAssistantService(session, replay_path=replay_path)
+    service.save_profile(corpus_id, participant_id=owner)
+    goal = service.create_goal(corpus_id, kind="custom", text="Чаще помогать в клубе")
+    service.plan_week(corpus_id, goal_id=goal["id"])
 
 
 def save_thread(session: Session, corpus_id: str) -> None:

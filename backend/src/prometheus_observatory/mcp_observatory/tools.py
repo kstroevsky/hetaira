@@ -3,9 +3,9 @@
 Exposes scale-adaptive tool surfaces over one immutable-snapshot-pinned session:
 - ZERO_LLM (0B): 0 MCP tools (deterministic Fact Cards directly)
 - XS_HARNESS (1B-4B, 4k-8k): 2 ultra-flat tools (ask_community, read_alias)
-- S_TIGHT (7B-14B, 4k-16k): 6 flat compound dossier tools (<=5 scalar params each)
-- M_BALANCED (24B-32B, 16k-32k): 8 tools (+ combine_handles, query_observatory_views)
-- L_DEEP (70B+, 64k-128k+): 9 tools (+ ask_community one-shot dossier/verifier)
+- S_TIGHT (7B-14B, 4k-16k): 7 flat compound dossier tools (<=5 scalar params each)
+- M_BALANCED (24B-32B, 16k-32k): 9 tools (+ combine_handles, query_observatory_views)
+- L_DEEP (70B+, 64k-128k+): 10 tools (+ ask_community one-shot dossier/verifier)
 
 Strictly READ-ONLY over immutable snapshots, LOCAL_ONLY, with composite corpus/snapshot
 isolation and unresolved-sender exclusion from person/dyad aggregates.
@@ -45,6 +45,7 @@ from .grounding import (
     resolve_participant_fuzzy,
     resolve_snapshot_window,
 )
+from .owner_plan import owner_plan_skeleton
 from .packer import (
     ExcerptCard,
     FactSkeleton,
@@ -366,6 +367,9 @@ class ObservatoryToolbox:
                         args.get("limit"), "limit", default=15, minimum=1, maximum=50
                     ),
                 )
+
+            if name == "review_owner_plan":
+                return self.review_owner_plan()
 
             return self._steering_error(name, f"Неподдерживаемый инструмент '{name}'.")
         except (
@@ -2844,3 +2848,9 @@ class ObservatoryToolbox:
             handle_id=out.handle_id,
             data=out.data,
         )
+
+    def review_owner_plan(self) -> ToolExecutionResult:
+        skeleton = owner_plan_skeleton(self.session, self.state, self.corpus.id, self.snapshot.id)
+        if isinstance(skeleton, str):
+            return self._steering_error("review_owner_plan", skeleton)
+        return self._pack_and_record("review_owner_plan", skeleton)
