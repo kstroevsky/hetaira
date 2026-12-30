@@ -386,7 +386,7 @@ def _eligible(
         return False
     if not is_question(question.text, forwarded=question.forwarded):
         return False
-    if now < question.at + WAIT:
+    if now < question.at + WAIT or now >= question.at + FOLLOW:
         return False
     if _asked_at_night(question.at, timezone) and _in_night(now, timezone):
         return False

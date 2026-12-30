@@ -1831,3 +1831,15 @@ def test_desk_daily_limit_counts_evening_questions_opened_next_morning(tmp_path:
     assert row is not None
     assert row["arm"] == "skipped"
     harness.close()
+
+
+def test_desk_opens_no_case_after_the_follow_up_day(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    harness.say(MEMBER, "Подскажите кто знает где ключи от зала?")
+    harness.clock.advance(26 * 3600)
+    harness.tick()
+    harness.clock.advance(61)
+    harness.tick()
+    assert harness.owner_hints() == []
+    assert harness.desk_rows() == []
+    harness.close()
