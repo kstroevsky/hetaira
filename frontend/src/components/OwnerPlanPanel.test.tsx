@@ -497,6 +497,55 @@ describe('OwnerPlanPanel', () => {
     expect(screen.queryByRole('button', { name: 'Принять' })).toBeNull()
   })
 
+  it('shows pattern effects, ranges and the owner counts', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/assistant/profile')) return json(profile)
+        if (url.includes('/participants')) return json(people)
+        if (url.includes('/assistant/report')) {
+          return json(
+            report({
+              pattern: {
+                note: 'Так бывает в этом чате в среднем. Это внимание, а не уважение, и это не доказывает причину.',
+                people: 8,
+                messages: 320,
+                kinds: [
+                  {
+                    kind: 'long',
+                    label: '30 или больше слов',
+                    messages: 160,
+                    effects: {
+                      reaction: {
+                        effect: 0.17,
+                        low: 0.12,
+                        high: 0.22,
+                        mine: { count: 12, cases: 40 },
+                      },
+                    },
+                  },
+                ],
+              },
+            }),
+          )
+        }
+        if (url.includes('/assistant/goals')) return json([goal])
+        if (url.includes('/assistant/steps')) return json([])
+        return json({})
+      }),
+    )
+    renderPanel()
+    expect(
+      await screen.findByText('Так бывает в этом чате в среднем. Это внимание, а не уважение, и это не доказывает причину.'),
+    ).toBeVisible()
+    expect(screen.getByText('30 или больше слов')).toBeVisible()
+    expect(
+      screen.getByText('реакция: +17,0 п.п. (от +12,0 до +22,0 п.п.); у вас: 12 из 40'),
+    ).toBeVisible()
+    expect(screen.queryByText(/works for you|работает для вас/i)).toBeNull()
+  })
+
   it('ignores a late response after the corpus changes', async () => {
     let release: (() => void) | undefined
     const held = new Promise<void>((resolve) => {

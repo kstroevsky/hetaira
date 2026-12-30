@@ -26,7 +26,7 @@ import type {
   OwnerStepRead,
   OwnerStepState,
 } from '../api/types'
-import { intRu, shareRu } from './ui/formatRu'
+import { intRu, ppRu, shareRu } from './ui/formatRu'
 import { ListSearch } from './ui/ReadingKit'
 import { SkeletonDetail } from './ui/Skeleton'
 
@@ -972,6 +972,18 @@ function PositionBlock({ report }: { report: OwnerReportRead }) {
   )
 }
 
+const PATTERN_OUTCOMES = [
+  ['reaction', 'реакция'],
+  ['reply', 'ответ'],
+] as const
+
+function patternEffectText(
+  outcome: string,
+  effect: { effect: number; low: number; high: number; mine: { count: number; cases: number } },
+): string {
+  return `${outcome}: ${ppRu(effect.effect * 100)} (от ${ppRu(effect.low * 100, false)} до ${ppRu(effect.high * 100)}); у вас: ${intRu(effect.mine.count)} из ${intRu(effect.mine.cases)}`
+}
+
 function PatternBlock({ report }: { report: OwnerReportRead }) {
   return (
     <section className="op-block" aria-labelledby="op-pattern">
@@ -985,22 +997,22 @@ function PatternBlock({ report }: { report: OwnerReportRead }) {
             <tr>
               <th>Вид</th>
               <th>Сообщений</th>
-              <th>У вас</th>
+              <th>Как бывает</th>
             </tr>
           </thead>
           <tbody>
-            {report.pattern.kinds.map((kind) => {
-              const mine = kind.effects.reply?.mine ?? kind.effects.reaction?.mine
-              return (
-                <tr key={kind.kind}>
-                  <td>{kind.label}</td>
-                  <td>{intRu(kind.messages)}</td>
-                  <td>
-                    {mine ? `у вас: ${intRu(mine.count)} из ${intRu(mine.cases)}` : '—'}
-                  </td>
-                </tr>
-              )
-            })}
+            {report.pattern.kinds.map((kind) => (
+              <tr key={kind.kind}>
+                <td>{kind.label}</td>
+                <td>{intRu(kind.messages)}</td>
+                <td>
+                  {PATTERN_OUTCOMES.map(([key, label]) => {
+                    const effect = kind.effects[key]
+                    return effect ? <div key={key}>{patternEffectText(label, effect)}</div> : null
+                  })}
+                </td>
+              </tr>
+            ))}
           </tbody>
         </table>
       )}
