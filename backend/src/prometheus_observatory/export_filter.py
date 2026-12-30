@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -41,8 +42,8 @@ def _as_id(value: Any) -> str | None:
 
 
 def _json_default(value: Any) -> Any:
-    if hasattr(value, "as_integer_ratio") and not isinstance(value, float):
-        return int(value)
+    if isinstance(value, Decimal):
+        return int(value) if value == int(value) else float(value)
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 

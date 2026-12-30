@@ -136,6 +136,42 @@ def test_filter_removes_messages_service_events_and_reaction_entries(tmp_path: P
     assert kept_source["messages"][0]["reactions"][0]["recent"][1]["from_id"] == "user101"
 
 
+def test_filter_keeps_non_integer_location_numbers(tmp_path: Path) -> None:
+    kept = {
+        "id": 1,
+        "type": "message",
+        "date": "2025-01-01T09:00:00+00:00",
+        "date_unixtime": "1735722000",
+        "from": "Борис",
+        "from_id": "user202",
+        "text": "Точка на карте",
+        "location_information": {"latitude": 12.3456, "longitude": 65.4321},
+    }
+    source = _write(
+        tmp_path / "in.json",
+        _export(
+            [
+                kept,
+                {
+                    "id": 2,
+                    "type": "message",
+                    "date": "2025-01-01T09:01:00+00:00",
+                    "from": "Анна",
+                    "from_id": "user101",
+                    "text": "Другое",
+                },
+            ]
+        ),
+    )
+    target = tmp_path / "out.json"
+    result = write_without_people(source, target, {"user101"})
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    assert result.kept_messages == 1
+    assert payload["messages"] == [kept]
+    assert payload["name"] == "Вымышленный чат"
+    assert payload["id"] == "chat-filter-1"
+
+
 def test_filter_strips_reaction_entries_on_kept_messages(tmp_path: Path) -> None:
     source = _write(
         tmp_path / "in.json",
