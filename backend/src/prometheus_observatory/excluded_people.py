@@ -208,20 +208,25 @@ class ExcludedPeopleService:
         if identity is None:
             raise ExcludedPersonNotFound("participant not found")
         ids = {participant_id}
-        links = self.session.scalars(
-            select(ParticipantAccountLink).where(
-                ParticipantAccountLink.corpus_id == identity.corpus_id,
-                ParticipantAccountLink.status == "active",
-                ParticipantAccountLink.relation_kind == "same_person_confirmed",
-                or_(
-                    ParticipantAccountLink.participant_a_id == participant_id,
-                    ParticipantAccountLink.participant_b_id == participant_id,
-                ),
+        frontier = [participant_id]
+        while frontier:
+            current = frontier.pop()
+            links = self.session.scalars(
+                select(ParticipantAccountLink).where(
+                    ParticipantAccountLink.corpus_id == identity.corpus_id,
+                    ParticipantAccountLink.status == "active",
+                    ParticipantAccountLink.relation_kind == "same_person_confirmed",
+                    or_(
+                        ParticipantAccountLink.participant_a_id == current,
+                        ParticipantAccountLink.participant_b_id == current,
+                    ),
+                )
             )
-        )
-        for link in links:
-            ids.add(link.participant_a_id)
-            ids.add(link.participant_b_id)
+            for link in links:
+                for linked_id in (link.participant_a_id, link.participant_b_id):
+                    if linked_id not in ids:
+                        ids.add(linked_id)
+                        frontier.append(linked_id)
         return ids
 
     def _message_count(self, corpus_id: str, external_id: str) -> int:

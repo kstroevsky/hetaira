@@ -129,6 +129,60 @@ def test_add_by_participant_stores_numbered_linked_accounts(
     assert stored == {"user101", "user202"}
 
 
+def test_add_by_participant_walks_confirmed_links_transitively(
+    db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    corpus = _corpus(db_session)
+    client = _client(db_session)
+    export = _write_export(
+        tmp_path / "chat.json",
+        [
+            *MESSAGES,
+            {
+                "id": 3,
+                "type": "message",
+                "date": "2025-01-03T09:00:00+00:00",
+                "from": "Вера",
+                "from_id": "user303",
+                "text": "Сообщение Веры",
+            },
+        ],
+    )
+    _import_json(client, corpus.id, export, monkeypatch, tmp_path / "objects")
+    identities = {
+        row.external_id: row
+        for row in db_session.scalars(select(ParticipantIdentity)).all()
+    }
+    anna = identities["user101"]
+    boris = identities["user202"]
+    vera = identities["user303"]
+    db_session.add_all(
+        [
+            ParticipantAccountLink(
+                corpus_id=corpus.id,
+                participant_a_id=anna.participant_id,
+                participant_b_id=boris.participant_id,
+                relation_kind="same_person_confirmed",
+                status="active",
+                reason="проверка",
+            ),
+            ParticipantAccountLink(
+                corpus_id=corpus.id,
+                participant_a_id=boris.participant_id,
+                participant_b_id=vera.participant_id,
+                relation_kind="same_person_confirmed",
+                status="active",
+                reason="проверка",
+            ),
+        ]
+    )
+    db_session.commit()
+    response = client.post("/api/excluded-people", json={"participant_id": anna.participant_id})
+    assert response.status_code == 200, response.text
+    stored = {item["external_id"] for item in response.json()["stored"]}
+    assert stored == {"user101", "user202", "user303"}
+
+
 def test_html_participant_without_number_is_rejected(db_session: Session) -> None:
     corpus = _corpus(db_session)
     participant = Participant(corpus_id=corpus.id, display_name="Анна", pseudonym="Участник 1")
