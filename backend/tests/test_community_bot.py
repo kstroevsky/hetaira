@@ -1813,3 +1813,21 @@ def test_public_desk_button_is_absent(tmp_path: Path) -> None:
     assert person is None or person["helper"] == 0
     harness.close()
 
+
+
+def test_desk_daily_limit_counts_evening_questions_opened_next_morning(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    harness.clock._now = datetime(2026, 1, 5, 21, 10, tzinfo=UTC)
+    for asker in (11, 12, 13):
+        harness.say(asker, "Подскажите кто знает где ключи от зала?")
+    harness.clock._now = datetime(2026, 1, 6, 9, tzinfo=UTC)
+    harness.tick()
+    assert len(harness.owner_hints()) == 3
+    later = harness.say(14, "Подскажите кто знает код от калитки?")
+    harness.clock.advance(61 * 60)
+    harness.tick()
+    assert len(harness.owner_hints()) == 3
+    row = harness.state.desk_case_by_question(later["message_id"])
+    assert row is not None
+    assert row["arm"] == "skipped"
+    harness.close()

@@ -423,7 +423,8 @@ def _opened_today(state: State, now: datetime, timezone: str) -> int:
     zone = ZoneInfo(timezone)
     local = now.astimezone(zone)
     day_start = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    window_start = (day_start - timedelta(hours=2)).astimezone(UTC)
+    # Questions asked in the hour before the night are ready only the next morning.
+    window_start = (day_start - timedelta(hours=24 - NIGHT_START) - WAIT).astimezone(UTC)
     window_end = (day_start + timedelta(days=1)).astimezone(UTC)
     return len(state.desk_cases_on_day(window_start, window_end))
 
