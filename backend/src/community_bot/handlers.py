@@ -18,7 +18,7 @@ from .desk import default_coin, handle_mark
 from .desk import tick as desk_tick
 from .render import render
 from .state import State
-from .telegram_client import TelegramClient, TelegramError
+from .telegram_client import TelegramClient, TelegramError, TelegramUncertain
 from .texts_ru import PRIVACY
 
 log = logging.getLogger("community_bot")
@@ -126,6 +126,7 @@ class Bot:
     last_poll_at: datetime | None = None
     desk_coin: Any = default_coin
     desk_held: bool = False
+    send_uncertain: bool = False
 
     def now(self) -> datetime:
         return self.clock.now()
@@ -605,6 +606,7 @@ class Bot:
         *,
         reply_markup: dict[str, Any] | None = None,
         reply_to: int | None = None,
+        retry_if: Any = None,
     ) -> dict[str, Any] | None:
         payload: dict[str, Any] = {
             "chat_id": chat_id,
@@ -617,8 +619,12 @@ class Bot:
             payload["reply_markup"] = reply_markup
         if reply_to:
             payload["reply_parameters"] = {"message_id": reply_to}
+        self.send_uncertain = False
         try:
-            result = self.client.call("sendMessage", payload)
+            result = self.client.call("sendMessage", payload, retry_if=retry_if)
+        except TelegramUncertain:
+            self.send_uncertain = True
+            return None
         except TelegramError:
             return None
         return result if isinstance(result, dict) else None

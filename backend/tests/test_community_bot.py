@@ -2143,3 +2143,57 @@ def test_hide_during_pause_removes_the_message(tmp_path: Path) -> None:
     harness.tick()
     assert harness.owner_hints() == []
     harness.close()
+
+
+def test_read_timeout_does_not_duplicate_a_hint(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    attempts: list[datetime] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("sendMessage"):
+            attempts.append(harness.clock.now())
+            if len(attempts) == 1:
+                raise httpx.ReadTimeout(f"timeout {request.url}", request=request)
+        return harness.fake.handler(request)
+
+    harness.bot.client = TelegramClient(
+        TOKEN,
+        transport=httpx.MockTransport(handler),
+        sleep=harness.clock.sleep,
+        monotonic=harness.clock.monotonic,
+    )
+    _open_question(harness)
+    assert len(attempts) == 1
+    harness.close()
+
+
+def test_hint_retry_does_not_deliver_after_night(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    harness.clock._now = datetime(2026, 1, 5, 20, 58, tzinfo=UTC)
+    harness.say(MEMBER, "Подскажите кто знает где ключи от зала?")
+    harness.clock._now = datetime(2026, 1, 5, 21, 59, tzinfo=UTC)
+    attempts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("sendMessage"):
+            attempts.append(harness.clock.now().strftime("%H:%M"))
+            if len(attempts) == 1:
+                return httpx.Response(
+                    429,
+                    json={
+                        "ok": False,
+                        "error_code": 429,
+                        "parameters": {"retry_after": 120},
+                    },
+                )
+        return harness.fake.handler(request)
+
+    harness.bot.client = TelegramClient(
+        TOKEN,
+        transport=httpx.MockTransport(handler),
+        sleep=harness.clock.sleep,
+        monotonic=harness.clock.monotonic,
+    )
+    harness.tick()
+    assert attempts == ["21:59"]
+    harness.close()

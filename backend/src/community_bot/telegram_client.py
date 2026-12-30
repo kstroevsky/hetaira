@@ -40,6 +40,10 @@ class TelegramStop(TelegramError):
     """The process must stop: bad token, missing method, or a lasting conflict."""
 
 
+class TelegramUncertain(TelegramError):
+    """The request may already have been delivered. Do not send it again."""
+
+
 def redact(text: str, token: str) -> str:
     if not token:
         return text
@@ -111,6 +115,7 @@ class TelegramClient:
         payload: Mapping[str, Any] | None = None,
         *,
         timeout: float | None = None,
+        retry_if: Callable[[], bool] | None = None,
     ) -> Any:
         body = dict(payload or {})
         backoff = 1.0
@@ -120,10 +125,16 @@ class TelegramClient:
                 return self._once(method, body, timeout=timeout)
             except TelegramStop:
                 raise
+            except TelegramUncertain:
+                raise
             except TelegramError as error:
+                if retry_if is not None and not retry_if():
+                    raise
                 if error.error_code == 429 or error.status == 429:
                     wait = error.retry_after if error.retry_after is not None else backoff
                     self._sleep(max(wait, 0.0))
+                    if retry_if is not None and not retry_if():
+                        raise
                     continue
                 if error.status == 409 or error.error_code == 409:
                     now = self._monotonic()
@@ -136,10 +147,14 @@ class TelegramClient:
                             error_code=409,
                         ) from None
                     self._sleep(min(backoff, max(conflict_deadline - now, 0.0)))
+                    if retry_if is not None and not retry_if():
+                        raise
                     backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
                     continue
                 if error.retryable or (error.status is not None and error.status >= 500):
                     self._sleep(backoff)
+                    if retry_if is not None and not retry_if():
+                        raise
                     backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
                     continue
                 raise
@@ -166,6 +181,10 @@ class TelegramClient:
         path = f"/bot{self._token}/{method}"
         try:
             response = self._http.post(path, json=dict(payload), timeout=timeout)
+        except httpx.ReadTimeout:
+            if method == "sendMessage":
+                raise TelegramUncertain("ReadTimeout") from None
+            raise TelegramError("ReadTimeout", retryable=True) from None
         except httpx.HTTPError as error:
             raise TelegramError(
                 redact(type(error).__name__, self._token),

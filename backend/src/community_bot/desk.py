@@ -337,9 +337,12 @@ def _send_pending(bot: Any, now: datetime) -> None:
             bot.config.owner_user_id,
             text,
             reply_markup=hint_markup(int(row["id"])),
+            retry_if=lambda: (
+                not bot.state.paused() and not _in_night(bot.now(), bot.config.timezone)
+            ),
         )
-        if sent:
-            bot.state.mark_desk_hinted(int(row["id"]), now)
+        if sent or bot.send_uncertain:
+            bot.state.mark_desk_hinted(int(row["id"]), bot.now())
             bot.state.log_action(
                 at=now,
                 kind="desk_hint",
