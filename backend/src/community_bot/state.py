@@ -1,0 +1,346 @@
+"""Numbers-only SQLite state for the public bot."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+JOINED_KEEP = timedelta(days=14)
+ACTION_KEEP = timedelta(days=90)
+REMOVAL_KEEP = timedelta(days=90)
+DESK_KEEP = timedelta(days=180)
+
+
+def _iso(moment: datetime | None) -> str | None:
+    if moment is None:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(UTC).isoformat()
+
+
+def _parse(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+class State:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        created = not path.exists()
+        self._db = sqlite3.connect(path)
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA secure_delete=ON")
+        self._db.execute("PRAGMA foreign_keys=ON")
+        if created:
+            os.chmod(path, 0o600)
+        self._migrate()
+        os.chmod(path, 0o600)
+
+    def close(self) -> None:
+        self._db.close()
+
+    def _migrate(self) -> None:
+        version = int(self._db.execute("PRAGMA user_version").fetchone()[0])
+        if version > SCHEMA_VERSION:
+            raise RuntimeError("state file is newer than this program")
+        if version < 1:
+            self._db.executescript(
+                """
+                CREATE TABLE people (
+                    user_id INTEGER PRIMARY KEY,
+                    opted_out INTEGER NOT NULL DEFAULT 0,
+                    helper INTEGER NOT NULL DEFAULT 0,
+                    last_digest_message_id INTEGER,
+                    previous_digest_message_id INTEGER,
+                    last_digest_at TEXT,
+                    joined_at TEXT,
+                    updated_at TEXT
+                );
+                CREATE TABLE actions (
+                    id INTEGER PRIMARY KEY,
+                    at TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    user_id INTEGER,
+                    message_id INTEGER,
+                    result TEXT,
+                    error_code INTEGER
+                );
+                CREATE TABLE removal_requests (
+                    user_id INTEGER PRIMARY KEY,
+                    at TEXT NOT NULL,
+                    done_at TEXT
+                );
+                CREATE TABLE desk_cases (
+                    id INTEGER PRIMARY KEY,
+                    question_message_id INTEGER,
+                    asked_at TEXT,
+                    arm TEXT,
+                    hinted_at TEXT,
+                    suggested_user_ids TEXT,
+                    owner_mark TEXT,
+                    answered_within_24h INTEGER,
+                    closed_at TEXT
+                );
+                CREATE TABLE settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                """
+            )
+            self._db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            self._db.commit()
+
+    def get_setting(self, key: str) -> str | None:
+        row = self._db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return None if row is None else str(row["value"])
+
+    def set_setting(self, key: str, value: str) -> None:
+        self._db.execute(
+            """
+            INSERT INTO settings(key, value) VALUES(?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (key, value),
+        )
+        self._db.commit()
+
+    def consent_at(self, gate: str) -> datetime | None:
+        return _parse(self.get_setting(f"consent:{gate}"))
+
+    def record_consent(self, gate: str, when: datetime) -> None:
+        self.set_setting(f"consent:{gate}", _iso(when) or "")
+
+    def paused(self) -> bool:
+        return self.get_setting("paused") == "1"
+
+    def set_paused(self, paused: bool) -> None:
+        self.set_setting("paused", "1" if paused else "0")
+
+    def person(self, user_id: int) -> sqlite3.Row | None:
+        return self._db.execute("SELECT * FROM people WHERE user_id = ?", (user_id,)).fetchone()
+
+    def ensure_person(self, user_id: int, now: datetime) -> sqlite3.Row:
+        row = self.person(user_id)
+        if row is None:
+            self._db.execute(
+                "INSERT INTO people(user_id, updated_at) VALUES(?, ?)",
+                (user_id, _iso(now)),
+            )
+            self._db.commit()
+            row = self.person(user_id)
+        assert row is not None
+        return row
+
+    def opted_out(self, user_id: int) -> bool:
+        row = self.person(user_id)
+        return bool(row and row["opted_out"])
+
+    def opted_out_ids(self) -> set[int]:
+        rows = self._db.execute("SELECT user_id FROM people WHERE opted_out = 1").fetchall()
+        return {int(row["user_id"]) for row in rows}
+
+    def any_opted_out(self) -> bool:
+        row = self._db.execute("SELECT 1 FROM people WHERE opted_out = 1 LIMIT 1").fetchone()
+        return row is not None
+
+    def set_opted_out(self, user_id: int, opted_out: bool, now: datetime) -> None:
+        self.ensure_person(user_id, now)
+        self._db.execute(
+            "UPDATE people SET opted_out = ?, updated_at = ? WHERE user_id = ?",
+            (1 if opted_out else 0, _iso(now), user_id),
+        )
+        self._db.commit()
+
+    def set_joined_at(self, user_id: int, joined_at: datetime, now: datetime) -> None:
+        self.ensure_person(user_id, now)
+        self._db.execute(
+            "UPDATE people SET joined_at = ?, updated_at = ? WHERE user_id = ?",
+            (_iso(joined_at), _iso(now), user_id),
+        )
+        self._db.commit()
+
+    def joined_at(self, user_id: int) -> datetime | None:
+        row = self.person(user_id)
+        return None if row is None else _parse(row["joined_at"])
+
+    def digest_marks(self, user_id: int) -> tuple[int | None, int | None, datetime | None]:
+        row = self.person(user_id)
+        if row is None:
+            return None, None, None
+        last_id = row["last_digest_message_id"]
+        previous = row["previous_digest_message_id"]
+        return (
+            int(last_id) if last_id is not None else None,
+            int(previous) if previous is not None else None,
+            _parse(row["last_digest_at"]),
+        )
+
+    def save_digest(
+        self,
+        user_id: int,
+        *,
+        newest_id: int | None,
+        now: datetime,
+        repeat: bool,
+        period: bool,
+    ) -> None:
+        if period:
+            return
+        self.ensure_person(user_id, now)
+        last_id, previous, last_at = self.digest_marks(user_id)
+        if repeat:
+            self._db.execute(
+                """
+                UPDATE people
+                SET last_digest_message_id = ?, updated_at = ?
+                WHERE user_id = ?
+                """,
+                (newest_id, _iso(now), user_id),
+            )
+        else:
+            self._db.execute(
+                """
+                UPDATE people
+                SET previous_digest_message_id = ?,
+                    last_digest_message_id = ?,
+                    last_digest_at = ?,
+                    updated_at = ?
+                WHERE user_id = ?
+                """,
+                (last_id, newest_id, _iso(now), _iso(now), user_id),
+            )
+        self._db.commit()
+        del previous, last_at
+
+    def forget_person(self, user_id: int, now: datetime) -> None:
+        row = self.ensure_person(user_id, now)
+        opted = int(row["opted_out"])
+        joined = row["joined_at"]
+        self._db.execute("DELETE FROM actions WHERE user_id = ?", (user_id,))
+        self._db.execute(
+            """
+            UPDATE people
+            SET helper = 0,
+                last_digest_message_id = NULL,
+                previous_digest_message_id = NULL,
+                last_digest_at = NULL,
+                opted_out = ?,
+                joined_at = ?,
+                updated_at = ?
+            WHERE user_id = ?
+            """,
+            (opted, joined, _iso(now), user_id),
+        )
+        self._drop_desk_user(user_id)
+        self._db.commit()
+
+    def add_removal_request(self, user_id: int, now: datetime) -> None:
+        self._db.execute(
+            """
+            INSERT INTO removal_requests(user_id, at, done_at) VALUES(?, ?, NULL)
+            ON CONFLICT(user_id) DO UPDATE SET at = excluded.at, done_at = NULL
+            """,
+            (user_id, _iso(now)),
+        )
+        self._db.commit()
+
+    def mark_removed(self, user_id: int, now: datetime) -> bool:
+        cursor = self._db.execute(
+            "UPDATE removal_requests SET done_at = ? WHERE user_id = ? AND done_at IS NULL",
+            (_iso(now), user_id),
+        )
+        self._db.commit()
+        return cursor.rowcount > 0
+
+    def open_removal_ids(self) -> list[int]:
+        rows = self._db.execute(
+            "SELECT user_id FROM removal_requests WHERE done_at IS NULL ORDER BY user_id"
+        ).fetchall()
+        return [int(row["user_id"]) for row in rows]
+
+    def log_action(
+        self,
+        *,
+        at: datetime,
+        kind: str,
+        user_id: int | None = None,
+        message_id: int | None = None,
+        result: str | None = None,
+        error_code: int | None = None,
+    ) -> int:
+        cursor = self._db.execute(
+            """
+            INSERT INTO actions(at, kind, user_id, message_id, result, error_code)
+            VALUES(?, ?, ?, ?, ?, ?)
+            """,
+            (_iso(at), kind, user_id, message_id, result, error_code),
+        )
+        self._db.commit()
+        return int(cursor.lastrowid)
+
+    def digest_users_since(self, since: datetime) -> int:
+        row = self._db.execute(
+            """
+            SELECT COUNT(DISTINCT user_id) AS n
+            FROM actions
+            WHERE kind = 'digest' AND user_id IS NOT NULL AND at >= ?
+            """,
+            (_iso(since),),
+        ).fetchone()
+        return int(row["n"] if row else 0)
+
+    def error_count_since(self, since: datetime) -> int:
+        row = self._db.execute(
+            "SELECT COUNT(*) AS n FROM actions WHERE error_code IS NOT NULL AND at >= ?",
+            (_iso(since),),
+        ).fetchone()
+        return int(row["n"] if row else 0)
+
+    def cleanup(self, now: datetime) -> None:
+        joined_cut = _iso(now - JOINED_KEEP)
+        action_cut = _iso(now - ACTION_KEEP)
+        removal_cut = _iso(now - REMOVAL_KEEP)
+        desk_cut = _iso(now - DESK_KEEP)
+        self._db.execute(
+            "UPDATE people SET joined_at = NULL WHERE joined_at IS NOT NULL AND joined_at < ?",
+            (joined_cut,),
+        )
+        self._db.execute("DELETE FROM actions WHERE at < ?", (action_cut,))
+        self._db.execute(
+            "DELETE FROM removal_requests WHERE done_at IS NOT NULL AND done_at < ?",
+            (removal_cut,),
+        )
+        self._db.execute(
+            "DELETE FROM desk_cases WHERE closed_at IS NOT NULL AND closed_at < ?",
+            (desk_cut,),
+        )
+        self._db.commit()
+
+    def drop_desk_user(self, user_id: int) -> None:
+        self._drop_desk_user(user_id)
+        self._db.commit()
+
+    def _drop_desk_user(self, user_id: int) -> None:
+        rows = self._db.execute("SELECT id, suggested_user_ids FROM desk_cases").fetchall()
+        needle = str(user_id)
+        for row in rows:
+            raw = row["suggested_user_ids"] or ""
+            ids = [part for part in str(raw).split(",") if part]
+            if needle in ids:
+                kept = ",".join(part for part in ids if part != needle)
+                self._db.execute(
+                    "UPDATE desk_cases SET suggested_user_ids = ? WHERE id = ?",
+                    (kept, row["id"]),
+                )
+
+    def file_mode(self) -> int:
+        return self.path.stat().st_mode & 0o777
