@@ -1180,6 +1180,8 @@ _IMPORT_INPUT_ERRORS = (
     ExportFilterError,
     ValueError,
     KeyError,
+    TypeError,
+    AttributeError,
     OverflowError,
     OSError,
     tarfile.TarError,

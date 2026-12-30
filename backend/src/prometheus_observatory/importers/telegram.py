@@ -14,15 +14,152 @@ from ..text import normalize_text
 from .base import ConversationMetadata, NormalizedAttachment, NormalizedMessage
 
 
+def _unusable_text() -> ValueError:
+    return ValueError("Telegram message has unusable text")
+
+
 def _text_value(value: Any) -> str:
+    if value is None:
+        return ""
     if isinstance(value, str):
         return value
     if isinstance(value, list):
         parts: list[str] = []
         for item in value:
-            parts.append(item if isinstance(item, str) else str(item.get("text", "")))
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                entity_text = item.get("text", "")
+                if not isinstance(entity_text, str):
+                    raise _unusable_text()
+                parts.append(entity_text)
+            else:
+                raise _unusable_text()
         return "".join(parts)
+    raise _unusable_text()
+
+
+def _join_plain(parts: list[str]) -> str:
+    return "\n".join(part for part in parts if part)
+
+
+def _rich_plain(value: Any) -> str:
+    """Flatten Telegram Desktop / Bot API RichText into plain archive text."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "".join(_rich_plain(item) for item in value)
+    if not isinstance(value, dict):
+        return ""
+    kind = value.get("type")
+    if kind == "empty":
+        return ""
+    if kind == "math":
+        source = value.get("source")
+        return source if isinstance(source, str) else ""
+    if "text" in value:
+        return _rich_plain(value.get("text"))
     return ""
+
+
+def _rich_caption_plain(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, dict):
+        return ""
+    return _join_plain([_rich_plain(value.get("text")), _rich_plain(value.get("credit"))])
+
+
+def _rich_list_item_plain(item: Any) -> str:
+    if isinstance(item, str):
+        return item
+    if not isinstance(item, dict):
+        return ""
+    if isinstance(item.get("blocks"), list):
+        return _rich_blocks_plain(item.get("blocks"))
+    if "text" in item:
+        return _rich_plain(item.get("text"))
+    return _rich_block_plain(item)
+
+
+def _rich_table_plain(rows: Any) -> str:
+    if not isinstance(rows, list):
+        return ""
+    lines: list[str] = []
+    for row in rows:
+        cells = row.get("cells") if isinstance(row, dict) else row
+        if not isinstance(cells, list):
+            continue
+        cell_text = [
+            _rich_plain(cell.get("text")) if isinstance(cell, dict) else _rich_plain(cell)
+            for cell in cells
+        ]
+        lines.append(" ".join(part for part in cell_text if part))
+    return _join_plain(lines)
+
+
+def _rich_block_plain(block: Any) -> str:
+    if not isinstance(block, dict):
+        return _rich_plain(block)
+    parts: list[str] = []
+    for key in ("title", "author", "text", "formula"):
+        if key in block:
+            parts.append(_rich_plain(block.get(key)))
+    if "block" in block:
+        parts.append(_rich_block_plain(block.get("block")))
+    if isinstance(block.get("blocks"), list):
+        parts.append(_rich_blocks_plain(block.get("blocks")))
+    items = block.get("items")
+    if isinstance(items, list):
+        parts.extend(_rich_list_item_plain(item) for item in items)
+    if "rows" in block:
+        parts.append(_rich_table_plain(block.get("rows")))
+    articles = block.get("articles")
+    if isinstance(articles, list):
+        for article in articles:
+            if not isinstance(article, dict):
+                continue
+            title = article.get("title")
+            description = article.get("description")
+            parts.append(
+                _join_plain(
+                    [
+                        title if isinstance(title, str) else "",
+                        description if isinstance(description, str) else "",
+                    ]
+                )
+            )
+    buttons = block.get("buttons")
+    if isinstance(buttons, list):
+        parts.extend(_rich_plain(button) for button in buttons)
+    if "caption" in block:
+        parts.append(_rich_caption_plain(block.get("caption")))
+    channel = block.get("channel")
+    if isinstance(channel, dict) and isinstance(channel.get("title"), str):
+        parts.append(channel["title"])
+    return _join_plain(parts)
+
+
+def _rich_blocks_plain(blocks: Any) -> str:
+    if not isinstance(blocks, list):
+        return ""
+    return _join_plain([_rich_block_plain(block) for block in blocks])
+
+
+def _rich_message_plain(value: Any) -> str:
+    if not isinstance(value, dict):
+        return ""
+    return _rich_blocks_plain(value.get("blocks"))
+
+
+def _caption_plain(value: Any) -> str:
+    if isinstance(value, dict):
+        return _rich_caption_plain(value)
+    if not value:
+        return ""
+    return str(value)
 
 
 TimeBasis = Literal["exact", "local"]
@@ -174,7 +311,9 @@ class TelegramParser:
             sender_name = "Системное сообщение"
         text = normalize_text(_text_value(raw.get("text", "")))
         if not text and raw.get("caption"):
-            text = normalize_text(str(raw["caption"]))
+            text = normalize_text(_caption_plain(raw["caption"]))
+        if not text:
+            text = normalize_text(_rich_message_plain(raw.get("rich_message")))
         attachments: list[NormalizedAttachment] = []
         attachment_path = raw.get("file") or raw.get("photo") or raw.get("thumbnail")
         if attachment_path:
