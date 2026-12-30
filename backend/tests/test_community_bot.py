@@ -20,6 +20,7 @@ import pytest
 from chat_rules import ChatMessage, Start, build_digest, digest_start, visible_length
 from community_bot.__main__ import (
     Clock,
+    poll_forever,
     record_consent,
     register_commands,
     start_checks,
@@ -640,6 +641,8 @@ class FakeTelegram:
             )
         if method in {"answerCallbackQuery", "deleteMessage", "leaveChat", "setMyCommands"}:
             return _ok(True)
+        if method == "getUpdates":
+            return _ok([])
         return _ok(True)
 
     def sent(self) -> list[dict[str, Any]]:
@@ -1176,6 +1179,29 @@ def test_paused_start_missed_sends_no_digest(tmp_path: Path) -> None:
     harness.close()
 
 
+def test_channel_bot_and_anonymous_admin_posts_are_stored() -> None:
+    buf = _buffer()
+    channel = _tg_message(5, None, T0, "пост канала для сводки")
+    channel["from"] = {
+        "id": 136817688,
+        "is_bot": True,
+        "first_name": "Channel",
+        "username": "Channel_Bot",
+    }
+    channel["sender_chat"] = {"id": -100999, "title": "Канал"}
+    stored = buf.add_telegram(channel, now=T0, bot_username="missed_bot")
+    assert stored is not None
+    assert stored.message.sender == "chat:-100999"
+    anonymous = _anonymous_admin_message(6, T0, "сообщение анонимного админа")
+    kept = buf.add_telegram(anonymous, now=T0, bot_username="missed_bot")
+    assert kept is not None
+    assert kept.message.sender == f"chat:{CHAT}"
+    ordinary_bot = _tg_message(
+        7, 9, T0, "бот без sender_chat", **{"from": {"id": 9, "is_bot": True, "first_name": "Bot"}}
+    )
+    assert buf.add_telegram(ordinary_bot, now=T0, bot_username="missed_bot") is None
+
+
 def test_anonymous_admin_can_pause_and_hide(tmp_path: Path) -> None:
     harness = Harness(tmp_path)
     raw = harness.say(MEMBER, "сообщение которое анонимный админ скроет")
@@ -1223,40 +1249,6 @@ def test_forget_me_sends_done_button_and_marks_removed(tmp_path: Path) -> None:
     harness.close()
 
 
-def test_channel_bot_and_anonymous_admin_posts_are_stored() -> None:
-    buf = _buffer()
-    channel = _tg_message(5, None, T0, "пост канала для сводки")
-    channel["from"] = {
-        "id": 136817688,
-        "is_bot": True,
-        "first_name": "Channel",
-        "username": "Channel_Bot",
-    }
-    channel["sender_chat"] = {"id": -100999, "title": "Канал"}
-    stored = buf.add_telegram(channel, now=T0, bot_username="missed_bot")
-    assert stored is not None
-    assert stored.message.sender == "chat:-100999"
-    anonymous = _anonymous_admin_message(6, T0, "сообщение анонимного админа")
-    kept = buf.add_telegram(anonymous, now=T0, bot_username="missed_bot")
-    assert kept is not None
-    assert kept.message.sender == f"chat:{CHAT}"
-    ordinary_bot = _tg_message(
-        7, 9, T0, "бот без sender_chat", **{"from": {"id": 9, "is_bot": True, "first_name": "Bot"}}
-    )
-    assert buf.add_telegram(ordinary_bot, now=T0, bot_username="missed_bot") is None
-
-
-def test_service_events_are_not_stored() -> None:
-    buf = _buffer()
-    join = _tg_message(1, OTHER, T0, "")
-    join["new_chat_members"] = [{"id": MEMBER, "is_bot": False, "first_name": "Анна"}]
-    assert buf.add_telegram(join, now=T0, bot_username="missed_bot") is None
-    pin = _tg_message(2, OTHER, T0, "")
-    pin["pinned_message"] = {"message_id": 1, "text": "закреп"}
-    assert buf.add_telegram(pin, now=T0, bot_username="missed_bot") is None
-    assert buf.messages() == []
-
-
 def test_opted_out_button_press_sends_no_digest(tmp_path: Path) -> None:
     harness = Harness(tmp_path)
     harness.say(OTHER, "сообщение для кнопки после стопа")
@@ -1283,6 +1275,139 @@ def test_opted_out_button_press_sends_no_digest(tmp_path: Path) -> None:
     ]
     assert digest == []
     harness.close()
+
+
+def test_service_events_are_not_stored() -> None:
+    buf = _buffer()
+    join = _tg_message(1, OTHER, T0, "")
+    join["new_chat_members"] = [{"id": MEMBER, "is_bot": False, "first_name": "Анна"}]
+    assert buf.add_telegram(join, now=T0, bot_username="missed_bot") is None
+    pin = _tg_message(2, OTHER, T0, "")
+    pin["pinned_message"] = {"message_id": 1, "text": "закреп"}
+    assert buf.add_telegram(pin, now=T0, bot_username="missed_bot") is None
+    assert buf.messages() == []
+
+
+def test_digest_limits_one_a_minute_and_ten_a_day(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.say(OTHER, "сообщение для проверки лимита сводки")
+    harness.say(MEMBER, "/missed", command=True, ephemeral=True)
+    first = [
+        item
+        for item in harness.fake.sent()
+        if item.get("ephemeral_message_parameters")
+        and (
+            "Пока вас не было" in item.get("text", "")
+            or "Новых сообщений" in item.get("text", "")
+        )
+    ]
+    assert first
+    harness.say(MEMBER, "/missed", command=True, ephemeral=True)
+    notices = [
+        item
+        for item in harness.fake.sent()
+        if item.get("text") == "Слишком часто. Подождите минуту."
+    ]
+    assert notices
+    for _ in range(9):
+        harness.clock.advance(61)
+        harness.say(OTHER, "ещё одно сообщение для лимита дня")
+        harness.say(MEMBER, "/missed", command=True, ephemeral=True)
+    harness.clock.advance(61)
+    before = len(harness.fake.sent())
+    harness.say(MEMBER, "/missed", command=True, ephemeral=True)
+    limited = [
+        item
+        for item in harness.fake.sent()[before:]
+        if item.get("text") == "Слишком часто. Подождите минуту."
+        or (
+            item.get("ephemeral_message_parameters")
+            and (
+                "Пока вас не было" in item.get("text", "")
+                or "Новых сообщений" in item.get("text", "")
+            )
+        )
+    ]
+    digests = [
+        item
+        for item in limited
+        if item.get("ephemeral_message_parameters")
+        and (
+            "Пока вас не было" in item.get("text", "")
+            or "Новых сообщений" in item.get("text", "")
+        )
+    ]
+    assert digests == []
+    harness.close()
+
+
+def _digest_texts(harness: Harness) -> list[str]:
+    return [
+        item.get("text", "")
+        for item in harness.fake.sent()
+        if item.get("chat_id") == MEMBER
+        or item.get("ephemeral_message_parameters")
+    ]
+
+
+def test_thirty_hour_pause_keeps_old_messages_and_notes_memory(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    for index in range(3):
+        harness.say(OTHER, f"старое сообщение номер {index} до паузы")
+    harness.bot.last_poll_at = harness.clock.now()
+    harness.clock.advance(30 * 3600)
+    original = harness.bot.handle_updates
+
+    def stop_after(updates: list[dict[str, Any]]) -> None:
+        original(updates)
+        harness.bot.stopped = True
+
+    harness.bot.handle_updates = stop_after  # type: ignore[method-assign]
+    poll_forever(harness.bot, harness.client, harness.state, harness.clock)
+    assert len(harness.buffer) == 3
+    harness.bot.stopped = False
+    harness.say(MEMBER, "/missed 7d", command=True, private=True)
+    texts = _digest_texts(harness)
+    assert any("Без пропусков помню чат с" in text for text in texts)
+    harness.close()
+
+
+def test_restart_memory_note_in_none_few_and_full_forms(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.say(MEMBER, "/missed", command=True, private=True)
+    none_texts = _digest_texts(harness)
+    assert any("Новых сообщений нет." in text for text in none_texts)
+    assert any("Без пропусков помню чат с" in text for text in none_texts)
+    harness.close()
+
+    few = Harness(tmp_path)
+    few.clock.advance(120)
+    few.say(OTHER, "короткое чужое сообщение после рестарта")
+    few.say(MEMBER, "/missed", command=True, private=True)
+    few_texts = _digest_texts(few)
+    assert any("Проще прочитать целиком" in text for text in few_texts)
+    assert any("Без пропусков помню чат с" in text for text in few_texts)
+    few.close()
+
+    full = Harness(tmp_path)
+    full.clock.advance(240)
+    start = full.clock.now()
+    for index in range(16):
+        full.say(
+            MEMBER,
+            f"длинный разговор номер {index} после рестарта",
+            at=start + timedelta(minutes=index),
+        )
+        full.clock.advance(60)
+    full.say(OTHER, "/missed", command=True, private=True)
+    full_texts = [
+        item.get("text", "")
+        for item in full.fake.sent()
+        if item.get("chat_id") == OTHER
+    ]
+    assert any("Пока вас не было" in text for text in full_texts)
+    assert any("Без пропусков помню чат с" in text for text in full_texts)
+    full.close()
 
 
 def test_start_checks_g_bot_before_any_telegram_call(tmp_path: Path) -> None:
