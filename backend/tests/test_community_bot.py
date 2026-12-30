@@ -611,6 +611,7 @@ class FakeTelegram:
             OWNER: {"status": "administrator"},
         }
         self.refuse_ephemeral = False
+        self.refuse_private = False
         self.admins: list[dict[str, Any]] = [{"user": {"id": OWNER}}]
         self.fail_member = False
 
@@ -632,6 +633,15 @@ class FakeTelegram:
                 return httpx.Response(
                     400,
                     json={"ok": False, "error_code": 400, "description": "ephemeral refused"},
+                )
+            if (
+                self.refuse_private
+                and payload.get("chat_id") != CHAT
+                and not payload.get("ephemeral_message_parameters")
+            ):
+                return httpx.Response(
+                    400,
+                    json={"ok": False, "error_code": 400, "description": "private refused"},
                 )
             return _ok(
                 {
@@ -2363,4 +2373,25 @@ def test_desk_gap_marks_an_open_outcome_unknown(tmp_path: Path) -> None:
     assert closed is not None
     assert closed["closed_at"] is not None
     assert closed["answered_within_24h"] is None
+    harness.close()
+
+
+def _group_plain(harness: Harness) -> list[dict[str, Any]]:
+    return [
+        item
+        for item in harness.fake.sent()
+        if item.get("chat_id") == CHAT and not item.get("ephemeral_message_parameters")
+    ]
+
+
+def test_refused_private_reply_after_two_minutes_leaves_the_group_silent(
+    tmp_path: Path,
+) -> None:
+    harness = Harness(tmp_path)
+    harness.fake.refuse_ephemeral = True
+    harness.fake.refuse_private = True
+    late = T0 - timedelta(minutes=2)
+    for command in ("/stop", "/forget_me", "/privacy"):
+        harness.say(MEMBER, command, command=True, ephemeral=True, at=late)
+    assert _group_plain(harness) == []
     harness.close()

@@ -649,14 +649,17 @@ class Bot:
             if user_id is not None:
                 self._send_private(user_id, text)
             return
-        if (
-            user_id is not None
-            and ephemeral_id is not None
-            and not late
-            and self._send_ephemeral(
-                text, receiver_user_id=user_id, ephemeral_message_id=ephemeral_id
-            )
-        ):
+        if ephemeral_id is not None:
+            if (
+                user_id is not None
+                and not late
+                and self._send_ephemeral(
+                    text, receiver_user_id=user_id, ephemeral_message_id=ephemeral_id
+                )
+            ):
+                return
+            if user_id is not None:
+                self._send_private(user_id, text)
             return
         if not late and self._allow_group_send(now):
             username = self.bot_username or "bot"
