@@ -2254,3 +2254,38 @@ def test_forget_me_clears_the_question_message_id(tmp_path: Path) -> None:
     for case in harness.desk_rows():
         assert case["question_message_id"] != asked["message_id"]
     harness.close()
+
+
+def test_foreign_desk_button_in_the_presser_chat_does_nothing(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    _open_question(harness)
+    case_id = int(harness.desk_rows()[0]["id"])
+    harness.push(
+        {
+            "callback_query": {
+                "id": "cb-desk-foreign",
+                "data": f"desk:{case_id}:call",
+                "from": {"id": MEMBER, "is_bot": False, "first_name": "Анна"},
+                "message": {"chat": {"id": MEMBER, "type": "private"}, "message_id": 3},
+            }
+        }
+    )
+    row = harness.state.desk_case(case_id)
+    assert row is not None
+    assert row["owner_mark"] is None
+    harness.close()
+
+
+def test_desk_gap_marks_an_open_outcome_unknown(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    asked = _open_question(harness)
+    row = harness.state.desk_case_by_question(asked["message_id"])
+    assert row is not None
+    assert row["closed_at"] is None
+    harness.clock.advance(3 * 60)
+    harness.tick()
+    closed = harness.state.desk_case_by_question(asked["message_id"])
+    assert closed is not None
+    assert closed["closed_at"] is not None
+    assert closed["answered_within_24h"] is None
+    harness.close()
