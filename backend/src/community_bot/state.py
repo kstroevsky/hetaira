@@ -7,7 +7,7 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 JOINED_KEEP = timedelta(days=14)
 ACTION_KEEP = timedelta(days=90)
 REMOVAL_KEEP = timedelta(days=90)
@@ -95,7 +95,15 @@ class State:
                 );
                 """
             )
-            self._db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            self._db.execute("PRAGMA user_version=1")
+            self._db.commit()
+            version = 1
+        if version < 2:
+            self._db.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS desk_cases_question "
+                "ON desk_cases(question_message_id)"
+            )
+            self._db.execute("PRAGMA user_version=2")
             self._db.commit()
 
     def get_setting(self, key: str) -> str | None:
@@ -327,6 +335,109 @@ class State:
     def drop_desk_user(self, user_id: int) -> None:
         self._drop_desk_user(user_id)
         self._db.commit()
+
+    def close_desk_questions(self, message_ids: list[int], now: datetime) -> None:
+        if not message_ids:
+            return
+        stamp = _iso(now)
+        for message_id in message_ids:
+            self._db.execute(
+                """
+                UPDATE desk_cases
+                SET closed_at = COALESCE(closed_at, ?)
+                WHERE question_message_id = ? AND closed_at IS NULL
+                """,
+                (stamp, message_id),
+            )
+        self._db.commit()
+
+    def desk_case_by_question(self, question_message_id: int) -> sqlite3.Row | None:
+        return self._db.execute(
+            "SELECT * FROM desk_cases WHERE question_message_id = ?",
+            (question_message_id,),
+        ).fetchone()
+
+    def desk_case(self, case_id: int) -> sqlite3.Row | None:
+        return self._db.execute(
+            "SELECT * FROM desk_cases WHERE id = ?", (case_id,)
+        ).fetchone()
+
+    def desk_cases(self) -> list[sqlite3.Row]:
+        return list(self._db.execute("SELECT * FROM desk_cases ORDER BY id").fetchall())
+
+    def insert_desk_case(
+        self,
+        *,
+        question_message_id: int,
+        asked_at: datetime,
+        arm: str,
+        suggested_user_ids: str,
+    ) -> int:
+        cursor = self._db.execute(
+            """
+            INSERT INTO desk_cases(
+                question_message_id, asked_at, arm, hinted_at,
+                suggested_user_ids, owner_mark, answered_within_24h, closed_at
+            ) VALUES(?, ?, ?, NULL, ?, NULL, NULL, NULL)
+            """,
+            (question_message_id, _iso(asked_at), arm, suggested_user_ids),
+        )
+        self._db.commit()
+        return int(cursor.lastrowid)
+
+    def mark_desk_hinted(self, case_id: int, now: datetime) -> None:
+        self._db.execute(
+            "UPDATE desk_cases SET hinted_at = ? WHERE id = ? AND hinted_at IS NULL",
+            (_iso(now), case_id),
+        )
+        self._db.commit()
+
+    def mark_desk_owner(self, case_id: int, mark: str) -> bool:
+        cursor = self._db.execute(
+            """
+            UPDATE desk_cases SET owner_mark = ?
+            WHERE id = ? AND owner_mark IS NULL
+            """,
+            (mark, case_id),
+        )
+        self._db.commit()
+        return cursor.rowcount > 0
+
+    def close_desk_case(
+        self,
+        case_id: int,
+        now: datetime,
+        *,
+        answered: int | None,
+    ) -> None:
+        self._db.execute(
+            """
+            UPDATE desk_cases
+            SET answered_within_24h = ?, closed_at = COALESCE(closed_at, ?)
+            WHERE id = ?
+            """,
+            (answered, _iso(now), case_id),
+        )
+        self._db.commit()
+
+    def set_desk_answered(self, case_id: int, answered: int | None) -> None:
+        self._db.execute(
+            "UPDATE desk_cases SET answered_within_24h = ? WHERE id = ?",
+            (answered, case_id),
+        )
+        self._db.commit()
+
+    def desk_cases_on_day(self, start: datetime, end: datetime) -> list[sqlite3.Row]:
+        return list(
+            self._db.execute(
+                """
+                SELECT * FROM desk_cases
+                WHERE asked_at >= ? AND asked_at < ? AND arm != 'skipped'
+                ORDER BY asked_at DESC, question_message_id DESC
+                """,
+                (_iso(start), _iso(end)),
+            ).fetchall()
+        )
 
     def _drop_desk_user(self, user_id: int) -> None:
         rows = self._db.execute("SELECT id, suggested_user_ids FROM desk_cases").fetchall()
