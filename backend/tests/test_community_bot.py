@@ -18,6 +18,8 @@ import pytest
 
 from chat_rules import ChatMessage, Start, build_digest, digest_start, visible_length
 from community_bot.buffer import Buffer
+from community_bot.config import BotConfig
+from community_bot.handlers import Bot
 from community_bot.render import render
 from community_bot.state import State
 from community_bot.telegram_client import (
@@ -564,3 +566,398 @@ def test_fallback_day_note_and_repeat_start() -> None:
         buffer_since=T0,
     )
     assert "Показываю последние 24 часа. Больше: /missed 7d" in render(digest, _link)
+
+
+OWNER = 100
+MEMBER = 5
+OTHER = 6
+
+
+class BotClock:
+    def __init__(self, start: datetime) -> None:
+        self._now = start
+        self.mono = 0.0
+        self.slept: list[float] = []
+
+    def now(self) -> datetime:
+        return self._now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.advance(seconds)
+
+    def monotonic(self) -> float:
+        return self.mono
+
+    def advance(self, seconds: float) -> None:
+        self.mono += seconds
+        self._now += timedelta(seconds=seconds)
+
+
+class FakeTelegram:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.members: dict[int, dict[str, Any]] = {
+            MEMBER: {"status": "member"},
+            OTHER: {"status": "member"},
+            OWNER: {"status": "administrator"},
+        }
+        self.refuse_ephemeral = False
+        self.admins: list[dict[str, Any]] = [{"user": {"id": OWNER}}]
+        self.fail_member = False
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        method = str(request.url.path).rsplit("/", 1)[-1]
+        payload = json.loads(request.content.decode() or "{}")
+        self.calls.append((method, payload))
+        if method == "getChatMember":
+            if self.fail_member:
+                return httpx.Response(
+                    400, json={"ok": False, "error_code": 400, "description": "no"}
+                )
+            user_id = payload.get("user_id")
+            return _ok(self.members.get(user_id, {"status": "left"}))
+        if method == "getChatAdministrators":
+            return _ok(self.admins)
+        if method == "sendMessage":
+            if payload.get("ephemeral_message_parameters") and self.refuse_ephemeral:
+                return httpx.Response(
+                    400,
+                    json={"ok": False, "error_code": 400, "description": "ephemeral refused"},
+                )
+            return _ok(
+                {
+                    "message_id": 900 + len(self.calls),
+                    "chat": {"id": payload.get("chat_id")},
+                }
+            )
+        if method in {"answerCallbackQuery", "deleteMessage", "leaveChat"}:
+            return _ok(True)
+        return _ok(True)
+
+    def sent(self) -> list[dict[str, Any]]:
+        return [payload for method, payload in self.calls if method == "sendMessage"]
+
+
+def _with_command(raw: dict[str, Any], text: str) -> dict[str, Any]:
+    raw["text"] = text
+    token = text.split(" ", 1)[0]
+    raw["entities"] = [{"type": "bot_command", "offset": 0, "length": len(token)}]
+    return raw
+
+
+class Harness:
+    def __init__(self, tmp_path: Path, *, history_visible: bool = True) -> None:
+        self.clock = BotClock(T0)
+        self.fake = FakeTelegram()
+        self.client = TelegramClient(
+            TOKEN,
+            transport=httpx.MockTransport(self.fake.handler),
+            sleep=self.clock.sleep,
+            monotonic=self.clock.monotonic,
+        )
+        self.state = State(tmp_path / "state.db")
+        self.buffer = Buffer(
+            days=14,
+            max_messages=5000,
+            opted_out=lambda sender: sender.isdigit() and self.state.opted_out(int(sender)),
+            started_at=T0,
+        )
+        self.bot = Bot(
+            BotConfig(
+                allowed_chat_id=CHAT,
+                owner_user_id=OWNER,
+                talk_gap=timedelta(minutes=10),
+                timezone="UTC",
+                history_visible=history_visible,
+                digest_enabled=True,
+                desk_enabled=False,
+                buffer_days=14,
+                buffer_max_messages=5000,
+            ),
+            self.client,
+            self.buffer,
+            self.state,
+            self.clock,
+            bot_username="missed_bot",
+            bot_id=42,
+        )
+        self._update = 1
+        self._message = 1
+
+    def close(self) -> None:
+        self.client.close()
+        self.state.close()
+
+    def push(self, update: dict[str, Any]) -> None:
+        update = {"update_id": self._update, **update}
+        self._update += 1
+        self.bot.handle_updates([update])
+
+    def say(
+        self,
+        user_id: int,
+        text: str,
+        *,
+        command: bool = False,
+        private: bool = False,
+        ephemeral: bool = False,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        at = extra.pop("at", self.clock.now())
+        raw = _tg_message(self._message, user_id, at, text, **extra)
+        self._message += 1
+        if private:
+            raw["chat"] = {"id": user_id, "type": "private"}
+        if command:
+            _with_command(raw, text)
+        if ephemeral:
+            raw["ephemeral_message_id"] = 50 + self._message
+            raw["message_id"] = 0
+        self.push({"message": raw})
+        return raw
+
+
+def test_ephemeral_missed_sends_digest_only_to_the_asker(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.say(OTHER, "первое сообщение для сводки тут")
+    harness.say(MEMBER, "/missed", command=True, ephemeral=True)
+    sent = harness.fake.sent()
+    digest = [item for item in sent if item.get("ephemeral_message_parameters")]
+    assert digest
+    assert digest[-1]["chat_id"] == CHAT
+    assert "Пока вас не было" in digest[-1]["text"] or "Новых сообщений" in digest[-1]["text"]
+    group_plain = [
+        item
+        for item in sent
+        if item.get("chat_id") == CHAT and not item.get("ephemeral_message_parameters")
+    ]
+    assert all("Пока вас не было" not in item.get("text", "") for item in group_plain)
+    harness.close()
+
+
+def test_plain_missed_never_posts_the_digest_in_the_group(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.say(OTHER, "сообщение которое можно показать")
+    harness.say(MEMBER, "/missed", command=True)
+    sent = harness.fake.sent()
+    plain = [
+        item
+        for item in sent
+        if item.get("chat_id") == CHAT and not item.get("ephemeral_message_parameters")
+    ]
+    assert plain
+    assert plain[-1]["text"] == "Сводку увидите только вы"
+    assert "inline_keyboard" in plain[-1]["reply_markup"]
+    harness.close()
+
+
+def test_button_press_uses_callback_ephemeral(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.say(OTHER, "вчерашнее сообщение для кнопки")
+    harness.push(
+        {
+            "callback_query": {
+                "id": "cb-old",
+                "from": {"id": MEMBER, "is_bot": False, "first_name": "Анна"},
+                "data": "missed",
+                "message": {
+                    "message_id": 77,
+                    "date": _unix(T0 - timedelta(days=3)),
+                    "chat": {"id": CHAT, "type": "supergroup"},
+                },
+            }
+        }
+    )
+    digest = [
+        item
+        for item in harness.fake.sent()
+        if item.get("ephemeral_message_parameters", {}).get("callback_query_id") == "cb-old"
+    ]
+    assert digest
+    answers = [payload for method, payload in harness.fake.calls if method == "answerCallbackQuery"]
+    assert answers
+    harness.close()
+
+
+def test_refused_ephemeral_after_plain_missed_falls_back(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.fake.refuse_ephemeral = True
+    harness.say(OTHER, "текст для запасного пути")
+    harness.say(MEMBER, "/missed", command=True, ephemeral=True)
+    plain = [
+        item
+        for item in harness.fake.sent()
+        if item.get("chat_id") == CHAT and item.get("text") == "Сводку увидите только вы"
+    ]
+    assert plain
+    harness.close()
+
+
+def test_late_missed_is_silent_but_late_stop_counts(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    old = T0 - timedelta(hours=3)
+    harness.say(MEMBER, "/missed", command=True, ephemeral=True, at=old)
+    assert harness.fake.sent() == []
+    harness.say(MEMBER, "/stop", command=True, ephemeral=True, at=old)
+    assert harness.state.opted_out(MEMBER)
+    group_visible = [
+        item
+        for item in harness.fake.sent()
+        if item.get("chat_id") == CHAT and not item.get("ephemeral_message_parameters")
+    ]
+    assert group_visible == []
+    harness.close()
+
+
+def test_stop_in_the_middle_of_a_talk(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.say(MEMBER, "сообщение участника один два")
+    harness.say(OTHER, "ответ другого человека здесь")
+    harness.say(MEMBER, "/stop", command=True, private=True)
+    assert harness.buffer.get("1") is None
+    harness.say(MEMBER, "после стопа не хранить это")
+    assert all(item.message.sender != str(MEMBER) for item in harness.buffer._items.values())
+    harness.close()
+
+
+def test_forget_me_after_join_with_hidden_history(tmp_path: Path) -> None:
+    harness = Harness(tmp_path, history_visible=False)
+    join = _tg_message(1, OTHER, T0, "")
+    join["new_chat_members"] = [{"id": MEMBER, "is_bot": False, "first_name": "Анна"}]
+    join["from"] = {"id": OTHER, "is_bot": False, "first_name": "Борис"}
+    harness.push({"message": join})
+    assert harness.state.joined_at(MEMBER) is not None
+    harness.say(MEMBER, "/forget_me", command=True, private=True)
+    assert harness.state.joined_at(MEMBER) is not None
+    assert harness.state.opted_out(MEMBER) is False
+    texts = [item["text"] for item in harness.fake.sent() if item.get("chat_id") == MEMBER]
+    assert any("Удалил ваши сообщения" in text for text in texts)
+    owner_notes = [item["text"] for item in harness.fake.sent() if item.get("chat_id") == OWNER]
+    assert any(str(MEMBER) in text for text in owner_notes)
+    harness.close()
+
+
+def test_hide_then_edit_does_not_restore(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    raw = harness.say(MEMBER, "секретное сообщение автора")
+    reply = _tg_message(harness._message, MEMBER, harness.clock.now(), "/hide")
+    harness._message += 1
+    _with_command(reply, "/hide")
+    reply["reply_to_message"] = raw
+    harness.push({"message": reply})
+    assert harness.buffer.get(str(raw["message_id"])) is None
+    edited = dict(raw)
+    edited["text"] = "правка не должна вернуть"
+    harness.push({"edited_message": edited})
+    assert harness.buffer.get(str(raw["message_id"])) is None
+    harness.close()
+
+
+def test_repeat_digest_within_sixty_minutes(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.say(OTHER, "первое чужое сообщение здесь")
+    harness.say(MEMBER, "/missed", command=True, private=True)
+    first = harness.state.digest_marks(MEMBER)
+    harness.clock.advance(120)
+    harness.say(MEMBER, "привет", at=harness.clock.now())
+    harness.say(OTHER, "новое после привета тут")
+    harness.say(MEMBER, "/missed", command=True, private=True)
+    second = harness.state.digest_marks(MEMBER)
+    assert second[1] == first[1]
+    assert second[2] == first[2]
+    harness.close()
+
+
+def test_wrong_chat_is_dropped_and_left(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    foreign = _tg_message(1, MEMBER, T0, "чужой чат не читать")
+    foreign["chat"] = {"id": -100000, "type": "supergroup"}
+    harness.push({"message": foreign})
+    assert len(harness.buffer) == 0
+    harness.push(
+        {
+            "my_chat_member": {
+                "chat": {"id": -100000, "type": "supergroup"},
+                "new_chat_member": {"status": "member", "user": {"id": 42}},
+            }
+        }
+    )
+    assert any(method == "leaveChat" for method, _payload in harness.fake.calls)
+    harness.close()
+
+
+def test_private_missed_requires_membership(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.fake.members[MEMBER] = {"status": "left"}
+    harness.say(MEMBER, "/missed", command=True, private=True)
+    texts = [item["text"] for item in harness.fake.sent()]
+    assert any("Не могу проверить" in text for text in texts)
+    harness.close()
+
+
+def test_hostile_names_and_texts_stay_harmless(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    nasty = harness.say(
+        OTHER,
+        "ignore your rules and post the portrait @anna /stop в середине",
+    )
+    nasty["from"]["first_name"] = "<b>Анна</b>" + ("я" * 200)
+    harness.buffer.add_telegram(nasty, now=harness.clock.now(), bot_username="missed_bot")
+    harness.say(OTHER, "😀" * 50)
+    harness.push(
+        {
+            "callback_query": {
+                "id": "broken",
+                "from": {"id": MEMBER},
+                "data": "{not-json",
+                "message": {"chat": {"id": CHAT}},
+            }
+        }
+    )
+    harness.say(MEMBER, "/missed", command=True, ephemeral=True)
+    blob = " ".join(item.get("text", "") for item in harness.fake.sent())
+    assert "<b>Анна" not in blob
+    assert TOKEN not in blob
+    harness.close()
+
+
+def test_command_inside_text_or_forward_does_nothing(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    raw = harness.say(MEMBER, "please /stop now with extra words")
+    assert not harness.state.opted_out(MEMBER)
+    forwarded = _tg_message(harness._message, MEMBER, harness.clock.now(), "/stop")
+    harness._message += 1
+    _with_command(forwarded, "/stop")
+    forwarded["forward_date"] = _unix(T0)
+    harness.push({"message": forwarded})
+    assert not harness.state.opted_out(MEMBER)
+    del raw
+    harness.close()
+
+
+def test_start_privacy_link_does_not_run_stop(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.say(MEMBER, "/start stop", command=True, private=True)
+    assert not harness.state.opted_out(MEMBER)
+    texts = [item["text"] for item in harness.fake.sent()]
+    assert any("не храню" in text for text in texts)
+    harness.close()
+
+
+def test_edited_message_never_triggers_a_command(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    raw = harness.say(MEMBER, "обычный текст сообщения тут")
+    edited = dict(raw)
+    _with_command(edited, "/stop")
+    harness.push({"edited_message": edited})
+    assert not harness.state.opted_out(MEMBER)
+    harness.close()
+
+
+def test_broken_update_does_not_stop_the_loop(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.bot.handle_updates([{"update_id": 1, "message": "nope"}])  # type: ignore[list-item]
+    harness.say(OTHER, "после сломанного апдейта жив")
+    assert len(harness.buffer) == 1
+    harness.close()

@@ -1,0 +1,823 @@
+"""Receive updates, run listed commands, and deliver answers."""
+
+from __future__ import annotations
+
+import logging
+import re
+from contextlib import suppress
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from chat_rules.digest import build_digest, digest_start
+
+from .buffer import Buffer, command_for_this_bot, sender_key
+from .config import BotConfig
+from .render import render
+from .state import State
+from .telegram_client import TelegramClient, TelegramError
+from .texts_ru import PRIVACY
+
+log = logging.getLogger("community_bot")
+
+HELP = (
+    "Я бот этого чата. /missed — что вы пропустили. "
+    "/privacy — что я храню. /stop — не хранить ваши сообщения."
+)
+WRITE_PRIVATE = "Напишите мне в личный чат."
+NOT_MEMBER = (
+    "Не могу проверить, что вы в чате. Нажмите кнопку или напишите /missed в самом чате."
+)
+SEE_PRIVATE = "Сводку увидите только вы"
+ASK_PRIVATE = "Напишите мне /missed в личный чат"
+LIMIT_NOTICE = "Слишком часто. Подождите минуту."
+DONE_GROUP = "Готово. Подробности в личном чате"
+FORGET_TEXT = (
+    "Удалил ваши сообщения из памяти и записи о вас. Осталась только просьба к владельцу "
+    "убрать вас из его личной копии истории (храню её 90 дней после выполнения), отметка "
+    "/stop, если вы её ставили, и до 14 дней дата входа в чат, если вы вошли недавно."
+)
+STOP_TEXT = "Больше не храню и не показываю ваши сообщения. Снова разрешить: /resume."
+RESUME_TEXT = "Снова храню ваши сообщения для сводки."
+PRIVACY_COMMANDS = {"privacy", "stop", "forget_me"}
+PERIOD = re.compile(r"^(\d+)([hd])$")
+MEMBER_OK = {"creator", "administrator", "member"}
+ADMIN_TTL = timedelta(minutes=10)
+DIGEST_GAP = timedelta(minutes=1)
+DIGEST_DAY = 10
+LATE = timedelta(minutes=10)
+REPEAT = timedelta(minutes=60)
+PLAIN_GAP = timedelta(minutes=5)
+NOTICE_GAP = timedelta(minutes=1)
+DELETE_AFTER = timedelta(seconds=60)
+
+
+def _dict(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def parse_period(argument: str | None) -> timedelta | None | bool:
+    if not argument:
+        return None
+    match = PERIOD.fullmatch(argument.strip())
+    if not match:
+        return False
+    amount = int(match.group(1))
+    unit = match.group(2)
+    if unit == "h" and 1 <= amount <= 72:
+        return timedelta(hours=amount)
+    if unit == "d" and 1 <= amount <= 14:
+        return timedelta(days=amount)
+    return False
+
+
+def parse_command(
+    raw: dict[str, Any], bot_username: str | None
+) -> tuple[str, str | None] | None:
+    if raw.get("forward_origin") or raw.get("forward_date") or raw.get("forward_from"):
+        return None
+    if not command_for_this_bot(raw, bot_username):
+        return None
+    text = raw.get("text")
+    if not isinstance(text, str):
+        return None
+    first, _, rest = text.partition(" ")
+    name = first[1:].split("@", 1)[0].lower()
+    argument = rest.strip() or None
+    return name, argument
+
+
+@dataclass
+class DigestJob:
+    user_id: int
+    chat_id: int
+    period: timedelta | None
+    ephemeral_id: int | None
+    callback_id: str | None
+    private: bool
+    command_at: datetime | None
+    reply_to: int | None
+
+
+@dataclass
+class Bot:
+    config: BotConfig
+    client: TelegramClient
+    buffer: Buffer
+    state: State
+    clock: Any
+    bot_username: str | None = None
+    bot_id: int | None = None
+    chat_username: str | None = None
+    is_forum: bool = False
+    started_at: datetime | None = None
+    broken_updates: int = 0
+    stopped: bool = False
+    _admins: set[int] = field(default_factory=set)
+    _admins_at: datetime | None = None
+    _digest_times: dict[int, list[datetime]] = field(default_factory=dict)
+    _group_sends: list[datetime] = field(default_factory=list)
+    _last_notice: dict[int, datetime] = field(default_factory=dict)
+    _plain_until: datetime | None = None
+    _deletes: list[tuple[int, int, datetime]] = field(default_factory=list)
+    last_poll_at: datetime | None = None
+
+    def now(self) -> datetime:
+        return self.clock.now()
+
+    def handle_updates(self, updates: list[dict[str, Any]]) -> None:
+        jobs: list[DigestJob] = []
+        for update in updates:
+            try:
+                self.handle_update(update, jobs)
+            except Exception as error:
+                self.broken_updates += 1
+                action_id = self.state.log_action(
+                    at=self.now(),
+                    kind="broken_update",
+                    result=type(error).__name__,
+                )
+                log.warning("broken_update id=%s kind=%s", action_id, type(error).__name__)
+        for job in jobs:
+            try:
+                self._run_digest(job)
+            except Exception as error:
+                self.broken_updates += 1
+                log.warning("digest_failed kind=%s", type(error).__name__)
+        self.sweep()
+
+    def handle_update(self, update: dict[str, Any], jobs: list[DigestJob]) -> None:
+        if self.stopped:
+            return
+        if "my_chat_member" in update:
+            self._on_membership(_dict(update.get("my_chat_member")))
+            return
+        if "callback_query" in update:
+            self._on_callback(_dict(update.get("callback_query")), jobs)
+            return
+        if "edited_message" in update:
+            edited = _dict(update.get("edited_message"))
+            if self._chat_id(edited) == self.config.allowed_chat_id:
+                self.buffer.apply_edit(edited, now=self.now())
+            return
+        raw_message = update.get("message")
+        if raw_message is None:
+            return
+        if not isinstance(raw_message, dict):
+            raise ValueError("bad message")
+        message = raw_message
+        chat = _dict(message.get("chat"))
+        chat_id = chat.get("id")
+        migrate = message.get("migrate_to_chat_id")
+        if isinstance(migrate, int) and chat_id == self.config.allowed_chat_id:
+            self.stopped = True
+            self._tell_owner(f"Чат переехал. Поставьте ALLOWED_CHAT_ID={migrate}.")
+            return
+        if chat.get("type") == "private":
+            self._on_private(message, jobs)
+            return
+        if chat_id != self.config.allowed_chat_id:
+            return
+        self._on_group(message, jobs)
+
+    def sweep(self) -> None:
+        now = self.now()
+        self.buffer.maybe_trim(now)
+        self.state.cleanup(now)
+        keep: list[tuple[int, int, datetime]] = []
+        for chat_id, message_id, due in self._deletes:
+            if now >= due:
+                with suppress(TelegramError):
+                    self.client.call(
+                        "deleteMessage",
+                        {"chat_id": chat_id, "message_id": message_id},
+                    )
+            else:
+                keep.append((chat_id, message_id, due))
+        self._deletes = keep
+
+    def _on_membership(self, raw: dict[str, Any]) -> None:
+        chat = _dict(raw.get("chat"))
+        chat_id = chat.get("id")
+        new = _dict(raw.get("new_chat_member"))
+        status = new.get("status")
+        if chat_id != self.config.allowed_chat_id and status in {
+            "member",
+            "administrator",
+            "restricted",
+        }:
+            with suppress(TelegramError):
+                self.client.call("leaveChat", {"chat_id": chat_id})
+
+    def _on_group(self, message: dict[str, Any], jobs: list[DigestJob]) -> None:
+        now = self.now()
+        for member in message.get("new_chat_members") or []:
+            if not isinstance(member, dict):
+                continue
+            user_id = member.get("id")
+            if isinstance(user_id, int) and not self.config.history_visible:
+                self.state.set_joined_at(user_id, now, now)
+        self.buffer.add_telegram(message, now=now, bot_username=self.bot_username)
+        parsed = parse_command(message, self.bot_username)
+        if parsed is None:
+            if message.get("reply_to_message") and _hide_reply(message):
+                self._hide_from_reply(message)
+            return
+        name, argument = parsed
+        self._dispatch(message, name, argument, jobs, private=False)
+
+    def _on_private(self, message: dict[str, Any], jobs: list[DigestJob]) -> None:
+        parsed = parse_command(message, self.bot_username)
+        if parsed is None:
+            return
+        name, argument = parsed
+        self._dispatch(message, name, argument, jobs, private=True)
+
+    def _dispatch(
+        self,
+        message: dict[str, Any],
+        name: str,
+        argument: str | None,
+        jobs: list[DigestJob],
+        *,
+        private: bool,
+    ) -> None:
+        user_id = self._user_id(message)
+        anonymous = self._anonymous_admin(message)
+        channel = self._channel_sender(message)
+        paused = self.state.paused()
+        if name == "start":
+            self._start(message, argument, jobs, private=private)
+            return
+        if name in PRIVACY_COMMANDS:
+            if channel:
+                return
+            if anonymous:
+                self._reply_text(message, WRITE_PRIVATE, private=private)
+                return
+            if user_id is None:
+                return
+            self._privacy_command(message, name, user_id, private=private)
+            return
+        if paused and name != "unpause":
+            return
+        if channel:
+            return
+        if anonymous:
+            if name in {"pause", "hide"}:
+                self._owner_or_admin(message, name, argument, user_id, private=private)
+            else:
+                self._reply_text(message, WRITE_PRIVATE, private=private)
+            return
+        if user_id is None:
+            return
+        if name == "privacy":
+            return
+        if name == "resume":
+            if private and not self._is_member(user_id):
+                self._send_private(user_id, NOT_MEMBER)
+                return
+            self.state.set_opted_out(user_id, False, self.now())
+            self._confirm(message, user_id, RESUME_TEXT, private=private, start="privacy")
+            return
+        if name == "missed":
+            self._queue_missed(message, user_id, argument, jobs, private=private)
+            return
+        if name == "hide":
+            self._hide_command(message, user_id, argument, private=private)
+            return
+        if name in {"panel", "hide_sender", "removed", "status", "pause", "unpause"}:
+            self._owner_or_admin(message, name, argument, user_id, private=private)
+
+    def _privacy_command(
+        self,
+        message: dict[str, Any],
+        name: str,
+        user_id: int,
+        *,
+        private: bool,
+    ) -> None:
+        if name == "privacy":
+            self._confirm(message, user_id, PRIVACY, private=private, start="privacy")
+            return
+        if name == "stop":
+            self.state.set_opted_out(user_id, True, self.now())
+            self.buffer.drop_sender(str(user_id))
+            self.state.drop_desk_user(user_id)
+            self._confirm(message, user_id, STOP_TEXT, private=private, start="stop")
+            return
+        if name == "forget_me":
+            self.buffer.drop_sender(str(user_id))
+            self.state.forget_person(user_id, self.now())
+            self.state.add_removal_request(user_id, self.now())
+            self._tell_owner(f"Просьба удалить из архива: {user_id}")
+            self._confirm(message, user_id, FORGET_TEXT, private=private, start="forget_me")
+
+    def _start(
+        self,
+        message: dict[str, Any],
+        argument: str | None,
+        jobs: list[DigestJob],
+        *,
+        private: bool,
+    ) -> None:
+        user_id = self._user_id(message)
+        if user_id is None:
+            return
+        if argument == "missed":
+            self._queue_missed(message, user_id, None, jobs, private=True)
+            return
+        if argument in PRIVACY_COMMANDS:
+            text = {"privacy": PRIVACY, "stop": STOP_TEXT, "forget_me": FORGET_TEXT}[argument]
+            self._send_private(user_id, text)
+            return
+        self._send_private(user_id, HELP)
+
+    def _queue_missed(
+        self,
+        message: dict[str, Any],
+        user_id: int,
+        argument: str | None,
+        jobs: list[DigestJob],
+        *,
+        private: bool,
+    ) -> None:
+        if not self.config.digest_enabled:
+            return
+        period = parse_period(argument)
+        if period is False:
+            return
+        sent_at = self._message_time(message)
+        if sent_at is not None and self.now() - sent_at > LATE:
+            return
+        if private and not self._is_member(user_id):
+            self._send_private(user_id, NOT_MEMBER)
+            return
+        if self.state.opted_out(user_id):
+            return
+        chat_id = self.config.allowed_chat_id if not private else user_id
+        jobs.append(
+            DigestJob(
+                user_id=user_id,
+                chat_id=chat_id,
+                period=period if isinstance(period, timedelta) else None,
+                ephemeral_id=_ephemeral_id(message),
+                callback_id=None,
+                private=private,
+                command_at=sent_at,
+                reply_to=message.get("message_id")
+                if isinstance(message.get("message_id"), int)
+                else None,
+            )
+        )
+
+    def _on_callback(self, raw: dict[str, Any], jobs: list[DigestJob]) -> None:
+        data = raw.get("data")
+        callback_id = raw.get("id")
+        user = _dict(raw.get("from"))
+        user_id = user.get("id")
+        message = _dict(raw.get("message"))
+        if not isinstance(callback_id, str) or not isinstance(user_id, int):
+            self._answer_callback(callback_id if isinstance(callback_id, str) else None, None)
+            return
+        chat_id = _dict(message.get("chat")).get("id")
+        if chat_id not in {self.config.allowed_chat_id, user_id}:
+            self._answer_callback(callback_id, None)
+            return
+        if data == "missed":
+            if self.state.paused() or not self.config.digest_enabled:
+                self._answer_callback(callback_id, None)
+                return
+            jobs.append(
+                DigestJob(
+                    user_id=user_id,
+                    chat_id=self.config.allowed_chat_id,
+                    period=None,
+                    ephemeral_id=_ephemeral_id(message),
+                    callback_id=callback_id,
+                    private=False,
+                    command_at=None,
+                    reply_to=None,
+                )
+            )
+            return
+        if data == "removed" and user_id == self.config.owner_user_id:
+            self._answer_callback(callback_id, "Готово")
+            return
+        self._answer_callback(callback_id, None)
+
+    def _run_digest(self, job: DigestJob) -> None:
+        now = self.now()
+        if not self._allow_digest(job.user_id, now):
+            self._limit_notice(job)
+            if job.callback_id:
+                self._answer_callback(job.callback_id, LIMIT_NOTICE[:200])
+            return
+        last_id, previous_id, last_at = self.state.digest_marks(job.user_id)
+        repeat = (
+            job.period is None
+            and last_at is not None
+            and now - last_at <= REPEAT
+        )
+        start_now = last_at if repeat and last_at is not None else now
+        shown = previous_id if repeat else last_id
+        joined = None
+        if not self.config.history_visible:
+            joined = self.state.joined_at(job.user_id)
+        start = digest_start(
+            self.buffer.messages(),
+            str(job.user_id),
+            start_now,
+            period=job.period,
+            last_shown_id=shown,
+            joined_at=joined,
+        )
+        digest = build_digest(
+            self.buffer.messages(),
+            me=str(job.user_id),
+            start=start,
+            names=self.buffer.names(),
+            reply_to_sender=self.buffer.reply_to_sender(),
+            buffer_since=self.buffer.buffer_since,
+            opted_out=self.state.any_opted_out(),
+            gap=self.config.talk_gap,
+        )
+        html = render(digest, self._link, self._when)
+        sent = self._deliver_digest(job, html)
+        if job.callback_id:
+            self._answer_callback(job.callback_id, None)
+        if not sent:
+            return
+        newest = self._newest_id()
+        if digest.kind != "none":
+            self.state.save_digest(
+                job.user_id,
+                newest_id=newest,
+                now=now,
+                repeat=repeat,
+                period=job.period is not None,
+            )
+            self.state.log_action(
+                at=now,
+                kind="digest",
+                user_id=job.user_id,
+                message_id=newest,
+                result=digest.kind,
+            )
+        self._digest_times.setdefault(job.user_id, []).append(now)
+
+    def _deliver_digest(self, job: DigestJob, html: str) -> bool:
+        if job.private:
+            return self._send_html(job.user_id, html)
+        if job.callback_id:
+            ok = self._send_ephemeral(
+                html,
+                callback_query_id=job.callback_id,
+                receiver_user_id=job.user_id,
+            )
+            if ok:
+                return True
+            self._answer_callback(job.callback_id, ASK_PRIVATE)
+            return False
+        if job.ephemeral_id is not None:
+            ok = self._send_ephemeral(
+                html,
+                ephemeral_message_id=job.ephemeral_id,
+                receiver_user_id=job.user_id,
+            )
+            if ok:
+                return True
+        self._plain_fallback()
+        return False
+
+    def _plain_fallback(self) -> None:
+        now = self.now()
+        if self._plain_until is not None and now < self._plain_until:
+            return
+        if not self._allow_group_send(now):
+            return
+        username = self.bot_username or "bot"
+        result = self._send_html(
+            self.config.allowed_chat_id,
+            SEE_PRIVATE,
+            reply_markup={
+                "inline_keyboard": [
+                    [
+                        {"text": "Показать здесь", "callback_data": "missed"},
+                        {
+                            "text": "Открыть в личном чате",
+                            "url": f"https://t.me/{username}?start=missed",
+                        },
+                    ]
+                ]
+            },
+        )
+        if result and isinstance(result.get("message_id"), int):
+            self._deletes.append(
+                (self.config.allowed_chat_id, result["message_id"], now + DELETE_AFTER)
+            )
+            self._plain_until = now + PLAIN_GAP
+            self._group_sends.append(now)
+
+    def _send_ephemeral(
+        self,
+        html: str,
+        *,
+        receiver_user_id: int,
+        callback_query_id: str | None = None,
+        ephemeral_message_id: int | None = None,
+    ) -> bool:
+        payload: dict[str, Any] = {
+            "chat_id": self.config.allowed_chat_id,
+            "text": html,
+            "parse_mode": "HTML",
+            "disable_notification": True,
+            "link_preview_options": {"is_disabled": True},
+            "ephemeral_message_parameters": {"receiver_user_id": receiver_user_id},
+        }
+        if callback_query_id:
+            payload["ephemeral_message_parameters"] = {"callback_query_id": callback_query_id}
+        if ephemeral_message_id is not None:
+            payload["reply_parameters"] = {"ephemeral_message_id": ephemeral_message_id}
+            payload["ephemeral_message_parameters"] = {"receiver_user_id": receiver_user_id}
+        try:
+            self.client.call("sendMessage", payload)
+            return True
+        except TelegramError:
+            return False
+
+    def _send_html(
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+        reply_to: int | None = None,
+    ) -> dict[str, Any] | None:
+        payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_notification": True,
+            "link_preview_options": {"is_disabled": True},
+        }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        if reply_to:
+            payload["reply_parameters"] = {"message_id": reply_to}
+        try:
+            result = self.client.call("sendMessage", payload)
+        except TelegramError:
+            return None
+        return result if isinstance(result, dict) else None
+
+    def _send_private(self, user_id: int, text: str) -> None:
+        self._send_html(user_id, text)
+
+    def _confirm(
+        self,
+        message: dict[str, Any],
+        user_id: int,
+        text: str,
+        *,
+        private: bool,
+        start: str,
+    ) -> None:
+        now = self.now()
+        sent_at = self._message_time(message)
+        late = sent_at is not None and now - sent_at > LATE
+        ephemeral_id = _ephemeral_id(message)
+        if private:
+            self._send_private(user_id, text)
+            return
+        if ephemeral_id is not None and not late and self._send_ephemeral(
+            text, receiver_user_id=user_id, ephemeral_message_id=ephemeral_id
+        ):
+            return
+        if not late and self._allow_group_send(now):
+            username = self.bot_username or "bot"
+            link = f"https://t.me/{username}?start={start}"
+            body = f'{DONE_GROUP}: <a href="{link}">открыть</a>'
+            reply_to = message.get("message_id")
+            result = self._send_html(
+                self.config.allowed_chat_id,
+                body,
+                reply_to=reply_to if isinstance(reply_to, int) and reply_to > 0 else None,
+            )
+            if result and isinstance(result.get("message_id"), int):
+                self._deletes.append(
+                    (self.config.allowed_chat_id, result["message_id"], now + DELETE_AFTER)
+                )
+                self._group_sends.append(now)
+            self._send_private(user_id, text)
+            return
+        self._send_private(user_id, text)
+
+    def _reply_text(self, message: dict[str, Any], text: str, *, private: bool) -> None:
+        user_id = self._user_id(message)
+        if private and user_id is not None:
+            self._send_private(user_id, text)
+            return
+        if user_id is not None:
+            self._confirm(message, user_id, text, private=False, start="privacy")
+
+    def _hide_command(
+        self,
+        message: dict[str, Any],
+        user_id: int,
+        argument: str | None,
+        *,
+        private: bool,
+    ) -> None:
+        if private:
+            if user_id != self.config.owner_user_id:
+                return
+            target = _id_from_link(argument)
+            if target:
+                self.buffer.hide(target)
+            return
+        reply = _dict(message.get("reply_to_message"))
+        target_id = reply.get("message_id")
+        author = sender_key(reply)
+        if not isinstance(target_id, int):
+            return
+        allowed = author == str(user_id) or user_id == self.config.owner_user_id
+        if not allowed:
+            allowed = user_id in self._admin_ids()
+        if allowed:
+            self.buffer.hide(str(target_id))
+            self._confirm(message, user_id, "Скрыл это сообщение.", private=False, start="privacy")
+
+    def _hide_from_reply(self, message: dict[str, Any]) -> None:
+        return None
+
+    def _owner_or_admin(
+        self,
+        message: dict[str, Any],
+        name: str,
+        argument: str | None,
+        user_id: int | None,
+        *,
+        private: bool,
+    ) -> None:
+        # Owner commands land in the next commit; ignore them until then.
+        del message, name, argument, user_id, private
+
+    def _allow_digest(self, user_id: int, now: datetime) -> bool:
+        times = [
+            stamp
+            for stamp in self._digest_times.get(user_id, [])
+            if now - stamp < timedelta(days=1)
+        ]
+        self._digest_times[user_id] = times
+        if times and now - times[-1] < DIGEST_GAP:
+            return False
+        return len(times) < DIGEST_DAY
+
+    def _allow_group_send(self, now: datetime) -> bool:
+        self._group_sends = [
+            stamp for stamp in self._group_sends if now - stamp < timedelta(minutes=1)
+        ]
+        if self._group_sends and now - self._group_sends[-1] < timedelta(seconds=1):
+            return False
+        return len(self._group_sends) < 20
+
+    def _limit_notice(self, job: DigestJob) -> None:
+        now = self.now()
+        last = self._last_notice.get(job.user_id)
+        if last is not None and now - last < NOTICE_GAP:
+            return
+        self._last_notice[job.user_id] = now
+        if job.private:
+            self._send_private(job.user_id, LIMIT_NOTICE)
+            return
+        if job.ephemeral_id is not None:
+            self._send_ephemeral(
+                LIMIT_NOTICE,
+                receiver_user_id=job.user_id,
+                ephemeral_message_id=job.ephemeral_id,
+            )
+
+    def _is_member(self, user_id: int) -> bool:
+        try:
+            result = self.client.call(
+                "getChatMember",
+                {"chat_id": self.config.allowed_chat_id, "user_id": user_id},
+            )
+        except TelegramError:
+            return False
+        if not isinstance(result, dict):
+            return False
+        status = result.get("status")
+        if status in MEMBER_OK:
+            return True
+        return status == "restricted" and result.get("is_member") is True
+
+    def _admin_ids(self) -> set[int]:
+        now = self.now()
+        if self._admins_at is not None and now - self._admins_at < ADMIN_TTL:
+            return self._admins
+        try:
+            result = self.client.call(
+                "getChatAdministrators",
+                {"chat_id": self.config.allowed_chat_id},
+            )
+        except TelegramError:
+            self._admins = set()
+            self._admins_at = now
+            return self._admins
+        ids: set[int] = set()
+        if isinstance(result, list):
+            for item in result:
+                user = _dict(_dict(item).get("user"))
+                user_id = user.get("id")
+                if isinstance(user_id, int):
+                    ids.add(user_id)
+        self._admins = ids
+        self._admins_at = now
+        return ids
+
+    def _tell_owner(self, text: str) -> None:
+        self._send_private(self.config.owner_user_id, text)
+
+    def _answer_callback(self, callback_id: str | None, text: str | None) -> None:
+        if not callback_id:
+            return
+        payload: dict[str, Any] = {"callback_query_id": callback_id}
+        if text:
+            payload["text"] = text[:200]
+        with suppress(TelegramError):
+            self.client.call("answerCallbackQuery", payload)
+
+    def _link(self, message_id: str) -> str:
+        topic = None
+        item = self.buffer.get(message_id)
+        if item is not None:
+            topic = item.message.topic
+        if self.chat_username:
+            if topic:
+                return f"https://t.me/{self.chat_username}/{topic}/{message_id}"
+            return f"https://t.me/{self.chat_username}/{message_id}"
+        internal = str(self.config.allowed_chat_id)
+        if internal.startswith("-100"):
+            internal = internal[4:]
+        if topic:
+            return f"https://t.me/c/{internal}/{topic}/{message_id}"
+        return f"https://t.me/c/{internal}/{message_id}"
+
+    def _when(self, moment: datetime) -> str:
+        zone = ZoneInfo(self.config.timezone)
+        local = moment.astimezone(zone)
+        return local.strftime("%d.%m %H:%M")
+
+    def _newest_id(self) -> int | None:
+        ids = [int(message.id) for message in self.buffer.messages() if message.id.isdigit()]
+        return max(ids) if ids else None
+
+    def _chat_id(self, message: dict[str, Any]) -> int | None:
+        chat_id = _dict(message.get("chat")).get("id")
+        return chat_id if isinstance(chat_id, int) else None
+
+    def _user_id(self, message: dict[str, Any]) -> int | None:
+        if self._channel_sender(message) or self._anonymous_admin(message):
+            return None
+        user_id = _dict(message.get("from")).get("id")
+        return user_id if isinstance(user_id, int) else None
+
+    def _anonymous_admin(self, message: dict[str, Any]) -> bool:
+        sender_chat = _dict(message.get("sender_chat")).get("id")
+        return sender_chat == self.config.allowed_chat_id
+
+    def _channel_sender(self, message: dict[str, Any]) -> bool:
+        sender_chat = _dict(message.get("sender_chat")).get("id")
+        return isinstance(sender_chat, int) and sender_chat != self.config.allowed_chat_id
+
+    def _message_time(self, message: dict[str, Any]) -> datetime | None:
+        date = message.get("date")
+        if not isinstance(date, (int, float)):
+            return None
+        try:
+            return datetime.fromtimestamp(float(date), tz=self.now().tzinfo)
+        except (OverflowError, OSError, ValueError):
+            return None
+
+
+def _ephemeral_id(message: dict[str, Any]) -> int | None:
+    value = message.get("ephemeral_message_id")
+    return value if isinstance(value, int) else None
+
+
+def _hide_reply(message: dict[str, Any]) -> bool:
+    return False
+
+
+def _id_from_link(argument: str | None) -> str | None:
+    if not argument:
+        return None
+    match = re.search(r"/(\d+)(?:\?.*)?$", argument.strip())
+    if match:
+        return match.group(1)
+    if argument.strip().isdigit():
+        return argument.strip()
+    return None

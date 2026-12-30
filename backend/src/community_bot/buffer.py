@@ -57,8 +57,15 @@ def command_for_this_bot(raw: dict[str, Any], bot_username: str | None) -> bool:
     entities = raw.get("entities")
     if not isinstance(entities, list):
         return False
-    first = next((item for item in entities if isinstance(item, dict)), None)
-    if not first or first.get("type") != "bot_command" or first.get("offset") != 0:
+    first = next(
+        (
+            item
+            for item in entities
+            if isinstance(item, dict) and item.get("offset") == 0
+        ),
+        None,
+    )
+    if not first or first.get("type") != "bot_command":
         return False
     length = first.get("length")
     if not isinstance(length, int) or length < 1:
