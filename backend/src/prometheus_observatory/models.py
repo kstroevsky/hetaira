@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -172,6 +173,78 @@ class ExcludedPerson(Base, Timestamped):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     external_id: Mapped[str] = mapped_column(String(240), unique=True)
     checked_corpus_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+
+
+class UpdatedAt:
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=now_utc, onupdate=now_utc
+    )
+
+
+class OwnerProfile(Base, Timestamped, UpdatedAt):
+    """Who the owner is in one corpus. Working notes, not evidence."""
+
+    __tablename__ = "owner_profiles"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(
+        ForeignKey("corpora.id", ondelete="CASCADE"), unique=True
+    )
+    participant_id: Mapped[str] = mapped_column(
+        ForeignKey("participants.id", ondelete="CASCADE"), index=True
+    )
+    include_linked_accounts: Mapped[bool] = mapped_column(Boolean, default=True)
+    ignored_participant_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC")
+
+
+_ACTIVE_GOAL = text("status = 'active'")
+
+
+class OwnerGoal(Base, Timestamped, UpdatedAt):
+    __tablename__ = "owner_goals"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(ForeignKey("corpora.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    text: Mapped[str | None] = mapped_column(String(500))
+    status: Mapped[str] = mapped_column(String(16), default="active")
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        Index(
+            "uq_owner_goals_one_active",
+            "corpus_id",
+            unique=True,
+            postgresql_where=_ACTIVE_GOAL,
+            sqlite_where=_ACTIVE_GOAL,
+        ),
+    )
+
+
+class OwnerStep(Base, Timestamped, UpdatedAt):
+    __tablename__ = "owner_steps"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    corpus_id: Mapped[str] = mapped_column(ForeignKey("corpora.id", ondelete="CASCADE"), index=True)
+    goal_id: Mapped[str] = mapped_column(
+        ForeignKey("owner_goals.id", ondelete="CASCADE"), index=True
+    )
+    week_start: Mapped[date] = mapped_column(Date)
+    kind: Mapped[str] = mapped_column(String(32))
+    snapshot_id: Mapped[str | None] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="SET NULL"), index=True
+    )
+    if_text: Mapped[str] = mapped_column(Text)
+    then_text: Mapped[str] = mapped_column(Text)
+    reasons: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    candidates: Mapped[list[str]] = mapped_column(JSON, default=list)
+    chosen_participant_id: Mapped[str | None] = mapped_column(
+        ForeignKey("participants.id", ondelete="SET NULL"), index=True
+    )
+    state: Mapped[str] = mapped_column(String(16), default="proposed")
+    note: Mapped[str | None] = mapped_column(String(500))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        UniqueConstraint("goal_id", "week_start", "kind", name="uq_owner_steps_week_kind"),
+    )
 
 
 class Conversation(Base, Timestamped):

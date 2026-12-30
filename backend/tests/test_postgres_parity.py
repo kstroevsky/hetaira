@@ -1131,3 +1131,9 @@ def test_postgres_read_epochs_do_not_lock_mid_transaction_or_deadlock_imports() 
             assert ep2 is not None and ep2.base_seq >= 2
     finally:
         engine.dispose()
+
+
+def test_postgres_owner_assistant_tables() -> None:
+    from test_owner_assistant_tables import _assert_round_trip
+
+    _assert_round_trip(_postgres_url())
