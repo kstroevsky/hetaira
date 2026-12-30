@@ -786,6 +786,8 @@ class Bot:
             )
 
     def _note_desk_reply(self, message: dict[str, Any]) -> None:
+        if not self.config.desk_enabled:
+            return
         reply = _dict(message.get("reply_to_message"))
         question_id = reply.get("message_id")
         if not isinstance(question_id, int):
@@ -801,6 +803,8 @@ class Bot:
         self.state.note_desk_reply(question_id, replied_at)
 
     def _remember_hidden_reply(self, message_id: str) -> None:
+        if not self.config.desk_enabled:
+            return
         item = self.buffer.get(message_id)
         if item is None or not item.message.reply_to:
             return

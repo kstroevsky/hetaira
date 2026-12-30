@@ -2579,3 +2579,18 @@ def test_anonymous_admin_personal_command_asks_for_private_chat(tmp_path: Path) 
     texts = [item.get("text", "") for item in harness.fake.sent()]
     assert any("Напишите мне в личный чат" in text for text in texts)
     harness.close()
+
+
+def test_desk_off_does_not_store_reply_numbers_or_times(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    asked = harness.say(MEMBER, "Подскажите кто знает где ключи от зала?")
+    harness.say(
+        OTHER,
+        "вот ответ на вопрос",
+        reply_to_message={
+            "message_id": asked["message_id"],
+            "from": {"id": MEMBER, "first_name": "Анна"},
+        },
+    )
+    assert harness.state.desk_reply_at(asked["message_id"]) is None
+    harness.close()
