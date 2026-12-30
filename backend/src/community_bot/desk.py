@@ -229,7 +229,7 @@ def _refresh_open(bot: Any, now: datetime) -> None:
         others = [
             item
             for item in replies.get(str(question_id), [])
-            if item.sender is not None and item.sender != asker
+            if item.sender != asker
         ]
         noted = bot.state.desk_reply_at(question_id)
         reply_times = [item.at for item in others]
@@ -474,10 +474,7 @@ def _eligible(
         return False
     if _asked_at_night(question.at, timezone) and now < _morning_after(question.at, timezone):
         return False
-    if any(
-        reply.sender is not None and reply.sender != question.sender
-        for reply in replies.get(question.id, [])
-    ):
+    if any(reply.sender != question.sender for reply in replies.get(question.id, [])):
         return False
     if noted:
         return False

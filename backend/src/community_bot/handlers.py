@@ -739,7 +739,7 @@ class Bot:
         question = self.buffer.get(str(question_id))
         if question is not None and question.message.sender:
             asker = question.message.sender
-        if sender is None or sender == asker:
+        if sender is not None and sender == asker:
             return
         replied_at = self._message_time(message) or self.now()
         self.state.note_desk_reply(question_id, replied_at)
@@ -750,7 +750,7 @@ class Bot:
             return
         question = self.buffer.get(item.message.reply_to)
         asker = None if question is None else question.message.sender
-        if item.message.sender is None or item.message.sender == asker:
+        if item.message.sender is not None and item.message.sender == asker:
             return
         if item.message.reply_to.isdigit():
             self.state.note_desk_reply(int(item.message.reply_to), item.message.at)

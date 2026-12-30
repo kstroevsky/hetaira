@@ -2200,6 +2200,48 @@ def test_uncertain_send_does_not_duplicate_a_hint(
     harness.close()
 
 
+def test_unknown_author_reply_does_not_open_a_desk_case(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    asked = harness.say(MEMBER, "Подскажите кто знает где ключи от зала?")
+    raw = _tg_message(
+        harness._message,
+        None,
+        harness.clock.now(),
+        "ответ без автора",
+        reply_to_message={"message_id": asked["message_id"]},
+    )
+    harness._message += 1
+    harness.push({"message": raw})
+    harness.clock.advance(61 * 60)
+    harness.tick()
+    assert harness.owner_hints() == []
+    assert all(
+        row["question_message_id"] != asked["message_id"] for row in harness.desk_rows()
+    )
+    harness.close()
+
+
+def test_late_unknown_author_reply_closes_a_desk_case(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    asked = _open_question(harness)
+    row = harness.desk_rows()[0]
+    assert row["closed_at"] is None
+    raw = _tg_message(
+        harness._message,
+        None,
+        harness.clock.now(),
+        "поздний ответ без автора",
+        reply_to_message={"message_id": asked["message_id"]},
+    )
+    harness._message += 1
+    harness.push({"message": raw})
+    harness.tick()
+    closed = harness.state.desk_case(int(row["id"]))
+    assert closed is not None
+    assert closed["closed_at"] is not None
+    harness.close()
+
+
 def test_hint_retry_does_not_deliver_after_night(tmp_path: Path) -> None:
     harness = _desk(tmp_path)
     harness.clock._now = datetime(2026, 1, 5, 20, 58, tzinfo=UTC)
