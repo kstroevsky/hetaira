@@ -185,6 +185,18 @@ class TelegramClient:
             if method == "sendMessage":
                 raise TelegramUncertain("ReadTimeout") from None
             raise TelegramError("ReadTimeout", retryable=True) from None
+        except (
+            httpx.WriteTimeout,
+            httpx.ReadError,
+            httpx.WriteError,
+            httpx.RemoteProtocolError,
+        ) as error:
+            if method == "sendMessage":
+                raise TelegramUncertain(type(error).__name__) from None
+            raise TelegramError(
+                redact(type(error).__name__, self._token),
+                retryable=True,
+            ) from None
         except httpx.HTTPError as error:
             raise TelegramError(
                 redact(type(error).__name__, self._token),

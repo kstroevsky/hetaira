@@ -2167,6 +2167,39 @@ def test_read_timeout_does_not_duplicate_a_hint(tmp_path: Path) -> None:
     harness.close()
 
 
+@pytest.mark.parametrize(
+    "error_factory",
+    [
+        lambda request: httpx.WriteTimeout(f"timeout {request.url}", request=request),
+        lambda request: httpx.ReadError("read failed", request=request),
+        lambda request: httpx.WriteError("write failed", request=request),
+        lambda request: httpx.RemoteProtocolError("peer closed", request=request),
+    ],
+)
+def test_uncertain_send_does_not_duplicate_a_hint(
+    tmp_path: Path, error_factory: Callable[[httpx.Request], Exception]
+) -> None:
+    harness = _desk(tmp_path)
+    attempts: list[datetime] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("sendMessage"):
+            attempts.append(harness.clock.now())
+            if len(attempts) == 1:
+                raise error_factory(request)
+        return harness.fake.handler(request)
+
+    harness.bot.client = TelegramClient(
+        TOKEN,
+        transport=httpx.MockTransport(handler),
+        sleep=harness.clock.sleep,
+        monotonic=harness.clock.monotonic,
+    )
+    _open_question(harness)
+    assert len(attempts) == 1
+    harness.close()
+
+
 def test_hint_retry_does_not_deliver_after_night(tmp_path: Path) -> None:
     harness = _desk(tmp_path)
     harness.clock._now = datetime(2026, 1, 5, 20, 58, tzinfo=UTC)
