@@ -2568,3 +2568,14 @@ def test_missed_after_stop_answers_privately_about_resume(tmp_path: Path) -> Non
     ]
     assert any("/resume" in text for text in private)
     harness.close()
+
+
+def test_anonymous_admin_personal_command_asks_for_private_chat(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    raw = _anonymous_admin_message(harness._message, harness.clock.now(), "/missed")
+    harness._message += 1
+    _with_command(raw, "/missed")
+    harness.push({"message": raw})
+    texts = [item.get("text", "") for item in harness.fake.sent()]
+    assert any("Напишите мне в личный чат" in text for text in texts)
+    harness.close()

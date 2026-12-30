@@ -723,6 +723,25 @@ class Bot:
             return
         if user_id is not None:
             self._confirm(message, user_id, text, private=False, start="privacy")
+            return
+        if not self._anonymous_admin(message):
+            return
+        ephemeral_id = _ephemeral_id(message)
+        from_id = _dict(message.get("from")).get("id")
+        if (
+            ephemeral_id is not None
+            and isinstance(from_id, int)
+            and self._send_ephemeral(
+                text, receiver_user_id=from_id, ephemeral_message_id=ephemeral_id
+            )
+        ):
+            return
+        reply_to = message.get("message_id")
+        self._send_html(
+            self.config.allowed_chat_id,
+            text,
+            reply_to=reply_to if isinstance(reply_to, int) and reply_to > 0 else None,
+        )
 
     def _hide_command(
         self,
