@@ -126,16 +126,17 @@ class Bot:
     last_poll_at: datetime | None = None
     desk_coin: Any = default_coin
     desk_held: bool = False
+    digest_held: bool = False
     send_uncertain: bool = False
+    _pending_digests: list[DigestJob] = field(default_factory=list)
 
     def now(self) -> datetime:
         return self.clock.now()
 
     def handle_updates(self, updates: list[dict[str, Any]]) -> None:
-        jobs: list[DigestJob] = []
         for update in updates:
             try:
-                self.handle_update(update, jobs)
+                self.handle_update(update, self._pending_digests)
             except Exception as error:
                 self.broken_updates += 1
                 action_id = self.state.log_action(
@@ -144,13 +145,19 @@ class Bot:
                     result=type(error).__name__,
                 )
                 log.warning("broken_update id=%s kind=%s", action_id, type(error).__name__)
+        if not self.digest_held:
+            self.flush_digests()
+        self.sweep()
+
+    def flush_digests(self) -> None:
+        jobs = self._pending_digests
+        self._pending_digests = []
         for job in jobs:
             try:
                 self._run_digest(job)
             except Exception as error:
                 self.broken_updates += 1
                 log.warning("digest_failed kind=%s", type(error).__name__)
-        self.sweep()
 
     def handle_update(self, update: dict[str, Any], jobs: list[DigestJob]) -> None:
         if self.stopped:

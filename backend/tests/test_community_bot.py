@@ -2395,3 +2395,66 @@ def test_refused_private_reply_after_two_minutes_leaves_the_group_silent(
         harness.say(MEMBER, command, command=True, ephemeral=True, at=late)
     assert _group_plain(harness) == []
     harness.close()
+
+
+def test_digest_waits_until_a_later_stop_or_hide_in_the_backlog(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    old = T0 - timedelta(minutes=2)
+    first = [
+        {
+            "update_id": index,
+            "message": _tg_message(
+                index,
+                MEMBER if index == 1 else 1000 + index,
+                old + timedelta(seconds=index),
+                "сообщение участника которое нельзя показать после стопа"
+                if index == 1
+                else "просто текст для сводки здесь",
+            ),
+        }
+        for index in range(1, 100)
+    ]
+    missed = _with_command(_tg_message(100, OTHER, old + timedelta(seconds=100)), "/missed")
+    missed["ephemeral_message_id"] = 77
+    missed["message_id"] = 0
+    first.append({"update_id": 100, "message": missed})
+    stop = _with_command(_tg_message(101, MEMBER, old + timedelta(minutes=1)), "/stop")
+    hide_target = _tg_message(
+        102, OTHER, old + timedelta(minutes=1, seconds=1), "скрытое сообщение"
+    )
+    hide = _with_command(
+        _tg_message(103, OTHER, old + timedelta(minutes=1, seconds=2)),
+        "/hide",
+    )
+    hide["reply_to_message"] = hide_target
+    batches = [
+        first,
+        [
+            {"update_id": 101, "message": stop},
+            {"update_id": 102, "message": hide_target},
+            {"update_id": 103, "message": hide},
+        ],
+    ]
+
+    def updates(offset: int | None) -> list[dict[str, Any]]:
+        if batches:
+            return batches.pop(0)
+        harness.bot.stopped = True
+        return []
+
+    harness.client.get_updates = updates  # type: ignore[method-assign]
+    poll_forever(harness.bot, harness.client, harness.state, harness.clock)
+    digest = [
+        item
+        for item in harness.fake.sent()
+        if item.get("ephemeral_message_parameters")
+        and (
+            "Пока вас не было" in item.get("text", "")
+            or "Новых сообщений" in item.get("text", "")
+        )
+    ]
+    blob = " ".join(item.get("text", "") for item in digest)
+    assert "сообщение участника которое нельзя показать после стопа" not in blob
+    assert "скрытое сообщение" not in blob
+    assert harness.state.opted_out(MEMBER)
+    harness.close()
