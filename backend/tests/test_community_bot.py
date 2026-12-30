@@ -1982,3 +1982,82 @@ def test_second_look_still_runs_after_180_day_case_deletion(tmp_path: Path) -> N
     stored = json.dumps(tally)
     assert "5000" not in stored
     harness.close()
+
+
+def _ready_for_looks(harness: Harness) -> None:
+    harness.state.set_setting("desk_started_at", (T0 - timedelta(days=40)).isoformat())
+    harness.state.set_setting("desk_calibrated", "1")
+
+
+def _fill_closed_cases(harness: Harness, count: int, answered, *, base: int = 5000) -> None:
+    for index in range(count):
+        arm = "hint" if index % 2 else "hold"
+        case_id = harness.state.insert_desk_case(
+            question_message_id=base + index,
+            asked_at=T0 - timedelta(days=2),
+            arm=arm,
+            suggested_user_ids="",
+        )
+        harness.state.close_desk_case(
+            case_id, T0 - timedelta(days=1), answered=answered(arm, index)
+        )
+
+
+def test_clearly_negative_desk_result_switches_the_desk_off(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    _ready_for_looks(harness)
+    _fill_closed_cases(harness, 86, lambda arm, _index: 0 if arm == "hint" else 1)
+    harness.tick()
+    assert harness.state.get_setting("desk_looked") == "86"
+    assert harness.state.get_setting("desk_off") == "1"
+    notes = [item["text"] for item in harness.fake.sent() if item.get("chat_id") == OWNER]
+    assert any("выключ" in text.lower() or "отрицат" in text.lower() for text in notes)
+    harness.close()
+
+
+def test_positive_first_look_skips_the_second_look(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    _ready_for_looks(harness)
+    _fill_closed_cases(harness, 86, lambda arm, _index: 1 if arm == "hint" else 0)
+    harness.tick()
+    _fill_closed_cases(harness, 86, lambda arm, _index: 0 if arm == "hint" else 1, base=9000)
+    harness.clock.advance(61)
+    harness.tick()
+    looked = harness.state.get_setting("desk_looked") or ""
+    assert looked == "86"
+    assert harness.state.get_setting("desk_off") != "1"
+    notes = [item["text"] for item in harness.fake.sent() if item.get("chat_id") == OWNER]
+    assert notes
+    harness.close()
+
+
+def test_calibration_switch_off_tells_the_owner(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    harness.tick()
+    harness.clock.advance(29 * 86400)
+    harness.tick()
+    assert harness.state.get_setting("desk_off") == "1"
+    notes = [item["text"] for item in harness.fake.sent() if item.get("chat_id") == OWNER]
+    assert notes
+    protocol = json.loads(harness.state.get_setting("desk_protocol") or "{}")
+    assert protocol["negative_result"]
+    assert protocol["positive_then_second"]
+    assert protocol["calibration_off_silent"] is False
+    harness.close()
+
+
+def test_second_look_switches_off_when_the_interval_includes_zero(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    _ready_for_looks(harness)
+    _fill_closed_cases(harness, 86, lambda _arm, _index: 1)
+    harness.tick()
+    assert harness.state.get_setting("desk_looked") == "86"
+    assert harness.state.get_setting("desk_off") != "1"
+    _fill_closed_cases(harness, 86, lambda _arm, _index: 1, base=9000)
+    harness.clock.advance(61)
+    harness.tick()
+    assert harness.state.get_setting("desk_looked") == "86,172"
+    assert harness.state.get_setting("desk_off") == "1"
+    notes = [item["text"] for item in harness.fake.sent() if item.get("chat_id") == OWNER]
+    assert any("выключ" in text.lower() for text in notes)
+    harness.close()

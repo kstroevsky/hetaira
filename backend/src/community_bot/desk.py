@@ -57,6 +57,12 @@ PROTOCOL = {
     "calibration_days": 28,
     "calibration_min_useful": 0.60,
     "calibration_max_not_question": 0.30,
+    "negative_result": "switch the desk off and tell the owner",
+    "positive_then_second": "do not take a second look after a positive first look",
+    "calibration_off_silent": False,
+    "tell_owner_each_result": True,
+    "on_first_look_includes_zero": "tell the owner and wait for the second look",
+    "on_second_look_positive": "keep the desk on and tell the owner",
 }
 
 
@@ -170,10 +176,23 @@ def answered_share_interval(
 
 
 def _ensure_protocol(state: State, now: datetime) -> None:
-    if state.get_setting("desk_protocol") is None:
-        state.set_setting("desk_protocol", json.dumps(PROTOCOL, sort_keys=True))
+    stored = state.get_setting("desk_protocol")
+    wanted = json.dumps(PROTOCOL, sort_keys=True)
+    if stored != wanted:
+        state.set_setting("desk_protocol", wanted)
     if state.get_setting("desk_started_at") is None:
         state.set_setting("desk_started_at", now.isoformat())
+
+
+def _tell_owner(bot: Any, text: str) -> None:
+    bot._tell_owner(text)
+
+
+def _switch_desk_off(bot: Any, text: str) -> None:
+    already = bot.state.get_setting("desk_off") == "1"
+    bot.state.set_setting("desk_off", "1")
+    if not already:
+        _tell_owner(bot, text)
 
 
 def _note_gap(
@@ -330,12 +349,18 @@ def _maybe_finish_calibration(bot: Any, now: datetime) -> None:
     rows = [row for row in bot.state.desk_cases() if row["arm"] == "calibration"]
     hinted = [row for row in rows if row["hinted_at"] is not None]
     if not hinted:
-        bot.state.set_setting("desk_off", "1")
+        _switch_desk_off(
+            bot,
+            "Стол открытых вопросов выключен: калибровка не прошла.",
+        )
         return
     useful = sum(1 for row in hinted if row["owner_mark"] in {CALL, DONE})
     not_question = sum(1 for row in hinted if row["owner_mark"] == NOT_QUESTION)
     if useful / len(hinted) < 0.60 or not_question / len(hinted) > 0.30:
-        bot.state.set_setting("desk_off", "1")
+        _switch_desk_off(
+            bot,
+            "Стол открытых вопросов выключен: калибровка не прошла.",
+        )
         return
     bot.state.set_setting("desk_calibrated", "1")
 
@@ -357,6 +382,8 @@ def _maybe_read_result(bot: Any, now: datetime) -> None:
     looked = bot.state.get_setting("desk_looked") or ""
     for point in LOOKS:
         key = str(point)
+        if point == LOOKS[-1] and _first_look_was_positive(bot.state):
+            continue
         if archived + len(known) < point or key in looked.split(","):
             continue
         need_live = max(point - archived, 0)
@@ -378,9 +405,39 @@ def _maybe_read_result(bot: Any, now: datetime) -> None:
             f"desk_interval_{point}",
             json.dumps({"low": low, "high": high, "n": point}, sort_keys=True),
         )
-        if point == LOOKS[-1] and low <= 0 <= high:
-            bot.state.set_setting("desk_off", "1")
+        if high < 0:
+            _switch_desk_off(
+                bot,
+                "Стол открытых вопросов выключен: ответы реже приходили с подсказкой.",
+            )
+        elif low > 0:
+            _tell_owner(
+                bot,
+                "Подсказки связаны с более частыми ответами. Стол остаётся включённым.",
+            )
+        elif point == LOOKS[-1]:
+            _switch_desk_off(
+                bot,
+                "Стол открытых вопросов выключен: после второго взгляда разница неясна.",
+            )
+        else:
+            _tell_owner(
+                bot,
+                "Первый взгляд неясен. Второй взгляд будет после 172 случаев.",
+            )
         break
+
+
+def _first_look_was_positive(state: State) -> bool:
+    raw = state.get_setting("desk_interval_86")
+    if not raw:
+        return False
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return False
+    low = data.get("low")
+    return isinstance(low, (int, float)) and low > 0
 
 
 def _eligible(
