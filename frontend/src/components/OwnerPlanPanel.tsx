@@ -501,7 +501,7 @@ function ArchiveBlock({ report }: { report: OwnerReportRead | undefined }) {
   return (
     <section className="op-block" aria-labelledby="op-archive">
       <h2 id="op-archive">Архив</h2>
-      <p>Последнее сообщение: {formatWhen(report.archive_last_message_at)}.</p>
+      <p>Последнее сообщение: {formatWhen(report.archive_last_message_at)}</p>
       {report.warnings.map((warning, index) => (
         <p key={`${warning.code}-${index}`} className="op-warn" role="status">
           {warning.text}

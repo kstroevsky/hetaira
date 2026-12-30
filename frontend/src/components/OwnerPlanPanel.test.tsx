@@ -308,6 +308,8 @@ describe('OwnerPlanPanel', () => {
     )
     renderPanel()
     expect(await screen.findByText('Архиву больше двух недель, цифры могли измениться')).toBeVisible()
+    expect(screen.getByText('Последнее сообщение: 20 января 2026 г.')).toBeVisible()
+    expect(screen.queryByText('Последнее сообщение: 20 января 2026 г..')).toBeNull()
     expect(screen.getByText('Цели пока нет. Можно выбрать одну.')).toBeVisible()
     expect(screen.getByText('Сначала выберите одну цель. Без неё шаги не составляются.')).toBeVisible()
     expect(screen.getAllByText('слишком мало людей для сравнения').length).toBeGreaterThan(0)
