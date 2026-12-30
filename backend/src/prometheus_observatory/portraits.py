@@ -412,6 +412,8 @@ class PortraitService:
                 length_stratum,
                 is_question,
             ) in fact_rows:
+                if msg_type == "service":
+                    continue
                 part = part_by_id.get(sender_id) if sender_id is not None else None
                 conv_i = intern(conv_id)
                 sent_utc = _as_utc(sent_at)
@@ -471,6 +473,8 @@ class PortraitService:
                 rev_id,
                 rev_text,
             ) in rows:
+                if msg_type == "service":
+                    continue
                 sent_utc = _as_utc(sent_at)
                 day_utc, char_count, length_stratum, is_question = compute_message_fact_fields(
                     sent_utc, rev_text or ""
@@ -775,7 +779,7 @@ class PortraitService:
             else snapshot_base_epoch(self.session, corpus_id, snapshot)
         )
         base_key = (
-            "portrait-base-ctx-v3",
+            "portrait-base-ctx-v4",
             db_id,
             corpus_id,
             snapshot.id,
@@ -796,7 +800,7 @@ class PortraitService:
             evict_prefix_fn=lambda k: (
                 isinstance(k, tuple)
                 and len(k) == 5
-                and k[0] == "portrait-base-ctx-v3"
+                and k[0] == "portrait-base-ctx-v4"
                 and k[1] == db_id
                 and k[2] == corpus_id
                 and k[3] == snapshot.id
@@ -1237,8 +1241,8 @@ class PortraitService:
         bypass = has_uncommitted_writes(self.session)
         epochs = read_snapshot_epochs(self.session, corpus_id, snapshot)
         etag_parts = (corpus_id, snapshot.id, epochs.base, epochs.claims)
-        etag = build_weak_etag("participants-roster-v2", *etag_parts)
-        cache_key = ("participants-roster-v2", db_cache_identity(self.session), etag_parts)
+        etag = build_weak_etag("participants-roster-v3", *etag_parts)
+        cache_key = ("participants-roster-v3", db_cache_identity(self.session), etag_parts)
         return CachedJsonSpec(
             cache_key=cache_key,
             etag=etag,
@@ -1252,7 +1256,7 @@ class PortraitService:
             l2_session=self.session,
             l2_corpus_id=corpus_id,
             l2_snapshot_id=snapshot.id,
-            l2_namespace="participants-roster-v2",
+            l2_namespace="participants-roster-v3",
             l2_key_parts=etag_parts,
         )
 
@@ -1284,6 +1288,7 @@ class PortraitService:
                     Conversation.corpus_id == corpus_id,
                     Message.conversation_id == SnapshotMessageFact.conversation_id,
                     Message.sender_id.is_not(None),
+                    SnapshotMessageFact.message_type != "service",
                 )
                 .group_by(Message.sender_id)
             ).all()
@@ -1299,6 +1304,7 @@ class PortraitService:
                     Conversation.corpus_id == corpus_id,
                     MessageRevision.message_id == Message.id,
                     Message.sender_id.is_not(None),
+                    Message.message_type != "service",
                 )
                 .group_by(Message.sender_id)
             ).all()
@@ -1402,8 +1408,8 @@ class PortraitService:
         # portraits of large ones have not changed and stay valid.
         if snapshot.message_count <= REPLY_ACTIVITY_MESSAGE_DETAIL_LIMIT:
             etag_parts = (*etag_parts, "talk-words")
-        etag = build_weak_etag("group-portrait-v1", *etag_parts)
-        cache_key = ("group-portrait-v1", db_cache_identity(self.session), etag_parts)
+        etag = build_weak_etag("group-portrait-v2", *etag_parts)
+        cache_key = ("group-portrait-v2", db_cache_identity(self.session), etag_parts)
         return CachedJsonSpec(
             cache_key=cache_key,
             etag=etag,
@@ -1424,7 +1430,7 @@ class PortraitService:
             l2_session=self.session,
             l2_corpus_id=corpus_id,
             l2_snapshot_id=snapshot.id,
-            l2_namespace="group-portrait-v1",
+            l2_namespace="group-portrait-v2",
             l2_key_parts=etag_parts,
         )
 
@@ -2297,8 +2303,8 @@ class PortraitService:
             censor_hours,
             bool(include_linked_accounts),
         )
-        etag = build_weak_etag("participant-portrait-v1", *etag_parts)
-        cache_key = ("participant-portrait-v1", db_cache_identity(self.session), etag_parts)
+        etag = build_weak_etag("participant-portrait-v2", *etag_parts)
+        cache_key = ("participant-portrait-v2", db_cache_identity(self.session), etag_parts)
         return CachedJsonSpec(
             cache_key=cache_key,
             etag=etag,
@@ -2322,7 +2328,7 @@ class PortraitService:
             l2_session=self.session,
             l2_corpus_id=corpus_id,
             l2_snapshot_id=snapshot.id,
-            l2_namespace="participant-portrait-v1",
+            l2_namespace="participant-portrait-v2",
             l2_key_parts=etag_parts,
         )
 
@@ -3029,8 +3035,8 @@ class PortraitService:
             censor_hours,
             bool(include_linked_accounts),
         )
-        etag = build_weak_etag("participant-compare-v2", *etag_parts)
-        cache_key = ("participant-compare-v2", db_cache_identity(self.session), etag_parts)
+        etag = build_weak_etag("participant-compare-v3", *etag_parts)
+        cache_key = ("participant-compare-v3", db_cache_identity(self.session), etag_parts)
         return CachedJsonSpec(
             cache_key=cache_key,
             etag=etag,
@@ -3055,7 +3061,7 @@ class PortraitService:
             l2_session=self.session,
             l2_corpus_id=corpus_id,
             l2_snapshot_id=snapshot.id,
-            l2_namespace="participant-compare-v2",
+            l2_namespace="participant-compare-v3",
             l2_key_parts=etag_parts,
         )
 

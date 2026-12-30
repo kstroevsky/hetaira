@@ -1053,3 +1053,34 @@ def test_phase2_bootstrap_messages_participants_and_summary_studies_endpoints(
             app.dependency_overrides.clear()
     finally:
         engine.dispose()
+
+
+def test_service_events_are_left_out_with_and_without_snapshot_facts(
+    db_session: Session, tmp_path: Path, monkeypatch
+) -> None:
+    from test_portraits import _archive_with_join_events, _assert_service_events_are_not_counted
+
+    from prometheus_observatory import portraits as portraits_module
+
+    corpus = Corpus(name="Служебные события", language="ru")
+    db_session.add(corpus)
+    db_session.commit()
+    payload = {"id": "joins", "name": "Клуб", "messages": _archive_with_join_events()}
+    stored = ContentAddressedStore(tmp_path / "objects").put_bytes(
+        json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    )
+    snapshot_id = (
+        ImportService(db_session)
+        .import_object(corpus, stored, "joins.json", "application/json", "telegram")
+        .snapshot_id
+    )
+    clear_all_read_caches()
+    _assert_service_events_are_not_counted(db_session, corpus.id, snapshot_id)
+
+    flush_pending_l2_writes()
+    clear_all_read_caches()
+    db_session.execute(text("DELETE FROM snapshot_read_cache"))
+    db_session.commit()
+    monkeypatch.setattr(portraits_module, "ensure_snapshot_facts", lambda *_a, **_k: False)
+    _assert_service_events_are_not_counted(db_session, corpus.id, snapshot_id)
+    clear_all_read_caches()

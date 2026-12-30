@@ -185,6 +185,7 @@ class ParticipantIdentityService:
                 SnapshotMessageRevision.snapshot_id == snapshot.id,
                 Conversation.corpus_id == corpus_id,
                 Message.sender_id.is_not(None),
+                Message.message_type != "service",
             )
             .group_by(Message.sender_id)
         ).all()
@@ -608,6 +609,7 @@ class ParticipantIdentityService:
                 SnapshotMessageRevision.snapshot_id == snapshot.id,
                 Conversation.corpus_id == corpus_id,
                 Message.sender_id.is_not(None),
+                Message.message_type != "service",
             )
             .group_by(Message.sender_id)
         ).all()

@@ -193,6 +193,7 @@ class _AtlasTurnMeta:
     reply_to_external_id: str | None
     sender_id: str | None
     revision_id: str
+    is_service: bool = False
 
 
 class AtlasService:
@@ -1307,6 +1308,7 @@ class AtlasService:
                 Message.reply_to_external_id,
                 Message.sender_id,
                 MessageRevision.id,
+                Message.message_type,
             )
             .select_from(SnapshotMessageRevision)
             .join(Message, Message.id == SnapshotMessageRevision.message_id)
@@ -1327,8 +1329,18 @@ class AtlasService:
                 reply_to_external_id=reply_to_ext,
                 sender_id=sender_id if sender_id in part_by_id else None,
                 revision_id=rev_id,
+                is_service=msg_type == "service",
             )
-            for msg_id, conv_id, ext_id, sent_at, reply_to_ext, sender_id, rev_id in rows
+            for (
+                msg_id,
+                conv_id,
+                ext_id,
+                sent_at,
+                reply_to_ext,
+                sender_id,
+                rev_id,
+                msg_type,
+            ) in rows
         }
         return turn_meta, part_by_id
 
@@ -1803,8 +1815,8 @@ class AtlasService:
             clean_topic,
             lens,
         )
-        etag = build_weak_etag("relationship-pair-atlas-v3", *etag_parts)
-        cache_key = ("relationship-pair-atlas-v3", db_cache_identity(self.session), etag_parts)
+        etag = build_weak_etag("relationship-pair-atlas-v4", *etag_parts)
+        cache_key = ("relationship-pair-atlas-v4", db_cache_identity(self.session), etag_parts)
         return CachedJsonSpec(
             cache_key=cache_key,
             etag=etag,
@@ -1827,7 +1839,7 @@ class AtlasService:
             l2_session=self.session,
             l2_corpus_id=corpus_id,
             l2_snapshot_id=snapshot.id,
-            l2_namespace="relationship-pair-atlas-v3",
+            l2_namespace="relationship-pair-atlas-v4",
             l2_key_parts=etag_parts,
         )
 
@@ -1906,6 +1918,8 @@ class AtlasService:
         a_total_msgs = 0
         b_total_msgs = 0
         for meta in full_meta.values():
+            if meta.is_service:
+                continue
             if meta.sender_id == a_id:
                 a_total_msgs += 1
             elif meta.sender_id == b_id:

@@ -373,7 +373,7 @@ def test_l2_worker_auto_restarts_after_unexpected_base_exception(
 
         with SessionFactory() as s:
             l2_namespaces = set(s.scalars(select(SnapshotReadCache.namespace)))
-            assert "participants-roster-v2" in l2_namespaces
+            assert "participants-roster-v3" in l2_namespaces
     finally:
         engine.dispose()
 
