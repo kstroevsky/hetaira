@@ -524,7 +524,8 @@ def test_e2e01_getupdates_403_does_not_escape_poll_loop(tmp_path: Path) -> None:
         raise TelegramError("Forbidden", status=403, error_code=403)
 
     harness.client.get_updates = updates  # type: ignore[method-assign]
-    poll_forever(harness.bot, harness.client, harness.state, harness.clock)
+    with pytest.raises(SettingsError, match="403"):
+        poll_forever(harness.bot, harness.client, harness.state, harness.clock)
     harness.close()
 
 
@@ -614,7 +615,7 @@ def test_dr11_signal_sets_stopped(tmp_path: Path) -> None:
     previous = signal.getsignal(signal.SIGTERM)
     try:
         os.kill(os.getpid(), signal.SIGTERM)
-        assert harness.bot.stopped
+        assert harness.bot.stop_requested
     finally:
         signal.signal(signal.SIGTERM, previous)
         harness.close()

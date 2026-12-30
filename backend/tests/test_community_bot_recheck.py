@@ -432,3 +432,96 @@ def test_rc07_stop_aborts_long_poll_and_confirms_offset(tmp_path: Path) -> None:
         signal.signal(signal.SIGTERM, previous)
         stopper.join(1)
         harness.close()
+
+
+def test_stop_signal_during_a_batch_still_handles_the_rest_of_it(tmp_path: Path) -> None:
+    """A /stop behind the update in flight must run before the batch is confirmed."""
+    harness = Harness(tmp_path)
+    confirms: list[dict[str, Any]] = []
+    served = {"batch": False, "signalled": False}
+    batch = [
+        {
+            "update_id": update_id,
+            "message": _with_command(
+                {
+                    **_tg_message(message_id, MEMBER, T0, text),
+                    "chat": {"id": MEMBER, "type": "private"},
+                },
+                text,
+            ),
+        }
+        for update_id, message_id, text in ((31, 1, "/privacy"), (32, 2, "/stop"))
+    ]
+    original = harness.fake.handler
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        method = str(request.url.path).rsplit("/", 1)[-1]
+        payload = json.loads(request.content.decode() or "{}")
+        if method == "getUpdates":
+            if payload.get("timeout") == 0:
+                confirms.append(payload)
+                return _ok([])
+            if served["batch"]:
+                return _ok([])
+            served["batch"] = True
+            return _ok(batch)
+        if method == "sendMessage" and not served["signalled"]:
+            served["signalled"] = True
+            os.kill(os.getpid(), signal.SIGTERM)
+        return original(request)
+
+    harness.client._http._transport = httpx.MockTransport(handler)
+    previous = signal.getsignal(signal.SIGTERM)
+    install_stop_signals(harness.bot)
+    try:
+        poll_forever(harness.bot, harness.client, harness.state, harness.clock)
+        assert served["signalled"]
+        assert harness.state.opted_out(MEMBER) is True
+        assert any(STOP_TEXT[:12] in text for text in _private_texts(harness, MEMBER))
+        assert confirms[-1].get("offset") == 33
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        harness.close()
+
+
+@pytest.mark.parametrize("command", ["/resume", "/unpause"])
+def test_resume_and_unpause_confirmations_survive_a_chat_hold(
+    tmp_path: Path, command: str
+) -> None:
+    harness = Harness(tmp_path)
+    user_id = MEMBER if command == "/resume" else OWNER
+    expected = RESUME_TEXT[:8] if command == "/resume" else "Снова отвечаю"
+    harness.client._chat_limited_until[user_id] = harness.client._monotonic() + 30
+    harness.say(user_id, command, command=True, private=True)
+    assert _private_texts(harness, user_id) == []
+    harness.clock.advance(31)
+    harness.client._chat_limited_until.pop(user_id, None)
+    harness.bot.sweep()
+    assert any(expected in text for text in _private_texts(harness, user_id))
+    harness.close()
+
+
+def test_one_held_confirmation_per_person_and_command(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.client._chat_limited_until[MEMBER] = harness.client._monotonic() + 300
+    harness.say(MEMBER, "/stop", command=True, private=True)
+    harness.clock.advance(61)
+    harness.say(MEMBER, "/stop", command=True, private=True)
+    harness.clock.advance(300)
+    harness.client._chat_limited_until.pop(MEMBER, None)
+    harness.bot.sweep()
+    stops = [text for text in _private_texts(harness, MEMBER) if STOP_TEXT[:12] in text]
+    assert len(stops) == 1
+    harness.close()
+
+
+def test_plain_missed_at_the_group_ceiling_gets_the_private_notice(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    now = harness.clock.now()
+    harness.bot._group_sends.extend([now] * 20)
+    before = len(harness.fake.sent())
+    harness.say(MEMBER, "/missed", command=True)
+    new = harness.fake.sent()[before:]
+    assert [item.get("chat_id") for item in new] == [MEMBER]
+    assert new[0].get("text") == LIMIT_NOTICE
+    harness.close()

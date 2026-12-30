@@ -148,6 +148,8 @@ class Bot:
     started_at: datetime | None = None
     broken_updates: int = 0
     stopped: bool = False
+    # A shutdown signal. Unlike ``stopped``, the page already received is still handled.
+    stop_requested: bool = False
     _admins: set[int] = field(default_factory=set)
     _admins_at: datetime | None = None
     _digest_times: dict[int, list[datetime]] = field(default_factory=dict)
@@ -706,7 +708,7 @@ class Bot:
         if not job.private and not self._allow_group_send(now):
             if job.callback_id:
                 self._answer_callback(job.callback_id, LIMIT_NOTICE[:200])
-            elif job.ephemeral_id is not None:
+            else:
                 self._private_limit_notice(job)
             return
         last_id, previous_id, last_at = self.state.digest_marks(job.user_id)
@@ -1276,10 +1278,15 @@ class Bot:
         self._send_private(job.user_id, LIMIT_NOTICE)
 
     def _hold_confirm(self, user_id: int, text: str, kind: str) -> None:
-        if kind not in {"privacy", "stop", "forget_me"}:
+        if kind not in {"privacy", "stop", "forget_me", "resume", "unpause"}:
             return
         if not self._last_send_limited:
             return
+        self._held_confirms = [
+            held
+            for held in self._held_confirms
+            if (held.user_id, held.kind) != (user_id, kind)
+        ]
         self._held_confirms.append(
             HeldConfirm(user_id=user_id, text=text, kind=kind, queued_at=self.now())
         )
@@ -1289,6 +1296,10 @@ class Bot:
             return self.state.opted_out(held.user_id)
         if held.kind == "forget_me":
             return held.user_id in self.state.open_removal_ids()
+        if held.kind == "resume":
+            return not self.state.opted_out(held.user_id)
+        if held.kind == "unpause":
+            return not self.state.paused()
         return True
 
     def _retry_held_confirms(self) -> None:

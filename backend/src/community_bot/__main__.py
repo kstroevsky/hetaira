@@ -139,10 +139,9 @@ def acquire_state_lock(path: Any) -> int:
 
 def install_stop_signals(bot: Bot) -> None:
     def _stop(_signum: int, _frame: object) -> None:
-        bot.stopped = True
-        abort = getattr(bot.client, "abort", None)
-        if callable(abort):
-            abort()
+        # Only set the flag: aborting here would cancel a send that is in flight.
+        # The long poll is aborted by ``_poll_updates``, which is what waits on it.
+        bot.stop_requested = True
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
@@ -165,14 +164,14 @@ def _poll_updates(
     worker = threading.Thread(target=run, daemon=True)
     worker.start()
     while not done.wait(0.1):
-        if bot.stopped:
+        if bot.stopped or bot.stop_requested:
             abort = getattr(client, "abort", None)
             if callable(abort):
                 abort()
             done.wait(3)
             break
     worker.join(1)
-    if bot.stopped and "updates" not in box:
+    if (bot.stopped or bot.stop_requested) and "updates" not in box:
         return []
     if "error" in box:
         raise box["error"]
@@ -297,20 +296,23 @@ def build_bot(
 
 def poll_forever(bot: Bot, client: TelegramClient, state: State, clock: Clock) -> None:
     offset: int | None = None
-    while not bot.stopped:
+    while not (bot.stopped or bot.stop_requested):
         try:
             updates = _poll_updates(bot, client, offset)
         except TelegramStop:
             raise
         except TelegramError as error:
-            if bot.stopped:
+            if bot.stopped or bot.stop_requested:
                 break
             if error.status == 403 or error.error_code == 403:
-                log.warning("getUpdates refused")
                 bot.stopped = True
-                return
+                raise SettingsError(
+                    "Telegram refused getUpdates (403): check the bot token and its access"
+                ) from None
             log.warning("getUpdates failed kind=%s", type(error).__name__)
             continue
+        if bot.stop_requested and not updates:
+            break
         now = clock.now()
         if bot.last_poll_at is not None and now - bot.last_poll_at > PAUSE_GAP:
             if not bot.config.history_visible:
@@ -339,6 +341,10 @@ def poll_forever(bot: Bot, client: TelegramClient, state: State, clock: Clock) -
         bot.last_poll_at = now
         state.set_setting("last_poll_at", now.isoformat())
         bot.sweep()
+    if bot.stop_requested:
+        log.info("shutdown after a stop signal")
+        # A digest held for a later page would be confirmed below, so send it now.
+        bot.flush_digests()
     if offset is not None:
         with suppress(TelegramError):
             client.call(

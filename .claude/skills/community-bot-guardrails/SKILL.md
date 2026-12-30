@@ -77,10 +77,10 @@ checked by `backend/tests/test_component_boundaries.py`).
   `/resume` after `/stop` and `/unpause` after `/pause` are still confirmed.
   Limit notices and hints are each limited to one a minute per person.
 - When the group minute cap is full, a button press is answered with
-  `answerCallbackQuery` and an ephemeral command gets the private limit
-  notice. Do not post another group message for that miss.
-- A privacy confirmation refused by a chat hold is kept in RAM and sent once
-  after the hold ends, only if that is still within 10 minutes and the action
+  `answerCallbackQuery` and a plain or ephemeral command gets the private
+  limit notice. Do not post another group message for that miss.
+- A privacy, `/resume` or `/unpause` confirmation refused by a chat hold is
+  kept in RAM and sent once after the hold ends, only if that is still within 10 minutes and the action
   is still true.
 - Never post the digest as a normal group message. Use ephemeral messages:
   `ephemeral_message_parameters.callback_query_id`, or `receiver_user_id`
@@ -101,8 +101,10 @@ checked by `backend/tests/test_component_boundaries.py`).
   that chat back. Send retries stop after about 15 seconds. After an
   uncertain send (`TelegramUncertain`) do not resend it or post the public
   fallback.
-- A stop signal aborts the in-flight long poll so the process exits within a
-  few seconds and still confirms the handled offset.
+- A stop signal aborts only the long poll. A page already received is handled
+  to the end and held digests are sent before its offset is confirmed. Never
+  abort a send or skip updates on the way out: a confirmed update is gone, and
+  it may be a `/stop`.
 - Files: `handlers.py`, `state.py`, `telegram_client.py`, `__main__.py`.
 
 ## 4. Untrusted input
