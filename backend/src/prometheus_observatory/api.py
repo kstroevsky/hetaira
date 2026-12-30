@@ -49,7 +49,7 @@ from .execution_provenance import ExecutionProvenanceService
 from .experimental_dynamics import ExperimentalDynamicsService
 from .facts_pack import FactsPackService
 from .identity import ParticipantIdentityService
-from .importers import ExportInput, ExportMergeError, ImportService
+from .importers import ExportInput, ExportMergeError, ImportService, TimeBasisConflictError
 from .interaction_dynamics import InteractionDynamicsService
 from .investigations import (
     InvestigationConflictError,
@@ -1142,6 +1142,25 @@ def _warm_up_after_import(
     )
 
 
+_IMPORT_INPUT_ERRORS = (
+    ExportMergeError,
+    ValueError,
+    KeyError,
+    OverflowError,
+    OSError,
+    tarfile.TarError,
+    EOFError,
+    zlib.error,
+    lzma.LZMAError,
+    ijson.common.JSONError,
+    etree.Error,
+)
+
+
+def _time_basis_conflict(error: TimeBasisConflictError) -> HTTPException:
+    return HTTPException(409, {"code": "telegram_time_basis_conflict", "message": str(error)})
+
+
 @router.post("/corpora/{corpus_id}/imports/merge", response_model=MergeImportResult)
 def import_merged_corpus(
     corpus_id: str,
@@ -1183,19 +1202,10 @@ def import_merged_corpus(
                 preserve_input_order=preserve_input_order,
                 include_filesystem_paths=False,
             )
-        except (
-            ExportMergeError,
-            ValueError,
-            KeyError,
-            OverflowError,
-            OSError,
-            tarfile.TarError,
-            EOFError,
-            zlib.error,
-            lzma.LZMAError,
-            ijson.common.JSONError,
-            etree.Error,
-        ) as error:
+        except TimeBasisConflictError as error:
+            session.rollback()
+            raise _time_basis_conflict(error) from error
+        except _IMPORT_INPUT_ERRORS as error:
             session.rollback()
             detail = str(error).replace(tmp_dir, "<upload>")
             raise HTTPException(422, detail) from error
@@ -1218,16 +1228,21 @@ def import_corpus(
         raise HTTPException(404, "corpus not found")
     settings = get_settings()
     stored = ContentAddressedStore(settings.object_store).put_stream(file.file)
+    service = ImportService(session)
     try:
-        result = ImportService(session).import_object(
+        result = service.import_object(
             corpus,
             stored,
             file.filename or f"{platform}-export",
             file.content_type or "application/octet-stream",
             platform,
         )
-    except (ValueError, KeyError) as error:
+    except TimeBasisConflictError as error:
         session.rollback()
+        raise _time_basis_conflict(error) from error
+    except _IMPORT_INPUT_ERRORS as error:
+        session.rollback()
+        service.discard_unused_object(stored)
         raise HTTPException(422, str(error)) from error
     _warm_up_after_import(background_tasks, session, result)
     return result
@@ -1256,6 +1271,9 @@ def resume_import(
         result = ImportService(session).resume_import(import_run_id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+    except TimeBasisConflictError as error:
+        session.rollback()
+        raise _time_basis_conflict(error) from error
     except (ValueError, FileNotFoundError, RuntimeError) as error:
         raise HTTPException(422, str(error)) from error
     _warm_up_after_import(background_tasks, session, result)

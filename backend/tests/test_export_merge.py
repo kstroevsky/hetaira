@@ -3310,3 +3310,45 @@ def test_merged_file_imported_again_keeps_its_time_assumption(
         assert row.source_timezone_assumption == record.source_timezone_assumption
         assert row.source_local_timestamp == record.source_local_timestamp
         assert row.resolution_confidence == record.resolution_confidence
+
+
+@pytest.mark.parametrize("first_exact", [True, False])
+def test_merge_route_refuses_another_clock(
+    db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_exact: bool
+) -> None:
+    from prometheus_observatory.config import get_settings
+
+    monkeypatch.setenv("PROMETHEUS_OBJECT_STORE", str(tmp_path / "objects"))
+    get_settings.cache_clear()
+    try:
+        corpus = Corpus(name="Часы", language="ru")
+        db_session.add(corpus)
+        db_session.commit()
+        store = ContentAddressedStore(tmp_path / "objects")
+        first = _write_json_export(
+            tmp_path / "first.json", _clock_messages(2, exact=first_exact)
+        )
+        stored = store.put_bytes(first.read_bytes())
+        ImportService(db_session).import_object(
+            corpus, stored, "first.json", "application/json", "telegram"
+        )
+        old = _write_json_export(tmp_path / "old.json", _clock_messages(3, exact=not first_exact))
+        new = _write_json_export(tmp_path / "new.json", _clock_messages(4, exact=not first_exact))
+
+        response = _make_client(db_session).post(
+            f"/api/corpora/{corpus.id}/imports/merge",
+            files=[
+                ("files", (path.name, path.read_bytes(), "application/json"))
+                for path in (old, new)
+            ],
+        )
+        assert response.status_code == 409
+        assert response.json()["detail"] == {
+            "code": "telegram_time_basis_conflict",
+            "message": "В этом корпусе время сообщений записано по-другому. "
+            "Импортируйте этот экспорт в новый корпус.",
+        }
+        assert len(db_session.scalars(select(Message)).all()) == 2
+        assert [path for path in store.root.rglob("*") if path.is_file()] == [stored.path]
+    finally:
+        get_settings.cache_clear()

@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from prometheus_observatory.api import router
+from prometheus_observatory.config import get_settings
+from prometheus_observatory.database import get_session
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.importers.service import ImportInterrupted
 from prometheus_observatory.importers.telegram import TelegramParser, telegram_time_basis
@@ -389,3 +395,183 @@ def test_telegram_edits_follow_the_clock_of_the_file(tmp_path: Path) -> None:
     )
     first, _second = TelegramParser().iter_messages(local)
     assert first.edited_at == datetime(2025, 3, 1, 13, 0, tzinfo=UTC)
+
+
+_CONFLICT = {
+    "code": "telegram_time_basis_conflict",
+    "message": "В этом корпусе время сообщений записано по-другому. "
+    "Импортируйте этот экспорт в новый корпус.",
+}
+
+
+def _clock_export(tmp_path: Path, count: int = 2, *, exact: bool = True) -> Path:
+    messages = []
+    for index in range(count):
+        fields = {"date": f"2025-03-01T12:{index:02d}:00"}
+        if exact:
+            fields["date_unixtime"] = str(_UNIX + 60 * index)
+        messages.append(_telegram_message(index + 1, **fields))
+    return _telegram_file(tmp_path, messages, f"{'exact' if exact else 'local'}-{count}.json")
+
+
+def _html_export(tmp_path: Path) -> bytes:
+    directory = tmp_path / "html"
+    directory.mkdir()
+    (directory / "messages.html").write_text(
+        "<html><head><title>Время</title></head><body><div class='history'>"
+        "<div class='message default clearfix' id='message1'><div class='body'>"
+        "<div class='pull_right date details' title='01 March 2025, 12:00:00'>12:00</div>"
+        "<div class='from_name'>Анна</div><div class='text'>Проверка времени</div>"
+        "</div></div></div></body></html>",
+        encoding="utf-8",
+    )
+    return ContentAddressedStore(tmp_path / "html-store").put_directory(directory).path.read_bytes()
+
+
+def _import_path(session: Session, corpus: Corpus, store: ContentAddressedStore, path: Path):
+    return ImportService(session).import_object(
+        corpus, store.put_bytes(path.read_bytes()), path.name, "application/json", "telegram"
+    )
+
+
+@pytest.fixture
+def import_client(db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("PROMETHEUS_OBJECT_STORE", str(tmp_path / "route-objects"))
+    get_settings.cache_clear()
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_session] = lambda: db_session
+    yield TestClient(app, raise_server_exceptions=False)
+    get_settings.cache_clear()
+
+
+def _post_import(client: TestClient, corpus: Corpus, payload: bytes, platform="telegram"):
+    return client.post(
+        f"/api/corpora/{corpus.id}/imports/{platform}",
+        files={"file": ("export", payload, "application/octet-stream")},
+    )
+
+
+@pytest.mark.parametrize("first_exact", [True, False])
+def test_import_refuses_another_clock_in_one_corpus(
+    db_session: Session, tmp_path: Path, import_client: TestClient, first_exact: bool
+) -> None:
+    corpus = make_corpus(db_session)
+    first = _clock_export(tmp_path, 2, exact=first_exact)
+    second = _clock_export(tmp_path, 3, exact=not first_exact)
+    assert _post_import(import_client, corpus, first.read_bytes()).status_code == 200
+
+    response = _post_import(import_client, corpus, second.read_bytes())
+    assert response.status_code == 409
+    assert response.json()["detail"] == _CONFLICT
+    assert db_session.scalar(select(func.count()).select_from(Message)) == 2
+    assert db_session.scalar(select(func.count()).select_from(ImportRun)) == 1
+    store = ContentAddressedStore(tmp_path / "route-objects")
+    assert not store.path_for_hash(hashlib.sha256(second.read_bytes()).hexdigest()).exists()
+
+
+def test_a_refused_import_keeps_a_file_that_another_run_uses(
+    db_session: Session, tmp_path: Path, import_client: TestClient
+) -> None:
+    exact = _clock_export(tmp_path, 2).read_bytes()
+    local = _clock_export(tmp_path, 2, exact=False).read_bytes()
+    other, corpus = make_corpus(db_session), make_corpus(db_session)
+    assert _post_import(import_client, other, local).status_code == 200
+    assert _post_import(import_client, corpus, exact).status_code == 200
+    assert _post_import(import_client, corpus, local).status_code == 409
+    store = ContentAddressedStore(tmp_path / "route-objects")
+    assert store.path_for_hash(hashlib.sha256(local).hexdigest()).exists()
+
+
+@pytest.mark.parametrize("html_first", [True, False])
+def test_html_and_exact_json_do_not_share_a_corpus(
+    db_session: Session, tmp_path: Path, import_client: TestClient, html_first: bool
+) -> None:
+    corpus = make_corpus(db_session)
+    uploads = [
+        (_html_export(tmp_path), "telegram_html"),
+        (_clock_export(tmp_path).read_bytes(), "telegram"),
+    ]
+    if not html_first:
+        uploads.reverse()
+    assert _post_import(import_client, corpus, *uploads[0]).status_code == 200
+    response = _post_import(import_client, corpus, *uploads[1])
+    assert response.status_code == 409
+    assert response.json()["detail"] == _CONFLICT
+    assert db_session.scalar(select(func.count()).select_from(Conversation)) == 1
+
+
+def test_resume_refuses_another_clock(
+    db_session: Session, tmp_path: Path, import_client: TestClient
+) -> None:
+    corpus = make_corpus(db_session)
+    store = ContentAddressedStore(tmp_path / "route-objects")
+    _import_path(db_session, corpus, store, _clock_export(tmp_path, exact=False))
+    stored = store.put_bytes(_clock_export(tmp_path, 3).read_bytes())
+    run = ImportRun(
+        corpus_id=corpus.id,
+        source_hash=stored.sha256,
+        platform="telegram",
+        source_namespace="telegram",
+        original_name="later.json",
+        media_type="application/json",
+        object_path=str(stored.path),
+        size_bytes=stored.size_bytes,
+        status="interrupted",
+        warnings=[],
+        checkpoint={"processed_messages": 0},
+    )
+    db_session.add(run)
+    db_session.commit()
+
+    response = import_client.post(f"/api/imports/{run.id}/resume")
+    assert response.status_code == 409
+    assert response.json()["detail"] == _CONFLICT
+    assert db_session.scalar(select(func.count()).select_from(Message)) == 2
+    assert stored.path.exists()
+
+
+def test_a_second_exact_import_adds_only_new_messages(db_session: Session, tmp_path: Path) -> None:
+    corpus = make_corpus(db_session)
+    store = ContentAddressedStore(tmp_path / "objects")
+    _import_path(db_session, corpus, store, _clock_export(tmp_path, 2))
+    result = _import_path(db_session, corpus, store, _clock_export(tmp_path, 3))
+    run = db_session.get(ImportRun, result.import_run_id)
+    assert run is not None
+    assert (run.imported_messages, run.reused_messages) == (1, 2)
+    rows = db_session.scalars(select(Message).order_by(Message.sent_at)).all()
+    assert [row.sent_at.replace(tzinfo=UTC) for row in rows] == [
+        _MOMENT + timedelta(minutes=index) for index in range(3)
+    ]
+
+
+def test_whatsapp_is_outside_the_clock_guard(db_session: Session, tmp_path: Path) -> None:
+    corpus, _result = import_fixture(db_session, tmp_path, "whatsapp.txt", "whatsapp")
+    store = ContentAddressedStore(tmp_path / "objects")
+    assert _import_path(db_session, corpus, store, _clock_export(tmp_path)).imported_messages == 2
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b'{"id": "chat", "messages": [',
+        json.dumps(
+            {"id": "chat", "messages": [{"id": 1, "date_unixtime": "99999999999999999999"}]}
+        ).encode(),
+    ],
+)
+def test_import_route_answers_422_to_broken_json(
+    db_session: Session, import_client: TestClient, payload: bytes
+) -> None:
+    corpus = make_corpus(db_session)
+    assert _post_import(import_client, corpus, payload).status_code == 422
+
+
+def test_a_broken_upload_leaves_no_stored_file(
+    db_session: Session, tmp_path: Path, import_client: TestClient
+) -> None:
+    corpus = make_corpus(db_session)
+    payload = b"not json"
+    assert _post_import(import_client, corpus, payload).status_code == 422
+    store = ContentAddressedStore(tmp_path / "route-objects")
+    assert not store.path_for_hash(hashlib.sha256(payload).hexdigest()).exists()
