@@ -10,6 +10,45 @@ from typing import Any
 from chat_rules.messages import ChatMessage, order_key
 
 TRIM_EVERY = timedelta(minutes=10)
+SERVICE_KEYS = (
+    "new_chat_members",
+    "left_chat_member",
+    "new_chat_title",
+    "new_chat_photo",
+    "delete_chat_photo",
+    "group_chat_created",
+    "supergroup_chat_created",
+    "channel_chat_created",
+    "message_auto_delete_timer_changed",
+    "migrate_to_chat_id",
+    "migrate_from_chat_id",
+    "pinned_message",
+    "invoice",
+    "successful_payment",
+    "refunded_payment",
+    "users_shared",
+    "chat_shared",
+    "write_access_allowed",
+    "passport_data",
+    "proximity_alert_triggered",
+    "boost_added",
+    "chat_background_set",
+    "forum_topic_created",
+    "forum_topic_edited",
+    "forum_topic_closed",
+    "forum_topic_reopened",
+    "general_forum_topic_hidden",
+    "general_forum_topic_unhidden",
+    "giveaway_created",
+    "giveaway",
+    "giveaway_winners",
+    "giveaway_completed",
+    "video_chat_scheduled",
+    "video_chat_started",
+    "video_chat_ended",
+    "video_chat_participants_invited",
+    "web_app_data",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +87,10 @@ def _media_of(raw: dict[str, Any]) -> str | None:
 
 def _is_forwarded(raw: dict[str, Any]) -> bool:
     return bool(raw.get("forward_origin") or raw.get("forward_date") or raw.get("forward_from"))
+
+
+def is_service_event(raw: dict[str, Any]) -> bool:
+    return any(raw.get(key) is not None for key in SERVICE_KEYS)
 
 
 def command_for_this_bot(raw: dict[str, Any], bot_username: str | None) -> bool:
@@ -162,8 +205,11 @@ class Buffer:
         self.maybe_trim(now)
         if raw.get("ephemeral_message_id") is not None:
             return None
+        if is_service_event(raw):
+            return None
         user = _as_dict(raw.get("from"))
-        if user.get("is_bot") is True:
+        sender_chat_id = _as_dict(raw.get("sender_chat")).get("id")
+        if user.get("is_bot") is True and not isinstance(sender_chat_id, int):
             return None
         if command_for_this_bot(raw, bot_username):
             return None

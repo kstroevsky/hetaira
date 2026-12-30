@@ -1217,6 +1217,40 @@ def test_forget_me_sends_done_button_and_marks_removed(tmp_path: Path) -> None:
     harness.close()
 
 
+def test_channel_bot_and_anonymous_admin_posts_are_stored() -> None:
+    buf = _buffer()
+    channel = _tg_message(5, None, T0, "пост канала для сводки")
+    channel["from"] = {
+        "id": 136817688,
+        "is_bot": True,
+        "first_name": "Channel",
+        "username": "Channel_Bot",
+    }
+    channel["sender_chat"] = {"id": -100999, "title": "Канал"}
+    stored = buf.add_telegram(channel, now=T0, bot_username="missed_bot")
+    assert stored is not None
+    assert stored.message.sender == "chat:-100999"
+    anonymous = _anonymous_admin_message(6, T0, "сообщение анонимного админа")
+    kept = buf.add_telegram(anonymous, now=T0, bot_username="missed_bot")
+    assert kept is not None
+    assert kept.message.sender == f"chat:{CHAT}"
+    ordinary_bot = _tg_message(
+        7, 9, T0, "бот без sender_chat", **{"from": {"id": 9, "is_bot": True, "first_name": "Bot"}}
+    )
+    assert buf.add_telegram(ordinary_bot, now=T0, bot_username="missed_bot") is None
+
+
+def test_service_events_are_not_stored() -> None:
+    buf = _buffer()
+    join = _tg_message(1, OTHER, T0, "")
+    join["new_chat_members"] = [{"id": MEMBER, "is_bot": False, "first_name": "Анна"}]
+    assert buf.add_telegram(join, now=T0, bot_username="missed_bot") is None
+    pin = _tg_message(2, OTHER, T0, "")
+    pin["pinned_message"] = {"message_id": 1, "text": "закреп"}
+    assert buf.add_telegram(pin, now=T0, bot_username="missed_bot") is None
+    assert buf.messages() == []
+
+
 def test_opted_out_button_press_sends_no_digest(tmp_path: Path) -> None:
     harness = Harness(tmp_path)
     harness.say(OTHER, "сообщение для кнопки после стопа")
