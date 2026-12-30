@@ -613,3 +613,66 @@ def test_postgres18_refuses_mcp_writes_and_a_second_live_embedding_job() -> None
         engine.dispose()
         read_only.dispose()
         _cleanup_corpora(url)
+
+
+def test_postgres18_owner_plan_and_follow_latest(tmp_path: Path) -> None:
+    from owner_archive import Chat, latest_snapshot, people
+
+    from prometheus_observatory.mcp_observatory.__main__ import (
+        build_arg_parser,
+        build_server,
+        toolbox_factory,
+    )
+    from prometheus_observatory.mcp_observatory.server import ARCHIVE_UPDATED
+    from prometheus_observatory.owner_assistant import OwnerAssistantService
+
+    url = _postgres_url()
+    _ensure_postgres_head(url)
+    _cleanup_corpora(url)
+    engine = create_configured_engine(url)
+    reader_engine = create_read_only_engine(url)
+    try:
+        with Session(engine, expire_on_commit=False) as writer:
+            chat = Chat()
+            chat.say(1, 3, "Обсудили бюджет клуба на весну")
+            chat.say(2, 2, "Бюджет клуба подходит всем")
+            corpus_id = chat.store(writer, tmp_path)
+            service = OwnerAssistantService(writer)
+            service.save_profile(corpus_id, participant_id=people(writer, corpus_id)[1])
+            goal = service.create_goal(corpus_id, kind="helpful")
+            service.plan_week(corpus_id, goal_id=goal["id"])
+            with Session(reader_engine, expire_on_commit=False) as reader:
+                args = build_arg_parser().parse_args(["--corpus-id", corpus_id, "--follow-latest"])
+                server = build_server(toolbox_factory(reader, args), args)
+                call = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "review_owner_plan", "arguments": {}},
+                }
+                first = server.handle_message(call)
+                assert first is not None and not first["result"]["isError"]
+                chat.say(3, 0, "Новое сообщение после импорта")
+                chat.store(writer, tmp_path, corpus_id)
+                second = server.handle_message(call)
+                assert second is not None
+                assert second["result"]["content"][0]["text"].startswith(ARCHIVE_UPDATED)
+                assert server.toolbox.snapshot.id == latest_snapshot(writer, corpus_id)
+                reader.rollback()
+
+                with engine.begin() as connection:
+                    connection.execute(text("ALTER TABLE owner_profiles RENAME TO owner_hidden"))
+                try:
+                    missing = server.toolbox.call_tool("review_owner_plan", {})
+                    assert missing.is_error and "alembic upgrade head" in missing.text
+                    assert server.toolbox.call_tool("inspect_community", {}).ok
+                finally:
+                    reader.rollback()
+                    with engine.begin() as connection:
+                        connection.execute(
+                            text("ALTER TABLE owner_hidden RENAME TO owner_profiles")
+                        )
+    finally:
+        reader_engine.dispose()
+        engine.dispose()
+        _cleanup_corpora(url)

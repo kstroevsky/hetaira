@@ -27,6 +27,8 @@ _CACHEABLE_METHODS = frozenset(
     {"server/discover", "tools/list", "prompts/list", "resources/list", "resources/read"}
 )
 _CHANGING_RESOURCES = frozenset({"hetaira://session/ledger"})
+# With --follow-latest the snapshot can change as well.
+FOLLOWING_CHANGING_RESOURCES = _CHANGING_RESOURCES | {"hetaira://scope"}
 
 # The first version that has each field of a tool. ISO dates compare as text.
 _STRUCTURED_SINCE = "2025-06-18"
@@ -83,11 +85,15 @@ def is_sessionless(method: str, params: dict[str, Any]) -> bool:
 
 
 def as_sessionless_result(
-    result: dict[str, Any], method: str, params: dict[str, Any], server_info: dict[str, str]
+    result: dict[str, Any],
+    method: str,
+    params: dict[str, Any],
+    server_info: dict[str, str],
+    changing_resources: frozenset[str] = _CHANGING_RESOURCES,
 ) -> dict[str, Any]:
     """Add what every result must carry since there is no session to have said it in."""
     completed = {"resultType": "complete", **result, "_meta": {_SERVER_KEY: server_info}}
     if method in _CACHEABLE_METHODS:
-        changing = params.get("uri") in _CHANGING_RESOURCES
+        changing = params.get("uri") in changing_resources
         completed |= {"ttlMs": 0 if changing else _CACHE_MS, "cacheScope": "private"}
     return completed

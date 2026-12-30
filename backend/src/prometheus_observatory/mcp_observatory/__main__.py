@@ -24,7 +24,7 @@ from .reranker import (
     DEFAULT_LOCAL_RERANKER_REVISION,
     LocalLoopbackRerankerClient,
 )
-from .server import ObservatoryMCPServer
+from .server import ObservatoryMCPServer, ToolboxFactory
 from .tools import ObservatoryToolbox
 
 
@@ -39,6 +39,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--snapshot-id",
         default=None,
         help="Optional immutable snapshot UUID (defaults to latest snapshot in corpus).",
+    )
+    parser.add_argument(
+        "--follow-latest",
+        action="store_true",
+        help="Move to a newer snapshot of the corpus when one appears. Ignored with --snapshot-id.",
     )
     parser.add_argument(
         "--profile",
@@ -187,6 +192,39 @@ def _resolve_reranker_client(args: argparse.Namespace) -> LocalLoopbackRerankerC
     )
 
 
+def toolbox_factory(
+    session: Session,
+    args: argparse.Namespace,
+    *,
+    dense_scorer: PersistentLocalDenseScorer | None = None,
+    reranker: LocalLoopbackRerankerClient | None = None,
+    local_llm: LoopbackOpenAIAdapter | None = None,
+) -> ToolboxFactory:
+    """Builds a toolbox and its harness with the same settings for any snapshot."""
+
+    def build(snapshot_id: str | None) -> tuple[ObservatoryToolbox, Sub9BHarness]:
+        toolbox = ObservatoryToolbox(
+            session,
+            args.corpus_id,
+            snapshot_id=snapshot_id,
+            profile=args.profile,
+            context_tokens=args.context_tokens,
+            model_params_billions=args.model_params_b,
+            dense_scorer=dense_scorer,
+            reranker=reranker,
+        )
+        harness = Sub9BHarness(toolbox, local_llm=local_llm, reword_answers=args.reword_answers)
+        return toolbox, harness
+
+    return build
+
+
+def build_server(factory: ToolboxFactory, args: argparse.Namespace) -> ObservatoryMCPServer:
+    toolbox, harness = factory(args.snapshot_id)
+    follow = factory if args.follow_latest and args.snapshot_id is None else None
+    return ObservatoryMCPServer(toolbox, harness=harness, follow_latest=follow)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
@@ -232,24 +270,19 @@ def main(argv: list[str] | None = None) -> int:
             dense_scorer = (
                 PersistentLocalDenseScorer(embed_client) if embed_client is not None else None
             )
-            toolbox = ObservatoryToolbox(
+            factory = toolbox_factory(
                 session,
-                args.corpus_id,
-                snapshot_id=args.snapshot_id,
-                profile=args.profile,
-                context_tokens=args.context_tokens,
-                model_params_billions=args.model_params_b,
+                args,
                 dense_scorer=dense_scorer,
                 reranker=reranker_client,
-            )
-            harness = Sub9BHarness(
-                toolbox, local_llm=local_llm, reword_answers=args.reword_answers
+                local_llm=local_llm,
             )
             if args.ask:
+                _, harness = factory(args.snapshot_id)
                 ans = harness.answer_question(args.ask)
                 sys.stdout.write(ans.final_text + "\n")
                 return 0
-            server = ObservatoryMCPServer(toolbox, harness=harness)
+            server = build_server(factory, args)
             server.serve_stdio()
             return 0
     finally:
