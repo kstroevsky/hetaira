@@ -7,7 +7,9 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+UPDATE_KEEP = timedelta(days=7)
+DIGEST_KEEP = timedelta(days=1)
 REPLY_KEEP = timedelta(days=14)
 JOINED_KEEP = timedelta(days=14)
 ACTION_KEEP = timedelta(days=90)
@@ -129,6 +131,39 @@ class State:
                 """
             )
             self._db.execute("PRAGMA user_version=4")
+            self._db.commit()
+            version = 4
+        if version < 5:
+            desk_cols = {
+                str(row[1]) for row in self._db.execute("PRAGMA table_info(desk_cases)")
+            }
+            removal_cols = {
+                str(row[1])
+                for row in self._db.execute("PRAGMA table_info(removal_requests)")
+            }
+            if "asker_user_id" not in desk_cols:
+                self._db.execute("ALTER TABLE desk_cases ADD COLUMN asker_user_id INTEGER")
+            if "notified_at" not in removal_cols:
+                self._db.execute("ALTER TABLE removal_requests ADD COLUMN notified_at TEXT")
+            self._db.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS processed_updates (
+                    update_id INTEGER PRIMARY KEY,
+                    at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS pending_deletes (
+                    chat_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    due_at TEXT NOT NULL,
+                    PRIMARY KEY (chat_id, message_id)
+                );
+                CREATE TABLE IF NOT EXISTS digest_sends (
+                    user_id INTEGER NOT NULL,
+                    at TEXT NOT NULL
+                );
+                """
+            )
+            self._db.execute("PRAGMA user_version=5")
             self._db.commit()
 
     def get_setting(self, key: str) -> str | None:
@@ -305,15 +340,49 @@ class State:
         self._drop_desk_user(user_id)
         self._db.commit()
 
-    def add_removal_request(self, user_id: int, now: datetime) -> None:
+    def add_removal_request(self, user_id: int, now: datetime) -> bool:
+        row = self._db.execute(
+            "SELECT done_at FROM removal_requests WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        newly_opened = row is None or row["done_at"] is not None
         self._db.execute(
             """
-            INSERT INTO removal_requests(user_id, at, done_at) VALUES(?, ?, NULL)
-            ON CONFLICT(user_id) DO UPDATE SET at = excluded.at, done_at = NULL
+            INSERT INTO removal_requests(user_id, at, done_at, notified_at)
+            VALUES(?, ?, NULL, NULL)
+            ON CONFLICT(user_id) DO UPDATE SET
+                at = excluded.at,
+                done_at = NULL,
+                notified_at = CASE
+                    WHEN removal_requests.done_at IS NOT NULL THEN NULL
+                    ELSE removal_requests.notified_at
+                END
             """,
             (user_id, _iso(now)),
         )
         self._db.commit()
+        return newly_opened
+
+    def mark_removal_notified(self, user_id: int, now: datetime) -> None:
+        self._db.execute(
+            """
+            UPDATE removal_requests
+            SET notified_at = ?
+            WHERE user_id = ? AND done_at IS NULL
+            """,
+            (_iso(now), user_id),
+        )
+        self._db.commit()
+
+    def unnotified_removal_ids(self) -> list[int]:
+        rows = self._db.execute(
+            """
+            SELECT user_id FROM removal_requests
+            WHERE done_at IS NULL AND notified_at IS NULL
+            ORDER BY user_id
+            """
+        ).fetchall()
+        return [int(row["user_id"]) for row in rows]
 
     def mark_removed(self, user_id: int, now: datetime) -> bool:
         cursor = self._db.execute(
@@ -394,6 +463,14 @@ class State:
             "DELETE FROM desk_replies WHERE replied_at < ?",
             (reply_cut,),
         )
+        self._db.execute(
+            "DELETE FROM processed_updates WHERE at < ?",
+            (_iso(now - UPDATE_KEEP),),
+        )
+        self._db.execute(
+            "DELETE FROM digest_sends WHERE at < ?",
+            (_iso(now - DIGEST_KEEP),),
+        )
         self._db.commit()
 
     def desk_outcome_tally(self) -> dict[str, int]:
@@ -442,6 +519,103 @@ class State:
     def drop_desk_user(self, user_id: int) -> None:
         self._drop_desk_user(user_id)
         self._db.commit()
+
+    def set_desk_asker(self, case_id: int, user_id: int) -> None:
+        self._db.execute(
+            "UPDATE desk_cases SET asker_user_id = ? WHERE id = ?",
+            (user_id, case_id),
+        )
+        self._db.commit()
+
+    def desk_question_ids_for_asker(self, user_id: int) -> list[int]:
+        rows = self._db.execute(
+            """
+            SELECT question_message_id FROM desk_cases
+            WHERE asker_user_id = ? AND question_message_id IS NOT NULL
+            """,
+            (user_id,),
+        ).fetchall()
+        return [int(row["question_message_id"]) for row in rows]
+
+    def unlink_desk_asker(self, user_id: int, now: datetime) -> None:
+        stamp = _iso(now)
+        self._db.execute(
+            """
+            UPDATE desk_cases
+            SET closed_at = COALESCE(closed_at, ?),
+                question_message_id = NULL,
+                suggested_user_ids = '',
+                asker_user_id = NULL
+            WHERE asker_user_id = ?
+            """,
+            (stamp, user_id),
+        )
+        self._db.commit()
+
+    def update_seen(self, update_id: int) -> bool:
+        row = self._db.execute(
+            "SELECT 1 FROM processed_updates WHERE update_id = ?",
+            (update_id,),
+        ).fetchone()
+        return row is not None
+
+    def mark_update(self, update_id: int, now: datetime) -> None:
+        self._db.execute(
+            """
+            INSERT INTO processed_updates(update_id, at) VALUES(?, ?)
+            ON CONFLICT(update_id) DO NOTHING
+            """,
+            (update_id, _iso(now)),
+        )
+        self._db.commit()
+
+    def save_pending_delete(self, chat_id: int, message_id: int, due: datetime) -> None:
+        self._db.execute(
+            """
+            INSERT INTO pending_deletes(chat_id, message_id, due_at) VALUES(?, ?, ?)
+            ON CONFLICT(chat_id, message_id) DO UPDATE SET due_at = excluded.due_at
+            """,
+            (chat_id, message_id, _iso(due)),
+        )
+        self._db.commit()
+
+    def drop_pending_delete(self, chat_id: int, message_id: int) -> None:
+        self._db.execute(
+            "DELETE FROM pending_deletes WHERE chat_id = ? AND message_id = ?",
+            (chat_id, message_id),
+        )
+        self._db.commit()
+
+    def list_pending_deletes(self) -> list[tuple[int, int, datetime]]:
+        rows = self._db.execute(
+            "SELECT chat_id, message_id, due_at FROM pending_deletes"
+        ).fetchall()
+        found: list[tuple[int, int, datetime]] = []
+        for row in rows:
+            due = _parse(row["due_at"])
+            if due is None:
+                continue
+            found.append((int(row["chat_id"]), int(row["message_id"]), due))
+        return found
+
+    def record_digest_send(self, user_id: int, now: datetime) -> None:
+        self._db.execute(
+            "INSERT INTO digest_sends(user_id, at) VALUES(?, ?)",
+            (user_id, _iso(now)),
+        )
+        self._db.commit()
+
+    def digest_sends_since(self, user_id: int, since: datetime) -> list[datetime]:
+        rows = self._db.execute(
+            "SELECT at FROM digest_sends WHERE user_id = ? AND at >= ? ORDER BY at",
+            (user_id, _iso(since)),
+        ).fetchall()
+        found: list[datetime] = []
+        for row in rows:
+            parsed = _parse(row["at"])
+            if parsed is not None:
+                found.append(parsed)
+        return found
 
     def close_desk_questions(self, message_ids: list[int], now: datetime) -> None:
         if not message_ids:
@@ -500,15 +674,23 @@ class State:
         asked_at: datetime,
         arm: str,
         suggested_user_ids: str,
+        asker_user_id: int | None = None,
     ) -> int:
         cursor = self._db.execute(
             """
             INSERT INTO desk_cases(
                 question_message_id, asked_at, arm, hinted_at,
-                suggested_user_ids, owner_mark, answered_within_24h, closed_at
-            ) VALUES(?, ?, ?, NULL, ?, NULL, NULL, NULL)
+                suggested_user_ids, owner_mark, answered_within_24h, closed_at,
+                asker_user_id
+            ) VALUES(?, ?, ?, NULL, ?, NULL, NULL, NULL, ?)
             """,
-            (question_message_id, _iso(asked_at), arm, suggested_user_ids),
+            (
+                question_message_id,
+                _iso(asked_at),
+                arm,
+                suggested_user_ids,
+                asker_user_id,
+            ),
         )
         self._db.commit()
         return int(cursor.lastrowid)
