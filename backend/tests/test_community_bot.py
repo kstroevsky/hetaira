@@ -1843,3 +1843,27 @@ def test_desk_opens_no_case_after_the_follow_up_day(tmp_path: Path) -> None:
     assert harness.owner_hints() == []
     assert harness.desk_rows() == []
     harness.close()
+
+
+def test_short_restart_leaves_a_desk_outcome_unknown(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    asked = _open_question(harness)
+    harness.clock.advance(30)
+    harness.buffer = Buffer(
+        days=14,
+        max_messages=5000,
+        opted_out=lambda sender: False,
+        started_at=harness.clock.now(),
+    )
+    harness.bot.buffer = harness.buffer
+    harness.bot.started_at = harness.clock.now()
+    harness.say(
+        MEMBER,
+        "неужели никто не знает ответа",
+        reply_to_message={"message_id": asked["message_id"], "from": {"id": MEMBER}},
+    )
+    row = harness.state.desk_case_by_question(asked["message_id"])
+    assert row is not None
+    assert row["closed_at"] is not None
+    assert row["answered_within_24h"] is None
+    harness.close()

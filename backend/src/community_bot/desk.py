@@ -83,11 +83,13 @@ def run(bot: Any, *, now: datetime, coin: Callable[[], bool]) -> None:
     if not desk_allowed(bot.config, bot.state):
         return
     last = _parse(bot.state.get_setting("desk_last_look_at"))
-    if last is not None and now - last < LOOK_EVERY:
+    started = bot.started_at
+    restarted = last is not None and started is not None and last < started
+    if last is not None and now - last < LOOK_EVERY and not restarted:
         _refresh_open(bot, now)
         return
     _ensure_protocol(bot.state, now)
-    _note_gap(bot, now, last)
+    _note_gap(bot, now, last, restarted=restarted)
     bot.state.set_setting("desk_last_look_at", now.isoformat())
     _refresh_open(bot, now)
     if _in_night(now, bot.config.timezone):
@@ -174,8 +176,10 @@ def _ensure_protocol(state: State, now: datetime) -> None:
         state.set_setting("desk_started_at", now.isoformat())
 
 
-def _note_gap(bot: Any, now: datetime, last: datetime | None) -> None:
-    if last is None or now - last <= GAP:
+def _note_gap(
+    bot: Any, now: datetime, last: datetime | None, *, restarted: bool = False
+) -> None:
+    if last is None or (now - last <= GAP and not restarted):
         return
     for row in bot.state.desk_cases():
         if row["closed_at"] is not None:
