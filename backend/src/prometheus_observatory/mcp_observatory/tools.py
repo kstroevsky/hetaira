@@ -54,6 +54,7 @@ from .packer import (
     sanitize_inline_label,
 )
 from .period_dossiers import (
+    QUESTION_RULE_NOTE,
     PeriodDossier,
     PeriodScope,
     QuestionIndex,
@@ -1330,6 +1331,8 @@ class ObservatoryToolbox:
             "исключены из персональных и парных агрегатов.",
             "Все наблюдения ограничены этим снимком архива.",
         ]
+        if focus == "unanswered":
+            limitations.append(QUESTION_RULE_NOTE)
 
         next_steps: list[NextStepOption] = []
         if decisive_handle_id:
