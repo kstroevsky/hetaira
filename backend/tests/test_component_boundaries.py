@@ -23,7 +23,25 @@ def _iter_python_files(root: Path) -> list[Path]:
     return sorted(path for path in root.rglob("*.py") if path.is_file())
 
 
-def _imported_roots(path: Path) -> set[str]:
+def _package_parts(path: Path, src_root: Path) -> list[str]:
+    relative = path.resolve().relative_to(src_root.resolve())
+    parts = list(relative.parts)
+    return parts[:-1]
+
+
+def _resolve_from(path: Path, node: ast.ImportFrom, src_root: Path) -> str:
+    if not node.level:
+        return (node.module or "").split(".", 1)[0]
+    package = _package_parts(path, src_root)
+    climb = node.level - 1
+    if climb > len(package):
+        return "<outside>"
+    base = package[: len(package) - climb]
+    resolved = [*base, *node.module.split(".")] if node.module else list(base)
+    return resolved[0] if resolved else "<outside>"
+
+
+def _imported_roots(path: Path, src_root: Path = SRC) -> set[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     roots: set[str] = set()
     for node in ast.walk(tree):
@@ -31,11 +49,34 @@ def _imported_roots(path: Path) -> set[str]:
             for alias in node.names:
                 roots.add(alias.name.split(".", 1)[0])
         elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                continue
-            if node.module:
-                roots.add(node.module.split(".", 1)[0])
+            root = _resolve_from(path, node, src_root)
+            if root:
+                roots.add(root)
     return roots
+
+
+def test_relative_import_outside_the_package_is_a_violation(tmp_path: Path) -> None:
+    package = tmp_path / "community_bot"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    leak = package / "leak.py"
+    leak.write_text("from ..prometheus_observatory.api import router\n", encoding="utf-8")
+    roots = _imported_roots(leak, src_root=tmp_path)
+    assert "prometheus_observatory" in roots
+    observatory = tmp_path / "prometheus_observatory"
+    nested = observatory / "mcp_observatory"
+    nested.mkdir(parents=True)
+    (observatory / "__init__.py").write_text("", encoding="utf-8")
+    (nested / "__init__.py").write_text("", encoding="utf-8")
+    top = observatory / "api.py"
+    top.write_text("from ..community_bot import handlers\n", encoding="utf-8")
+    assert "community_bot" in _imported_roots(top, src_root=tmp_path)
+    inner = nested / "server.py"
+    inner.write_text("from ...community_bot import handlers\n", encoding="utf-8")
+    assert "community_bot" in _imported_roots(inner, src_root=tmp_path)
+    stay = package / "stay.py"
+    stay.write_text("from .handlers import Bot\n", encoding="utf-8")
+    assert _imported_roots(stay, src_root=tmp_path) == {"community_bot"}
 
 
 def test_chat_rules_imports_only_the_standard_library() -> None:
@@ -44,7 +85,9 @@ def test_chat_rules_imports_only_the_standard_library() -> None:
     offenders: list[str] = []
     for path in files:
         allowed = STDLIB | {"chat_rules"}
-        extra = sorted(root for root in _imported_roots(path) if root not in allowed)
+        extra = sorted(
+            root for root in _imported_roots(path) if root not in allowed or root == "<outside>"
+        )
         if extra:
             offenders.append(f"{path.relative_to(SRC)}: {extra}")
     assert offenders == []
@@ -54,7 +97,9 @@ def test_observatory_does_not_import_community_bot() -> None:
     files = _iter_python_files(OBSERVATORY)
     assert files, "prometheus_observatory package is missing"
     offenders = [
-        str(path.relative_to(SRC)) for path in files if "community_bot" in _imported_roots(path)
+        str(path.relative_to(SRC))
+        for path in files
+        if {"community_bot", "<outside>"} & _imported_roots(path)
     ]
     assert offenders == []
 
@@ -69,7 +114,7 @@ def test_community_bot_imports_stay_inside_the_allowed_set() -> None:
         extra = sorted(
             root
             for root in _imported_roots(path)
-            if root not in COMMUNITY_BOT_ALLOWED | {"community_bot"}
+            if root not in COMMUNITY_BOT_ALLOWED | {"community_bot"} or root == "<outside>"
         )
         if extra:
             offenders.append(f"{path.relative_to(SRC)}: {extra}")
