@@ -382,7 +382,21 @@ export function PortraitPeopleRows({
     first_observed_welcomes: welcomes,
     joint_multi_person_exchanges: joint,
     unanswered_questions: questions,
+    newcomers_without_reply: silentNewcomers,
+    newcomers_total: newcomersTotal,
+    newcomers_answered_within_24h: newcomersAnswered,
+    newcomers_outcome_unknown: newcomersUnknown,
   } = data.cultural_and_social_entries
+  const newcomers =
+    silentNewcomers && newcomersTotal && newcomersAnswered !== undefined && newcomersUnknown !== undefined
+      ? {
+          rows: silentNewcomers,
+          total: newcomersTotal,
+          answered: newcomersAnswered,
+          unknown: newcomersUnknown,
+          silent: newcomersTotal - newcomersAnswered - newcomersUnknown,
+        }
+      : null
   const threads = data.continuing_threads_preview
   const sent = participants.map((row) => row.messages_sent)
   const accounts = `${integer.format(total)} ${pluralRu(total, 'аккаунт', 'аккаунта', 'аккаунтов')}`
@@ -452,6 +466,47 @@ export function PortraitPeopleRows({
               ))}
             </ul>
             <p>Первые в границах снимка. Дата вступления в чат неизвестна.</p>
+          </CollapsibleFold>
+        ) : null}
+
+        {newcomers ? (
+          <CollapsibleFold
+            title="Новички без ответа"
+            takeaway={`${integer.format(newcomers.silent)} из ${integer.format(newcomers.total)} не получили ответа за 24 часа`}
+          >
+            <p>
+              Новички — те, кто впервые написал позже чем через 90 дней после начала архива. Ответ за
+              24 часа получили {integer.format(newcomers.answered)}, исход неизвестен у{' '}
+              {integer.format(newcomers.unknown)}.
+            </p>
+            {newcomers.rows.length ? (
+              <ul className="ov-turns">
+                {newcomers.rows.map((n) => (
+                  <Turn
+                    key={n.opening_turn.message_id}
+                    name={n.participant_name}
+                    note={`с ${new Date(n.first_message_at).toLocaleDateString('ru-RU')}, ${messages(n.messages_in_first_7_days)} за первые 7 дней`}
+                    excerpt={n.opening_turn.excerpt}
+                    openLabel="Открыть источник"
+                    onOpen={() => onOpenAnchor(n.opening_turn.source_anchor)}
+                    onPin={
+                      onPinEvidence
+                        ? () => onPinEvidence(turnToBasketItem(n.opening_turn, 'exception'))
+                        : undefined
+                    }
+                  />
+                ))}
+              </ul>
+            ) : (
+              <p>Таких новичков в этом снимке нет.</p>
+            )}
+            {newcomers.silent > newcomers.rows.length ? (
+              <p>
+                Показаны самые недавние: {integer.format(newcomers.rows.length)} из{' '}
+                {integer.format(newcomers.silent)}.
+              </p>
+            ) : null}
+            <p>Считаются только ответы кнопкой «Ответить». Дата вступления неизвестна: взято первое сообщение.</p>
           </CollapsibleFold>
         ) : null}
 

@@ -3832,6 +3832,17 @@ export type GroupPortraitResponse = {
       opening_turn: PortraitTurnCard
       first_reply_turn: PortraitTurnCard
     }>
+    /** Absent in portraits cached before newcomers were counted. */
+    newcomers_without_reply?: Array<{
+      participant_id: string
+      participant_name: string
+      first_message_at: string
+      messages_in_first_7_days: number
+      opening_turn: PortraitTurnCard
+    }>
+    newcomers_total?: number
+    newcomers_answered_within_24h?: number
+    newcomers_outcome_unknown?: number
     joint_multi_person_exchanges: Array<{
       anchor_message_id: string
       anchor_revision_id: string
