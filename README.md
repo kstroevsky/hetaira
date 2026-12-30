@@ -150,12 +150,13 @@ Create and inspect the corpus-specific Russian reference pilot (also available t
 .venv/bin/python scripts/gold_ru_pilot.py export <annotation-set-id> --output reference-ru-pilot-v1.json
 ```
 
-Replay shared chat rules on one imported snapshot. The command prints and writes numbers only:
+The private owner plan is described in [`docs/community-assistant.md`](docs/community-assistant.md). Replay shared chat rules on one imported snapshot. The command prints and writes numbers only. A real archive needs the owner's G-DATA yes, recorded in the report:
 
 ```bash
 .venv/bin/python scripts/run_assistant_replay.py \
   --database-url <url> \
   --corpus-id <corpus-id> \
+  --record-consent G-DATA \
   --out backend/data/assistant_replay.json
 ```
 
@@ -170,7 +171,7 @@ SQLite files are opened read-only. PostgreSQL uses the existing read-only engine
 - `backend/src/prometheus_observatory/retrieval.py` — snapshot-scoped traceable retrieval.
 - `backend/src/prometheus_observatory/observatory.py` — persisted multidimensional descriptive analysis.
 - `frontend/src/` — live analysis workbench.
-- `docs/` — scientific specification, annotation manual, architecture, and validation rules.
+- `docs/` — scientific specification, annotation manual, architecture, validation rules, and the private assistant.
 
 ## Safety boundary
 

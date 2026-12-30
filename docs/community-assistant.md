@@ -49,10 +49,27 @@ Without a profile, the report and the weekly plan answer 409 `assistant_profile_
 
 `owner_report.py` reads `PROMETHEUS_ASSISTANT_REPLAY_PATH` (default `./backend/data/assistant_replay.json`). A missing, broken, or foreign file does not invent numbers. Names of new partners stay hidden until that check has passed for this archive.
 
+The replay may read a real archive only after the owner gives G-DATA: read-only, numbers only. Record that yes in the report of the run:
+
 ```bash
 backend/.venv/bin/python scripts/run_assistant_replay.py \
-  --database-url <url> --corpus-id <id> --out backend/data/assistant_replay.json
+  --database-url <url> --corpus-id <id> --record-consent G-DATA \
+  --out backend/data/assistant_replay.json
 ```
+
+Pass `--ignore-participant` for each participant id that should stay out of person-level checks. SQLite files are opened read-only. The result holds counts and shares, never a name, text, title, participant id or message id.
+
+## Owner steps that code cannot do
+
+1. Export the chat again as JSON, without media, for the whole period. Check that the file holds other people's messages too.
+2. After the data repair is in place, import that JSON into a **new** corpus. Do not merge it with an older HTML archive unless you decide otherwise.
+3. Give G-DATA before the replay reads the new archive. After the run, read each decision row in the report.
+4. Use **Мой план** for two weeks, then say whether the steps make sense.
+5. Weekly: export JSON, import it into the same new corpus, open **Мой план**. An owner who does not want later-deleted messages kept imports into a fresh corpus, copies the plan, runs the replay again, and deletes the old corpus.
+6. After eight weeks, judge the assistant by whether you still use it and mark at least half of the accepted steps as done. The numbers next to the steps do not show that a step worked.
+7. Delete the old HTML corpus only after the new one is checked and the plan has been copied. Deleting it also deletes its account links and saved studies. Date slices stay.
+
+Do not start the public bot from this document. That process has its own gates.
 
 ## MCP
 
