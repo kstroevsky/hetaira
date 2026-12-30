@@ -1,13 +1,11 @@
-import { useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 
-import { fetchConversationGraph } from '../../api/client'
-import { IMMUTABLE_SNAPSHOT_QUERY } from '../../api/queryOptions'
-import type { MessageItem } from '../../api/types'
+import type { ParticipantScore, ParticipantScoreMessage } from '../../api/types'
+import { layoutScore, scoreDate } from '../charts/scoreLayout'
 import { pluralRu } from './pluralRu'
 import { MarkHint } from './MarkHint'
 import { QuoteStrip } from './QuoteStrip'
-import { pctRangeRu, pctRu } from './formatRu'
+import { intRu, pctRangeRu, pctRu } from './formatRu'
 import { useRovingMarks } from './useRovingMarks'
 import { ScrollArea } from './ScrollArea'
 
@@ -20,320 +18,105 @@ type PartnerEntry = {
 }
 
 export type ParticipantScoreSvgProps = {
-  corpusId: string
-  snapshotId: string
   participantId: string
   participantName: string
-  messages?: MessageItem[]
-  hasWorkspaceMessages?: boolean
+  score: ParticipantScore
   topPartners: PartnerEntry[]
-  onOpenMessage?: (messageId: string) => void
+  onOpenMessage?: (message: ParticipantScoreMessage) => void
 }
 
-const SESSION_GAP_MS = 8 * 60 * 60 * 1000
-const MONTHS_GEN = [
-  'января',
-  'февраля',
-  'марта',
-  'апреля',
-  'мая',
-  'июня',
-  'июля',
-  'августа',
-  'сентября',
-  'октября',
-  'ноября',
-  'декабря',
-]
-
-function formatShortSessionDate(iso: string): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 10)
-  return `${d.getUTCDate()} ${MONTHS_GEN[d.getUTCMonth()]}`
-}
+const UNKNOWN_LANE = '__unresolved__'
+const MAX_OTHER_LANES = 9
 
 function shortenLaneName(name: string): string {
   const compact = name.replace('(телефон)', '(тел.)').trim()
-  return compact.length > 18 ? `${compact.slice(0, 17)}…` : compact
-}
-
-type ScoreNode = {
-  id: string
-  externalId: string
-  senderKey: string
-  senderName: string
-  unresolved: boolean
-  sentAt: string
-  ts: number
-  text: string
-  replyCount: number
-  sessionIdx: number
+  return compact.length > 15 ? `${compact.slice(0, 14)}…` : compact
 }
 
 export function ParticipantScoreSvg({
-  corpusId,
-  snapshotId,
   participantId,
   participantName,
-  messages,
-  hasWorkspaceMessages = false,
+  score,
   topPartners,
   onOpenMessage,
 }: ParticipantScoreSvgProps) {
-  const hasMessages = Boolean(hasWorkspaceMessages || (messages && messages.length > 0))
-
-  const graphQuery = useQuery({
-    queryKey: ['conversation-graph', corpusId, ''],
-    queryFn: ({ signal }) => fetchConversationGraph(corpusId, undefined, signal),
-    enabled: Boolean(corpusId && hasMessages),
-    retry: false,
-    ...IMMUTABLE_SNAPSHOT_QUERY,
-  })
-
-  // Strict snapshot isolation: only consume conversation-graph edges when the run matches snapshotId.
-  const matchingGraph =
-    graphQuery.data &&
-    graphQuery.data.run?.snapshot_id === snapshotId &&
-    Array.isArray(graphQuery.data.messages) &&
-    graphQuery.data.messages.length > 0
-      ? graphQuery.data
-      : null
-
   const model = useMemo(() => {
-    const rawList: Array<{
-      id: string
-      externalId: string
-      senderId: string | null
-      senderName: string
-      sentAt: string
-      text: string
-      replyCount: number
-    }> = matchingGraph
-      ? matchingGraph.messages.map((m) => ({
-          id: m.id,
-          externalId: m.external_id,
-          senderId: m.sender_id,
-          senderName: m.sender_name,
-          sentAt: m.sent_at,
-          text: m.text,
-          replyCount: 0,
-        }))
-      : (messages ?? []).map((m) => ({
-          id: m.id,
-          externalId: m.external_id,
-          senderId: m.sender_id,
-          senderName: m.sender_name,
-          sentAt: m.sent_at,
-          text: m.text,
-          replyCount: m.reply_count,
-        }))
+    const messages = score.messages
+    if (!messages.some((m) => m.own)) return null
 
-    if (rawList.length === 0) return null
+    // Accounts counted as this participant share the top lane.
+    const laneOf = (m: ParticipantScoreMessage) =>
+      m.own ? participantId : (m.sender_id ?? UNKNOWN_LANE)
+    const byId = new Map(messages.map((m) => [m.message_id, m]))
+    const linked = new Set(score.replies.flatMap((r) => [r.source_id, r.target_id]))
 
-    const sorted = rawList
-      .map((m) => ({
-        ...m,
-        ts: new Date(m.sentAt).getTime(),
-      }))
-      .sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id))
-
-    const edges = matchingGraph ? matchingGraph.explicit_replies : []
-    const incomingByTarget = new Map<string, Array<{ sourceId: string; sourceSenderId: string | null }>>()
-    const outgoingTargetBySource = new Map<string, string>()
-    const byId = new Map(sorted.map((m) => [m.id, m]))
-
-    for (const edge of edges) {
-      const src = byId.get(edge.source_message_id)
-      const tgt = byId.get(edge.target_message_id)
-      if (!src || !tgt) continue
-      outgoingTargetBySource.set(edge.source_message_id, edge.target_message_id)
-      const list = incomingByTarget.get(edge.target_message_id) ?? []
-      list.push({ sourceId: edge.source_message_id, sourceSenderId: src.senderId })
-      incomingByTarget.set(edge.target_message_id, list)
+    const others = new Map<string, { key: string; name: string; count: number; linked: boolean }>()
+    for (const m of messages) {
+      const key = laneOf(m)
+      if (key === participantId || key === UNKNOWN_LANE) continue
+      const lane = others.get(key) ?? { key, name: m.sender_name, count: 0, linked: false }
+      lane.count += 1
+      lane.linked ||= linked.has(m.message_id)
+      others.set(key, lane)
     }
-
-    // Build session breaks (8h gap)
-    const sessions: Array<{ idx: number; label: string }> = []
-    const nodes: ScoreNode[] = []
-    let prevTs: number | null = null
-    let sessionIdx = -1
-
-    for (const m of sorted) {
-      if (prevTs === null || m.ts - prevTs > SESSION_GAP_MS) {
-        sessionIdx += 1
-        sessions.push({ idx: sessionIdx, label: formatShortSessionDate(m.sentAt) })
-      }
-      prevTs = m.ts
-      const senderKey = m.senderId ?? '__unresolved__'
-      nodes.push({
-        id: m.id,
-        externalId: m.externalId,
-        senderKey,
-        senderName: m.senderId ? m.senderName : 'Автор неизвестен',
-        unresolved: m.senderId === null,
-        sentAt: m.sentAt,
-        ts: m.ts,
-        text: m.text,
-        replyCount: matchingGraph ? (incomingByTarget.get(m.id)?.length ?? 0) : m.replyCount,
-        sessionIdx,
-      })
-    }
-
-    // Determine lanes: selected participant first, then partners sorted by dyad volume, then others, then unresolved last
-    const partnerOrder = new Map<string, number>()
-    topPartners.forEach((p, i) => partnerOrder.set(p.participant_id, i))
-
-    const seenSenders = new Map<string, { key: string; name: string; count: number }>()
-    for (const n of nodes) {
-      const existing = seenSenders.get(n.senderKey)
-      if (existing) {
-        existing.count += 1
-      } else {
-        seenSenders.set(n.senderKey, { key: n.senderKey, name: n.senderName, count: 1 })
-      }
-    }
-
-    const otherLanes = Array.from(seenSenders.values())
-      .filter((s) => s.key !== participantId && s.key !== '__unresolved__')
-      .sort((a, b) => {
-        const pa = partnerOrder.get(a.key)
-        const pb = partnerOrder.get(b.key)
-        if (pa !== undefined && pb !== undefined) return pa - pb
-        if (pa !== undefined) return -1
-        if (pb !== undefined) return 1
-        return b.count - a.count || a.name.localeCompare(b.name, 'ru')
-      })
-
-    const maxOtherLanes = 9
-    const visibleOthers = otherLanes.slice(0, maxOtherLanes)
-    const visibleSet = new Set([participantId, ...visibleOthers.map((l) => l.key)])
-    const hasUnresolved = seenSenders.has('__unresolved__')
-    if (hasUnresolved) visibleSet.add('__unresolved__')
-
-    const lanes: Array<{ key: string; name: string }> = [
+    const rank = new Map(topPartners.map((p, i) => [p.participant_id, i]))
+    const byRank = (a: { key: string; count: number }, b: { key: string; count: number }) =>
+      (rank.get(a.key) ?? rank.size) - (rank.get(b.key) ?? rank.size) || b.count - a.count
+    // Those who exchanged replies with the participant get a lane first.
+    const visibleOthers = Array.from(others.values())
+      .sort((a, b) => Number(b.linked) - Number(a.linked) || byRank(a, b))
+      .slice(0, MAX_OTHER_LANES)
+      .sort(byRank)
+    const hasUnknownLane = messages.some((m) => laneOf(m) === UNKNOWN_LANE)
+    const lanes = [
       { key: participantId, name: participantName },
-      ...visibleOthers.map((l) => ({ key: l.key, name: l.name })),
-      ...(hasUnresolved ? [{ key: '__unresolved__', name: 'Автор неизвестен' }] : []),
+      ...visibleOthers,
+      ...(hasUnknownLane ? [{ key: UNKNOWN_LANE, name: 'Автор неизвестен' }] : []),
     ]
-
-    // Downsample gracefully only if archive is very large (> 180 messages)
-    const visibleNodes = nodes.filter((n) => visibleSet.has(n.senderKey))
-    const ownNodes = visibleNodes.filter((n) => n.senderKey === participantId)
-    if (ownNodes.length === 0) return null
-
-    const stride = visibleNodes.length > 180 ? Math.ceil(visibleNodes.length / 180) : 1
-    const plotNodes =
-      stride === 1
-        ? visibleNodes
-        : visibleNodes.filter((n, idx) => n.senderKey === participantId || idx % stride === 0)
+    const laneIdx = new Map(lanes.map((l, idx) => [l.key, idx]))
+    const plotNodes = messages.filter((m) => laneIdx.has(laneOf(m)))
 
     const W = 820
     const L = 136
     const R = 18
     const T = 32
     const lh = 32
-    const sessionCount = Math.max(1, sessions.length)
-    const gap = sessionCount > 6 ? 10 : 18
-    const totalGaps = Math.max(0, sessionCount - 1) * gap
-    const step = (W - L - R - totalGaps) / Math.max(1, plotNodes.length)
-
-    const xById = new Map<string, number>()
-    const sessionHeads: Array<{ x: number; label: string }> = []
-    let cx = L + 8
-    let lastSess = -1
-
-    for (const node of plotNodes) {
-      if (node.sessionIdx !== lastSess) {
-        if (lastSess !== -1) cx += gap
-        sessionHeads.push({ x: cx, label: sessions[node.sessionIdx]?.label ?? '' })
-        lastSess = node.sessionIdx
-      }
-      xById.set(node.id, cx)
-      cx += step
-    }
-
-    const laneIdx = new Map(lanes.map((l, idx) => [l.key, idx]))
+    const { x, breaks } = layoutScore(
+      plotNodes.map((m) => new Date(m.sent_at).getTime()),
+      L + 8,
+      W - R,
+    )
+    const xById = new Map(plotNodes.map((m, i) => [m.message_id, x[i]]))
     const yOf = (key: string) => T + 16 + (laneIdx.get(key) ?? 0) * lh
 
-    // Classify own messages: confirmed reply vs unresolved-only reply vs unanswered
-    let ownUnanswered = 0
-    let ownUnknownOnly = 0
-    const nodeStatus = new Map<string, 'confirmed' | 'unanswered' | 'unknown'>()
-
-    for (const node of plotNodes) {
-      if (node.unresolved) {
-        nodeStatus.set(node.id, 'unknown')
-        continue
-      }
-      if (node.senderKey === participantId) {
-        if (matchingGraph) {
-          const inc = incomingByTarget.get(node.id) ?? []
-          const hasResolvedOther = inc.some(
-            (e) => e.sourceSenderId !== null && e.sourceSenderId !== participantId,
-          )
-          const hasUnresolved = inc.some((e) => e.sourceSenderId === null)
-          if (hasResolvedOther) {
-            nodeStatus.set(node.id, 'confirmed')
-          } else if (hasUnresolved) {
-            nodeStatus.set(node.id, 'unknown')
-            ownUnknownOnly += 1
-          } else {
-            nodeStatus.set(node.id, 'unanswered')
-            ownUnanswered += 1
-          }
-        } else if (node.replyCount > 0) {
-          nodeStatus.set(node.id, 'confirmed')
-        } else {
-          nodeStatus.set(node.id, 'unanswered')
-          ownUnanswered += 1
-        }
-      }
-    }
-
-    // Build chords involving selected participant
-    const hotChords: Array<{
-      id: string
-      x1: number
-      y1: number
-      x2: number
-      y2: number
-      dashed: boolean
-    }> = []
     const hotPartnerMsgIds = new Set<string>()
-
-    if (matchingGraph) {
-      for (const node of plotNodes) {
-        const targetId = outgoingTargetBySource.get(node.id)
-        if (!targetId) continue
-        const target = byId.get(targetId)
-        if (!target) continue
-        const x1 = xById.get(target.id)
-        const x2 = xById.get(node.id)
-        if (x1 === undefined || x2 === undefined) continue
-        const targetKey = target.senderId ?? '__unresolved__'
-        if (!laneIdx.has(targetKey) || !laneIdx.has(node.senderKey)) continue
-        const involves = node.senderKey === participantId || targetKey === participantId
-        if (!involves) continue
-        hotPartnerMsgIds.add(node.id)
-        hotPartnerMsgIds.add(target.id)
-        hotChords.push({
-          id: `${target.id}->${node.id}`,
+    const hotChords = score.replies.flatMap((reply) => {
+      const source = byId.get(reply.source_id)
+      const target = byId.get(reply.target_id)
+      const x1 = xById.get(reply.target_id)
+      const x2 = xById.get(reply.source_id)
+      if (!source || !target || x1 === undefined || x2 === undefined) return []
+      hotPartnerMsgIds.add(source.message_id)
+      hotPartnerMsgIds.add(target.message_id)
+      return [
+        {
+          id: `${reply.target_id}->${reply.source_id}`,
           x1,
-          y1: yOf(targetKey),
+          y1: yOf(laneOf(target)),
           x2,
-          y2: yOf(node.senderKey),
-          dashed: node.unresolved || target.senderId === null,
-        })
-      }
-    }
+          y2: yOf(laneOf(source)),
+          dashed: source.sender_id === null || target.sender_id === null,
+        },
+      ]
+    })
 
-    const totalOwn = ownNodes.length
-    const own = `${totalOwn} ${pluralRu(totalOwn, 'реплика', 'реплики', 'реплик')}`
-    let headline = `${own} по сессиям`
-    if (ownUnanswered === 0 && ownUnknownOnly === 0) {
-      headline = totalOwn === 1 ? 'Единственная реплика получила ответ' : 'Все реплики получили ответ'
-    } else if (ownUnanswered > 0) {
-      headline = `Без ответа ${ownUnanswered} из ${totalOwn} ${pluralRu(totalOwn, 'реплики', 'реплик', 'реплик')}`
+    const total = score.own_total
+    const turns = `${intRu(total)} ${pluralRu(total, 'реплика', 'реплики', 'реплик')}`
+    let headline = `${turns} по сессиям`
+    if (score.own_unanswered > 0) {
+      headline = `Без ответа ${intRu(score.own_unanswered)} из ${intRu(total)} ${pluralRu(total, 'реплики', 'реплик', 'реплик')}`
+    } else if (score.own_unknown === 0) {
+      headline = total === 1 ? 'Единственная реплика получила ответ' : 'Все реплики получили ответ'
     }
 
     return {
@@ -343,38 +126,42 @@ export function ParticipantScoreSvg({
       T,
       lh,
       lanes,
-      sessionHeads,
+      breaks,
       plotNodes,
       xById,
       yOf,
+      laneOf,
       hotChords,
       hotPartnerMsgIds,
-      nodeStatus,
       headline,
-      hasGraph: Boolean(matchingGraph),
-      hasUnresolved: hasUnresolved || ownUnknownOnly > 0,
+      hasUnknownAuthor:
+        hasUnknownLane || plotNodes.some((m) => m.status === 'unknown_author'),
+      hasTooEarly: plotNodes.some((m) => m.status === 'too_early'),
     }
-  }, [matchingGraph, messages, participantId, participantName, topPartners])
+  }, [score, participantId, participantName, topPartners])
 
+  const open = (id: string) => {
+    const message = model?.plotNodes.find((n) => n.message_id === id)
+    if (message) onOpenMessage?.(message)
+  }
   const marks = useRovingMarks(
-    useMemo(
-      () => model?.plotNodes.filter((n) => model.xById.has(n.id)).map((n) => n.id) ?? [],
-      [model],
-    ),
-    onOpenMessage,
+    useMemo(() => model?.plotNodes.map((n) => n.message_id) ?? [], [model]),
+    onOpenMessage ? open : undefined,
   )
 
   if (!model) return null
 
-  const statusLabelOf = (node: ScoreNode): string => {
-    const status = model.nodeStatus.get(node.id)
-    if (node.unresolved) return 'Автор неизвестен'
-    if (status === 'unanswered') return 'Осталась без ответа'
-    if (status === 'unknown') return 'Ответил неустановленный автор'
-    if (node.senderKey === participantId) return 'Получила ответ'
-    return model.hotPartnerMsgIds.has(node.id) ? 'Реплика собеседника' : 'Чужой разговор'
+  const statusLabelOf = (node: ParticipantScoreMessage): string => {
+    if (node.own) {
+      if (node.status === 'unanswered') return 'Осталась без ответа'
+      if (node.status === 'unknown_author') return 'Ответил неустановленный автор'
+      if (node.status === 'too_early') return 'Ещё рано судить об ответе'
+      return 'Получила ответ'
+    }
+    if (node.sender_id === null) return 'Автор неизвестен'
+    return model.hotPartnerMsgIds.has(node.message_id) ? 'Реплика собеседника' : 'Чужой разговор'
   }
-  const activeNode = model.plotNodes.find((n) => n.id === marks.activeId) ?? null
+  const activeNode = model.plotNodes.find((n) => n.message_id === marks.activeId) ?? null
 
   const hatchId = `hx-score-hatch-${participantId.replace(/[^a-zA-Z0-9_-]/g, '')}`
 
@@ -383,8 +170,11 @@ export function ParticipantScoreSvg({
       <header className="hx-fig-head">
         <h3>{model.headline}</h3>
         <p className="hx-fig-sub">
-          Верхняя дорожка — {participantName}, ниже собеседники, от частых к редким.
-          {model.hasGraph ? ' Линия — явный ответ.' : ' Точки показывают активность по сессиям.'}
+          Верхняя дорожка — {participantName}, ниже собеседники, от частых к редким. Линия — явный
+          ответ.
+          {score.own_shown < score.own_total
+            ? ` Показаны последние ${intRu(score.own_shown)} ${pluralRu(score.own_shown, 'реплика', 'реплики', 'реплик')} из ${intRu(score.own_total)} и сообщения рядом с ними.`
+            : ''}
         </p>
       </header>
 
@@ -409,25 +199,19 @@ export function ParticipantScoreSvg({
           </defs>
 
           {/* Session vertical dividers & dates */}
-          {model.sessionHeads.map((head, idx) => (
+          {model.breaks.map((mark, idx) => (
             <g key={`sess-${idx}`}>
               <line
-                x1={head.x - 8}
-                x2={head.x - 8}
+                x1={mark.x - 4}
+                x2={mark.x - 4}
                 y1={model.T - 6}
                 y2={model.T + model.lanes.length * model.lh}
                 stroke="var(--line)"
                 strokeWidth="1"
               />
-              {model.sessionHeads.length <= 10 || idx % Math.ceil(model.sessionHeads.length / 8) === 0 ? (
-                <text
-                  x={head.x - 3}
-                  y={16}
-                  fontSize="13.5"
-                  fontWeight="600"
-                  fill="var(--ink)"
-                >
-                  {head.label}
+              {mark.label ? (
+                <text x={mark.labelX} y={16} fontSize="13.5" fontWeight="600" fill="var(--ink)">
+                  {mark.label}
                 </text>
               ) : null}
             </g>
@@ -469,22 +253,21 @@ export function ParticipantScoreSvg({
 
           {/* Message dots */}
           {model.plotNodes.map((node) => {
-            const cx = model.xById.get(node.id)
-            if (cx === undefined) return null
-            const cy = model.yOf(node.senderKey)
-            const isOwn = node.senderKey === participantId
-            const status = model.nodeStatus.get(node.id)
-            const isPartnerHot = !isOwn && model.hotPartnerMsgIds.has(node.id)
+            const cx = model.xById.get(node.message_id) ?? 0
+            const cy = model.yOf(model.laneOf(node))
+            const isPartnerHot = !node.own && model.hotPartnerMsgIds.has(node.message_id)
 
-            const isHatched = node.unresolved || status === 'unknown'
-            const isHollow = isOwn && status === 'unanswered'
-            const r = isOwn ? 5.6 : isPartnerHot ? 4 : 3.1
+            const isHatched = node.own
+              ? node.status === 'unknown_author' || node.status === 'too_early'
+              : node.sender_id === null
+            const isHollow = node.status === 'unanswered'
+            const r = node.own ? 5.6 : isPartnerHot ? 4 : 3.1
 
             const fill = isHatched
               ? `url(#${hatchId})`
               : isHollow
                 ? 'var(--hole)'
-                : isOwn
+                : node.own
                   ? 'var(--accent)'
                   : isPartnerHot
                     ? 'var(--ink-3)'
@@ -497,10 +280,10 @@ export function ParticipantScoreSvg({
                 : 'var(--hole)'
 
             const statusLabel = statusLabelOf(node)
-            const isActive = marks.activeId === node.id
+            const isActive = marks.activeId === node.message_id
             return (
               <circle
-                key={node.id}
+                key={node.message_id}
                 cx={cx}
                 cy={cy}
                 r={isActive ? r + 2 : r}
@@ -509,13 +292,13 @@ export function ParticipantScoreSvg({
                 strokeWidth={isActive ? 2.2 : isHollow ? 1.8 : 1}
                 className={onOpenMessage ? 'hx-score-dot interactive' : 'hx-score-dot'}
                 {...marks.markProps(
-                  node.id,
-                  `№ ${node.externalId}, ${node.senderName}, ${formatShortSessionDate(node.sentAt)}. ${statusLabel}. ${node.text.slice(0, 200)}`,
+                  node.message_id,
+                  `№ ${node.external_id}, ${node.sender_name}, ${scoreDate(Date.parse(node.sent_at))}. ${statusLabel}. ${node.excerpt}`,
                 )}
               >
                 <title>
-                  № {node.externalId} · {node.senderName} ({statusLabel})
-                  {node.text ? ` — ${node.text.slice(0, 110)}` : ''}
+                  № {node.external_id} · {node.sender_name} ({statusLabel})
+                  {node.excerpt ? ` — ${node.excerpt.slice(0, 110)}` : ''}
                 </title>
               </circle>
             )
@@ -529,12 +312,12 @@ export function ParticipantScoreSvg({
           activeNode && {
             head: (
               <>
-                <b>{activeNode.senderName}</b> · № {activeNode.externalId} ·{' '}
-                <span>{formatShortSessionDate(activeNode.sentAt)}</span> ·{' '}
+                <b>{activeNode.sender_name}</b> · № {activeNode.external_id} ·{' '}
+                <span>{scoreDate(Date.parse(activeNode.sent_at), true)}</span> ·{' '}
                 <span className="hx-chip">{statusLabelOf(activeNode)}</span>
               </>
             ),
-            text: activeNode.text,
+            text: activeNode.excerpt,
           }
         }
       />
@@ -546,9 +329,14 @@ export function ParticipantScoreSvg({
         <span>
           <i className="hx-mk hx-mk-round hx-mk-hollow" /> Осталась без ответа
         </span>
-        {model.hasUnresolved ? (
+        {model.hasUnknownAuthor ? (
           <span>
-            <i className="hx-mk hx-mk-round hx-mk-hatch" /> Неизвестно: ответил неустановленный автор
+            <i className="hx-mk hx-mk-round hx-mk-hatch" /> Неизвестно: автор не установлен
+          </span>
+        ) : null}
+        {model.hasTooEarly ? (
+          <span>
+            <i className="hx-mk hx-mk-round hx-mk-hatch" /> Ещё рано судить: конец архива
           </span>
         ) : null}
         <span>

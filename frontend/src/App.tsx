@@ -2324,8 +2324,6 @@ function AppWorkspace() {
             basketItems={evidenceBasket}
             onRemoveBasketItems={handleRemoveBasketItems}
             messages={messages}
-            hasWorkspaceMessages={activeOverview.message_count > 0}
-            onOpenMessage={openEvidence}
           />
         ) : activeNav === 'Отношения' ? (
           <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`} list>

@@ -8,7 +8,6 @@ import { removeDeletedCorpusQueries } from '../api/queryOptions'
 import { GroupPortraitPanel } from './GroupPortraitPanel'
 import { MetricTip, TooltipProvider } from './MetricTip'
 import { ObservatoryOverview } from './ObservatoryOverview'
-import { ParticipantScoreSvg } from './ui/ParticipantScoreSvg'
 import { WindowedList } from './ui/WindowedList'
 import * as columnarClient from '../workers/columnarClient'
 import {
@@ -328,73 +327,6 @@ describe('Phase 3 columnar engine, WindowedList hardening, and UI regression fix
     const listbox = screen.getByRole('listbox')
     expect(listbox).toHaveAttribute('data-windowed', 'true')
     expect(screen.getByRole('option', { name: 'Участник 140' })).toBeInTheDocument()
-  })
-
-  it('ParticipantScoreSvg loads conversation-graph on >200-message archives when messages=[] but hasWorkspaceMessages=true', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url.includes('/conversation-graph')) {
-        return new Response(
-          JSON.stringify({
-            run: { snapshot_id: 's1', status: 'completed' },
-            messages: [
-              {
-                id: 'm1',
-                external_id: '1',
-                sender_id: 'p1',
-                sender_name: 'Анна',
-                sent_at: '2025-01-01T10:00:00Z',
-                text: 'Привет?',
-              },
-              {
-                id: 'm2',
-                external_id: '2',
-                sender_id: 'p2',
-                sender_name: 'Борис',
-                sent_at: '2025-01-01T10:05:00Z',
-                text: 'Привет!',
-              },
-            ],
-            explicit_replies: [{ source_message_id: 'm2', target_message_id: 'm1' }],
-            response_relations: [],
-            discourse_relations: [],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        )
-      }
-      return new Response('{}', { status: 404 })
-    })
-    vi.stubGlobal('fetch', fetchMock)
-
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(
-      <QueryClientProvider client={client}>
-        <ParticipantScoreSvg
-          corpusId="c-big"
-          snapshotId="s1"
-          participantId="p1"
-          participantName="Анна"
-          messages={[]}
-          hasWorkspaceMessages
-          topPartners={[
-            {
-              participant_id: 'p2',
-              display_name: 'Борис',
-              pair_key: 'p1:p2',
-              sent_to_partner: 1,
-              received_from_partner: 1,
-            },
-          ]}
-        />
-      </QueryClientProvider>,
-    )
-
-    await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining('/api/corpora/c-big/conversation-graph'),
-        expect.anything(),
-      )
-    })
   })
 
   it('GroupPortraitPanel preserves split-date input focus during pending refetch and resets cleanly', async () => {

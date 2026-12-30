@@ -3875,6 +3875,31 @@ export type ParticipantThreadRow = {
   total_thread_messages: number
 }
 
+export type ParticipantScoreStatus = 'answered' | 'unanswered' | 'unknown_author' | 'too_early'
+
+export type ParticipantScoreMessage = {
+  message_id: string
+  revision_id: string
+  external_id: string
+  sender_id: string | null
+  sender_name: string
+  sent_at: string
+  excerpt: string
+  own: boolean
+  status: ParticipantScoreStatus | null
+}
+
+/** The latest turns of a participant with their context; the totals cover the whole snapshot. */
+export type ParticipantScore = {
+  own_total: number
+  own_shown: number
+  own_answered: number
+  own_unanswered: number
+  own_unknown: number
+  messages: ParticipantScoreMessage[]
+  replies: Array<{ source_id: string; target_id: string }>
+}
+
 export type ParticipantPortraitResponse = {
   corpus_id: string
   snapshot_id: string
@@ -3956,6 +3981,7 @@ export type ParticipantPortraitResponse = {
     unacknowledged_examples: PortraitTurnCard[]
   }
   top_partners: ParticipantPartnerRow[]
+  score: ParticipantScore
   top_threads: ParticipantThreadRow[]
   live_claims: LiveClaimsResponse
 }

@@ -180,8 +180,6 @@ type PeopleInvestigationsViewProps = {
     items: Array<{ snapshotId: string; messageId: string; revisionId: string }>,
   ) => void
   messages?: MessageItem[]
-  hasWorkspaceMessages?: boolean
-  onOpenMessage?: (messageId: string) => void
   corpora?: Corpus[]
   planOpen?: boolean
   suggestedOwnerId?: string
@@ -202,8 +200,6 @@ export function PeopleInvestigationsView({
   basketItems = [],
   onRemoveBasketItems,
   messages,
-  hasWorkspaceMessages = false,
-  onOpenMessage,
   corpora = [],
   planOpen = false,
   suggestedOwnerId,
@@ -412,9 +408,6 @@ export function PeopleInvestigationsView({
             onOpenSourceAnchor={onOpenSourceAnchor}
             onNavigatePlacement={onNavigatePlacement}
             onPinEvidence={onPinEvidence}
-            messages={messages}
-            hasWorkspaceMessages={hasWorkspaceMessages}
-            onOpenMessage={onOpenMessage}
             onMarkAsMe={() => setPlanVisible(true, effectiveSubjectId)}
           >
             <ClaimSection

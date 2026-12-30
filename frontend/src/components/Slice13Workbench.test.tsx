@@ -135,6 +135,15 @@ function makeParticipantPortrait(): ParticipantPortraitResponse {
       incoming_examples: [],
       unacknowledged_examples: [],
     },
+    score: {
+      own_total: 0,
+      own_shown: 0,
+      own_answered: 0,
+      own_unanswered: 0,
+      own_unknown: 0,
+      messages: [],
+      replies: [],
+    },
     top_partners: [],
     top_threads: [],
     live_claims: {

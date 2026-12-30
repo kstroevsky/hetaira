@@ -15,7 +15,6 @@ import {
 import type {
   EvidenceBasketItem,
   InterpretationLens,
-  MessageItem,
   ParticipantIdentityCorrectionResult,
   ParticipantSliceDimension,
   PortraitTurnCard,
@@ -46,9 +45,6 @@ type ParticipantPortraitPanelProps = {
     lens: InterpretationLens | '',
   ) => void
   onPinEvidence?: (item: EvidenceBasketItem) => void
-  messages?: MessageItem[]
-  hasWorkspaceMessages?: boolean
-  onOpenMessage?: (messageId: string) => void
   onMarkAsMe?: () => void
   /** Goes below the portrait and waits for it, so that it is not pushed down later. */
   children?: ReactNode
@@ -77,9 +73,6 @@ export function ParticipantPortraitPanel({
   onOpenSourceAnchor,
   onNavigatePlacement,
   onPinEvidence,
-  messages,
-  hasWorkspaceMessages = false,
-  onOpenMessage,
   onMarkAsMe,
   children,
 }: ParticipantPortraitPanelProps) {
@@ -586,14 +579,18 @@ export function ParticipantPortraitPanel({
       ) : null}
 
       <ParticipantScoreSvg
-        corpusId={corpusId}
-        snapshotId={data.snapshot_id}
         participantId={participantId}
         participantName={name}
-        messages={messages}
-        hasWorkspaceMessages={hasWorkspaceMessages}
+        score={data.score}
         topPartners={data.top_partners}
-        onOpenMessage={onOpenMessage}
+        onOpenMessage={(message) =>
+          onOpenSourceAnchor({
+            corpusId,
+            snapshotId: data.snapshot_id,
+            messageId: message.message_id,
+            revisionId: message.revision_id,
+          })
+        }
       />
 
       <div className="vw-two">

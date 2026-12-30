@@ -16,7 +16,7 @@ import type { QueryClient, QueryKey } from '@tanstack/react-query'
 
 const DB_NAME = 'hetaira-query-cache-v1'
 // Raise this when the server computes cached projections differently; an upgrade empties both stores.
-const DB_VERSION = 2
+const DB_VERSION = 3
 const ENTRIES_STORE = 'entries'
 const EPOCHS_STORE = 'corpus_epochs'
 const CHANNEL_NAME = 'hetaira-cache-sync-v1'
