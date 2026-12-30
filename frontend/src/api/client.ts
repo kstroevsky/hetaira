@@ -717,17 +717,21 @@ export function fetchMicroscope(messageId: string, signal?: AbortSignal): Promis
   return request(`/api/messages/${messageId}/microscope`, signal ? { signal } : undefined)
 }
 
-export function uploadExport(
+export async function uploadExport(
   corpusId: string,
   platform: ImportPlatform,
   file: File,
 ): Promise<ImportResult> {
   const data = new FormData()
   data.append('file', file)
-  return request(`/api/corpora/${encodeURIComponent(corpusId)}/imports/${platform}`, {
-    method: 'POST',
-    body: data,
-  })
+  const response = await fetch(
+    `/api/corpora/${encodeURIComponent(corpusId)}/imports/${platform}`,
+    {
+      method: 'POST',
+      body: data,
+    },
+  )
+  return parseJsonOrConflict(response)
 }
 
 export async function uploadMergedExports(
