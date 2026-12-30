@@ -15,6 +15,7 @@ POLL_TIMEOUT = 50
 UPDATES_PAGE = 100  # Telegram's default limit for one getUpdates answer
 CONFLICT_RETRY_SECONDS = 60
 MAX_BACKOFF_SECONDS = 60
+SEND_BUDGET_SECONDS = 15.0
 
 
 class TelegramError(Exception):
@@ -92,10 +93,13 @@ class TelegramClient:
         self._token = token
         self._sleep = sleep or time.sleep
         self._monotonic = monotonic or time.monotonic
+        self._chat_limited_until: dict[int, float] = {}
+        self._conflict_started: float | None = None
+        self._last_conflict_at: float | None = None
         self._http = httpx.Client(
             base_url=API_BASE,
             follow_redirects=False,
-            timeout=httpx.Timeout(timeout, read=max(timeout, POLL_TIMEOUT + 10)),
+            timeout=httpx.Timeout(timeout),
             transport=transport,
             trust_env=False,
         )
@@ -118,11 +122,15 @@ class TelegramClient:
         retry_if: Callable[[], bool] | None = None,
     ) -> Any:
         body = dict(payload or {})
+        request_timeout: Any = httpx.USE_CLIENT_DEFAULT if timeout is None else timeout
         backoff = 1.0
-        conflict_deadline: float | None = None
+        send_deadline: float | None = None
+        if method == "sendMessage":
+            send_deadline = self._monotonic() + SEND_BUDGET_SECONDS
+            self._refuse_if_chat_limited(body)
         while True:
             try:
-                return self._once(method, body, timeout=timeout)
+                return self._once(method, body, timeout=request_timeout)
             except TelegramStop:
                 raise
             except TelegramUncertain:
@@ -132,51 +140,96 @@ class TelegramClient:
                     raise
                 if error.error_code == 429 or error.status == 429:
                     wait = error.retry_after if error.retry_after is not None else backoff
+                    if method == "sendMessage":
+                        self._remember_chat_limit(body, wait)
+                        raise
                     self._sleep(max(wait, 0.0))
                     if retry_if is not None and not retry_if():
                         raise
                     continue
                 if error.status == 409 or error.error_code == 409:
                     now = self._monotonic()
-                    if conflict_deadline is None:
-                        conflict_deadline = now + CONFLICT_RETRY_SECONDS
-                    if now >= conflict_deadline:
+                    if (
+                        self._conflict_started is None
+                        or (
+                            self._last_conflict_at is not None
+                            and now - self._last_conflict_at > CONFLICT_RETRY_SECONDS
+                        )
+                    ):
+                        self._conflict_started = now
+                    self._last_conflict_at = now
+                    if now - self._conflict_started >= CONFLICT_RETRY_SECONDS:
                         raise TelegramStop(
                             "another copy is running or the old connection is still open",
                             status=409,
                             error_code=409,
                         ) from None
-                    self._sleep(min(backoff, max(conflict_deadline - now, 0.0)))
+                    remaining = CONFLICT_RETRY_SECONDS - (now - self._conflict_started)
+                    self._sleep(min(backoff, max(remaining, 0.0)))
                     if retry_if is not None and not retry_if():
                         raise
                     backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
                     continue
                 if error.retryable or (error.status is not None and error.status >= 500):
-                    self._sleep(backoff)
+                    if method == "sendMessage" and send_deadline is not None:
+                        remaining = send_deadline - self._monotonic()
+                        if remaining <= 0:
+                            raise
+                        self._sleep(min(backoff, remaining))
+                    else:
+                        self._sleep(backoff)
                     if retry_if is not None and not retry_if():
                         raise
                     backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
+                    if (
+                        method == "sendMessage"
+                        and send_deadline is not None
+                        and self._monotonic() >= send_deadline
+                    ):
+                        raise
                     continue
                 raise
 
-    def get_updates(self, offset: int | None) -> list[dict[str, Any]]:
+    def get_updates(
+        self, offset: int | None, *, poll_timeout: int = POLL_TIMEOUT
+    ) -> list[dict[str, Any]]:
         payload: dict[str, Any] = {
-            "timeout": POLL_TIMEOUT,
+            "timeout": poll_timeout,
             "allowed_updates": ALLOWED_UPDATES,
         }
         if offset is not None:
             payload["offset"] = offset
-        result = self.call("getUpdates", payload, timeout=POLL_TIMEOUT + 10)
+        result = self.call("getUpdates", payload, timeout=poll_timeout + 10)
         if not isinstance(result, list):
             raise TelegramError("getUpdates did not return a list")
         return [item for item in result if isinstance(item, dict)]
+
+    def _refuse_if_chat_limited(self, payload: Mapping[str, Any]) -> None:
+        chat_id = payload.get("chat_id")
+        if not isinstance(chat_id, int):
+            return
+        until = self._chat_limited_until.get(chat_id)
+        if until is None:
+            return
+        now = self._monotonic()
+        if now < until:
+            raise TelegramError(
+                "chat is rate limited",
+                error_code=429,
+                retry_after=until - now,
+            )
+
+    def _remember_chat_limit(self, payload: Mapping[str, Any], wait: float) -> None:
+        chat_id = payload.get("chat_id")
+        if isinstance(chat_id, int):
+            self._chat_limited_until[chat_id] = self._monotonic() + max(wait, 0.0)
 
     def _once(
         self,
         method: str,
         payload: Mapping[str, Any],
         *,
-        timeout: float | None,
+        timeout: Any,
     ) -> Any:
         path = f"/bot{self._token}/{method}"
         try:
