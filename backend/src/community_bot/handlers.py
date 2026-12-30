@@ -123,6 +123,15 @@ class DigestJob:
     command_at: datetime | None
     reply_to: int | None
     thread_id: int | None = None
+    update_id: int | None = None
+
+
+@dataclass
+class HeldConfirm:
+    user_id: int
+    text: str
+    kind: str
+    queued_at: datetime
 
 
 @dataclass
@@ -153,9 +162,12 @@ class Bot:
     send_uncertain: bool = False
     owner_commands_pending: bool = False
     _pending_digests: list[DigestJob] = field(default_factory=list)
+    _deferred_updates: list[int] = field(default_factory=list)
+    _held_confirms: list[HeldConfirm] = field(default_factory=list)
     _answered_callbacks: set[str] = field(default_factory=set)
-    _last_private_confirm: dict[int, datetime] = field(default_factory=dict)
+    _last_private_confirm: dict[tuple[int, str], datetime] = field(default_factory=dict)
     _last_hint: dict[int, datetime] = field(default_factory=dict)
+    _last_send_limited: bool = False
 
     def __post_init__(self) -> None:
         self._deletes = self.state.list_pending_deletes()
@@ -189,6 +201,9 @@ class Bot:
     def flush_digests(self) -> None:
         jobs = self._pending_digests
         self._pending_digests = []
+        deferred = self._deferred_updates
+        self._deferred_updates = []
+        finished: set[int] = set()
         for job in jobs:
             try:
                 self._run_digest(job)
@@ -201,6 +216,13 @@ class Bot:
                     result=type(error).__name__,
                     error_code=1,
                 )
+                continue
+            if job.update_id is not None:
+                finished.add(job.update_id)
+        now = self.now()
+        for update_id in deferred:
+            if update_id in finished:
+                self.state.mark_update(update_id, now)
 
     def handle_update(self, update: dict[str, Any], jobs: list[DigestJob]) -> None:
         if self.stopped:
@@ -210,6 +232,7 @@ class Bot:
         if duplicate:
             self._reingest(update)
             return
+        queued_before = len(jobs)
         try:
             if "my_chat_member" in update:
                 self._on_membership(_dict(update.get("my_chat_member")))
@@ -243,7 +266,12 @@ class Bot:
             self._on_group(message, jobs)
         finally:
             if isinstance(update_id, int):
-                self.state.mark_update(update_id, self.now())
+                if len(jobs) > queued_before:
+                    for job in jobs[queued_before:]:
+                        job.update_id = update_id
+                    self._deferred_updates.append(update_id)
+                else:
+                    self.state.mark_update(update_id, self.now())
 
     def _reingest(self, update: dict[str, Any]) -> None:
         if "edited_message" in update:
@@ -276,6 +304,7 @@ class Bot:
                 keep.append((chat_id, message_id, due))
         self._deletes = keep
         self._resend_removal_notices()
+        self._retry_held_confirms()
         desk_tick(self, now=now)
         self._remember_desk_askers()
 
@@ -412,7 +441,14 @@ class Bot:
                 self._send_private(user_id, NOT_MEMBER_RESUME)
                 return
             self.state.set_opted_out(user_id, False, self.now())
-            self._confirm(message, user_id, RESUME_TEXT, private=private, start="privacy")
+            self._confirm(
+                message,
+                user_id,
+                RESUME_TEXT,
+                private=private,
+                start="privacy",
+                kind="resume",
+            )
             return
         if name == "missed":
             self._queue_missed(message, user_id, argument, jobs, private=private)
@@ -436,7 +472,12 @@ class Bot:
     ) -> None:
         if name == "privacy":
             self._confirm(
-                message, user_id, self._privacy_text(), private=private, start="privacy"
+                message,
+                user_id,
+                self._privacy_text(),
+                private=private,
+                start="privacy",
+                kind="privacy",
             )
             return
         if name == "stop":
@@ -447,7 +488,9 @@ class Bot:
             self.state.forget_desk_questions(asked, self.now())
             self.state.unlink_desk_asker(user_id, self.now())
             self.state.drop_desk_user(user_id)
-            self._confirm(message, user_id, STOP_TEXT, private=private, start="stop")
+            self._confirm(
+                message, user_id, STOP_TEXT, private=private, start="stop", kind="stop"
+            )
             return
         if name == "forget_me":
             asked = self._desk_ids_for(user_id)
@@ -458,7 +501,14 @@ class Bot:
             newly_opened = self.state.add_removal_request(user_id, self.now())
             if newly_opened:
                 self._notify_removal(user_id)
-            self._confirm(message, user_id, FORGET_TEXT, private=private, start="forget_me")
+            self._confirm(
+                message,
+                user_id,
+                FORGET_TEXT,
+                private=private,
+                start="forget_me",
+                kind="forget_me",
+            )
 
     def _start(
         self,
@@ -656,6 +706,8 @@ class Bot:
         if not job.private and not self._allow_group_send(now):
             if job.callback_id:
                 self._answer_callback(job.callback_id, LIMIT_NOTICE[:200])
+            elif job.ephemeral_id is not None:
+                self._private_limit_notice(job)
             return
         last_id, previous_id, last_at = self.state.digest_marks(job.user_id)
         repeat = (
@@ -834,6 +886,7 @@ class Bot:
         if reply_to:
             payload["reply_parameters"] = {"message_id": reply_to}
         self.send_uncertain = False
+        self._last_send_limited = False
         try:
             result = self.client.call("sendMessage", payload, retry_if=retry_if)
         except TelegramUncertain:
@@ -841,6 +894,7 @@ class Bot:
             self._log_send_error(None, uncertain=True)
             return None
         except TelegramError as error:
+            self._last_send_limited = error.error_code == 429 or error.status == 429
             self._log_send_error(error)
             return None
         return result if isinstance(result, dict) else None
@@ -853,8 +907,14 @@ class Bot:
             error_code=1 if error is None else (error.error_code or error.status or 1),
         )
 
-    def _send_private(self, user_id: int, text: str) -> None:
-        self._send_html(user_id, text)
+    def _send_private(self, user_id: int, text: str) -> bool:
+        return self._send_html(user_id, text) is not None or self.send_uncertain
+
+    def _send_confirm_private(self, user_id: int | None, text: str, kind: str) -> None:
+        if user_id is None:
+            return
+        if not self._send_private(user_id, text):
+            self._hold_confirm(user_id, text, kind)
 
     def _confirm(
         self,
@@ -864,14 +924,15 @@ class Bot:
         *,
         private: bool,
         start: str,
+        kind: str = "confirm",
     ) -> None:
         now = self.now()
         sent_at = self._message_time(message)
         late = sent_at is not None and now - sent_at > LATE
         ephemeral_id = _ephemeral_id(message)
         if private:
-            if user_id is not None and self._allow_private_confirm(user_id, now):
-                self._send_private(user_id, text)
+            if user_id is not None and self._allow_private_confirm(user_id, now, kind):
+                self._send_confirm_private(user_id, text, kind)
             return
         if ephemeral_id is not None:
             if (
@@ -882,8 +943,7 @@ class Bot:
                 )
             ):
                 return
-            if user_id is not None:
-                self._send_private(user_id, text)
+            self._send_confirm_private(user_id, text, kind)
             return
         if not late and self._allow_group_send(now):
             username = self.bot_username or "bot"
@@ -905,11 +965,9 @@ class Bot:
                     self.config.allowed_chat_id, result["message_id"], due
                 )
                 self._group_sends.append(now)
-            if user_id is not None:
-                self._send_private(user_id, text)
+            self._send_confirm_private(user_id, text, kind)
             return
-        if user_id is not None:
-            self._send_private(user_id, text)
+        self._send_confirm_private(user_id, text, kind)
 
     def _reply_text(self, message: dict[str, Any], text: str, *, private: bool) -> None:
         user_id = self._user_id(message)
@@ -987,6 +1045,7 @@ class Bot:
                 HIDDEN,
                 private=False,
                 start="privacy",
+                kind="hide",
             )
             return
         self._hint(message, user_id, HIDE_FOREIGN, private=False)
@@ -1045,12 +1104,18 @@ class Bot:
                 "Пауза. Ответы остановлены.",
                 private=private,
                 start="privacy",
+                kind="pause",
             )
             return
         if name == "unpause" and owner:
             self.state.set_paused(False)
             self._confirm(
-                message, user_id, "Снова отвечаю.", private=private, start="privacy"
+                message,
+                user_id,
+                "Снова отвечаю.",
+                private=private,
+                start="privacy",
+                kind="unpause",
             )
             return
         if not owner or not private:
@@ -1159,11 +1224,12 @@ class Bot:
             return False
         return len(times) < DIGEST_DAY
 
-    def _allow_private_confirm(self, user_id: int, now: datetime) -> bool:
-        last = self._last_private_confirm.get(user_id)
+    def _allow_private_confirm(self, user_id: int, now: datetime, kind: str) -> bool:
+        key = (user_id, kind)
+        last = self._last_private_confirm.get(key)
         if last is not None and now - last < NOTICE_GAP:
             return False
-        self._last_private_confirm[user_id] = now
+        self._last_private_confirm[key] = now
         return True
 
     def _allow_group_send(self, now: datetime, *, pace: bool = True) -> bool:
@@ -1190,14 +1256,54 @@ class Bot:
         if job.callback_id:
             return
         if job.ephemeral_id is not None:
-            self._send_ephemeral(
+            if self._send_ephemeral(
                 LIMIT_NOTICE,
                 receiver_user_id=job.user_id,
                 ephemeral_message_id=job.ephemeral_id,
-            )
+            ):
+                return
+            self._send_private(job.user_id, LIMIT_NOTICE)
             return
         if self._send_html(job.user_id, LIMIT_NOTICE) is None and not self.send_uncertain:
             self._plain_fallback(job.thread_id)
+
+    def _private_limit_notice(self, job: DigestJob) -> None:
+        now = self.now()
+        last = self._last_notice.get(job.user_id)
+        if last is not None and now - last < NOTICE_GAP:
+            return
+        self._last_notice[job.user_id] = now
+        self._send_private(job.user_id, LIMIT_NOTICE)
+
+    def _hold_confirm(self, user_id: int, text: str, kind: str) -> None:
+        if kind not in {"privacy", "stop", "forget_me"}:
+            return
+        if not self._last_send_limited:
+            return
+        self._held_confirms.append(
+            HeldConfirm(user_id=user_id, text=text, kind=kind, queued_at=self.now())
+        )
+
+    def _confirm_still_true(self, held: HeldConfirm) -> bool:
+        if held.kind == "stop":
+            return self.state.opted_out(held.user_id)
+        if held.kind == "forget_me":
+            return held.user_id in self.state.open_removal_ids()
+        return True
+
+    def _retry_held_confirms(self) -> None:
+        now = self.now()
+        keep: list[HeldConfirm] = []
+        for held in self._held_confirms:
+            if now - held.queued_at > LATE:
+                continue
+            if not self._confirm_still_true(held):
+                continue
+            if self._send_private(held.user_id, held.text):
+                continue
+            if self._last_send_limited:
+                keep.append(held)
+        self._held_confirms = keep
 
     def _is_member(self, user_id: int) -> bool:
         try:

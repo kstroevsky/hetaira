@@ -93,16 +93,29 @@ class TelegramClient:
         self._token = token
         self._sleep = sleep or time.sleep
         self._monotonic = monotonic or time.monotonic
+        self._transport = transport
+        self._timeout = timeout
         self._chat_limited_until: dict[int, float] = {}
         self._conflict_started: float | None = None
         self._last_conflict_at: float | None = None
-        self._http = httpx.Client(
+        self._poll_aborted = False
+        self._http = self._make_http()
+
+    def _make_http(self) -> httpx.Client:
+        return httpx.Client(
             base_url=API_BASE,
             follow_redirects=False,
-            timeout=httpx.Timeout(timeout),
-            transport=transport,
+            timeout=httpx.Timeout(self._timeout),
+            transport=self._transport,
             trust_env=False,
         )
+
+    def abort(self) -> None:
+        """Drop the in-flight long poll so a stop signal can finish quickly."""
+        self._poll_aborted = True
+        old = self._http
+        self._http = self._make_http()
+        old.close()
 
     def close(self) -> None:
         self._http.close()
@@ -193,13 +206,19 @@ class TelegramClient:
     def get_updates(
         self, offset: int | None, *, poll_timeout: int = POLL_TIMEOUT
     ) -> list[dict[str, Any]]:
+        self._poll_aborted = False
         payload: dict[str, Any] = {
             "timeout": poll_timeout,
             "allowed_updates": ALLOWED_UPDATES,
         }
         if offset is not None:
             payload["offset"] = offset
-        result = self.call("getUpdates", payload, timeout=poll_timeout + 10)
+        result = self.call(
+            "getUpdates",
+            payload,
+            timeout=poll_timeout + 10,
+            retry_if=lambda: not self._poll_aborted,
+        )
         if not isinstance(result, list):
             raise TelegramError("getUpdates did not return a list")
         return [item for item in result if isinstance(item, dict)]

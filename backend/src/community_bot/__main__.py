@@ -8,6 +8,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -139,9 +140,44 @@ def acquire_state_lock(path: Any) -> int:
 def install_stop_signals(bot: Bot) -> None:
     def _stop(_signum: int, _frame: object) -> None:
         bot.stopped = True
+        abort = getattr(bot.client, "abort", None)
+        if callable(abort):
+            abort()
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
+
+
+def _poll_updates(
+    bot: Bot, client: TelegramClient, offset: int | None
+) -> list[dict[str, Any]]:
+    box: dict[str, Any] = {}
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            box["updates"] = client.get_updates(offset)
+        except Exception as error:
+            box["error"] = error
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    while not done.wait(0.1):
+        if bot.stopped:
+            abort = getattr(client, "abort", None)
+            if callable(abort):
+                abort()
+            done.wait(3)
+            break
+    worker.join(1)
+    if bot.stopped and "updates" not in box:
+        return []
+    if "error" in box:
+        raise box["error"]
+    updates = box.get("updates")
+    return updates if isinstance(updates, list) else []
 
 
 def register_owner_commands(client: TelegramClient, config: BotConfig | BotSettings) -> None:
@@ -263,10 +299,12 @@ def poll_forever(bot: Bot, client: TelegramClient, state: State, clock: Clock) -
     offset: int | None = None
     while not bot.stopped:
         try:
-            updates = client.get_updates(offset)
+            updates = _poll_updates(bot, client, offset)
         except TelegramStop:
             raise
         except TelegramError as error:
+            if bot.stopped:
+                break
             if error.status == 403 or error.error_code == 403:
                 log.warning("getUpdates refused")
                 bot.stopped = True
