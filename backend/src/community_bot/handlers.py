@@ -747,13 +747,11 @@ class Bot:
             return
         ephemeral_id = _ephemeral_id(message)
         from_id = _dict(message.get("from")).get("id")
-        if (
-            ephemeral_id is not None
-            and isinstance(from_id, int)
-            and self._send_ephemeral(
-                text, receiver_user_id=from_id, ephemeral_message_id=ephemeral_id
-            )
-        ):
+        if ephemeral_id is not None:
+            if isinstance(from_id, int):
+                self._send_ephemeral(
+                    text, receiver_user_id=from_id, ephemeral_message_id=ephemeral_id
+                )
             return
         reply_to = message.get("message_id")
         self._send_html(

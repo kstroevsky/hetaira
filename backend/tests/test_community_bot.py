@@ -2621,3 +2621,16 @@ def test_queued_digest_is_not_sent_after_a_later_stop(tmp_path: Path) -> None:
     assert digest == []
     assert harness.state.opted_out(MEMBER)
     harness.close()
+
+
+def test_anonymous_admin_refused_ephemeral_stays_out_of_the_group(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.fake.refuse_ephemeral = True
+    raw = _anonymous_admin_message(harness._message, harness.clock.now(), "/stop")
+    harness._message += 1
+    _with_command(raw, "/stop")
+    raw["ephemeral_message_id"] = 91
+    raw["message_id"] = 0
+    harness.push({"message": raw})
+    assert _group_plain(harness) == []
+    harness.close()
