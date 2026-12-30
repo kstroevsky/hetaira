@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.importers.service import ImportInterrupted
+from prometheus_observatory.importers.telegram import TelegramParser, telegram_time_basis
 from prometheus_observatory.models import (
     Conversation,
     ConversationSession,
@@ -267,3 +269,123 @@ def test_interrupted_import_resumes_from_durable_checkpoint_without_duplicates(
     assert db_session.scalar(select(func.count()).select_from(Message)) == 2
     assert db_session.scalar(select(func.count()).select_from(MessageRevision)) == 2
     assert db_session.scalar(select(func.count()).select_from(SnapshotMessageRevision)) == 2
+
+
+_MOMENT = datetime(2025, 3, 1, 9, 0, tzinfo=UTC)
+_UNIX = int(_MOMENT.timestamp())
+
+
+def _telegram_file(tmp_path: Path, messages: list[dict], name: str = "export.json") -> Path:
+    path = tmp_path / name
+    path.write_text(
+        json.dumps({"id": "chat-time", "name": "Время", "messages": messages}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _telegram_message(message_id: int = 1, **fields) -> dict:
+    return {
+        "id": message_id,
+        "type": "message",
+        "from": "Анна",
+        "from_id": "user-anna",
+        "text": "Проверка времени",
+        **fields,
+    }
+
+
+@pytest.mark.parametrize("unix_value", [str(_UNIX), _UNIX])
+def test_telegram_json_uses_the_exact_time_when_every_message_has_it(
+    tmp_path: Path, unix_value: str | int
+) -> None:
+    path = _telegram_file(
+        tmp_path, [_telegram_message(date="2025-03-01T12:00:00", date_unixtime=unix_value)]
+    )
+    assert telegram_time_basis(path) == "exact"
+    (message,) = TelegramParser().iter_messages(path)
+    assert message.sent_at == _MOMENT
+    assert message.source_local_timestamp == "2025-03-01T12:00:00"
+    assert message.source_timezone_assumption == "UNIX_UTC"
+    assert message.resolution_confidence == 1.0
+
+
+def test_telegram_json_with_only_one_kind_of_time(tmp_path: Path) -> None:
+    only_unix = _telegram_file(tmp_path, [_telegram_message(date_unixtime=str(_UNIX))], "u.json")
+    assert telegram_time_basis(only_unix) == "exact"
+    (message,) = TelegramParser().iter_messages(only_unix)
+    assert message.sent_at == _MOMENT
+    assert message.source_local_timestamp == str(_UNIX)
+
+    only_date = _telegram_file(tmp_path, [_telegram_message(date="2025-03-01T12:00:00")], "d.json")
+    assert telegram_time_basis(only_date) == "local"
+    (message,) = TelegramParser().iter_messages(only_date)
+    assert message.sent_at == datetime(2025, 3, 1, 12, 0, tzinfo=UTC)
+    assert message.source_timezone_assumption == "UTC_ASSUMED_FROM_TELEGRAM_EXPORT"
+    assert message.resolution_confidence == 0.5
+
+
+@pytest.mark.parametrize(
+    "broken",
+    ["soon", "", "12.5", [], None, "99999999999999999999", 10**20, -(10**20)],
+)
+def test_telegram_json_with_an_unusable_number_is_local(tmp_path: Path, broken: object) -> None:
+    path = _telegram_file(
+        tmp_path, [_telegram_message(date="2025-03-01T12:00:00", date_unixtime=broken)]
+    )
+    assert telegram_time_basis(path) == "local"
+    (message,) = TelegramParser().iter_messages(path)
+    assert message.sent_at == datetime(2025, 3, 1, 12, 0, tzinfo=UTC)
+
+    alone = _telegram_file(tmp_path, [_telegram_message(date_unixtime=broken)], "alone.json")
+    with pytest.raises(ValueError):
+        list(TelegramParser().iter_messages(alone))
+
+
+@pytest.mark.parametrize("value", [12.5, True])
+def test_telegram_json_needs_a_whole_number_for_exact_time(tmp_path: Path, value: object) -> None:
+    path = _telegram_file(
+        tmp_path, [_telegram_message(date="2025-03-01T12:00:00", date_unixtime=value)]
+    )
+    assert telegram_time_basis(path) == "local"
+
+
+def test_telegram_json_accepts_a_negative_number_inside_the_range(tmp_path: Path) -> None:
+    path = _telegram_file(tmp_path, [_telegram_message(date_unixtime="-3600")])
+    assert telegram_time_basis(path) == "exact"
+    (message,) = TelegramParser().iter_messages(path)
+    assert message.sent_at == datetime(1969, 12, 31, 23, 0, tzinfo=UTC)
+
+
+def test_one_telegram_message_without_the_number_makes_the_file_local(tmp_path: Path) -> None:
+    path = _telegram_file(
+        tmp_path,
+        [
+            _telegram_message(1, date="2025-03-01T12:00:00", date_unixtime=str(_UNIX)),
+            _telegram_message(2, date="2025-03-01T12:05:00"),
+        ],
+    )
+    assert telegram_time_basis(path) == "local"
+    messages = list(TelegramParser().iter_messages(path))
+    assert [message.sent_at.hour for message in messages] == [12, 12]
+    assert {message.source_timezone_assumption for message in messages} == {
+        "UTC_ASSUMED_FROM_TELEGRAM_EXPORT"
+    }
+
+
+def test_telegram_edits_follow_the_clock_of_the_file(tmp_path: Path) -> None:
+    edited = _telegram_message(
+        date="2025-03-01T12:00:00",
+        date_unixtime=str(_UNIX),
+        edited="2025-03-01T13:00:00",
+        edited_unixtime=str(_UNIX + 3600),
+    )
+    exact = _telegram_file(tmp_path, [edited], "exact.json")
+    (message,) = TelegramParser().iter_messages(exact)
+    assert message.edited_at == _MOMENT + timedelta(hours=1)
+
+    local = _telegram_file(
+        tmp_path, [edited, _telegram_message(2, date="2025-03-01T12:05:00")], "local.json"
+    )
+    first, _second = TelegramParser().iter_messages(local)
+    assert first.edited_at == datetime(2025, 3, 1, 13, 0, tzinfo=UTC)
