@@ -39,8 +39,9 @@ checked by `backend/tests/test_component_boundaries.py`).
   service fields, add them to `SERVICE_KEYS`.
 - Delivery is at least once. Handled `update_id` values are kept in
   `processed_updates` for 7 days; a repeat only refills the RAM buffer. The id
-  is recorded after handling, so a crash in the middle can still repeat it.
-  Keep new side effects safe to repeat.
+  is recorded after handling. An update that queued a digest is recorded only
+  after that digest was delivered or dropped and its marks are saved, so a
+  crash in the middle can still repeat it. Keep new side effects safe to repeat.
 - Files: `buffer.py`, `state.py`, `telegram_client.py`, `__main__.py`,
   `handlers.py`.
 
@@ -72,8 +73,15 @@ checked by `backend/tests/test_component_boundaries.py`).
   ones included. Today the owner's `/panel` post is outside that count, and
   an ephemeral limit notice skips the one-second gap but not the minute cap.
 - Per-person digest times survive a restart in `digest_sends`. Private
-  confirmations, limit notices and hints are each limited to one a minute per
-  person.
+  confirmations are limited to one a minute per person and command, so
+  `/resume` after `/stop` and `/unpause` after `/pause` are still confirmed.
+  Limit notices and hints are each limited to one a minute per person.
+- When the group minute cap is full, a button press is answered with
+  `answerCallbackQuery` and an ephemeral command gets the private limit
+  notice. Do not post another group message for that miss.
+- A privacy confirmation refused by a chat hold is kept in RAM and sent once
+  after the hold ends, only if that is still within 10 minutes and the action
+  is still true.
 - Never post the digest as a normal group message. Use ephemeral messages:
   `ephemeral_message_parameters.callback_query_id`, or `receiver_user_id`
   with `reply_parameters.ephemeral_message_id`, within 15 seconds. Answer
@@ -93,6 +101,8 @@ checked by `backend/tests/test_component_boundaries.py`).
   that chat back. Send retries stop after about 15 seconds. After an
   uncertain send (`TelegramUncertain`) do not resend it or post the public
   fallback.
+- A stop signal aborts the in-flight long poll so the process exits within a
+  few seconds and still confirms the handled offset.
 - Files: `handlers.py`, `state.py`, `telegram_client.py`, `__main__.py`.
 
 ## 4. Untrusted input
