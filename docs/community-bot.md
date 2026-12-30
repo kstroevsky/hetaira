@@ -8,6 +8,7 @@ The public bot is a separate process. Members of one Telegram group ask it what 
 - Answers `/missed` with original excerpts and links, grouped into the talks that are going on now.
 - Honours `/stop`, `/resume`, `/forget_me`, `/hide` and `/privacy`.
 - Stays silent unless a member asks, or the owner approved the exact message.
+- After G-DESK, may send the owner a private hint when a question stays unanswered. The bot still does not write in the chat.
 
 A deleted Telegram message can stay in a digest until it is hidden or too old, because Telegram does not tell bots about deletions.
 
@@ -26,7 +27,7 @@ Until then the process refuses to run without a recorded G-BOT:
 PYTHONPATH=backend/src python -m community_bot --record-consent G-BOT
 ```
 
-The command asks for a yes and stores the date in the state file. `G-DESK` and `G-PUBLIC` work the same way and are for later phases.
+The command asks for a yes and stores the date in the state file. `G-DESK` must be recorded before the desk can send a private hint. `G-PUBLIC` is for the later public desk part, which is not built.
 
 ## Telegram setup
 
@@ -52,7 +53,7 @@ Prefix `COMMUNITY_BOT_`. Values come from the environment or from `~/.hetaira-co
 | `BUFFER_MAX_MESSAGES` | Upper limit | 5000 |
 | `TIMEZONE` | Name for shown times | `UTC` |
 | `DIGEST_ENABLED` | Digest switch | true |
-| `DESK_ENABLED` | Open-question desk; phase 6 | false |
+| `DESK_ENABLED` | Private open-question hints to the owner | false |
 
 The disk that holds the token and the state file must be encrypted. The bot does not check this; the owner confirms it with G-BOT.
 
@@ -77,7 +78,9 @@ If the bot is added to another chat, it leaves and stores nothing. If the group 
 
 Messages stay in RAM. After a restart the buffer is empty, and the digest says from when it remembers. Texts are not written to disk.
 
-The state file holds numbers only: who pressed `/stop`, digest marks, join times for 14 days, command actions for 90 days, and removal requests. Logs hold kinds, counts, error codes and action row ids. They do not hold message text, names, usernames, user ids or the token.
+The state file holds numbers only: who pressed `/stop`, digest marks, join times for 14 days, command actions for 90 days, removal requests, and desk cases for 180 days. Logs hold kinds, counts, error codes and action row ids. They do not hold message text, names, usernames, user ids or the token.
+
+The desk stays off unless `DESK_ENABLED` is true and G-DESK is recorded. It looks once a minute, waits 60 minutes, holds night questions until 09:00, and opens at most three cases a day. Hints go only to the owner, with buttons to mark the case. The public part (`/helper_on`, posting in the chat) is not built: it waits for a positive desk result, G-PUBLIC, and the third announcement.
 
 ## Commands
 
