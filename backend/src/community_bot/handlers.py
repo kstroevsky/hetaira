@@ -862,13 +862,8 @@ class Bot:
             return
         if not self._anonymous_admin(message):
             return
-        ephemeral_id = _ephemeral_id(message)
-        from_id = _dict(message.get("from")).get("id")
-        if ephemeral_id is not None:
-            if isinstance(from_id, int):
-                self._send_ephemeral(
-                    text, receiver_user_id=from_id, ephemeral_message_id=ephemeral_id
-                )
+        if _ephemeral_id(message) is not None:
+            # The sender is a placeholder account, so there is nobody to address.
             return
         now = self.now()
         if not self._allow_group_send(now):
@@ -1114,12 +1109,17 @@ class Bot:
         if job.private:
             self._send_private(job.user_id, LIMIT_NOTICE)
             return
+        if job.callback_id:
+            return
         if job.ephemeral_id is not None:
             self._send_ephemeral(
                 LIMIT_NOTICE,
                 receiver_user_id=job.user_id,
                 ephemeral_message_id=job.ephemeral_id,
             )
+            return
+        if self._send_html(job.user_id, LIMIT_NOTICE) is None and not self.send_uncertain:
+            self._plain_fallback(job.thread_id)
 
     def _is_member(self, user_id: int) -> bool:
         try:
