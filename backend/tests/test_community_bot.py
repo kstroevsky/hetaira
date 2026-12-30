@@ -1619,15 +1619,13 @@ def test_desk_daily_limit_keeps_newest_three(tmp_path: Path) -> None:
 
 def test_opt_out_after_case_start_hides_the_asker(tmp_path: Path) -> None:
     harness = _desk(tmp_path)
-    harness.say(OWNER, "/pause", command=True, private=True)
     asked = _open_question(harness)
     assert harness.desk_rows()
-    assert harness.owner_hints() == []
+    before = len(harness.owner_hints())
     harness.say(MEMBER, "/stop", command=True)
-    harness.say(OWNER, "/unpause", command=True, private=True)
     harness.clock.advance(61)
     harness.tick()
-    assert harness.owner_hints() == []
+    assert len(harness.owner_hints()) == before
     closed = harness.state.desk_case_by_question(asked["message_id"])
     assert closed is not None
     assert closed["closed_at"] is not None
@@ -2095,5 +2093,28 @@ def test_hidden_reply_still_counts_as_answered(tmp_path: Path) -> None:
     harness.buffer.hide(str(reply["message_id"]))
     harness.clock.advance(61 * 60)
     harness.tick()
+    assert harness.owner_hints() == []
+    harness.close()
+
+
+def test_cases_opened_during_pause_are_not_counted(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    _ready_for_looks(harness)
+    harness.bot.desk_coin = lambda: True
+    harness.state.set_paused(True)
+    harness.say(OTHER, "вчера обсуждали расписание встречи подробно")
+    harness.clock.advance(40 * 60)
+    harness.say(MEMBER, "Подскажите кто знает где ключи от зала?")
+    harness.clock.advance(61 * 60)
+    harness.tick()
+    for _ in range(24 * 60):
+        harness.clock.advance(60)
+        harness.tick()
+    counted = [
+        row
+        for row in harness.desk_rows()
+        if row["arm"] in {"hint", "hold"} and row["answered_within_24h"] is not None
+    ]
+    assert counted == []
     assert harness.owner_hints() == []
     harness.close()

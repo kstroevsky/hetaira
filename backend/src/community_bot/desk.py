@@ -103,8 +103,9 @@ def run(bot: Any, *, now: datetime, coin: Callable[[], bool]) -> None:
     _maybe_finish_calibration(bot, now)
     if not desk_allowed(bot.config, bot.state):
         return
-    _open_cases(bot, now, coin)
-    _send_pending(bot, now)
+    if not bot.state.paused():
+        _open_cases(bot, now, coin)
+        _send_pending(bot, now)
     _maybe_read_result(bot, now)
 
 
