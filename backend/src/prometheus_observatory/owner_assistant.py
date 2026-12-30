@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import unicodedata
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -23,11 +24,22 @@ from .models import (
     now_utc,
 )
 from .owner_report import (
+    WINDOW,
+    Archive,
     OwnerAssistantConflict,
     OwnerAssistantInvalid,
     OwnerAssistantNotFound,
+    OwnerReportService,
+    Replay,
+    community,
     excluded_participants,
+    habit_numbers,
+    invite_candidates,
+    measure_window,
+    new_partner_candidates,
     profile_missing,
+    read_replay,
+    value_of,
 )
 
 GOAL_KINDS = ("known_by_more", "helpful", "admin_path", "welcome_people", "custom")
@@ -41,6 +53,48 @@ SHARED_WORK_LIMIT = 200
 SHARED_WORK_QUESTION = "Какое одно полезное дело для чата вы закончите на этой неделе?"
 SHARED_WORK_PREFIX = "то я сделаю: "
 BOT_ENDINGS = ("bot", "бот")
+STEPS_PER_WEEK = 3
+GOAL_STEPS: dict[str, tuple[str, ...]] = {
+    "known_by_more": ("reply_someone_new", "answer_and_ask", "shared_work"),
+    "helpful": ("answer_and_ask", "welcome_newcomer", "shared_work"),
+    "admin_path": ("shared_work", "welcome_newcomer", "reply_someone_new"),
+    "welcome_people": ("welcome_newcomer", "invite_by_name", "reply_someone_new"),
+    "custom": ("reply_someone_new", "answer_and_ask", "shared_work"),
+}
+STEP_TEXTS: dict[str, tuple[str, str]] = {
+    "reply_someone_new": (
+        "Если увижу сообщение от человека, которому давно не отвечал(а), и мне есть что сказать,",
+        "то отвечу кнопкой «Ответить».",
+    ),
+    "answer_and_ask": (
+        "Если мне ответят или спросят,",
+        "то я отвечу в тот же день и задам один вопрос о том, что человек написал.",
+    ),
+    "welcome_newcomer": (
+        "Если новый человек напишет первое сообщение,",
+        "то я в тот же день отвечу ему по имени и задам простой вопрос.",
+    ),
+    "invite_by_name": (
+        "Если речь зайдёт о том, в чём человек разбирается,",
+        "то я спрошу его мнение по имени.",
+    ),
+    "shared_work": ("Если до конца недели никто не возьмётся,", SHARED_WORK_QUESTION),
+}
+HABIT_REASON = (
+    "Люди, которые отвечали большему числу разных собеседников, "
+    "в следующем месяце получали ответы от большего числа людей"
+)
+HABIT_UNCONFIRMED = "в этом чате связь не подтвердилась"
+ADMIN_TEXT = "Это решение владельца чата. По архиву нельзя посчитать ваши шансы."
+ADMIN_LIST = (
+    "Спросите владельца чата напрямую, какая помощь нужна.",
+    "Берите на себя организационную работу или работу над правилами.",
+    "Участвуйте в разговорах разного рода.",
+    "Объясняйте, что вы меняете и зачем.",
+    "Благодарите людей.",
+    "Не раздувайте конфликты.",
+    "Не ведите предвыборную кампанию.",
+)
 
 
 def _clean(value: str | None, limit: int, field: str) -> str | None:
@@ -69,9 +123,16 @@ def _shared_work_then(text: str | None) -> str:
 
 
 class OwnerAssistantService:
-    def __init__(self, session: Session, *, clock: Callable[[], datetime] = now_utc) -> None:
+    def __init__(
+        self,
+        session: Session,
+        *,
+        clock: Callable[[], datetime] = now_utc,
+        replay_path: Path | None = None,
+    ) -> None:
         self.session = session
         self.clock = clock
+        self.replay_path = replay_path
 
     # Profile
 
@@ -215,6 +276,90 @@ class OwnerAssistantService:
             )
         )
         return self._steps_read(corpus_id, steps)
+
+    def plan_week(
+        self,
+        corpus_id: str,
+        *,
+        goal_id: str,
+        snapshot_id: str | None = None,
+        shared_work_text: str | None = None,
+    ) -> list[dict[str, Any]]:
+        self._corpus(corpus_id)
+        profile = self._profile(corpus_id)
+        if profile is None:
+            raise profile_missing()
+        goal = self._goal(corpus_id, goal_id)
+        if goal.status != "active":
+            raise OwnerAssistantConflict("assistant_goal_closed", "Цель уже закрыта.")
+        work = _clean(shared_work_text, SHARED_WORK_LIMIT, "shared_work_text")
+        today = self.clock()
+        week = week_start(today, profile.timezone)
+        existing = self._week_steps(goal, week)
+        if existing:
+            return self._steps_read(corpus_id, existing)
+        taken = self.session.scalar(
+            select(func.count())
+            .select_from(OwnerStep)
+            .where(
+                OwnerStep.corpus_id == corpus_id,
+                OwnerStep.week_start == week,
+                OwnerStep.state.in_(("proposed", "accepted", "done")),
+            )
+        )
+        free = max(STEPS_PER_WEEK - int(taken or 0), 0)
+        reports = OwnerReportService(self.session, clock=self.clock)
+        _, snapshot, archive = reports.archive(corpus_id, snapshot_id)
+        replay = read_replay(corpus_id, self.replay_path)
+        steps: list[OwnerStep] = []
+        for kind in GOAL_STEPS[goal.kind][:free]:
+            if_text, then_text = STEP_TEXTS[kind]
+            candidates: list[str] = []
+            if kind == "reply_someone_new":
+                candidates = new_partner_candidates(archive, replay, today)
+            elif kind == "invite_by_name":
+                candidates = invite_candidates(self.session, archive, today)
+            elif kind == "shared_work":
+                then_text = _shared_work_then(work)
+            steps.append(
+                OwnerStep(
+                    id=new_id(),
+                    corpus_id=corpus_id,
+                    goal_id=goal.id,
+                    week_start=week,
+                    kind=kind,
+                    snapshot_id=snapshot.id,
+                    if_text=if_text,
+                    then_text=then_text,
+                    reasons=_reasons(kind, goal.kind, archive, replay),
+                    candidates=candidates,
+                    state="proposed",
+                    created_at=today,
+                )
+            )
+        if steps:
+            self.session.add_all(steps)
+            try:
+                self.session.commit()
+            except IntegrityError as error:
+                self.session.rollback()
+                steps = self._week_steps(goal, week)
+                if not steps:
+                    raise OwnerAssistantConflict(
+                        "assistant_plan_conflict", "Данные уже изменились. Обновите страницу."
+                    ) from error
+        return self._steps_read(corpus_id, steps)
+
+    def _week_steps(self, goal: OwnerGoal, week: date) -> list[OwnerStep]:
+        order = {kind: index for index, kind in enumerate(GOAL_STEPS.get(goal.kind, ()))}
+        steps = self.session.scalars(
+            select(OwnerStep).where(
+                OwnerStep.corpus_id == goal.corpus_id,
+                OwnerStep.goal_id == goal.id,
+                OwnerStep.week_start == week,
+            )
+        )
+        return sorted(steps, key=lambda step: (order.get(step.kind, len(order)), step.kind))
 
     def update_step(
         self, corpus_id: str, step_id: str, changes: Mapping[str, Any]
@@ -409,3 +554,87 @@ def _step_read(step: OwnerStep, names: Mapping[str, str]) -> dict[str, Any]:
         "created_at": as_utc(step.created_at),
         "updated_at": as_utc(step.updated_at),
     }
+
+
+def week_start(moment: datetime, timezone: str) -> date:
+    local = (as_utc(moment) or moment).astimezone(_zone(timezone)).date()
+    return local - timedelta(days=local.weekday())
+
+
+def _reason(text: str, kind: str, **numbers: float) -> dict[str, Any]:
+    return {"text": text, "kind": kind, "numbers": numbers}
+
+
+def _reasons(
+    kind: str, goal_kind: str, archive: Archive, replay: Replay | None
+) -> list[dict[str, Any]]:
+    if kind == "reply_someone_new":
+        habit = habit_numbers(replay)
+        if habit is None:
+            reason = _reason(HABIT_REASON, "chat")
+        elif habit[1]:
+            reason = _reason(HABIT_REASON, "chat", **habit[0])
+        else:
+            reason = _reason(f"{HABIT_REASON}, но {HABIT_UNCONFIRMED}", "chat", **habit[0])
+        return [
+            reason,
+            _reason(
+                "Связь слабая и держится около месяца. "
+                "Пишите, только если правда есть что сказать.",
+                "caution",
+            ),
+        ]
+    if kind == "answer_and_ask":
+        reasons = []
+        if archive.now is not None:
+            table = measure_window(archive, archive.now - WINDOW, archive.now)
+            left = value_of(table, archive.scope.me, "replies_i_left_open")
+            cases = left.cases or 0
+            reasons.append(
+                _reason(
+                    f"За последние 28 дней архива вы не ответили в течение суток "
+                    f"на {left.count} из {cases} ответов вам.",
+                    "chat",
+                    replies_i_left_open=left.count,
+                    cases=cases,
+                )
+            )
+        reasons.append(
+            _reason(
+                "Люди теплее относятся к тем, кто задаёт уточняющие вопросы, "
+                "но это проверяли в личных разговорах, а не в чатах.",
+                "caution",
+            )
+        )
+        return reasons
+    if kind == "welcome_newcomer":
+        reasons = []
+        current = community(archive)["current"]
+        if current is not None:
+            answered = current["newcomers_answered"]
+            reasons.append(
+                _reason(
+                    f"За последние 28 дней архива впервые написали {current['newcomers']}. "
+                    f"Ответ в течение суток получили {answered['count']} из {answered['cases']}.",
+                    "chat",
+                    newcomers=current["newcomers"],
+                    answered=answered["count"],
+                    cases=answered["cases"],
+                )
+            )
+        reasons.append(
+            _reason(
+                "Разница между теми, кому ответили, и остальными могла быть случайной.", "caution"
+            )
+        )
+        return reasons
+    if kind == "invite_by_name":
+        return [
+            _reason("Молчание может быть выбором. Одного приглашения достаточно.", "caution"),
+        ]
+    reasons = []
+    if goal_kind == "admin_path":
+        reasons.extend(_reason(item, "study") for item in ADMIN_LIST)
+        reasons.append(_reason(ADMIN_TEXT, "caution"))
+    reasons.append(_reason("Берите только то, что успеете закончить за неделю.", "caution"))
+    return reasons

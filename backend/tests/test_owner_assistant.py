@@ -1,21 +1,27 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from owner_archive import Chat, people, small_chat
+from owner_archive import END, Chat, latest_snapshot, people, small_chat
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from test_owner_report import replay_file
 
 from prometheus_observatory.models import ExcludedPerson, OwnerGoal, OwnerProfile, OwnerStep
 from prometheus_observatory.owner_assistant import (
+    ADMIN_TEXT,
+    GOAL_STEPS,
+    HABIT_UNCONFIRMED,
     SHARED_WORK_QUESTION,
     OwnerAssistantConflict,
     OwnerAssistantInvalid,
     OwnerAssistantNotFound,
     OwnerAssistantService,
+    week_start,
 )
+from prometheus_observatory.owner_report import TREND_NOTE, OwnerReportService
 
 
 @pytest.fixture
@@ -184,3 +190,123 @@ def test_deleting_the_profile_removes_goals_and_steps(chat, db_session: Session)
         assert db_session.scalar(select(model)) is None
     with pytest.raises(OwnerAssistantNotFound):
         service.delete_profile(corpus_id)
+
+
+def _crowd() -> Chat:
+    chat = Chat()
+    for who in range(2, 16):
+        for index in range(who % 4 + 1):
+            chat.say(who, 12 - index, minutes=who)
+    chat.say(1, 0)
+    return chat
+
+
+def _planner(session: Session, tmp_path: Path, chat: Chat, kind: str, **options):
+    corpus_id = chat.store(session, tmp_path)
+    ids = people(session, corpus_id)
+    service = OwnerAssistantService(session, clock=lambda: END, **options)
+    service.save_profile(corpus_id, participant_id=ids[1])
+    goal = service.create_goal(corpus_id, kind=kind, text="Своя цель")
+    return service, corpus_id, ids, goal
+
+
+@pytest.mark.parametrize("kind", sorted(GOAL_STEPS))
+def test_each_goal_plans_its_steps(db_session: Session, tmp_path: Path, kind: str) -> None:
+    service, corpus_id, _, goal = _planner(db_session, tmp_path, _crowd(), kind)
+    steps = service.plan_week(corpus_id, goal_id=goal["id"])
+    assert [step["kind"] for step in steps] == list(GOAL_STEPS[kind])
+    for step in steps:
+        assert step["if_text"].startswith("Если")
+        assert step["week_start"] == date(2026, 3, 30)
+        assert step["snapshot_id"] == latest_snapshot(db_session, corpus_id)
+        assert any(reason["kind"] == "caution" for reason in step["reasons"])
+        assert all(set(reason) == {"text", "kind", "numbers"} for reason in step["reasons"])
+        texts = [reason["text"] for reason in step["reasons"]]
+        assert (ADMIN_TEXT in texts) == (kind == "admin_path" and step["kind"] == "shared_work")
+        if step["kind"] in ("reply_someone_new", "welcome_newcomer"):
+            assert step["candidates"] == []
+    again = service.plan_week(corpus_id, goal_id=goal["id"])
+    assert [step["id"] for step in again] == [step["id"] for step in steps]
+
+
+def test_planning_is_stable_and_capped(db_session: Session, tmp_path: Path) -> None:
+    chat = small_chat()
+    service, corpus_id, ids, goal = _planner(db_session, tmp_path, chat, "helpful")
+    steps = service.plan_week(corpus_id, goal_id=goal["id"], shared_work_text="сводка")
+    assert steps[2]["shared_work_text"] == "сводка"
+    chat.say(2, 0, minutes=5)
+    chat.store(db_session, tmp_path, corpus_id)
+    again = service.plan_week(corpus_id, goal_id=goal["id"])
+    assert [step["id"] for step in again] == [step["id"] for step in steps]
+    assert again[0]["snapshot_id"] == steps[0]["snapshot_id"]
+
+    service.update_step(corpus_id, steps[0]["id"], {"state": "accepted"})
+    service.update_step(corpus_id, steps[1]["id"], {"state": "accepted"})
+    service.close_goal(corpus_id, goal["id"])
+    with pytest.raises(OwnerAssistantConflict):
+        service.plan_week(corpus_id, goal_id=goal["id"])
+    second = service.create_goal(corpus_id, kind="admin_path")
+    planned = service.plan_week(corpus_id, goal_id=second["id"])
+    assert [step["kind"] for step in planned] == ["shared_work"]
+
+    service.save_profile(corpus_id, participant_id=ids[1], timezone="Pacific/Kiritimati")
+    assert {step["week_start"] for step in service.list_steps(corpus_id)} == {date(2026, 3, 30)}
+    sunday = datetime(2026, 3, 29, 20, 0, tzinfo=UTC)
+    assert week_start(sunday, "UTC") == date(2026, 3, 23)
+    assert week_start(sunday, "Asia/Tokyo") == date(2026, 3, 30)
+
+
+def test_planning_needs_a_profile_and_own_snapshot(db_session: Session, tmp_path: Path) -> None:
+    corpus_id = small_chat().store(db_session, tmp_path)
+    service = OwnerAssistantService(db_session, clock=lambda: END)
+    with pytest.raises(OwnerAssistantConflict) as caught:
+        service.plan_week(corpus_id, goal_id="none")
+    assert caught.value.code == "assistant_profile_missing"
+    service.save_profile(corpus_id, participant_id=people(db_session, corpus_id)[1])
+    goal = service.create_goal(corpus_id, kind="helpful")
+    other = small_chat(901).store(db_session, tmp_path)
+    with pytest.raises(OwnerAssistantNotFound):
+        service.plan_week(
+            corpus_id, goal_id=goal["id"], snapshot_id=latest_snapshot(db_session, other)
+        )
+
+
+def test_new_partner_names_follow_the_replay(db_session: Session, tmp_path: Path) -> None:
+    service, corpus_id, ids, goal = _planner(db_session, tmp_path, _crowd(), "known_by_more")
+    service.replay_path = replay_file(tmp_path, corpus_id)
+    step = service.plan_week(corpus_id, goal_id=goal["id"])[0]
+    assert len(step["candidates"]) == 3
+    assert ids[1] not in {item["participant_id"] for item in step["candidates"]}
+    assert step["reasons"][0]["numbers"]["effect"] == 0.5
+
+    service.replay_path = replay_file(
+        tmp_path,
+        corpus_id,
+        new_partner={"value": {}, "range": [0.0, 0.2], "cases": 10, "passed": False},
+        habit={"value": {"effect": 0.1}, "range": [-0.1, 0.3], "cases": 10, "passed": False},
+    )
+    service.clock = lambda: END + timedelta(days=7)
+    step = service.plan_week(corpus_id, goal_id=goal["id"])[0]
+    assert step["candidates"] == []
+    assert HABIT_UNCONFIRMED in step["reasons"][0]["text"]
+
+    service.replay_path = replay_file(tmp_path, corpus_id)
+    service.clock = lambda: END + timedelta(days=35)
+    assert service.plan_week(corpus_id, goal_id=goal["id"])[0]["candidates"] == []
+
+
+def test_invited_people_rest_for_sixty_days(db_session: Session, tmp_path: Path) -> None:
+    chat = _crowd()
+    service, corpus_id, _, goal = _planner(db_session, tmp_path, chat, "welcome_people")
+    step = service.plan_week(corpus_id, goal_id=goal["id"])[1]
+    offered = [item["participant_id"] for item in step["candidates"]]
+    assert len(offered) == 3
+    service.update_step(corpus_id, step["id"], {"chosen_participant_id": offered[0]})
+    service.clock = lambda: END + timedelta(days=7)
+    later = service.plan_week(corpus_id, goal_id=goal["id"])[1]
+    assert offered[0] not in {item["participant_id"] for item in later["candidates"]}
+    assert len(later["candidates"]) == 3
+
+    trend = OwnerReportService(db_session, clock=lambda: END).report(corpus_id)["trend"]
+    assert len(trend["weeks"]) == 8 and trend["note"] == TREND_NOTE
+    assert trend["weeks"][-1]["end"] == END.isoformat()

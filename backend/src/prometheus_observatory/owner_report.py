@@ -16,7 +16,15 @@ import numpy as np
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session, aliased
 
-from chat_rules import ChatMessage, group_talks, is_question, message_kinds, order_key
+from chat_rules import (
+    ChatMessage,
+    Talk,
+    group_talks,
+    is_question,
+    message_kinds,
+    order_key,
+    rank_new_partners,
+)
 
 from .config import get_settings
 from .excluded_people import as_utc, list_excluded_ids
@@ -29,6 +37,7 @@ from .models import (
     Message,
     MessageRevision,
     OwnerProfile,
+    OwnerStep,
     Participant,
     ParticipantIdentity,
     ResponseRelation,
@@ -339,6 +348,7 @@ class Archive:
     by_id: dict[str, ChatMessage] = field(default_factory=dict)
     replies: dict[str, list[ChatMessage]] = field(default_factory=dict)
     times: list[datetime] = field(default_factory=list)
+    talks: list[Talk] = field(default_factory=list)
 
     def window(self, start: datetime, end: datetime) -> list[ChatMessage]:
         return self.messages[bisect_right(self.times, start) : bisect_right(self.times, end)]
@@ -420,6 +430,7 @@ def load_archive(session: Session, scope: OwnerScope, snapshot_id: str) -> Archi
     for row in older:
         archive.by_id[row.chat_id] = chat(row)
     archive.times = [message.at for message in archive.messages]
+    archive.talks = group_talks(archive.messages)
     replies: dict[str, list[ChatMessage]] = defaultdict(list)
     for message in archive.messages:
         if message.reply_to:
@@ -555,7 +566,7 @@ def measure_window(
                 if not answered:
                     other["replies_i_left_open"] += 1
 
-    for talk in group_talks(archive.messages):
+    for talk in archive.talks:
         if start < talk.first_at <= end:
             starter = archive.by_id[talk.id].sender
             if starter is not None and len(talk.people - {starter}) >= 2:
@@ -934,6 +945,95 @@ def _cache_spec(
     )
 
 
+# Steps
+
+
+RECENT = timedelta(days=14)
+INVITE_PAUSE = timedelta(days=60)
+CANDIDATES = 3
+TREND_WEEKS = 8
+TREND_KEYS = ("people_who_replied_to_me", "people_i_replied_to", "questions_answered_first")
+TREND_NOTE = (
+    "Такие числа часто заметно меняются и сами по себе. По ним нельзя сказать, что шаг сработал."
+)
+
+
+def weekly_trend(archive: Archive) -> dict[str, Any]:
+    weeks: list[dict[str, Any]] = []
+    if archive.now is not None:
+        for index in reversed(range(TREND_WEEKS)):
+            end = archive.now - timedelta(days=7 * index)
+            start = end - timedelta(days=7)
+            table = measure_window(archive, start, end)
+            weeks.append(
+                {
+                    "start": start.isoformat(),
+                    "end": end.isoformat(),
+                    **{key: value_of(table, archive.scope.me, key).count for key in TREND_KEYS},
+                }
+            )
+    return {"weeks": weeks, "note": TREND_NOTE}
+
+
+def new_partner_candidates(archive: Archive, replay: Replay | None, today: datetime) -> list[str]:
+    if archive.now is None or replay is None or not replay.passed("new_partner"):
+        return []
+    if today - archive.now > TOO_OLD_FOR_NAMES:
+        return []
+    return rank_new_partners(
+        archive.by_id.values(),
+        me=frozenset({archive.scope.me}),
+        ignored=archive.scope.ignored | archive.scope.excluded,
+        now=archive.now,
+        limit=CANDIDATES,
+    )
+
+
+def invite_candidates(session: Session, archive: Archive, today: datetime) -> list[str]:
+    if archive.now is None or today - archive.now > TOO_OLD_FOR_NAMES:
+        return []
+    window = archive.window(archive.now - WINDOW, archive.now)
+    core = set(top_people(Counter(m.sender for m in window if m.sender)))
+    paused: set[str] = set()
+    for chosen, created in session.execute(
+        select(OwnerStep.chosen_participant_id, OwnerStep.created_at).where(
+            OwnerStep.corpus_id == archive.scope.corpus_id,
+            OwnerStep.kind == "invite_by_name",
+            OwnerStep.chosen_participant_id.is_not(None),
+        )
+    ):
+        moment = as_utc(created)
+        if chosen and moment is not None and today - moment < INVITE_PAUSE:
+            paused.add(chosen)
+    found: list[str] = []
+    for message in reversed(archive.window(archive.now - RECENT, archive.now)):
+        person = message.sender
+        if person is None or person == archive.scope.me or person in core or person in paused:
+            continue
+        if person not in found:
+            found.append(person)
+            if len(found) == CANDIDATES:
+                break
+    return found
+
+
+def habit_numbers(replay: Replay | None) -> tuple[dict[str, float], bool] | None:
+    """The ``habit`` numbers and whether the link was confirmed."""
+    if replay is None:
+        return None
+    entry = replay.check("habit")
+    value = entry.get("value")
+    effect = _number(value.get("effect")) if isinstance(value, dict) else _number(value)
+    span = _range(entry.get("range"))
+    if effect is None or span is None:
+        return None
+    numbers = {"effect": effect, "low": span[0], "high": span[1]}
+    cases = _number(entry.get("cases"))
+    if cases is not None:
+        numbers["cases"] = cases
+    return numbers, entry.get("passed") is True and not span[0] <= 0 <= span[1]
+
+
 # Report
 
 
@@ -1015,5 +1115,6 @@ class OwnerReportService:
             "position": position(archive),
             "pattern": _pattern_block(pattern, replay),
             "community": community(archive),
+            "trend": weekly_trend(archive),
             "notes": [ATTENTION_NOTE, QUESTION_NOTE],
         }
