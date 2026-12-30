@@ -12,16 +12,22 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .excluded_people import as_utc, list_excluded_ids
+from .excluded_people import as_utc
 from .models import (
     Corpus,
     OwnerGoal,
     OwnerProfile,
     OwnerStep,
     Participant,
-    ParticipantIdentity,
     new_id,
     now_utc,
+)
+from .owner_report import (
+    OwnerAssistantConflict,
+    OwnerAssistantInvalid,
+    OwnerAssistantNotFound,
+    excluded_participants,
+    profile_missing,
 )
 
 GOAL_KINDS = ("known_by_more", "helpful", "admin_path", "welcome_people", "custom")
@@ -35,46 +41,6 @@ SHARED_WORK_LIMIT = 200
 SHARED_WORK_QUESTION = "Какое одно полезное дело для чата вы закончите на этой неделе?"
 SHARED_WORK_PREFIX = "то я сделаю: "
 BOT_ENDINGS = ("bot", "бот")
-
-
-class _OwnerAssistantError(Exception):
-    def __init__(self, code: str, message: str | None = None, **extra: Any) -> None:
-        super().__init__(message or code)
-        self.code = code
-        self.message = message or code
-        self.extra = extra
-
-
-class OwnerAssistantNotFound(_OwnerAssistantError, LookupError):
-    pass
-
-
-class OwnerAssistantConflict(_OwnerAssistantError, RuntimeError):
-    pass
-
-
-class OwnerAssistantInvalid(_OwnerAssistantError, ValueError):
-    pass
-
-
-def profile_missing() -> OwnerAssistantConflict:
-    return OwnerAssistantConflict(
-        "assistant_profile_missing", "Сначала отметьте, кто вы в этом чате."
-    )
-
-
-def excluded_participants(session: Session, corpus_id: str) -> frozenset[str]:
-    excluded = list_excluded_ids(session)
-    if not excluded:
-        return frozenset()
-    return frozenset(
-        session.scalars(
-            select(ParticipantIdentity.participant_id).where(
-                ParticipantIdentity.corpus_id == corpus_id,
-                ParticipantIdentity.external_id.in_(sorted(excluded)),
-            )
-        )
-    )
 
 
 def _clean(value: str | None, limit: int, field: str) -> str | None:
