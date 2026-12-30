@@ -413,6 +413,27 @@ class State:
             )
         self._db.commit()
 
+    def forget_desk_questions(self, message_ids: list[int], now: datetime) -> None:
+        self.close_desk_questions(message_ids, now)
+        for message_id in message_ids:
+            self._db.execute(
+                """
+                UPDATE desk_cases
+                SET question_message_id = NULL, suggested_user_ids = ''
+                WHERE question_message_id = ?
+                """,
+                (message_id,),
+            )
+            self._db.execute(
+                "DELETE FROM actions WHERE message_id = ?",
+                (message_id,),
+            )
+            self._db.execute(
+                "DELETE FROM desk_replies WHERE question_message_id = ?",
+                (message_id,),
+            )
+        self._db.commit()
+
     def desk_case_by_question(self, question_message_id: int) -> sqlite3.Row | None:
         return self._db.execute(
             "SELECT * FROM desk_cases WHERE question_message_id = ?",
@@ -510,18 +531,6 @@ class State:
             (question_message_id,),
         ).fetchone()
         return None if row is None else _parse(row["replied_at"])
-
-    def desk_cases_on_day(self, start: datetime, end: datetime) -> list[sqlite3.Row]:
-        return list(
-            self._db.execute(
-                """
-                SELECT * FROM desk_cases
-                WHERE asked_at >= ? AND asked_at < ? AND arm != 'skipped'
-                ORDER BY asked_at DESC, question_message_id DESC
-                """,
-                (_iso(start), _iso(end)),
-            ).fetchall()
-        )
 
     def _drop_desk_user(self, user_id: int) -> None:
         rows = self._db.execute("SELECT id, suggested_user_ids FROM desk_cases").fetchall()

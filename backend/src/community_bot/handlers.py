@@ -331,7 +331,7 @@ class Bot:
                 if message.sender == str(user_id) and message.id.isdigit()
             ]
             self.buffer.drop_sender(str(user_id))
-            self.state.close_desk_questions(asked, self.now())
+            self.state.forget_desk_questions(asked, self.now())
             self.state.forget_person(user_id, self.now())
             self.state.add_removal_request(user_id, self.now())
             self._tell_owner(

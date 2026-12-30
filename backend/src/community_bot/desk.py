@@ -297,6 +297,7 @@ def _open_cases(bot: Any, now: datetime, coin: Callable[[], bool]) -> None:
             arm=arm,
             suggested_user_ids=",".join(helpers),
         )
+        _note_opened(bot.state, now, bot.config.timezone)
         remaining -= 1
 
 
@@ -484,7 +485,7 @@ def _eligible(
     for message in messages:
         if message.sender != question.sender or message.id == question.id:
             continue
-        if question.at < message.at <= window_end:
+        if question.at <= message.at <= window_end:
             return False
     return True
 
@@ -502,14 +503,23 @@ def _replies(messages: list[ChatMessage]) -> dict[str, list[ChatMessage]]:
     return found
 
 
+def _day_key(now: datetime, timezone: str) -> str:
+    return now.astimezone(ZoneInfo(timezone)).date().isoformat()
+
+
 def _opened_today(state: State, now: datetime, timezone: str) -> int:
-    zone = ZoneInfo(timezone)
-    local = now.astimezone(zone)
-    day_start = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    # Questions asked in the hour before the night are ready only the next morning.
-    window_start = (day_start - timedelta(hours=24 - NIGHT_START) - WAIT).astimezone(UTC)
-    window_end = (day_start + timedelta(days=1)).astimezone(UTC)
-    return len(state.desk_cases_on_day(window_start, window_end))
+    day = _day_key(now, timezone)
+    if state.get_setting("desk_open_day") != day:
+        return 0
+    raw = state.get_setting("desk_open_count") or "0"
+    return int(raw) if raw.isdigit() else 0
+
+
+def _note_opened(state: State, now: datetime, timezone: str) -> None:
+    day = _day_key(now, timezone)
+    count = _opened_today(state, now, timezone) + 1
+    state.set_setting("desk_open_day", day)
+    state.set_setting("desk_open_count", str(count))
 
 
 def _in_calibration(state: State, now: datetime) -> bool:

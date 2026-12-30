@@ -2197,3 +2197,60 @@ def test_hint_retry_does_not_deliver_after_night(tmp_path: Path) -> None:
     harness.tick()
     assert attempts == ["21:59"]
     harness.close()
+
+
+def test_group_id_is_rejected_as_owner_user_id(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="OWNER_USER_ID"):
+        BotSettings(
+            token=TOKEN,
+            allowed_chat_id=CHAT,
+            owner_user_id=CHAT,
+            state_path=tmp_path / "state.db",
+            history_visible=True,
+            desk_enabled=True,
+        )
+
+
+def test_same_second_follow_up_does_not_open_a_desk_case(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    harness.say(MEMBER, "Подскажите кто знает где ключи от зала?")
+    harness.say(MEMBER, "уже нашёл сам спасибо")
+    harness.clock.advance(61 * 60)
+    harness.tick()
+    assert harness.owner_hints() == []
+    harness.close()
+
+
+def test_daily_cap_holds_after_a_long_sleep(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    harness.say(OTHER, "вчера обсуждали расписание встречи подробно")
+    harness.clock.advance(40 * 60)
+    for asker in (11, 12, 13):
+        harness.say(asker, "Подскажите кто знает где ключи от зала?")
+        harness.clock.advance(60)
+    harness.clock._now = datetime(2026, 1, 6, 9, tzinfo=UTC)
+    harness.tick()
+    for asker in (14, 15, 16):
+        harness.say(asker, "Подскажите кто знает код от калитки сегодня?")
+        harness.clock.advance(60)
+    harness.clock.advance(61 * 60)
+    harness.tick()
+    assert len(harness.owner_hints()) <= 3
+    harness.close()
+
+
+def test_forget_me_clears_the_question_message_id(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    asked = _open_question(harness)
+    harness.say(MEMBER, "/forget_me", command=True, private=True)
+    row = harness.state.desk_case_by_question(asked["message_id"])
+    assert row is None
+    leftover = [
+        item
+        for item in harness.state._db.execute("SELECT message_id FROM actions")
+        if item["message_id"] == asked["message_id"]
+    ]
+    assert leftover == []
+    for case in harness.desk_rows():
+        assert case["question_message_id"] != asked["message_id"]
+    harness.close()

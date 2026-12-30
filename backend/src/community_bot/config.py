@@ -57,6 +57,13 @@ class BotSettings(BaseSettings):
     digest_enabled: bool = True
     desk_enabled: bool = False
 
+    @field_validator("owner_user_id")
+    @classmethod
+    def _owner_is_a_person(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("OWNER_USER_ID must be a person, not a group")
+        return value
+
     @field_validator("timezone")
     @classmethod
     def _timezone_exists(cls, value: str) -> str:
