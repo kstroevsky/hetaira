@@ -99,6 +99,31 @@ function mondayOf(isoDate: string): string {
   return isoDate.slice(0, 10)
 }
 
+function mondayInTimeZone(timeZone: string, now = new Date()): string {
+  let zone = timeZone
+  try {
+    Intl.DateTimeFormat('en-US', { timeZone: zone }).format(now)
+  } catch {
+    zone = 'UTC'
+  }
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: zone,
+    weekday: 'short',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now)
+  const lookup = Object.fromEntries(parts.map((part) => [part.type, part.value]))
+  const weekday = lookup.weekday ?? 'Mon'
+  const year = Number(lookup.year)
+  const month = Number(lookup.month)
+  const day = Number(lookup.day)
+  const dow = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }[weekday] ?? 1
+  const utcMidnight = Date.UTC(year, month - 1, day)
+  const mondayOffset = dow === 0 ? 6 : dow - 1
+  return new Date(utcMidnight - mondayOffset * 86_400_000).toISOString().slice(0, 10)
+}
+
 export function OwnerPlanPanel({
   corpusId,
   snapshotId,
@@ -252,11 +277,9 @@ export function OwnerPlanPanel({
   const activeGoal = goals.find((item) => item.status === 'active') ?? null
   const steps = stepsQuery.data ?? []
   const report = reportQuery.data
-  const latestWeek = steps[0]?.week_start
-  const weekSteps = latestWeek
-    ? steps.filter((step) => mondayOf(step.week_start) === mondayOf(latestWeek))
-    : []
-  const earlierSteps = steps.filter((step) => !weekSteps.some((current) => current.id === step.id))
+  const currentWeek = mondayInTimeZone(profile.timezone)
+  const weekSteps = steps.filter((step) => mondayOf(step.week_start) === currentWeek)
+  const earlierSteps = steps.filter((step) => mondayOf(step.week_start) !== currentWeek)
 
   return (
     <section className="op-panel" aria-label="Мой план">

@@ -1,13 +1,18 @@
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Corpus, OwnerGoalRead, OwnerReportRead, OwnerStepRead } from '../api/types'
 import { OwnerPlanPanel } from './OwnerPlanPanel'
 
+beforeEach(() => {
+  vi.setSystemTime(new Date('2026-01-21T12:00:00Z'))
+})
+
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -464,6 +469,32 @@ describe('OwnerPlanPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Поставить цель' }))
     expect(await screen.findByText('Шагов на этой неделе ещё нет.')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Составить шаги' })).toBeVisible()
+  })
+
+  it('offers to plan this week when only earlier steps exist', async () => {
+    const previous = step({
+      id: 'st-old',
+      week_start: '2026-01-12',
+      state: 'done',
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/assistant/profile')) return json(profile)
+        if (url.includes('/participants')) return json(people)
+        if (url.includes('/assistant/report')) return json(report())
+        if (url.includes('/assistant/goals')) return json([goal])
+        if (url.includes('/assistant/steps')) return json([previous])
+        return json({})
+      }),
+    )
+    renderPanel()
+    expect(await screen.findByText('Шагов на этой неделе ещё нет.')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Составить шаги' })).toBeVisible()
+    expect(screen.getByText(/Прежние шаги|Прежних шагов/)).toBeVisible()
+    expect(screen.getByText(/Если увижу сообщение от человека/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Принять' })).toBeNull()
   })
 
   it('ignores a late response after the corpus changes', async () => {
