@@ -308,6 +308,24 @@ def _median_person(
     }
 
 
+# The score plots the latest turns only; its totals cover the whole snapshot. These limits keep
+# the chart at about a hundred marks, the most that stay readable on one line.
+SCORE_OWN_LIMIT = 16
+SCORE_REPLIES_PER_TURN = 3
+
+_SCORE_STATUS = {
+    "confirmed": "answered",
+    "negative": "unanswered",
+}
+
+
+def _score_status(outcome: tuple[str, str | None]) -> str:
+    state, reason = outcome
+    if state in _SCORE_STATUS:
+        return _SCORE_STATUS[state]
+    return "too_early" if reason == "right_censored_end_of_archive" else "unknown_author"
+
+
 class PortraitService:
     """Deterministic P1.1 Group Portrait & P1.2 Bidirectional Participant Portrait service."""
 
@@ -1153,6 +1171,75 @@ class PortraitService:
                     )
                 )
         return result
+
+    def _build_participant_score(
+        self, ctx: dict[str, Any], person_ids: list[str]
+    ) -> dict[str, Any]:
+        """The participant's latest turns, their reply links and the messages around them.
+
+        Statuses come from the whole snapshot, so a turn is never drawn as unanswered only
+        because its reply was not loaded.
+        """
+        msg_map = ctx["msg_map"]
+        ordered_ids = ctx["ordered_ids"]
+        outcomes = ctx["reply_outcome_by_msg"]
+        statuses = {
+            mid: _score_status(outcomes.get(mid, ("negative", None))) for mid in person_ids
+        }
+
+        own = person_ids[-SCORE_OWN_LIMIT:]
+        own_set = set(own)
+        position = {mid: index for index, mid in enumerate(ordered_ids)}
+        links: list[tuple[str, str]] = []  # (reply, the message it answers)
+        replies_taken: dict[str, int] = defaultdict(int)
+        for source_id, target_id in sorted(
+            ctx["edges"], key=lambda edge: position.get(edge[0], 0)
+        ):
+            if target_id in own_set and replies_taken[target_id] < SCORE_REPLIES_PER_TURN:
+                replies_taken[target_id] += 1
+                links.append((source_id, target_id))
+            elif source_id in own_set:
+                links.append((source_id, target_id))
+
+        included = set(own_set)
+        for source_id, target_id in links:
+            included.update((source_id, target_id))
+        for mid in own:
+            index = position[mid]
+            included.update(ordered_ids[max(index - 1, 0) : index + 2])
+        shown = sorted(included, key=position.__getitem__)
+
+        texts = self._load_revision_texts({msg_map[mid][1].id for mid in shown})
+        messages = []
+        for mid in shown:
+            msg, rev, part = msg_map[mid]
+            messages.append(
+                {
+                    "message_id": mid,
+                    "revision_id": rev.id,
+                    "external_id": msg.external_id,
+                    "sender_id": part.id if part is not None else None,
+                    "sender_name": _light_sender_name(msg, part),
+                    "sent_at": _format_dt(msg.sent_at),
+                    "excerpt": texts.get(rev.id, "")[:200],
+                    "own": mid in statuses,
+                    "status": statuses.get(mid),
+                }
+            )
+
+        counts = Counter(statuses.values())
+        return {
+            "own_total": len(person_ids),
+            "own_shown": sum(1 for message in messages if message["own"]),
+            "own_answered": counts["answered"],
+            "own_unanswered": counts["unanswered"],
+            "own_unknown": counts["unknown_author"] + counts["too_early"],
+            "messages": messages,
+            "replies": [
+                {"source_id": source_id, "target_id": target_id}
+                for source_id, target_id in links
+            ],
+        }
 
     def _build_reply_activity(self, ctx: dict[str, Any]) -> dict[str, Any]:
         """Reply outcomes per stored calendar day for the whole snapshot.
@@ -2438,8 +2525,8 @@ class PortraitService:
             censor_hours,
             bool(include_linked_accounts),
         )
-        etag = build_weak_etag("participant-portrait-v3", *etag_parts)
-        cache_key = ("participant-portrait-v3", db_cache_identity(self.session), etag_parts)
+        etag = build_weak_etag("participant-portrait-v4", *etag_parts)
+        cache_key = ("participant-portrait-v4", db_cache_identity(self.session), etag_parts)
         return CachedJsonSpec(
             cache_key=cache_key,
             etag=etag,
@@ -2463,7 +2550,7 @@ class PortraitService:
             l2_session=self.session,
             l2_corpus_id=corpus_id,
             l2_snapshot_id=snapshot.id,
-            l2_namespace="participant-portrait-v3",
+            l2_namespace="participant-portrait-v4",
             l2_key_parts=etag_parts,
         )
 
@@ -2998,6 +3085,7 @@ class PortraitService:
                 "unacknowledged_examples": unacknowledged_examples,
             },
             "top_partners": partners_list[:8],
+            "score": self._build_participant_score(ctx, person_ids),
             "top_threads": available_threads[:8],
             "live_claims": live_claims,
         }

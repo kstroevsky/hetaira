@@ -2783,3 +2783,66 @@ def test_newcomers_without_a_reply_are_limited_to_ten(tmp_path: Path) -> None:
     assert [row["participant_name"] for row in entries["newcomers_without_reply"]] == [
         f"Человек {offset}" for offset in range(111, 101, -1)
     ]
+
+
+def test_participant_score_reads_the_whole_snapshot(tmp_path: Path) -> None:
+    """The score plots only the latest turns, but its totals and statuses cover everything."""
+    session = _make_session()
+    client = _make_client(session)
+    corpus = Corpus(name="Score", language="ru")
+    session.add(corpus)
+    session.commit()
+
+    base = datetime(2025, 1, 1, 12, 0, tzinfo=UTC)
+    messages: list[dict] = []
+
+    def say(who: str, at: datetime, text: str, reply_to: int | None = None) -> int:
+        number = len(messages) + 1
+        item = {
+            "id": number,
+            "type": "message",
+            "date": at.isoformat(),
+            "from": who,
+            "from_id": f"u-{who}",
+            "text": text,
+        }
+        if reply_to is not None:
+            item["reply_to_message_id"] = reply_to
+        messages.append(item)
+        return number
+
+    # 30 days; every day Анна speaks once, Борис answers on even days only.
+    for day in range(30):
+        at = base + timedelta(days=day)
+        own = say("Анна", at, f"Реплика Анны {day}")
+        if day % 2 == 0:
+            say("Борис", at + timedelta(minutes=1), f"Ответ {day}", reply_to=own)
+        say("Вера", at + timedelta(minutes=2), f"Другое {day}")
+    say("Вера", base + timedelta(days=40), "Конец архива")
+    _import_json(session, tmp_path, corpus, messages)
+
+    anna = session.scalar(
+        select(Participant.id).where(
+            Participant.corpus_id == corpus.id, Participant.display_name == "Анна"
+        )
+    )
+    score = client.get(f"/api/corpora/{corpus.id}/participants/{anna}/portrait").json()["score"]
+
+    assert score["own_total"] == 30
+    assert score["own_answered"] == 15
+    assert score["own_unanswered"] == 15
+    assert score["own_unknown"] == 0
+    assert score["own_shown"] == 16
+
+    shown = score["messages"]
+    own_shown = [m for m in shown if m["own"]]
+    assert [m["excerpt"] for m in own_shown] == [f"Реплика Анны {day}" for day in range(14, 30)]
+    assert [m["status"] for m in own_shown[:2]] == ["answered", "unanswered"]
+    assert all(m["status"] is None for m in shown if not m["own"])
+    assert shown == sorted(shown, key=lambda m: m["sent_at"])
+
+    by_id = {m["message_id"]: m for m in shown}
+    assert len(score["replies"]) == 8
+    for reply in score["replies"]:
+        assert by_id[reply["source_id"]]["sender_name"] == "Борис"
+        assert by_id[reply["target_id"]]["own"]
