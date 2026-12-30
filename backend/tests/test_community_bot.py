@@ -1914,3 +1914,17 @@ def test_desk_sends_nothing_after_the_chat_moved(tmp_path: Path) -> None:
     assert harness.owner_hints() == []
     assert harness.desk_rows() == []
     harness.close()
+
+
+def test_open_desk_case_is_deleted_after_180_days_with_the_desk_off(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.state.insert_desk_case(
+        question_message_id=1, asked_at=T0, arm="hint", suggested_user_ids="6"
+    )
+    harness.clock.advance(179 * 86400)
+    harness.tick()
+    assert len(harness.desk_rows()) == 1
+    harness.clock.advance(2 * 86400)
+    harness.tick()
+    assert harness.desk_rows() == []
+    harness.close()

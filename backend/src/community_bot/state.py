@@ -327,7 +327,7 @@ class State:
             (removal_cut,),
         )
         self._db.execute(
-            "DELETE FROM desk_cases WHERE closed_at IS NOT NULL AND closed_at < ?",
+            "DELETE FROM desk_cases WHERE COALESCE(asked_at, closed_at) < ?",
             (desk_cut,),
         )
         self._db.commit()
