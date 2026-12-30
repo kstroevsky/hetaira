@@ -268,7 +268,7 @@ class Bot:
                 return
             self._start(message, argument, jobs, private=private)
             return
-        if paused and name != "unpause":
+        if paused and name not in {"unpause", "hide"}:
             return
         if channel:
             return
@@ -713,6 +713,8 @@ class Bot:
         if allowed:
             self._remember_hidden_reply(str(target_id))
             self.buffer.hide(str(target_id))
+            if self.state.paused():
+                return
             self._confirm(
                 message,
                 user_id,
@@ -836,7 +838,8 @@ class Bot:
             if target:
                 self._remember_hidden_reply(target)
                 self.buffer.hide(target)
-                self._send_private(self.config.owner_user_id, "Скрыл это сообщение.")
+                if not self.state.paused():
+                    self._send_private(self.config.owner_user_id, "Скрыл это сообщение.")
 
     def _post_panel(self) -> None:
         old = self.state.get_setting("panel_message_id")

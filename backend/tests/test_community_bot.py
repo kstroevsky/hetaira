@@ -2118,3 +2118,28 @@ def test_cases_opened_during_pause_are_not_counted(tmp_path: Path) -> None:
     assert counted == []
     assert harness.owner_hints() == []
     harness.close()
+
+
+def test_hide_during_pause_removes_the_message(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    harness.state.set_paused(True)
+    harness.say(OTHER, "вчера обсуждали расписание встречи подробно")
+    harness.clock.advance(40 * 60)
+    asked = harness.say(MEMBER, "Подскажите кто знает где ключи от зала?")
+    harness.clock.advance(61 * 60)
+    harness.tick()
+    harness.say(
+        MEMBER,
+        "/hide",
+        command=True,
+        reply_to_message={
+            "message_id": asked["message_id"],
+            "from": {"id": MEMBER, "first_name": "Анна"},
+        },
+    )
+    assert harness.buffer.get(str(asked["message_id"])) is None
+    harness.say(OWNER, "/unpause", command=True, private=True)
+    harness.clock.advance(61)
+    harness.tick()
+    assert harness.owner_hints() == []
+    harness.close()
