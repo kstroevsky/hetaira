@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from mcp_archive import ANNA, ARCHIVE, BORIS, VERA, import_archive
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from chat_rules.messages import ChatMessage
@@ -81,6 +81,24 @@ def _archive(messages: list[ChatMessage], reactions: list[int] | None = None) ->
     ordered = sorted(messages, key=lambda message: (message.at, int(message.id)))
     counts = reactions if reactions is not None else [0] * len(ordered)
     return LoadedArchive("corpus", "snapshot", tuple(ordered), tuple(counts), 0, frozenset())
+
+
+def _shuffle_senders(messages: list[ChatMessage], seed: int = 2) -> list[ChatMessage]:
+    senders = [message.sender for message in messages]
+    random.Random(seed).shuffle(senders)
+    return [
+        ChatMessage(
+            message.id,
+            sender,
+            message.at,
+            message.text,
+            message.reply_to,
+            message.topic,
+            message.forwarded,
+            message.media,
+        )
+        for message, sender in zip(messages, senders, strict=True)
+    ]
 
 
 def _file_digest(path: Path) -> str:
@@ -333,51 +351,303 @@ def test_new_partner_uses_rank_new_partners() -> None:
     assert result["passed"] is (low is not None and low > 0.10)
 
 
-def test_habit_and_pattern_run_on_enough_person_months() -> None:
+def _return_archive() -> list[ChatMessage]:
+    messages: list[ChatMessage] = []
+    ident = 1
+    minute = 0
+    people = [f"p{index}" for index in range(8)]
+    messages.append(_msg(ident, "ret", minute))
+    ident += 1
+    for _cycle in range(8):
+        minute += 10
+        for step in range(120):
+            messages.append(
+                _msg(ident, people[step % 8], minute, f"тема разговора шаг {step} текст")
+            )
+            ident += 1
+            minute += 12
+        target = ident - 1
+        minute += 30
+        messages.append(_msg(ident, "ret", minute, "вернулся и смотрит чат"))
+        ident += 1
+        minute += 5
+        messages.append(_msg(ident, "ret", minute, "отвечаю на пропущенное", target))
+        ident += 1
+        minute += 60
+    return messages
+
+
+def _desk_archive() -> list[ChatMessage]:
+    messages: list[ChatMessage] = []
+    ident = 1
+    minute = 0
+    others = [f"p{index}" for index in range(8)]
+    for _week in range(26):
+        messages.append(_msg(ident, "asker", minute, "кто знает где ключи от зала сегодня?"))
+        ident += 1
+        minute += 10
+        for other in others:
+            messages.append(_msg(ident, other, minute, "обычная реплика без вопроса здесь"))
+            ident += 1
+            minute += 5
+        for extra in range(8):
+            messages.append(
+                _msg(ident, others[extra], minute, "дневная реплика без вопроса здесь")
+            )
+            ident += 1
+            minute += 20
+        minute += 60 * 24 * 7
+    messages.append(_msg(ident, "p0", minute + 60 * 24 * 4, "последняя реплика архива здесь"))
+    return messages
+
+
+def _helper_archive() -> list[ChatMessage]:
+    messages: list[ChatMessage] = []
+    ident = 1
+    minute = 0
+    helpers = ["h1", "h2", "h3", "h4", "h5", "h6", "h7"]
+    for _day in range(50):
+        for helper in helpers:
+            messages.append(_msg(ident, helper, minute, "обычная реплика помощника здесь"))
+            ident += 1
+            minute += 40
+        question = ident
+        messages.append(_msg(ident, "asker", minute, "кто знает где лежит отчёт сегодня?"))
+        ident += 1
+        minute += 50
+        messages.append(_msg(ident, "h7", minute, "вот ответ на вопрос про отчёт", question))
+        ident += 1
+        minute += 60 * 24
+    return messages
+
+
+def _partner_archive() -> list[ChatMessage]:
+    people = ["me"] + [f"p{index}" for index in range(12)]
+    messages: list[ChatMessage] = []
+    ident = 1
+    last: dict[str, int] = {}
+    for day in range(120):
+        minute = day * 24 * 60
+        for index, person in enumerate(people):
+            reply = None
+            if person != "me" and 1 <= index <= 4:
+                partner = people[5 + (day + index) % 8]
+                reply = last.get(partner)
+            messages.append(_msg(ident, person, minute + index, reply_to=reply))
+            last[person] = ident
+            ident += 1
+        if day >= 56:
+            for offset, star in enumerate(people[1:5]):
+                messages.append(
+                    _msg(
+                        ident,
+                        star,
+                        minute + 30 + offset,
+                        "ответ человеку после паузы тут",
+                        last.get("me"),
+                    )
+                )
+                last[star] = ident
+                ident += 1
+    return messages
+
+
+def _habit_archive() -> list[ChatMessage]:
+    people = [f"p{index}" for index in range(8)]
+    messages: list[ChatMessage] = []
+    ident = 1
+    last: dict[str, int] = {}
+    for month in range(6):
+        base = month * 29 * 24 * 60
+        width = {person: 1 + ((index + month) % 4) for index, person in enumerate(people)}
+        moment = base
+        for step in range(22):
+            for index, person in enumerate(people):
+                partners = [people[(index + hop + 1) % 8] for hop in range(width[person])]
+                partner = partners[step % width[person]]
+                messages.append(
+                    _msg(
+                        ident,
+                        person,
+                        moment,
+                        "ежемесячная реплика человека здесь",
+                        last.get(partner),
+                    )
+                )
+                last[person] = ident
+                ident += 1
+                moment += 25
+        if month > 0:
+            previous = {
+                person: 1 + ((index + (month - 1)) % 4) for index, person in enumerate(people)
+            }
+            moment = base + 22 * 8 * 25 + 40
+            for other_index, other in enumerate(people):
+                respondents = [
+                    people[(other_index + hop + 1) % 8] for hop in range(previous[other])
+                ]
+                for person in respondents:
+                    messages.append(
+                        _msg(
+                            ident,
+                            person,
+                            moment,
+                            "ответ после общительного месяца",
+                            last.get(other),
+                        )
+                    )
+                    last[person] = ident
+                    ident += 1
+                    moment += 3
+    return messages
+
+
+def _pattern_archive() -> tuple[list[ChatMessage], list[int]]:
+    people = [f"p{index}" for index in range(10)]
     messages: list[ChatMessage] = []
     reactions: list[int] = []
     ident = 1
     minute = 0
-    people = [f"p{index}" for index in range(6)]
-    for _month in range(6):
+    long_text = " ".join(["слово"] * 32)
+    for step in range(40):
         for person in people:
-            for step in range(25):
-                target = ident - 1 if ident > 1 else None
-                text = "длинное сообщение " + "слово " * (32 if step % 5 == 0 else 4)
-                reply_to = target if step % 3 == 0 else None
-                messages.append(_msg(ident, person, minute, text, reply_to))
-                reactions.append(2 if step % 5 == 0 else 0)
-                ident += 1
-                minute += 20
-        minute += 60 * 24 * 20
-    now = messages[-1].at
-    habit = check_habit(messages, now)
-    pattern = check_pattern(messages, reactions)
-    assert habit["cases"] >= 1
-    assert pattern["cases"] >= 1
-    shuffled = messages[:]
-    senders = [message.sender for message in shuffled]
-    random.Random(2).shuffle(senders)
-    mixed = [
-        ChatMessage(
-            message.id,
-            sender,
-            message.at,
-            message.text,
-            message.reply_to,
-            message.topic,
-            message.forwarded,
-            message.media,
+            is_long = step % 2 == 0
+            messages.append(
+                _msg(ident, person, minute, long_text if is_long else "короткая фраза тут ещё")
+            )
+            reactions.append(2 if is_long else 0)
+            ident += 1
+            minute += 10
+    return messages, reactions
+
+
+def _newcomer_archive() -> list[ChatMessage]:
+    messages: list[ChatMessage] = []
+    ident = 1
+    minute = 0
+    for _day in range(100):
+        for speaker in range(5):
+            messages.append(
+                _msg(ident, f"old{speaker}", minute, "старое сообщение человека тут")
+            )
+            ident += 1
+            minute += 60
+        minute += 60 * 18
+    start = minute + 10
+    for index in range(12):
+        first = ident
+        messages.append(_msg(ident, f"new{index}", start, "первое сообщение новичка здесь"))
+        ident += 1
+        messages.append(
+            _msg(ident, "old0", start + 30, "ответ новичку на первое сообщение", first)
         )
-        for message, sender in zip(messages, senders, strict=True)
+        ident += 1
+        messages.append(
+            _msg(ident, f"new{index}", start + 60 * 24 * 3, "новичок написал снова потом")
+        )
+        ident += 1
+        start += 60 * 24 * 4
+    messages.append(_msg(ident, "old0", start + 60 * 24 * 40, "поздняя реплика старого человека"))
+    return messages
+
+
+def test_seeded_checks_find_effects_and_lose_them_after_sender_shuffle() -> None:
+    coverage_messages = [
+        _msg(index, None if index % 20 == 0 else f"p{index % 8}", index)
+        for index in range(1, 401)
     ]
-    mixed_habit = check_habit(mixed, now)
-    mixed_pattern = check_pattern(mixed, reactions)
-    assert mixed_habit["cases"] >= 0
-    assert mixed_pattern["cases"] >= 0
-    if habit["passed"] and habit["value"]["effect"] is not None:
-        changed = mixed_habit["value"]["effect"] != habit["value"]["effect"]
-        assert mixed_habit["passed"] is False or changed
+    coverage = check_coverage(_archive(coverage_messages))
+    shuffled_coverage = check_coverage(_archive(_shuffle_senders(coverage_messages)))
+    assert coverage["value"]["share_without_author"] == 0.05
+    assert coverage["passed"] is True
+    assert shuffled_coverage["value"]["share_without_author"] == 0.05
+
+    returns = _return_archive()
+    now = returns[-1].at
+    found_returns = check_returns(returns, now)
+    mixed_returns = check_returns(_shuffle_senders(returns), now)
+    assert found_returns["cases"] >= 8
+    assert found_returns["value"]["share_over_100_missed"] == 1
+    assert mixed_returns["cases"] < found_returns["cases"]
+
+    talk = check_talk_gap(returns, now)
+    mixed_talk = check_talk_gap(_shuffle_senders(returns), now)
+    assert talk["cases"] >= 8
+    assert talk["passed"] is True
+    assert mixed_talk["cases"] == 0
+    assert mixed_talk["passed"] is False
+
+    digest = check_digest_shape(returns, now, int(talk["_chosen_gap"]))
+    mixed_digest = check_digest_shape(
+        _shuffle_senders(returns), now, int(talk["_chosen_gap"])
+    )
+    assert digest["cases"] >= 8
+    assert digest["passed"] is True
+    assert mixed_digest["cases"] == 0
+    assert mixed_digest["passed"] is False
+
+    desk_messages = _desk_archive()
+    desk_now = desk_messages[-1].at
+    desk = check_desk_wait(desk_messages, desk_now)
+    mixed_desk = check_desk_wait(_shuffle_senders(desk_messages), desk_now)
+    assert desk["value"]["60"]["cases"] >= 20
+    assert mixed_desk["value"]["60"]["cases"] < desk["value"]["60"]["cases"]
+
+    helpers = _helper_archive()
+    found_helpers = check_helpers(helpers, frozenset(), random.Random(1))
+    mixed_helpers = check_helpers(_shuffle_senders(helpers), frozenset(), random.Random(1))
+    assert found_helpers["cases"] >= 1
+    assert found_helpers["value"]["last_writers"] == 1
+    assert mixed_helpers["value"]["last_writers"] < found_helpers["value"]["last_writers"]
+
+    partners = _partner_archive()
+    partner_now = partners[-1].at
+    found_partners = check_new_partner(partners, frozenset(), partner_now, random.Random(1))
+    mixed_partners = check_new_partner(
+        _shuffle_senders(partners), frozenset(), partner_now, random.Random(1)
+    )
+    assert found_partners["cases"] >= 1
+    assert found_partners["passed"] is True
+    assert mixed_partners["passed"] is False
+
+    habit_messages = _habit_archive()
+    habit_now = habit_messages[-1].at
+    habit = check_habit(habit_messages, habit_now)
+    mixed_habit = check_habit(_shuffle_senders(habit_messages), habit_now)
+    assert habit["cases"] >= 8
+    assert habit["passed"] is True
+    assert habit["value"]["effect"] > 0
+    assert mixed_habit["passed"] is False
+
+    pattern_messages, reactions = _pattern_archive()
+    pattern = check_pattern(pattern_messages, reactions)
+    mixed_pattern = check_pattern(_shuffle_senders(pattern_messages), reactions)
+    mixed_reactions = reactions[:]
+    random.Random(2).shuffle(mixed_reactions)
+    lost_pattern = check_pattern(pattern_messages, mixed_reactions)
+    assert pattern["passed"] is True
+    assert pattern["value"]["long"]["reaction"] == 1
+    assert mixed_pattern["value"]["long"]["reaction"] == 1
+    assert lost_pattern["passed"] is False
+
+    newcomers = _newcomer_archive()
+    found_newcomers = check_newcomers(newcomers, newcomers[-1].at)
+    mixed_newcomers = check_newcomers(_shuffle_senders(newcomers), newcomers[-1].at)
+    assert found_newcomers["value"]["newcomers"] == 12
+    assert found_newcomers["value"]["answered_within_24h"] == 12
+    assert mixed_newcomers["value"]["answered_within_24h"] < 12
+
+    for archive in (
+        coverage_messages,
+        returns,
+        desk_messages,
+        helpers,
+        partners,
+        habit_messages,
+        pattern_messages,
+        newcomers,
+    ):
+        assert 400 <= len(archive) <= 2000
 
 
 def test_newcomers_count_people_after_the_first_ninety_days() -> None:
@@ -405,8 +675,9 @@ def test_generated_archive_effect_beats_shuffle(tmp_path: Path) -> None:
     snapshot_id = session.scalars(select(CorpusSnapshot.id)).one()
     shuffled = evaluate_archive(load_archive(session, corpus_id, snapshot_id))
     session.close()
-    assert effect["returns"]["cases"] >= shuffled["returns"]["cases"]
     assert effect["coverage"]["cases"] == 800
+    assert shuffled["coverage"]["cases"] == 800
+    assert effect["returns"]["cases"] >= shuffled["returns"]["cases"]
 
 
 def test_cli_default_keys_and_missing_corpus(
@@ -438,31 +709,44 @@ def test_cli_default_keys_and_missing_corpus(
     assert missing == 2
 
 
-def test_synthetic_hundred_thousand_messages_finish_within_a_minute() -> None:
-    messages = []
-    reactions = []
+def test_synthetic_hundred_thousand_messages_finish_within_a_minute(tmp_path: Path) -> None:
+    rows = []
     moment = T0
+    names = [f"Человек{index}" for index in range(40)]
+    sender_ids = {name: f"u{index}" for index, name in enumerate(names, start=1)}
     for index in range(1, 100_001):
-        sender = f"p{index % 40}"
+        sender = names[index % 40]
         moment += timedelta(minutes=10)
         if index % 2500 == 0:
             moment += timedelta(hours=30)
-        reply = str(index - 1) if index > 1 and index % 7 == 0 else None
         text = (
             "кто знает ответ на вопрос сегодня?"
             if index % 29 == 0
             else "обычная реплика чата здесь"
         )
-        messages.append(
-            ChatMessage(str(index), sender, moment, text, reply, None, False, None)
-        )
-        reactions.append(1 if index % 17 == 0 else 0)
-    archive = LoadedArchive("c", "s", tuple(messages), tuple(reactions), 0, frozenset())
+        row = {
+            "id": index,
+            "type": "message",
+            "date": moment.strftime("%Y-%m-%dT%H:%M:%S+00:00"),
+            "from": sender,
+            "from_id": sender_ids[sender],
+            "text": text,
+        }
+        if index > 1 and index % 7 == 0:
+            row["reply_to_message_id"] = index - 1
+        if index % 17 == 0:
+            row["reactions"] = [{"emoji": "👍", "count": 1}]
+        rows.append(row)
+    session, corpus_id, db_path = import_rows(tmp_path, rows)
+    session.close()
+    out = tmp_path / "assistant_replay.json"
     started = time.perf_counter()
-    payload = evaluate_archive(archive)
+    payload = run_replay(f"sqlite:///{db_path}", corpus_id, out=out)
     elapsed = time.perf_counter() - started
     assert payload["coverage"]["cases"] == 100_000
+    assert out.is_file()
     assert elapsed < 60
+    print(f"full_path_100k_seconds={elapsed:.3f}")
 
 
 @pytest.mark.skipif(
@@ -472,6 +756,8 @@ def test_synthetic_hundred_thousand_messages_finish_within_a_minute() -> None:
 def test_postgres_replay_reads_invented_archive(tmp_path: Path) -> None:
     url = os.environ["HETAIRA_POSTGRES_TEST_URL"]
     engine = create_configured_engine(url)
+    with engine.begin() as connection:
+        connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
     Base.metadata.create_all(engine)
     session = Session(engine, expire_on_commit=False)
     corpus = Corpus(name="Клуб", language="ru")
