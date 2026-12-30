@@ -56,8 +56,10 @@ from .packer import (
 from .period_dossiers import (
     PeriodDossier,
     PeriodScope,
+    QuestionIndex,
     community_in_period,
     first_and_last_fact,
+    load_question_index,
     pair_in_period,
     person_in_period,
     topics_in_period,
@@ -150,6 +152,7 @@ class ObservatoryToolbox:
         )
         self.window = resolve_snapshot_window(session, corpus.id, snapshot.id)
         self._topic_index: TopicIndex | None = None
+        self._question_index: QuestionIndex | None = None
         self.state = ObservatorySessionState(
             corpus_id=corpus.id,
             corpus_name=corpus.name,
@@ -1052,7 +1055,10 @@ class ObservatoryToolbox:
                 "inspect_community",
                 f"Портрет сообщества ({focus}) за {scope.label}",
                 community_in_period(
-                    scope, focus=focus, person_label=partial(self._person_label, scope)
+                    scope,
+                    focus=focus,
+                    person_label=partial(self._person_label, scope),
+                    questions=self._questions(),
                 ),
                 causal_query=causal_query,
             )
@@ -1109,7 +1115,7 @@ class ObservatoryToolbox:
                 f"Снимок: {ov['total_messages']} сообщений, "
                 f"{ov['resolved_participants_count']} активных разрешённых участников, "
                 f"{ov['explicit_replies_in_snapshot']} явных ответов, "
-                f"{ov['question_messages_count']} вопросов."
+                f"{ov['question_messages_count']} сообщений со знаком «?»."
             ),
             (
                 f"Пропуски и цензурирование: {ov['unresolved_sender_messages']} сообщений "
@@ -1280,11 +1286,19 @@ class ObservatoryToolbox:
                 if card:
                     excerpts.append(card)
         elif focus == "unanswered":
-            _ids, counted, question_numbers = unanswered_questions(self._period_scope(None))
+            scope = self._period_scope(None)
+            ids, counted, question_numbers = unanswered_questions(scope, self._questions())
             facts.append(counted)
             numbers |= question_numbers
-            for idx, u in enumerate(unanswered[:4]):
-                card = self._bind_turn_dict(u, role_tag="unanswered_question", priority=9.0 - idx)
+            for idx, mid in enumerate(ids[:4]):
+                card = self._bind_turn_dict(
+                    {
+                        "message_id": mid,
+                        "revision_id": scope.messages[mid][1].id,
+                    },
+                    role_tag="unanswered_question",
+                    priority=9.0 - idx,
+                )
                 if card:
                     excerpts.append(card)
             for idx, w in enumerate(welcomes[:2]):
@@ -1382,6 +1396,13 @@ class ObservatoryToolbox:
             self.corpus.id, self.snapshot, censor_window_hours=24.0, include_discourse=False
         )
         return PeriodScope(ctx, bounds)
+
+    def _questions(self) -> QuestionIndex:
+        if self._question_index is None:
+            self._question_index = load_question_index(
+                self.session, self.corpus.id, self.snapshot.id
+            )
+        return self._question_index
 
     def _topic_summary(
         self, *, person: str | None, period: str | None, causal_query: str | None
@@ -1618,7 +1639,7 @@ class ObservatoryToolbox:
         facts: list[str] = [
             (
                 f"Участник {res.alias} ({safe_dn}): {out['messages_sent']} сообщений "
-                f"(вопросов {_pct(out.get('question_rate'))} vs база других "
+                f"(сообщений со знаком «?» {_pct(out.get('question_rate'))} vs база других "
                 f"{_pct(base.get('question_rate'))}; содержательных "
                 f"{_pct(out.get('substantive_rate'))} vs база "
                 f"{_pct(base.get('substantive_rate'))}; "

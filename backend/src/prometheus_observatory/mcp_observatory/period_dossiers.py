@@ -1,20 +1,35 @@
 """Person, pair and community measures for one period of the pinned snapshot.
 
-The portrait and atlas services describe the whole snapshot. This module applies their message,
-question and reply-outcome definitions to a period, over the same cached, text-free context.
-A message belongs to the period when it was sent. It counts as answered even when the reply came
-later, so a question asked on the last day of a month is not reported as ignored.
+The portrait and atlas services describe the whole snapshot. This module applies their message
+and reply-outcome definitions to a period, over the same cached, text-free context. Open
+questions use ``chat_rules.questions``. A message belongs to the period when it was sent. It
+counts as answered even when the reply came later, so a question asked on the last day of a
+month is not reported as ignored.
 """
 
 from __future__ import annotations
 
-from collections import Counter
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from statistics import median
 from typing import Any
 
+from sqlalchemy import and_, select
+from sqlalchemy.orm import Session
+
+from chat_rules.messages import ChatMessage, order_key
+from chat_rules.questions import HOUR, is_question, question_state
+
+from ..models import (
+    Conversation,
+    Message,
+    MessageRevision,
+    Participant,
+    SnapshotMessageRevision,
+)
 from ..portraits import SUBSTANTIVE_MIN_CHARS
 from .grounding import TemporalBounds, as_utc
 from .structured_results import period, person, reply_rate, share
@@ -164,25 +179,177 @@ def _within(sent_at: datetime, bounds: TemporalBounds) -> bool:
     return bounds.date_to_exclusive is None or moment < bounds.date_to_exclusive
 
 
-def unanswered_questions(scope: PeriodScope) -> tuple[list[str], str, dict[str, int]]:
-    """Unanswered questions, longest first, and their counts as one sentence and as numbers."""
-    questions = [
-        mid
-        for mid in scope.ids
-        if scope.sender(mid) is not None and scope.messages[mid][1].is_question
-    ]
-    unanswered = sorted(
-        (mid for mid in questions if scope.outcome(mid) == "negative"),
-        key=lambda mid: (-scope.messages[mid][1].char_count, mid),
+QUESTION_RULE_NOTE = (
+    "Вопрос — сообщение известного автора не короче трёх слов со знаком «?» "
+    "или с просьбой о помощи. Риторические вопросы тоже считаются. "
+    "Пересланные тексты и ссылки со знаком «?» не считаются."
+)
+MAYBE_ANSWERED_NOTE = "возможно, ответили без кнопки «Ответить»"
+_DAY = timedelta(hours=24)
+
+
+class QuestionIndex:
+    """Question ids and states of one snapshot. Texts are read once and then dropped."""
+
+    def __init__(
+        self,
+        question_ids: frozenset[str],
+        states: dict[str, str],
+        archive_end: datetime | None,
+    ) -> None:
+        self.question_ids = question_ids
+        self.states = states
+        self.archive_end = archive_end
+
+    def is_question(self, message_id: str) -> bool:
+        return message_id in self.question_ids
+
+    def state(self, message_id: str) -> str | None:
+        return self.states.get(message_id)
+
+
+def load_question_index(session: Session, corpus_id: str, snapshot_id: str) -> QuestionIndex:
+    """Read the pinned snapshot once, apply the shared question rules, keep ids and states."""
+    rows = session.execute(
+        select(
+            Message.id,
+            Message.conversation_id,
+            Message.external_id,
+            Message.reply_to_external_id,
+            Message.sender_id,
+            Participant.display_name,
+            Message.sent_at,
+            MessageRevision.text,
+            Message.raw_metadata["forwarded_from"].as_string().label("forwarded_from"),
+        )
+        .select_from(SnapshotMessageRevision)
+        .join(Message, Message.id == SnapshotMessageRevision.message_id)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .join(
+            MessageRevision,
+            and_(
+                MessageRevision.id == SnapshotMessageRevision.revision_id,
+                MessageRevision.message_id == Message.id,
+            ),
+        )
+        .outerjoin(
+            Participant,
+            and_(
+                Participant.id == Message.sender_id,
+                Participant.corpus_id == corpus_id,
+            ),
+        )
+        .where(
+            SnapshotMessageRevision.snapshot_id == snapshot_id,
+            Conversation.corpus_id == corpus_id,
+            Message.message_type == "message",
+        )
+        .execution_options(stream_results=True, yield_per=2000)
     )
-    unknown = sum(1 for mid in questions if scope.outcome(mid) == "unresolved")
+    by_external: dict[tuple[str, str], str] = {}
+    loaded: list[tuple[str, str | None, datetime, str, str | None, str | None, bool]] = []
+    for (
+        message_id,
+        conversation_id,
+        external_id,
+        reply_ext,
+        sender_id,
+        part_name,
+        sent_at,
+        text,
+        forwarded_from,
+    ) in rows:
+        moment = as_utc(sent_at)
+        assert moment is not None
+        by_external[(conversation_id, external_id or "")] = message_id
+        sender = sender_id if part_name is not None else None
+        loaded.append(
+            (
+                message_id,
+                sender,
+                moment,
+                text or "",
+                conversation_id,
+                reply_ext,
+                bool(forwarded_from),
+            )
+        )
+    messages = [
+        ChatMessage(
+            message_id,
+            sender,
+            moment,
+            text,
+            by_external.get((conversation_id, reply_ext or "")),
+            forwarded=forwarded,
+        )
+        for message_id, sender, moment, text, conversation_id, reply_ext, forwarded in loaded
+    ]
+    ordered = sorted(messages, key=order_key)
+    replies: dict[str, list[ChatMessage]] = defaultdict(list)
+    for message in ordered:
+        if message.reply_to:
+            replies[message.reply_to].append(message)
+    times = [message.at for message in ordered]
+    now = ordered[-1].at if ordered else None
+    question_ids: set[str] = set()
+    states: dict[str, str] = {}
+    if now is not None:
+        for message in ordered:
+            if not is_question(message.text, forwarded=message.forwarded):
+                continue
+            question_ids.add(message.id)
+            start = bisect_left(times, message.at)
+            stop = bisect_right(times, message.at + HOUR)
+            states[message.id] = question_state(
+                message, replies.get(message.id, ()), ordered[start:stop], now
+            )
+    return QuestionIndex(frozenset(question_ids), states, now)
+
+
+def unanswered_questions(
+    scope: PeriodScope, index: QuestionIndex
+) -> tuple[list[str], str, dict[str, int]]:
+    """Open questions, newest first, and their counts as one sentence and as numbers."""
+    questions = [
+        mid for mid in scope.ids if scope.sender(mid) is not None and index.is_question(mid)
+    ]
+    answered: list[str] = []
+    unknown: list[str] = []
+    maybe: list[str] = []
+    unanswered: list[str] = []
+    archive_end = index.archive_end
+    for mid in questions:
+        state = index.state(mid)
+        asked_at = as_utc(scope.messages[mid][0].sent_at)
+        assert asked_at is not None
+        no_reply = state not in {"answered", "answer_unknown"}
+        recent = (
+            archive_end is not None and asked_at > archive_end - _DAY
+        )
+        if state == "answered":
+            answered.append(mid)
+        elif state == "answer_unknown" or (no_reply and recent):
+            unknown.append(mid)
+        elif state == "maybe_answered":
+            maybe.append(mid)
+        else:
+            unanswered.append(mid)
+    unanswered.sort(
+        key=lambda mid: (as_utc(scope.messages[mid][0].sent_at), mid),
+        reverse=True,
+    )
     text = f"Вопросов без явного ответа: {len(unanswered)} из {len(questions)}"
     if unknown:
-        text += f"; исход неизвестен: {unknown}"
+        text += f"; исход неизвестен: {len(unknown)}"
+    if maybe:
+        text += f"; {MAYBE_ANSWERED_NOTE}: {len(maybe)}"
     numbers = {
         "questions": len(questions),
+        "answered_questions": len(answered),
         "unanswered_questions": len(unanswered),
-        "questions_with_unknown_outcome": unknown,
+        "questions_with_unknown_outcome": len(unknown),
+        "maybe_answered_questions": len(maybe),
     }
     return unanswered, text + ".", numbers
 
@@ -194,7 +361,11 @@ def _person(
 
 
 def community_in_period(
-    scope: PeriodScope, *, focus: str, person_label: Callable[[str], str]
+    scope: PeriodScope,
+    *,
+    focus: str,
+    person_label: Callable[[str], str],
+    questions: QuestionIndex,
 ) -> PeriodDossier:
     if not scope.ids:
         return PeriodDossier(
@@ -204,7 +375,7 @@ def community_in_period(
         )
     resolved = [mid for mid in scope.ids if scope.sender(mid) is not None]
     by_person = Counter(scope.sender(mid) for mid in resolved)
-    unanswered, unanswered_text, question_numbers = unanswered_questions(scope)
+    unanswered, unanswered_text, question_numbers = unanswered_questions(scope, questions)
     headline = (
         f"За {scope.label}: {len(scope.ids)} сообщ. из {len(scope.archive_ids)} в архиве, "
         f"участников: {len(by_person)}, ответов другим: {len(scope.replies_sent())}."
@@ -215,7 +386,7 @@ def community_in_period(
     )
     dossier = PeriodDossier(
         facts=[headline, unanswered_text],
-        limitations=[unresolved_note, REPLY_TIMING_NOTE],
+        limitations=[unresolved_note, REPLY_TIMING_NOTE, QUESTION_RULE_NOTE],
         data={"messages": len(scope.ids), "unanswered": len(unanswered)},
         numbers={
             **scope.period,
@@ -389,7 +560,7 @@ def person_in_period(
     outcomes, others_outcomes = scope.outcomes(own), scope.outcomes(others)
     facts = [
         f"За {scope.label} {subject}: {len(own)} сообщ. из {archive_total} в архиве "
-        f"(вопросов {pct(questions)}, у других за тот же период "
+        f"(сообщений со знаком «?» {pct(questions)}, у других за тот же период "
         f"{pct(others_questions)}; содержательных {pct(substantive)}, у других "
         f"{pct(others_substantive)}; медиана длины {length:g} симв.).",
         f"На сообщения участника за период {outcomes.describe()}; "

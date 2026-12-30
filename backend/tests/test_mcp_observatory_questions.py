@@ -408,6 +408,34 @@ def test_unanswered_count_is_not_capped_at_the_examples_shown(tmp_path: Path) ->
     assert "без явного ответа: 9 из 10" in text
 
 
+def test_open_questions_use_the_shared_question_rule(tmp_path: Path) -> None:
+    extra = (
+        (200, "2025-02-21T10:00", ANNA, None, "подскажите хорошего врача рядом"),
+        (
+            201,
+            "2025-02-21T11:00",
+            BORIS,
+            None,
+            "https://example.test/?q=1 смотрите сюда пожалуйста",
+        ),
+        (202, "2025-02-21T12:00", VERA, None, "Really??"),
+    )
+    session, corpus_id = import_archive(tmp_path, (*ARCHIVE[:-1], *extra, ARCHIVE[-1]))
+    try:
+        toolbox = toolbox_for(session, corpus_id)
+        unanswered = toolbox.inspect_community(question_focus="unanswered")
+        overview = toolbox.inspect_community()
+    finally:
+        session.close()
+    assert unanswered.ok, unanswered.text
+    # The help request counts; the link with "?" and "Really??" do not.
+    assert "без явного ответа: 3 из 4" in unanswered.text
+    assert "хорошего врача" in unanswered.text
+    assert "example.test" not in unanswered.text
+    assert "Really" not in unanswered.text
+    assert "сообщений со знаком «?»" in overview.text
+
+
 # --- Tools called directly by a larger model ---------------------------------------------------
 
 
