@@ -964,6 +964,71 @@ def test_broken_update_does_not_stop_the_loop(tmp_path: Path) -> None:
     harness.close()
 
 
+def test_pause_stops_digest_and_unpause_restores_it(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.say(OTHER, "сообщение пока бот ещё отвечает")
+    harness.say(OWNER, "/pause", command=True, private=True)
+    assert harness.state.paused()
+    before = len(harness.fake.sent())
+    harness.say(MEMBER, "/missed", command=True, ephemeral=True)
+    digest = [
+        item
+        for item in harness.fake.sent()[before:]
+        if item.get("ephemeral_message_parameters")
+    ]
+    assert digest == []
+    harness.say(OWNER, "/unpause", command=True, private=True)
+    assert not harness.state.paused()
+    harness.say(MEMBER, "/missed", command=True, ephemeral=True)
+    digest = [
+        item
+        for item in harness.fake.sent()
+        if item.get("ephemeral_message_parameters")
+        and (
+            "Новых сообщений" in item.get("text", "")
+            or "Пока вас не было" in item.get("text", "")
+        )
+    ]
+    assert digest
+    harness.close()
+
+
+def test_owner_status_panel_hide_sender_and_removed(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    raw = harness.say(OTHER, "сообщение автора для скрытия")
+    harness.say(OWNER, "/status", command=True, private=True)
+    status = [item["text"] for item in harness.fake.sent() if item.get("chat_id") == OWNER]
+    assert any("В памяти" in text for text in status)
+    harness.say(OWNER, "/panel", command=True, private=True)
+    harness.push(
+        {
+            "callback_query": {
+                "id": "panel",
+                "from": {"id": OWNER, "is_bot": False, "first_name": "Владелец"},
+                "data": "panel_yes",
+                "message": {"chat": {"id": OWNER, "type": "private"}, "message_id": 3},
+            }
+        }
+    )
+    panel = [
+        item
+        for item in harness.fake.sent()
+        if item.get("chat_id") == CHAT and "Давно не заходили" in item.get("text", "")
+    ]
+    assert panel
+    harness.say(
+        OWNER,
+        f"/hide_sender https://t.me/c/1234567890/{raw['message_id']}",
+        command=True,
+        private=True,
+    )
+    assert harness.buffer.get(str(raw["message_id"])) is None
+    harness.state.add_removal_request(MEMBER, harness.clock.now())
+    harness.say(OWNER, f"/removed {MEMBER}", command=True, private=True)
+    assert harness.state.open_removal_ids() == []
+    harness.close()
+
+
 def _settings(tmp_path: Path) -> BotSettings:
     return BotSettings(
         token=TOKEN,

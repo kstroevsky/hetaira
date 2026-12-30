@@ -260,7 +260,7 @@ class Bot:
                 return
             self._privacy_command(message, name, user_id, private=private)
             return
-        if paused and name != "unpause":
+        if paused and name not in {"unpause", "pause"}:
             return
         if channel:
             return
@@ -403,7 +403,16 @@ class Bot:
             )
             return
         if data == "removed" and user_id == self.config.owner_user_id:
+            target = _dict(message.get("reply_to_message"))
+            del target
             self._answer_callback(callback_id, "Готово")
+            return
+        if data == "panel_yes" and user_id == self.config.owner_user_id:
+            self._post_panel()
+            self._answer_callback(callback_id, "Готово")
+            return
+        if data == "panel_no" and user_id == self.config.owner_user_id:
+            self._answer_callback(callback_id, "Отменено")
             return
         self._answer_callback(callback_id, None)
 
@@ -661,8 +670,98 @@ class Bot:
         *,
         private: bool,
     ) -> None:
-        # Owner commands land in the next commit; ignore them until then.
-        del message, name, argument, user_id, private
+        owner = user_id == self.config.owner_user_id
+        admin = user_id is not None and (
+            user_id in self._admin_ids() or self._anonymous_admin(message)
+        )
+        if name == "pause" and (owner or admin):
+            self.state.set_paused(True)
+            if user_id is not None:
+                self._confirm(
+                    message,
+                    user_id,
+                    "Пауза. Ответы остановлены.",
+                    private=private,
+                    start="privacy",
+                )
+            return
+        if name == "unpause" and owner:
+            self.state.set_paused(False)
+            if user_id is not None:
+                self._confirm(
+                    message, user_id, "Снова отвечаю.", private=private, start="privacy"
+                )
+            return
+        if not owner or not private:
+            return
+        if name == "status":
+            started = self.started_at or self.now()
+            since = self.now() - timedelta(days=7)
+            text = (
+                f"Работает с {self._when(started)}. "
+                f"В памяти {len(self.buffer)} сообщений с {self._when(self.buffer.buffer_since)}. "
+                f"Сводку за 7 дней открывали: {self.state.digest_users_since(since)}. "
+                f"Ошибок: {self.state.error_count_since(since)}."
+            )
+            self._send_private(self.config.owner_user_id, text)
+            return
+        if name == "panel":
+            self._send_html(
+                self.config.owner_user_id,
+                (
+                    "Давно не заходили? Нажмите, и я покажу, что вы пропустили. "
+                    "Ответ увидите только вы.\nКнопка: Что я пропустил(а)?"
+                ),
+                reply_markup={
+                    "inline_keyboard": [
+                        [
+                            {"text": "Да", "callback_data": "panel_yes"},
+                            {"text": "Нет", "callback_data": "panel_no"},
+                        ]
+                    ]
+                },
+            )
+            return
+        if name == "hide_sender":
+            target = _id_from_link(argument)
+            item = self.buffer.get(target) if target else None
+            if item and item.message.sender:
+                sender = item.message.sender
+                if sender.isdigit():
+                    self.state.set_opted_out(int(sender), True, self.now())
+                self.buffer.drop_sender(sender)
+                self._send_private(self.config.owner_user_id, "Скрыл сообщения этого автора.")
+            return
+        if name == "removed":
+            if argument and argument.strip().isdigit():
+                self.state.mark_removed(int(argument.strip()), self.now())
+                self._send_private(self.config.owner_user_id, "Отметил удаление.")
+            return
+        if name == "hide":
+            target = _id_from_link(argument)
+            if target:
+                self.buffer.hide(target)
+                self._send_private(self.config.owner_user_id, "Скрыл это сообщение.")
+
+    def _post_panel(self) -> None:
+        old = self.state.get_setting("panel_message_id")
+        if old and old.isdigit():
+            with suppress(TelegramError):
+                self.client.call(
+                    "deleteMessage",
+                    {"chat_id": self.config.allowed_chat_id, "message_id": int(old)},
+                )
+        result = self._send_html(
+            self.config.allowed_chat_id,
+            "Давно не заходили? Нажмите, и я покажу, что вы пропустили. Ответ увидите только вы.",
+            reply_markup={
+                "inline_keyboard": [
+                    [{"text": "Что я пропустил(а)?", "callback_data": "missed"}]
+                ]
+            },
+        )
+        if result and isinstance(result.get("message_id"), int):
+            self.state.set_setting("panel_message_id", str(result["message_id"]))
 
     def _allow_digest(self, user_id: int, now: datetime) -> bool:
         times = [
