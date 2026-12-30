@@ -64,6 +64,7 @@ hetaira/
 | P1.5 Shared EvidenceSet, Kitagawa/Bounds Comparisons, Revisions, Challenges & P2.1 Refresh/Diff | `backend/src/prometheus_observatory/investigations.py`, `frontend/src/components/InvestigationsWorkspace.tsx`, `SharedInterpretationCard.tsx`, `InvestigationComposerModal.tsx` |
 | Participant identity & semantic identity | `backend/src/prometheus_observatory/identity.py`, `semantic_identity.py`, `frontend/src/components/ParticipantIdentityPopover.tsx`, `SemanticIdentityWorkbench.tsx` |
 | Analytical & scientific NLP producers (methods workbench) | `analyzer.py`, `conversation_graph.py`, `linguistic_analysis.py`, `reasoning_graph.py`, `stance_trajectories.py`, `outcomes.py`, `knowledge_flow.py`, `interaction_dynamics.py`, `semantic_state.py`, `network_sequence.py`, `statistical_synthesis.py`, `experimental_dynamics.py`, `recovery_lab.py` |
+| Assistant replay on past snapshots | `assistant_replay.py`, `scripts/run_assistant_replay.py` |
 | Release navigation & top-level shell | `frontend/src/App.tsx`, `frontend/src/components/Sidebar.tsx`, `Topbar.tsx`, `ImportDialog.tsx`, `frontend/src/styles.css`, `frontend/src/styles/` (tokens, primitives, shell, visualizations, `overview.css` for Обзор) |
 | Live PostgreSQL 18 parity & migration verification | `backend/tests/test_postgres_parity.py`, `backend/tests/test_migration_reliability.py`, `scripts/run_scale_gate.py`, `scripts/run_analysis_scale_gate.py` |
 

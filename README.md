@@ -150,6 +150,17 @@ Create and inspect the corpus-specific Russian reference pilot (also available t
 .venv/bin/python scripts/gold_ru_pilot.py export <annotation-set-id> --output reference-ru-pilot-v1.json
 ```
 
+Replay shared chat rules on one imported snapshot. The command prints and writes numbers only:
+
+```bash
+.venv/bin/python scripts/run_assistant_replay.py \
+  --database-url <url> \
+  --corpus-id <corpus-id> \
+  --out backend/data/assistant_replay.json
+```
+
+SQLite files are opened read-only. PostgreSQL uses the existing read-only engine. Pass `--ignore-participant` for each participant id that should stay out of person-level checks.
+
 ## Source map
 
 - `backend/src/prometheus_observatory/models.py` — persistence ontology and immutability enforcement.
