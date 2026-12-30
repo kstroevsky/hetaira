@@ -17,8 +17,9 @@ import httpx
 import pytest
 
 from chat_rules import ChatMessage, Start, build_digest, digest_start, visible_length
+from community_bot.__main__ import Clock, record_consent, start_checks
 from community_bot.buffer import Buffer
-from community_bot.config import BotConfig
+from community_bot.config import BotConfig, BotSettings, SettingsError
 from community_bot.handlers import Bot
 from community_bot.render import render
 from community_bot.state import State
@@ -960,4 +961,104 @@ def test_broken_update_does_not_stop_the_loop(tmp_path: Path) -> None:
     harness.bot.handle_updates([{"update_id": 1, "message": "nope"}])  # type: ignore[list-item]
     harness.say(OTHER, "после сломанного апдейта жив")
     assert len(harness.buffer) == 1
+    harness.close()
+
+
+def _settings(tmp_path: Path) -> BotSettings:
+    return BotSettings(
+        token=TOKEN,
+        allowed_chat_id=CHAT,
+        owner_user_id=OWNER,
+        state_path=tmp_path / "state.db",
+        history_visible=True,
+    )
+
+
+def test_start_refuses_without_recorded_g_bot(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    state = State(settings.state_path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        method = str(request.url.path).rsplit("/", 1)[-1]
+        if method == "getMe":
+            return _ok(
+                {
+                    "id": 42,
+                    "is_bot": True,
+                    "username": "missed_bot",
+                    "can_read_all_group_messages": True,
+                }
+            )
+        if method == "getChat":
+            return _ok({"id": CHAT, "type": "supergroup", "title": "чат"})
+        if method == "getWebhookInfo":
+            return _ok({"url": ""})
+        return _ok(True)
+
+    client = TelegramClient(TOKEN, transport=httpx.MockTransport(handler))
+    with pytest.raises(SettingsError, match="G-BOT"):
+        start_checks(settings, client, state)
+    client.close()
+    state.close()
+
+
+def test_record_consent_then_start_checks_pass(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    record_consent(settings, "G-BOT", confirm="yes", clock=Clock())
+    state = State(settings.state_path)
+    assert state.consent_at("G-BOT") is not None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        method = str(request.url.path).rsplit("/", 1)[-1]
+        if method == "getMe":
+            return _ok(
+                {
+                    "id": 42,
+                    "is_bot": True,
+                    "username": "missed_bot",
+                    "can_read_all_group_messages": True,
+                }
+            )
+        if method == "getChat":
+            return _ok({"id": CHAT, "type": "supergroup"})
+        if method == "getWebhookInfo":
+            return _ok({"url": ""})
+        if method == "getChatMember":
+            return _ok({"status": "member"})
+        return _ok(True)
+
+    client = TelegramClient(TOKEN, transport=httpx.MockTransport(handler))
+    info = start_checks(settings, client, state)
+    assert info["chat"]["type"] == "supergroup"
+    client.close()
+    state.close()
+
+
+def test_basic_group_is_refused(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    record_consent(settings, "G-BOT", confirm="да", clock=Clock())
+    state = State(settings.state_path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        method = str(request.url.path).rsplit("/", 1)[-1]
+        if method == "getMe":
+            return _ok({"id": 42, "can_read_all_group_messages": True})
+        if method == "getChat":
+            return _ok({"id": CHAT, "type": "group"})
+        if method == "getWebhookInfo":
+            return _ok({"url": ""})
+        return _ok(True)
+
+    client = TelegramClient(TOKEN, transport=httpx.MockTransport(handler))
+    with pytest.raises(SettingsError, match="supergroup"):
+        start_checks(settings, client, state)
+    client.close()
+    state.close()
+
+
+def test_restart_without_history_clears_nothing_on_disk(tmp_path: Path) -> None:
+    harness = Harness(tmp_path, history_visible=False)
+    harness.say(OTHER, "сообщение до перезапуска бота")
+    blob = (tmp_path / "state.db").read_bytes()
+    assert "перезапуска".encode() not in blob
     harness.close()
