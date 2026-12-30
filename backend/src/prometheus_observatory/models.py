@@ -165,6 +165,15 @@ class ParticipantAccountLink(Base, Timestamped):
     )
 
 
+class ExcludedPerson(Base, Timestamped):
+    """A person removed from every later import. Not tied to one corpus."""
+
+    __tablename__ = "excluded_people"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    external_id: Mapped[str] = mapped_column(String(240), unique=True)
+    checked_corpus_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+
+
 class Conversation(Base, Timestamped):
     __tablename__ = "conversations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)

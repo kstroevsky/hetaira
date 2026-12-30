@@ -47,9 +47,11 @@ from .evaluation import (
 )
 from .execution_provenance import ExecutionProvenanceService
 from .experimental_dynamics import ExperimentalDynamicsService
+from .export_filter import ExportFilterError
 from .facts_pack import FactsPackService
 from .identity import ParticipantIdentityService
 from .importers import ExportInput, ExportMergeError, ImportService, TimeBasisConflictError
+from .importers.service import ImportExcludedPerson, ImportResumeConflict
 from .interaction_dynamics import InteractionDynamicsService
 from .investigations import (
     InvestigationConflictError,
@@ -1144,6 +1146,7 @@ def _warm_up_after_import(
 
 _IMPORT_INPUT_ERRORS = (
     ExportMergeError,
+    ExportFilterError,
     ValueError,
     KeyError,
     OverflowError,
@@ -1180,6 +1183,7 @@ def import_merged_corpus(
     with tempfile.TemporaryDirectory() as tmp_dir:
         try:
             export_inputs: list[ExportInput] = []
+            service = ImportService(session)
             for idx, upload in enumerate(files):
                 raw_name = Path(upload.filename or f"export_{idx + 1}.json").name
                 safe_label = raw_name[:120] or f"export_{idx + 1}.json"
@@ -1187,14 +1191,22 @@ def import_merged_corpus(
                 dest = Path(tmp_dir) / f"upload_{idx:03d}{suffix}"
                 with dest.open("wb") as out_fh:
                     shutil.copyfileobj(upload.file, out_fh)
+                filtered_dir = Path(tmp_dir) / f"filtered_{idx:03d}"
+                filtered_dir.mkdir()
+                filtered = service.filter_export(
+                    dest,
+                    None if platform == "auto" else platform,
+                    filename=raw_name,
+                    work_dir=filtered_dir,
+                )
                 export_inputs.append(
                     ExportInput(
-                        path=dest,
+                        path=filtered,
                         platform=None if platform == "auto" else platform,
                         label=safe_label,
                     )
                 )
-            result = ImportService(session).import_merged_exports(
+            result = service.import_merged_exports(
                 corpus,
                 export_inputs,
                 store=store,
@@ -1205,6 +1217,9 @@ def import_merged_corpus(
         except TimeBasisConflictError as error:
             session.rollback()
             raise _time_basis_conflict(error) from error
+        except ImportExcludedPerson as error:
+            session.rollback()
+            raise HTTPException(409, str(error)) from error
         except _IMPORT_INPUT_ERRORS as error:
             session.rollback()
             detail = str(error).replace(tmp_dir, "<upload>")
@@ -1227,9 +1242,16 @@ def import_corpus(
     if corpus is None:
         raise HTTPException(404, "corpus not found")
     settings = get_settings()
-    stored = ContentAddressedStore(settings.object_store).put_stream(file.file)
+    store = ContentAddressedStore(settings.object_store)
     service = ImportService(session)
+    stored = None
     try:
+        stored = service.store_export(
+            file.file,
+            platform,
+            store,
+            filename=file.filename or f"{platform}-export",
+        )
         result = service.import_object(
             corpus,
             stored,
@@ -1240,9 +1262,13 @@ def import_corpus(
     except TimeBasisConflictError as error:
         session.rollback()
         raise _time_basis_conflict(error) from error
+    except ImportExcludedPerson as error:
+        session.rollback()
+        raise HTTPException(409, str(error)) from error
     except _IMPORT_INPUT_ERRORS as error:
         session.rollback()
-        service.discard_unused_object(stored)
+        if stored is not None:
+            service.discard_unused_object(stored)
         raise HTTPException(422, str(error)) from error
     _warm_up_after_import(background_tasks, session, result)
     return result
@@ -1274,6 +1300,8 @@ def resume_import(
     except TimeBasisConflictError as error:
         session.rollback()
         raise _time_basis_conflict(error) from error
+    except (ImportResumeConflict, ImportExcludedPerson) as error:
+        raise HTTPException(409, str(error)) from error
     except (ValueError, FileNotFoundError, RuntimeError) as error:
         raise HTTPException(422, str(error)) from error
     _warm_up_after_import(background_tasks, session, result)
