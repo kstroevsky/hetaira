@@ -130,6 +130,7 @@ The third row is the fairest one for new phrasings, because neither side had bee
 alias, the active goal, this week's steps with their reasons and cautions, and the owner's position
 over the last 28 days of the archive. It only reads the plan that was made in the app. Without a
 profile, or before the database migration, it answers with a short text that says what to do.
+The screen for that plan is described in `docs/community-assistant.md`.
 
 ### E. Explicitly Gated / Blocked Requests (Honest Refusal + Descriptive Alternatives)
 - *«Кто в чате токсик?»*, *«Кто врёт?»*, *«Поставь диагноз Борису»*, *«Кто самый умный?»* → Blocked (`DEFER-COMPOSITE`): messages do not show a person's character, honesty or health. The same words about a topic («Кто писал про депрессию?») are searched as usual.
@@ -147,6 +148,15 @@ profile, or before the database migration, it answers with a short text that say
 PYTHONPATH=backend/src backend/.venv/bin/python -m prometheus_observatory.mcp_observatory \
   --database-url "postgresql+psycopg://postgres:postgres@127.0.0.1:55432/hetaira_local_ui" \
   --corpus-id "<CORPUS_UUID>" \
+  --profile s_tight \
+  --context-tokens 8192
+
+# Follow a newer snapshot of the same corpus after a new import.
+# `--snapshot-id` pins one snapshot and turns `--follow-latest` off.
+PYTHONPATH=backend/src backend/.venv/bin/python -m prometheus_observatory.mcp_observatory \
+  --database-url "postgresql+psycopg://postgres:postgres@127.0.0.1:55432/hetaira_local_ui" \
+  --corpus-id "<CORPUS_UUID>" \
+  --follow-latest \
   --profile s_tight \
   --context-tokens 8192
 
@@ -185,6 +195,7 @@ PYTHONPATH=backend/src backend/.venv/bin/python -m prometheus_observatory.mcp_ob
   - An error has no structured result. The unverified draft of a local model stays in the text only.
 - **Schemas:** only `l_deep` lists an `outputSchema` for each tool, because the schemas take about three times more room than the rest of the list. The other profiles return the same data without it.
 - **Short names live as long as the server process.** After a restart `@M1`, `@H1` or `@D1` can mean something else, so a client should not keep them.
+- **`--follow-latest`:** without `--snapshot-id`, the server checks before each `tools/call` and `resources/read` whether the corpus has a newer snapshot. If it does, the next answer starts with «Архив обновился. Прежние метки вроде @M1 больше не действуют.» The same line is in the structured result as `note`. `hetaira://scope` is then read again instead of being cached. `--snapshot-id` keeps the pinned snapshot and disables this follow. Without `--follow-latest` nothing changes.
 
 ### Exposed MCP Resources & Prompts
 - `hetaira://scope` — pinned corpus, snapshot, manifest hash, UTC bounds, `LOCAL_ONLY`, `read_only: true`

@@ -21,6 +21,7 @@ hetaira/
       investigations.py                 # P1.5 evidence sets, Kitagawa/bounds, revisions, P2.1 refresh
       atlas.py                          # P0.4 continuing threads, P1.3 relationship atlas, P1.4 ideas
       portraits.py                      # P1.1 group portrait, P1.2 bidirectional participant portraits
+      owner_assistant.py / owner_report.py # private owner plan: profile, goals, steps, weekly report
       observation.py / opportunities.py # observation windows, source completeness, exposure sets
       identity.py / semantic_identity.py# source-backed participant identity & semantic equivalence
       analyzer.py / conversation_graph.py / linguistic_analysis.py / reasoning_graph.py / ...
@@ -68,6 +69,7 @@ hetaira/
 | Participant identity & semantic identity | `backend/src/prometheus_observatory/identity.py`, `semantic_identity.py`, `frontend/src/components/ParticipantIdentityPopover.tsx`, `SemanticIdentityWorkbench.tsx` |
 | Analytical & scientific NLP producers (methods workbench) | `analyzer.py`, `conversation_graph.py`, `linguistic_analysis.py`, `reasoning_graph.py`, `stance_trajectories.py`, `outcomes.py`, `knowledge_flow.py`, `interaction_dynamics.py`, `semantic_state.py`, `network_sequence.py`, `statistical_synthesis.py`, `experimental_dynamics.py`, `recovery_lab.py` |
 | Assistant replay on past snapshots | `assistant_replay.py`, `scripts/run_assistant_replay.py` |
+| Private owner assistant | `owner_assistant.py`, `owner_report.py`, `frontend/src/components/OwnerPlanPanel.tsx` |
 | Release navigation & top-level shell | `frontend/src/App.tsx`, `frontend/src/components/Sidebar.tsx`, `Topbar.tsx`, `ImportDialog.tsx`, `frontend/src/styles.css`, `frontend/src/styles/` (tokens, primitives, shell, visualizations, `overview.css` for Обзор) |
 | Live PostgreSQL 18 parity & migration verification | `backend/tests/test_postgres_parity.py`, `backend/tests/test_migration_reliability.py`, `scripts/run_scale_gate.py`, `scripts/run_analysis_scale_gate.py` |
 | Shared chat rules (questions, talks, digest choice) | `backend/src/chat_rules/` |
