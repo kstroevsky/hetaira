@@ -182,6 +182,14 @@ export function ExcludedPeoplePanel({
           {deleteCorpusMutation.isError ? (
             <p role="alert">Не удалось удалить корпус. Человек может оставаться в архиве.</p>
           ) : null}
+          {checkMutation.isError ? (
+            <p role="alert">
+              Не удалось отметить архив проверенным. Человек может оставаться в архиве.
+            </p>
+          ) : null}
+          {removeMutation.isError ? (
+            <p role="alert">Не удалось убрать человека из списка. Человек может оставаться в архиве.</p>
+          ) : null}
           <h3>Что сделать</h3>
           <ol>
             {CHECKLIST.map((item) => (

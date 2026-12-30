@@ -2092,10 +2092,8 @@ export async function deleteExcludedPerson(personId: string): Promise<void> {
   const response = await fetch(`/api/excluded-people/${encodeURIComponent(personId)}`, {
     method: 'DELETE',
   })
-  if (!response.ok) {
-    const detail = await response.text()
-    throw new Error(detail || `HTTP ${response.status}`)
-  }
+  if (response.status === 204) return
+  await parseJsonOrConflict(response)
 }
 
 export function fetchExcludedPersonPlaces(
