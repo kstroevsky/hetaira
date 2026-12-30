@@ -362,7 +362,10 @@ class State:
 
     def error_count_since(self, since: datetime) -> int:
         row = self._db.execute(
-            "SELECT COUNT(*) AS n FROM actions WHERE error_code IS NOT NULL AND at >= ?",
+            """
+            SELECT COUNT(*) AS n FROM actions
+            WHERE at >= ? AND (error_code IS NOT NULL OR kind = 'broken_update')
+            """,
             (_iso(since),),
         ).fetchone()
         return int(row["n"] if row else 0)

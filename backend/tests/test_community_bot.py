@@ -2532,3 +2532,12 @@ def test_start_refuses_unfilled_member_facing_placeholders(tmp_path: Path) -> No
         start_checks(settings, client, state)
     client.close()
     state.close()
+
+
+def test_status_counts_a_broken_update(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.bot.handle_updates([{"update_id": 1, "message": "nope"}])  # type: ignore[list-item]
+    harness.say(OWNER, "/status", command=True, private=True)
+    status = [item["text"] for item in harness.fake.sent() if item.get("chat_id") == OWNER]
+    assert any("Ошибок: 1" in text for text in status)
+    harness.close()
