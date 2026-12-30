@@ -1867,3 +1867,39 @@ def test_short_restart_leaves_a_desk_outcome_unknown(tmp_path: Path) -> None:
     assert row["closed_at"] is not None
     assert row["answered_within_24h"] is None
     harness.close()
+
+
+def test_desk_waits_for_the_whole_backlog(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    old = T0 - timedelta(hours=3)
+    first = [
+        {
+            "update_id": index,
+            "message": _tg_message(
+                index,
+                MEMBER if index == 1 else 1000 + index,
+                old + timedelta(seconds=index),
+                "Подскажите кто знает где ключи от зала?" if index == 1 else "просто текст",
+            ),
+        }
+        for index in range(1, 101)
+    ]
+    stop = _with_command(_tg_message(101, MEMBER, old + timedelta(minutes=5)), "/stop")
+    batches = [first, [{"update_id": 101, "message": stop}]]
+
+    def updates(offset: int | None) -> list[dict[str, Any]]:
+        if batches:
+            return batches.pop(0)
+        harness.bot.stopped = True
+        return []
+
+    harness.client.get_updates = updates  # type: ignore[method-assign]
+    poll_forever(harness.bot, harness.client, harness.state, harness.clock)
+    assert harness.state.opted_out(MEMBER)
+    assert harness.owner_hints() == []
+    assert harness.desk_rows() == []
+    harness.bot.stopped = False
+    harness._message = 200
+    _open_question(harness, asker=7)
+    assert len(harness.owner_hints()) == 1
+    harness.close()

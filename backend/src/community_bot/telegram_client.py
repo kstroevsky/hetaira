@@ -12,6 +12,7 @@ import httpx
 API_BASE = "https://api.telegram.org"
 ALLOWED_UPDATES = ["message", "edited_message", "callback_query", "my_chat_member"]
 POLL_TIMEOUT = 50
+UPDATES_PAGE = 100  # Telegram's default limit for one getUpdates answer
 CONFLICT_RETRY_SECONDS = 60
 MAX_BACKOFF_SECONDS = 60
 

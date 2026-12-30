@@ -125,6 +125,7 @@ class Bot:
     _deletes: list[tuple[int, int, datetime]] = field(default_factory=list)
     last_poll_at: datetime | None = None
     desk_coin: Any = default_coin
+    desk_held: bool = False
 
     def now(self) -> datetime:
         return self.clock.now()

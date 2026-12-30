@@ -19,7 +19,7 @@ from .config import (
 from .desk import tick as desk_tick
 from .handlers import Bot
 from .state import State
-from .telegram_client import TelegramClient, TelegramError, TelegramStop
+from .telegram_client import UPDATES_PAGE, TelegramClient, TelegramError, TelegramStop
 
 GATES = ("G-BOT", "G-DESK", "G-PUBLIC")
 PAUSE_GAP = timedelta(hours=24)
@@ -181,6 +181,8 @@ def poll_forever(bot: Bot, client: TelegramClient, state: State, clock: Clock) -
                 if first.at < bot.buffer.buffer_since:
                     bot.buffer.buffer_since = first.at
             bot.buffer.buffer_since = max(bot.buffer.buffer_since, now - PAUSE_GAP)
+        # A full page may be followed by more waiting updates, such as a late /stop.
+        bot.desk_held = len(updates) >= UPDATES_PAGE
         bot.handle_updates(updates)
         desk_tick(bot)
         if updates:
