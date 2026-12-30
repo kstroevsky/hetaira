@@ -657,7 +657,7 @@ def check_helpers(
         ]
         active = Counter(message.sender for message in recent if message.sender)
         candidates = sorted(active)
-        if len(candidates) < 3:
+        if len(candidates) < 6:
             continue
         frequent = Counter()
         horizon = question.at - timedelta(days=60)
@@ -765,11 +765,12 @@ def check_new_partner(
                     linked.add(message.sender)
             candidates = sorted(recent - {me} - ignored - linked)
             later = {
-                by_id[message.reply_to].sender
+                message.sender
                 for message in future
                 if message.reply_to in by_id
                 and by_id[message.reply_to].sender == me
                 and message.sender
+                and message.sender != me
             }
             useful = later & set(candidates)
             if not useful:
@@ -816,6 +817,19 @@ def _window_index(moment: datetime, end: datetime) -> int:
     return int((end - moment) / span)
 
 
+def _two_way_demean(
+    values: np.ndarray, people: np.ndarray, months: np.ndarray
+) -> np.ndarray:
+    """Remove person and month means before the habit regression."""
+    demeaned = values.copy()
+    for _ in range(20):
+        for groups in (people, months):
+            for group in np.unique(groups):
+                mask = groups == group
+                demeaned[mask] -= demeaned[mask].mean(0)
+    return demeaned
+
+
 def check_habit(messages: Sequence[ChatMessage], now: datetime) -> dict[str, Any]:
     by_id = _index(messages)
     features: dict[tuple[str, int], np.ndarray] = defaultdict(lambda: np.zeros(7))
@@ -840,7 +854,7 @@ def check_habit(messages: Sequence[ChatMessage], now: datetime) -> dict[str, Any
             row[3] += int(is_question(message.text, forwarded=message.forwarded))
             row[4] += int(is_question(target.text, forwarded=target.forwarded))
             received[(target.sender, bucket)].add(message.sender)
-    rows: list[tuple[str, list[float], float, float]] = []
+    rows: list[tuple[str, int, list[float], float, float]] = []
     for (person, bucket), count in counts.items():
         nxt = (person, bucket - 1)
         if count < 20 or counts.get(nxt, 0) < 20:
@@ -849,6 +863,7 @@ def check_habit(messages: Sequence[ChatMessage], now: datetime) -> dict[str, Any
         rows.append(
             (
                 person,
+                bucket,
                 [
                     math.log1p(row[0]),
                     math.log1p(len(replied_to[(person, bucket)])),
@@ -870,14 +885,13 @@ def check_habit(messages: Sequence[ChatMessage], now: datetime) -> dict[str, Any
             "passed": False,
         }
     people = np.array([row[0] for row in rows])
-    design = np.array([row[1] for row in rows], float)
-    outcome = np.array([row[2] for row in rows], float)
-    next_messages = np.array([row[3] for row in rows], float)
-    stacked = np.column_stack([design, outcome, next_messages])
-    for column in range(stacked.shape[1]):
-        for person in np.unique(people):
-            mask = people == person
-            stacked[mask, column] -= stacked[mask, column].mean()
+    months = np.array([row[1] for row in rows])
+    design = np.array([row[2] for row in rows], float)
+    outcome = np.array([row[3] for row in rows], float)
+    next_messages = np.array([row[4] for row in rows], float)
+    stacked = _two_way_demean(
+        np.column_stack([design, outcome, next_messages]), people, months
+    )
     matrix = np.column_stack([stacked[:, :7], stacked[:, 8]])
     target = stacked[:, 7]
     coef = np.linalg.lstsq(matrix, target, rcond=None)[0]
