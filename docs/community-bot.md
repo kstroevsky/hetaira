@@ -94,6 +94,22 @@ In the group the digest is an ephemeral message. A plain `/missed` never posts t
 
 `/pause`, stop the process, remove the bot from the group, delete the state file, revoke the token in BotFather.
 
+## Test-group checklist
+
+Do not put the bot in the real chat until a test group with the owner and one or two people who agreed has run for at least one week. The owner stays the only one who can start it. In that group, check:
+
+- another member does not see the digest, also on a phone and on the web;
+- links open the right message;
+- `/stop` works at once;
+- a kicked member gets nothing in private;
+- an old app version without ephemeral messages;
+- bare domains, `@name` and `#tag` in an excerpt are not clickable (if they are, show excerpts inside `<code>`);
+- `/pause` stops everything;
+- the computer sleeps for an hour and the bot goes on;
+- no text in the state file and in the logs.
+
+These checks need a real Telegram test group. They have not been run. Automated tests never used a real token and never contacted `api.telegram.org`.
+
 ## Tests
 
 ```bash

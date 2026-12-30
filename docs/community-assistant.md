@@ -4,6 +4,8 @@ The private assistant is for the owner of this Hetaira installation. It reads th
 
 Open **Участники**, then **Мой план**. The same panel opens from **Это я** on a participant portrait. The address bar may hold `plan=1`. It never holds a name, a goal text, or a step note.
 
+The plan screen was checked in a real browser on invented data. That check did not open a private archive.
+
 ## First visit
 
 If this corpus has no profile, the panel asks who you are:
