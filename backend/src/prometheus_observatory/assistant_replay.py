@@ -1113,7 +1113,11 @@ def run_replay(
     snapshot_id: str | None = None,
     ignored: Iterable[str] = (),
     out: Path | None = None,
+    record_consent: str | None = None,
+    recorded_at: datetime | None = None,
 ) -> dict[str, Any]:
+    if record_consent not in (None, "G-DATA"):
+        raise ReplayInvalid("unsupported consent gate")
     engine = open_replay_engine(database_url)
     try:
         with Session(engine) as session:
@@ -1121,6 +1125,9 @@ def run_replay(
             payload = evaluate_archive(archive)
     finally:
         engine.dispose()
+    if record_consent == "G-DATA":
+        when = recorded_at or datetime.now(UTC)
+        payload["consent"] = {"gate": "G-DATA", "recorded_at": when.isoformat()}
     target = Path(out) if out is not None else DEFAULT_OUT
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(dumps_replay(payload), encoding="utf-8")

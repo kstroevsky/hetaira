@@ -703,10 +703,42 @@ def test_cli_default_keys_and_missing_corpus(
     assert code == 0
     payload = json.loads(out.read_text(encoding="utf-8"))
     assert payload["schema_version"] == 1
+    assert "consent" not in payload
     missing = main(
         ["--database-url", f"sqlite:///{db}", "--corpus-id", "missing", "--out", str(out)]
     )
     assert missing == 2
+
+
+def test_cli_records_g_data_in_the_replay_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session, corpus_id = import_archive(tmp_path, ARCHIVE)
+    session.close()
+    db = tmp_path / "questions.db"
+    out = tmp_path / "assistant_replay.json"
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    from run_assistant_replay import main
+
+    code = main(
+        [
+            "--database-url",
+            f"sqlite:///{db}",
+            "--corpus-id",
+            corpus_id,
+            "--out",
+            str(out),
+            "--record-consent",
+            "G-DATA",
+        ]
+    )
+    assert code == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["consent"]["gate"] == "G-DATA"
+    assert payload["consent"]["recorded_at"]
+    blob = out.read_text(encoding="utf-8")
+    for name in (ANNA, BORIS, VERA, "Клуб"):
+        assert name not in blob
 
 
 def test_synthetic_hundred_thousand_messages_finish_within_a_minute(tmp_path: Path) -> None:

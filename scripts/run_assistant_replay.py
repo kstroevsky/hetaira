@@ -45,6 +45,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=str(DEFAULT_OUT),
         help="Result path (default: backend/data/assistant_replay.json).",
     )
+    parser.add_argument(
+        "--record-consent",
+        choices=("G-DATA",),
+        default=None,
+        help="Record the owner's G-DATA yes and its date in the replay report.",
+    )
     return parser
 
 
@@ -57,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
             snapshot_id=args.snapshot_id,
             ignored=args.ignored,
             out=Path(args.out),
+            record_consent=args.record_consent,
         )
     except ReplayNotFound:
         print("missing", file=sys.stderr)
