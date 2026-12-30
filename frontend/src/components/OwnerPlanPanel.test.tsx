@@ -387,6 +387,34 @@ describe('OwnerPlanPanel', () => {
     expect(errors.filter((line) => /duplicate key/i.test(line))).toEqual([])
   })
 
+  it('shows the shared-work question without gluing the unfinished if-clause', async () => {
+    const question = 'Какое одно полезное дело для чата вы закончите на этой неделе?'
+    const work = step({
+      id: 'st2',
+      kind: 'shared_work',
+      if_text: 'Если до конца недели никто не возьмётся,',
+      then_text: question,
+      shared_work_text: null,
+      candidates: [],
+      reasons: [{ text: 'Берите только то, что успеете закончить за неделю.', kind: 'caution', numbers: {} }],
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/assistant/profile')) return json(profile)
+        if (url.includes('/participants')) return json(people)
+        if (url.includes('/assistant/report')) return json(report())
+        if (url.includes('/assistant/goals')) return json([goal])
+        if (url.includes('/assistant/steps')) return json([work])
+        return json({})
+      }),
+    )
+    renderPanel()
+    expect((await screen.findAllByText(question)).length).toBeGreaterThan(0)
+    expect(screen.queryByText(`Если до конца недели никто не возьмётся, ${question}`)).toBeNull()
+  })
+
   it('skips a proposed step', async () => {
     let current = step()
     vi.stubGlobal(

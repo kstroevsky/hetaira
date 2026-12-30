@@ -65,6 +65,10 @@ type OwnerPlanPanelProps = {
   onClose: () => void
 }
 
+function emptySharedWorkQuestion(step: OwnerStepRead): boolean {
+  return step.kind === 'shared_work' && !step.shared_work_text
+}
+
 function formatWhen(iso: string | null | undefined): string {
   if (!iso) return 'даты последнего сообщения нет'
   const date = new Date(/T[\d:.]+$/.test(iso) ? `${iso}Z` : iso)
@@ -647,7 +651,13 @@ function StepCard({
   return (
     <article className="op-step">
       <p>
-        <strong>{step.if_text}</strong> {step.then_text}
+        {emptySharedWorkQuestion(step) ? (
+          step.then_text
+        ) : (
+          <>
+            <strong>{step.if_text}</strong> {step.then_text}
+          </>
+        )}
       </p>
       <p className="ov-note">{STEP_STATE_LABELS[step.state]}</p>
       {cautions.map((reason, index) => (
@@ -1029,8 +1039,8 @@ function EarlierSteps({ steps }: { steps: OwnerStepRead[] }) {
         <ul>
           {steps.map((step) => (
             <li key={step.id}>
-              {formatWhen(step.week_start)} · {STEP_STATE_LABELS[step.state]} · {step.if_text}{' '}
-              {step.then_text}
+              {formatWhen(step.week_start)} · {STEP_STATE_LABELS[step.state]} ·{' '}
+              {emptySharedWorkQuestion(step) ? step.then_text : `${step.if_text} ${step.then_text}`}
             </li>
           ))}
         </ul>
