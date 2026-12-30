@@ -84,6 +84,19 @@ _DATA: dict[str, dict[str, Any]] = {
         "unresolved_sender_messages": _COUNT,
         "reply_rate": _REPLY_RATE,
         "most_active": _list(_object({"alias": _TEXT, "name": _TEXT, "messages": _COUNT})),
+        "newcomers_total": _COUNT,
+        "newcomers_answered_within_24h": _COUNT,
+        "newcomers_outcome_unknown": _COUNT,
+        "newcomers_without_reply": _list(
+            _object(
+                {
+                    "alias": _TEXT,
+                    "name": _TEXT,
+                    "first_date": _TEXT,
+                    "messages_in_first_7_days": _COUNT,
+                }
+            )
+        ),
         "topics": _list(
             _object(
                 {"word": _TEXT, "related": _list(_TEXT), "messages": _COUNT, "people": _COUNT},

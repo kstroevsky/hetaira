@@ -97,7 +97,7 @@ The third row is the fairest one for new phrasings, because neither side had bee
 ### A. Community Health, Norms & Period Shifts (`inspect_community`, `ask_community`)
 - *«Правда ли, что за последний год группа стала реже отвечать на вопросы?»* (Kitagawa within-stratum vs composition shift + Manski bounds + continuing cohort)
 - *«Не держится ли этот сдвиг только на одном самом активном участнике?»* (`exclude_top_speaker=true`)
-- *«Как в этом сообществе встречают первые наблюдаемые появления новых участников?»* (`question_focus="culture_welcomes"`)
+- *«Как в этом сообществе встречают первые наблюдаемые появления новых участников?»* (`question_focus="culture_welcomes"`). Besides the welcomes, the answer lists up to 10 newcomers whose first message got no Reply from another known person within 24 hours, newest first (`newcomers_without_reply`), with the totals `newcomers_total`, `newcomers_answered_within_24h` and `newcomers_outcome_unknown`. A newcomer is a person whose first message lies more than 90 days after the start of the archive; an unanswered first message in the last 24 hours of the archive has an unknown outcome. Only replies sent with the Reply button count, and the date of joining is unknown.
 - *«Какие вопросы остались без ответа в феврале?»* (`question_focus="unanswered"`, `period`)
 - *«О чём чаще всего говорят?»*, *«Что обсуждали 15 февраля 2025 года?»*, *«О чём пишет Анна?»* (`question_focus="top_topics"`, `period`, `person`)
 - *«Обзор за март»*, *«Сводка за февраль»*, *«Что я пропустил с 1 марта?»* (`question_focus="overview"`, `period`)

@@ -2700,3 +2700,86 @@ def test_service_events_do_not_count_as_messages(tmp_path: Path) -> None:
     )
     assert pair["baseline"]["a_total_messages"] == 3
     assert pair["baseline"]["b_total_messages"] == 3
+
+
+def test_group_portrait_lists_newcomers_without_a_reply(tmp_path: Path) -> None:
+    session = _make_session()
+    client = _make_client(session)
+    corpus = Corpus(name="Новички", language="ru")
+    session.add(corpus)
+    session.commit()
+    start = datetime(2025, 1, 1, 10, 0, tzinfo=UTC)
+    messages: list[dict] = []
+
+    def say(person: str, after: timedelta, reply_to: int | None = None) -> int:
+        message_id = len(messages) + 1
+        message = {
+            "id": message_id,
+            "type": "message",
+            "date": (start + after).isoformat(),
+            "from": person,
+            "from_id": f"id-{person}",
+            "text": f"Сообщение участника {person}",
+        }
+        if reply_to is not None:
+            message["reply_to_message_id"] = reply_to
+        messages.append(message)
+        return message_id
+
+    day = timedelta(days=1)
+    say("Хозяин", timedelta())
+    say("Ранний", 30 * day)
+    answered = say("Ответили", 100 * day)
+    say("Хозяин", 100 * day + timedelta(hours=2), answered)
+    ignored = say("Молчание", 110 * day)
+    say("Молчание", 112 * day, ignored)
+    say("Молчание", 130 * day)
+    late = say("Поздно", 120 * day)
+    say("Хозяин", 122 * day, late)
+    say("Недавний", 150 * day)
+    say("Хозяин", 150 * day + timedelta(hours=5))
+    snapshot_id = _import_json(session, tmp_path, corpus, messages)
+
+    data = client.get(f"/api/corpora/{corpus.id}/group-portrait?snapshot_id={snapshot_id}").json()
+    entries = data["cultural_and_social_entries"]
+    assert entries["newcomers_total"] == 4
+    assert entries["newcomers_answered_within_24h"] == 1
+    assert entries["newcomers_outcome_unknown"] == 1
+    rows = entries["newcomers_without_reply"]
+    assert [row["participant_name"] for row in rows] == ["Поздно", "Молчание"]
+    assert [row["messages_in_first_7_days"] for row in rows] == [1, 2]
+    assert rows[1]["first_message_at"] == (start + 110 * day).isoformat()
+    welcome = entries["first_observed_welcomes"][0]
+    assert set(rows[1]["opening_turn"]) == set(welcome["opening_turn"])
+    assert rows[1]["opening_turn"]["sender_id"] == rows[1]["participant_id"]
+    assert rows[1]["opening_turn"]["excerpt"] == "Сообщение участника Молчание"
+    assert rows[0]["opening_turn"]["reply_count"] == 1
+
+
+def test_newcomers_without_a_reply_are_limited_to_ten(tmp_path: Path) -> None:
+    session = _make_session()
+    client = _make_client(session)
+    corpus = Corpus(name="Много новичков", language="ru")
+    session.add(corpus)
+    session.commit()
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    offsets = [0, *range(100, 112), 200]
+    messages = [
+        {
+            "id": index + 1,
+            "type": "message",
+            "date": (start + timedelta(days=offset)).isoformat(),
+            "from": f"Человек {offset}",
+            "from_id": f"u{offset}",
+            "text": "Привет всем",
+        }
+        for index, offset in enumerate(offsets)
+    ]
+    snapshot_id = _import_json(session, tmp_path, corpus, messages)
+    data = client.get(f"/api/corpora/{corpus.id}/group-portrait?snapshot_id={snapshot_id}").json()
+    entries = data["cultural_and_social_entries"]
+    assert entries["newcomers_total"] == 13
+    assert entries["newcomers_outcome_unknown"] == 1
+    assert [row["participant_name"] for row in entries["newcomers_without_reply"]] == [
+        f"Человек {offset}" for offset in range(111, 101, -1)
+    ]

@@ -88,6 +88,10 @@ LENGTH_STRATA_LABELS: dict[str, str] = dict(LENGTH_STRATA)
 # Same bound as WorkspaceService.messages(): the by-message view joins these two lists.
 REPLY_ACTIVITY_MESSAGE_DETAIL_LIMIT = 200
 REPLY_ACTIVITY_TALK_GAP = timedelta(hours=8)
+NEWCOMER_AFTER = timedelta(days=90)
+NEWCOMER_REPLY_WINDOW = timedelta(hours=24)
+NEWCOMER_FIRST_WEEK = timedelta(days=7)
+NEWCOMERS_WITHOUT_REPLY_LIMIT = 10
 _REPLY_ACTIVITY_STATE = {
     "confirmed": "answered",
     "negative": "unanswered",
@@ -1727,6 +1731,45 @@ class PortraitService:
         welcome_candidates.sort(key=lambda w: (-w[0], w[1], w[2]))
         top_welcomes = welcome_candidates[:5]
 
+        # 3a') Newcomers whose first message got no reply from another person within a day
+        newcomers_total = 0
+        newcomers_answered = 0
+        newcomers_unknown = 0
+        silent_newcomers: list[str] = []
+        archive_start: datetime | None = ctx["archive_min_dt"]
+        archive_end: datetime | None = ctx["archive_max_dt"]
+        if archive_start is not None and archive_end is not None:
+            for pid, (_idx, first_mid) in first_msg_by_participant.items():
+                first_at = msg_map[first_mid][0].sent_at
+                if first_at <= archive_start + NEWCOMER_AFTER:
+                    continue
+                newcomers_total += 1
+                answered = any(
+                    (replier := msg_map[rid][2]) is not None
+                    and replier.id != pid
+                    and msg_map[rid][0].sent_at <= first_at + NEWCOMER_REPLY_WINDOW
+                    for rid in incoming_by_msg.get(first_mid, ())
+                )
+                if answered:
+                    newcomers_answered += 1
+                elif first_at > archive_end - NEWCOMER_REPLY_WINDOW:
+                    newcomers_unknown += 1
+                else:
+                    silent_newcomers.append(first_mid)
+        silent_newcomers.sort(key=lambda mid: (msg_map[mid][0].sent_at, mid), reverse=True)
+        top_silent_newcomers = silent_newcomers[:NEWCOMERS_WITHOUT_REPLY_LIMIT]
+        first_week_end = {
+            msg_map[mid][2].id: msg_map[mid][0].sent_at + NEWCOMER_FIRST_WEEK
+            for mid in top_silent_newcomers
+        }
+        first_week_counts: dict[str, int] = defaultdict(int)
+        if first_week_end:
+            for mid in resolved_ids:
+                msg, _rev, part = msg_map[mid]
+                week_end = first_week_end.get(part.id)
+                if week_end is not None and msg.sent_at <= week_end:
+                    first_week_counts[part.id] += 1
+
         # 3b) Joint multi-person exchanges (>=3 distinct resolved participants in one component)
         adj: dict[str, set[str]] = defaultdict(set)
         for src_id, tgt_id in ctx["edges"]:
@@ -1795,7 +1838,32 @@ class PortraitService:
             needed_rev_ids.add(ep[5].id)
         for _neg_len, _sent_iso, mid in top_unanswered:
             needed_rev_ids.add(msg_map[mid][1].id)
+        for mid in top_silent_newcomers:
+            needed_rev_ids.add(msg_map[mid][1].id)
         rev_texts = self._load_revision_texts(needed_rev_ids)
+
+        newcomers_without_reply: list[dict[str, Any]] = []
+        for mid in top_silent_newcomers:
+            msg, rev, part = msg_map[mid]
+            newcomers_without_reply.append(
+                {
+                    "participant_id": part.id,
+                    "participant_name": part.display_name,
+                    "first_message_at": _format_dt(msg.sent_at),
+                    "messages_in_first_7_days": first_week_counts[part.id],
+                    "opening_turn": _make_turn_card(
+                        corpus_id=corpus_id,
+                        snapshot_id=snapshot.id,
+                        msg=msg,
+                        rev=rev,
+                        part=part,
+                        conversation_title=conv_titles.get(msg.conversation_id, ""),
+                        excerpt=rev_texts.get(rev.id, ""),
+                        role_note="Первое наблюдаемое сообщение участника в этом снимке",
+                        reply_count=self._resolved_other_reply_count(msg.id, part.id, ctx),
+                    ),
+                }
+            )
 
         first_observed_welcomes: list[dict[str, Any]] = [
             {
@@ -2241,6 +2309,10 @@ class PortraitService:
             },
             "cultural_and_social_entries": {
                 "first_observed_welcomes": first_observed_welcomes,
+                "newcomers_without_reply": newcomers_without_reply,
+                "newcomers_total": newcomers_total,
+                "newcomers_answered_within_24h": newcomers_answered,
+                "newcomers_outcome_unknown": newcomers_unknown,
                 "joint_multi_person_exchanges": joint_exchanges,
                 "unanswered_questions": unanswered_questions,
             },

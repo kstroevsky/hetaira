@@ -1277,6 +1277,57 @@ class ObservatoryToolbox:
                 )
                 if card:
                     excerpts.append(card)
+            newcomers_total = cult.get("newcomers_total", 0)
+            newcomers_answered = cult.get("newcomers_answered_within_24h", 0)
+            newcomers_unknown = cult.get("newcomers_outcome_unknown", 0)
+            facts.append(
+                f"Новички (первое сообщение позже 90 дней от начала архива): {newcomers_total}; "
+                f"ответ за 24 ч получили {newcomers_answered}; исход неизвестен у "
+                f"{newcomers_unknown}."
+            )
+            silent: list[dict[str, Any]] = []
+            for idx, row in enumerate(cult.get("newcomers_without_reply", [])):
+                pb = self.state.bind_participant(
+                    corpus_id=self.corpus.id,
+                    participant_id=row["participant_id"],
+                    display_name=row["participant_name"],
+                )
+                silent.append(
+                    {
+                        **person_ref(pb.alias, pb.display_name),
+                        "first_date": row["first_message_at"][:10],
+                        "messages_in_first_7_days": row["messages_in_first_7_days"],
+                    }
+                )
+                if idx < 3:
+                    card = self._bind_turn_dict(
+                        row["opening_turn"],
+                        role_tag="newcomer_without_reply",
+                        is_counterexample=True,
+                        priority=5.5 - idx * 0.1,
+                    )
+                    if card:
+                        excerpts.append(card)
+            if silent:
+                facts.append(
+                    "Новички без ответа за 24 ч: "
+                    + "; ".join(
+                        f"{p['alias']} {p['name']} (с {p['first_date']}, "
+                        f"{p['messages_in_first_7_days']} сообщ. за первые 7 дней)"
+                        for p in silent
+                    )
+                    + "."
+                )
+            facts.append(
+                "Считаются только ответы кнопкой «Ответить». "
+                "Дата вступления неизвестна: взято первое сообщение."
+            )
+            numbers |= {
+                "newcomers_total": newcomers_total,
+                "newcomers_answered_within_24h": newcomers_answered,
+                "newcomers_outcome_unknown": newcomers_unknown,
+                "newcomers_without_reply": silent,
+            }
             for idx, u in enumerate(unanswered[:2]):
                 card = self._bind_turn_dict(
                     u,

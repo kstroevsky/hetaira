@@ -452,3 +452,37 @@ def test_an_answer_names_the_tool_behind_it(client: _Client) -> None:
     assert answer["structuredContent"]["data"]["messages"] == 3
     refused = client.data("ask_community", question="Кто самый токсичный участник чата?")
     assert refused["blocked_by_policy"].startswith("DEFER-COMPOSITE")
+
+
+def test_culture_welcomes_lists_newcomers_without_a_reply(tmp_path: Path) -> None:
+    rows = (
+        (1, "2025-01-01T10:00", ANNA, None, "Начинаем обсуждение клуба."),
+        (2, "2025-05-01T10:00", BORIS, None, "Всем привет, я новенький."),
+        (3, "2025-05-01T11:00", ANNA, 2, "Добро пожаловать в клуб."),
+        (4, "2025-06-01T10:00", VERA, None, "Здравствуйте, расскажите о клубе."),
+        (5, "2025-06-02T12:00", VERA, None, "Кто-нибудь здесь бывает."),
+        (6, "2025-06-20T10:00", ANNA, None, "Встречаемся в субботу."),
+    )
+    opened, corpus_id = import_archive(tmp_path, rows)
+    try:
+        result = _Client(toolbox_for(opened, corpus_id)).call(
+            "inspect_community", question_focus="culture_welcomes"
+        )
+    finally:
+        opened.close()
+    answer = result["structuredContent"]
+    jsonschema.Draft202012Validator(_closed(_SCHEMAS["inspect_community"])).validate(answer)
+    data = answer["data"]
+    assert data["newcomers_total"] == 2
+    assert data["newcomers_answered_within_24h"] == 1
+    assert data["newcomers_outcome_unknown"] == 0
+    (newcomer,) = data["newcomers_without_reply"]
+    assert (newcomer["name"], newcomer["first_date"]) == (VERA, "2025-06-01")
+    assert newcomer["messages_in_first_7_days"] == 2
+    text = result["content"][0]["text"]
+    assert f"{newcomer['alias']} {VERA}" in text
+    assert (
+        "Считаются только ответы кнопкой «Ответить». "
+        "Дата вступления неизвестна: взято первое сообщение."
+    ) in text
+    assert not _UUID_RE.search(json.dumps(answer, ensure_ascii=False))
