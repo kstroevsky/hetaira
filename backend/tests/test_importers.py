@@ -575,3 +575,36 @@ def test_a_broken_upload_leaves_no_stored_file(
     assert _post_import(import_client, corpus, payload).status_code == 422
     store = ContentAddressedStore(tmp_path / "route-objects")
     assert not store.path_for_hash(hashlib.sha256(payload).hexdigest()).exists()
+
+
+def test_import_route_accepts_location_floats(
+    db_session: Session, import_client: TestClient
+) -> None:
+    corpus = make_corpus(db_session)
+    payload = json.dumps(
+        {
+            "id": "chat-location",
+            "name": "Вымышленный чат",
+            "messages": [
+                {
+                    "id": 1,
+                    "type": "message",
+                    "date": "2025-01-01T09:00:00+00:00",
+                    "date_unixtime": "1735722000",
+                    "from": "Анна",
+                    "from_id": "user101",
+                    "text": "Точка на карте",
+                    "location_information": {"latitude": 12.3456, "longitude": 65.4321},
+                }
+            ],
+        },
+        ensure_ascii=False,
+    ).encode()
+    response = _post_import(import_client, corpus, payload)
+    assert response.status_code != 500
+    assert response.status_code == 200
+    stored = db_session.scalar(select(Message).where(Message.external_id == "1"))
+    assert stored is not None
+    location = stored.raw_metadata["source"]["location_information"]
+    assert location["latitude"] == 12.3456
+    assert location["longitude"] == 65.4321

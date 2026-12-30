@@ -159,6 +159,7 @@ class TelegramParser:
     def _message(
         self, raw: dict[str, Any], index: int, time_basis: TimeBasis = "local"
     ) -> NormalizedMessage:
+        raw = _plain_numbers(raw)
         external_id = str(raw.get("id", index + 1))
         sender_external = raw.get("from_id") or raw.get("actor_id")
         message_type = str(raw.get("type", "message"))
@@ -194,8 +195,6 @@ class TelegramParser:
             local_timestamp, timezone_assumption, confidence = _merged_time_details(
                 merged, local_timestamp, timezone_assumption, confidence
             )
-            # A merged export always stores a fractional confidence.
-            raw = _plain_numbers(raw)
         edited_at = (
             read_date(raw.get("edited"), raw.get("edited_unixtime"))[0]
             if raw.get("edited") or raw.get("edited_unixtime") is not None
