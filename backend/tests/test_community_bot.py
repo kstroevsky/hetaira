@@ -2371,6 +2371,11 @@ def test_desk_gap_marks_an_open_outcome_unknown(tmp_path: Path) -> None:
     assert row["closed_at"] is None
     harness.clock.advance(3 * 60)
     harness.tick()
+    kept = harness.state.desk_case_by_question(asked["message_id"])
+    assert kept is not None
+    assert kept["closed_at"] is None
+    harness.clock.advance(25 * 3600)
+    harness.tick()
     closed = harness.state.desk_case_by_question(asked["message_id"])
     assert closed is not None
     assert closed["closed_at"] is not None

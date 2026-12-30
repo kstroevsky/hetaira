@@ -27,8 +27,16 @@ NIGHT_START = 22
 NIGHT_END = 9
 CALIBRATION = timedelta(days=28)
 FOLLOW = timedelta(hours=24)
-GAP = timedelta(minutes=2)
 LOOKS = (86, 172)
+HINT_ATTEMPTS = 3
+PENDING_NOTICE = "desk_pending_notice"
+NOTICES = {
+    "calibration_off": "Стол открытых вопросов выключен: калибровка не прошла.",
+    "look_negative": "Стол открытых вопросов выключен: ответы реже приходили с подсказкой.",
+    "look_positive": "Подсказки связаны с более частыми ответами. Стол остаётся включённым.",
+    "look_unclear_second": "Стол открытых вопросов выключен: после второго взгляда разница неясна.",
+    "look_unclear_first": "Первый взгляд неясен. Второй взгляд будет после 172 случаев.",
+}
 INTERVAL = 0.975
 CALL = "call"
 DONE = "done"
@@ -51,6 +59,11 @@ PROTOCOL = {
     "arms": ["hint", "hold"],
     "skipped_excluded": True,
     "unknown_if_gap": True,
+    "unknown_if_short_in_process_gap": False,
+    "gap_loss_after_hours": 24,
+    "unknown_if_restart": True,
+    "unknown_if_buffer_trimmed": True,
+    "keep_undelivered_hint_in_arm": True,
     "looks_after_cases": [86, 172],
     "interval": 0.975,
     "stop_if_second_look_includes_zero": True,
@@ -86,6 +99,7 @@ def tick(
 
 
 def run(bot: Any, *, now: datetime, coin: Callable[[], bool]) -> None:
+    _flush_owner_notice(bot)
     if not desk_allowed(bot.config, bot.state):
         return
     last = _parse(bot.state.get_setting("desk_last_look_at"))
@@ -185,29 +199,42 @@ def _ensure_protocol(state: State, now: datetime) -> None:
         state.set_setting("desk_started_at", now.isoformat())
 
 
-def _tell_owner(bot: Any, text: str) -> None:
-    bot._tell_owner(text)
+def _flush_owner_notice(bot: Any) -> None:
+    key = bot.state.get_setting(PENDING_NOTICE) or ""
+    text = NOTICES.get(key)
+    if not text:
+        return
+    sent = bot._send_html(bot.config.owner_user_id, text)
+    if sent is not None:
+        bot.state.set_setting(PENDING_NOTICE, "")
 
 
-def _switch_desk_off(bot: Any, text: str) -> None:
+def _queue_owner_notice(bot: Any, key: str) -> None:
+    bot.state.set_setting(PENDING_NOTICE, key)
+    _flush_owner_notice(bot)
+
+
+def _switch_desk_off(bot: Any, notice: str) -> None:
     already = bot.state.get_setting("desk_off") == "1"
     bot.state.set_setting("desk_off", "1")
     if not already:
-        _tell_owner(bot, text)
+        _queue_owner_notice(bot, notice)
 
 
 def _note_gap(
     bot: Any, now: datetime, last: datetime | None, *, restarted: bool = False
 ) -> None:
-    if last is None or (now - last <= GAP and not restarted):
-        return
+    lost_run = restarted or (last is not None and now - last > FOLLOW)
     for row in bot.state.desk_cases():
         if row["closed_at"] is not None:
             continue
         asked = _parse(row["asked_at"])
         if asked is None:
             continue
-        if asked <= now and asked + FOLLOW >= last:
+        origin = bot.started_at or bot.buffer.started_at
+        trimmed = asked < bot.buffer.buffer_since and bot.buffer.buffer_since > origin
+        missed = lost_run and asked <= now and (last is None or asked + FOLLOW >= last)
+        if trimmed or missed:
             bot.state.close_desk_case(int(row["id"]), now, answered=None)
 
 
@@ -224,7 +251,7 @@ def _refresh_open(bot: Any, now: datetime) -> None:
         question = bot.buffer.get(str(question_id))
         asker = question.message.sender if question is not None else None
         if asker and asker in opted:
-            bot.state.close_desk_case(case_id, now, answered=row["answered_within_24h"])
+            bot.state.close_desk_case(int(row["id"]), now, answered=row["answered_within_24h"])
             continue
         others = [
             item
@@ -238,7 +265,7 @@ def _refresh_open(bot: Any, now: datetime) -> None:
         if reply_times and row["closed_at"] is None:
             first = min(reply_times)
             answered = 1 if first <= asked + FOLLOW else 0
-            bot.state.close_desk_case(case_id, now, answered=answered)
+            bot.state.close_desk_case(int(row["id"]), now, answered=answered)
             continue
         if row["closed_at"] is not None:
             continue
@@ -247,14 +274,12 @@ def _refresh_open(bot: Any, now: datetime) -> None:
                 bot.state.set_desk_answered(case_id, 1)
             continue
         if row["answered_within_24h"] is None and reply_times:
-            bot.state.close_desk_case(case_id, now, answered=1)
+            bot.state.close_desk_case(int(row["id"]), now, answered=1)
         elif row["answered_within_24h"] is None:
             known = 0 if question is not None else None
-            bot.state.close_desk_case(case_id, now, answered=known)
+            bot.state.close_desk_case(int(row["id"]), now, answered=known)
         else:
-            bot.state.close_desk_case(
-                case_id, now, answered=int(row["answered_within_24h"])
-            )
+            bot.state.close_desk_case(int(row["id"]), now, answered=int(row["answered_within_24h"]))
 
 
 def _open_cases(bot: Any, now: datetime, coin: Callable[[], bool]) -> None:
@@ -302,6 +327,7 @@ def _open_cases(bot: Any, now: datetime, coin: Callable[[], bool]) -> None:
 
 
 def _send_pending(bot: Any, now: datetime) -> None:
+    failed: dict[int, int] = bot.__dict__.setdefault("desk_hint_failures", {})
     if bot.state.paused() or _in_night(now, bot.config.timezone):
         return
     names = bot.buffer.names()
@@ -309,6 +335,8 @@ def _send_pending(bot: Any, now: datetime) -> None:
         if row["arm"] not in {"calibration", "hint"}:
             continue
         if row["hinted_at"] is not None or row["closed_at"] is not None:
+            continue
+        if failed.get(int(row["id"]), 0) >= HINT_ATTEMPTS:
             continue
         question_id = row["question_message_id"]
         asked = _parse(row["asked_at"])
@@ -350,6 +378,12 @@ def _send_pending(bot: Any, now: datetime) -> None:
                 message_id=question_id,
                 result=row["arm"],
             )
+            continue
+        if bot.state.paused() or _in_night(bot.now(), bot.config.timezone):
+            continue
+        # The case keeps its arm and its outcome is still measured; hinted_at
+        # stays empty. Only the retries stop.
+        failed[int(row["id"])] = failed.get(int(row["id"]), 0) + 1
 
 
 def _maybe_finish_calibration(bot: Any, now: datetime) -> None:
@@ -361,18 +395,12 @@ def _maybe_finish_calibration(bot: Any, now: datetime) -> None:
     rows = [row for row in bot.state.desk_cases() if row["arm"] == "calibration"]
     hinted = [row for row in rows if row["hinted_at"] is not None]
     if not hinted:
-        _switch_desk_off(
-            bot,
-            "Стол открытых вопросов выключен: калибровка не прошла.",
-        )
+        _switch_desk_off(bot, "calibration_off")
         return
     useful = sum(1 for row in hinted if row["owner_mark"] in {CALL, DONE})
     not_question = sum(1 for row in hinted if row["owner_mark"] == NOT_QUESTION)
     if useful / len(hinted) < 0.60 or not_question / len(hinted) > 0.30:
-        _switch_desk_off(
-            bot,
-            "Стол открытых вопросов выключен: калибровка не прошла.",
-        )
+        _switch_desk_off(bot, "calibration_off")
         return
     bot.state.set_setting("desk_calibrated", "1")
 
@@ -418,25 +446,13 @@ def _maybe_read_result(bot: Any, now: datetime) -> None:
             json.dumps({"low": low, "high": high, "n": point}, sort_keys=True),
         )
         if high < 0:
-            _switch_desk_off(
-                bot,
-                "Стол открытых вопросов выключен: ответы реже приходили с подсказкой.",
-            )
+            _switch_desk_off(bot, "look_negative")
         elif low > 0:
-            _tell_owner(
-                bot,
-                "Подсказки связаны с более частыми ответами. Стол остаётся включённым.",
-            )
+            _queue_owner_notice(bot, "look_positive")
         elif point == LOOKS[-1]:
-            _switch_desk_off(
-                bot,
-                "Стол открытых вопросов выключен: после второго взгляда разница неясна.",
-            )
+            _switch_desk_off(bot, "look_unclear_second")
         else:
-            _tell_owner(
-                bot,
-                "Первый взгляд неясен. Второй взгляд будет после 172 случаев.",
-            )
+            _queue_owner_notice(bot, "look_unclear_first")
         break
 
 
