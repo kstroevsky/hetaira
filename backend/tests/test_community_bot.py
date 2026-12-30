@@ -1638,9 +1638,9 @@ def test_opt_out_after_case_start_hides_the_asker(tmp_path: Path) -> None:
     harness.clock.advance(61)
     harness.tick()
     assert len(harness.owner_hints()) == before
-    closed = harness.state.desk_case_by_question(asked["message_id"])
-    assert closed is not None
-    assert closed["closed_at"] is not None
+    closed = [row for row in harness.state.desk_cases() if row["closed_at"] is not None]
+    assert closed
+    assert harness.state.desk_case_by_question(asked["message_id"]) is None
     harness.close()
 
 
@@ -2541,7 +2541,7 @@ def test_start_refuses_unfilled_member_facing_placeholders(tmp_path: Path) -> No
 
 def test_status_counts_a_broken_update(tmp_path: Path) -> None:
     harness = Harness(tmp_path)
-    harness.bot.handle_updates([{"update_id": 1, "message": "nope"}])  # type: ignore[list-item]
+    harness.bot.handle_updates([{"update_id": 999, "message": "nope"}])  # type: ignore[list-item]
     harness.say(OWNER, "/status", command=True, private=True)
     status = [item["text"] for item in harness.fake.sent() if item.get("chat_id") == OWNER]
     assert any("Ошибок: 1" in text for text in status)
