@@ -9,7 +9,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from test_owner_report import replay_file
 
-from prometheus_observatory.models import ExcludedPerson, OwnerGoal, OwnerProfile, OwnerStep
+from prometheus_observatory.identity import ParticipantIdentityService
+from prometheus_observatory.models import (
+    ExcludedPerson,
+    OwnerGoal,
+    OwnerProfile,
+    OwnerStep,
+    ParticipantAccountLink,
+)
 from prometheus_observatory.owner_assistant import (
     ADMIN_TEXT,
     GOAL_STEPS,
@@ -310,3 +317,89 @@ def test_invited_people_rest_for_sixty_days(db_session: Session, tmp_path: Path)
     trend = OwnerReportService(db_session, clock=lambda: END).report(corpus_id)["trend"]
     assert len(trend["weeks"]) == 8 and trend["note"] == TREND_NOTE
     assert trend["weeks"][-1]["end"] == END.isoformat()
+
+
+def _link(session: Session, corpus_id: str, a: str, b: str, kind: str = "same_person_confirmed"):
+    ParticipantIdentityService(session).create_account_link(
+        corpus_id, participant_a_id=a, participant_b_id=b, relation_kind=kind, reason="связь"
+    )
+
+
+def _links(session: Session, corpus_id: str) -> set[frozenset[str]]:
+    rows = session.scalars(
+        select(ParticipantAccountLink).where(ParticipantAccountLink.corpus_id == corpus_id)
+    )
+    return {frozenset((row.participant_a_id, row.participant_b_id)) for row in rows}
+
+
+def test_copy_from_carries_the_plan_over(db_session: Session, tmp_path: Path) -> None:
+    members = (1, 2, 3, 4, 5, 6, 7)
+    service, old, ids, goal = _planner(
+        db_session, tmp_path, small_chat(900, members), "known_by_more"
+    )
+    service.save_profile(
+        old, participant_id=ids[1], ignored_participant_ids=[ids[6], ids[7]], timezone="UTC"
+    )
+    _link(db_session, old, ids[1], ids[2])
+    _link(db_session, old, ids[3], ids[4])
+    _link(db_session, old, ids[4], ids[5], "same_person_suspected")
+    steps = service.plan_week(old, goal_id=goal["id"])
+    stored = db_session.get(OwnerStep, steps[0]["id"])
+    stored.candidates = [ids[3], ids[5], ids[7]]
+    stored.chosen_participant_id = ids[3]
+    db_session.commit()
+
+    new = small_chat(900, (1, 2, 3, 4, 5, 6)).store(db_session, tmp_path)
+    fresh = people(db_session, new)
+    _link(db_session, new, fresh[3], fresh[4])
+    db_session.add(ExcludedPerson(external_id="user5", checked_corpus_ids=[]))
+    db_session.commit()
+
+    counts = service.copy_from(new, old)
+    assert counts == {
+        "profiles": 1,
+        "goals": 1,
+        "steps": 3,
+        "account_links": 1,
+        "skipped_account_links": 1,
+        "skipped_people": 2,
+    }
+    profile = service.get_profile(new)
+    assert profile["participant_id"] == fresh[1]
+    assert profile["ignored_participant_ids"] == [fresh[6]]
+    assert _links(db_session, new) == {
+        frozenset((fresh[1], fresh[2])),
+        frozenset((fresh[3], fresh[4])),
+    }
+    copied = {step["kind"]: step for step in service.list_steps(new)}
+    first = copied["reply_someone_new"]
+    assert first["snapshot_id"] is None
+    assert first["if_text"] == steps[0]["if_text"]
+    assert first["week_start"] == steps[0]["week_start"]
+    assert [item["participant_id"] for item in first["candidates"]] == [fresh[3]]
+    assert first["chosen_participant_id"] == fresh[3]
+    with pytest.raises(OwnerAssistantConflict):
+        service.copy_from(new, old)
+
+
+def test_copy_from_without_profile_or_owner(db_session: Session, tmp_path: Path) -> None:
+    service = OwnerAssistantService(db_session)
+    old = small_chat(900).store(db_session, tmp_path)
+    new = small_chat(900, (2, 3, 4)).store(db_session, tmp_path)
+    ids, fresh = people(db_session, old), people(db_session, new)
+    _link(db_session, old, ids[2], ids[3])
+    counts = service.copy_from(new, old)
+    assert counts["profiles"] == 0 and counts["account_links"] == 1
+    assert _links(db_session, new) == {frozenset((fresh[2], fresh[3]))}
+    assert service.copy_from(new, old)["skipped_account_links"] == 1
+
+    _link(db_session, old, ids[3], ids[4])
+    service.save_profile(old, participant_id=ids[1])
+    with pytest.raises(OwnerAssistantConflict) as caught:
+        service.copy_from(new, old)
+    assert caught.value.code == "assistant_owner_not_found"
+    assert len(_links(db_session, new)) == 1
+    with pytest.raises(OwnerAssistantInvalid):
+        service.copy_from(old, old)
+    with pytest.raises(OwnerAssistantNotFound):
+        service.copy_from(new, "missing")

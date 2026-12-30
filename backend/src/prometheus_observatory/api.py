@@ -5,6 +5,8 @@ import shutil
 import tarfile
 import tempfile
 import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -16,6 +18,7 @@ from fastapi import (
     Depends,
     File,
     HTTPException,
+    Query,
     Request,
     Response,
     UploadFile,
@@ -92,6 +95,13 @@ from .observatory import ObservatoryBuilder
 from .ontology import PrivacyPolicy
 from .opportunities import OpportunityPolicy, OpportunityService
 from .outcomes import OutcomeService
+from .owner_assistant import OwnerAssistantService
+from .owner_report import (
+    OwnerAssistantConflict,
+    OwnerAssistantInvalid,
+    OwnerAssistantNotFound,
+    OwnerReportService,
+)
 from .populations import PopulationManifestService
 from .portrait_warm_up import portrait_warm_up
 from .portraits import PortraitService
@@ -179,6 +189,17 @@ from .schemas import (
     OutcomeEventCreate,
     OutcomeObjectCreate,
     OutcomeRunCreate,
+    OwnerCopyCreate,
+    OwnerCopyRead,
+    OwnerGoalCreate,
+    OwnerGoalRead,
+    OwnerGoalUpdate,
+    OwnerPlanCreate,
+    OwnerProfileRead,
+    OwnerProfileWrite,
+    OwnerReportRead,
+    OwnerStepRead,
+    OwnerStepUpdate,
     ParticipantAccountLinkCreate,
     ParticipantAccountLinkRead,
     ParticipantAccountLinkRevoke,
@@ -4392,3 +4413,117 @@ def mark_excluded_person_checked(
         )
     except ExcludedPersonNotFound as error:
         raise HTTPException(404, str(error)) from error
+
+
+_ASSISTANT = "/corpora/{corpus_id}/assistant"
+
+
+@contextmanager
+def _assistant_errors() -> Iterator[None]:
+    try:
+        yield
+    except (OwnerAssistantNotFound, OwnerAssistantConflict, OwnerAssistantInvalid) as error:
+        status = 422
+        if isinstance(error, OwnerAssistantNotFound):
+            status = 404
+        elif isinstance(error, OwnerAssistantConflict):
+            status = 409
+        detail = {"code": error.code, "message": error.message, **error.extra}
+        raise HTTPException(status, detail) from error
+
+
+@router.get(f"{_ASSISTANT}/profile", response_model=OwnerProfileRead)
+def get_owner_profile(corpus_id: str, session: Session = Depends(get_session)) -> Any:
+    with _assistant_errors():
+        return OwnerAssistantService(session).get_profile(corpus_id)
+
+
+@router.put(f"{_ASSISTANT}/profile", response_model=OwnerProfileRead)
+def put_owner_profile(
+    corpus_id: str, payload: OwnerProfileWrite, session: Session = Depends(get_session)
+) -> Any:
+    with _assistant_errors():
+        return OwnerAssistantService(session).save_profile(corpus_id, **payload.model_dump())
+
+
+@router.delete(f"{_ASSISTANT}/profile", status_code=204)
+def delete_owner_profile(corpus_id: str, session: Session = Depends(get_session)) -> Response:
+    with _assistant_errors():
+        OwnerAssistantService(session).delete_profile(corpus_id)
+    return Response(status_code=204)
+
+
+@router.post(f"{_ASSISTANT}/copy-from", response_model=OwnerCopyRead)
+def copy_owner_assistant(
+    corpus_id: str, payload: OwnerCopyCreate, session: Session = Depends(get_session)
+) -> Any:
+    with _assistant_errors():
+        return OwnerAssistantService(session).copy_from(corpus_id, payload.old_corpus_id)
+
+
+@router.get(f"{_ASSISTANT}/report", response_model=OwnerReportRead)
+def get_owner_report(
+    corpus_id: str,
+    request: Request,
+    snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> Any:
+    with _assistant_errors():
+        spec = OwnerReportService(session).report_cache_spec(corpus_id, snapshot_id)
+        return serve_conditional_json(request, spec)
+
+
+@router.get(f"{_ASSISTANT}/goals", response_model=list[OwnerGoalRead])
+def list_owner_goals(corpus_id: str, session: Session = Depends(get_session)) -> Any:
+    with _assistant_errors():
+        return OwnerAssistantService(session).list_goals(corpus_id)
+
+
+@router.post(f"{_ASSISTANT}/goals", response_model=OwnerGoalRead, status_code=201)
+def create_owner_goal(
+    corpus_id: str, payload: OwnerGoalCreate, session: Session = Depends(get_session)
+) -> Any:
+    with _assistant_errors():
+        return OwnerAssistantService(session).create_goal(corpus_id, **payload.model_dump())
+
+
+@router.patch(f"{_ASSISTANT}/goals/{{goal_id}}", response_model=OwnerGoalRead)
+def update_owner_goal(
+    corpus_id: str,
+    goal_id: str,
+    payload: OwnerGoalUpdate,
+    session: Session = Depends(get_session),
+) -> Any:
+    with _assistant_errors():
+        return OwnerAssistantService(session).close_goal(corpus_id, goal_id, payload.status)
+
+
+@router.post(f"{_ASSISTANT}/steps/plan", response_model=list[OwnerStepRead])
+def plan_owner_steps(
+    corpus_id: str, payload: OwnerPlanCreate, session: Session = Depends(get_session)
+) -> Any:
+    with _assistant_errors():
+        return OwnerAssistantService(session).plan_week(corpus_id, **payload.model_dump())
+
+
+@router.patch(f"{_ASSISTANT}/steps/{{step_id}}", response_model=OwnerStepRead)
+def update_owner_step(
+    corpus_id: str,
+    step_id: str,
+    payload: OwnerStepUpdate,
+    session: Session = Depends(get_session),
+) -> Any:
+    with _assistant_errors():
+        return OwnerAssistantService(session).update_step(
+            corpus_id, step_id, payload.model_dump(exclude_unset=True)
+        )
+
+
+@router.get(f"{_ASSISTANT}/steps", response_model=list[OwnerStepRead])
+def list_owner_steps(
+    corpus_id: str,
+    limit: int = Query(default=30, ge=1, le=100),
+    session: Session = Depends(get_session),
+) -> Any:
+    with _assistant_errors():
+        return OwnerAssistantService(session).list_steps(corpus_id, limit)

@@ -20,6 +20,8 @@ from .models import (
     OwnerProfile,
     OwnerStep,
     Participant,
+    ParticipantAccountLink,
+    ParticipantIdentity,
     new_id,
     now_utc,
 )
@@ -39,6 +41,8 @@ from .owner_report import (
     new_partner_candidates,
     profile_missing,
     read_replay,
+    require_corpus,
+    valid_id,
     value_of,
 )
 
@@ -366,8 +370,12 @@ class OwnerAssistantService:
     ) -> dict[str, Any]:
         """``changes`` holds only the fields the caller sent."""
         self._corpus(corpus_id)
-        step = self.session.scalar(
-            select(OwnerStep).where(OwnerStep.id == step_id, OwnerStep.corpus_id == corpus_id)
+        step = (
+            self.session.scalar(
+                select(OwnerStep).where(OwnerStep.id == step_id, OwnerStep.corpus_id == corpus_id)
+            )
+            if valid_id(step_id)
+            else None
         )
         if step is None:
             raise OwnerAssistantNotFound("assistant_step_not_found", "Шаг не найден.")
@@ -423,13 +431,184 @@ class OwnerAssistantService:
         self.session.commit()
         return self._steps_read(corpus_id, [step])[0]
 
+    # Copying
+
+    def copy_from(self, corpus_id: str, old_corpus_id: str) -> dict[str, Any]:
+        """Carry the profile, goals, steps and confirmed account links into this corpus."""
+        self._corpus(corpus_id)
+        self._corpus(old_corpus_id)
+        if old_corpus_id == corpus_id:
+            raise OwnerAssistantInvalid(
+                "assistant_copy_same_corpus", "Выберите другой архив для переноса."
+            )
+        if self._profile(corpus_id) is not None:
+            raise OwnerAssistantConflict(
+                "assistant_profile_exists", "В этом архиве уже есть профиль."
+            )
+        match = self._matching_people(old_corpus_id, corpus_id)
+        old_profile = self._profile(old_corpus_id)
+        if old_profile is not None and old_profile.participant_id not in match:
+            raise OwnerAssistantConflict(
+                "assistant_owner_not_found", "Ваш аккаунт не найден в новом архиве."
+            )
+        counts = {
+            "profiles": 0,
+            "goals": 0,
+            "steps": 0,
+            "account_links": 0,
+            "skipped_account_links": 0,
+            "skipped_people": 0,
+        }
+        skipped: set[str] = set()
+
+        def moved(pid: str | None) -> str | None:
+            if pid is None:
+                return None
+            target = match.get(pid)
+            if target is None:
+                skipped.add(pid)
+            return target
+
+        present = {
+            frozenset(pair)
+            for pair in self.session.execute(
+                select(
+                    ParticipantAccountLink.participant_a_id, ParticipantAccountLink.participant_b_id
+                ).where(
+                    ParticipantAccountLink.corpus_id == corpus_id,
+                    ParticipantAccountLink.status == "active",
+                )
+            )
+        }
+        for link in self.session.scalars(
+            select(ParticipantAccountLink)
+            .where(
+                ParticipantAccountLink.corpus_id == old_corpus_id,
+                ParticipantAccountLink.status == "active",
+                ParticipantAccountLink.relation_kind == "same_person_confirmed",
+            )
+            .order_by(ParticipantAccountLink.created_at, ParticipantAccountLink.id)
+        ):
+            first, second = moved(link.participant_a_id), moved(link.participant_b_id)
+            pair = frozenset((first, second))
+            if first is None or second is None or first == second or pair in present:
+                counts["skipped_account_links"] += 1
+                continue
+            low, high = sorted((first, second))
+            self.session.add(
+                ParticipantAccountLink(
+                    id=new_id(),
+                    corpus_id=corpus_id,
+                    participant_a_id=low,
+                    participant_b_id=high,
+                    relation_kind=link.relation_kind,
+                    status="active",
+                    reason=link.reason,
+                    actor=link.actor,
+                )
+            )
+            present.add(pair)
+            counts["account_links"] += 1
+
+        if old_profile is not None:
+            owner = match[old_profile.participant_id]
+            ignored = [moved(pid) for pid in old_profile.ignored_participant_ids or []]
+            self.session.add(
+                OwnerProfile(
+                    id=new_id(),
+                    corpus_id=corpus_id,
+                    participant_id=owner,
+                    include_linked_accounts=old_profile.include_linked_accounts,
+                    ignored_participant_ids=[pid for pid in ignored if pid and pid != owner],
+                    timezone=old_profile.timezone,
+                )
+            )
+            counts["profiles"] = 1
+            goals: dict[str, str] = {}
+            for goal in self.session.scalars(
+                select(OwnerGoal)
+                .where(OwnerGoal.corpus_id == old_corpus_id)
+                .order_by(OwnerGoal.created_at, OwnerGoal.id)
+            ):
+                goals[goal.id] = new_id()
+                self.session.add(
+                    OwnerGoal(
+                        id=goals[goal.id],
+                        corpus_id=corpus_id,
+                        kind=goal.kind,
+                        text=goal.text,
+                        status=goal.status,
+                        closed_at=goal.closed_at,
+                        created_at=goal.created_at,
+                    )
+                )
+            try:
+                self.session.flush()
+            except IntegrityError as error:
+                self.session.rollback()
+                raise OwnerAssistantConflict(
+                    "assistant_profile_exists", "В этом архиве уже есть профиль."
+                ) from error
+            counts["goals"] = len(goals)
+            for step in self.session.scalars(
+                select(OwnerStep)
+                .where(OwnerStep.corpus_id == old_corpus_id)
+                .order_by(OwnerStep.created_at, OwnerStep.id)
+            ):
+                if step.goal_id not in goals:
+                    continue
+                candidates = [pid for pid in map(moved, step.candidates or []) if pid]
+                chosen = moved(step.chosen_participant_id)
+                self.session.add(
+                    OwnerStep(
+                        id=new_id(),
+                        corpus_id=corpus_id,
+                        goal_id=goals[step.goal_id],
+                        week_start=step.week_start,
+                        kind=step.kind,
+                        snapshot_id=None,
+                        if_text=step.if_text,
+                        then_text=step.then_text,
+                        reasons=list(step.reasons or []),
+                        candidates=candidates,
+                        chosen_participant_id=chosen if chosen in candidates else None,
+                        state=step.state,
+                        note=step.note,
+                        decided_at=step.decided_at,
+                        finished_at=step.finished_at,
+                        created_at=step.created_at,
+                    )
+                )
+                counts["steps"] += 1
+        counts["skipped_people"] = len(skipped)
+        self._commit("assistant_profile_exists")
+        return counts
+
+    def _matching_people(self, old_corpus_id: str, corpus_id: str) -> dict[str, str]:
+        def by_external(owner: str) -> dict[str, set[str]]:
+            hidden = excluded_participants(self.session, owner)
+            found: dict[str, set[str]] = {}
+            for external, pid in self.session.execute(
+                select(ParticipantIdentity.external_id, ParticipantIdentity.participant_id)
+                .join(Participant, Participant.id == ParticipantIdentity.participant_id)
+                .where(ParticipantIdentity.corpus_id == owner, Participant.corpus_id == owner)
+            ):
+                if pid not in hidden:
+                    found.setdefault(external, set()).add(pid)
+            return found
+
+        old, new = by_external(old_corpus_id), by_external(corpus_id)
+        match: dict[str, str] = {}
+        for external, sources in old.items():
+            targets = new.get(external, set())
+            if len(sources) == 1 and len(targets) == 1:
+                match[next(iter(sources))] = next(iter(targets))
+        return match
+
     # Helpers
 
     def _corpus(self, corpus_id: str) -> Corpus:
-        corpus = self.session.get(Corpus, corpus_id)
-        if corpus is None:
-            raise OwnerAssistantNotFound("corpus_not_found", "Архив не найден.")
-        return corpus
+        return require_corpus(self.session, corpus_id)
 
     def _profile(self, corpus_id: str) -> OwnerProfile | None:
         return self.session.scalar(select(OwnerProfile).where(OwnerProfile.corpus_id == corpus_id))
@@ -441,14 +620,19 @@ class OwnerAssistantService:
 
     def _goal(self, corpus_id: str, goal_id: str) -> OwnerGoal:
         self._corpus(corpus_id)
-        goal = self.session.scalar(
-            select(OwnerGoal).where(OwnerGoal.id == goal_id, OwnerGoal.corpus_id == corpus_id)
+        goal = (
+            self.session.scalar(
+                select(OwnerGoal).where(OwnerGoal.id == goal_id, OwnerGoal.corpus_id == corpus_id)
+            )
+            if valid_id(goal_id)
+            else None
         )
         if goal is None:
             raise OwnerAssistantNotFound("assistant_goal_not_found", "Цель не найдена.")
         return goal
 
     def _names(self, corpus_id: str, ids: list[str]) -> dict[str, str]:
+        ids = [pid for pid in ids if valid_id(pid)]
         if not ids:
             return {}
         rows = self.session.execute(

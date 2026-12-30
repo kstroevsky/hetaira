@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from bisect import bisect_right
@@ -13,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session, aliased
 
 from chat_rules import (
@@ -39,6 +40,7 @@ from .models import (
     OwnerProfile,
     OwnerStep,
     Participant,
+    ParticipantAccountLink,
     ParticipantIdentity,
     ResponseRelation,
     SnapshotMessageObservation,
@@ -136,8 +138,12 @@ def excluded_participants(session: Session, corpus_id: str) -> frozenset[str]:
     )
 
 
+def valid_id(value: str) -> bool:
+    return 0 < len(value) <= 36 and "\x00" not in value
+
+
 def require_corpus(session: Session, corpus_id: str) -> Corpus:
-    corpus = session.get(Corpus, corpus_id)
+    corpus = session.get(Corpus, corpus_id) if valid_id(corpus_id) else None
     if corpus is None:
         raise OwnerAssistantNotFound("corpus_not_found", "Архив не найден.")
     return corpus
@@ -145,6 +151,8 @@ def require_corpus(session: Session, corpus_id: str) -> Corpus:
 
 def require_snapshot(session: Session, corpus_id: str, snapshot_id: str | None) -> CorpusSnapshot:
     try:
+        if snapshot_id is not None and not valid_id(snapshot_id):
+            raise LookupError(snapshot_id)
         return resolve_corpus_snapshot(session, corpus_id, snapshot_id)[1]
     except (LookupError, ValueError) as error:
         raise OwnerAssistantNotFound(
@@ -739,6 +747,7 @@ PATTERN_NOTE = (
     "Так бывает в этом чате в среднем. Это внимание, а не уважение, и это не доказывает причину."
 )
 PATTERN_NAMESPACE = "owner-pattern-v1"
+REPORT_NAMESPACE = "owner-report-v1"
 
 
 def _media_of(session: Session, corpus_id: str, snapshot_id: str) -> dict[str, str]:
@@ -1082,6 +1091,47 @@ class OwnerReportService:
         scope = owner_scope(self.session, profile)
         replay = read_replay(corpus_id, self.replay_path)
         return self._compute(scope, snapshot, replay)
+
+    def report_cache_spec(self, corpus_id: str, snapshot_id: str | None = None) -> CachedJsonSpec:
+        profile = require_profile(self.session, corpus_id)
+        snapshot = require_snapshot(self.session, corpus_id, snapshot_id)
+        scope = owner_scope(self.session, profile)
+        replay = read_replay(corpus_id, self.replay_path)
+        links = sorted(
+            tuple(row)
+            for row in self.session.execute(
+                select(
+                    ParticipantAccountLink.id,
+                    ParticipantAccountLink.participant_a_id,
+                    ParticipantAccountLink.participant_b_id,
+                    ParticipantAccountLink.relation_kind,
+                ).where(
+                    ParticipantAccountLink.corpus_id == corpus_id,
+                    ParticipantAccountLink.status == "active",
+                )
+            )
+        )
+        last = as_utc(
+            self.session.scalar(_snapshot_query(corpus_id, snapshot.id, func.max(Message.sent_at)))
+        )
+        age = None if last is None else (self.clock() - last).days
+        updated = as_utc(profile.updated_at)
+        parts = (
+            updated.isoformat() if updated else None,
+            hashlib.sha256(json.dumps(links).encode()).hexdigest(),
+            replay.created_at if replay else None,
+            tuple(sorted(scope.ignored)),
+            tuple(sorted(scope.excluded)),
+            age,
+        )
+        return _cache_spec(
+            self.session,
+            scope,
+            snapshot,
+            REPORT_NAMESPACE,
+            parts,
+            lambda: self._compute(scope, snapshot, replay),
+        )
 
     def _compute(
         self, scope: OwnerScope, snapshot: CorpusSnapshot, replay: Replay | None

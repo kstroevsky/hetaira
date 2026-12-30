@@ -1140,6 +1140,8 @@ def test_postgres_owner_assistant_tables() -> None:
 
 
 def test_postgres_owner_report(tmp_path: Path) -> None:
+    import test_owner_assistant as service_cases
+    import test_owner_assistant_api as api_cases
     import test_owner_report as cases
 
     url = _postgres_url()
@@ -1152,6 +1154,12 @@ def test_postgres_owner_report(tmp_path: Path) -> None:
             cases.test_reactions_come_from_the_snapshot,
             cases.test_community_signs,
             cases.test_pattern_in_the_report,
+            service_cases.test_planning_is_stable_and_capped,
+            service_cases.test_new_partner_names_follow_the_replay,
+            service_cases.test_invited_people_rest_for_sixty_days,
+            service_cases.test_copy_from_carries_the_plan_over,
+            api_cases.test_assistant_routes,
+            api_cases.test_assistant_route_errors,
         ):
             with engine.begin() as connection:
                 connection.execute(text("TRUNCATE TABLE corpora, excluded_people CASCADE"))
