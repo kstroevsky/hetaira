@@ -182,8 +182,7 @@ def poll_forever(bot: Bot, client: TelegramClient, state: State, clock: Clock) -
                     bot.buffer.buffer_since = first.at
             bot.buffer.buffer_since = max(bot.buffer.buffer_since, now - PAUSE_GAP)
         bot.handle_updates(updates)
-        if bot.config.desk_enabled:
-            desk_tick()
+        desk_tick(bot)
         if updates:
             ids = [
                 item.get("update_id")

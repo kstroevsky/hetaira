@@ -1,7 +1,466 @@
-"""Open-question desk. Phase 6 builds the hints; this process leaves it off."""
+"""Private open-question hints for the owner. Silent unless G-DESK is recorded."""
 
 from __future__ import annotations
 
+import html
+import json
+import math
+import random
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from statistics import NormalDist
+from typing import Any
+from zoneinfo import ZoneInfo
 
-def tick(*_args: object, **_kwargs: object) -> None:
-    return None
+from chat_rules.helpers import suggest_helpers
+from chat_rules.messages import ChatMessage, order_key
+from chat_rules.questions import is_question
+from chat_rules.text import excerpt, safe_name
+
+from .config import BotConfig
+from .state import State
+
+WAIT = timedelta(minutes=60)
+LOOK_EVERY = timedelta(minutes=1)
+DAY_LIMIT = 3
+NIGHT_START = 22
+NIGHT_END = 9
+CALIBRATION = timedelta(days=28)
+FOLLOW = timedelta(hours=24)
+GAP = timedelta(minutes=2)
+LOOKS = (86, 172)
+INTERVAL = 0.975
+CALL = "call"
+DONE = "done"
+NOT_QUESTION = "not_question"
+NOT_NEEDED = "not_needed"
+MARKS = {
+    "call": CALL,
+    "done": DONE,
+    "notq": NOT_QUESTION,
+    "skip": NOT_NEEDED,
+}
+BUTTONS = (
+    ("Позову сам(а)", "call"),
+    ("Уже решено", "done"),
+    ("Это не вопрос", "notq"),
+    ("Не нужно", "skip"),
+)
+PROTOCOL = {
+    "measure": "share of desk cases answered by another person's Reply within 24 hours",
+    "arms": ["hint", "hold"],
+    "skipped_excluded": True,
+    "unknown_if_gap": True,
+    "looks_after_cases": [86, 172],
+    "interval": 0.975,
+    "stop_if_second_look_includes_zero": True,
+    "calibration_days": 28,
+    "calibration_min_useful": 0.60,
+    "calibration_max_not_question": 0.30,
+}
+
+
+def desk_allowed(config: BotConfig, state: State) -> bool:
+    if not config.desk_enabled:
+        return False
+    if state.consent_at("G-DESK") is None:
+        return False
+    return state.get_setting("desk_off") != "1"
+
+
+def tick(
+    bot: Any | None = None,
+    *,
+    now: datetime | None = None,
+    coin: Callable[[], bool] | None = None,
+) -> None:
+    if bot is None:
+        return
+    run(bot, now=now or bot.now(), coin=coin or bot.desk_coin)
+
+
+def run(bot: Any, *, now: datetime, coin: Callable[[], bool]) -> None:
+    if not desk_allowed(bot.config, bot.state):
+        return
+    last = _parse(bot.state.get_setting("desk_last_look_at"))
+    if last is not None and now - last < LOOK_EVERY:
+        _refresh_open(bot, now)
+        return
+    _ensure_protocol(bot.state, now)
+    _note_gap(bot, now, last)
+    bot.state.set_setting("desk_last_look_at", now.isoformat())
+    _refresh_open(bot, now)
+    if _in_night(now, bot.config.timezone):
+        return
+    _maybe_finish_calibration(bot, now)
+    if not desk_allowed(bot.config, bot.state):
+        return
+    _open_cases(bot, now, coin)
+    _send_pending(bot, now)
+    _maybe_read_result(bot, now)
+
+
+def handle_mark(bot: Any, user_id: int, data: str) -> str | None:
+    if user_id != bot.config.owner_user_id:
+        return None
+    if not desk_allowed(bot.config, bot.state):
+        return None
+    parts = data.split(":")
+    if len(parts) != 3 or parts[0] != "desk" or not parts[1].isdigit():
+        return None
+    mark = MARKS.get(parts[2])
+    if mark is None:
+        return None
+    case_id = int(parts[1])
+    row = bot.state.desk_case(case_id)
+    if row is None:
+        return None
+    if row["owner_mark"]:
+        return "Уже отмечено"
+    if not bot.state.mark_desk_owner(case_id, mark):
+        return "Уже отмечено"
+    return "Записал"
+
+
+def hint_html(
+    *,
+    text: str,
+    media: str | None,
+    link: str,
+    minutes: int,
+    helper_names: list[str],
+) -> str:
+    body = html.escape(excerpt(text, 120, media))
+    href = html.escape(link, quote=True)
+    lines = [
+        f"{body} <a href=\"{href}\">→</a>",
+        f"Прошло {minutes} мин.",
+    ]
+    if helper_names:
+        names = ", ".join(html.escape(safe_name(name)) for name in helper_names)
+        lines.append(f"Недавно писали: {names}")
+    return "\n".join(lines)
+
+
+def hint_markup(case_id: int) -> dict[str, Any]:
+    return {
+        "inline_keyboard": [
+            [{"text": label, "callback_data": f"desk:{case_id}:{key}"}]
+            for label, key in BUTTONS
+        ]
+    }
+
+
+def answered_share_interval(
+    hint_yes: int,
+    hint_n: int,
+    hold_yes: int,
+    hold_n: int,
+) -> tuple[float, float] | None:
+    if hint_n <= 0 or hold_n <= 0:
+        return None
+    p_hint = hint_yes / hint_n
+    p_hold = hold_yes / hold_n
+    diff = p_hint - p_hold
+    se = math.sqrt(p_hint * (1 - p_hint) / hint_n + p_hold * (1 - p_hold) / hold_n)
+    z = NormalDist().inv_cdf(1 - (1 - INTERVAL) / 2)
+    return diff - z * se, diff + z * se
+
+
+def _ensure_protocol(state: State, now: datetime) -> None:
+    if state.get_setting("desk_protocol") is None:
+        state.set_setting("desk_protocol", json.dumps(PROTOCOL, sort_keys=True))
+    if state.get_setting("desk_started_at") is None:
+        state.set_setting("desk_started_at", now.isoformat())
+
+
+def _note_gap(bot: Any, now: datetime, last: datetime | None) -> None:
+    if last is None or now - last <= GAP:
+        return
+    for row in bot.state.desk_cases():
+        if row["closed_at"] is not None:
+            continue
+        asked = _parse(row["asked_at"])
+        if asked is None:
+            continue
+        if asked <= now and asked + FOLLOW >= last:
+            bot.state.close_desk_case(int(row["id"]), now, answered=None)
+
+
+def _refresh_open(bot: Any, now: datetime) -> None:
+    messages = bot.buffer.messages()
+    replies = _replies(messages)
+    opted = {str(user_id) for user_id in bot.state.opted_out_ids()}
+    for row in bot.state.desk_cases():
+        case_id = int(row["id"])
+        asked = _parse(row["asked_at"])
+        question_id = row["question_message_id"]
+        if asked is None or not isinstance(question_id, int):
+            continue
+        question = bot.buffer.get(str(question_id))
+        asker = question.message.sender if question is not None else None
+        if asker and asker in opted:
+            bot.state.close_desk_case(case_id, now, answered=row["answered_within_24h"])
+            continue
+        others = [
+            item
+            for item in replies.get(str(question_id), [])
+            if item.sender is not None and item.sender != asker
+        ]
+        if others and row["closed_at"] is None:
+            first = min(others, key=lambda item: item.at)
+            answered = 1 if first.at <= asked + FOLLOW else 0
+            bot.state.close_desk_case(case_id, now, answered=answered)
+            continue
+        if row["closed_at"] is not None:
+            continue
+        if now < asked + FOLLOW:
+            if others:
+                bot.state.set_desk_answered(case_id, 1)
+            continue
+        if row["answered_within_24h"] is None and others:
+            bot.state.close_desk_case(case_id, now, answered=1)
+        elif row["answered_within_24h"] is None:
+            known = 0 if question is not None else None
+            bot.state.close_desk_case(case_id, now, answered=known)
+        else:
+            bot.state.close_desk_case(
+                case_id, now, answered=int(row["answered_within_24h"])
+            )
+
+
+def _open_cases(bot: Any, now: datetime, coin: Callable[[], bool]) -> None:
+    messages = bot.buffer.messages()
+    replies = _replies(messages)
+    opted = {str(user_id) for user_id in bot.state.opted_out_ids()}
+    known = {
+        int(row["question_message_id"])
+        for row in bot.state.desk_cases()
+        if isinstance(row["question_message_id"], int)
+    }
+    ready: list[ChatMessage] = []
+    for message in messages:
+        if not message.id.isdigit() or int(message.id) in known:
+            continue
+        if not _eligible(message, messages, replies, opted, now, bot.config.timezone):
+            continue
+        ready.append(message)
+    ready.sort(key=order_key, reverse=True)
+    remaining = DAY_LIMIT - _opened_today(bot.state, now, bot.config.timezone)
+    calibration = _in_calibration(bot.state, now)
+    for message in ready:
+        question_id = int(message.id)
+        if remaining <= 0:
+            bot.state.insert_desk_case(
+                question_message_id=question_id,
+                asked_at=message.at,
+                arm="skipped",
+                suggested_user_ids="",
+            )
+            continue
+        helpers = _helpers(message, messages, opted)
+        arm = "calibration" if calibration else "hint" if coin() else "hold"
+        bot.state.insert_desk_case(
+            question_message_id=question_id,
+            asked_at=message.at,
+            arm=arm,
+            suggested_user_ids=",".join(helpers),
+        )
+        remaining -= 1
+
+
+def _send_pending(bot: Any, now: datetime) -> None:
+    if bot.state.paused() or _in_night(now, bot.config.timezone):
+        return
+    names = bot.buffer.names()
+    for row in bot.state.desk_cases():
+        if row["arm"] not in {"calibration", "hint"}:
+            continue
+        if row["hinted_at"] is not None or row["closed_at"] is not None:
+            continue
+        question_id = row["question_message_id"]
+        asked = _parse(row["asked_at"])
+        if not isinstance(question_id, int) or asked is None:
+            continue
+        item = bot.buffer.get(str(question_id))
+        if item is None:
+            continue
+        if item.message.sender and bot.state.opted_out(int(item.message.sender)):
+            bot.state.close_desk_case(int(row["id"]), now, answered=None)
+            continue
+        helper_ids = [part for part in str(row["suggested_user_ids"] or "").split(",") if part]
+        helper_names = [
+            names.get(helper, "Участник")
+            for helper in helper_ids
+            if helper.isdigit() and not bot.state.opted_out(int(helper))
+        ]
+        minutes = max(int((now - asked).total_seconds() // 60), 0)
+        text = hint_html(
+            text=item.message.text,
+            media=item.message.media,
+            link=bot._link(str(question_id)),
+            minutes=minutes,
+            helper_names=helper_names[:3],
+        )
+        sent = bot._send_html(
+            bot.config.owner_user_id,
+            text,
+            reply_markup=hint_markup(int(row["id"])),
+        )
+        if sent:
+            bot.state.mark_desk_hinted(int(row["id"]), now)
+            bot.state.log_action(
+                at=now,
+                kind="desk_hint",
+                message_id=question_id,
+                result=row["arm"],
+            )
+
+
+def _maybe_finish_calibration(bot: Any, now: datetime) -> None:
+    if bot.state.get_setting("desk_calibrated") == "1":
+        return
+    started = _parse(bot.state.get_setting("desk_started_at"))
+    if started is None or now < started + CALIBRATION:
+        return
+    rows = [row for row in bot.state.desk_cases() if row["arm"] == "calibration"]
+    hinted = [row for row in rows if row["hinted_at"] is not None]
+    if not hinted:
+        bot.state.set_setting("desk_off", "1")
+        return
+    useful = sum(1 for row in hinted if row["owner_mark"] in {CALL, DONE})
+    not_question = sum(1 for row in hinted if row["owner_mark"] == NOT_QUESTION)
+    if useful / len(hinted) < 0.60 or not_question / len(hinted) > 0.30:
+        bot.state.set_setting("desk_off", "1")
+        return
+    bot.state.set_setting("desk_calibrated", "1")
+
+
+def _maybe_read_result(bot: Any, now: datetime) -> None:
+    if bot.state.get_setting("desk_calibrated") != "1":
+        return
+    known = [
+        row
+        for row in bot.state.desk_cases()
+        if row["arm"] in {"hint", "hold"} and row["answered_within_24h"] is not None
+    ]
+    looked = bot.state.get_setting("desk_looked") or ""
+    for point in LOOKS:
+        key = str(point)
+        if len(known) < point or key in looked.split(","):
+            continue
+        sample = known[:point]
+        hint_rows = [row for row in sample if row["arm"] == "hint"]
+        hold_rows = [row for row in sample if row["arm"] == "hold"]
+        interval = answered_share_interval(
+            sum(int(row["answered_within_24h"]) for row in hint_rows),
+            len(hint_rows),
+            sum(int(row["answered_within_24h"]) for row in hold_rows),
+            len(hold_rows),
+        )
+        looked = ",".join(part for part in [*looked.split(","), key] if part)
+        bot.state.set_setting("desk_looked", looked)
+        if interval is None:
+            continue
+        low, high = interval
+        bot.state.set_setting(
+            f"desk_interval_{point}",
+            json.dumps({"low": low, "high": high, "n": point}, sort_keys=True),
+        )
+        if point == LOOKS[-1] and low <= 0 <= high:
+            bot.state.set_setting("desk_off", "1")
+        break
+
+
+def _eligible(
+    question: ChatMessage,
+    messages: list[ChatMessage],
+    replies: dict[str, list[ChatMessage]],
+    opted: set[str],
+    now: datetime,
+    timezone: str,
+) -> bool:
+    if not question.sender or not question.sender.isdigit():
+        return False
+    if question.sender in opted:
+        return False
+    if not is_question(question.text, forwarded=question.forwarded):
+        return False
+    if now < question.at + WAIT:
+        return False
+    if _asked_at_night(question.at, timezone) and _in_night(now, timezone):
+        return False
+    if _asked_at_night(question.at, timezone) and now < _morning_after(question.at, timezone):
+        return False
+    if any(
+        reply.sender is not None and reply.sender != question.sender
+        for reply in replies.get(question.id, [])
+    ):
+        return False
+    window_end = question.at + WAIT
+    for message in messages:
+        if message.sender != question.sender or message.id == question.id:
+            continue
+        if question.at < message.at <= window_end:
+            return False
+    return True
+
+
+def _helpers(question: ChatMessage, messages: list[ChatMessage], opted: set[str]) -> list[str]:
+    found = suggest_helpers(question.sender, messages, frozenset(opted), question.at, 3)
+    return [person for person in found if person.isdigit()]
+
+
+def _replies(messages: list[ChatMessage]) -> dict[str, list[ChatMessage]]:
+    found: dict[str, list[ChatMessage]] = {}
+    for message in messages:
+        if message.reply_to:
+            found.setdefault(message.reply_to, []).append(message)
+    return found
+
+
+def _opened_today(state: State, now: datetime, timezone: str) -> int:
+    zone = ZoneInfo(timezone)
+    local = now.astimezone(zone)
+    day_start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    window_start = (day_start - timedelta(hours=2)).astimezone(UTC)
+    window_end = (day_start + timedelta(days=1)).astimezone(UTC)
+    return len(state.desk_cases_on_day(window_start, window_end))
+
+
+def _in_calibration(state: State, now: datetime) -> bool:
+    if state.get_setting("desk_calibrated") == "1":
+        return False
+    started = _parse(state.get_setting("desk_started_at"))
+    return started is None or now < started + CALIBRATION
+
+
+def _in_night(now: datetime, timezone: str) -> bool:
+    hour = now.astimezone(ZoneInfo(timezone)).hour
+    return hour >= NIGHT_START or hour < NIGHT_END
+
+
+def _asked_at_night(asked_at: datetime, timezone: str) -> bool:
+    return _in_night(asked_at, timezone)
+
+
+def _morning_after(asked_at: datetime, timezone: str) -> datetime:
+    zone = ZoneInfo(timezone)
+    local = asked_at.astimezone(zone)
+    morning = local.replace(hour=NIGHT_END, minute=0, second=0, microsecond=0)
+    if local.hour >= NIGHT_START:
+        morning = morning + timedelta(days=1)
+    return morning.astimezone(UTC)
+
+
+def _parse(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def default_coin() -> bool:
+    return random.SystemRandom().random() < 0.5

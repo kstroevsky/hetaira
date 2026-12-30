@@ -14,6 +14,8 @@ from chat_rules.digest import build_digest, digest_start
 
 from .buffer import Buffer, command_for_this_bot, sender_key
 from .config import BotConfig
+from .desk import default_coin, handle_mark
+from .desk import tick as desk_tick
 from .render import render
 from .state import State
 from .telegram_client import TelegramClient, TelegramError
@@ -122,6 +124,7 @@ class Bot:
     _plain_until: datetime | None = None
     _deletes: list[tuple[int, int, datetime]] = field(default_factory=list)
     last_poll_at: datetime | None = None
+    desk_coin: Any = default_coin
 
     def now(self) -> datetime:
         return self.clock.now()
@@ -196,6 +199,7 @@ class Bot:
             else:
                 keep.append((chat_id, message_id, due))
         self._deletes = keep
+        desk_tick(self, now=now)
 
     def _on_membership(self, raw: dict[str, Any]) -> None:
         chat = _dict(raw.get("chat"))
@@ -307,12 +311,24 @@ class Bot:
             return
         if name == "stop":
             self.state.set_opted_out(user_id, True, self.now())
+            asked = [
+                int(message.id)
+                for message in self.buffer.messages()
+                if message.sender == str(user_id) and message.id.isdigit()
+            ]
             self.buffer.drop_sender(str(user_id))
+            self.state.close_desk_questions(asked, self.now())
             self.state.drop_desk_user(user_id)
             self._confirm(message, user_id, STOP_TEXT, private=private, start="stop")
             return
         if name == "forget_me":
+            asked = [
+                int(message.id)
+                for message in self.buffer.messages()
+                if message.sender == str(user_id) and message.id.isdigit()
+            ]
             self.buffer.drop_sender(str(user_id))
+            self.state.close_desk_questions(asked, self.now())
             self.state.forget_person(user_id, self.now())
             self.state.add_removal_request(user_id, self.now())
             self._tell_owner(
@@ -433,6 +449,10 @@ class Bot:
             return
         if data == "panel_no" and user_id == self.config.owner_user_id:
             self._answer_callback(callback_id, "Отменено")
+            return
+        if isinstance(data, str) and data.startswith("desk:"):
+            note = handle_mark(self, user_id, data)
+            self._answer_callback(callback_id, note)
             return
         self._answer_callback(callback_id, None)
 
@@ -764,9 +784,16 @@ class Bot:
             item = self.buffer.get(target) if target else None
             if item and item.message.sender:
                 sender = item.message.sender
+                asked = [
+                    int(message.id)
+                    for message in self.buffer.messages()
+                    if message.sender == sender and message.id.isdigit()
+                ]
                 if sender.isdigit():
                     self.state.set_opted_out(int(sender), True, self.now())
+                    self.state.drop_desk_user(int(sender))
                 self.buffer.drop_sender(sender)
+                self.state.close_desk_questions(asked, self.now())
                 self._send_private(self.config.owner_user_id, "Скрыл сообщения этого автора.")
             return
         if name == "removed":
