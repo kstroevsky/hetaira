@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.api import router
 from prometheus_observatory.config import get_settings
-from prometheus_observatory.database import get_session
+from prometheus_observatory.database import create_configured_engine, get_session
 from prometheus_observatory.models import (
     Conversation,
     Corpus,
@@ -24,6 +27,9 @@ from prometheus_observatory.models import (
     ParticipantIdentity,
 )
 from prometheus_observatory.slicing import CorpusSliceService
+
+ROOT = Path(__file__).parents[2]
+PRE_EXCLUDED_PEOPLE = "a7b8c9d0e1f2"
 
 
 def _client(db_session: Session) -> TestClient:
@@ -348,3 +354,41 @@ def test_delete_excluded_person(db_session: Session) -> None:
     assert client.get("/api/excluded-people").json() == []
     missing = client.get(f"/api/excluded-people/{person_id}/places")
     assert missing.status_code == 404
+
+
+def _alembic(database_url: str, command: str, revision: str) -> None:
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "alembic",
+            "-c",
+            str(ROOT / "backend" / "alembic.ini"),
+            command,
+            revision,
+        ],
+        cwd=ROOT,
+        env={**os.environ, "PROMETHEUS_DATABASE_URL": database_url},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+
+
+def _assert_excluded_people_round_trip(database_url: str) -> None:
+    _alembic(database_url, "upgrade", "head")
+    engine = create_configured_engine(database_url)
+    columns = {column["name"] for column in inspect(engine).get_columns("excluded_people")}
+    assert {"id", "external_id", "checked_corpus_ids", "created_at"} <= columns
+    engine.dispose()
+
+    _alembic(database_url, "downgrade", PRE_EXCLUDED_PEOPLE)
+    engine = create_engine(database_url)
+    assert "excluded_people" not in inspect(engine).get_table_names()
+    engine.dispose()
+    _alembic(database_url, "upgrade", "head")
+
+
+def test_excluded_people_migration_on_sqlite(tmp_path: Path) -> None:
+    _assert_excluded_people_round_trip(f"sqlite:///{tmp_path / 'excluded.db'}")

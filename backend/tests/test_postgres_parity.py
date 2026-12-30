@@ -1139,6 +1139,12 @@ def test_postgres_owner_assistant_tables() -> None:
     _assert_round_trip(_postgres_url())
 
 
+def test_postgres_excluded_people_migration() -> None:
+    from test_excluded_people import _assert_excluded_people_round_trip
+
+    _assert_excluded_people_round_trip(_postgres_url())
+
+
 def test_postgres_owner_report(tmp_path: Path) -> None:
     import test_owner_assistant as service_cases
     import test_owner_assistant_api as api_cases
