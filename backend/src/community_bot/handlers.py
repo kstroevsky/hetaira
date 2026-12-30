@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import logging
 import re
 from contextlib import suppress
@@ -100,6 +101,7 @@ class DigestJob:
     private: bool
     command_at: datetime | None
     reply_to: int | None
+    thread_id: int | None = None
 
 
 @dataclass
@@ -140,10 +142,11 @@ class Bot:
         return self.clock.now()
 
     def _privacy_text(self) -> str:
-        return filled_privacy(
+        text = filled_privacy(
             owner_name=self.config.owner_name,
             announcement_date=self.config.announcement_date,
         )
+        return html.escape(text, quote=False)
 
     def handle_updates(self, updates: list[dict[str, Any]]) -> None:
         for update in updates:
@@ -488,6 +491,7 @@ class Bot:
                 reply_to=message.get("message_id")
                 if isinstance(message.get("message_id"), int)
                 else None,
+                thread_id=None if private else _topic_id(message),
             )
         )
 
@@ -673,10 +677,10 @@ class Bot:
                 return True
             if self.send_uncertain:
                 return False
-        self._plain_fallback()
+        self._plain_fallback(job.thread_id)
         return False
 
-    def _plain_fallback(self) -> None:
+    def _plain_fallback(self, thread_id: int | None = None) -> None:
         now = self.now()
         if self._plain_until is not None and now < self._plain_until:
             return
@@ -686,6 +690,7 @@ class Bot:
         result = self._send_html(
             self.config.allowed_chat_id,
             SEE_PRIVATE,
+            thread_id=thread_id,
             reply_markup={
                 "inline_keyboard": [
                     [
@@ -753,6 +758,7 @@ class Bot:
         *,
         reply_markup: dict[str, Any] | None = None,
         reply_to: int | None = None,
+        thread_id: int | None = None,
         retry_if: Any = None,
     ) -> dict[str, Any] | None:
         payload: dict[str, Any] = {
@@ -762,6 +768,8 @@ class Bot:
             "disable_notification": True,
             "link_preview_options": {"is_disabled": True},
         }
+        if thread_id is not None:
+            payload["message_thread_id"] = thread_id
         if reply_markup:
             payload["reply_markup"] = reply_markup
         if reply_to:
@@ -827,6 +835,7 @@ class Bot:
                 self.config.allowed_chat_id,
                 body,
                 reply_to=reply_to if isinstance(reply_to, int) and reply_to > 0 else None,
+                thread_id=_topic_id(message),
             )
             if result and isinstance(result.get("message_id"), int):
                 due = now + DELETE_AFTER
@@ -869,6 +878,7 @@ class Bot:
             self.config.allowed_chat_id,
             text,
             reply_to=reply_to if isinstance(reply_to, int) and reply_to > 0 else None,
+            thread_id=_topic_id(message),
         )
         if result:
             self._group_sends.append(now)
@@ -1241,6 +1251,12 @@ class Bot:
 def _ephemeral_id(message: dict[str, Any]) -> int | None:
     value = message.get("ephemeral_message_id")
     return value if isinstance(value, int) else None
+
+
+def _topic_id(message: dict[str, Any]) -> int | None:
+    # Outside a forum topic the same field only names a reply thread.
+    thread = message.get("message_thread_id")
+    return thread if message.get("is_topic_message") and isinstance(thread, int) else None
 
 
 def _hide_reply(message: dict[str, Any]) -> bool:
