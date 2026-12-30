@@ -17,7 +17,7 @@ from .buffer import Buffer, command_for_this_bot, is_service_event, sender_key
 from .config import BotConfig
 from .desk import default_coin, handle_mark
 from .desk import tick as desk_tick
-from .render import render
+from .render import counted_messages, render
 from .state import State
 from .telegram_client import TelegramClient, TelegramError, TelegramUncertain
 from .texts_ru import filled_privacy
@@ -1062,7 +1062,8 @@ class Bot:
             since = self.now() - timedelta(days=7)
             text = (
                 f"Работает с {self._when(started)}. "
-                f"В памяти {len(self.buffer)} сообщений с {self._when(self.buffer.buffer_since)}. "
+                f"В памяти {counted_messages(len(self.buffer))}"
+                f" с {self._when(self.buffer.buffer_since)}. "
                 f"Сводку за 7 дней открывали: {self.state.digest_users_since(since)}. "
                 f"Ошибок: {self.state.error_count_since(since)}."
             )

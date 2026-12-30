@@ -17,6 +17,27 @@ def _default_when(moment: datetime) -> str:
     return moment.strftime("%H:%M")
 
 
+def _counted(count: int, one: str, few: str, many: str) -> str:
+    tail = abs(count) % 100
+    if 11 <= tail <= 14:
+        word = many
+    elif tail % 10 == 1:
+        word = one
+    elif 2 <= tail % 10 <= 4:
+        word = few
+    else:
+        word = many
+    return f"{count} {word}"
+
+
+def counted_messages(count: int) -> str:
+    return _counted(count, "сообщение", "сообщения", "сообщений")
+
+
+def _volume(messages: int, people: int) -> str:
+    return f"{counted_messages(messages)}, {_counted(people, 'человек', 'человека', 'человек')}"
+
+
 def render(
     digest: Digest,
     link: Link,
@@ -49,13 +70,13 @@ def render(
             return f'<b>{name}</b>: {text} <a href="{href}">→</a>'
 
         out = [
-            f"Пока вас не было: {digest.missed} сообщений, {digest.people} человек.",
+            f"Пока вас не было: {_volume(digest.missed, digest.people)}.",
             "",
             "<b>Сейчас обсуждают</b>",
         ]
         for index, talk in enumerate(digest.now, 1):
             out.append(
-                f"{index}) {talk.missed} сообщений, {talk.people} человек, с {clock(talk.since)}"
+                f"{index}) {_volume(talk.missed, talk.people)}, с {clock(talk.since)}"
             )
             last = {line.message_id for line in talk.lines[-3:]}
             if talk.lines:
@@ -72,13 +93,14 @@ def render(
         if kept_others:
             out += ["", "<b>Другие большие разговоры</b>"]
             for line, count, people in kept_others:
-                out.append(f"{one(line)} · {count} сообщений, {people} человек")
+                out.append(f"{one(line)} · {_volume(count, people)}")
         dropped = digest.others[others:]
         talks = digest.hidden_talks + len(dropped)
         messages = digest.hidden_messages + sum(count for _, count, _ in dropped)
         out.append("")
         if talks:
-            out.append(f"Не показано: {talks} разговоров, {messages} сообщений.")
+            hidden = _counted(talks, "разговор", "разговора", "разговоров")
+            out.append(f"Не показано: {hidden}, {counted_messages(messages)}.")
         return "\n".join([*out, *notes]).strip()
 
     steps = (
