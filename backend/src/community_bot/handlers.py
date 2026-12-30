@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from chat_rules.digest import build_digest, digest_start
 
-from .buffer import Buffer, command_for_this_bot, sender_key
+from .buffer import Buffer, command_for_this_bot, is_service_event, sender_key
 from .config import BotConfig
 from .desk import default_coin, handle_mark
 from .desk import tick as desk_tick
@@ -26,12 +26,14 @@ log = logging.getLogger("community_bot")
 
 HELP = (
     "Я бот этого чата. /missed — что вы пропустили. "
-    "/privacy — что я храню. /stop — не хранить ваши сообщения."
+    "/privacy — что я храню. /stop — не хранить ваши сообщения. "
+    "/resume — снова разрешить. /forget_me — удалить ваши сообщения из памяти и записи о вас."
 )
 WRITE_PRIVATE = "Напишите мне в личный чат."
 NOT_MEMBER = (
     "Не могу проверить, что вы в чате. Нажмите кнопку или напишите /missed в самом чате."
 )
+NOT_MEMBER_RESUME = "Не могу проверить, что вы в чате. Напишите /resume в самом чате."
 SEE_PRIVATE = "Сводку увидите только вы"
 ASK_PRIVATE = "Напишите мне /missed в личный чат"
 LIMIT_NOTICE = "Слишком часто. Подождите минуту."
@@ -43,7 +45,26 @@ FORGET_TEXT = (
 )
 STOP_TEXT = "Больше не храню и не показываю ваши сообщения. Снова разрешить: /resume."
 RESUME_TEXT = "Снова храню ваши сообщения для сводки."
+STOP_HOW = (
+    "Эта ссылка ничего не меняет. Чтобы я перестал хранить и показывать ваши сообщения, "
+    "отправьте /stop."
+)
+FORGET_HOW = (
+    "Эта ссылка ничего не меняет. Чтобы удалить ваши сообщения из памяти и записи о вас, "
+    "отправьте /forget_me."
+)
+UNKNOWN_COMMAND = "Не знаю такой команды. Список команд: /help."
+FREE_TEXT = "Я понимаю только команды. Список команд: /help."
+BAD_PERIOD = "Не понял период. Можно от 1h до 72h или от 1d до 14d, например /missed 24h."
+HIDDEN = "Скрыл это сообщение."
+HIDE_HOW = "Ответьте командой /hide на своё сообщение в чате."
+HIDE_FOREIGN = "Скрыть можно только своё сообщение."
+HIDE_LINK = "Добавьте ссылку на сообщение: /hide и ссылка через пробел."
+HIDE_SENDER_LINK = "Добавьте ссылку на сообщение автора: /hide_sender и ссылка через пробел."
+HIDE_SENDER_MISSING = "Этого сообщения нет в памяти, поэтому я не знаю его автора."
+REMOVED_HOW = "Добавьте номер из просьбы об удалении: /removed и номер через пробел."
 PRIVACY_COMMANDS = {"privacy", "stop", "forget_me"}
+OWNER_COMMANDS = {"panel", "hide_sender", "removed", "status", "pause", "unpause"}
 PERIOD = re.compile(r"^(\d+)([hd])$")
 MEMBER_OK = {"creator", "administrator", "member"}
 ADMIN_TTL = timedelta(minutes=10)
@@ -134,6 +155,7 @@ class Bot:
     _pending_digests: list[DigestJob] = field(default_factory=list)
     _answered_callbacks: set[str] = field(default_factory=set)
     _last_private_confirm: dict[int, datetime] = field(default_factory=dict)
+    _last_hint: dict[int, datetime] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self._deletes = self.state.list_pending_deletes()
@@ -324,6 +346,8 @@ class Bot:
             self._retry_owner_commands()
         parsed = parse_command(message, self.bot_username)
         if parsed is None:
+            if _is_free_text(message):
+                self._hint(message, user_id, FREE_TEXT, private=True)
             return
         name, argument = parsed
         self._dispatch(message, name, argument, jobs, private=True)
@@ -360,7 +384,9 @@ class Bot:
                 return
             self._privacy_command(message, name, user_id, private=private)
             return
-        if name == "start":
+        if name in {"start", "help"}:
+            if name == "help":
+                argument = None
             if paused and argument not in PRIVACY_COMMANDS:
                 return
             self._start(message, argument, jobs, private=private)
@@ -374,7 +400,7 @@ class Bot:
                 self._owner_or_admin(message, name, argument, user_id, private=private)
             elif name == "hide":
                 self._hide_command(message, user_id, argument, private=private)
-            else:
+            elif name in {"missed", "resume"} or name in OWNER_COMMANDS:
                 self._reply_text(message, WRITE_PRIVATE, private=private)
             return
         if user_id is None:
@@ -383,7 +409,7 @@ class Bot:
             return
         if name == "resume":
             if private and not self._is_member(user_id):
-                self._send_private(user_id, NOT_MEMBER)
+                self._send_private(user_id, NOT_MEMBER_RESUME)
                 return
             self.state.set_opted_out(user_id, False, self.now())
             self._confirm(message, user_id, RESUME_TEXT, private=private, start="privacy")
@@ -394,8 +420,11 @@ class Bot:
         if name == "hide":
             self._hide_command(message, user_id, argument, private=private)
             return
-        if name in {"panel", "hide_sender", "removed", "status", "pause", "unpause"}:
+        if name in OWNER_COMMANDS:
             self._owner_or_admin(message, name, argument, user_id, private=private)
+            return
+        if private:
+            self._hint(message, user_id, UNKNOWN_COMMAND, private=True)
 
     def _privacy_command(
         self,
@@ -445,13 +474,17 @@ class Bot:
         if argument == "missed":
             self._queue_missed(message, user_id, None, jobs, private=True)
             return
-        if argument in PRIVACY_COMMANDS:
-            text = {
-                "privacy": self._privacy_text(),
-                "stop": STOP_TEXT,
-                "forget_me": FORGET_TEXT,
-            }[argument]
-            self._send_private(user_id, text)
+        if argument == "privacy":
+            self._send_private(user_id, self._privacy_text())
+            return
+        # The link follows a command in the group, but anybody can open it.
+        if argument == "stop":
+            done = self.state.opted_out(user_id)
+            self._send_private(user_id, STOP_TEXT if done else STOP_HOW)
+            return
+        if argument == "forget_me":
+            done = user_id in self.state.open_removal_ids()
+            self._send_private(user_id, FORGET_TEXT if done else FORGET_HOW)
             return
         self._send_private(user_id, HELP)
 
@@ -468,6 +501,7 @@ class Bot:
             return
         period = parse_period(argument)
         if period is False:
+            self._hint(message, user_id, BAD_PERIOD, private=private)
             return
         sent_at = self._message_time(message)
         if sent_at is not None and self.now() - sent_at > LATE:
@@ -494,6 +528,31 @@ class Bot:
                 thread_id=None if private else _topic_id(message),
             )
         )
+
+    def _hint(
+        self, message: dict[str, Any], user_id: int | None, text: str, *, private: bool
+    ) -> None:
+        """Explain a mistake to one person, never on the public timeline."""
+        if user_id is None or self.state.paused():
+            return
+        now = self.now()
+        sent_at = self._message_time(message)
+        if sent_at is not None and now - sent_at > LATE:
+            return
+        last = self._last_hint.get(user_id)
+        if last is not None and now - last < NOTICE_GAP:
+            return
+        self._last_hint[user_id] = now
+        ephemeral_id = None if private else _ephemeral_id(message)
+        if ephemeral_id is not None:
+            self.send_uncertain = False
+            if self._send_ephemeral(
+                text, receiver_user_id=user_id, ephemeral_message_id=ephemeral_id
+            ):
+                return
+            if self.send_uncertain:
+                return
+        self._send_private(user_id, text)
 
     def _tell_opted_out(
         self, message: dict[str, Any], user_id: int, *, private: bool
@@ -888,16 +947,26 @@ class Bot:
     ) -> None:
         if private:
             if user_id != self.config.owner_user_id:
+                self._hint(message, user_id, HIDE_HOW, private=True)
                 return
             target = _id_from_link(argument)
-            if target:
-                self._remember_hidden_reply(target)
-                self.buffer.hide(target)
+            if not target:
+                if not self.state.paused():
+                    self._send_private(user_id, HIDE_LINK)
+                return
+            self._remember_hidden_reply(target)
+            self.buffer.hide(target)
+            if not self.state.paused():
+                self._send_private(user_id, HIDDEN)
             return
         reply = _dict(message.get("reply_to_message"))
+        if reply.get("forum_topic_created"):
+            # Telegram attaches the start of the topic to every message inside it.
+            reply = {}
         target_id = reply.get("message_id")
         author = sender_key(reply)
         if not isinstance(target_id, int):
+            self._hint(message, user_id, HIDE_HOW, private=False)
             return
         allowed = self._anonymous_admin(message) or (
             user_id is not None
@@ -915,10 +984,12 @@ class Bot:
             self._confirm(
                 message,
                 user_id,
-                "Скрыл это сообщение.",
+                HIDDEN,
                 private=False,
                 start="privacy",
             )
+            return
+        self._hint(message, user_id, HIDE_FOREIGN, private=False)
 
     def _note_desk_reply(self, message: dict[str, Any]) -> None:
         if not self.config.desk_enabled:
@@ -983,6 +1054,8 @@ class Bot:
             )
             return
         if not owner or not private:
+            if private:
+                self._hint(message, user_id, UNKNOWN_COMMAND, private=True)
             return
         if name == "status":
             started = self.started_at or self.now()
@@ -1018,6 +1091,9 @@ class Bot:
             return
         if name == "hide_sender":
             target = _id_from_link(argument)
+            if not target:
+                self._send_private(self.config.owner_user_id, HIDE_SENDER_LINK)
+                return
             item = self.buffer.get(target) if target else None
             if item and item.message.sender:
                 sender = item.message.sender
@@ -1034,19 +1110,20 @@ class Bot:
                 self.buffer.drop_sender(sender)
                 self.state.close_desk_questions(asked, self.now())
                 self._send_private(self.config.owner_user_id, "Скрыл сообщения этого автора.")
+                return
+            self._send_private(self.config.owner_user_id, HIDE_SENDER_MISSING)
             return
         if name == "removed":
-            if argument and argument.strip().isdigit():
-                self.state.mark_removed(int(argument.strip()), self.now())
+            number = (argument or "").strip()
+            if not (number.isascii() and number.isdigit() and len(number) <= 18):
+                self._send_private(self.config.owner_user_id, REMOVED_HOW)
+            elif self.state.mark_removed(int(number), self.now()):
                 self._send_private(self.config.owner_user_id, "Отметил удаление.")
-            return
-        if name == "hide":
-            target = _id_from_link(argument)
-            if target:
-                self._remember_hidden_reply(target)
-                self.buffer.hide(target)
-                if not self.state.paused():
-                    self._send_private(self.config.owner_user_id, "Скрыл это сообщение.")
+            else:
+                self._send_private(
+                    self.config.owner_user_id,
+                    f"Открытой просьбы об удалении с номером {number} нет.",
+                )
 
     def _post_panel(self) -> None:
         old = self.state.get_setting("panel_message_id")
@@ -1257,6 +1334,21 @@ def _topic_id(message: dict[str, Any]) -> int | None:
     # Outside a forum topic the same field only names a reply thread.
     thread = message.get("message_thread_id")
     return thread if message.get("is_topic_message") and isinstance(thread, int) else None
+
+
+def _is_free_text(message: dict[str, Any]) -> bool:
+    """Forwards and commands for other bots stay ignored (CMD-04)."""
+    if message.get("forward_origin") or message.get("forward_date") or message.get("forward_from"):
+        return False
+    if is_service_event(message):
+        return False
+    entities = message.get("entities")
+    if isinstance(entities, list) and any(
+        _dict(item).get("type") == "bot_command" and _dict(item).get("offset") == 0
+        for item in entities
+    ):
+        return False
+    return bool(message.get("text") or message.get("caption"))
 
 
 def _hide_reply(message: dict[str, Any]) -> bool:

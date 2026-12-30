@@ -89,9 +89,11 @@ The desk stays off unless `DESK_ENABLED` is true and G-DESK is recorded. Before 
 
 ## Commands
 
-Members: `/missed`, `/missed 24h`, `/missed 7d`, `/privacy`, `/stop`, `/resume`, `/forget_me`, `/hide` as a reply to their own message, `/start` in private.
+Members: `/missed`, `/missed 24h`, `/missed 7d`, `/privacy`, `/stop`, `/resume`, `/forget_me`, `/hide` as a reply to their own message, `/start` and `/help` in private.
 
-Owner, in private: `/panel`, `/status`, `/pause`, `/unpause`, `/hide <link>`, `/hide_sender <link>`, `/removed <number>`. Those owner commands are registered for the owner's private chat. `/pause` also works for group admins, including an anonymous admin. While the bot is paused, `/start` sends only the privacy texts; `/start missed` does not send a digest.
+In private, an unknown command, plain text or a wrong `/missed` period gets a short hint, at most one a minute per person. In the group unknown commands get no answer, and hints about `/missed` or `/hide` go only to the person, as an ephemeral or a private message.
+
+Owner, in private: `/panel`, `/status`, `/pause`, `/unpause`, `/hide <link>`, `/hide_sender <link>`, `/removed <number>`. Those owner commands are registered for the owner's private chat. `/pause` also works for group admins, including an anonymous admin, and appears in the admins' command menu. While the bot is paused, `/start` sends only the privacy texts; `/start missed` does not send a digest.
 
 In the group the digest is an ephemeral message. A plain `/missed` never posts the digest itself to the group. In private the bot first checks that the person is still a member.
 

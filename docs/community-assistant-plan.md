@@ -650,6 +650,8 @@ On this branch, when a desk case is deleted after 180 days, the bot keeps only a
 
 On this branch, while the bot is paused, `/start` and `/start missed` send nothing; `/start privacy`, `/start stop` and `/start forget_me` still send the matching privacy text.
 
+On this branch `/help` answers like `/start` without a parameter, and group admins get their own menu with `/pause`. `/start stop` and `/start forget_me` show the result only when it is true for that person (opted out, or an open removal request); otherwise they say which command to send. A mistake in private (unknown command, plain text, wrong period) gets a short hint, at most one a minute per person. Unknown commands in the group get no answer; other hints there go only to the person, as an ephemeral or a private message.
+
 - **CMD-02.** Limits: one digest per person per minute and 10 a day (J); in total at most 1 message a second and 20 a minute in the group. Requests above the limit get a short ephemeral notice, at most one a minute.
 - **CMD-03.** After the computer slept, commands can arrive late. A `/missed` older than 10 minutes gets no answer. A button press has no time of its own, as far as known, and the date of the message with the button says nothing: the pinned button is always old. So always try to answer a press, and ignore Telegram's error for a press that is too old. All other commands always count, in the order they were sent, also after hours: whoever sent `/stop` must be left alone. Work through all waiting updates before the first digest is sent, so that a late `/stop` still counts.
 - **CMD-04.** Special cases:

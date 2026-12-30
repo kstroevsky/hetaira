@@ -153,6 +153,7 @@ def register_owner_commands(client: TelegramClient, config: BotConfig | BotSetti
         {"command": "resume", "description": "Снова хранить сообщения"},
         {"command": "forget_me", "description": "Удалить мои данные"},
         {"command": "start", "description": "Помощь"},
+        {"command": "help", "description": "Список команд"},
         {"command": "panel", "description": "Кнопка для закрепа"},
         {"command": "status", "description": "Состояние бота"},
         {"command": "pause", "description": "Остановить ответы"},
@@ -186,12 +187,24 @@ def register_commands(client: TelegramClient, settings: BotSettings) -> bool:
         {"command": "resume", "description": "Снова хранить сообщения"},
         {"command": "forget_me", "description": "Удалить мои данные"},
         {"command": "start", "description": "Помощь"},
+        {"command": "help", "description": "Список команд"},
     ]
     client.call(
         "setMyCommands",
         {
             "commands": group,
             "scope": {"type": "chat", "chat_id": settings.allowed_chat_id},
+        },
+    )
+    admins = [
+        *group,
+        {"command": "pause", "description": "Остановить ответы", "is_ephemeral": True},
+    ]
+    client.call(
+        "setMyCommands",
+        {
+            "commands": admins,
+            "scope": {"type": "chat_administrators", "chat_id": settings.allowed_chat_id},
         },
     )
     client.call(

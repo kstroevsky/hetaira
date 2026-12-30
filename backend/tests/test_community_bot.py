@@ -983,7 +983,7 @@ def test_start_privacy_link_does_not_run_stop(tmp_path: Path) -> None:
     harness.say(MEMBER, "/start stop", command=True, private=True)
     assert not harness.state.opted_out(MEMBER)
     texts = [item["text"] for item in harness.fake.sent()]
-    assert any("не храню" in text for text in texts)
+    assert any("/stop" in text for text in texts)
     harness.close()
 
 
