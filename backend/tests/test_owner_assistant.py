@@ -280,7 +280,8 @@ def test_planning_needs_a_profile_and_own_snapshot(db_session: Session, tmp_path
 
 def test_new_partner_names_follow_the_replay(db_session: Session, tmp_path: Path) -> None:
     service, corpus_id, ids, goal = _planner(db_session, tmp_path, _crowd(), "known_by_more")
-    service.replay_path = replay_file(tmp_path, corpus_id)
+    snapshot_id = latest_snapshot(db_session, corpus_id)
+    service.replay_path = replay_file(tmp_path, corpus_id, snapshot_id)
     step = service.plan_week(corpus_id, goal_id=goal["id"])[0]
     assert len(step["candidates"]) == 3
     assert ids[1] not in {item["participant_id"] for item in step["candidates"]}
@@ -289,6 +290,7 @@ def test_new_partner_names_follow_the_replay(db_session: Session, tmp_path: Path
     service.replay_path = replay_file(
         tmp_path,
         corpus_id,
+        snapshot_id,
         new_partner={"value": {}, "range": [0.0, 0.2], "cases": 10, "passed": False},
         habit={"value": {"effect": 0.1}, "range": [-0.1, 0.3], "cases": 10, "passed": False},
     )
@@ -297,7 +299,7 @@ def test_new_partner_names_follow_the_replay(db_session: Session, tmp_path: Path
     assert step["candidates"] == []
     assert HABIT_UNCONFIRMED in step["reasons"][0]["text"]
 
-    service.replay_path = replay_file(tmp_path, corpus_id)
+    service.replay_path = replay_file(tmp_path, corpus_id, snapshot_id)
     service.clock = lambda: END + timedelta(days=35)
     assert service.plan_week(corpus_id, goal_id=goal["id"])[0]["candidates"] == []
 

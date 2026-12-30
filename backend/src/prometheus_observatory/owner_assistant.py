@@ -314,7 +314,7 @@ class OwnerAssistantService:
         free = max(STEPS_PER_WEEK - int(taken or 0), 0)
         reports = OwnerReportService(self.session, clock=self.clock)
         _, snapshot, archive = reports.archive(corpus_id, snapshot_id)
-        replay = read_replay(corpus_id, self.replay_path)
+        replay = read_replay(corpus_id, self.replay_path, snapshot_id=snapshot.id)
         steps: list[OwnerStep] = []
         for kind in GOAL_STEPS[goal.kind][:free]:
             if_text, then_text = STEP_TEXTS[kind]

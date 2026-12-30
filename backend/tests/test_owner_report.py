@@ -29,11 +29,13 @@ def _check(value: dict, span: list[float] | None = None, passed: bool = True) ->
     return {"value": value, "range": span, "cases": 40, "passed": passed}
 
 
-def replay_file(tmp_path: Path, corpus_id: str, **checks: dict) -> Path:
+def replay_file(
+    tmp_path: Path, corpus_id: str, snapshot_id: str = "s", **checks: dict
+) -> Path:
     payload: dict = {
         "schema_version": 1,
         "corpus_id": corpus_id,
-        "snapshot_id": "s",
+        "snapshot_id": snapshot_id,
         "created_at": END.isoformat(),
         "coverage": _check({"share_without_author": 0.0}),
         "new_partner": _check({"difference": 0.3}, [0.2, 0.4]),
@@ -221,16 +223,25 @@ def test_warnings_replay_and_isolation(db_session: Session, tmp_path: Path) -> N
     with pytest.raises(OwnerAssistantNotFound):
         service.report(corpus_id, latest_snapshot(db_session, other))
 
-    path = replay_file(tmp_path, corpus_id)
+    snapshot_id = latest_snapshot(db_session, corpus_id)
+    path = replay_file(tmp_path, corpus_id, snapshot_id)
     report = OwnerReportService(
         db_session, clock=lambda: END + timedelta(days=15), replay_path=path
     ).report(corpus_id)
     assert [w["text"] for w in report["warnings"]] == [STALE_WARNING]
-    assert read_replay(other, path) is None
+    assert report["replay_available"] is True
+    assert read_replay(other, path, snapshot_id=snapshot_id) is None
     path.write_text("{broken", encoding="utf-8")
-    assert read_replay(corpus_id, path) is None
+    assert read_replay(corpus_id, path, snapshot_id=snapshot_id) is None
     path.write_text(json.dumps({"corpus_id": corpus_id}), encoding="utf-8")
-    assert read_replay(corpus_id, path) is None
+    assert read_replay(corpus_id, path, snapshot_id=snapshot_id) is None
+    path = replay_file(tmp_path, corpus_id, "other-snapshot")
+    mismatched = OwnerReportService(
+        db_session, clock=lambda: END, replay_path=path
+    ).report(corpus_id)
+    assert mismatched["replay_available"] is False
+    assert REPLAY_MISSING in [w["text"] for w in mismatched["warnings"]]
+    assert read_replay(corpus_id, path, snapshot_id=snapshot_id) is None
 
 
 def _pattern_messages(effect: bool) -> tuple[list[ChatMessage], list[int]]:
@@ -297,6 +308,7 @@ def test_pattern_in_the_report(db_session: Session, tmp_path: Path) -> None:
     path = replay_file(
         tmp_path,
         corpus_id,
+        latest_snapshot(db_session, corpus_id),
         pattern={
             "value": {},
             "range": {"media_only": {"reaction": [-0.1, 0.2]}},

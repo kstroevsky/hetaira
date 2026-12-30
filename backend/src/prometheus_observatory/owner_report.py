@@ -241,14 +241,21 @@ def _range(value: Any) -> tuple[float, float] | None:
     return low, high
 
 
-def read_replay(corpus_id: str, path: Path | None = None) -> Replay | None:
-    """The replay results of this corpus, or ``None`` when there are none that can be used."""
+def read_replay(
+    corpus_id: str,
+    path: Path | None = None,
+    *,
+    snapshot_id: str,
+) -> Replay | None:
+    """The replay results of this corpus snapshot, or ``None`` when none can be used."""
     source = Path(path) if path is not None else get_settings().assistant_replay_path
     try:
         payload = json.loads(source.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(payload, dict) or payload.get("corpus_id") != corpus_id:
+        return None
+    if payload.get("snapshot_id") != snapshot_id:
         return None
     if payload.get("schema_version") != 1 or not isinstance(payload.get("created_at"), str):
         return None
@@ -1089,14 +1096,14 @@ class OwnerReportService:
         profile = require_profile(self.session, corpus_id)
         snapshot = require_snapshot(self.session, corpus_id, snapshot_id)
         scope = owner_scope(self.session, profile)
-        replay = read_replay(corpus_id, self.replay_path)
+        replay = read_replay(corpus_id, self.replay_path, snapshot_id=snapshot.id)
         return self._compute(scope, snapshot, replay)
 
     def report_cache_spec(self, corpus_id: str, snapshot_id: str | None = None) -> CachedJsonSpec:
         profile = require_profile(self.session, corpus_id)
         snapshot = require_snapshot(self.session, corpus_id, snapshot_id)
         scope = owner_scope(self.session, profile)
-        replay = read_replay(corpus_id, self.replay_path)
+        replay = read_replay(corpus_id, self.replay_path, snapshot_id=snapshot.id)
         links = sorted(
             tuple(row)
             for row in self.session.execute(

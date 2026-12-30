@@ -92,7 +92,7 @@ def owner_plan_skeleton(
         return error.message
     today = today or now_utc()
     archive = load_archive(session, scope, snapshot_id)
-    replay = read_replay(corpus_id)
+    replay = read_replay(corpus_id, snapshot_id=snapshot_id)
     def aliases(ids: list[str]) -> list[str]:
         wanted = [pid for pid in ids if pid not in scope.excluded]
         if not wanted:
