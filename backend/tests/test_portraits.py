@@ -2818,7 +2818,9 @@ def test_participant_score_reads_the_whole_snapshot(tmp_path: Path) -> None:
         if day % 2 == 0:
             say("Борис", at + timedelta(minutes=1), f"Ответ {day}", reply_to=own)
         say("Вера", at + timedelta(minutes=2), f"Другое {day}")
+    # The latest turn answers an old one of her own, which must not join the plotted turns.
     say("Вера", base + timedelta(days=40), "Конец архива")
+    say("Анна", base + timedelta(days=41), "Реплика Анны 30", reply_to=1)
     _import_json(session, tmp_path, corpus, messages)
 
     anna = session.scalar(
@@ -2828,21 +2830,21 @@ def test_participant_score_reads_the_whole_snapshot(tmp_path: Path) -> None:
     )
     score = client.get(f"/api/corpora/{corpus.id}/participants/{anna}/portrait").json()["score"]
 
-    assert score["own_total"] == 30
+    assert score["own_total"] == 31
     assert score["own_answered"] == 15
     assert score["own_unanswered"] == 15
-    assert score["own_unknown"] == 0
+    assert score["own_unknown"] == 1
     assert score["own_shown"] == 16
 
     shown = score["messages"]
     own_shown = [m for m in shown if m["own"]]
-    assert [m["excerpt"] for m in own_shown] == [f"Реплика Анны {day}" for day in range(14, 30)]
-    assert [m["status"] for m in own_shown[:2]] == ["answered", "unanswered"]
+    assert [m["excerpt"] for m in own_shown] == [f"Реплика Анны {day}" for day in range(15, 31)]
+    assert [m["status"] for m in own_shown[:2]] == ["unanswered", "answered"]
     assert all(m["status"] is None for m in shown if not m["own"])
     assert shown == sorted(shown, key=lambda m: m["sent_at"])
 
     by_id = {m["message_id"]: m for m in shown}
-    assert len(score["replies"]) == 8
+    assert len(score["replies"]) == 7
     for reply in score["replies"]:
         assert by_id[reply["source_id"]]["sender_name"] == "Борис"
         assert by_id[reply["target_id"]]["own"]

@@ -1207,6 +1207,9 @@ class PortraitService:
         for mid in own:
             index = position[mid]
             included.update(ordered_ids[max(index - 1, 0) : index + 2])
+        # Older turns of the participant would slip in as neighbours and break "the latest N".
+        included -= set(person_ids) - own_set
+        links = [link for link in links if included.issuperset(link)]
         shown = sorted(included, key=position.__getitem__)
 
         texts = self._load_revision_texts({msg_map[mid][1].id for mid in shown})

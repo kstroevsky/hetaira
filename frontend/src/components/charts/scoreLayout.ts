@@ -42,13 +42,19 @@ export function layoutScore(times: number[], left: number, right: number) {
   const breaks: SessionBreak[] = []
   let cursor = left
   let labelEnd = left
+  let lastDate = ''
   times.forEach((ts, i) => {
     if (starts[i]) {
       if (i > 0) cursor += gap
       const labelX = Math.min(cursor, right - LABEL_WIDTH)
-      const fits = labelX >= labelEnd
-      if (fits) labelEnd = labelX + LABEL_WIDTH
-      breaks.push({ x: cursor, labelX, label: fits ? scoreDate(ts, withYear) : '' })
+      const date = scoreDate(ts, withYear)
+      // Two sessions of one day share the first label.
+      const fits = labelX >= labelEnd && date !== lastDate
+      if (fits) {
+        labelEnd = labelX + LABEL_WIDTH
+        lastDate = date
+      }
+      breaks.push({ x: cursor, labelX, label: fits ? date : '' })
     }
     x.push(cursor + step / 2)
     cursor += step
