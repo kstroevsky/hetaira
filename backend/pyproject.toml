@@ -41,7 +41,7 @@ analytics = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/prometheus_observatory"]
+packages = ["src/prometheus_observatory", "src/chat_rules"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
