@@ -1,1 +1,1 @@
-"""Public chat bot. Texts for the owner live in texts_ru until the bot itself is built."""
+"""Public chat bot: a separate process that never sees the archive."""
