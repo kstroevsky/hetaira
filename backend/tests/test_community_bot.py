@@ -1928,3 +1928,29 @@ def test_open_desk_case_is_deleted_after_180_days_with_the_desk_off(tmp_path: Pa
     harness.tick()
     assert harness.desk_rows() == []
     harness.close()
+
+
+def test_desk_result_waits_for_earlier_open_cases(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    harness.state.set_setting("desk_calibrated", "1")
+    harness.state.set_setting("desk_started_at", (T0 - timedelta(days=40)).isoformat())
+
+    def add(index: int, asked: datetime) -> int:
+        return harness.state.insert_desk_case(
+            question_message_id=1000 + index,
+            asked_at=asked,
+            arm="hint" if index % 2 else "hold",
+            suggested_user_ids="",
+        )
+
+    for index in range(85):
+        harness.state.close_desk_case(add(index, T0 - timedelta(days=2)), T0, answered=0)
+    still_open = add(85, T0 - timedelta(hours=5))
+    harness.state.close_desk_case(add(86, T0 - timedelta(hours=3)), T0, answered=1)
+    harness.tick()
+    assert harness.state.get_setting("desk_looked") is None
+    harness.state.close_desk_case(still_open, T0, answered=0)
+    harness.clock.advance(61)
+    harness.tick()
+    assert harness.state.get_setting("desk_looked") == "86"
+    harness.close()

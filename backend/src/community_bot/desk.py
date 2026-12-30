@@ -343,11 +343,15 @@ def _maybe_finish_calibration(bot: Any, now: datetime) -> None:
 def _maybe_read_result(bot: Any, now: datetime) -> None:
     if bot.state.get_setting("desk_calibrated") != "1":
         return
-    known = [
-        row
-        for row in bot.state.desk_cases()
-        if row["arm"] in {"hint", "hold"} and row["answered_within_24h"] is not None
-    ]
+    known = []
+    for row in bot.state.desk_cases():
+        if row["arm"] not in {"hint", "hold"}:
+            continue
+        if row["answered_within_24h"] is not None:
+            known.append(row)
+        elif row["closed_at"] is None:
+            # Answered cases close early; reading past an open one would favour them.
+            break
     looked = bot.state.get_setting("desk_looked") or ""
     for point in LOOKS:
         key = str(point)
