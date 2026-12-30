@@ -1127,3 +1127,119 @@ def test_restart_without_history_clears_nothing_on_disk(tmp_path: Path) -> None:
     blob = (tmp_path / "state.db").read_bytes()
     assert "перезапуска".encode() not in blob
     harness.close()
+
+
+def _anonymous_admin_message(
+    message_id: int,
+    at: datetime,
+    text: str,
+    **extra: Any,
+) -> dict[str, Any]:
+    raw = _tg_message(message_id, None, at, text, **extra)
+    raw["from"] = {
+        "id": 1087968824,
+        "is_bot": True,
+        "first_name": "Group",
+        "username": "GroupAnonymousBot",
+    }
+    raw["sender_chat"] = {"id": CHAT, "title": "чат", "type": "supergroup"}
+    return raw
+
+
+def test_paused_start_missed_sends_no_digest(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.say(OTHER, "сообщение которое нельзя показать на паузе")
+    harness.say(OWNER, "/pause", command=True, private=True)
+    assert harness.state.paused()
+    before = len(harness.fake.sent())
+    harness.say(MEMBER, "/start missed", command=True, private=True)
+    harness.say(MEMBER, "/start", command=True, private=True)
+    sent = harness.fake.sent()[before:]
+    blob = " ".join(item.get("text", "") for item in sent)
+    assert "Пока вас не было" not in blob
+    assert "Новых сообщений" not in blob
+    assert "Я бот этого чата" not in blob
+    harness.say(MEMBER, "/start privacy", command=True, private=True)
+    privacy = [
+        item["text"]
+        for item in harness.fake.sent()[before:]
+        if item.get("chat_id") == MEMBER
+    ]
+    assert any("Я бот, меня ведёт" in text for text in privacy)
+    harness.say(OWNER, "/unpause", command=True, private=True)
+    harness.close()
+
+
+def test_anonymous_admin_can_pause_and_hide(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    raw = harness.say(MEMBER, "сообщение которое анонимный админ скроет")
+    pause = _anonymous_admin_message(harness._message, harness.clock.now(), "/pause")
+    harness._message += 1
+    _with_command(pause, "/pause")
+    harness.push({"message": pause})
+    assert harness.state.paused()
+    harness.say(OWNER, "/unpause", command=True, private=True)
+    hide = _anonymous_admin_message(harness._message, harness.clock.now(), "/hide")
+    harness._message += 1
+    _with_command(hide, "/hide")
+    hide["reply_to_message"] = raw
+    harness.push({"message": hide})
+    assert harness.buffer.get(str(raw["message_id"])) is None
+    harness.close()
+
+
+def test_forget_me_sends_done_button_and_marks_removed(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.say(MEMBER, "/forget_me", command=True, private=True)
+    owner_notes = [item for item in harness.fake.sent() if item.get("chat_id") == OWNER]
+    assert owner_notes
+    markup = owner_notes[-1].get("reply_markup") or {}
+    buttons = [
+        button
+        for row in markup.get("inline_keyboard", [])
+        for button in row
+        if isinstance(button, dict)
+    ]
+    assert any(button.get("text") == "Готово" for button in buttons)
+    data = next(button.get("callback_data") for button in buttons if button.get("text") == "Готово")
+    assert str(MEMBER) in str(data)
+    harness.push(
+        {
+            "callback_query": {
+                "id": "removed-1",
+                "from": {"id": OWNER, "is_bot": False, "first_name": "Владелец"},
+                "data": data,
+                "message": {"chat": {"id": OWNER, "type": "private"}, "message_id": 8},
+            }
+        }
+    )
+    assert harness.state.open_removal_ids() == []
+    harness.close()
+
+
+def test_opted_out_button_press_sends_no_digest(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.say(OTHER, "сообщение для кнопки после стопа")
+    harness.say(MEMBER, "/stop", command=True, private=True)
+    before = len(harness.fake.sent())
+    harness.push(
+        {
+            "callback_query": {
+                "id": "cb-stop",
+                "from": {"id": MEMBER, "is_bot": False, "first_name": "Анна"},
+                "data": "missed",
+                "message": {
+                    "message_id": 77,
+                    "date": _unix(T0),
+                    "chat": {"id": CHAT, "type": "supergroup"},
+                },
+            }
+        }
+    )
+    digest = [
+        item
+        for item in harness.fake.sent()[before:]
+        if item.get("ephemeral_message_parameters")
+    ]
+    assert digest == []
+    harness.close()

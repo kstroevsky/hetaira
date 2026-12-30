@@ -247,9 +247,6 @@ class Bot:
         anonymous = self._anonymous_admin(message)
         channel = self._channel_sender(message)
         paused = self.state.paused()
-        if name == "start":
-            self._start(message, argument, jobs, private=private)
-            return
         if name in PRIVACY_COMMANDS:
             if channel:
                 return
@@ -260,13 +257,20 @@ class Bot:
                 return
             self._privacy_command(message, name, user_id, private=private)
             return
-        if paused and name not in {"unpause", "pause"}:
+        if name == "start":
+            if paused and argument not in PRIVACY_COMMANDS:
+                return
+            self._start(message, argument, jobs, private=private)
+            return
+        if paused and name != "unpause":
             return
         if channel:
             return
         if anonymous:
-            if name in {"pause", "hide"}:
+            if name == "pause":
                 self._owner_or_admin(message, name, argument, user_id, private=private)
+            elif name == "hide":
+                self._hide_command(message, user_id, argument, private=private)
             else:
                 self._reply_text(message, WRITE_PRIVATE, private=private)
             return
@@ -311,7 +315,14 @@ class Bot:
             self.buffer.drop_sender(str(user_id))
             self.state.forget_person(user_id, self.now())
             self.state.add_removal_request(user_id, self.now())
-            self._tell_owner(f"Просьба удалить из архива: {user_id}")
+            self._tell_owner(
+                f"Просьба удалить из архива: {user_id}",
+                reply_markup={
+                    "inline_keyboard": [
+                        [{"text": "Готово", "callback_data": f"removed:{user_id}"}]
+                    ]
+                },
+            )
             self._confirm(message, user_id, FORGET_TEXT, private=private, start="forget_me")
 
     def _start(
@@ -386,7 +397,11 @@ class Bot:
             self._answer_callback(callback_id, None)
             return
         if data == "missed":
-            if self.state.paused() or not self.config.digest_enabled:
+            if (
+                self.state.paused()
+                or not self.config.digest_enabled
+                or self.state.opted_out(user_id)
+            ):
                 self._answer_callback(callback_id, None)
                 return
             jobs.append(
@@ -402,9 +417,14 @@ class Bot:
                 )
             )
             return
-        if data == "removed" and user_id == self.config.owner_user_id:
-            target = _dict(message.get("reply_to_message"))
-            del target
+        if (
+            isinstance(data, str)
+            and data.startswith("removed:")
+            and user_id == self.config.owner_user_id
+        ):
+            target = data.split(":", 1)[1]
+            if target.isdigit():
+                self.state.mark_removed(int(target), self.now())
             self._answer_callback(callback_id, "Готово")
             return
         if data == "panel_yes" and user_id == self.config.owner_user_id:
@@ -587,7 +607,7 @@ class Bot:
     def _confirm(
         self,
         message: dict[str, Any],
-        user_id: int,
+        user_id: int | None,
         text: str,
         *,
         private: bool,
@@ -598,10 +618,16 @@ class Bot:
         late = sent_at is not None and now - sent_at > LATE
         ephemeral_id = _ephemeral_id(message)
         if private:
-            self._send_private(user_id, text)
+            if user_id is not None:
+                self._send_private(user_id, text)
             return
-        if ephemeral_id is not None and not late and self._send_ephemeral(
-            text, receiver_user_id=user_id, ephemeral_message_id=ephemeral_id
+        if (
+            user_id is not None
+            and ephemeral_id is not None
+            and not late
+            and self._send_ephemeral(
+                text, receiver_user_id=user_id, ephemeral_message_id=ephemeral_id
+            )
         ):
             return
         if not late and self._allow_group_send(now):
@@ -619,9 +645,11 @@ class Bot:
                     (self.config.allowed_chat_id, result["message_id"], now + DELETE_AFTER)
                 )
                 self._group_sends.append(now)
-            self._send_private(user_id, text)
+            if user_id is not None:
+                self._send_private(user_id, text)
             return
-        self._send_private(user_id, text)
+        if user_id is not None:
+            self._send_private(user_id, text)
 
     def _reply_text(self, message: dict[str, Any], text: str, *, private: bool) -> None:
         user_id = self._user_id(message)
@@ -634,7 +662,7 @@ class Bot:
     def _hide_command(
         self,
         message: dict[str, Any],
-        user_id: int,
+        user_id: int | None,
         argument: str | None,
         *,
         private: bool,
@@ -651,12 +679,23 @@ class Bot:
         author = sender_key(reply)
         if not isinstance(target_id, int):
             return
-        allowed = author == str(user_id) or user_id == self.config.owner_user_id
-        if not allowed:
-            allowed = user_id in self._admin_ids()
+        allowed = self._anonymous_admin(message) or (
+            user_id is not None
+            and (
+                author == str(user_id)
+                or user_id == self.config.owner_user_id
+                or user_id in self._admin_ids()
+            )
+        )
         if allowed:
             self.buffer.hide(str(target_id))
-            self._confirm(message, user_id, "Скрыл это сообщение.", private=False, start="privacy")
+            self._confirm(
+                message,
+                user_id,
+                "Скрыл это сообщение.",
+                private=False,
+                start="privacy",
+            )
 
     def _hide_from_reply(self, message: dict[str, Any]) -> None:
         return None
@@ -671,26 +710,24 @@ class Bot:
         private: bool,
     ) -> None:
         owner = user_id == self.config.owner_user_id
-        admin = user_id is not None and (
-            user_id in self._admin_ids() or self._anonymous_admin(message)
+        admin = self._anonymous_admin(message) or (
+            user_id is not None and user_id in self._admin_ids()
         )
         if name == "pause" and (owner or admin):
             self.state.set_paused(True)
-            if user_id is not None:
-                self._confirm(
-                    message,
-                    user_id,
-                    "Пауза. Ответы остановлены.",
-                    private=private,
-                    start="privacy",
-                )
+            self._confirm(
+                message,
+                user_id,
+                "Пауза. Ответы остановлены.",
+                private=private,
+                start="privacy",
+            )
             return
         if name == "unpause" and owner:
             self.state.set_paused(False)
-            if user_id is not None:
-                self._confirm(
-                    message, user_id, "Снова отвечаю.", private=private, start="privacy"
-                )
+            self._confirm(
+                message, user_id, "Снова отвечаю.", private=private, start="privacy"
+            )
             return
         if not owner or not private:
             return
@@ -837,8 +874,13 @@ class Bot:
         self._admins_at = now
         return ids
 
-    def _tell_owner(self, text: str) -> None:
-        self._send_private(self.config.owner_user_id, text)
+    def _tell_owner(
+        self,
+        text: str,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> None:
+        self._send_html(self.config.owner_user_id, text, reply_markup=reply_markup)
 
     def _answer_callback(self, callback_id: str | None, text: str | None) -> None:
         if not callback_id:

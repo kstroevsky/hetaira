@@ -83,7 +83,7 @@ The state file holds numbers only: who pressed `/stop`, digest marks, join times
 
 Members: `/missed`, `/missed 24h`, `/missed 7d`, `/privacy`, `/stop`, `/resume`, `/forget_me`, `/hide` as a reply to their own message, `/start` in private.
 
-Owner, in private: `/panel`, `/status`, `/pause`, `/unpause`, `/hide <link>`, `/hide_sender <link>`, `/removed <number>`. `/pause` also works for group admins.
+Owner, in private: `/panel`, `/status`, `/pause`, `/unpause`, `/hide <link>`, `/hide_sender <link>`, `/removed <number>`. `/pause` also works for group admins, including an anonymous admin. While the bot is paused, `/start` sends only the privacy texts; `/start missed` does not send a digest.
 
 In the group the digest is an ephemeral message. A plain `/missed` never posts the digest itself to the group. In private the bot first checks that the person is still a member.
 
