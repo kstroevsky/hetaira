@@ -45,6 +45,11 @@ from .evaluation import (
     evaluate_frozen_set,
     evaluate_reference_promotion_manifest,
 )
+from .excluded_people import (
+    ExcludedPeopleService,
+    ExcludedPersonInvalid,
+    ExcludedPersonNotFound,
+)
 from .execution_provenance import ExecutionProvenanceService
 from .experimental_dynamics import ExperimentalDynamicsService
 from .export_filter import ExportFilterError
@@ -139,6 +144,11 @@ from .schemas import (
     EmbeddingStatusRead,
     EpisodeGoalCreate,
     EvidenceSetCreate,
+    ExcludedPersonAddRead,
+    ExcludedPersonCheckedCreate,
+    ExcludedPersonCreate,
+    ExcludedPersonPlacesRead,
+    ExcludedPersonRead,
     ExecutionReplayComparisonCreate,
     ExecutionReplayCreate,
     ExperimentalDynamicsRunCreate,
@@ -4324,3 +4334,61 @@ def compare_participant_slices(
     except Exception as error:
         _handle_investigation_error(error)
         raise
+
+
+@router.get("/excluded-people", response_model=list[ExcludedPersonRead])
+def list_excluded_people(session: Session = Depends(get_session)) -> list[ExcludedPersonRead]:
+    return [ExcludedPersonRead(**item) for item in ExcludedPeopleService(session).list_people()]
+
+
+@router.post("/excluded-people", response_model=ExcludedPersonAddRead)
+def add_excluded_person(
+    payload: ExcludedPersonCreate,
+    session: Session = Depends(get_session),
+) -> ExcludedPersonAddRead:
+    try:
+        result = ExcludedPeopleService(session).add(
+            participant_id=payload.participant_id,
+            external_id=payload.external_id,
+        )
+    except ExcludedPersonNotFound as error:
+        raise HTTPException(404, str(error)) from error
+    except ExcludedPersonInvalid as error:
+        raise HTTPException(422, str(error)) from error
+    return ExcludedPersonAddRead(
+        stored=[ExcludedPersonRead(**item) for item in result["stored"]],
+        skipped=result["skipped"],
+    )
+
+
+@router.delete("/excluded-people/{person_id}", status_code=204)
+def delete_excluded_person(person_id: str, session: Session = Depends(get_session)) -> Response:
+    try:
+        ExcludedPeopleService(session).delete(person_id)
+    except ExcludedPersonNotFound as error:
+        raise HTTPException(404, str(error)) from error
+    return Response(status_code=204)
+
+
+@router.get("/excluded-people/{person_id}/places", response_model=ExcludedPersonPlacesRead)
+def list_excluded_person_places(
+    person_id: str, session: Session = Depends(get_session)
+) -> ExcludedPersonPlacesRead:
+    try:
+        return ExcludedPersonPlacesRead(**ExcludedPeopleService(session).places(person_id))
+    except ExcludedPersonNotFound as error:
+        raise HTTPException(404, str(error)) from error
+
+
+@router.post("/excluded-people/{person_id}/checked", response_model=ExcludedPersonPlacesRead)
+def mark_excluded_person_checked(
+    person_id: str,
+    payload: ExcludedPersonCheckedCreate,
+    session: Session = Depends(get_session),
+) -> ExcludedPersonPlacesRead:
+    try:
+        return ExcludedPersonPlacesRead(
+            **ExcludedPeopleService(session).mark_checked(person_id, payload.corpus_id)
+        )
+    except ExcludedPersonNotFound as error:
+        raise HTTPException(404, str(error)) from error

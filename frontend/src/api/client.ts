@@ -29,6 +29,9 @@ import type {
   EmbeddingIndexJob,
   EmbeddingStatusResponse,
   EvidenceSetRead,
+  ExcludedPerson,
+  ExcludedPersonAddResult,
+  ExcludedPersonPlaces,
   GroupPortraitResponse,
   ImportPlatform,
   ImportResult,
@@ -2053,4 +2056,48 @@ export function evaluateChronologicalManifest(
     `/api/chronological-evaluation-manifests/${encodeURIComponent(manifestId)}/evaluate`,
     { method: 'POST' },
   )
+}
+
+export function fetchExcludedPeople(signal?: AbortSignal): Promise<ExcludedPerson[]> {
+  return request('/api/excluded-people', signal ? { signal } : undefined)
+}
+
+export function addExcludedPerson(payload: {
+  participant_id?: string
+  external_id?: string
+}): Promise<ExcludedPersonAddResult> {
+  return request('/api/excluded-people', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function deleteExcludedPerson(personId: string): Promise<void> {
+  const response = await fetch(`/api/excluded-people/${encodeURIComponent(personId)}`, {
+    method: 'DELETE',
+  })
+  if (!response.ok) {
+    const detail = await response.text()
+    throw new Error(detail || `HTTP ${response.status}`)
+  }
+}
+
+export function fetchExcludedPersonPlaces(
+  personId: string,
+  signal?: AbortSignal,
+): Promise<ExcludedPersonPlaces> {
+  return request(
+    `/api/excluded-people/${encodeURIComponent(personId)}/places`,
+    signal ? { signal } : undefined,
+  )
+}
+
+export function markExcludedPersonChecked(
+  personId: string,
+  corpusId: string,
+): Promise<ExcludedPersonPlaces> {
+  return request(`/api/excluded-people/${encodeURIComponent(personId)}/checked`, {
+    method: 'POST',
+    body: JSON.stringify({ corpus_id: corpusId }),
+  })
 }

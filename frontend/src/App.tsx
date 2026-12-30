@@ -80,6 +80,7 @@ import { PREVIEW_LIMIT } from './components/search/SearchPreview'
 import { SourceContextReader } from './components/SourceContextReader'
 import { ThreadComposerModal } from './components/ThreadComposerModal'
 import { EvidenceBasketTray } from './components/EvidenceBasketTray'
+import { ExcludedPeoplePanel } from './components/ExcludedPeoplePanel'
 import type { GuideChapterId } from './components/guide/HowToReadView'
 import { MobileNavigation } from './components/MobileNavigation'
 import { ObservatoryOverview } from './components/ObservatoryOverview'
@@ -2523,6 +2524,15 @@ function AppWorkspace() {
           </LazyViewBoundary>
         ) : (
           <main className="cs-page" data-part={corpusPart}>
+            {searchFills ? null : (
+              <ExcludedPeoplePanel
+                corpora={resolvedCorpora ?? []}
+                onDeletedCorpus={(id) => {
+                  removeDeletedCorpusQueries(queryClient, id)
+                  void evictFactsPackForCorpus(id)
+                }}
+              />
+            )}
             {searchFills ? null : (
               <div className="cs-parts" role="group" aria-label="Части экрана">
                 {(

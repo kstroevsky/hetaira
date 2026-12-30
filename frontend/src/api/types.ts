@@ -4701,6 +4701,36 @@ export type LinguisticCorpusSummaryGuess = {
   external_ids: string[]
 }
 
+export type ExcludedPerson = {
+  id: string
+  external_id: string
+  created_at: string
+  checked_corpus_ids: string[]
+}
+
+export type ExcludedPersonAddResult = {
+  stored: ExcludedPerson[]
+  skipped: string[]
+}
+
+export type ExcludedPersonPlace = {
+  corpus_id: string
+  corpus_name: string
+  message_count: number
+  cannot_verify: boolean
+  cannot_verify_note: string | null
+  checked: boolean
+  is_date_slice: boolean
+}
+
+export type ExcludedPersonPlaces = {
+  id: string
+  external_id: string
+  places: ExcludedPersonPlace[]
+  finished: boolean
+  incomplete_reason: string | null
+}
+
 export type LinguisticCorpusSummary = {
   corpus_id: string
   snapshot_id: string

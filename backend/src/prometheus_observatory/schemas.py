@@ -1780,3 +1780,42 @@ class ContinuingThreadLinkReviewRequest(BaseModel):
     reason: str = ""
     expected_version: int | None = Field(default=None, ge=1)
     idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class ExcludedPersonCreate(BaseModel):
+    participant_id: str | None = Field(default=None, max_length=36)
+    external_id: str | None = Field(default=None, max_length=240)
+
+
+class ExcludedPersonRead(BaseModel):
+    id: str
+    external_id: str
+    created_at: datetime
+    checked_corpus_ids: list[str] = Field(default_factory=list)
+
+
+class ExcludedPersonAddRead(BaseModel):
+    stored: list[ExcludedPersonRead]
+    skipped: list[str] = Field(default_factory=list)
+
+
+class ExcludedPersonPlaceRead(BaseModel):
+    corpus_id: str
+    corpus_name: str
+    message_count: int
+    cannot_verify: bool
+    cannot_verify_note: str | None = None
+    checked: bool
+    is_date_slice: bool
+
+
+class ExcludedPersonPlacesRead(BaseModel):
+    id: str
+    external_id: str
+    places: list[ExcludedPersonPlaceRead]
+    finished: bool
+    incomplete_reason: str | None = None
+
+
+class ExcludedPersonCheckedCreate(BaseModel):
+    corpus_id: str = Field(min_length=1, max_length=36)
