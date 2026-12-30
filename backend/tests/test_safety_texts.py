@@ -20,5 +20,7 @@ def test_owner_texts_keep_placeholders() -> None:
     assert "/missed" in ANNOUNCEMENT
     assert "/privacy" in PROFILE
     assert "/stop" in ANNOUNCEMENT_DESK
+    assert ANNOUNCEMENT_DESK in PRIVACY
     assert "/helper_on" in ANNOUNCEMENT_PUBLIC
+    assert ANNOUNCEMENT_PUBLIC not in PRIVACY
     assert "Никому её не показываю" in ANNOUNCEMENT

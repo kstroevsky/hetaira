@@ -657,7 +657,14 @@ def _with_command(raw: dict[str, Any], text: str) -> dict[str, Any]:
 
 
 class Harness:
-    def __init__(self, tmp_path: Path, *, history_visible: bool = True) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        *,
+        history_visible: bool = True,
+        desk_enabled: bool = False,
+        desk_consent: bool = False,
+    ) -> None:
         self.clock = BotClock(T0)
         self.fake = FakeTelegram()
         self.client = TelegramClient(
@@ -667,6 +674,8 @@ class Harness:
             monotonic=self.clock.monotonic,
         )
         self.state = State(tmp_path / "state.db")
+        if desk_consent:
+            self.state.record_consent("G-DESK", T0)
         self.buffer = Buffer(
             days=14,
             max_messages=5000,
@@ -681,7 +690,7 @@ class Harness:
                 timezone="UTC",
                 history_visible=history_visible,
                 digest_enabled=True,
-                desk_enabled=False,
+                desk_enabled=desk_enabled,
                 buffer_days=14,
                 buffer_max_messages=5000,
             ),
@@ -726,6 +735,19 @@ class Harness:
             raw["message_id"] = 0
         self.push({"message": raw})
         return raw
+
+    def tick(self) -> None:
+        self.bot.sweep()
+
+    def owner_hints(self) -> list[dict[str, Any]]:
+        return [
+            item
+            for item in self.fake.sent()
+            if item.get("chat_id") == OWNER and "Прошло" in str(item.get("text", ""))
+        ]
+
+    def desk_rows(self) -> list[Any]:
+        return self.state.desk_cases()
 
 
 def test_ephemeral_missed_sends_digest_only_to_the_asker(tmp_path: Path) -> None:
@@ -1469,3 +1491,325 @@ def test_world_readable_state_is_refused_without_repair(tmp_path: Path) -> None:
     assert state.file_mode() == 0o644
     client.close()
     state.close()
+
+
+def _desk(tmp_path: Path, *, consent: bool = True, enabled: bool = True) -> Harness:
+    return Harness(tmp_path, desk_enabled=enabled, desk_consent=consent)
+
+
+def _open_question(harness: Harness, asker: int = MEMBER) -> dict[str, Any]:
+    harness.say(OTHER, "вчера обсуждали расписание встречи подробно")
+    harness.clock.advance(40 * 60)
+    asked = harness.say(asker, "Подскажите кто знает где ключи от зала?")
+    harness.clock.advance(61 * 60)
+    harness.tick()
+    return asked
+
+
+def test_desk_sends_nothing_without_g_desk(tmp_path: Path) -> None:
+    harness = _desk(tmp_path, consent=False, enabled=True)
+    _open_question(harness)
+    assert harness.owner_hints() == []
+    assert harness.desk_rows() == []
+    group = [item for item in harness.fake.sent() if item.get("chat_id") == CHAT]
+    assert group == []
+    harness.close()
+
+
+def test_desk_stays_off_when_the_switch_is_false(tmp_path: Path) -> None:
+    harness = _desk(tmp_path, consent=True, enabled=False)
+    _open_question(harness)
+    assert harness.owner_hints() == []
+    assert harness.desk_rows() == []
+    harness.close()
+
+
+def test_desk_case_starts_and_does_not_start(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    started = _open_question(harness)
+    assert len(harness.owner_hints()) == 1
+    hint = harness.owner_hints()[0]
+    assert hint["chat_id"] == OWNER
+    assert "Недавно писали" in hint["text"]
+    assert "Позову сам(а)" in json.dumps(hint["reply_markup"], ensure_ascii=False)
+    rows = harness.desk_rows()
+    assert len(rows) == 1
+    assert rows[0]["arm"] == "calibration"
+    assert rows[0]["question_message_id"] == started["message_id"]
+    before = len(harness.owner_hints())
+    harness.say(MEMBER, "просто обычное сообщение без вопроса тут")
+    harness.clock.advance(61 * 60)
+    harness.tick()
+    assert len(harness.owner_hints()) == before
+    replied = harness.say(MEMBER, "Кто может помочь с ключами сегодня?")
+    harness.say(
+        OTHER,
+        "я могу открыть зал утром",
+        reply_to_message={
+            "message_id": replied["message_id"],
+            "from": {"id": MEMBER, "first_name": "Анна"},
+        },
+    )
+    harness.clock.advance(61 * 60)
+    harness.tick()
+    assert all(row["question_message_id"] != replied["message_id"] for row in harness.desk_rows())
+    silent = harness.say(MEMBER, "Не знаете где лежит запасной ключ?")
+    harness.clock.advance(10 * 60)
+    harness.say(MEMBER, "уже нашёл запасной ключ сам")
+    harness.clock.advance(51 * 60)
+    harness.tick()
+    assert all(row["question_message_id"] != silent["message_id"] for row in harness.desk_rows())
+    harness.close()
+
+
+def test_late_reply_closes_a_desk_case(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    asked = _open_question(harness)
+    row = harness.desk_rows()[0]
+    assert row["closed_at"] is None
+    harness.say(
+        OTHER,
+        "ключи лежат у охраны на входе",
+        reply_to_message={
+            "message_id": asked["message_id"],
+            "from": {"id": MEMBER, "first_name": "Анна"},
+        },
+    )
+    harness.tick()
+    closed = harness.state.desk_case(int(row["id"]))
+    assert closed is not None
+    assert closed["closed_at"] is not None
+    harness.close()
+
+
+def test_night_question_waits_until_morning(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    night = datetime(2026, 1, 5, 23, tzinfo=UTC)
+    harness.clock._now = night
+    harness.say(OTHER, "вечернее сообщение до ночного вопроса")
+    harness.clock.advance(40 * 60)
+    harness.say(MEMBER, "Подскажите кто знает код от калитки?")
+    harness.clock.advance(61 * 60)
+    harness.tick()
+    assert harness.owner_hints() == []
+    assert harness.desk_rows() == []
+    harness.clock._now = datetime(2026, 1, 6, 9, tzinfo=UTC)
+    harness.tick()
+    assert len(harness.owner_hints()) == 1
+    harness.close()
+
+
+def test_desk_daily_limit_keeps_newest_three(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    harness.say(OTHER, "утреннее сообщение перед вопросами дня")
+    harness.clock.advance(40 * 60)
+    ids = []
+    for index, asker in enumerate((MEMBER, 7, 8, 9)):
+        asked = harness.say(asker, f"Подскажите кто знает ответ номер {index}?")
+        ids.append(asked["message_id"])
+        harness.clock.advance(60)
+    harness.clock.advance(61 * 60)
+    harness.tick()
+    rows = {int(row["question_message_id"]): row["arm"] for row in harness.desk_rows()}
+    assert rows[ids[0]] == "skipped"
+    assert [rows[item] for item in ids[1:]] == ["calibration", "calibration", "calibration"]
+    assert len(harness.owner_hints()) == 3
+    harness.close()
+
+
+def test_opt_out_after_case_start_hides_the_asker(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    harness.say(OWNER, "/pause", command=True, private=True)
+    asked = _open_question(harness)
+    assert harness.desk_rows()
+    assert harness.owner_hints() == []
+    harness.say(MEMBER, "/stop", command=True)
+    harness.say(OWNER, "/unpause", command=True, private=True)
+    harness.clock.advance(61)
+    harness.tick()
+    assert harness.owner_hints() == []
+    closed = harness.state.desk_case_by_question(asked["message_id"])
+    assert closed is not None
+    assert closed["closed_at"] is not None
+    harness.close()
+
+
+def test_opt_out_helper_is_not_named(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    harness.say(OTHER, "помощник писал заранее про ключи")
+    harness.clock.advance(40 * 60)
+    harness.say(OTHER, "/stop", command=True)
+    harness.say(MEMBER, "Подскажите кто знает где ключи от зала?")
+    harness.clock.advance(61 * 60)
+    harness.tick()
+    hints = harness.owner_hints()
+    assert len(hints) == 1
+    assert "Недавно писали" not in hints[0]["text"]
+    harness.close()
+
+
+def test_coin_flip_is_saved_before_sending(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    harness.state.set_setting("desk_started_at", (T0 - timedelta(days=29)).isoformat())
+    harness.state.set_setting("desk_calibrated", "1")
+    seen: list[str | None] = []
+
+    def coin() -> bool:
+        return True
+
+    harness.bot.desk_coin = coin
+    original = harness.bot._send_html
+
+    def wrapped(chat_id: int, text: str, **kwargs: Any) -> dict[str, Any] | None:
+        if chat_id == OWNER and "Прошло" in text:
+            rows = harness.state.desk_cases()
+            seen.append(None if not rows else str(rows[0]["arm"]))
+        return original(chat_id, text, **kwargs)
+
+    harness.bot._send_html = wrapped  # type: ignore[method-assign]
+    _open_question(harness)
+    assert seen == ["hint"]
+    harness.close()
+
+
+def test_hold_arm_sends_no_hint(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    harness.state.set_setting("desk_started_at", (T0 - timedelta(days=29)).isoformat())
+    harness.state.set_setting("desk_calibrated", "1")
+    harness.bot.desk_coin = lambda: False
+    _open_question(harness)
+    assert harness.owner_hints() == []
+    assert harness.desk_rows()[0]["arm"] == "hold"
+    harness.close()
+
+
+def test_desk_button_from_someone_else_does_nothing(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    _open_question(harness)
+    case_id = int(harness.desk_rows()[0]["id"])
+    harness.push(
+        {
+            "callback_query": {
+                "id": "cb-desk-other",
+                "data": f"desk:{case_id}:call",
+                "from": {"id": MEMBER, "is_bot": False, "first_name": "Анна"},
+                "message": {"chat": {"id": OWNER, "type": "private"}, "message_id": 3},
+            }
+        }
+    )
+    row = harness.state.desk_case(case_id)
+    assert row is not None
+    assert row["owner_mark"] is None
+    harness.close()
+
+
+def test_desk_button_pressed_twice_keeps_the_first_mark(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    _open_question(harness)
+    case_id = int(harness.desk_rows()[0]["id"])
+    press = {
+        "callback_query": {
+            "id": "cb-desk-owner",
+            "data": f"desk:{case_id}:call",
+            "from": {"id": OWNER, "is_bot": False, "first_name": "Владелец"},
+            "message": {"chat": {"id": OWNER, "type": "private"}, "message_id": 4},
+        }
+    }
+    harness.push(press)
+    harness.push(
+        {
+            "callback_query": {
+                **press["callback_query"],
+                "id": "cb-desk-owner-2",
+                "data": f"desk:{case_id}:skip",
+            }
+        }
+    )
+    row = harness.state.desk_case(case_id)
+    assert row is not None
+    assert row["owner_mark"] == "call"
+    harness.close()
+
+
+def test_start_refuses_desk_without_g_desk(tmp_path: Path) -> None:
+    settings = BotSettings(
+        token=TOKEN,
+        allowed_chat_id=CHAT,
+        owner_user_id=OWNER,
+        state_path=tmp_path / "state.db",
+        history_visible=True,
+        desk_enabled=True,
+    )
+    record_consent(settings, "G-BOT", confirm="yes", clock=Clock())
+    state = State(settings.state_path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("desk consent is checked before Telegram")
+
+    client = TelegramClient(TOKEN, transport=httpx.MockTransport(handler))
+    with pytest.raises(SettingsError, match="G-DESK"):
+        start_checks(settings, client, state)
+    client.close()
+    state.close()
+
+
+def test_calibration_switches_the_desk_off_when_marks_fail(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    _open_question(harness)
+    case_id = int(harness.desk_rows()[0]["id"])
+    harness.state.mark_desk_owner(case_id, "not_question")
+    harness.state.set_setting("desk_started_at", (T0 - timedelta(days=29)).isoformat())
+    harness.clock.advance(61)
+    harness.tick()
+    assert harness.state.get_setting("desk_off") == "1"
+    before = len(harness.owner_hints())
+    harness.say(MEMBER, "Подскажите кто знает ещё один вопрос тут?")
+    harness.clock.advance(61 * 60)
+    harness.tick()
+    assert len(harness.owner_hints()) == before
+    harness.close()
+
+
+def test_desk_result_is_read_only_at_fixed_points(tmp_path: Path) -> None:
+    from community_bot.desk import answered_share_interval
+
+    harness = _desk(tmp_path)
+    harness.state.set_setting("desk_calibrated", "1")
+    harness.state.set_setting("desk_started_at", (T0 - timedelta(days=40)).isoformat())
+    asked = T0 - timedelta(days=2)
+    for index in range(85):
+        case_id = harness.state.insert_desk_case(
+            question_message_id=1000 + index,
+            asked_at=asked,
+            arm="hint" if index % 2 == 0 else "hold",
+            suggested_user_ids="",
+        )
+        harness.state.close_desk_case(case_id, T0, answered=index % 2)
+    harness.tick()
+    assert harness.state.get_setting("desk_looked") is None
+    case_id = harness.state.insert_desk_case(
+        question_message_id=2000,
+        asked_at=asked,
+        arm="hint",
+        suggested_user_ids="",
+    )
+    harness.state.close_desk_case(case_id, T0, answered=1)
+    harness.clock.advance(61)
+    harness.tick()
+    assert harness.state.get_setting("desk_looked") == "86"
+    interval = answered_share_interval(22, 43, 21, 43)
+    assert interval is not None
+    harness.close()
+
+
+def test_public_desk_button_is_absent(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    _open_question(harness)
+    markup = json.dumps(harness.owner_hints()[0]["reply_markup"], ensure_ascii=False)
+    assert "Отправить в чат" not in markup
+    assert "/helper_on" not in markup
+    harness.say(MEMBER, "/helper_on", command=True)
+    person = harness.state.person(MEMBER)
+    assert person is None or person["helper"] == 0
+    harness.close()
+
