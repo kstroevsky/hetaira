@@ -43,7 +43,6 @@ class State:
         if created:
             os.chmod(path, 0o600)
         self._migrate()
-        os.chmod(path, 0o600)
 
     def close(self) -> None:
         self._db.close()

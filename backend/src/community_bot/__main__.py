@@ -48,6 +48,14 @@ def start_checks(
     client: TelegramClient,
     state: State,
 ) -> dict[str, Any]:
+    if state.consent_at("G-BOT") is None:
+        raise SettingsError("record G-BOT with --record-consent G-BOT before using a token")
+    if settings.desk_enabled and state.consent_at("G-DESK") is None:
+        raise SettingsError("record G-DESK before enabling the desk")
+    if folder_inside_git(settings.state_path):
+        raise SettingsError("the state file must not sit inside Git")
+    if state.path.exists() and state.file_mode() != 0o600:
+        raise SettingsError("the state file must have mode 0600")
     me = client.call("getMe")
     if not isinstance(me, dict):
         raise SettingsError("getMe failed")
@@ -70,14 +78,6 @@ def start_checks(
     admin = isinstance(member, dict) and member.get("status") in {"administrator", "creator"}
     if not me.get("can_read_all_group_messages") and not admin:
         raise SettingsError("switch group privacy mode off, then add the bot again")
-    if folder_inside_git(settings.state_path):
-        raise SettingsError("the state file must not sit inside Git")
-    if state.path.exists() and state.file_mode() != 0o600:
-        raise SettingsError("the state file must have mode 0600")
-    if state.consent_at("G-BOT") is None:
-        raise SettingsError("record G-BOT with --record-consent G-BOT before using a token")
-    if settings.desk_enabled and state.consent_at("G-DESK") is None:
-        raise SettingsError("record G-DESK before enabling the desk")
     return {"me": me, "chat": chat}
 
 
@@ -123,11 +123,7 @@ def register_commands(client: TelegramClient, settings: BotSettings) -> None:
         "setMyCommands",
         {
             "commands": owner,
-            "scope": {
-                "type": "chat_member",
-                "chat_id": settings.allowed_chat_id,
-                "user_id": settings.owner_user_id,
-            },
+            "scope": {"type": "chat", "chat_id": settings.owner_user_id},
         },
     )
 

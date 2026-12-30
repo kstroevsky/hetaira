@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 import logging
+import os
 import random
 import re
 from collections.abc import Callable
@@ -17,7 +18,12 @@ import httpx
 import pytest
 
 from chat_rules import ChatMessage, Start, build_digest, digest_start, visible_length
-from community_bot.__main__ import Clock, record_consent, start_checks
+from community_bot.__main__ import (
+    Clock,
+    record_consent,
+    register_commands,
+    start_checks,
+)
 from community_bot.buffer import Buffer
 from community_bot.config import BotConfig, BotSettings, SettingsError
 from community_bot.handlers import Bot
@@ -632,7 +638,7 @@ class FakeTelegram:
                     "chat": {"id": payload.get("chat_id")},
                 }
             )
-        if method in {"answerCallbackQuery", "deleteMessage", "leaveChat"}:
+        if method in {"answerCallbackQuery", "deleteMessage", "leaveChat", "setMyCommands"}:
             return _ok(True)
         return _ok(True)
 
@@ -1277,3 +1283,64 @@ def test_opted_out_button_press_sends_no_digest(tmp_path: Path) -> None:
     ]
     assert digest == []
     harness.close()
+
+
+def test_start_checks_g_bot_before_any_telegram_call(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    state = State(settings.state_path)
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url.path).rsplit("/", 1)[-1])
+        return _ok({"id": 42, "can_read_all_group_messages": True, "type": "supergroup"})
+
+    client = TelegramClient(TOKEN, transport=httpx.MockTransport(handler))
+    with pytest.raises(SettingsError, match="G-BOT"):
+        start_checks(settings, client, state)
+    client.close()
+    state.close()
+    assert calls == []
+
+
+def test_owner_commands_registered_for_private_chat(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    fake = FakeTelegram()
+    client = TelegramClient(TOKEN, transport=httpx.MockTransport(fake.handler))
+    register_commands(client, settings)
+    client.close()
+    scopes = [payload.get("scope") for method, payload in fake.calls if method == "setMyCommands"]
+    assert {"type": "all_private_chats"} in scopes
+    assert {"type": "chat", "chat_id": CHAT} in scopes
+    assert {"type": "chat", "chat_id": OWNER} in scopes
+    owner = next(
+        payload
+        for method, payload in fake.calls
+        if method == "setMyCommands" and payload.get("scope") == {"type": "chat", "chat_id": OWNER}
+    )
+    names = {item["command"] for item in owner["commands"]}
+    assert {"panel", "status", "pause", "unpause", "removed"} <= names
+
+
+def test_world_readable_state_is_refused_without_repair(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    record_consent(settings, "G-BOT", confirm="yes", clock=Clock())
+    os.chmod(settings.state_path, 0o644)
+    state = State(settings.state_path)
+    assert state.file_mode() == 0o644
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        method = str(request.url.path).rsplit("/", 1)[-1]
+        if method == "getMe":
+            return _ok({"id": 42, "can_read_all_group_messages": True})
+        if method == "getChat":
+            return _ok({"id": CHAT, "type": "supergroup"})
+        if method == "getWebhookInfo":
+            return _ok({"url": ""})
+        return _ok(True)
+
+    client = TelegramClient(TOKEN, transport=httpx.MockTransport(handler))
+    with pytest.raises(SettingsError, match="0600"):
+        start_checks(settings, client, state)
+    assert state.file_mode() == 0o644
+    client.close()
+    state.close()

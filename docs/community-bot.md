@@ -62,13 +62,13 @@ The disk that holds the token and the state file must be encrypted. The bot does
 PYTHONPATH=backend/src python -m community_bot
 ```
 
-Each failed start check ends the program and changes nothing in the chat:
+Each failed start check ends the program and changes nothing in the chat. G-BOT is checked before any Telegram call, so a missing yes never uses the token:
 
+- G-BOT is recorded;
+- the state file is readable, mode 0600, and not inside Git (a world-readable file is refused, not repaired);
 - the bot can read all group messages, or it is an admin;
 - the chat is a supergroup;
 - no webhook is set;
-- the state file is readable, mode 0600, and not inside Git;
-- G-BOT is recorded;
 - `HISTORY_VISIBLE` is set.
 
 If the bot is added to another chat, it leaves and stores nothing. If the group moves to a new id, the bot stops sending and tells the owner which id to set.
@@ -83,7 +83,7 @@ The state file holds numbers only: who pressed `/stop`, digest marks, join times
 
 Members: `/missed`, `/missed 24h`, `/missed 7d`, `/privacy`, `/stop`, `/resume`, `/forget_me`, `/hide` as a reply to their own message, `/start` in private.
 
-Owner, in private: `/panel`, `/status`, `/pause`, `/unpause`, `/hide <link>`, `/hide_sender <link>`, `/removed <number>`. `/pause` also works for group admins, including an anonymous admin. While the bot is paused, `/start` sends only the privacy texts; `/start missed` does not send a digest.
+Owner, in private: `/panel`, `/status`, `/pause`, `/unpause`, `/hide <link>`, `/hide_sender <link>`, `/removed <number>`. Those owner commands are registered for the owner's private chat. `/pause` also works for group admins, including an anonymous admin. While the bot is paused, `/start` sends only the privacy texts; `/start missed` does not send a digest.
 
 In the group the digest is an ephemeral message. A plain `/missed` never posts the digest itself to the group. In private the bot first checks that the person is still a member.
 
