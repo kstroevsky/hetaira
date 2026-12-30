@@ -2076,14 +2076,16 @@ export function fetchExcludedPeople(signal?: AbortSignal): Promise<ExcludedPerso
   return request('/api/excluded-people', signal ? { signal } : undefined)
 }
 
-export function addExcludedPerson(payload: {
+export async function addExcludedPerson(payload: {
   participant_id?: string
   external_id?: string
 }): Promise<ExcludedPersonAddResult> {
-  return request('/api/excluded-people', {
+  const response = await fetch('/api/excluded-people', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
+  return parseJsonOrConflict(response)
 }
 
 export async function deleteExcludedPerson(personId: string): Promise<void> {

@@ -212,3 +212,34 @@ it('shows a Russian error when deleting an archive fails', async () => {
   expect(screen.getByText('Где человек ещё есть: user101')).toBeVisible()
   expect(screen.queryByText('Список мест пуст. Удаление из архивов закончено.')).toBeNull()
 })
+
+it('shows a plain Russian sentence for a wrong participant number', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/excluded-people' && (!init?.method || init.method === 'GET')) {
+        return Response.json([])
+      }
+      if (url === '/api/excluded-people' && init?.method === 'POST') {
+        return Response.json(
+          { detail: 'У этого участника нет номера. Найдите его в архиве из JSON.' },
+          { status: 422 },
+        )
+      }
+      return Response.json({ detail: 'unexpected' }, { status: 500 })
+    }),
+  )
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <ExcludedPeoplePanel corpora={[corpus]} />
+    </QueryClientProvider>,
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Удаление участника из архива' }))
+  fireEvent.change(screen.getByLabelText('Номер участника'), { target: { value: 'username:anna' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Исключить из следующих импортов' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'У этого участника нет номера. Найдите его в архиве из JSON.',
+  )
+  expect(screen.getByRole('alert').textContent).not.toMatch(/\{"detail"/)
+})
