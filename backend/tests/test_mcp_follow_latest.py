@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,12 @@ from prometheus_observatory.mcp_observatory.__main__ import (
     build_server,
     toolbox_factory,
 )
-from prometheus_observatory.mcp_observatory.server import ARCHIVE_UPDATED, ObservatoryMCPServer
+from prometheus_observatory.mcp_observatory.server import (
+    ARCHIVE_GONE,
+    ARCHIVE_UPDATED,
+    ObservatoryMCPServer,
+)
+from prometheus_observatory.slicing import CorpusSliceService
 
 MODERN = {
     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -128,3 +134,52 @@ def test_without_the_option_the_snapshot_stays(
     scope = client.scope()
     assert json.loads(scope["contents"][0]["text"])["snapshot_id"] == first
     assert scope["ttlMs"] > 0
+
+
+def _rpc(server: ObservatoryMCPServer, req_id: int, method: str, params: dict[str, Any]) -> dict:
+    out = StringIO()
+    server._process_raw_line(
+        json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}),
+        out,
+    )
+    return json.loads(out.getvalue())
+
+
+@pytest.mark.parametrize("sessionless", [False, True])
+def test_deleted_corpus_answers_clearly_and_keeps_serving(
+    archive: tuple[Chat, str, Session], db_session: Session, sessionless: bool
+) -> None:
+    _chat, corpus_id, reader = archive
+    server = _server(reader, corpus_id, "--follow-latest")
+    if not sessionless:
+        opened = _rpc(server, 1, "initialize", {"protocolVersion": "2025-11-25"})
+        assert "result" in opened
+    meta = {"_meta": MODERN} if sessionless else {}
+    first = _rpc(
+        server,
+        2,
+        "tools/call",
+        {"name": "inspect_community", "arguments": {}, **meta},
+    )
+    assert "result" in first and not first["result"]["isError"]
+
+    CorpusSliceService(db_session).delete_corpus(corpus_id, confirm=True)
+    db_session.commit()
+
+    missing = _rpc(
+        server,
+        3,
+        "tools/call",
+        {"name": "inspect_community", "arguments": {}, **meta},
+    )
+    assert "error" in missing
+    assert missing["error"]["message"] == ARCHIVE_GONE
+    again = _rpc(server, 4, "resources/read", {"uri": "hetaira://scope", **meta})
+    assert again["error"]["message"] == ARCHIVE_GONE
+    later = _rpc(
+        server,
+        5,
+        "tools/call",
+        {"name": "inspect_community", "arguments": {}, **meta},
+    )
+    assert later["error"]["message"] == ARCHIVE_GONE

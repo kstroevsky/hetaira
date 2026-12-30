@@ -49,6 +49,7 @@ _CAPABILITIES: dict[str, Any] = {
 }
 MAX_REQUEST_LINE_BYTES = 1_000_000
 ARCHIVE_UPDATED = "Архив обновился. Прежние метки вроде @M1 больше не действуют."
+ARCHIVE_GONE = "Архив больше недоступен. Запустите MCP-сервер снова с нужным --corpus-id."
 ToolboxFactory = Callable[[str | None], tuple[ObservatoryToolbox, Sub9BHarness]]
 
 
@@ -95,6 +96,8 @@ class ObservatoryMCPServer:
         self.toolbox = toolbox
         self.harness = harness or Sub9BHarness(toolbox)
         self._follow_latest = follow_latest
+        self._corpus_id = toolbox.corpus.id
+        self._snapshot_id = toolbox.snapshot.id
         self._update_unannounced = False
         # Until a client says otherwise in ``initialize``.
         self._session_version = SESSION_VERSIONS[0]
@@ -103,12 +106,18 @@ class ObservatoryMCPServer:
         if self._follow_latest is None:
             return False
         session = self.toolbox.session
-        corpus_id, current = self.toolbox.corpus.id, self.toolbox.snapshot.id
         session.rollback()
-        _, latest = resolve_corpus_snapshot(session, corpus_id)
-        if latest.id == current:
+        try:
+            _, latest = resolve_corpus_snapshot(session, self._corpus_id)
+        except LookupError as error:
+            raise ProtocolError(INVALID_PARAMS, ARCHIVE_GONE) from error
+        if latest.id == self._snapshot_id:
             return False
-        self.toolbox, self.harness = self._follow_latest(latest.id)
+        try:
+            self.toolbox, self.harness = self._follow_latest(latest.id)
+        except LookupError as error:
+            raise ProtocolError(INVALID_PARAMS, ARCHIVE_GONE) from error
+        self._snapshot_id = latest.id
         self._update_unannounced = True
         return True
 
