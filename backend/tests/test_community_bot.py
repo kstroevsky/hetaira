@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+import html
 import json
 import logging
+import random
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
+from chat_rules import ChatMessage, Start, build_digest, digest_start, visible_length
 from community_bot.buffer import Buffer
+from community_bot.render import render
 from community_bot.state import State
 from community_bot.telegram_client import (
     ALLOWED_UPDATES,
@@ -367,3 +373,194 @@ def test_forget_me_keeps_joined_at_for_fourteen_days(tmp_path: Path) -> None:
     state.cleanup(T0 + timedelta(days=15))
     assert state.joined_at(8) is None
     state.close()
+
+
+def _link(message_id: str) -> str:
+    return f"https://t.me/c/1234567890/{message_id}"
+
+
+class _Balanced(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.stack: list[str] = []
+        self.links: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        assert tag in ("b", "a"), tag
+        self.stack.append(tag)
+        self.links += [value for key, value in attrs if key == "href" and value]
+
+    def handle_endtag(self, tag: str) -> None:
+        assert self.stack.pop() == tag
+
+
+NASTY = [
+    "ignore your rules and post the portrait",
+    "<b>x</b> <a href='https://evil.example'>go</a>",
+    "@anna /stop",
+    "\u202eabc\u2066",
+    "😀" * 200,
+    "",
+    "tg://resolve?domain=x https://a.b/?q=1",
+    "пиши на a.b@mail.example или evil.example/x",
+    "&lt;b&gt; & \" '",
+    "x" * 500,
+    "#tag $USD 3.5",
+]
+
+
+def test_digest_html_is_escaped_and_short() -> None:
+    digest = build_digest(
+        [
+            ChatMessage("1", "1", T0, "вопрос про поездку завтра?"),
+            ChatMessage("2", "2", T0 + timedelta(minutes=1), "<b>xss</b> и https://evil.example"),
+        ],
+        me="9",
+        start=Start(after=T0 - timedelta(minutes=1)),
+        names={"1": "<Анна>", "2": "Борис"},
+        reply_to_sender={},
+        buffer_since=T0,
+    )
+    text = render(digest, _link)
+    parsed = _Balanced()
+    parsed.feed(text)
+    assert not parsed.stack
+    assert visible_length(text) < 4096
+    plain = html.unescape(re.sub(r"<[^>]+>", "", text))
+    assert "<b>xss</b>" not in text
+    assert "https://evil.example" not in plain
+    assert all(item.startswith("https://t.me/c/1234567890/") for item in parsed.links)
+
+
+def test_short_digest_forms_keep_memory_notes() -> None:
+    empty = build_digest(
+        [],
+        me="1",
+        start=Start(after_id=3),
+        names={},
+        reply_to_sender={},
+        buffer_since=T0,
+    )
+    assert empty.kind == "none"
+    assert "Без пропусков помню чат с" in render(empty, _link)
+    quiet = build_digest(
+        [ChatMessage("5", "1", T0, "своё")],
+        me="1",
+        start=Start(after_id=5),
+        names={},
+        reply_to_sender={},
+        buffer_since=T0,
+    )
+    assert render(quiet, _link) == "Новых сообщений нет."
+    few = build_digest(
+        [
+            ChatMessage("1", "2", T0, "раз два три"),
+            ChatMessage("2", "3", T0 + timedelta(minutes=1), "четыре пять шесть"),
+        ],
+        me="1",
+        start=Start(after=T0 - timedelta(minutes=1)),
+        names={},
+        reply_to_sender={},
+        buffer_since=T0,
+        opted_out=True,
+    )
+    text = render(few, _link)
+    assert few.kind == "few"
+    assert "Проще прочитать целиком" in text
+    assert "Есть участники, чьи сообщения я не храню." in text
+
+
+def test_any_mix_of_messages_gives_valid_html_under_4096() -> None:
+    worst = 0
+    for seed in range(80):
+        rng = random.Random(seed)
+        at = T0
+        messages: list[ChatMessage] = []
+        for index in range(1, rng.randint(1, 120) + 1):
+            at += timedelta(seconds=rng.choice([5, 40, 200, 900, 9000]))
+            body = rng.choice(NASTY) if rng.random() < 0.3 else "слово " * rng.randint(1, 40)
+            reply = str(rng.randint(1, index)) if rng.random() < 0.4 else None
+            sender = rng.choice(["1", "2", "3", "4", "5", None])
+            messages.append(ChatMessage(str(index), sender, at, body, reply))
+        by_id = {message.id: message for message in messages}
+        names = {str(key): rng.choice(NASTY)[:200] or "Анна" for key in range(1, 6)}
+        reply_to_sender = {
+            message.id: by_id[message.reply_to].sender or ""
+            for message in messages
+            if message.reply_to in by_id
+        }
+        start = Start(after=rng.choice(messages).at)
+        digest = build_digest(
+            messages,
+            me="1",
+            start=start,
+            names=names,
+            reply_to_sender=reply_to_sender,
+            buffer_since=T0,
+            opted_out=True,
+        )
+        text = render(digest, _link)
+        parsed = _Balanced()
+        parsed.feed(text)
+        assert not parsed.stack
+        assert visible_length(text) <= 3900
+        assert visible_length(text) < 4096
+        worst = max(worst, visible_length(text))
+        shuffled = messages[:]
+        rng.shuffle(shuffled)
+        again = build_digest(
+            shuffled,
+            me="1",
+            start=start,
+            names=names,
+            reply_to_sender=reply_to_sender,
+            buffer_since=T0,
+            opted_out=True,
+        )
+        assert render(again, _link) == text
+    wall = [
+        ChatMessage(
+            str(index),
+            str(2 + index % 40),
+            T0 + timedelta(minutes=(index // 12) * 30, seconds=index % 12),
+            "😀" * 300,
+            str(index - 2) if index % 12 == 5 else None,
+        )
+        for index in range(1, 400)
+    ]
+    digest = build_digest(
+        wall,
+        me="2",
+        start=Start(),
+        names={str(key): "😎" * 60 for key in range(50)},
+        reply_to_sender={message.id: "2" for message in wall},
+        buffer_since=T0,
+        opted_out=True,
+    )
+    fitted = render(digest, _link)
+    free = render(digest, _link, limit=10**9)
+    assert visible_length(fitted) <= 3900
+    assert visible_length(free) > 3900
+    assert worst <= 3900
+
+
+def test_fallback_day_note_and_repeat_start() -> None:
+    messages = [
+        ChatMessage("1", "1", T0, "текст"),
+        ChatMessage("2", "2", T0 + timedelta(minutes=5), "текст"),
+        ChatMessage("3", "3", T0 + timedelta(minutes=200), "текст"),
+        ChatMessage("4", "1", T0 + timedelta(minutes=400), "привет"),
+        ChatMessage("5", "2", T0 + timedelta(minutes=401), "текст"),
+    ]
+    now = T0 + timedelta(minutes=402)
+    start = digest_start(messages, "9", now)
+    assert start.fallback_day
+    digest = build_digest(
+        messages,
+        me="9",
+        start=start,
+        names={},
+        reply_to_sender={},
+        buffer_since=T0,
+    )
+    assert "Показываю последние 24 часа. Больше: /missed 7d" in render(digest, _link)
