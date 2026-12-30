@@ -78,7 +78,7 @@ If the bot is added to another chat, it leaves and stores nothing. If the group 
 
 Messages stay in RAM. After a restart the buffer is empty, and the digest says from when it remembers. Texts are not written to disk.
 
-The state file holds numbers only: who pressed `/stop`, digest marks, join times for 14 days, command actions for 90 days, removal requests, and desk cases for 180 days. Logs hold kinds, counts, error codes and action row ids. They do not hold message text, names, usernames, user ids or the token.
+The state file holds numbers only: who pressed `/stop`, digest marks, join times for 14 days, command actions for 90 days, removal requests, and desk cases for 180 days. When a desk case is deleted after 180 days, the bot keeps only anonymous outcome counts for the hint and hold arms (how many known cases, how many were answered). Those counts have no question ids, message text or per-person data, so the 180-day limit and the later look after 172 cases can both hold. Logs hold kinds, counts, error codes and action row ids. They do not hold message text, names, usernames, user ids or the token.
 
 The desk stays off unless `DESK_ENABLED` is true and G-DESK is recorded. It looks once a minute, waits 60 minutes, holds night questions until 09:00, and opens at most three cases a day. Hints go only to the owner, with buttons to mark the case. The public part (`/helper_on`, posting in the chat) is not built: it waits for a positive desk result, G-PUBLIC, and the third announcement.
 

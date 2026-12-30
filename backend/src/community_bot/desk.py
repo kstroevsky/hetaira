@@ -343,6 +343,8 @@ def _maybe_finish_calibration(bot: Any, now: datetime) -> None:
 def _maybe_read_result(bot: Any, now: datetime) -> None:
     if bot.state.get_setting("desk_calibrated") != "1":
         return
+    tally = bot.state.desk_outcome_tally()
+    archived = tally["hint_n"] + tally["hold_n"]
     known = []
     for row in bot.state.desk_cases():
         if row["arm"] not in {"hint", "hold"}:
@@ -355,16 +357,17 @@ def _maybe_read_result(bot: Any, now: datetime) -> None:
     looked = bot.state.get_setting("desk_looked") or ""
     for point in LOOKS:
         key = str(point)
-        if len(known) < point or key in looked.split(","):
+        if archived + len(known) < point or key in looked.split(","):
             continue
-        sample = known[:point]
+        need_live = max(point - archived, 0)
+        sample = known[:need_live]
         hint_rows = [row for row in sample if row["arm"] == "hint"]
         hold_rows = [row for row in sample if row["arm"] == "hold"]
         interval = answered_share_interval(
-            sum(int(row["answered_within_24h"]) for row in hint_rows),
-            len(hint_rows),
-            sum(int(row["answered_within_24h"]) for row in hold_rows),
-            len(hold_rows),
+            tally["hint_yes"] + sum(int(row["answered_within_24h"]) for row in hint_rows),
+            tally["hint_n"] + len(hint_rows),
+            tally["hold_yes"] + sum(int(row["answered_within_24h"]) for row in hold_rows),
+            tally["hold_n"] + len(hold_rows),
         )
         looked = ",".join(part for part in [*looked.split(","), key] if part)
         bot.state.set_setting("desk_looked", looked)

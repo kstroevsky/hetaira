@@ -326,11 +326,55 @@ class State:
             "DELETE FROM removal_requests WHERE done_at IS NOT NULL AND done_at < ?",
             (removal_cut,),
         )
+        self._archive_desk_outcomes(desk_cut)
         self._db.execute(
             "DELETE FROM desk_cases WHERE COALESCE(asked_at, closed_at) < ?",
             (desk_cut,),
         )
         self._db.commit()
+
+    def desk_outcome_tally(self) -> dict[str, int]:
+        return {
+            "hint_yes": self._setting_int("desk_tally_hint_yes"),
+            "hint_n": self._setting_int("desk_tally_hint_n"),
+            "hold_yes": self._setting_int("desk_tally_hold_yes"),
+            "hold_n": self._setting_int("desk_tally_hold_n"),
+        }
+
+    def _setting_int(self, key: str) -> int:
+        raw = self.get_setting(key)
+        if raw is None or not raw.isdigit():
+            return 0
+        return int(raw)
+
+    def _archive_desk_outcomes(self, desk_cut: str | None) -> None:
+        if desk_cut is None:
+            return
+        rows = self._db.execute(
+            """
+            SELECT arm, answered_within_24h FROM desk_cases
+            WHERE COALESCE(asked_at, closed_at) < ?
+            ORDER BY id
+            """,
+            (desk_cut,),
+        ).fetchall()
+        tally = self.desk_outcome_tally()
+        for row in rows:
+            arm = row["arm"]
+            answered = row["answered_within_24h"]
+            if arm not in {"hint", "hold"} or answered not in (0, 1):
+                continue
+            tally[f"{arm}_n"] += 1
+            if int(answered) == 1:
+                tally[f"{arm}_yes"] += 1
+        for key, value in tally.items():
+            self._db.execute(
+                """
+                INSERT INTO settings(key, value) VALUES(?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (f"desk_tally_{key}", str(value)),
+            )
 
     def drop_desk_user(self, user_id: int) -> None:
         self._drop_desk_user(user_id)

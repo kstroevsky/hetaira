@@ -1954,3 +1954,31 @@ def test_desk_result_waits_for_earlier_open_cases(tmp_path: Path) -> None:
     harness.tick()
     assert harness.state.get_setting("desk_looked") == "86"
     harness.close()
+
+
+def test_second_look_still_runs_after_180_day_case_deletion(tmp_path: Path) -> None:
+    harness = _desk(tmp_path)
+    harness.state.set_setting("desk_started_at", (T0 - timedelta(days=40)).isoformat())
+    harness.state.set_setting("desk_calibrated", "1")
+    start = T0
+    for index in range(260):
+        when = start + timedelta(days=index * 7 / 5)
+        case_id = harness.state.insert_desk_case(
+            question_message_id=5000 + index,
+            asked_at=when,
+            arm="hint" if index % 2 else "hold",
+            suggested_user_ids="",
+        )
+        harness.state.close_desk_case(case_id, when + timedelta(days=1), answered=(index // 2) % 2)
+        harness.clock._now = (when + timedelta(days=1)).replace(hour=12)
+        harness.tick()
+    kept = harness.desk_rows()
+    assert len(kept) < 172
+    assert all(row["question_message_id"] is not None for row in kept)
+    looked = harness.state.get_setting("desk_looked") or ""
+    assert "172" in looked.split(",")
+    tally = harness.state.desk_outcome_tally()
+    assert tally["hint_n"] + tally["hold_n"] > 0
+    stored = json.dumps(tally)
+    assert "5000" not in stored
+    harness.close()
