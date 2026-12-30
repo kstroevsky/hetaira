@@ -2594,3 +2594,30 @@ def test_desk_off_does_not_store_reply_numbers_or_times(tmp_path: Path) -> None:
     )
     assert harness.state.desk_reply_at(asked["message_id"]) is None
     harness.close()
+
+
+def test_queued_digest_is_not_sent_after_a_later_stop(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    harness.say(OTHER, "сообщение для сводки которое нельзя слать после стопа")
+    missed = _with_command(_tg_message(40, MEMBER, harness.clock.now()), "/missed")
+    missed["ephemeral_message_id"] = 81
+    missed["message_id"] = 0
+    stop = _with_command(_tg_message(41, MEMBER, harness.clock.now()), "/stop")
+    harness.bot.handle_updates(
+        [
+            {"update_id": 1, "message": missed},
+            {"update_id": 2, "message": stop},
+        ]
+    )
+    digest = [
+        item
+        for item in harness.fake.sent()
+        if item.get("ephemeral_message_parameters", {}).get("receiver_user_id") == MEMBER
+        and (
+            "Пока вас не было" in item.get("text", "")
+            or "Новых сообщений" in item.get("text", "")
+        )
+    ]
+    assert digest == []
+    assert harness.state.opted_out(MEMBER)
+    harness.close()

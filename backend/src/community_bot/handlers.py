@@ -495,6 +495,25 @@ class Bot:
 
     def _run_digest(self, job: DigestJob) -> None:
         now = self.now()
+        if self.state.paused() or not self.config.digest_enabled:
+            if job.callback_id:
+                self._answer_callback(job.callback_id, None)
+            return
+        if self.state.opted_out(job.user_id):
+            if job.callback_id:
+                self._answer_callback(job.callback_id, STOP_TEXT[:200])
+                return
+            if job.private:
+                self._send_private(job.user_id, STOP_TEXT)
+                return
+            if job.ephemeral_id is not None and self._send_ephemeral(
+                STOP_TEXT,
+                receiver_user_id=job.user_id,
+                ephemeral_message_id=job.ephemeral_id,
+            ):
+                return
+            self._send_private(job.user_id, STOP_TEXT)
+            return
         if not self._allow_digest(job.user_id, now):
             self._limit_notice(job)
             if job.callback_id:
