@@ -278,7 +278,12 @@ export function OwnerPlanPanel({
   const steps = stepsQuery.data ?? []
   const report = reportQuery.data
   const currentWeek = mondayInTimeZone(profile.timezone)
-  const weekSteps = steps.filter((step) => mondayOf(step.week_start) === currentWeek)
+  const weekSteps = steps.filter(
+    (step) =>
+      mondayOf(step.week_start) === currentWeek &&
+      activeGoal !== null &&
+      step.goal_id === activeGoal.id,
+  )
   const earlierSteps = steps.filter((step) => mondayOf(step.week_start) !== currentWeek)
 
   return (

@@ -599,4 +599,58 @@ describe('OwnerPlanPanel', () => {
     })
     expect(screen.getByText('Сначала отметьте, кто вы в этом чате')).toBeVisible()
   })
+
+  it('offers new steps after closing a goal and choosing another in the same week', async () => {
+    const firstGoal = { ...goal }
+    const secondGoal: OwnerGoalRead = {
+      ...goal,
+      id: 'g2',
+      kind: 'welcome_people',
+      created_at: '2026-01-21T12:00:00Z',
+      updated_at: '2026-01-21T12:00:00Z',
+    }
+    let goals: OwnerGoalRead[] = [firstGoal]
+    let steps: OwnerStepRead[] = [step()]
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.includes('/assistant/profile')) return json(profile)
+        if (url.includes('/participants')) return json(people)
+        if (url.includes('/assistant/report')) return json(report())
+        if (url.includes('/assistant/goals') && (!init?.method || init.method === 'GET')) {
+          return json(goals)
+        }
+        if (url.includes('/assistant/goals/g1') && init?.method === 'PATCH') {
+          goals = [{ ...firstGoal, status: 'closed', closed_at: '2026-01-21T12:00:00Z' }]
+          steps = steps.map((item) =>
+            item.goal_id === 'g1' && item.state === 'proposed' ? { ...item, state: 'skipped' } : item,
+          )
+          return json(goals[0])
+        }
+        if (url.includes('/assistant/goals') && init?.method === 'POST') {
+          goals = [
+            { ...firstGoal, status: 'closed', closed_at: '2026-01-21T12:00:00Z' },
+            secondGoal,
+          ]
+          return json(secondGoal, 201)
+        }
+        if (url.includes('/assistant/steps')) return json(steps)
+        return json({ detail: `unexpected ${url}` }, 500)
+      }),
+    )
+    renderPanel()
+    expect(await screen.findByText(/Если увижу сообщение от человека/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть цель' }))
+    expect(await screen.findByText('Цели пока нет. Можно выбрать одну.')).toBeVisible()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Цель' }), {
+      target: { value: 'welcome_people' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Поставить цель' }))
+    expect(await screen.findByText('Сейчас: Встречать новых людей')).toBeVisible()
+    expect(screen.getByText('Шагов на этой неделе ещё нет.')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Составить шаги' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Принять' })).toBeNull()
+    expect(screen.queryByText(/Если увижу сообщение от человека/)).toBeNull()
+  })
 })
