@@ -20,6 +20,7 @@ from .desk import tick as desk_tick
 from .handlers import Bot
 from .state import State
 from .telegram_client import UPDATES_PAGE, TelegramClient, TelegramError, TelegramStop
+from .texts_ru import unfilled_member_texts
 
 GATES = ("G-BOT", "G-DESK", "G-PUBLIC")
 PAUSE_GAP = timedelta(hours=24)
@@ -52,6 +53,15 @@ def start_checks(
         raise SettingsError("record G-BOT with --record-consent G-BOT before using a token")
     if settings.desk_enabled and state.consent_at("G-DESK") is None:
         raise SettingsError("record G-DESK before enabling the desk")
+    leftover = unfilled_member_texts(
+        owner_name=settings.owner_name,
+        announcement_date=settings.announcement_date,
+    )
+    if leftover:
+        raise SettingsError(
+            "fill OWNER_NAME and ANNOUNCEMENT_DATE in the bot settings; "
+            "a member-facing text still contains a placeholder"
+        )
     if folder_inside_git(settings.state_path):
         raise SettingsError("the state file must not sit inside Git")
     if state.path.exists() and state.file_mode() != 0o600:

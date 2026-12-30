@@ -1077,6 +1077,8 @@ def _settings(tmp_path: Path) -> BotSettings:
         owner_user_id=OWNER,
         state_path=tmp_path / "state.db",
         history_visible=True,
+        owner_name="Владелец",
+        announcement_date="12 января",
     )
 
 
@@ -2492,4 +2494,41 @@ def test_hide_sender_on_a_channel_lasts_across_restart(tmp_path: Path) -> None:
     again["sender_chat"] = {"id": -100999, "title": "Канал"}
     stored = buffer.add_telegram(again, now=T0 + timedelta(minutes=2), bot_username="missed_bot")
     assert stored is None
+    state.close()
+
+
+def test_start_refuses_unfilled_member_facing_placeholders(tmp_path: Path) -> None:
+    settings = BotSettings(
+        token=TOKEN,
+        allowed_chat_id=CHAT,
+        owner_user_id=OWNER,
+        state_path=tmp_path / "state.db",
+        history_visible=True,
+    )
+    record_consent(settings, "G-BOT", confirm="yes", clock=Clock())
+    state = State(settings.state_path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        method = str(request.url.path).rsplit("/", 1)[-1]
+        if method == "getMe":
+            return _ok(
+                {
+                    "id": 42,
+                    "is_bot": True,
+                    "username": "missed_bot",
+                    "can_read_all_group_messages": True,
+                }
+            )
+        if method == "getChat":
+            return _ok({"id": CHAT, "type": "supergroup"})
+        if method == "getWebhookInfo":
+            return _ok({"url": ""})
+        if method == "getChatMember":
+            return _ok({"status": "member"})
+        return _ok(True)
+
+    client = TelegramClient(TOKEN, transport=httpx.MockTransport(handler))
+    with pytest.raises(SettingsError, match="placeholder|OWNER_NAME|ANNOUNCEMENT"):
+        start_checks(settings, client, state)
+    client.close()
     state.close()

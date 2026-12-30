@@ -19,7 +19,7 @@ from .desk import tick as desk_tick
 from .render import render
 from .state import State
 from .telegram_client import TelegramClient, TelegramError, TelegramUncertain
-from .texts_ru import PRIVACY
+from .texts_ru import filled_privacy
 
 log = logging.getLogger("community_bot")
 
@@ -132,6 +132,12 @@ class Bot:
 
     def now(self) -> datetime:
         return self.clock.now()
+
+    def _privacy_text(self) -> str:
+        return filled_privacy(
+            owner_name=self.config.owner_name,
+            announcement_date=self.config.announcement_date,
+        )
 
     def handle_updates(self, updates: list[dict[str, Any]]) -> None:
         for update in updates:
@@ -317,7 +323,9 @@ class Bot:
         private: bool,
     ) -> None:
         if name == "privacy":
-            self._confirm(message, user_id, PRIVACY, private=private, start="privacy")
+            self._confirm(
+                message, user_id, self._privacy_text(), private=private, start="privacy"
+            )
             return
         if name == "stop":
             self.state.set_opted_out(user_id, True, self.now())
@@ -366,7 +374,11 @@ class Bot:
             self._queue_missed(message, user_id, None, jobs, private=True)
             return
         if argument in PRIVACY_COMMANDS:
-            text = {"privacy": PRIVACY, "stop": STOP_TEXT, "forget_me": FORGET_TEXT}[argument]
+            text = {
+                "privacy": self._privacy_text(),
+                "stop": STOP_TEXT,
+                "forget_me": FORGET_TEXT,
+            }[argument]
             self._send_private(user_id, text)
             return
         self._send_private(user_id, HELP)

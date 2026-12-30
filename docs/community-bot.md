@@ -54,6 +54,10 @@ Prefix `COMMUNITY_BOT_`. Values come from the environment or from `~/.hetaira-co
 | `TIMEZONE` | Name for shown times | `UTC` |
 | `DIGEST_ENABLED` | Digest switch | true |
 | `DESK_ENABLED` | Private open-question hints to the owner | false |
+| `OWNER_NAME` | Name shown in `/privacy` and the profile text | required to start |
+| `ANNOUNCEMENT_DATE` | Date written in the announcement as the objection deadline | required to start |
+
+The committed texts keep the placeholders `[имя владельца]` and `[дата]`. Fill them only in the environment or in `~/.hetaira-community-bot/.env`. Do not put the owner's name or the announcement date into Git. The process refuses to start while a member-facing text still contains either placeholder.
 
 The disk that holds the token and the state file must be encrypted. The bot does not check this; the owner confirms it with G-BOT.
 
@@ -66,6 +70,7 @@ PYTHONPATH=backend/src python -m community_bot
 Each failed start check ends the program and changes nothing in the chat. G-BOT is checked before any Telegram call, so a missing yes never uses the token:
 
 - G-BOT is recorded;
+- `OWNER_NAME` and `ANNOUNCEMENT_DATE` are set, so `/privacy`, the profile text and the announcement no longer contain `[имя владельца]` or `[дата]`;
 - the state file is readable, mode 0600, and not inside Git (a world-readable file is refused, not repaired);
 - the bot can read all group messages, or it is an admin;
 - the chat is a supergroup;

@@ -5,6 +5,7 @@ Placeholders stay as written: [имя владельца] and [дата]. No rea
 
 OWNER_NAME = "[имя владельца]"
 ANNOUNCEMENT_DATE = "[дата]"
+PLACEHOLDERS = (OWNER_NAME, ANNOUNCEMENT_DATE)
 
 ANNOUNCEMENT = (
     "Всем привет! Хочу добавить в чат бота. Его веду я.\n"
@@ -52,3 +53,50 @@ ANNOUNCEMENT_PUBLIC = (
     "Иногда бот сам ответит на такой вопрос и позовёт тех, кто записался командой "
     "/helper_on. Каждое такое сообщение я сначала проверяю."
 )
+
+
+def _usable(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned or cleaned in PLACEHOLDERS:
+        return None
+    return cleaned
+
+
+def fill_text(text: str, *, owner_name: str | None, announcement_date: str | None) -> str:
+    filled = text
+    name = _usable(owner_name)
+    date = _usable(announcement_date)
+    if name is not None:
+        filled = filled.replace(OWNER_NAME, name)
+    if date is not None:
+        filled = filled.replace(ANNOUNCEMENT_DATE, date)
+    return filled
+
+
+def filled_privacy(*, owner_name: str | None, announcement_date: str | None) -> str:
+    return fill_text(
+        PRIVACY, owner_name=owner_name, announcement_date=announcement_date
+    )
+
+
+def unfilled_member_texts(
+    *, owner_name: str | None, announcement_date: str | None
+) -> list[str]:
+    texts = {
+        "privacy": filled_privacy(
+            owner_name=owner_name, announcement_date=announcement_date
+        ),
+        "profile": fill_text(
+            PROFILE, owner_name=owner_name, announcement_date=announcement_date
+        ),
+        "announcement": fill_text(
+            ANNOUNCEMENT, owner_name=owner_name, announcement_date=announcement_date
+        ),
+    }
+    leftover: list[str] = []
+    for label, text in texts.items():
+        if any(placeholder in text for placeholder in PLACEHOLDERS):
+            leftover.append(label)
+    return leftover

@@ -32,6 +32,8 @@ class BotConfig:
     desk_enabled: bool
     buffer_days: int
     buffer_max_messages: int
+    owner_name: str | None = None
+    announcement_date: str | None = None
     bot_username: str | None = None
     bot_id: int | None = None
     chat_username: str | None = None
@@ -56,6 +58,8 @@ class BotSettings(BaseSettings):
     timezone: str = "UTC"
     digest_enabled: bool = True
     desk_enabled: bool = False
+    owner_name: str | None = None
+    announcement_date: str | None = None
 
     @field_validator("owner_user_id")
     @classmethod
@@ -95,6 +99,8 @@ class BotSettings(BaseSettings):
             desk_enabled=self.desk_enabled,
             buffer_days=self.buffer_days,
             buffer_max_messages=self.buffer_max_messages,
+            owner_name=self.owner_name,
+            announcement_date=self.announcement_date,
         )
 
 
