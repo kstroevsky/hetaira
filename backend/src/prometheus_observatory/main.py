@@ -6,12 +6,19 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
-from . import models  # noqa: F401
+from . import (
+    api_lab,
+    api_profiles,
+    api_psych,
+    api_tone,
+    models,  # noqa: F401
+)
 from .api import router
 from .codebooks import register_codebooks
 from .config import get_settings
 from .database import Base, SessionLocal, assert_postgres_migration_current, engine
 from .mcp_observatory.embeddings import stop_embedding_jobs
+from .person_profiles import multiplex as multiplex_engine
 from .portrait_warm_up import portrait_warm_up
 from .read_cache import shutdown_l2_writer
 from .seed import seed_demo
@@ -37,19 +44,42 @@ async def lifespan(_app: FastAPI):
         shutdown_l2_writer(timeout=2.0)
 
 
+def _bind_multiplex_http_runner() -> None:
+    """Expose the live multiplex builder under the names the profiles router probes."""
+    if any(
+        callable(getattr(multiplex_engine, name, None))
+        for name in ("run_multiplex", "run_multiplex_graph", "compute_multiplex")
+    ):
+        return
+    builder = getattr(multiplex_engine, "build_multiplex", None)
+    if callable(builder):
+        multiplex_engine.run_multiplex = builder
+
+
+def create_app() -> FastAPI:
+    _bind_multiplex_http_runner()
+    current = get_settings()
+    application = FastAPI(
+        title="Prometheus Observatory API",
+        version="0.1.0",
+        description="Evidence-first, Russian-first computational conversation observatory.",
+        lifespan=lifespan,
+    )
+    application.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=4)
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=current.cors_origin_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    application.include_router(router)
+    application.include_router(api_tone.router)
+    application.include_router(api_profiles.router)
+    application.include_router(api_psych.router)
+    application.include_router(api_lab.router)
+    return application
+
+
 settings = get_settings()
-app = FastAPI(
-    title="Prometheus Observatory API",
-    version="0.1.0",
-    description="Evidence-first, Russian-first computational conversation observatory.",
-    lifespan=lifespan,
-)
-app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=4)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origin_list,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-app.include_router(router)
+app = create_app()

@@ -128,11 +128,11 @@ class LabClinicalRead(BaseModel):
 
 
 class LabCognitiveItem(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="allow", populate_by_name=True, serialize_by_alias=True)
 
     id: str | None = None
     participant_id: str
-    register: str
+    speech_register: str = Field(alias="register", serialization_alias="register")
     indicator_key: str
     value: float | None = None
     boot_low: float | None = None
