@@ -7,6 +7,11 @@ import {
   fetchIdeaHistory,
   reviewContinuingThreadLink,
 } from '../api/client'
+import {
+  IMMUTABLE_SNAPSHOT_QUERY,
+  LIVE_COORDINATION_QUERY,
+  invalidateAfterThreadMutation,
+} from '../api/queryOptions'
 import type {
   ContinuingThreadDetail,
   ContinuingThreadEpisode,
@@ -146,11 +151,12 @@ export function IdeaHistoryView({
     queryKey: ['continuing-threads', corpusId, snapshotId ?? ''],
     queryFn: ({ signal }) => fetchContinuingThreads(corpusId, snapshotId || undefined, signal),
     enabled: Boolean(corpusId),
+    ...LIVE_COORDINATION_QUERY,
   })
 
   const threads = useMemo(() => listQuery.data ?? [], [listQuery.data])
   const effectiveKey = useMemo(() => {
-    if (!listQuery.isSuccess) return ''
+    if (!listQuery.isSuccess) return selectedIdeaKey || ''
     if (selectedIdeaKey && threads.some((t) => t.thread_key === selectedIdeaKey)) {
       return selectedIdeaKey
     }
@@ -166,8 +172,18 @@ export function IdeaHistoryView({
   const errorScope = `${corpusId}:${effectiveKey}:${effectiveVersion ?? 'latest'}`
   const reviewError = reviewErrorState?.scope === errorScope ? reviewErrorState.message : null
 
+  const detailEnabled = Boolean(
+    corpusId && effectiveKey && (listQuery.isSuccess || Boolean(selectedIdeaKey)),
+  )
   const detailQuery = useQuery({
-    queryKey: ['idea-history', corpusId, effectiveKey, effectiveVersion ?? 'latest', lens],
+    queryKey: [
+      'idea-history',
+      corpusId,
+      snapshotId ?? '',
+      effectiveKey,
+      effectiveVersion ?? 'latest',
+      lens,
+    ],
     queryFn: ({ signal }) =>
       fetchIdeaHistory(
         corpusId,
@@ -178,7 +194,8 @@ export function IdeaHistoryView({
         },
         signal,
       ),
-    enabled: Boolean(corpusId && listQuery.isSuccess && effectiveKey),
+    enabled: detailEnabled,
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   const reviewMutation = useMutation({
@@ -200,15 +217,7 @@ export function IdeaHistoryView({
       if (activeCorpusRef.current === vars.corpusId) {
         onSelectIdea(updated.thread_key, updated.version)
       }
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['continuing-threads', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['idea-history', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['live-claims', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['saved-investigations', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['saved-investigation', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['saved-investigation-diff', vars.corpusId] }),
-      ])
+      await invalidateAfterThreadMutation(queryClient, vars.corpusId)
     },
     onError: (err, vars) => {
       setReviewErrorState({

@@ -1033,6 +1033,17 @@ class WorkspaceResponse(BaseModel):
     overview: dict[str, Any]
 
 
+class BootstrapResponse(BaseModel):
+    status: Literal["ready", "empty_corpora", "corpus_not_found", "corpus_empty"]
+    corpora: list[CorpusRead]
+    corpus: CorpusRead | None = None
+    snapshots: list[CorpusSnapshotRead] = Field(default_factory=list)
+    selected_message_id: str | None = None
+    run: RunRead | None = None
+    overview: dict[str, Any] | None = None
+    read_epochs: dict[str, int] = Field(default_factory=dict)
+
+
 class ArchiveSearchRequest(BaseModel):
     query: str = ""
     mode: Literal["lexical", "phrase"] = "lexical"

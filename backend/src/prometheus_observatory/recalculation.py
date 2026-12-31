@@ -317,13 +317,18 @@ class RecalculationService:
     ) -> dict[str, Any]:
         if self.session.get(Corpus, corpus_id) is None:
             raise LookupError(f"Corpus '{corpus_id}' was not found.")
-        resolved_snap_id, calculated = self.list_calculated_run_types(
-            corpus_id, snapshot_id=snapshot_id
-        )
-        latest_change = self._latest_structural_change_at(corpus_id)
+        try:
+            _, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
+            resolved_snap_id: str | None = snapshot.id
+        except LookupError:
+            if snapshot_id is not None:
+                raise
+            resolved_snap_id = None
         latest_by_type = (
             self._latest_completed_by_type(resolved_snap_id) if resolved_snap_id else {}
         )
+        calculated = [rt for rt in RECALCULABLE_RUN_ORDER if rt in latest_by_type]
+        latest_change = self._latest_structural_change_at(corpus_id)
         stale_run_types: list[str] = []
         if latest_change is not None:
             for rt in calculated:
@@ -478,9 +483,10 @@ class RecalculationService:
     ) -> dict[str, Any]:
         """Automatically recalculate all already-calculated L2 runs after a structural change.
 
-        Uses a serialized background worker on PostgreSQL / file-backed databases so HTTP
-        responses remain snappy while recalculation begins immediately; runs synchronously on
-        in-memory SQLite test sessions where connections cannot be shared across threads.
+        Uses a serialized background worker on PostgreSQL (MVCC concurrent writers) so HTTP
+        responses remain snappy while recalculation runs asynchronously. Runs synchronously on
+        SQLite because SQLite permits only one active writer at a time and background analysis
+        transactions would otherwise lock out subsequent user writes.
         """
         resolved_snap_id, run_types = self.list_calculated_run_types(
             corpus_id, snapshot_id=snapshot_id

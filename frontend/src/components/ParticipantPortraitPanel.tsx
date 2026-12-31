@@ -7,6 +7,11 @@ import {
   fetchParticipantPortrait,
   fetchParticipantSliceCompare,
 } from '../api/client'
+import {
+  IMMUTABLE_SNAPSHOT_QUERY,
+  invalidateAfterIdentityMutation,
+  keepSameScopePlaceholder,
+} from '../api/queryOptions'
 import type {
   EvidenceBasketItem,
   InterpretationLens,
@@ -41,6 +46,7 @@ type ParticipantPortraitPanelProps = {
   ) => void
   onPinEvidence?: (item: EvidenceBasketItem) => void
   messages?: MessageItem[]
+  hasWorkspaceMessages?: boolean
   onOpenMessage?: (messageId: string) => void
 }
 
@@ -68,6 +74,7 @@ export function ParticipantPortraitPanel({
   onNavigatePlacement,
   onPinEvidence,
   messages,
+  hasWorkspaceMessages = false,
   onOpenMessage,
 }: ParticipantPortraitPanelProps) {
   const queryClient = useQueryClient()
@@ -125,22 +132,7 @@ export function ParticipantPortraitPanel({
       })
     },
     onSuccess: async (result, vars) => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['participant-portrait', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['recalculation-status', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['participant-slice-compare', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['group-portrait', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['live-claims', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['relationship-pairs', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['idea-history', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['workspace', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['archive-search-facets', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['saved-investigations', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['saved-investigation', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['saved-investigation-diff', vars.corpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['participant-identity', vars.participantId] }),
-      ])
+      await invalidateAfterIdentityMutation(queryClient, vars.corpusId, vars.participantId)
       if (!mountedRef.current || activeScopeRef.current !== vars.scope) {
         return
       }
@@ -197,6 +189,15 @@ export function ParticipantPortraitPanel({
         signal,
       ),
     enabled: Boolean(corpusId && participantId),
+    placeholderData: (prev, prevQuery) =>
+      keepSameScopePlaceholder(prev, prevQuery, {
+        corpusId,
+        enabled: Boolean(corpusId && participantId),
+        scopeKeyIndex: 3,
+        scopeKey: snapshotId ?? 'latest',
+        predicate: (p) => p.participant.id === participantId,
+      }),
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   const data = portraitQuery.data
@@ -231,12 +232,16 @@ export function ParticipantPortraitPanel({
           : ''
         : ''
 
+  // Run `purpose` and `period` slice comparisons immediately in parallel with `portraitQuery`
+  // instead of waiting for `portraitQuery.data` (breaking the 2-step participant waterfall).
   const canRunCompare = Boolean(
-    data &&
+    corpusId &&
+      participantId &&
       (dimension === 'purpose' ||
         dimension === 'period' ||
-        (dimension === 'partner' && effectiveSliceA) ||
-        (dimension === 'topic' && effectiveSliceA)),
+        (data &&
+          ((dimension === 'partner' && effectiveSliceA) ||
+            (dimension === 'topic' && effectiveSliceA)))),
   )
 
   const compareQuery = useQuery({
@@ -248,6 +253,7 @@ export function ParticipantPortraitPanel({
       dimension,
       effectiveSliceA,
       effectiveSliceB,
+      includeLinkedAccounts ? 'cluster' : 'single',
     ],
     queryFn: ({ signal }) =>
       fetchParticipantSliceCompare(
@@ -258,10 +264,20 @@ export function ParticipantPortraitPanel({
           ...(snapshotId ? { snapshotId } : {}),
           ...(effectiveSliceA ? { sliceA: effectiveSliceA } : {}),
           ...(effectiveSliceB ? { sliceB: effectiveSliceB } : {}),
+          ...(includeLinkedAccounts ? { includeLinkedAccounts: true } : {}),
         },
         signal,
       ),
     enabled: canRunCompare,
+    placeholderData: (prev, prevQuery) =>
+      keepSameScopePlaceholder(prev, prevQuery, {
+        corpusId,
+        enabled: canRunCompare,
+        scopeKeyIndex: 3,
+        scopeKey: snapshotId ?? 'latest',
+        predicate: (p) => p.participant.id === participantId,
+      }),
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   if (!data) {
@@ -555,6 +571,7 @@ export function ParticipantPortraitPanel({
         participantId={participantId}
         participantName={name}
         messages={messages}
+        hasWorkspaceMessages={hasWorkspaceMessages}
         topPartners={data.top_partners}
         onOpenMessage={onOpenMessage}
       />
@@ -623,7 +640,15 @@ export function ParticipantPortraitPanel({
                 className="vw-in"
                 type="date"
                 value={selectedSliceA}
-                onChange={(e) => pickSlices(e.target.value)}
+                onChange={(e) => {
+                  const nextVal = e.target.value
+                  if (
+                    nextVal === '' ||
+                    /^(19|20)\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(nextVal)
+                  ) {
+                    pickSlices(nextVal)
+                  }
+                }}
               />
             </label>
             {selectedSliceA ? (

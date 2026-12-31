@@ -3,6 +3,7 @@ import { ArrowDownRight, ArrowRight, ArrowUpRight, HelpCircle, RefreshCw } from 
 import type { ReactNode } from 'react'
 
 import { buildObservatory, fetchObservatory, fetchRecalculationStatus } from '../api/client'
+import { IMMUTABLE_SNAPSHOT_QUERY, LIVE_COORDINATION_QUERY } from '../api/queryOptions'
 import type { ObservatoryOverview } from '../api/types'
 import { useAnalysisPreflight } from '../hooks/useAnalysisPreflight'
 import { AnalysisPreflight } from './AnalysisPreflight'
@@ -90,21 +91,25 @@ export function ObservatoryOverview({
   const queryClient = useQueryClient()
   const overviewQuery = useQuery({
     queryKey: ['observatory', corpusId],
-    queryFn: () => fetchObservatory(corpusId),
+    queryFn: ({ signal }) => fetchObservatory(corpusId, signal),
     retry: false,
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
   const preflightQuery = useAnalysisPreflight({
     corpusId,
     runType: 'observatory-overview',
+    enabled: !overviewQuery.isPending && (!overviewQuery.data || !overviewQuery.data.dimensions),
   })
   const statusQuery = useQuery({
-    queryKey: ['recalculation-status', corpusId, snapshotId ?? 'latest'],
-    queryFn: ({ signal }) => fetchRecalculationStatus(corpusId, snapshotId, signal),
+    queryKey: ['recalculation-status', corpusId, snapshotId || 'latest'],
+    queryFn: ({ signal }) => fetchRecalculationStatus(corpusId, snapshotId || undefined, signal),
+    ...LIVE_COORDINATION_QUERY,
   })
   const buildMutation = useMutation({
-    mutationFn: () => buildObservatory(corpusId),
-    onSuccess: (overview) => {
-      queryClient.setQueryData(['observatory', corpusId], overview)
+    mutationFn: (targetCorpusId: string) => buildObservatory(targetCorpusId),
+    onSuccess: (overview, targetCorpusId) => {
+      queryClient.setQueryData(['observatory', targetCorpusId], overview)
+      void queryClient.invalidateQueries({ queryKey: ['recalculation-status', targetCorpusId] })
     },
   })
   if (overviewQuery.isLoading) {
@@ -129,7 +134,7 @@ export function ObservatoryOverview({
           <button
             type="button"
             className="primary-btn"
-            onClick={() => buildMutation.mutate()}
+            onClick={() => buildMutation.mutate(corpusId)}
             disabled={buildMutation.isPending || blockedByPreflight}
           >
             <RefreshCw aria-hidden="true" size={16} />{' '}
@@ -164,7 +169,11 @@ export function ObservatoryOverview({
           {snapshotId?.slice(0, 8)}: они описывают другой набор сообщений.
         </p>
       ) : null}
-      <OverviewContent overview={overview} onOpenEvidence={onOpenEvidence} />
+      <OverviewContent
+        key={`${corpusId}:${snapshotId ?? 'latest'}`}
+        overview={overview}
+        onOpenEvidence={onOpenEvidence}
+      />
     </MeasureSection>
   )
 }
@@ -240,6 +249,7 @@ function OverviewContent({
     <div className="ov-rows">
       <CollapsibleFold
         title="Активность"
+        lazy
         takeaway={
           busiest
             ? `самый активный месяц — ${monthName(busiest.month)}, ${count(busiest.messages, 'сообщение', 'сообщения', 'сообщений')}`
@@ -284,6 +294,7 @@ function OverviewContent({
 
       <CollapsibleFold
         title="Объём"
+        lazy
         takeaway={
           top.length
             ? `${participation.gini <= 0.2 ? 'распределён почти поровну' : 'распределён неравномерно'}, самая большая доля — ${percent.format(topShare)}`
@@ -330,6 +341,7 @@ function OverviewContent({
 
       <CollapsibleFold
         title="Темы"
+        lazy
         takeaway={
           themeCount
             ? `${count(themeCount, 'группа слов', 'группы слов', 'групп слов')}, ${themeSeparation[themes!.separation_quality]}`
@@ -365,6 +377,7 @@ function OverviewContent({
 
       <CollapsibleFold
         title="Сообщества и роли"
+        lazy
         takeaway={`${count(communities.length, 'сообщество', 'сообщества', 'сообществ')}${brokers.length ? `, чаще других между собеседниками ${brokers.join(', ')}` : ''}`}
       >
         <div className="ov-two-col">
@@ -458,6 +471,7 @@ function OverviewContent({
 
       <CollapsibleFold
         title="Здоровье разговора"
+        lazy
         takeaway={`измерено ${measured} признака из ${measured + missing.length}`}
       >
         <p className="ov-note">
@@ -483,6 +497,7 @@ function OverviewContent({
       {overview.findings.length ? (
         <CollapsibleFold
           title="Наблюдения без интерпретации"
+          lazy
           takeaway={`${count(overview.findings.length, 'факт', 'факта', 'фактов')} со ссылками на источник`}
         >
           <ul className="ov-findings">
@@ -508,7 +523,7 @@ function OverviewContent({
         </CollapsibleFold>
       ) : null}
 
-      <CollapsibleFold title="Технические сведения" takeaway="версия расчёта и отпечатки">
+      <CollapsibleFold title="Технические сведения" lazy takeaway="версия расчёта и отпечатки">
         <dl className="ov-facts" aria-label="Ключевые показатели">
           <Fact
             value={number.format(overview.snapshot.message_count)}

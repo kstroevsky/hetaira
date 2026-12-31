@@ -13,6 +13,10 @@ import {
   resumeConversationGraphRun,
   reviewManualAnnotation,
 } from '../api/client'
+import {
+  IMMUTABLE_SNAPSHOT_QUERY,
+  invalidateAfterConversationGraphChange,
+} from '../api/queryOptions'
 import type {
   ConversationGraph,
   ConversationGraphEvaluation,
@@ -228,8 +232,9 @@ export function ConversationGraphWorkbench({
   const modesRef = useRef<HTMLDivElement>(null)
   const graphQuery = useQuery({
     queryKey: ['conversation-graph', corpusId, selectedMessageId],
-    queryFn: () => fetchConversationGraph(corpusId, selectedMessageId || undefined),
+    queryFn: ({ signal }) => fetchConversationGraph(corpusId, selectedMessageId || undefined, signal),
     retry: false,
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
   const setsQuery = useQuery({
     queryKey: ['annotation-sets', corpusId],
@@ -238,7 +243,7 @@ export function ConversationGraphWorkbench({
   const graphReference = setsQuery.data?.find(
     (item) => item.sampling_spec?.judgment_protocol === 'single_final_reference_v1',
   )
-  const refresh = () => client.invalidateQueries({ queryKey: ['conversation-graph', corpusId] })
+  const refresh = () => invalidateAfterConversationGraphChange(client, corpusId)
   const activeRunQuery = useQuery({
     queryKey: ['conversation-graph-run', activeRunId],
     queryFn: () => fetchConversationGraphRun(activeRunId),
@@ -283,8 +288,6 @@ export function ConversationGraphWorkbench({
     onSuccess: (created) => {
       setActiveRunId(created.status === 'completed' ? '' : created.id)
       void refresh()
-      void client.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] })
-      void client.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
     },
   })
   const createReference = useMutation({

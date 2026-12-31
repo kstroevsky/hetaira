@@ -130,7 +130,7 @@ export function CapabilitiesWorkbench({
   const [search, setSearch] = useState('')
   const { data, error } = useQuery({
     queryKey: ['capabilities-inventory'],
-    queryFn: fetchCapabilities,
+    queryFn: ({ signal }) => fetchCapabilities(signal),
   })
 
   const lists = useMemo(

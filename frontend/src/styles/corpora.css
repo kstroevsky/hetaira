@@ -140,6 +140,8 @@ button:is(.cs-msg, .cs-turn) {
 }
 .cs-msg {
   grid-template-columns: 50px minmax(0, 1fr);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
 }
 .cs-msg[aria-current] {
   background: var(--wash);
@@ -477,6 +479,10 @@ button:is(.cs-msg, .cs-turn) {
 }
 .cs-anchor .vw-av {
   background: var(--surface);
+}
+.sr-hits > li {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
 }
 
 /* One part at a time */

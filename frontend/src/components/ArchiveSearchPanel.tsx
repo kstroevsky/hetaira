@@ -1,6 +1,6 @@
 import { useMutation } from '@tanstack/react-query'
 import { AlertTriangle, ArrowLeft, Radar, RefreshCw } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 
 import { runLocalSemanticSearch } from '../api/client'
 import type {
@@ -224,8 +224,15 @@ export function ArchiveSearchPanel({
     })
   }
   const canPin = Boolean(onPinEvidence && corpusId && resolvedSnapshotId)
-  const numberOf = (hit: ArchiveSearchHit) =>
-    allMessages?.find((message) => message.id === hit.message_id)?.external_id
+  const externalIdByMessageId = useMemo(() => {
+    const map = new Map<string, string>()
+    if (!allMessages) return map
+    for (const message of allMessages) {
+      map.set(message.id, message.external_id)
+    }
+    return map
+  }, [allMessages])
+  const numberOf = (hit: ArchiveSearchHit) => externalIdByMessageId.get(hit.message_id)
 
   return (
     <section

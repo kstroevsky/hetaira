@@ -189,8 +189,10 @@ export function InvestigationComposerModal({
   const invalidateAllViews = async (targetCorpusId: string) => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['live-claims', targetCorpusId] }),
+      queryClient.invalidateQueries({ queryKey: ['corpus-participants', targetCorpusId] }),
       queryClient.invalidateQueries({ queryKey: ['group-portrait', targetCorpusId] }),
       queryClient.invalidateQueries({ queryKey: ['participant-portrait', targetCorpusId] }),
+      queryClient.invalidateQueries({ queryKey: ['participant-slice-compare', targetCorpusId] }),
       queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', targetCorpusId] }),
       queryClient.invalidateQueries({ queryKey: ['relationship-pairs', targetCorpusId] }),
       queryClient.invalidateQueries({ queryKey: ['idea-history', targetCorpusId] }),

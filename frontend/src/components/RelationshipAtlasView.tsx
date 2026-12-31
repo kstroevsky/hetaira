@@ -1,12 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { RefreshCw, Users } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useDeferredValue, useMemo, useState } from 'react'
 
 import {
   createConversationGraphRun,
   fetchRelationshipPairAtlas,
   fetchRelationshipPairs,
 } from '../api/client'
+import {
+  IMMUTABLE_SNAPSHOT_QUERY,
+  invalidateAfterConversationGraphChange,
+} from '../api/queryOptions'
 import type {
   EvidenceBasketItem,
   InterpretationLens,
@@ -26,6 +30,7 @@ import {
   DyadMatrixHeatmap,
   PairIsotypeSummary,
 } from './ui/PairsVisuals'
+import { WindowedList } from './ui/WindowedList'
 
 const FIRST_PAIRS = 9
 const FIRST_THIRD_PARTY = 4
@@ -103,6 +108,7 @@ export function RelationshipAtlasView({
 }: RelationshipAtlasViewProps) {
   const queryClient = useQueryClient()
   const [pairFilter, setPairFilter] = useState('')
+  const deferredPairFilter = useDeferredValue(pairFilter)
   const [manualDraft, setManualDraft] = useState<{ corpusId: string; a: string; b: string }>({
     corpusId,
     a: '',
@@ -116,11 +122,7 @@ export function RelationshipAtlasView({
         mode: 'explicit_streaming',
       }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['conversation-graph', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['conversation-graph-for-ladder', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['conversation-graph-for-score', corpusId] })
+      void invalidateAfterConversationGraphChange(queryClient, corpusId)
     },
   })
 
@@ -128,18 +130,19 @@ export function RelationshipAtlasView({
     queryKey: ['relationship-pairs', corpusId, snapshotId ?? ''],
     queryFn: ({ signal }) => fetchRelationshipPairs(corpusId, snapshotId || undefined, signal),
     enabled: Boolean(corpusId),
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   const pairs = useMemo(() => listQuery.data?.pairs ?? [], [listQuery.data?.pairs])
   const filteredPairs = useMemo(() => {
-    const q = pairFilter.trim().toLowerCase()
+    const q = deferredPairFilter.trim().toLowerCase()
     if (!q) return pairs
     return pairs.filter(
       (pair) =>
         pair.participant_a.display_name.toLowerCase().includes(q) ||
         pair.participant_b.display_name.toLowerCase().includes(q),
     )
-  }, [pairs, pairFilter])
+  }, [pairs, deferredPairFilter])
   const participants = useMemo(
     () => listQuery.data?.participants ?? [],
     [listQuery.data?.participants],
@@ -152,6 +155,7 @@ export function RelationshipAtlasView({
 
   // Strict 2-segment parsing and canonical '<min>:<max>' ordering so reverse 'b:a' URLs
   // highlight the matching sidebar pair and share one React Query cache entry.
+  // When a valid pair key is already known (URL/navigation), start fetching in parallel with listQuery.
   const effectivePairKey = useMemo(() => {
     if (selectedPairKey) {
       const parts = selectedPairKey.split(':')
@@ -162,8 +166,8 @@ export function RelationshipAtlasView({
           a &&
           b &&
           a !== b &&
-          participants.some((p) => p.id === a) &&
-          participants.some((p) => p.id === b)
+          (!listQuery.isSuccess ||
+            (participants.some((p) => p.id === a) && participants.some((p) => p.id === b)))
         ) {
           const [first, second] = [a, b].sort()
           return `${first}:${second}`
@@ -176,7 +180,7 @@ export function RelationshipAtlasView({
       return `${a}:${b}`
     }
     return ''
-  }, [selectedPairKey, pairs, participants])
+  }, [selectedPairKey, listQuery.isSuccess, pairs, participants])
 
   const [pairAId, pairBId] = effectivePairKey ? effectivePairKey.split(':') : ['', '']
 
@@ -189,6 +193,7 @@ export function RelationshipAtlasView({
       ? manualDraft.b
       : (pairBId || participants[1]?.id || '')
 
+  const detailEnabled = Boolean(corpusId && pairAId && pairBId)
   const detailQuery = useQuery({
     queryKey: [
       'relationship-pair-atlas',
@@ -211,7 +216,8 @@ export function RelationshipAtlasView({
         },
         signal,
       ),
-    enabled: Boolean(corpusId && listQuery.isSuccess && pairAId && pairBId),
+    enabled: detailEnabled,
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   const atlas = detailQuery.data
@@ -308,16 +314,28 @@ export function RelationshipAtlasView({
         ) : null}
 
         {shownPairs.length > 0 ? (
-          <div className="vw-picks" role="listbox" aria-label="Выбор пары участников">
-            {shownPairs.map(pairRow)}
-          </div>
+          <WindowedList
+            className="vw-picks"
+            role="listbox"
+            ariaLabel="Выбор пары участников"
+            items={shownPairs}
+            getKey={(pair) => pair.pair_key}
+            selectedKey={effectivePairKey}
+            renderItem={(pair) => pairRow(pair)}
+          />
         ) : null}
         {morePairs.length > 0 ? (
           <details className="vw-more" open={selectedIsFolded || undefined}>
             <summary>Ещё {countRu(morePairs.length, 'пара', 'пары', 'пар')}</summary>
-            <div className="vw-picks" role="listbox" aria-label="Остальные пары">
-              {morePairs.map(pairRow)}
-            </div>
+            <WindowedList
+              className="vw-picks"
+              role="listbox"
+              ariaLabel="Остальные пары"
+              items={morePairs}
+              getKey={(pair) => pair.pair_key}
+              selectedKey={effectivePairKey}
+              renderItem={(pair) => pairRow(pair)}
+            />
           </details>
         ) : null}
 
@@ -475,7 +493,7 @@ function PairDetail({
 }: PairDetailProps) {
   const { participant_a: a, participant_b: b, engagement, expressed_alignment: alignment } = atlas
   const total = engagement.total_directed_replies
-  const replies = labeledReplies(alignment)
+  const replies = useMemo(() => labeledReplies(alignment), [alignment])
   // The server sends at most 20 replies of each kind together with the full counts.
   const labelsHidden =
     alignment.agreeing_count +

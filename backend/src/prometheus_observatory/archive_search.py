@@ -25,6 +25,15 @@ from .models import (
     RetrievalTrace,
     SnapshotMessageRevision,
 )
+from .read_cache import (
+    SNAPSHOT_COUNT_CACHE,
+    CachedJsonSpec,
+    build_weak_etag,
+    db_cache_identity,
+    has_uncommitted_writes,
+    read_snapshot_epochs,
+    resolve_cached_json_dict,
+)
 from .text import initials, normalize_text
 from .workspace import sender_display_name
 
@@ -197,6 +206,14 @@ def find_literal_match_spans(
     needle = normalize_text(normalized_query).casefold()
     if not needle or not source_text:
         return []
+    # Exact C-speed fast-reject: when source_text is already NFC with no CR, Python's
+    # str.casefold() is mathematically identical to _folded_with_origins(source_text)[0].
+    if (
+        "\r" not in source_text
+        and unicodedata.is_normalized("NFC", source_text)
+        and needle not in source_text.casefold()
+    ):
+        return []
     folded, origins = _folded_with_origins(source_text)
     if not folded:
         return []
@@ -334,9 +351,42 @@ class ArchiveSearchService:
         self.session = session
 
     def facets(self, corpus_id: str, snapshot_id: str | None = None) -> dict[str, Any]:
+        payload, _etag = self.facets_with_etag(corpus_id, snapshot_id=snapshot_id)
+        return payload
+
+    def facets_cache_spec(
+        self, corpus_id: str, snapshot_id: str | None = None
+    ) -> CachedJsonSpec:
         snapshot = self._snapshot(corpus_id, snapshot_id, explicit_required=snapshot_id is not None)
         if snapshot is None:
             raise LookupError("corpus has no imported snapshot")
+        bypass = has_uncommitted_writes(self.session)
+        epochs = read_snapshot_epochs(self.session, corpus_id, snapshot)
+        etag_parts = (corpus_id, snapshot.id, epochs.facets)
+        etag = build_weak_etag("archive-search-facets-v1", *etag_parts)
+        cache_key = ("archive-search-facets-v1", db_cache_identity(self.session), etag_parts)
+        return CachedJsonSpec(
+            cache_key=cache_key,
+            etag=etag,
+            bypass_cache=bypass,
+            producer=lambda: self._compute_facets(corpus_id, snapshot),
+            verify_commit=lambda: (
+                read_snapshot_epochs(self.session, corpus_id, snapshot).facets == epochs.facets
+            ),
+            l2_session=self.session,
+            l2_corpus_id=corpus_id,
+            l2_snapshot_id=snapshot.id,
+            l2_namespace="archive-search-facets-v1",
+            l2_key_parts=etag_parts,
+        )
+
+    def facets_with_etag(
+        self, corpus_id: str, snapshot_id: str | None = None
+    ) -> tuple[dict[str, Any], str]:
+        spec = self.facets_cache_spec(corpus_id, snapshot_id=snapshot_id)
+        return resolve_cached_json_dict(spec), spec.etag
+
+    def _compute_facets(self, corpus_id: str, snapshot: CorpusSnapshot) -> dict[str, Any]:
         participants = self.session.execute(
             select(Participant.id, Participant.display_name)
             .join(Message, Message.sender_id == Participant.id)
@@ -456,21 +506,7 @@ class ArchiveSearchService:
             )
 
         normalized_query = normalize_text(query).strip()
-        snapshot_message_count = (
-            self.session.scalar(
-                select(func.count())
-                .select_from(SnapshotMessageRevision)
-                .join(Message, Message.id == SnapshotMessageRevision.message_id)
-                .join(Conversation, Conversation.id == Message.conversation_id)
-                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-                .where(
-                    SnapshotMessageRevision.snapshot_id == snapshot.id,
-                    Conversation.corpus_id == corpus_id,
-                    MessageRevision.message_id == Message.id,
-                )
-            )
-            or 0
-        )
+        snapshot_message_count = self._snapshot_message_count(corpus_id, snapshot)
         if not normalized_query:
             if cursor_payload is not None:
                 raise ArchiveSearchRestartRequired(
@@ -566,7 +602,7 @@ class ArchiveSearchService:
             build = self._postgres_candidates(
                 base_statement,
                 corpus_id,
-                snapshot.id,
+                snapshot,
                 normalized_query,
                 query_terms,
                 candidate_cap=candidate_cap,
@@ -575,7 +611,7 @@ class ArchiveSearchService:
             build = self._postgres_phrase_candidates(
                 base_statement,
                 corpus_id,
-                snapshot.id,
+                snapshot,
                 normalized_query,
             )
         else:
@@ -878,20 +914,75 @@ class ArchiveSearchService:
             ).scalars()
         )
 
-    def _snapshot_revision_count(self, corpus_id: str, snapshot_id: str) -> int:
-        return (
-            self.session.scalar(
-                select(func.count(func.distinct(SnapshotMessageRevision.revision_id)))
-                .join(Message, Message.id == SnapshotMessageRevision.message_id)
-                .join(Conversation, Conversation.id == Message.conversation_id)
-                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-                .where(
-                    SnapshotMessageRevision.snapshot_id == snapshot_id,
-                    Conversation.corpus_id == corpus_id,
-                    MessageRevision.message_id == Message.id,
-                )
+    def _snapshot_message_count(self, corpus_id: str, snapshot: CorpusSnapshot) -> int:
+        bypass = has_uncommitted_writes(self.session)
+        base_epoch = read_snapshot_epochs(self.session, corpus_id, snapshot).base
+        cache_key = ("snap-msg-count-v1", db_cache_identity(self.session), base_epoch)
+        return int(
+            SNAPSHOT_COUNT_CACHE.get_or_compute(
+                cache_key,
+                lambda: int(
+                    self.session.scalar(
+                        select(func.count())
+                        .select_from(SnapshotMessageRevision)
+                        .join(Message, Message.id == SnapshotMessageRevision.message_id)
+                        .join(Conversation, Conversation.id == Message.conversation_id)
+                        .join(
+                            MessageRevision,
+                            MessageRevision.id == SnapshotMessageRevision.revision_id,
+                        )
+                        .where(
+                            SnapshotMessageRevision.snapshot_id == snapshot.id,
+                            Conversation.corpus_id == corpus_id,
+                            MessageRevision.message_id == Message.id,
+                        )
+                    )
+                    or 0
+                ),
+                bypass=bypass,
+                verify_commit=lambda: (
+                    read_snapshot_epochs(self.session, corpus_id, snapshot).base == base_epoch
+                ),
             )
-            or 0
+        )
+
+    def _snapshot_revision_count(
+        self, corpus_id: str, snapshot: CorpusSnapshot | str
+    ) -> int:
+        snapshot_obj = (
+            self.session.get(CorpusSnapshot, snapshot) if isinstance(snapshot, str) else snapshot
+        )
+        snapshot_id = snapshot if isinstance(snapshot, str) else snapshot.id
+        if snapshot_obj is None:
+            return 0
+        bypass = has_uncommitted_writes(self.session)
+        base_epoch = read_snapshot_epochs(self.session, corpus_id, snapshot_obj).base
+        cache_key = ("snap-rev-count-v1", db_cache_identity(self.session), base_epoch)
+        return int(
+            SNAPSHOT_COUNT_CACHE.get_or_compute(
+                cache_key,
+                lambda: int(
+                    self.session.scalar(
+                        select(func.count(func.distinct(SnapshotMessageRevision.revision_id)))
+                        .join(Message, Message.id == SnapshotMessageRevision.message_id)
+                        .join(Conversation, Conversation.id == Message.conversation_id)
+                        .join(
+                            MessageRevision,
+                            MessageRevision.id == SnapshotMessageRevision.revision_id,
+                        )
+                        .where(
+                            SnapshotMessageRevision.snapshot_id == snapshot_id,
+                            Conversation.corpus_id == corpus_id,
+                            MessageRevision.message_id == Message.id,
+                        )
+                    )
+                    or 0
+                ),
+                bypass=bypass,
+                verify_commit=lambda: (
+                    read_snapshot_epochs(self.session, corpus_id, snapshot_obj).base == base_epoch
+                ),
+            )
         )
 
     def _build_hit(
@@ -923,7 +1014,7 @@ class ArchiveSearchService:
         self,
         base_statement,
         corpus_id: str,
-        snapshot_id: str,
+        snapshot: CorpusSnapshot,
         query: str,
         query_terms: list[str],
         *,
@@ -1002,7 +1093,7 @@ class ArchiveSearchService:
             "hits": ordered,
             "strategy": "postgres-fts-trigram-v2",
             "index_status": "gin_ready",
-            "indexed_revision_count": self._snapshot_revision_count(corpus_id, snapshot_id),
+            "indexed_revision_count": self._snapshot_revision_count(corpus_id, snapshot),
             "scanned_message_count": None,
             "scan_cap": None,
             "scan_complete": True,
@@ -1016,7 +1107,7 @@ class ArchiveSearchService:
         self,
         base_statement,
         corpus_id: str,
-        snapshot_id: str,
+        snapshot: CorpusSnapshot,
         query: str,
     ) -> dict[str, Any]:
         required_indexes = {"ix_message_revisions_text_trgm"}
@@ -1057,7 +1148,7 @@ class ArchiveSearchService:
             "hits": hits,
             "strategy": "postgres-trigram-phrase-v1",
             "index_status": "gin_ready",
-            "indexed_revision_count": self._snapshot_revision_count(corpus_id, snapshot_id),
+            "indexed_revision_count": self._snapshot_revision_count(corpus_id, snapshot),
             "scanned_message_count": None,
             "scan_cap": None,
             "scan_complete": True,
@@ -1082,8 +1173,28 @@ class ArchiveSearchService:
         query_set = set(query_terms)
         document_frequency: Counter[str] = Counter()
         phrase_rows: list[
-            tuple[Message, MessageRevision, Participant | None, list[ArchiveSearchMatchSpan]]
+            tuple[
+                Message,
+                MessageRevision,
+                Participant | None,
+                list[ArchiveSearchMatchSpan],
+                dict[str, int],
+            ]
         ] = []
+        # Single-pass fast path keeps matched term counts in memory up to a bounded cap;
+        # falls back to a second pass only if matched documents exceed single_pass_cap.
+        single_pass_cap = max(candidate_cap * 4, 20_000)
+        single_pass_matches: list[
+            tuple[
+                Message,
+                MessageRevision,
+                Participant | None,
+                dict[str, int],
+                list[ArchiveSearchMatchSpan],
+            ]
+        ] = []
+        single_pass_overflow = False
+        lexical_count = 0
         phrase_count = 0
         scanned_count = 0
         scan_complete = True
@@ -1098,47 +1209,81 @@ class ArchiveSearchService:
             message, revision, participant = row
             scanned_count += 1
             total_documents += 1
+            matched_term_counts: dict[str, int] = {}
             if mode == "lexical" and query_terms:
                 frequencies = Counter(_tokens(revision.text))
-                for term in sorted(query_set.intersection(frequencies)):
-                    document_frequency[term] += 1
+                matched_terms = sorted(query_set.intersection(frequencies))
+                if matched_terms:
+                    lexical_count += 1
+                    for term in matched_terms:
+                        document_frequency[term] += 1
+                        matched_term_counts[term] = frequencies[term]
             spans = find_literal_match_spans(revision.text, query)
+            if matched_term_counts and not single_pass_overflow:
+                if len(single_pass_matches) < single_pass_cap:
+                    single_pass_matches.append(
+                        (message, revision, participant, matched_term_counts, spans)
+                    )
+                else:
+                    single_pass_overflow = True
+                    single_pass_matches.clear()
             if spans:
                 phrase_count += 1
                 if phrase_count <= PHRASE_CANDIDATE_CAP:
-                    phrase_rows.append((message, revision, participant, spans))
+                    phrase_rows.append((message, revision, participant, spans, matched_term_counts))
 
         phrase_truncated = phrase_count > PHRASE_CANDIDATE_CAP
-        lexical_count = 0
         lexical_truncated = False
         lexical_hits: list[ArchiveSearchHit] = []
         if mode == "lexical" and query_terms:
+            idf_by_term = {
+                term: math.log(1 + total_documents / (1 + document_frequency[term]))
+                for term in query_set
+            }
+            if not single_pass_overflow:
 
-            def scored_hits():
-                nonlocal lexical_count
-                second_pass = ordered_base.limit(scanned_count)
-                rows = self.session.execute(second_pass.execution_options(yield_per=1_000))
-                for message, revision, participant in rows:
-                    frequencies = Counter(_tokens(revision.text))
-                    matched_terms = sorted(query_set.intersection(frequencies))
-                    if not matched_terms:
-                        continue
-                    lexical_count += 1
-                    score = sum(
-                        (1 + math.log(frequencies[term]))
-                        * math.log(1 + total_documents / (1 + document_frequency[term]))
-                        for term in matched_terms
-                    )
-                    spans = find_literal_match_spans(revision.text, query)
-                    if spans:
-                        score += 3.0
-                    yield self._build_hit(
-                        message,
-                        revision,
-                        participant,
-                        score=score,
-                        match_spans=spans,
-                    )
+                def scored_hits():
+                    for message, revision, participant, term_counts, spans in single_pass_matches:
+                        score = sum(
+                            (1 + math.log(count)) * idf_by_term[term]
+                            for term, count in term_counts.items()
+                        )
+                        if spans:
+                            score += 3.0
+                        yield self._build_hit(
+                            message,
+                            revision,
+                            participant,
+                            score=score,
+                            match_spans=spans,
+                        )
+            else:
+                lexical_count = 0
+
+                def scored_hits():
+                    nonlocal lexical_count
+                    second_pass = ordered_base.limit(scanned_count)
+                    rows = self.session.execute(second_pass.execution_options(yield_per=1_000))
+                    for message, revision, participant in rows:
+                        frequencies = Counter(_tokens(revision.text))
+                        matched_terms = sorted(query_set.intersection(frequencies))
+                        if not matched_terms:
+                            continue
+                        lexical_count += 1
+                        score = sum(
+                            (1 + math.log(frequencies[term])) * idf_by_term[term]
+                            for term in matched_terms
+                        )
+                        spans = find_literal_match_spans(revision.text, query)
+                        if spans:
+                            score += 3.0
+                        yield self._build_hit(
+                            message,
+                            revision,
+                            participant,
+                            score=score,
+                            match_spans=spans,
+                        )
 
             lexical_hits = heapq.nlargest(
                 candidate_cap,
@@ -1154,17 +1299,15 @@ class ArchiveSearchService:
         hits_by_message: dict[str, ArchiveSearchHit] = {
             hit.message_id: hit for hit in lexical_hits
         }
-        for message, revision, participant, spans in phrase_rows:
+        for message, revision, participant, spans, matched_term_counts in phrase_rows:
             if mode == "phrase":
                 score = 1.0
             else:
-                frequencies = Counter(_tokens(revision.text))
-                matched_terms = sorted(query_set.intersection(frequencies))
                 score = (
                     sum(
-                        (1 + math.log(frequencies[term]))
+                        (1 + math.log(count))
                         * math.log(1 + total_documents / (1 + document_frequency[term]))
-                        for term in matched_terms
+                        for term, count in matched_term_counts.items()
                     )
                     + 3.0
                 )

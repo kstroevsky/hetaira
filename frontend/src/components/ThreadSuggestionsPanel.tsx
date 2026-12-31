@@ -3,6 +3,7 @@ import { Check, Search } from 'lucide-react'
 import { useState } from 'react'
 
 import { createContinuingThread, fetchThreadSuggestions } from '../api/client'
+import { invalidateAfterThreadMutation } from '../api/queryOptions'
 import type { ThreadSuggestion, ThreadSuggestionsResponse } from '../api/types'
 import type { SourceDeepLink } from '../sourceLinkState'
 import { countRu, dateRu, dateTimeRu } from './ui/formatRu'
@@ -59,7 +60,7 @@ export function ThreadSuggestionsPanel({
     onSuccess: async (created, sug) => {
       setPromoteError(null)
       setPromotedIds((prev) => new Set(prev).add(sug.suggestion_id))
-      await queryClient.invalidateQueries({ queryKey: ['continuing-threads', corpusId] })
+      await invalidateAfterThreadMutation(queryClient, corpusId)
       onThreadCreated(created.thread_key)
     },
     onError: (err) => {

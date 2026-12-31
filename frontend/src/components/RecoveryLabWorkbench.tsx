@@ -136,7 +136,7 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
   const client = useQueryClient()
   const templates = useQuery({
     queryKey: ['recovery-lab-templates'],
-    queryFn: fetchRecoveryLabTemplates,
+    queryFn: ({ signal }) => fetchRecoveryLabTemplates(signal),
   })
   const reports = useQuery({
     queryKey: ['recovery-lab-reports', corpusId],

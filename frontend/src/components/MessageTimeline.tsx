@@ -12,6 +12,9 @@ type MessageTimelineProps = {
   onSelect: (id: string) => void
   totalMessageCount?: number
   onSearchByMeaning?: () => void
+  loading?: boolean
+  error?: unknown
+  onRetry?: () => void
 }
 
 export function MessageTimeline({
@@ -20,6 +23,9 @@ export function MessageTimeline({
   onSelect,
   totalMessageCount = messages.length,
   onSearchByMeaning,
+  loading = false,
+  error = null,
+  onRetry,
 }: MessageTimelineProps) {
   const [filesOnly, setFilesOnly] = useState(false)
   const selectedRef = useRef<HTMLButtonElement | null>(null)
@@ -30,7 +36,8 @@ export function MessageTimeline({
   const withFiles = messages.filter((message) => message.attachments?.length)
   const files = withFiles.flatMap((message) => message.attachments ?? [])
   const shown = filesOnly ? withFiles : messages
-  const partial = totalMessageCount > messages.length
+  const hasLoadIssue = loading || Boolean(error)
+  const partial = !hasLoadIssue && totalMessageCount > messages.length
 
   return (
     <section className="cs-col" aria-label="Лента переписки">
@@ -39,11 +46,30 @@ export function MessageTimeline({
           Лента переписки <MethodTip tip="messageTimeline" />
         </h2>
         <span className="cs-count">
-          {partial
-            ? `${intRu(messages.length)} из ${intRu(totalMessageCount)}`
-            : countRu(messages.length, 'реплика', 'реплики', 'реплик')}
+          {loading
+            ? 'Загружаем…'
+            : error
+              ? 'Ошибка загрузки'
+              : partial
+                ? `${intRu(messages.length)} из ${intRu(totalMessageCount)}`
+                : countRu(messages.length, 'реплика', 'реплики', 'реплик')}
         </span>
       </header>
+      {error ? (
+        <div className="search-banner error" role="alert">
+          Не удалось загрузить ленту переписки:{' '}
+          {error instanceof Error ? error.message : String(error)}{' '}
+          {onRetry ? (
+            <button type="button" className="ov-link" onClick={onRetry}>
+              Повторить
+            </button>
+          ) : null}
+        </div>
+      ) : loading ? (
+        <p className="ov-note" role="status">
+          Загружаем ленту переписки…
+        </p>
+      ) : null}
       {onSearchByMeaning || withFiles.length ? (
         <div className="vw-links">
           {onSearchByMeaning ? (

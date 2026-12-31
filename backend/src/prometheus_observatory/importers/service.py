@@ -35,6 +35,7 @@ from ..models import (
 from ..object_store import ContentAddressedStore, StoredObject
 from ..schemas import ImportResult, MergeImportResult
 from ..segmentation import SnapshotSegmentationService
+from ..snapshot_facts import populate_snapshot_facts_in_session
 from ..text import text_hash
 from .base import ConversationParser, NormalizedMessage
 from .merger import (
@@ -1653,6 +1654,7 @@ class ImportService:
             count += 1
         snapshot.manifest_hash = digest.hexdigest()
         snapshot.message_count = count
+        populate_snapshot_facts_in_session(self.session, import_run.corpus_id, snapshot.id)
         artifact = SourceArtifact(
             id=new_id(),
             snapshot_id=snapshot.id,
@@ -1731,7 +1733,7 @@ class ImportService:
             self.session.execute(
                 text(
                     "ANALYZE messages, message_revisions, snapshot_message_revisions, "
-                    "response_relations, participants"
+                    "snapshot_message_facts, response_relations, participants"
                 )
             )
             self.session.commit()

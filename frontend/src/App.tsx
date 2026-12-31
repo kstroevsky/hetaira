@@ -1,15 +1,21 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   ArchiveSearchRestartError,
   createCorpus,
   deleteCorpus,
   fetchArchiveSearchFacets,
+  fetchBootstrap,
   fetchContinuingThreads,
   fetchCorpora,
+  fetchCorpusMessages,
+  fetchCorpusParticipants,
   fetchCorpusSnapshots,
+  fetchGroupPortrait,
   fetchMicroscope,
+  fetchRelationshipPairs,
+  fetchSavedInvestigations,
   runBaseAnalysis,
   fetchScopedMicroscope,
   fetchScopedSource,
@@ -19,6 +25,15 @@ import {
   uploadExport,
   uploadMergedExports,
 } from './api/client'
+import {
+  IMMUTABLE_SNAPSHOT_QUERY,
+  LIVE_COORDINATION_QUERY,
+  attachPrefetchInvalidationGuard,
+  invalidateAfterImport as invalidateCorpusAfterImport,
+  removeDeletedCorpusQueries,
+} from './api/queryOptions'
+import { reconcileCorpusReadEpochs } from './api/idbCache'
+import { evictFactsPackForCorpus } from './workers/columnarClient'
 import type {
   ArchiveSearchHit,
   ArchiveSearchResponse,
@@ -48,54 +63,59 @@ import {
   writeSourceDeepLinkToHistory,
 } from './sourceLinkState'
 import { AnalysisMicroscope } from './components/AnalysisMicroscope'
-import { AnnotationWorkbench } from './components/AnnotationWorkbench'
 import { ArchiveSearchPanel } from './components/ArchiveSearchPanel'
-import { CapabilitiesWorkbench } from './components/CapabilitiesWorkbench'
-import { ConversationGraphWorkbench } from './components/ConversationGraphWorkbench'
 import { EvidenceChain } from './components/EvidenceChain'
 import { GroupPortraitPanel } from './components/GroupPortraitPanel'
 import { RecalculationBanner } from './components/RecalculationBanner'
+import { WorkspaceRecovery } from './components/WorkspaceRecovery'
 import { ImportDialog } from './components/ImportDialog'
 import { InvestigationComposerModal } from './components/InvestigationComposerModal'
-import { ThreadComposerModal } from './components/ThreadComposerModal'
-import { WorkspaceRecovery } from './components/WorkspaceRecovery'
 import {
   GroupLiveFindingsStrip,
   PeopleInvestigationsView,
 } from './components/InvestigationsWorkspace'
-import { RelationshipAtlasView } from './components/RelationshipAtlasView'
-import { IdeaHistoryView } from './components/IdeaHistoryView'
 import { MessageTimeline } from './components/MessageTimeline'
 import { TooltipProvider } from './components/MetricTip'
-import { LinguisticWorkbench } from './components/LinguisticWorkbench'
-import { ReasoningGraphWorkbench } from './components/ReasoningGraphWorkbench'
-import { RecoveryLabWorkbench } from './components/RecoveryLabWorkbench'
-import { SemanticStateWorkbench } from './components/SemanticStateWorkbench'
-import { SemanticIdentityWorkbench } from './components/SemanticIdentityWorkbench'
 import { SourceContextReader } from './components/SourceContextReader'
-import { StanceTrajectoryWorkbench } from './components/StanceTrajectoryWorkbench'
-import { OutcomeWorkbench } from './components/OutcomeWorkbench'
-import { KnowledgeFlowWorkbench } from './components/KnowledgeFlowWorkbench'
-import { NetworkSequenceWorkbench } from './components/NetworkSequenceWorkbench'
-import { StatisticalSynthesisWorkbench } from './components/StatisticalSynthesisWorkbench'
-import { ExperimentalDynamicsWorkbench } from './components/ExperimentalDynamicsWorkbench'
-import { InteractionDynamicsWorkbench } from './components/InteractionDynamicsWorkbench'
+import { ThreadComposerModal } from './components/ThreadComposerModal'
 import { EvidenceBasketTray } from './components/EvidenceBasketTray'
-import { type GuideChapterId, HowToReadView } from './components/guide/HowToReadView'
-import { MethodsHubView } from './components/MethodsHubView'
+import type { GuideChapterId } from './components/guide/HowToReadView'
 import { MobileNavigation } from './components/MobileNavigation'
 import { ObservatoryOverview } from './components/ObservatoryOverview'
 import { RunStrip } from './components/RunStrip'
 import { ScopeBar } from './components/ScopeBar'
 import { METHOD_GROUPS, type NavigationMode, Sidebar } from './components/Sidebar'
-import { SavedInvestigationsView } from './components/studies/SavedStudiesView'
 import { Topbar } from './components/Topbar'
 import { HetairaLogo } from './components/ui/HetairaLogo'
+import { LazyViewBoundary } from './components/ui/LazyViewBoundary'
 import { OpenGuideContext } from './components/ui/openGuide'
 import { selectDefaultCorpus } from './corpusSelection'
 import { useIsMobile } from './hooks/useIsMobile'
 import { usePageScroll } from './hooks/usePageScroll'
 import { useTheme } from './hooks/useTheme'
+import {
+  LazyAnnotationWorkbench,
+  LazyCapabilitiesWorkbench,
+  LazyConversationGraphWorkbench,
+  LazyExperimentalDynamicsWorkbench,
+  LazyHowToReadView,
+  LazyIdeaHistoryView,
+  LazyInteractionDynamicsWorkbench,
+  LazyKnowledgeFlowWorkbench,
+  LazyLinguisticWorkbench,
+  LazyMethodsHubView,
+  LazyNetworkSequenceWorkbench,
+  LazyOutcomeWorkbench,
+  LazyReasoningGraphWorkbench,
+  LazyRecoveryLabWorkbench,
+  LazyRelationshipAtlasView,
+  LazySavedInvestigationsView,
+  LazySemanticIdentityWorkbench,
+  LazySemanticStateWorkbench,
+  LazyStanceTrajectoryWorkbench,
+  LazyStatisticalSynthesisWorkbench,
+  preloadNavChunk,
+} from './lazyViews'
 
 const NAV_MODE_STORAGE_KEY = 'hetaira.navMode'
 const PILOT_ONLY_NAVS = new Set(['Обзор', 'Участники', 'Отношения', 'Идеи и споры'])
@@ -403,9 +423,35 @@ function AppWorkspace() {
   const [selectedRevisionId, setSelectedRevisionId] = useState(initialDeepLink?.revisionId ?? '')
   const [activeSourceLink, setActiveSourceLink] = useState<SourceDeepLink | null>(initialDeepLink)
   const [query, setQuery] = useState('')
+  const [querySyncKey, setQuerySyncKey] = useState(0)
+  const queryDraftRef = useRef('')
+  const syncQuery = useCallback((value: string) => {
+    queryDraftRef.current = value
+    setQuery(value)
+    setQuerySyncKey((key) => key + 1)
+  }, [])
+  const prefetchTimerRef = useRef<number | null>(null)
+  const cancelPrefetchNav = useCallback(() => {
+    if (prefetchTimerRef.current !== null) {
+      window.clearTimeout(prefetchTimerRef.current)
+      prefetchTimerRef.current = null
+    }
+  }, [])
+  useEffect(() => cancelPrefetchNav, [cancelPrefetchNav])
+  useEffect(() => attachPrefetchInvalidationGuard(queryClient), [queryClient])
   const [importOpen, setImportOpen] = useState(false)
   const [composerOpen, setComposerOpen] = useState(false)
+  const [composerMountedForCorpus, setComposerMountedForCorpus] = useState('')
   const [threadComposerOpen, setThreadComposerOpen] = useState(false)
+  const [threadComposerMountedForCorpus, setThreadComposerMountedForCorpus] = useState('')
+  const openComposer = useCallback(() => {
+    setComposerMountedForCorpus(activeCorpusRef.current)
+    setComposerOpen(true)
+  }, [])
+  const openThreadComposer = useCallback(() => {
+    setThreadComposerMountedForCorpus(activeCorpusRef.current)
+    setThreadComposerOpen(true)
+  }, [])
   const [evidenceBasket, setEvidenceBasket] = useState<EvidenceBasketItem[]>([])
 
   // Editable filter draft vs committed/submitted search scope (keeps pagination & Back consistent).
@@ -450,30 +496,86 @@ function AppWorkspace() {
     setSelectedRevisionId(revisionId)
   }, [])
 
-  const corporaQuery = useQuery({ queryKey: ['corpora'], queryFn: fetchCorpora })
-  const defaultCorpus = selectDefaultCorpus(corporaQuery.data)
-  const corpusId = requestedCorpusId || defaultCorpus?.id || ''
+  const bootstrapQuery = useQuery({
+    queryKey: ['bootstrap', requestedCorpusId],
+    queryFn: ({ signal }) => fetchBootstrap(requestedCorpusId || undefined, signal),
+    ...LIVE_COORDINATION_QUERY,
+  })
+  const bootstrapData = bootstrapQuery.data ?? null
+  const bootstrapAvailable = bootstrapQuery.isSuccess && bootstrapData !== null
+  const bootstrapFallback = bootstrapQuery.isSuccess && bootstrapData === null
+
+  useEffect(() => {
+    if (!bootstrapAvailable || !bootstrapData?.corpus?.id || !bootstrapData.read_epochs) return
+    void reconcileCorpusReadEpochs(
+      queryClient,
+      bootstrapData.corpus.id,
+      bootstrapData.read_epochs,
+    )
+  }, [bootstrapAvailable, bootstrapData?.corpus?.id, bootstrapData?.read_epochs, queryClient])
+
+  const corporaQuery = useQuery({
+    queryKey: ['corpora'],
+    queryFn: ({ signal }) => fetchCorpora(signal),
+    enabled: bootstrapFallback,
+    ...LIVE_COORDINATION_QUERY,
+  })
+  const resolvedCorpora = bootstrapAvailable ? bootstrapData.corpora : corporaQuery.data
+  const defaultCorpus = selectDefaultCorpus(resolvedCorpora)
+  const corpusId =
+    bootstrapAvailable && bootstrapData.corpus
+      ? bootstrapData.corpus.id
+      : requestedCorpusId || defaultCorpus?.id || ''
   activeCorpusRef.current = corpusId
 
   const workspaceQuery = useQuery({
     queryKey: ['workspace', corpusId],
-    queryFn: () => fetchWorkspace(corpusId),
-    enabled: Boolean(corpusId),
+    queryFn: ({ signal }) => fetchWorkspace(corpusId, signal),
+    enabled: bootstrapFallback && Boolean(corpusId),
+    ...LIVE_COORDINATION_QUERY,
   })
   const snapshotsQuery = useQuery({
     queryKey: ['corpus-snapshots', corpusId],
     queryFn: ({ signal }) => fetchCorpusSnapshots(corpusId, signal),
-    enabled: Boolean(corpusId),
+    enabled: bootstrapFallback && Boolean(corpusId),
+    ...LIVE_COORDINATION_QUERY,
   })
-  const corpusSnapshots = snapshotsQuery.data ?? []
-  const activeSnapshotId = workspaceQuery.data?.overview.snapshot_id ?? ''
+  const corpusSnapshots = bootstrapAvailable
+    ? bootstrapData.snapshots
+    : (snapshotsQuery.data ?? [])
+  const activeOverview = bootstrapAvailable
+    ? bootstrapData.overview
+    : (workspaceQuery.data?.overview ?? null)
+  const activeCorpusData = bootstrapAvailable
+    ? bootstrapData.corpus
+    : (workspaceQuery.data?.corpus ?? null)
+  const activeRun = bootstrapAvailable ? bootstrapData.run : (workspaceQuery.data?.run ?? null)
+  const activeDefaultSelectedMessageId = bootstrapAvailable
+    ? (bootstrapData.selected_message_id ?? '')
+    : (workspaceQuery.data?.selected_message_id ?? '')
+  const activeSnapshotId = activeOverview?.snapshot_id ?? ''
   activeSnapshotIdRef.current = activeSnapshotId
+  const needsMessagesFetch =
+    bootstrapAvailable &&
+    bootstrapData.status === 'ready' &&
+    Boolean(corpusId && activeSnapshotId) &&
+    (activeNav === 'Корпусы' ||
+      activeNav === 'Лингвистика' ||
+      (activeOverview?.message_count ?? 0) <= 200)
+  const messagesQuery = useQuery({
+    queryKey: ['corpus-messages', corpusId, activeSnapshotId],
+    queryFn: ({ signal }) => fetchCorpusMessages(corpusId, activeSnapshotId, 200, signal),
+    enabled: needsMessagesFetch,
+    ...IMMUTABLE_SNAPSHOT_QUERY,
+  })
+  const snapshotsPending = bootstrapAvailable ? false : snapshotsQuery.isPending
+  const snapshotsSuccess = bootstrapAvailable ? true : snapshotsQuery.isSuccess
   const scopeSnapshotPendingValidation = Boolean(
-    selectedScopeSnapshotId && snapshotsQuery.isPending,
+    selectedScopeSnapshotId && snapshotsPending,
   )
   const isInvalidScopeSnapshot = Boolean(
     selectedScopeSnapshotId &&
-      snapshotsQuery.isSuccess &&
+      snapshotsSuccess &&
       corpusSnapshots.length > 0 &&
       !corpusSnapshots.some((s) => s.id === selectedScopeSnapshotId),
   )
@@ -506,6 +608,7 @@ function AppWorkspace() {
     queryFn: ({ signal }) =>
       fetchArchiveSearchFacets(corpusId, searchSnapshotId || undefined, signal),
     enabled: Boolean(corpusId && (filtersOpen || searchActive || composerOpen)),
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   const corpusBasketSnapshots = Array.from(
@@ -550,14 +653,21 @@ function AppWorkspace() {
         signal,
       ),
     enabled: Boolean(activeSourceLink && !activeSourceLink.invalidSpanReason),
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
-  const effectiveMessageId = selectedMessageId || workspaceQuery.data?.selected_message_id || ''
+  const effectiveMessageId = selectedMessageId || activeDefaultSelectedMessageId
   const scopedMicroscopeSnapshotId =
     activeSourceLink?.snapshotId || (selectedRevisionId ? searchSnapshotId : '')
   const isScopedMicroscope = Boolean(
     scopedMicroscopeSnapshotId && (activeSourceLink?.corpusId || corpusId),
   )
+  const needsMicroscopeFetch =
+    activeNav === 'Корпусы' &&
+    Boolean(effectiveMessageId && !activeSourceLink?.invalidSpanReason) &&
+    (isScopedMicroscope ||
+      effectiveMessageId !== workspaceQuery.data?.selected_message_id ||
+      !workspaceQuery.data?.microscope)
   const microscopeQuery = useQuery({
     queryKey: [
       'microscope',
@@ -577,30 +687,15 @@ function AppWorkspace() {
           signal,
         )
       }
-      return fetchMicroscope(effectiveMessageId)
+      return fetchMicroscope(effectiveMessageId, signal)
     },
-    enabled: Boolean(effectiveMessageId && !activeSourceLink?.invalidSpanReason),
+    enabled: needsMicroscopeFetch,
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   const invalidateAfterImport = useCallback(
     async (targetCorpusId: string) => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['workspace', targetCorpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['corpus-snapshots', targetCorpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['corpora'] }),
-        queryClient.invalidateQueries({ queryKey: ['archive-search-facets', targetCorpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['group-portrait', targetCorpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['participant-portrait', targetCorpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['participant-slice-compare', targetCorpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['relationship-pairs', targetCorpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', targetCorpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['continuing-threads', targetCorpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['idea-history', targetCorpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['live-claims', targetCorpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['saved-investigations', targetCorpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['saved-investigation', targetCorpusId] }),
-        queryClient.invalidateQueries({ queryKey: ['saved-investigation-diff', targetCorpusId] }),
-      ])
+      await invalidateCorpusAfterImport(queryClient, targetCorpusId)
     },
     [queryClient],
   )
@@ -617,9 +712,14 @@ function AppWorkspace() {
   const analyzeMutation = useMutation({
     mutationFn: (target: { corpusId: string; snapshotId: string }) =>
       runBaseAnalysis(target.corpusId, target.snapshotId),
-    onSuccess: async () => {
-      // Every screen reads what this run adds.
-      await queryClient.invalidateQueries()
+    onSuccess: async (_res, target) => {
+      // Invalidate queries scoped to the analyzed corpus instead of wiping other corpora.
+      await Promise.all([
+        invalidateAfterImport(target.corpusId),
+        queryClient.invalidateQueries({ queryKey: ['recalculation-status', target.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['observatory', target.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['microscope'] }),
+      ])
     },
   })
 
@@ -660,7 +760,7 @@ function AppWorkspace() {
       searchRequestSeqRef.current += 1
       searchHitsRef.current = []
       searchPageCountRef.current = 0
-      setQuery('')
+      syncQuery('')
       setFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
       setCommittedQuery('')
       setCommittedFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
@@ -683,7 +783,7 @@ function AppWorkspace() {
         writeSourceDeepLinkToHistory(null, true)
       }
     },
-    [updateSelection],
+    [syncQuery, updateSelection],
   )
 
   // Restore opaque local search state AND exact-source deep links on browser Back/Forward.
@@ -800,7 +900,7 @@ function AppWorkspace() {
           }
           searchHitsRef.current = []
           searchPageCountRef.current = 0
-          setQuery('')
+          syncQuery('')
           setFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
           setCommittedQuery('')
           setCommittedFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
@@ -834,7 +934,7 @@ function AppWorkspace() {
           }
           searchHitsRef.current = []
           searchPageCountRef.current = 0
-          setQuery('')
+          syncQuery('')
           setFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
           setCommittedQuery('')
           setCommittedFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
@@ -871,7 +971,7 @@ function AppWorkspace() {
           restoredSnapshot === activeSnapshotIdRef.current
         searchHitsRef.current = record.hits
         searchPageCountRef.current = record.pageCount
-        setQuery(record.query)
+        syncQuery(record.query)
         setFilters(record.filters)
         setCommittedQuery(record.query)
         setCommittedFilters(record.filters)
@@ -912,7 +1012,7 @@ function AppWorkspace() {
         }
         searchHitsRef.current = []
         searchPageCountRef.current = 0
-        setQuery('')
+        syncQuery('')
         setFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
         setCommittedQuery('')
         setCommittedFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
@@ -932,7 +1032,7 @@ function AppWorkspace() {
     }
     window.addEventListener('popstate', restoreFromLocation)
     return () => window.removeEventListener('popstate', restoreFromLocation)
-  }, [resetSearchState, updateSelection])
+  }, [resetSearchState, syncQuery, updateSelection])
 
   // Closing a search or a source leaves «Корпусы» itself, so its address must name it.
   useEffect(() => {
@@ -942,12 +1042,98 @@ function AppWorkspace() {
     writeInvestigationViewToHistory({ view: 'corpora', corpus: corpusId }, true)
   }, [activeNav, activeSearchRefId, activeSourceLink, corpusId, searchActive])
 
-  // Abort any outstanding request on unmount.
+  // Abort any outstanding request and cancel pending prefetch timers on unmount.
   useEffect(() => {
     return () => {
       searchAbortRef.current?.abort()
+      if (prefetchTimerRef.current !== null) {
+        window.clearTimeout(prefetchTimerRef.current)
+      }
     }
   }, [])
+
+  const corpusBasketItems = useMemo(
+    () => evidenceBasket.filter((item) => item.corpus_id === corpusId),
+    [evidenceBasket, corpusId],
+  )
+
+  const handleOpenGuide = useCallback((chapter: GuideChapterId = 'signs') => {
+    const currentCorpusId = activeCorpusRef.current
+    setOriginScope(null)
+    setActiveSourceLink(null)
+    setSearchActive(false)
+    setFiltersOpen(false)
+    setGuideChapter(chapter)
+    setActiveNav('Как читать')
+    writeInvestigationViewToHistory(
+      { view: 'guide', corpus: currentCorpusId, chapter },
+      false,
+    )
+  }, [])
+
+  const openGuideContextValue = useCallback(() => handleOpenGuide(), [handleOpenGuide])
+
+  const handlePrefetchNav = useCallback(
+    (label: string) => {
+      if (prefetchTimerRef.current !== null) {
+        window.clearTimeout(prefetchTimerRef.current)
+      }
+      prefetchTimerRef.current = window.setTimeout(() => {
+        preloadNavChunk(label)
+        const targetCorpus = activeCorpusRef.current
+        if (!targetCorpus) return
+        const snap = effectiveScopeSnapshotId || undefined
+        if (label === 'Обзор') {
+          void queryClient.prefetchQuery({
+            queryKey: ['group-portrait', targetCorpus, snap ?? 'latest', '', selectedLens],
+            queryFn: ({ signal }) =>
+              fetchGroupPortrait(
+                targetCorpus,
+                {
+                  ...(snap ? { snapshotId: snap } : {}),
+                  ...(selectedLens ? { lens: selectedLens } : {}),
+                },
+                signal,
+              ),
+            staleTime: IMMUTABLE_SNAPSHOT_QUERY.staleTime,
+          })
+        } else if (label === 'Участники') {
+          void queryClient.prefetchQuery({
+            queryKey: ['corpus-participants', targetCorpus, snap ?? ''],
+            queryFn: ({ signal }) => fetchCorpusParticipants(targetCorpus, snap, signal),
+            staleTime: IMMUTABLE_SNAPSHOT_QUERY.staleTime,
+          })
+        } else if (label === 'Отношения') {
+          void queryClient.prefetchQuery({
+            queryKey: ['relationship-pairs', targetCorpus, snap ?? ''],
+            queryFn: ({ signal }) => fetchRelationshipPairs(targetCorpus, snap, signal),
+            staleTime: IMMUTABLE_SNAPSHOT_QUERY.staleTime,
+          })
+        } else if (label === 'Идеи и споры') {
+          void queryClient.prefetchQuery({
+            queryKey: ['continuing-threads', targetCorpus, snap ?? ''],
+            queryFn: ({ signal }) => fetchContinuingThreads(targetCorpus, snap, signal),
+            staleTime: LIVE_COORDINATION_QUERY.staleTime,
+          })
+        } else if (label === 'Исследования') {
+          void queryClient.prefetchQuery({
+            queryKey: ['saved-investigations', targetCorpus, 'summary'],
+            queryFn: ({ signal }) =>
+              fetchSavedInvestigations(targetCorpus, signal, { summary: true }),
+            staleTime: LIVE_COORDINATION_QUERY.staleTime,
+          })
+        } else if (label === 'Корпусы' && bootstrapAvailable && activeSnapshotIdRef.current) {
+          const snapId = activeSnapshotIdRef.current
+          void queryClient.prefetchQuery({
+            queryKey: ['corpus-messages', targetCorpus, snapId],
+            queryFn: ({ signal }) => fetchCorpusMessages(targetCorpus, snapId, 200, signal),
+            staleTime: IMMUTABLE_SNAPSHOT_QUERY.staleTime,
+          })
+        }
+      }, 90)
+    },
+    [bootstrapAvailable, effectiveScopeSnapshotId, queryClient, selectedLens],
+  )
 
   // Allow derived date-slice creation inside preflight cards to switch to the new slice corpus.
   useEffect(() => {
@@ -975,7 +1161,9 @@ function AppWorkspace() {
   useEffect(() => {
     setImportOpen(false)
     setComposerOpen(false)
+    setComposerMountedForCorpus('')
     setThreadComposerOpen(false)
+    setThreadComposerMountedForCorpus('')
     setOriginScope((prev) => (prev && prev.corpusId === corpusId ? prev : null))
     setEvidenceBasket((prev) => prev.filter((item) => item.corpus_id === corpusId))
   }, [corpusId])
@@ -1219,22 +1407,40 @@ function AppWorkspace() {
     setRequestedCorpusId(id)
   }
 
-  if (corporaQuery.error || workspaceQuery.error || corporaQuery.data?.length === 0) {
+  const bootstrapStatusError =
+    bootstrapAvailable && bootstrapData.status === 'corpus_not_found'
+      ? new Error('no corpus available')
+      : bootstrapAvailable && bootstrapData.status === 'corpus_empty'
+        ? new Error('corpus has no messages')
+        : null
+  const bootError =
+    bootstrapQuery.error ?? bootstrapStatusError ?? corporaQuery.error ?? workspaceQuery.error
+  const hasEmptyCorpora =
+    (bootstrapAvailable && bootstrapData.status === 'empty_corpora') ||
+    resolvedCorpora?.length === 0
+
+  if (bootError || hasEmptyCorpora) {
     return (
       <WorkspaceRecovery
         key={corpusId}
-        corpora={corporaQuery.error ? undefined : corporaQuery.data}
+        corpora={bootstrapQuery.error || corporaQuery.error ? undefined : resolvedCorpora}
         corpusId={corpusId}
-        error={corporaQuery.error ?? workspaceQuery.error}
-        retrying={corporaQuery.isFetching || workspaceQuery.isFetching}
+        error={bootError}
+        retrying={bootstrapQuery.isFetching || corporaQuery.isFetching || workspaceQuery.isFetching}
         onRetry={() => {
-          void corporaQuery.refetch()
-          if (corpusId) void workspaceQuery.refetch()
+          void bootstrapQuery.refetch()
+          if (bootstrapFallback) {
+            void corporaQuery.refetch()
+            if (corpusId) void workspaceQuery.refetch()
+          }
         }}
         onOpenCorpus={changeCorpus}
         onCreateCorpus={async () => {
           const created = await createCorpus('Новый архив')
-          await queryClient.invalidateQueries({ queryKey: ['corpora'] })
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ['bootstrap'] }),
+            queryClient.invalidateQueries({ queryKey: ['corpora'] }),
+          ])
           changeCorpus(created.id)
         }}
         onImport={async (platform, file) => {
@@ -1246,7 +1452,12 @@ function AppWorkspace() {
       />
     )
   }
-  if (corporaQuery.isLoading || workspaceQuery.isLoading || !workspaceQuery.data) {
+  const bootLoading =
+    bootstrapQuery.isLoading ||
+    (bootstrapFallback && (corporaQuery.isLoading || workspaceQuery.isLoading)) ||
+    !activeCorpusData ||
+    !activeOverview
+  if (bootLoading) {
     return (
       <div className="loading-screen">
         <div className="loading-mark">
@@ -1257,9 +1468,13 @@ function AppWorkspace() {
     )
   }
 
-  const messages = workspaceQuery.data.messages
+  const messages = bootstrapAvailable
+    ? (messagesQuery.data ?? [])
+    : (workspaceQuery.data?.messages ?? [])
+  const messagesLoading = needsMessagesFetch && messagesQuery.isPending
+  const messagesError = needsMessagesFetch && messagesQuery.isError ? messagesQuery.error : null
   const wholeSnapshot =
-    messages.length === workspaceQuery.data.overview.message_count ? messages : undefined
+    messages.length > 0 && messages.length === activeOverview.message_count ? messages : undefined
   // Results take the whole page until one of them is opened.
   const searchFills = searchActive && !activeSourceLink && !selectedRevisionId
   const scopedMicroscopeBlocked = Boolean(
@@ -1281,8 +1496,8 @@ function AppWorkspace() {
       ? microscopeQuery.data
       : isScopedMicroscope
         ? null
-        : workspaceQuery.data.microscope
-  const corpus = workspaceQuery.data.corpus
+        : (workspaceQuery.data?.microscope ?? null)
+  const corpus = activeCorpusData
   const selectedSearchHit = searchHits.find(
     (hit) =>
       hit.message_id === selectedMessageId &&
@@ -1443,9 +1658,10 @@ function AppWorkspace() {
         false,
       )
     } else if (searchActive) {
-      if (query.trim() || committedQuery.trim()) {
+      const liveQuery = queryDraftRef.current
+      if (liveQuery.trim() || committedQuery.trim()) {
         void executeArchiveSearch({
-          queryText: query || committedQuery,
+          queryText: liveQuery || committedQuery,
           filterDraft: filters,
           pinnedSnapshotId: normalized || activeSnapshotId,
         })
@@ -1545,8 +1761,6 @@ function AppWorkspace() {
       false,
     )
   }
-
-  const corpusBasketItems = evidenceBasket.filter((item) => item.corpus_id === corpus.id)
 
   const handleToggleNavMode = () => {
     setOriginScope(null)
@@ -1669,19 +1883,6 @@ function AppWorkspace() {
     }
   }
 
-  const handleOpenGuide = (chapter: GuideChapterId = 'signs') => {
-    setOriginScope(null)
-    setActiveSourceLink(null)
-    setSearchActive(false)
-    setFiltersOpen(false)
-    setGuideChapter(chapter)
-    setActiveNav('Как читать')
-    writeInvestigationViewToHistory(
-      { view: 'guide', corpus: corpus.id, chapter },
-      false,
-    )
-  }
-
   const openSearchForEvidence = () => {
     setComposerOpen(false)
     setThreadComposerOpen(false)
@@ -1702,20 +1903,27 @@ function AppWorkspace() {
         onToggleTheme={toggleTheme}
         onToggleNavMode={handleToggleNavMode}
         onChange={handleNavChange}
+        onPrefetchNav={handlePrefetchNav}
+        onCancelPrefetch={cancelPrefetchNav}
         corpusId={corpus.id}
         snapshotId={effectiveScopeSnapshotId}
       />
       <div className="app-main" ref={pageScroll.boxRef} onScroll={pageScroll.onScroll}>
         <Topbar
           onHome={isMobile ? () => handleNavChange(navMode === 'legacy' ? 'Корпусы' : 'Обзор') : undefined}
-          corpora={corporaQuery.data ?? [corpus]}
+          corpora={resolvedCorpora ?? [corpus]}
           corpusId={corpus.id}
           query={query}
+          querySyncKey={querySyncKey}
           onCorpusChange={changeCorpus}
-          onQueryChange={setQuery}
-          onSearchSubmit={() => {
+          onQueryChange={(next) => {
+            queryDraftRef.current = next
+          }}
+          onSearchSubmit={(submitted) => {
+            const nextQuery = submitted ?? queryDraftRef.current
+            syncQuery(nextQuery)
             void executeArchiveSearch({
-              queryText: query,
+              queryText: nextQuery,
               filterDraft: filters,
               pinnedSnapshotId: scopeBarSnapshotId || activeSnapshotId,
             })
@@ -1741,19 +1949,28 @@ function AppWorkspace() {
           onImport={() => setImportOpen(true)}
           onRenameCorpus={async (id, name) => {
             await renameCorpus(id, name)
-            await queryClient.invalidateQueries({ queryKey: ['workspace'] })
-            await queryClient.invalidateQueries({ queryKey: ['corpora'] })
+            await Promise.all([
+              queryClient.invalidateQueries({ queryKey: ['bootstrap'] }),
+              queryClient.invalidateQueries({ queryKey: ['workspace'] }),
+              queryClient.invalidateQueries({ queryKey: ['corpora'] }),
+              queryClient.invalidateQueries({ queryKey: ['observatory', id] }),
+            ])
           }}
           onDeleteCorpus={async (id, confirm) => {
             await deleteCorpus(id, confirm)
-            const fallback = (corporaQuery.data ?? []).find((c) => c.id !== id)
+            removeDeletedCorpusQueries(queryClient, id)
+            void evictFactsPackForCorpus(id)
+            const fallback = (resolvedCorpora ?? []).find((c) => c.id !== id)
             setRequestedCorpusId(fallback?.id ?? '')
-            await queryClient.invalidateQueries({ queryKey: ['workspace'] })
-            await queryClient.invalidateQueries({ queryKey: ['corpora'] })
+            await Promise.all([
+              queryClient.invalidateQueries({ queryKey: ['bootstrap'] }),
+              queryClient.invalidateQueries({ queryKey: ['workspace'] }),
+              queryClient.invalidateQueries({ queryKey: ['corpora'] }),
+            ])
           }}
           snapshots={corpusSnapshots}
           activeWorkspaceSnapshotId={activeSnapshotId}
-          activeWorkspaceManifestHash={workspaceQuery.data.overview.snapshot_manifest_hash}
+          activeWorkspaceManifestHash={activeOverview.snapshot_manifest_hash}
           effectiveSnapshotId={scopeBarSnapshotId}
           snapshotEditable={
             isSnapshotSwitchableInvestigationNav ||
@@ -1787,7 +2004,7 @@ function AppWorkspace() {
               corpusName={corpus.name}
               snapshots={corpusSnapshots}
               activeWorkspaceSnapshotId={activeSnapshotId}
-              activeWorkspaceManifestHash={workspaceQuery.data.overview.snapshot_manifest_hash}
+              activeWorkspaceManifestHash={activeOverview.snapshot_manifest_hash}
               effectiveSnapshotId={scopeBarSnapshotId}
               snapshotEditable={
                 isSnapshotSwitchableInvestigationNav ||
@@ -1900,8 +2117,8 @@ function AppWorkspace() {
               }
               basketCount={corpusBasketItems.length}
               hideBasketActions={true}
-              onOpenComposer={() => setComposerOpen(true)}
-              onOpenThreadComposer={() => setThreadComposerOpen(true)}
+              onOpenComposer={openComposer}
+              onOpenThreadComposer={openThreadComposer}
             />
           ) : null}
           <RecalculationBanner corpusId={corpus.id} snapshotId={effectiveScopeSnapshotId} />
@@ -1958,14 +2175,16 @@ function AppWorkspace() {
               onPinEvidence={handlePinEvidence}
               onOpenGuide={handleOpenGuide}
               messages={messages}
-              messagesSnapshotId={workspaceQuery.data.overview.snapshot_id}
+              messagesSnapshotId={activeOverview.snapshot_id}
               onOpenTimeline={() => handleNavChange('Корпусы')}
               onOpenMessage={openEvidence}
-              renderFindings={(layout) => (
+              renderFindings={(layout, prefetchedClaims, waitForPortrait) => (
                 <GroupLiveFindingsStrip
                   corpusId={corpus.id}
                   lens={selectedLens}
                   layout={layout}
+                  prefetchedClaims={prefetchedClaims}
+                  preferPrefetched={Boolean(waitForPortrait)}
                   onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
                   onNavigatePlacement={handleNavigatePlacement}
                   onOpenSavedInvestigation={handleOpenSavedInvestigation}
@@ -2020,16 +2239,18 @@ function AppWorkspace() {
             basketItems={evidenceBasket}
             onRemoveBasketItems={handleRemoveBasketItems}
             messages={messages}
+            hasWorkspaceMessages={activeOverview.message_count > 0}
             onOpenMessage={openEvidence}
           />
         ) : activeNav === 'Отношения' ? (
-          <RelationshipAtlasView
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyRelationshipAtlasView
             corpusId={corpus.id}
             snapshotId={effectiveScopeSnapshotId || undefined}
             selectedPairKey={selectedPairKey}
             topicThreadKey={selectedPairTopic}
             lens={selectedLens}
-            hasWorkspaceMessages={messages.length > 0}
+            hasWorkspaceMessages={activeOverview.message_count > 0}
             onSelectPair={(pairKey) => {
               setSelectedPairKey(pairKey)
               setSelectedPairTopic('')
@@ -2083,8 +2304,10 @@ function AppWorkspace() {
             basketItems={evidenceBasket}
             onRemoveBasketItems={handleRemoveBasketItems}
           />
+          </LazyViewBoundary>
         ) : activeNav === 'Идеи и споры' ? (
-          <IdeaHistoryView
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyIdeaHistoryView
             corpusId={corpus.id}
             snapshotId={effectiveScopeSnapshotId || undefined}
             activeWorkspaceSnapshotId={activeSnapshotId || undefined}
@@ -2127,13 +2350,15 @@ function AppWorkspace() {
             onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
             onNavigatePlacement={handleNavigatePlacement}
             onOpenSavedInvestigation={handleOpenSavedInvestigation}
-            basketCount={evidenceBasket.filter((item) => item.corpus_id === corpus.id).length}
-            onOpenThreadComposer={() => setThreadComposerOpen(true)}
+            basketCount={corpusBasketItems.length}
+            onOpenThreadComposer={openThreadComposer}
             basketItems={evidenceBasket}
             onRemoveBasketItems={handleRemoveBasketItems}
           />
+          </LazyViewBoundary>
         ) : activeNav === 'Исследования' ? (
-          <SavedInvestigationsView
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazySavedInvestigationsView
             corpusId={corpus.id}
             selectedInvestigationId={selectedInvestigationId}
             onSelectInvestigation={(invId) => {
@@ -2145,21 +2370,25 @@ function AppWorkspace() {
             }}
             onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
             onNavigatePlacement={handleNavigatePlacement}
-            basketCount={evidenceBasket.filter((item) => item.corpus_id === corpus.id).length}
-            onOpenComposer={() => setComposerOpen(true)}
+            basketCount={corpusBasketItems.length}
+            onOpenComposer={openComposer}
             messages={wholeSnapshot}
-            messagesSnapshotId={workspaceQuery.data.overview.snapshot_id}
+            messagesSnapshotId={activeOverview.snapshot_id}
             onOpenGuide={handleOpenGuide}
           />
+          </LazyViewBoundary>
         ) : activeNav === 'Методы и проверка' ? (
-          <MethodsHubView
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyMethodsHubView
             corpusId={corpus.id}
             snapshotId={effectiveScopeSnapshotId || undefined}
             onOpenMethod={handleNavChange}
             onOpenGuide={() => handleOpenGuide('signs')}
           />
+          </LazyViewBoundary>
         ) : activeNav === 'Как читать' ? (
-          <HowToReadView
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyHowToReadView
             chapter={guideChapter}
             onSelectChapter={(nextChapter) => {
               setGuideChapter(nextChapter)
@@ -2170,47 +2399,98 @@ function AppWorkspace() {
             }}
             onNavigate={handleNavChange}
           />
+          </LazyViewBoundary>
         ) : activeNav === 'Разметка' ? (
-          <AnnotationWorkbench
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyAnnotationWorkbench
             corpusId={corpus.id}
           />
+          </LazyViewBoundary>
         ) : activeNav === 'Граф диалога' ? (
-          <ConversationGraphWorkbench
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyConversationGraphWorkbench
             corpusId={corpus.id}
             onOpenEvidence={openEvidence}
             onOpenSourceAnchor={(link) => openScopedSourceLink(link, false)}
           />
+          </LazyViewBoundary>
         ) : activeNav === 'Лингвистика' ? (
-          <LinguisticWorkbench
-            corpusId={corpus.id}
-            messages={messages}
-            initialMessageId={effectiveMessageId}
-            onOpenEvidence={openEvidence}
-          />
+          messagesError ? (
+            <main className="overview-with-findings">
+              <div className="search-banner error" role="alert">
+                Не удалось загрузить сообщения для лингвистического разбора:{' '}
+                {messagesError instanceof Error ? messagesError.message : String(messagesError)}{' '}
+                <button
+                  type="button"
+                  className="ov-link"
+                  onClick={() => void messagesQuery.refetch()}
+                >
+                  Повторить
+                </button>
+              </div>
+            </main>
+          ) : messagesLoading ? (
+            <main className="overview-with-findings" role="status">
+              <p className="ov-note">Загружаем сообщения для лингвистического разбора…</p>
+            </main>
+          ) : (
+            <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+            <LazyLinguisticWorkbench
+              corpusId={corpus.id}
+              messages={messages}
+              initialMessageId={effectiveMessageId}
+              onOpenEvidence={openEvidence}
+            />
+            </LazyViewBoundary>
+          )
         ) : activeNav === 'Аргументы' ? (
-          <ReasoningGraphWorkbench corpusId={corpus.id} />
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyReasoningGraphWorkbench corpusId={corpus.id} />
+          </LazyViewBoundary>
         ) : activeNav === 'Идентичность' ? (
-          <SemanticIdentityWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazySemanticIdentityWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
+          </LazyViewBoundary>
         ) : activeNav === 'Позиции' ? (
-          <StanceTrajectoryWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyStanceTrajectoryWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
+          </LazyViewBoundary>
         ) : activeNav === 'Исходы' ? (
-          <OutcomeWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyOutcomeWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
+          </LazyViewBoundary>
         ) : activeNav === 'Потоки знаний' ? (
-          <KnowledgeFlowWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyKnowledgeFlowWorkbench corpusId={corpus.id} onOpenEvidence={openEvidence} />
+          </LazyViewBoundary>
         ) : activeNav === 'Динамика' ? (
-          <InteractionDynamicsWorkbench corpusId={corpus.id} />
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyInteractionDynamicsWorkbench corpusId={corpus.id} />
+          </LazyViewBoundary>
         ) : activeNav === 'Состояния' ? (
-          <SemanticStateWorkbench corpusId={corpus.id} />
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazySemanticStateWorkbench corpusId={corpus.id} />
+          </LazyViewBoundary>
         ) : activeNav === 'Сети' ? (
-          <NetworkSequenceWorkbench corpusId={corpus.id} />
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyNetworkSequenceWorkbench corpusId={corpus.id} />
+          </LazyViewBoundary>
         ) : activeNav === 'Статистика' ? (
-          <StatisticalSynthesisWorkbench corpusId={corpus.id} />
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyStatisticalSynthesisWorkbench corpusId={corpus.id} />
+          </LazyViewBoundary>
         ) : activeNav === 'Надёжность' ? (
-          <RecoveryLabWorkbench corpusId={corpus.id} />
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyRecoveryLabWorkbench corpusId={corpus.id} />
+          </LazyViewBoundary>
         ) : activeNav === 'Возможности' ? (
-          <CapabilitiesWorkbench />
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyCapabilitiesWorkbench />
+          </LazyViewBoundary>
         ) : activeNav === 'Эксперименты' ? (
-          <ExperimentalDynamicsWorkbench corpusId={corpus.id} />
+          <LazyViewBoundary resetKey={`${corpus.id}:${activeNav}`}>
+          <LazyExperimentalDynamicsWorkbench corpusId={corpus.id} />
+          </LazyViewBoundary>
         ) : (
           <main className="cs-page" data-part={corpusPart}>
             {searchFills ? null : (
@@ -2264,7 +2544,7 @@ function AppWorkspace() {
                     }
                   }}
                   onClearQuery={() => {
-                    setQuery('')
+                    syncQuery('')
                     void executeArchiveSearch({
                       queryText: '',
                       filterDraft: committedFilters,
@@ -2285,16 +2565,16 @@ function AppWorkspace() {
                   onApplyFilters={() => {
                     // Stay pinned to the resolved search snapshot matching the displayed facets.
                     void executeArchiveSearch({
-                      queryText: query,
+                      queryText: queryDraftRef.current,
                       filterDraft: filters,
                       pinnedSnapshotId: searchSnapshotId || activeSnapshotId,
                     })
                   }}
                   onResetFilters={() => {
                     setFilters(DEFAULT_ARCHIVE_SEARCH_FILTERS)
-                    if (query.trim()) {
+                    if (queryDraftRef.current.trim()) {
                       void executeArchiveSearch({
-                        queryText: query,
+                        queryText: queryDraftRef.current,
                         filterDraft: DEFAULT_ARCHIVE_SEARCH_FILTERS,
                         pinnedSnapshotId: searchSnapshotId || activeSnapshotId,
                       })
@@ -2303,7 +2583,7 @@ function AppWorkspace() {
                   onSwitchToLatestSnapshot={() => {
                     // Only update committedSnapshotId after executeArchiveSearch succeeds & is available.
                     void executeArchiveSearch({
-                      queryText: query || committedQuery,
+                      queryText: queryDraftRef.current || committedQuery,
                       filterDraft: filters,
                       pinnedSnapshotId: activeSnapshotId,
                       preserveOnUnavailable: true,
@@ -2321,7 +2601,7 @@ function AppWorkspace() {
                   restartRequiredMessage={restartRequiredMessage}
                   onRestartSearch={() => {
                     void executeArchiveSearch({
-                      queryText: query || committedQuery,
+                      queryText: queryDraftRef.current || committedQuery,
                       filterDraft: filters,
                       pinnedSnapshotId: searchSnapshotId || activeSnapshotId,
                     })
@@ -2363,7 +2643,10 @@ function AppWorkspace() {
                 <MessageTimeline
                   messages={messages}
                   selectedId={effectiveMessageId}
-                  totalMessageCount={workspaceQuery.data.overview.message_count}
+                  totalMessageCount={activeOverview.message_count}
+                  loading={messagesLoading}
+                  error={messagesError}
+                  onRetry={() => void messagesQuery.refetch()}
                   onSearchByMeaning={() => {
                     setActiveSourceLink(null)
                     writeSourceDeepLinkToHistory(null, true)
@@ -2507,13 +2790,13 @@ function AppWorkspace() {
         )}
         <EvidenceBasketTray
           items={corpusBasketItems}
-          onOpenComposer={() => setComposerOpen(true)}
-          onOpenThreadComposer={() => setThreadComposerOpen(true)}
+          onOpenComposer={openComposer}
+          onOpenThreadComposer={openThreadComposer}
         />
         <RunStrip
-          run={workspaceQuery.data.run}
-          messageCount={workspaceQuery.data.overview.message_count}
-          manifestHash={workspaceQuery.data.overview.snapshot_manifest_hash}
+          run={activeRun}
+          messageCount={activeOverview.message_count}
+          manifestHash={activeOverview.snapshot_manifest_hash}
         />
       </div>
       {isMobile ? (
@@ -2541,89 +2824,93 @@ function AppWorkspace() {
           mergeImportMutation.mutateAsync({ targetCorpusId: corpus.id, files, options })
         }
       />
-      <InvestigationComposerModal
-        key={`investigation-${corpus.id}`}
-        open={composerOpen}
-        corpusId={corpus.id}
-        activeSnapshotId={activeSnapshotId}
-        participants={
-          (facetsQuery.data?.participants ?? []).map((p) => ({
-            id: p.id,
-            display_name: p.display_name,
-          }))
-        }
-        items={evidenceBasket}
-        onUpdateItem={handleUpdateBasketItem}
-        onRemoveItem={handleRemoveBasketItem}
-        onClearBasket={() => {
-          if (activeCorpusRef.current !== corpus.id) return
-          setEvidenceBasket([])
-        }}
-        onClose={() => {
-          if (activeCorpusRef.current !== corpus.id) return
-          setComposerOpen(false)
-        }}
-        messages={wholeSnapshot}
-        onFindEvidence={openSearchForEvidence}
-        onCreatedInvestigation={(saved, targetView, subjectId, createdLens) => {
-          if (activeCorpusRef.current !== corpus.id) return
-          if (saved) {
-            handleOpenSavedInvestigation(saved)
-          } else {
-            handleNavigatePlacement(targetView, subjectId, createdLens)
+      {composerOpen || composerMountedForCorpus === corpus.id ? (
+        <InvestigationComposerModal
+          key={`investigation-${corpus.id}`}
+          open={composerOpen}
+          corpusId={corpus.id}
+          activeSnapshotId={activeSnapshotId}
+          participants={
+            (facetsQuery.data?.participants ?? []).map((p) => ({
+              id: p.id,
+              display_name: p.display_name,
+            }))
           }
-        }}
-      />
-      <ThreadComposerModal
-        key={`thread-${corpus.id}`}
-        open={threadComposerOpen}
-        corpusId={corpus.id}
-        activeSnapshotId={activeSnapshotId}
-        items={evidenceBasket}
-        existingThreads={composerThreadsQuery.data ?? []}
-        onRemoveItem={handleRemoveBasketItem}
-        onClearBasket={() => {
-          if (activeCorpusRef.current !== corpus.id) return
-          setEvidenceBasket([])
-        }}
-        onClose={() => {
-          if (activeCorpusRef.current !== corpus.id) return
-          setThreadComposerOpen(false)
-        }}
-        messages={wholeSnapshot}
-        onFindEvidence={openSearchForEvidence}
-        onCreatedThread={(created) => {
-          if (activeCorpusRef.current !== corpus.id) return
-          setOriginScope(null)
-          setSearchActive(false)
-          setFiltersOpen(false)
-          const nextScopeSnap =
-            created.snapshot_id && created.snapshot_id !== activeSnapshotId
-              ? created.snapshot_id
-              : ''
-          if (navModeRef.current !== 'pilot') {
-            setNavMode('pilot')
-            writeSavedNavMode('pilot')
-          }
-          setActiveSourceLink(null)
-          setSelectedScopeSnapshotId(nextScopeSnap)
-          setSelectedIdeaKey(created.thread_key)
-          setSelectedIdeaVersion(created.version)
-          setActiveNav('Идеи и споры')
-          writeInvestigationViewToHistory(
-            {
-              view: 'ideas',
-              corpus: corpus.id,
-              scopeSnapshot: nextScopeSnap,
-              idea: created.thread_key,
-              version: created.version,
-              lens: selectedLens,
-            },
-            false,
-          )
-        }}
-      />
+          items={evidenceBasket}
+          onUpdateItem={handleUpdateBasketItem}
+          onRemoveItem={handleRemoveBasketItem}
+          onClearBasket={() => {
+            if (activeCorpusRef.current !== corpus.id) return
+            setEvidenceBasket([])
+          }}
+          onClose={() => {
+            if (activeCorpusRef.current !== corpus.id) return
+            setComposerOpen(false)
+          }}
+          messages={wholeSnapshot}
+          onFindEvidence={openSearchForEvidence}
+          onCreatedInvestigation={(saved, targetView, subjectId, createdLens) => {
+            if (activeCorpusRef.current !== corpus.id) return
+            if (saved) {
+              handleOpenSavedInvestigation(saved)
+            } else {
+              handleNavigatePlacement(targetView, subjectId, createdLens)
+            }
+          }}
+        />
+      ) : null}
+      {threadComposerOpen || threadComposerMountedForCorpus === corpus.id ? (
+        <ThreadComposerModal
+          key={`thread-${corpus.id}`}
+          open={threadComposerOpen}
+          corpusId={corpus.id}
+          activeSnapshotId={activeSnapshotId}
+          items={evidenceBasket}
+          existingThreads={composerThreadsQuery.data ?? []}
+          onRemoveItem={handleRemoveBasketItem}
+          onClearBasket={() => {
+            if (activeCorpusRef.current !== corpus.id) return
+            setEvidenceBasket([])
+          }}
+          onClose={() => {
+            if (activeCorpusRef.current !== corpus.id) return
+            setThreadComposerOpen(false)
+          }}
+          messages={wholeSnapshot}
+          onFindEvidence={openSearchForEvidence}
+          onCreatedThread={(created) => {
+            if (activeCorpusRef.current !== corpus.id) return
+            setOriginScope(null)
+            setSearchActive(false)
+            setFiltersOpen(false)
+            const nextScopeSnap =
+              created.snapshot_id && created.snapshot_id !== activeSnapshotId
+                ? created.snapshot_id
+                : ''
+            if (navModeRef.current !== 'pilot') {
+              setNavMode('pilot')
+              writeSavedNavMode('pilot')
+            }
+            setActiveSourceLink(null)
+            setSelectedScopeSnapshotId(nextScopeSnap)
+            setSelectedIdeaKey(created.thread_key)
+            setSelectedIdeaVersion(created.version)
+            setActiveNav('Идеи и споры')
+            writeInvestigationViewToHistory(
+              {
+                view: 'ideas',
+                corpus: corpus.id,
+                scopeSnapshot: nextScopeSnap,
+                idea: created.thread_key,
+                version: created.version,
+                lens: selectedLens,
+              },
+              false,
+            )
+          }}
+        />
+      ) : null}
     </div>
   )
-  return <OpenGuideContext value={() => handleOpenGuide()}>{shell}</OpenGuideContext>
+  return <OpenGuideContext value={openGuideContextValue}>{shell}</OpenGuideContext>
 }

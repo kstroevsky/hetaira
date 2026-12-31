@@ -55,7 +55,7 @@ it('requests the server-bounded 80-message preflight before creating a reference
   await waitFor(() => {
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/corpora/c1/analysis-preflight/human-annotation?selected_messages=80',
-      undefined,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     )
   })
 })

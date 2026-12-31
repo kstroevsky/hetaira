@@ -219,6 +219,7 @@ export function SharedInterpretationCard({
   const invalidateClaimConsumers = async (targetCorpusId: string) => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['live-claims', targetCorpusId] }),
+      queryClient.invalidateQueries({ queryKey: ['corpus-participants', targetCorpusId] }),
       queryClient.invalidateQueries({ queryKey: ['group-portrait', targetCorpusId] }),
       queryClient.invalidateQueries({ queryKey: ['participant-portrait', targetCorpusId] }),
       queryClient.invalidateQueries({ queryKey: ['participant-slice-compare', targetCorpusId] }),
@@ -429,7 +430,11 @@ export function SharedInterpretationCard({
         notes: vars.notes,
       }),
     onSuccess: (created, vars) => {
-      void queryClient.invalidateQueries({ queryKey: ['saved-investigations', vars.corpusId] })
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['saved-investigations', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['saved-investigation', vars.corpusId] }),
+        queryClient.invalidateQueries({ queryKey: ['saved-investigation-diff', vars.corpusId] }),
+      ])
       if (!mountedRef.current || activeRevisionRef.current !== `${vars.corpusId}:${vars.revisionId}`) {
         return
       }

@@ -25,7 +25,7 @@ export function ParticipantIdentityPopover({
   const [opened, setOpened] = useState(false)
   const identityQuery = useQuery({
     queryKey: ['participant-identity', participantId],
-    queryFn: () => fetchParticipantIdentity(participantId),
+    queryFn: ({ signal }) => fetchParticipantIdentity(participantId, signal),
     enabled: opened,
     staleTime: Number.POSITIVE_INFINITY,
   })

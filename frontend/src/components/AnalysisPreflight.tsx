@@ -81,7 +81,10 @@ function DateSliceInlineBuilder({
         date_to_exclusive: dateToExclusive,
       }),
     onSuccess: async (created) => {
-      await queryClient.invalidateQueries({ queryKey: ['corpora'] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['corpora'] }),
+        queryClient.invalidateQueries({ queryKey: ['bootstrap'] }),
+      ])
       window.dispatchEvent(
         new CustomEvent('hetaira:select-corpus', {
           detail: { corpusId: created.corpus_id },

@@ -1,10 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useDeferredValue, useMemo, useState } from 'react'
 
-import { fetchLiveClaims } from '../api/client'
+import { fetchCorpusParticipants, fetchLiveClaims } from '../api/client'
+import { IMMUTABLE_SNAPSHOT_QUERY, LIVE_COORDINATION_QUERY } from '../api/queryOptions'
 import type {
   EvidenceBasketItem,
   InterpretationLens,
+  LiveClaimsResponse,
   MessageItem,
   SavedInvestigationRead,
 } from '../api/types'
@@ -16,12 +18,17 @@ import { countRu, intRu } from './ui/formatRu'
 import { LENS_LABELS } from './ui/lenses'
 import { pluralRu } from './ui/pluralRu'
 import { ListSearch } from './ui/ReadingKit'
+import { WindowedList } from './ui/WindowedList'
 
 type GroupLiveFindingsStripProps = {
   corpusId: string
   lens: InterpretationLens | ''
   /** `row` folds the findings into one line; the lens itself is chosen in the portrait above. */
   layout?: 'section' | 'row'
+  /** Snapshot-scoped claims already embedded in `group-portrait` (avoids duplicate fetch & S1/S2 skew). */
+  prefetchedClaims?: LiveClaimsResponse
+  /** When true, rely on `prefetchedClaims` once available rather than issuing an unscoped live-claims fetch. */
+  preferPrefetched?: boolean
   onOpenSourceAnchor: (link: SourceDeepLink) => void
   onNavigatePlacement: (
     viewType: 'group' | 'participant' | 'pair' | 'idea',
@@ -40,12 +47,15 @@ export function GroupLiveFindingsStrip({
   corpusId,
   lens,
   layout = 'section',
+  prefetchedClaims,
+  preferPrefetched = false,
   onOpenSourceAnchor,
   onNavigatePlacement,
   onOpenSavedInvestigation,
   basketItems = [],
   onRemoveBasketItems,
 }: GroupLiveFindingsStripProps) {
+  const shouldFetch = Boolean(corpusId) && !prefetchedClaims && !preferPrefetched
   const claimsQuery = useQuery({
     queryKey: ['live-claims', corpusId, 'group', '', lens],
     queryFn: ({ signal }) =>
@@ -54,10 +64,13 @@ export function GroupLiveFindingsStrip({
         { view_type: 'group', ...(lens ? { lens } : {}) },
         signal,
       ),
-    enabled: Boolean(corpusId),
+    enabled: shouldFetch,
+    ...LIVE_COORDINATION_QUERY,
   })
 
-  const data = claimsQuery.data
+  const data = prefetchedClaims ?? claimsQuery.data
+  const isLoading = !prefetchedClaims && (preferPrefetched ? false : claimsQuery.isLoading)
+  const isError = !prefetchedClaims && claimsQuery.isError
   const participantNames = useMemo(() => {
     const map: Record<string, string> = {}
     for (const p of data?.participants ?? []) {
@@ -68,8 +81,8 @@ export function GroupLiveFindingsStrip({
 
   // Render nothing when the corpus has zero live group interpretations and no lens filter is active.
   if (
-    !claimsQuery.isLoading &&
-    !claimsQuery.isError &&
+    !isLoading &&
+    !isError &&
     !lens &&
     (!data || (data.items.length === 0 && data.available_lenses.length === 0))
   ) {
@@ -80,7 +93,7 @@ export function GroupLiveFindingsStrip({
   const pending = items.filter((item) => item.live_status === 'pending_review').length
   const body = (
     <>
-      {claimsQuery.isError ? (
+      {isError ? (
         <div className="search-banner error" role="alert">
           Не удалось загрузить выводы группы:{' '}
           {claimsQuery.error instanceof Error ? claimsQuery.error.message : String(claimsQuery.error)}
@@ -114,9 +127,9 @@ export function GroupLiveFindingsStrip({
       <CollapsibleFold
         title="Выводы группы"
         takeaway={
-          claimsQuery.isError ? (
+          isError ? (
             'не удалось загрузить'
-          ) : claimsQuery.isLoading ? (
+          ) : isLoading ? (
             'загружаем…'
           ) : (
             <>
@@ -163,6 +176,7 @@ type PeopleInvestigationsViewProps = {
     items: Array<{ snapshotId: string; messageId: string; revisionId: string }>,
   ) => void
   messages?: MessageItem[]
+  hasWorkspaceMessages?: boolean
   onOpenMessage?: (messageId: string) => void
 }
 
@@ -180,28 +194,53 @@ export function PeopleInvestigationsView({
   basketItems = [],
   onRemoveBasketItems,
   messages,
+  hasWorkspaceMessages = false,
   onOpenMessage,
 }: PeopleInvestigationsViewProps) {
-  // Fetch participant roster first (or all participant placements)
+  // Prefer lightweight cached /participants roster; fall back to /live-claims only when absent.
+  const participantsQuery = useQuery({
+    queryKey: ['corpus-participants', corpusId, snapshotId ?? ''],
+    queryFn: ({ signal }) => fetchCorpusParticipants(corpusId, snapshotId || undefined, signal),
+    enabled: Boolean(corpusId),
+    ...IMMUTABLE_SNAPSHOT_QUERY,
+  })
+  const useLegacyRoster = participantsQuery.isSuccess && participantsQuery.data === null
   const rosterQuery = useQuery({
     queryKey: ['live-claims', corpusId, 'participant', '', ''],
     queryFn: ({ signal }) => fetchLiveClaims(corpusId, { view_type: 'participant' }, signal),
-    enabled: Boolean(corpusId),
+    enabled: Boolean(corpusId) && useLegacyRoster,
+    ...LIVE_COORDINATION_QUERY,
   })
 
   const [participantFilter, setParticipantFilter] = useState('')
+  const deferredParticipantFilter = useDeferredValue(participantFilter)
+  const rosterIsSuccess =
+    (participantsQuery.isSuccess && participantsQuery.data !== null) ||
+    (useLegacyRoster && rosterQuery.isSuccess)
+  const rosterIsError = participantsQuery.isError || (useLegacyRoster && rosterQuery.isError)
+  const rosterError = participantsQuery.isError ? participantsQuery.error : rosterQuery.error
+  const rosterIsLoading =
+    participantsQuery.isLoading || (useLegacyRoster && rosterQuery.isLoading)
+
   const participants = useMemo(
-    () => rosterQuery.data?.participants ?? [],
-    [rosterQuery.data?.participants],
+    () =>
+      participantsQuery.data?.participants ??
+      (rosterQuery.data?.participants ?? []).map((p) => ({
+        ...p,
+        snapshot_message_count: undefined as number | undefined,
+      })),
+    [participantsQuery.data?.participants, rosterQuery.data?.participants],
   )
   const filteredParticipants = useMemo(() => {
-    const q = participantFilter.trim().toLowerCase()
+    const q = deferredParticipantFilter.trim().toLowerCase()
     if (!q) return participants
     return participants.filter((p) => p.display_name.toLowerCase().includes(q))
-  }, [participants, participantFilter])
-  const effectiveSubjectId = participants.some((p) => p.id === selectedSubjectId)
-    ? selectedSubjectId
-    : (participants[0]?.id ?? '')
+  }, [participants, deferredParticipantFilter])
+  const effectiveSubjectId = rosterIsSuccess
+    ? participants.some((p) => p.id === selectedSubjectId)
+      ? selectedSubjectId
+      : (participants[0]?.id ?? '')
+    : selectedSubjectId
 
   const claimsQuery = useQuery({
     queryKey: ['live-claims', corpusId, 'participant', effectiveSubjectId, lens],
@@ -215,7 +254,8 @@ export function PeopleInvestigationsView({
         },
         signal,
       ),
-    enabled: Boolean(corpusId && rosterQuery.isSuccess && effectiveSubjectId),
+    enabled: Boolean(corpusId && effectiveSubjectId),
+    ...LIVE_COORDINATION_QUERY,
   })
 
   const participantNames = useMemo(() => {
@@ -257,21 +297,28 @@ export function PeopleInvestigationsView({
             onChange={setParticipantFilter}
           />
         ) : null}
-        {rosterQuery.isError ? (
+        {rosterIsError ? (
           <div className="search-banner error" role="alert">
             Не удалось загрузить участников:{' '}
-            {rosterQuery.error instanceof Error
-              ? rosterQuery.error.message
-              : String(rosterQuery.error)}
+            {rosterError instanceof Error ? rosterError.message : String(rosterError)}
           </div>
-        ) : rosterQuery.isLoading ? (
+        ) : rosterIsLoading ? (
           <p className="ov-note">Загружаем…</p>
         ) : participants.length === 0 ? (
           <p className="ov-note">Участников с установленным именем пока нет.</p>
         ) : filteredParticipants.length === 0 ? null : (
-          <div className="vw-picks" role="listbox" aria-label="Выбор участника">
-            {filteredParticipants.map((p) => {
-              const msgCount = messageCountsBySender.get(p.id)
+          <WindowedList
+            className="vw-picks"
+            role="listbox"
+            ariaLabel="Выбор участника"
+            items={filteredParticipants}
+            getKey={(p) => p.id}
+            selectedKey={effectiveSubjectId}
+            renderItem={(p) => {
+              const msgCount =
+                p.snapshot_message_count !== undefined
+                  ? p.snapshot_message_count
+                  : messageCountsBySender.get(p.id)
               return (
                 <button
                   key={p.id}
@@ -291,8 +338,8 @@ export function PeopleInvestigationsView({
                   ) : null}
                 </button>
               )
-            })}
-          </div>
+            }}
+          />
         )}
         {query && participants.length > 0 && filteredParticipants.length === 0 ? (
           <div className="vw-form" role="status">
@@ -314,6 +361,7 @@ export function PeopleInvestigationsView({
         {effectiveSubjectId ? (
           <>
             <ParticipantPortraitPanel
+              key={`${corpusId}:${effectiveSubjectId}`}
               corpusId={corpusId}
               participantId={effectiveSubjectId}
               participantName={selectedParticipant?.display_name}
@@ -323,6 +371,7 @@ export function PeopleInvestigationsView({
               onNavigatePlacement={onNavigatePlacement}
               onPinEvidence={onPinEvidence}
               messages={messages}
+              hasWorkspaceMessages={hasWorkspaceMessages}
               onOpenMessage={onOpenMessage}
             />
             <ClaimSection
@@ -350,7 +399,7 @@ export function PeopleInvestigationsView({
               onOpenSavedInvestigation={onOpenSavedInvestigation}
             />
           </>
-        ) : rosterQuery.isSuccess ? (
+        ) : rosterIsSuccess ? (
           <div className="vw-none">
             <h3>Портретов пока нет</h3>
             <p>Портрет появится, когда в снимке будут сообщения с установленным автором.</p>

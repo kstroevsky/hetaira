@@ -6,17 +6,20 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
     Float,
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
     event,
     inspect,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.orm import Session as SASession
@@ -206,6 +209,14 @@ class Message(Base, Timestamped):
             "resolved_timestamp",
             "id",
         ),
+        Index("ix_messages_conv_sent_id", "conversation_id", "sent_at", "id"),
+        Index(
+            "ix_messages_conv_reply_to_ext",
+            "conversation_id",
+            "reply_to_external_id",
+            postgresql_where=text("reply_to_external_id IS NOT NULL"),
+            sqlite_where=text("reply_to_external_id IS NOT NULL"),
+        ),
     )
 
 
@@ -239,6 +250,7 @@ class SnapshotMessageRevision(Base, Timestamped):
     __table_args__ = (
         UniqueConstraint("snapshot_id", "message_id", name="uq_snapshot_message"),
         UniqueConstraint("snapshot_id", "revision_id", name="uq_snapshot_revision"),
+        Index("ix_smr_snapshot_msg_rev", "snapshot_id", "message_id", "revision_id"),
     )
 
 
@@ -468,6 +480,16 @@ class AnalysisRun(Base, Timestamped):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (
+        Index(
+            "ix_analysis_runs_snap_type_status_created",
+            "snapshot_id",
+            "run_type",
+            "status",
+            "created_at",
+            "id",
+        ),
+    )
 
 
 class AnalysisTask(Base, Timestamped):
@@ -597,6 +619,29 @@ class Annotation(Base, Timestamped):
         ForeignKey("immutable_payload_chunks.id", ondelete="RESTRICT"), index=True
     )
     payload_row_index: Mapped[int | None] = mapped_column(Integer)
+    __table_args__ = (
+        Index(
+            "ix_annotations_active_kind_conf",
+            "snapshot_id",
+            "kind",
+            "raw_confidence",
+            "id",
+            postgresql_where=text("superseded_by IS NULL"),
+            sqlite_where=text("superseded_by IS NULL"),
+        ),
+        Index(
+            "ix_annotations_comparison_keyset",
+            "snapshot_id",
+            text("raw_confidence DESC"),
+            "id",
+            postgresql_where=text(
+                "superseded_by IS NULL AND kind IN ('dialogue_act', 'epistemic_state')"
+            ),
+            sqlite_where=text(
+                "superseded_by IS NULL AND kind IN ('dialogue_act', 'epistemic_state')"
+            ),
+        ),
+    )
 
 
 class AnnotationSet(Base, Timestamped):
@@ -1364,6 +1409,14 @@ class ResponseRelation(Base, Timestamped):
             "scoring_method",
             name="uq_response_candidate_run_source_target_method",
         ),
+        Index("ix_response_relations_snapshot_annotation", "snapshot_id", "annotation_id"),
+        Index(
+            "ix_response_relations_explicit_endpoints",
+            "source_message_id",
+            "target_message_id",
+            postgresql_where=text("explicit IS TRUE"),
+            sqlite_where=text("explicit IS 1"),
+        ),
     )
 
 
@@ -1394,6 +1447,7 @@ class DiscourseRelation(Base, Timestamped):
             "scoring_method",
             name="uq_discourse_relation_run_endpoints_type_method",
         ),
+        Index("ix_discourse_relations_snap_run_status", "snapshot_id", "run_id", "status"),
     )
 
 
@@ -1756,6 +1810,7 @@ class DerivationEdge(Base, Timestamped):
             "run_id",
             name="uq_derivation_edge",
         ),
+        Index("ix_derivation_edges_run_src", "run_id", "source_type", "source_id"),
     )
 
 
@@ -2041,6 +2096,13 @@ class InterpretationPlacement(Base, Timestamped):
             "lens",
             name="uq_interp_placement_slot",
         ),
+        Index(
+            "ix_interp_placements_corpus_view_subj_lens",
+            "corpus_id",
+            "view_type",
+            "subject_key",
+            "lens",
+        ),
     )
 
 
@@ -2105,6 +2167,7 @@ class DependencyInvalidation(Base, Timestamped):
             "idempotency_key",
             name="uq_dep_invalidation_corpus_idempotency",
         ),
+        Index("ix_dep_invalidations_corpus_created", "corpus_id", "created_at"),
     )
 
 
@@ -2170,6 +2233,13 @@ class ContinuingThread(Base, Timestamped):
             "corpus_id",
             "idempotency_key",
             name="uq_continuing_thread_corpus_idempotency",
+        ),
+        Index(
+            "ix_continuing_threads_corpus_snap_key_ver",
+            "corpus_id",
+            "snapshot_id",
+            "thread_key",
+            "version",
         ),
     )
 
@@ -2242,6 +2312,94 @@ class ContinuingThreadLink(Base, Timestamped):
             "target_message_id",
             "link_kind",
             name="uq_continuing_thread_link_edge",
+        ),
+    )
+
+
+class CorpusReadEpoch(Base):
+    """Monotonic per-corpus read-model epoch counters (NOT in IMMUTABLE_MODELS).
+
+    Atomically incremented inside write transactions so cache freshness and HTTP 304
+    revalidation require a single primary-key lookup instead of multi-table epoch scans.
+    """
+
+    __tablename__ = "corpus_read_epochs"
+    corpus_id: Mapped[str] = mapped_column(
+        ForeignKey("corpora.id", ondelete="CASCADE"), primary_key=True
+    )
+    base_seq: Mapped[int] = mapped_column(BigInteger, default=1, nullable=False)
+    discourse_seq: Mapped[int] = mapped_column(BigInteger, default=1, nullable=False)
+    claims_seq: Mapped[int] = mapped_column(BigInteger, default=1, nullable=False)
+    facets_seq: Mapped[int] = mapped_column(BigInteger, default=1, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=now_utc, nullable=False
+    )
+
+
+class SnapshotMessageFact(Base):
+    """Immutable text-derived scalar message facts per (snapshot_id, message_id).
+
+    Eliminates scanning full `MessageRevision.text` blobs on 100k+ analytical projections.
+    Does not duplicate `sender_id` so audited unresolved-sender links on `Message.sender_id`
+    are always reflected immediately via primary-key join.
+    """
+
+    __tablename__ = "snapshot_message_facts"
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="CASCADE"), primary_key=True
+    )
+    message_id: Mapped[str] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), primary_key=True
+    )
+    revision_id: Mapped[str] = mapped_column(
+        ForeignKey("message_revisions.id", ondelete="CASCADE"), index=True
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    day_utc: Mapped[str] = mapped_column(String(10), nullable=False)
+    char_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    length_stratum: Mapped[str] = mapped_column(String(16), nullable=False)
+    is_question: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    message_type: Mapped[str] = mapped_column(String(40), default="message", nullable=False)
+    external_id: Mapped[str] = mapped_column(String(240), nullable=False)
+    reply_to_external_id: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    __table_args__ = (
+        Index(
+            "ix_snapshot_message_facts_snap_sent_msg",
+            "snapshot_id",
+            "sent_at",
+            "message_id",
+        ),
+    )
+
+
+class SnapshotReadCache(Base):
+    """Persistent epoch-keyed L2 gzip-compressed JSON read-model cache (NOT in IMMUTABLE_MODELS)."""
+
+    __tablename__ = "snapshot_read_cache"
+    cache_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    corpus_id: Mapped[str] = mapped_column(
+        ForeignKey("corpora.id", ondelete="CASCADE"), index=True
+    )
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("corpus_snapshots.id", ondelete="CASCADE"), index=True
+    )
+    namespace: Mapped[str] = mapped_column(String(48), index=True)
+    etag: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload_gzip: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    payload_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=now_utc, index=True
+    )
+    __table_args__ = (
+        Index("ix_snapshot_read_cache_corpus_created", "corpus_id", "created_at"),
+        Index(
+            "ix_snapshot_read_cache_corpus_prune",
+            "corpus_id",
+            text("created_at DESC"),
+            text("cache_key DESC"),
         ),
     )
 
@@ -2407,3 +2565,7 @@ def prevent_source_mutation(session: SASession, _flush_context: object, _instanc
     from .execution_provenance import synchronize_execution_provenance
 
     synchronize_execution_provenance(session)
+
+
+# Register automatic monotonic corpus_read_epochs session listeners whenever ORM models load.
+from . import read_epochs as _read_epochs  # noqa: E402,F401

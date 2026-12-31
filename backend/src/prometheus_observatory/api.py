@@ -6,11 +6,11 @@ import tarfile
 import tempfile
 import zlib
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import ijson
 import yaml
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
 from lxml import etree
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -38,6 +38,7 @@ from .evaluation import (
 )
 from .execution_provenance import ExecutionProvenanceService
 from .experimental_dynamics import ExperimentalDynamicsService
+from .facts_pack import FactsPackService
 from .identity import ParticipantIdentityService
 from .importers import ExportInput, ExportMergeError, ImportService
 from .interaction_dynamics import InteractionDynamicsService
@@ -77,6 +78,7 @@ from .opportunities import OpportunityPolicy, OpportunityService
 from .outcomes import OutcomeService
 from .populations import PopulationManifestService
 from .portraits import PortraitService
+from .read_cache import apply_etag_or_304, serve_conditional_json
 from .reasoning_graph import ReasoningGraphService
 from .recalculation import RecalculationService
 from .recovery_lab import RecoveryLabService
@@ -102,6 +104,7 @@ from .schemas import (
     ArchiveSearchRequest,
     ArchiveSearchResponse,
     ArchiveSearchTraceSummaryRead,
+    BootstrapResponse,
     ChronologicalEvaluationManifestCreate,
     ChronologicalEvaluationManifestRead,
     ComparisonCreate,
@@ -2228,8 +2231,20 @@ def get_episode_microscope(
 
 
 @router.get("/corpora/{corpus_id}/messages", response_model=list[MessageListItem])
-def list_messages(corpus_id: str, session: Session = Depends(get_session)) -> list[MessageListItem]:
-    return WorkspaceService(session).messages(corpus_id)
+def list_messages(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    limit: int = 200,
+    session: Session = Depends(get_session),
+) -> list[MessageListItem]:
+    if session.get(Corpus, corpus_id) is None:
+        raise HTTPException(404, "corpus not found")
+    try:
+        return WorkspaceService(session).messages(corpus_id, snapshot_id=snapshot_id, limit=limit)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("/corpora/{corpus_id}/search")
@@ -2362,18 +2377,21 @@ def search_corpus_archive(
 )
 def get_archive_search_facets(
     corpus_id: str,
+    request: Request,
     snapshot_id: str | None = None,
     session: Session = Depends(get_session),
-) -> ArchiveSearchFacetsResponse:
+) -> Any:
     if session.get(Corpus, corpus_id) is None:
         raise HTTPException(404, "corpus not found")
     try:
-        facets = ArchiveSearchService(session).facets(corpus_id, snapshot_id=snapshot_id)
+        spec = ArchiveSearchService(session).facets_cache_spec(
+            corpus_id, snapshot_id=snapshot_id
+        )
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
-    return ArchiveSearchFacetsResponse(**facets)
+    return serve_conditional_json(request, spec)
 
 
 @router.get(
@@ -2506,6 +2524,35 @@ def get_scoped_source(
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+
+
+@router.get("/bootstrap", response_model=BootstrapResponse)
+def get_bootstrap(
+    request: Request,
+    response: Response,
+    corpus_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> Any:
+    payload = WorkspaceService(session).bootstrap(corpus_id)
+    etag_parts = (
+        payload.status,
+        corpus_id or "",
+        payload.corpus.id if payload.corpus else "",
+        [(c.id, c.name, c.message_count) for c in payload.corpora],
+        [(s.id, s.manifest_hash, s.label) for s in payload.snapshots],
+        payload.selected_message_id or "",
+        payload.run.id if payload.run else "",
+        payload.run.status if payload.run else "",
+        payload.overview,
+        payload.read_epochs,
+    )
+    return apply_etag_or_304(
+        request,
+        response,
+        payload=payload,
+        namespace="bootstrap-v1",
+        etag_parts=etag_parts,
+    )
 
 
 @router.get("/workspace", response_model=WorkspaceResponse)
@@ -3794,10 +3841,11 @@ def create_saved_investigation(
 @router.get("/corpora/{corpus_id}/saved-investigations")
 def list_saved_investigations(
     corpus_id: str,
+    summary: bool = False,
     session: Session = Depends(get_session),
 ) -> list[dict]:
     try:
-        return InvestigationService(session).list_saved_investigations(corpus_id)
+        return InvestigationService(session).list_saved_investigations(corpus_id, summary=summary)
     except Exception as error:
         _handle_investigation_error(error)
         raise
@@ -3956,12 +4004,16 @@ def review_continuing_thread_link(
 @router.get("/corpora/{corpus_id}/relationships")
 def list_relationship_pairs(
     corpus_id: str,
+    request: Request,
     snapshot_id: str | None = None,
     limit: int = 50,
     session: Session = Depends(get_session),
-) -> dict:
+) -> Any:
     try:
-        return AtlasService(session).list_pairs(corpus_id, snapshot_id=snapshot_id, limit=limit)
+        spec = AtlasService(session).list_pairs_cache_spec(
+            corpus_id, snapshot_id=snapshot_id, limit=limit
+        )
+        return serve_conditional_json(request, spec)
     except Exception as error:
         _handle_investigation_error(error)
         raise
@@ -3972,13 +4024,14 @@ def get_relationship_pair_atlas(
     corpus_id: str,
     participant_a_id: str,
     participant_b_id: str,
+    request: Request,
     snapshot_id: str | None = None,
     topic_thread_key: str | None = None,
     lens: str | None = None,
     session: Session = Depends(get_session),
-) -> dict:
+) -> Any:
     try:
-        return AtlasService(session).get_pair_atlas(
+        spec = AtlasService(session).get_pair_atlas_cache_spec(
             corpus_id,
             participant_a_id,
             participant_b_id,
@@ -3986,6 +4039,25 @@ def get_relationship_pair_atlas(
             topic_thread_key=topic_thread_key,
             lens=lens,
         )
+        return serve_conditional_json(request, spec)
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/participants")
+def list_corpus_participants(
+    corpus_id: str,
+    request: Request,
+    snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> Any:
+    try:
+        spec = PortraitService(session).list_participants_roster_cache_spec(
+            corpus_id,
+            snapshot_id=snapshot_id,
+        )
+        return serve_conditional_json(request, spec)
     except Exception as error:
         _handle_investigation_error(error)
         raise
@@ -3994,20 +4066,22 @@ def get_relationship_pair_atlas(
 @router.get("/corpora/{corpus_id}/group-portrait")
 def get_group_portrait(
     corpus_id: str,
+    request: Request,
     snapshot_id: str | None = None,
     split_at: str | None = None,
     lens: str | None = None,
     censor_window_hours: float = 24.0,
     session: Session = Depends(get_session),
-) -> dict:
+) -> Any:
     try:
-        return PortraitService(session).get_group_portrait(
+        spec = PortraitService(session).get_group_portrait_cache_spec(
             corpus_id,
             snapshot_id=snapshot_id,
             split_at=split_at,
             lens=lens,
             censor_window_hours=censor_window_hours,
         )
+        return serve_conditional_json(request, spec)
     except Exception as error:
         _handle_investigation_error(error)
         raise
@@ -4017,20 +4091,40 @@ def get_group_portrait(
 def get_participant_portrait(
     corpus_id: str,
     participant_id: str,
+    request: Request,
     snapshot_id: str | None = None,
     lens: str | None = None,
     censor_window_hours: float = 24.0,
     include_linked_accounts: bool = False,
     session: Session = Depends(get_session),
-) -> dict:
+) -> Any:
     try:
-        return PortraitService(session).get_participant_portrait(
+        spec = PortraitService(session).get_participant_portrait_cache_spec(
             corpus_id,
             participant_id,
             snapshot_id=snapshot_id,
             lens=lens,
             censor_window_hours=censor_window_hours,
             include_linked_accounts=include_linked_accounts,
+        )
+        return serve_conditional_json(request, spec)
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/snapshots/{snapshot_id}/facts-pack")
+def get_snapshot_facts_pack(
+    corpus_id: str,
+    snapshot_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> Any:
+    try:
+        return FactsPackService(session).serve_pack(
+            request,
+            corpus_id,
+            snapshot_id=snapshot_id,
         )
     except Exception as error:
         _handle_investigation_error(error)
@@ -4042,14 +4136,16 @@ def compare_participant_slices(
     corpus_id: str,
     participant_id: str,
     dimension: str,
+    request: Request,
     snapshot_id: str | None = None,
     slice_a: str | None = None,
     slice_b: str | None = None,
     censor_window_hours: float = 24.0,
+    include_linked_accounts: bool = False,
     session: Session = Depends(get_session),
-) -> dict:
+) -> Any:
     try:
-        return PortraitService(session).compare_participant_slices(
+        spec = PortraitService(session).compare_participant_slices_cache_spec(
             corpus_id,
             participant_id,
             dimension=dimension,
@@ -4057,7 +4153,9 @@ def compare_participant_slices(
             slice_a=slice_a,
             slice_b=slice_b,
             censor_window_hours=censor_window_hours,
+            include_linked_accounts=include_linked_accounts,
         )
+        return serve_conditional_json(request, spec)
     except Exception as error:
         _handle_investigation_error(error)
         raise

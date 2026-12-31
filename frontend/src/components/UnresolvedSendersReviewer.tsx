@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, ExternalLink, Link2, Lock, X } from 'lucid
 import { useState } from 'react'
 
 import { fetchUnresolvedSenders, linkUnresolvedSender } from '../api/client'
+import { invalidateAfterIdentityMutation } from '../api/queryOptions'
 import type {
   UnresolvedSenderGroup,
   UnresolvedSenderLinkResult,
@@ -190,15 +191,7 @@ export function UnresolvedSendersReviewer({
 
   const handleLinked = (result: UnresolvedSenderLinkResult) => {
     setLastResult(result)
-    void queryClient.invalidateQueries({ queryKey: ['unresolved-senders', corpusId] })
-    void queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] })
-    void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
-    void queryClient.invalidateQueries({ queryKey: ['relationship-pairs', corpusId] })
-    void queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] })
-    void queryClient.invalidateQueries({ queryKey: ['live-claims', corpusId] })
-    void queryClient.invalidateQueries({ queryKey: ['workspace'] })
-    void queryClient.invalidateQueries({ queryKey: ['observatory', corpusId] })
-    void queryClient.invalidateQueries({ queryKey: ['recalculation-status', corpusId] })
+    void invalidateAfterIdentityMutation(queryClient, corpusId, result.target_participant.id)
   }
 
   return (

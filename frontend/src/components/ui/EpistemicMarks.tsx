@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 
 export type EpistemicKind = 'solid' | 'hollow' | 'hatched' | 'dashed'
 
@@ -144,6 +144,8 @@ type CollapsibleFoldProps = {
   title: string
   takeaway?: ReactNode
   defaultOpen?: boolean
+  /** When true, defer mounting body children until the fold is opened at least once. */
+  lazy?: boolean
   className?: string
   children: ReactNode
 }
@@ -152,16 +154,31 @@ export function CollapsibleFold({
   title,
   takeaway,
   defaultOpen = false,
+  lazy = false,
   className = '',
   children,
 }: CollapsibleFoldProps) {
+  const [hasOpened, setHasOpened] = useState(defaultOpen)
+  const shouldRenderBody = !lazy || hasOpened
   return (
-    <details className={`hx-fsec ${className}`.trim()} open={defaultOpen}>
-      <summary>
+    <details
+      className={`hx-fsec ${className}`.trim()}
+      open={defaultOpen}
+      onToggle={(event) => {
+        if (event.currentTarget.open && !hasOpened) {
+          setHasOpened(true)
+        }
+      }}
+    >
+      <summary
+        onClick={() => {
+          if (!hasOpened) setHasOpened(true)
+        }}
+      >
         <b>{title}</b>
         {takeaway ? <span className="hx-fsec-takeaway">{takeaway}</span> : null}
       </summary>
-      <div className="hx-fsec-body">{children}</div>
+      {shouldRenderBody ? <div className="hx-fsec-body">{children}</div> : null}
     </details>
   )
 }

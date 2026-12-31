@@ -899,3 +899,164 @@ def test_postgres_group_and_bidirectional_participant_portraits(tmp_path: Path) 
             assert cmp_json["slice_b"]["eligible_messages"] == 1
     finally:
         engine.dispose()
+
+
+def test_postgres_read_epochs_do_not_lock_mid_transaction_or_deadlock_imports() -> None:
+    """Verify corpus_read_epochs acquires row locks ONLY at commit and never across corpora."""
+    import threading
+    from datetime import UTC, datetime
+
+    from sqlalchemy.orm import sessionmaker
+
+    from prometheus_observatory.models import (
+        AnalysisRun,
+        Conversation,
+        Corpus,
+        CorpusSnapshot,
+        Message,
+        MessageRevision,
+        Participant,
+        SavedInvestigation,
+    )
+    from prometheus_observatory.read_epochs import read_corpus_epochs
+
+    database_url = _postgres_url()
+    _alembic(database_url, "upgrade", "head")
+    _reset_test_rows(database_url)
+    engine = create_configured_engine(database_url)
+    SessionFactory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        t0 = datetime(2025, 4, 1, 10, 0, tzinfo=UTC)
+        with SessionFactory() as s:
+            for cid in ("pg-c1", "pg-c2"):
+                s.add(Corpus(id=cid, name=cid, language="ru"))
+            s.flush()
+            for cid in ("pg-c1", "pg-c2"):
+                s.add(
+                    Conversation(
+                        id=f"conv-{cid}",
+                        corpus_id=cid,
+                        external_id="1",
+                        source_namespace="pg",
+                        title=cid,
+                        platform="telegram",
+                    )
+                )
+                s.add(
+                    CorpusSnapshot(
+                        id=f"snap-{cid}",
+                        corpus_id=cid,
+                        source_hash="a" * 64,
+                        manifest_hash="b" * 64,
+                        message_count=1,
+                    )
+                )
+                s.add(
+                    Participant(
+                        id=f"part-{cid}",
+                        corpus_id=cid,
+                        display_name=f"User {cid}",
+                        pseudonym=f"u_{cid}",
+                    )
+                )
+            s.flush()
+            for cid in ("pg-c1", "pg-c2"):
+                s.add(
+                    Message(
+                        id=f"msg-{cid}",
+                        conversation_id=f"conv-{cid}",
+                        external_id="1",
+                        sender_id=f"part-{cid}",
+                        sent_at=t0,
+                        resolved_timestamp=t0,
+                        source_local_timestamp=t0.isoformat(),
+                        message_type="message",
+                        raw_metadata={},
+                    )
+                )
+            s.commit()
+
+        # 1. Mid-transaction AnalysisRun flush in pg-c1 MUST NOT hold a corpus_read_epochs lock
+        # blocking a concurrent SavedInvestigation insert in the SAME corpus pg-c1.
+        with SessionFactory() as long_tx:
+            long_tx.add(
+                AnalysisRun(
+                    id="run-mid-tx",
+                    snapshot_id="snap-pg-c1",
+                    run_type="deterministic-foundation",
+                    status="running",
+                    configuration={},
+                )
+            )
+            long_tx.flush()
+
+            with SessionFactory() as user_tx:
+                user_tx.execute(text("SET LOCAL lock_timeout = '1s'"))
+                user_tx.add(
+                    SavedInvestigation(
+                        id="saved-concurrent",
+                        corpus_id="pg-c1",
+                        title="Concurrent Save",
+                        question="Does it block?",
+                        scope={},
+                        pinned_snapshot_id="snap-pg-c1",
+                        pinned_interpretation_revision_ids=[],
+                        pinned_evidence_set_ids=[],
+                        pinned_comparison_ids=[],
+                        content_hash="9" * 64,
+                    )
+                )
+                user_tx.commit()
+
+            long_tx.commit()
+
+        # 2. Two concurrent transactions each flushing Participant + MessageRevision in distinct
+        # corpora (import flush order) must NEVER deadlock or lock each other's epoch row.
+        barrier = threading.Barrier(2)
+        errors: list[str] = []
+
+        def _import_worker(cid: str, idx: int) -> None:
+            try:
+                with SessionFactory() as tx:
+                    tx.execute(text("SET LOCAL lock_timeout = '2s'"))
+                    tx.add(
+                        Participant(
+                            id=f"imp-p-{cid}",
+                            corpus_id=cid,
+                            display_name=f"Import {cid}",
+                            pseudonym=f"imp_{idx}",
+                        )
+                    )
+                    tx.flush()
+                    barrier.wait(timeout=5.0)
+                    tx.add(
+                        MessageRevision(
+                            id=f"imp-rev-{cid}",
+                            message_id=f"msg-{cid}",
+                            revision_number=2,
+                            revision_kind="edited",
+                            text="Обновлённый текст",
+                            text_hash=str(idx) * 64,
+                        )
+                    )
+                    tx.flush()
+                    barrier.wait(timeout=5.0)
+                    tx.commit()
+            except Exception as exc:  # pragma: no cover - assertion target
+                errors.append(f"{cid}: {exc}")
+
+        t1 = threading.Thread(target=_import_worker, args=("pg-c1", 1))
+        t2 = threading.Thread(target=_import_worker, args=("pg-c2", 2))
+        t1.start()
+        t2.start()
+        t1.join(timeout=15.0)
+        t2.join(timeout=15.0)
+        assert not errors, errors
+
+        with SessionFactory() as check_s:
+            ep1 = read_corpus_epochs(check_s, "pg-c1")
+            ep2 = read_corpus_epochs(check_s, "pg-c2")
+            assert ep1 is not None and ep1.base_seq >= 2 and ep1.claims_seq >= 2
+            assert ep2 is not None and ep2.base_seq >= 2
+    finally:
+        engine.dispose()

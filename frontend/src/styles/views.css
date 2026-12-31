@@ -152,6 +152,13 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 2px;
 }
+.vw-picks[data-windowed='true'] {
+  padding: 4px;
+  margin: -4px;
+}
+.vw-picks[data-windowed='true'] > [role='presentation'] > button {
+  width: 100%;
+}
 .vw-picks button {
   min-width: 0;
   min-height: 44px;
@@ -168,6 +175,8 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
 }
 .vw-picks button:hover {
   background: var(--sunk);

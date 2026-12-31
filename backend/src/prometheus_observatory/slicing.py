@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, inspect, select, text
 from sqlalchemy.orm import Session
 
 from .availability import utc
@@ -32,6 +32,7 @@ from .models import (
     new_id,
 )
 from .selectors import resolve_corpus_snapshot
+from .snapshot_facts import populate_snapshot_facts_in_session
 
 
 def _parse_iso_bound(
@@ -442,6 +443,8 @@ class CorpusSliceService:
                     revision_id=new_rev.id,
                 )
             )
+        self.session.flush()
+        populate_snapshot_facts_in_session(self.session, slice_corpus.id, slice_snapshot.id)
         self.session.commit()
 
         if self.session.bind is not None and self.session.bind.dialect.name == "postgresql":
@@ -449,6 +452,7 @@ class CorpusSliceService:
                 "messages",
                 "message_revisions",
                 "snapshot_message_revisions",
+                "snapshot_message_facts",
                 "response_relations",
                 "participants",
             ):
@@ -500,21 +504,64 @@ class CorpusSliceService:
             if cid not in latest_snap:
                 latest_snap[cid] = (int(mcount or 0), label)
 
-        msg_stats_rows = self.session.execute(
-            select(
-                Conversation.corpus_id,
-                func.count(Message.id),
-                func.min(Message.sent_at),
-                func.max(Message.sent_at),
+        conv_rows = self.session.execute(
+            select(Conversation.id, Conversation.corpus_id).where(
+                Conversation.corpus_id.in_(corpus_ids)
             )
-            .join(Message, Message.conversation_id == Conversation.id)
-            .where(Conversation.corpus_id.in_(corpus_ids))
-            .group_by(Conversation.corpus_id)
         ).all()
-        msg_stats: dict[str, tuple[int, datetime | None, datetime | None]] = {
-            str(cid): (int(cnt or 0), min_dt, max_dt)
-            for cid, cnt, min_dt, max_dt in msg_stats_rows
-        }
+        convs_by_corpus: dict[str, list[str]] = {}
+        for conv_id, cid in conv_rows:
+            convs_by_corpus.setdefault(str(cid), []).append(str(conv_id))
+
+        # Use O(1) B-tree index seeks on ix_messages_conv_sent_id instead of scanning
+        # 100k+ messages to compute MIN/MAX(sent_at) and an unused COUNT(*).
+        msg_stats: dict[str, tuple[int, datetime | None, datetime | None]] = {}
+        fallback_corpora: list[str] = []
+        for corpus in corpora:
+            cid = corpus.id
+            snap_count, _ = latest_snap.get(cid, (0, None))
+            c_convs = convs_by_corpus.get(cid, [])
+            if not c_convs:
+                msg_stats[cid] = (0, None, None)
+                continue
+            if snap_count == 0 or len(c_convs) > 25:
+                fallback_corpora.append(cid)
+                continue
+            min_dt: datetime | None = None
+            max_dt: datetime | None = None
+            for conv_id in c_convs:
+                lo = self.session.scalar(
+                    select(Message.sent_at)
+                    .where(Message.conversation_id == conv_id)
+                    .order_by(Message.sent_at.asc(), Message.id.asc())
+                    .limit(1)
+                )
+                hi = self.session.scalar(
+                    select(Message.sent_at)
+                    .where(Message.conversation_id == conv_id)
+                    .order_by(Message.sent_at.desc(), Message.id.desc())
+                    .limit(1)
+                )
+                if lo is not None and (min_dt is None or utc(lo) < utc(min_dt)):
+                    min_dt = lo
+                if hi is not None and (max_dt is None or utc(hi) > utc(max_dt)):
+                    max_dt = hi
+            msg_stats[cid] = (snap_count, min_dt, max_dt)
+
+        if fallback_corpora:
+            msg_stats_rows = self.session.execute(
+                select(
+                    Conversation.corpus_id,
+                    func.count(Message.id),
+                    func.min(Message.sent_at),
+                    func.max(Message.sent_at),
+                )
+                .join(Message, Message.conversation_id == Conversation.id)
+                .where(Conversation.corpus_id.in_(fallback_corpora))
+                .group_by(Conversation.corpus_id)
+            ).all()
+            for cid, cnt, min_dt, max_dt in msg_stats_rows:
+                msg_stats[str(cid)] = (int(cnt or 0), min_dt, max_dt)
 
         items: list[dict[str, Any]] = []
         for corpus in corpora:
@@ -626,26 +673,49 @@ class CorpusSliceService:
             if matched_ids:
                 ids_by_table[tbl.name] = matched_ids
 
-        for tbl in reversed(sorted_tables):
-            row_ids = ids_by_table.get(tbl.name)
-            if not row_ids:
-                continue
-            self_fk_cols = [
-                fk.parent for fk in tbl.foreign_keys if fk.column.table.name == tbl.name
-            ]
-            id_list = list(row_ids)
-            if self_fk_cols:
-                null_values = {col.name: None for col in self_fk_cols}
+        self.session.info["_hetaira_scoped_dml_corpus_id"] = corpus_id
+        try:
+            # Explicitly clear Phase 2 read-model tables lacking an `id` column (do not rely
+            # solely on ON DELETE CASCADE if foreign keys are disabled or deferred).
+            conn_inspector = inspect(self.session.connection())
+            for aux_name, col_name, target_ids in (
+                ("snapshot_read_cache", "corpus_id", [corpus_id]),
+                ("corpus_read_epochs", "corpus_id", [corpus_id]),
+                (
+                    "snapshot_message_facts",
+                    "snapshot_id",
+                    list(ids_by_table.get("corpus_snapshots", set())),
+                ),
+            ):
+                aux_tbl = Base.metadata.tables.get(aux_name)
+                if aux_tbl is None or not target_ids or not conn_inspector.has_table(aux_name):
+                    continue
+                for idx in range(0, len(target_ids), 500):
+                    chunk = target_ids[idx : idx + 500]
+                    self.session.execute(aux_tbl.delete().where(aux_tbl.c[col_name].in_(chunk)))
+
+            for tbl in reversed(sorted_tables):
+                row_ids = ids_by_table.get(tbl.name)
+                if not row_ids:
+                    continue
+                self_fk_cols = [
+                    fk.parent for fk in tbl.foreign_keys if fk.column.table.name == tbl.name
+                ]
+                id_list = list(row_ids)
+                if self_fk_cols:
+                    null_values = {col.name: None for col in self_fk_cols}
+                    for idx in range(0, len(id_list), 500):
+                        chunk = id_list[idx : idx + 500]
+                        self.session.execute(
+                            tbl.update().where(tbl.c.id.in_(chunk)).values(**null_values)
+                        )
                 for idx in range(0, len(id_list), 500):
                     chunk = id_list[idx : idx + 500]
-                    self.session.execute(
-                        tbl.update().where(tbl.c.id.in_(chunk)).values(**null_values)
-                    )
-            for idx in range(0, len(id_list), 500):
-                chunk = id_list[idx : idx + 500]
-                self.session.execute(tbl.delete().where(tbl.c.id.in_(chunk)))
+                    self.session.execute(tbl.delete().where(tbl.c.id.in_(chunk)))
 
-        self.session.commit()
+            self.session.commit()
+        finally:
+            self.session.info.pop("_hetaira_scoped_dml_corpus_id", None)
 
         # Remove unreferenced imported export files strictly inside object_store.
         deleted_artifact_files = 0

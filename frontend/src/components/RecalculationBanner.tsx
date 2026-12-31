@@ -3,6 +3,14 @@ import { Clock, RefreshCw } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 
 import { fetchRecalculationStatus, triggerCorpusRecalculation } from '../api/client'
+import { invalidateAfterRecalculation, LIVE_COORDINATION_QUERY } from '../api/queryOptions'
+
+function invalidateRecalculationCaches(
+  queryClient: ReturnType<typeof useQueryClient>,
+  corpusId: string,
+) {
+  void invalidateAfterRecalculation(queryClient, corpusId)
+}
 
 const RUN_TYPE_LABELS: Record<string, string> = {
   'deterministic-foundation': 'Базовый разбор',
@@ -40,50 +48,68 @@ type RecalculationBannerProps = {
 
 export function RecalculationBanner({ corpusId, snapshotId }: RecalculationBannerProps) {
   const queryClient = useQueryClient()
-  const prevStatusRef = useRef<string | null>(null)
+  const prevStatusByCorpusRef = useRef<Map<string, string>>(new Map())
+  const lastFinishedAtByCorpusRef = useRef<Map<string, string | null>>(new Map())
+  const lastInvalidatedTokenByCorpusRef = useRef<Map<string, string>>(new Map())
 
   const statusQuery = useQuery({
-    queryKey: ['recalculation-status', corpusId, snapshotId ?? 'latest'],
-    queryFn: ({ signal }) => fetchRecalculationStatus(corpusId, snapshotId, signal),
+    queryKey: ['recalculation-status', corpusId, snapshotId || 'latest'],
+    queryFn: ({ signal }) => fetchRecalculationStatus(corpusId, snapshotId || undefined, signal),
     enabled: Boolean(corpusId),
+    ...LIVE_COORDINATION_QUERY,
     refetchInterval: (query) => (query.state.data?.status === 'running' ? 1500 : false),
   })
 
   const data = statusQuery.data
 
   useEffect(() => {
-    const currStatus = data?.status ?? null
-    if (prevStatusRef.current === 'running' && currStatus && currStatus !== 'running') {
-      void queryClient.invalidateQueries({ queryKey: ['observatory', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['group-portrait', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['participant-portrait', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['relationship-pairs', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['relationship-pair-atlas', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['conversation-graph', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['linguistic-analysis', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['reasoning-graph', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['stance-trajectories', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['outcomes', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['knowledge-flow', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['interaction-dynamics', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['semantic-state', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['network-sequence', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['statistical-synthesis', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['experimental-dynamics', corpusId] })
-      void queryClient.invalidateQueries({ queryKey: ['workspace'] })
+    if (!data || data.corpus_id !== corpusId) return
+    const currStatus = data.status
+    const currFinishedAt = data.finished_at ?? null
+    const prevStatus = prevStatusByCorpusRef.current.get(corpusId)
+    const hasPriorFinished = lastFinishedAtByCorpusRef.current.has(corpusId)
+    const prevFinishedAt = lastFinishedAtByCorpusRef.current.get(corpusId) ?? null
+    const completionToken = currFinishedAt ? `finished:${currFinishedAt}` : `status:${currStatus}`
+    const alreadyInvalidated =
+      lastInvalidatedTokenByCorpusRef.current.get(corpusId) === completionToken
+
+    const observedRunningFinish = prevStatus === 'running' && currStatus !== 'running'
+    const observedNewFinishTimestamp =
+      hasPriorFinished && Boolean(currFinishedAt) && currFinishedAt !== prevFinishedAt
+
+    if ((observedRunningFinish || observedNewFinishTimestamp) && !alreadyInvalidated) {
+      lastInvalidatedTokenByCorpusRef.current.set(corpusId, completionToken)
+      invalidateRecalculationCaches(queryClient, corpusId)
     }
-    prevStatusRef.current = currStatus
-  }, [corpusId, data?.status, queryClient])
+    prevStatusByCorpusRef.current.set(corpusId, currStatus)
+    lastFinishedAtByCorpusRef.current.set(corpusId, currFinishedAt)
+  }, [corpusId, data, queryClient])
 
   const triggerMutation = useMutation({
-    mutationFn: () =>
-      triggerCorpusRecalculation(corpusId, {
-        snapshot_id: snapshotId ?? null,
+    mutationFn: (vars: { targetCorpusId: string; targetSnapshotId: string | null }) =>
+      triggerCorpusRecalculation(vars.targetCorpusId, {
+        snapshot_id: vars.targetSnapshotId,
         sync: false,
         reason: 'manual_stale_refresh',
       }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['recalculation-status', corpusId] })
+    onSuccess: (result, vars) => {
+      const targetCorpusId = vars.targetCorpusId
+      queryClient.setQueryData(
+        ['recalculation-status', targetCorpusId, vars.targetSnapshotId || 'latest'],
+        result,
+      )
+      if (result.status !== 'running') {
+        const completionToken = result.finished_at
+          ? `finished:${result.finished_at}`
+          : `status:${result.status}`
+        if (lastInvalidatedTokenByCorpusRef.current.get(targetCorpusId) !== completionToken) {
+          lastInvalidatedTokenByCorpusRef.current.set(targetCorpusId, completionToken)
+          invalidateRecalculationCaches(queryClient, targetCorpusId)
+        }
+        prevStatusByCorpusRef.current.set(targetCorpusId, result.status)
+        lastFinishedAtByCorpusRef.current.set(targetCorpusId, result.finished_at ?? null)
+      }
+      void queryClient.invalidateQueries({ queryKey: ['recalculation-status', targetCorpusId] })
     },
   })
 
@@ -129,7 +155,12 @@ export function RecalculationBanner({ corpusId, snapshotId }: RecalculationBanne
         type="button"
         className="secondary-small"
         disabled={triggerMutation.isPending}
-        onClick={() => triggerMutation.mutate()}
+        onClick={() =>
+          triggerMutation.mutate({
+            targetCorpusId: corpusId,
+            targetSnapshotId: snapshotId ?? null,
+          })
+        }
       >
         <RefreshCw aria-hidden="true" size={12} />{' '}
         {triggerMutation.isPending ? 'Запуск…' : 'Пересчитать всё'}

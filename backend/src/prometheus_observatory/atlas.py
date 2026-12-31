@@ -37,14 +37,25 @@ from .models import (
     CorpusSnapshot,
     DiscourseRelation,
     InterpretationPlacement,
+    InterpretationRevision,
     Message,
     MessageRevision,
     Participant,
     ResponseRelation,
+    SnapshotMessageFact,
     SnapshotMessageRevision,
     new_id,
     now_utc,
 )
+from .read_cache import (
+    CachedJsonSpec,
+    build_weak_etag,
+    db_cache_identity,
+    has_uncommitted_writes,
+    read_snapshot_epochs,
+    resolve_cached_json_dict,
+)
+from .snapshot_facts import ensure_snapshot_facts
 from .workspace import sender_display_name
 
 VALID_DEBATE_CATEGORIES = frozenset(
@@ -215,18 +226,31 @@ class AtlasService:
             raise InvestigationNotFoundError(f"Corpus '{corpus_id}' has no imported snapshots.")
         return snap
 
-    def _require_participant(self, corpus_id: str, participant_id: str) -> Participant:
-        participant = self.session.scalar(
-            select(Participant).where(
+    def _require_participant_exists(self, corpus_id: str, participant_id: str) -> str:
+        found = self.session.scalar(
+            select(Participant.id).where(
                 Participant.id == participant_id,
                 Participant.corpus_id == corpus_id,
             )
         )
-        if participant is None:
+        if found is None:
             raise InvestigationNotFoundError(
                 f"Participant '{participant_id}' not found in corpus '{corpus_id}'."
             )
-        return participant
+        return found
+
+    def _require_participant(self, corpus_id: str, participant_id: str) -> _AtlasPart:
+        row = self.session.execute(
+            select(Participant.id, Participant.display_name).where(
+                Participant.id == participant_id,
+                Participant.corpus_id == corpus_id,
+            )
+        ).one_or_none()
+        if row is None:
+            raise InvestigationNotFoundError(
+                f"Participant '{participant_id}' not found in corpus '{corpus_id}'."
+            )
+        return _AtlasPart(id=row[0], display_name=row[1])
 
     def _load_scoped_turn(
         self,
@@ -827,17 +851,33 @@ class AtlasService:
         if snapshot_id is not None:
             self._resolve_snapshot(corpus_id, snapshot_id)
         latest = self._latest_threads_map(corpus_id, snapshot_id)
-        summaries: list[dict[str, Any]] = []
-        for thread in sorted(latest.values(), key=lambda t: (t.created_at, t.thread_key)):
-            member_rows = self.session.execute(
+        if not latest:
+            return []
+        ordered_threads = sorted(latest.values(), key=lambda t: (t.created_at, t.thread_key))
+        thread_ids = [t.id for t in ordered_threads]
+
+        members_by_thread: dict[
+            str, list[tuple[ContinuingThreadMembership, datetime]]
+        ] = defaultdict(list)
+        links_by_thread: dict[str, list[ContinuingThreadLink]] = defaultdict(list)
+        for idx in range(0, len(thread_ids), 500):
+            chunk = thread_ids[idx : idx + 500]
+            for mem, sent_at in self.session.execute(
                 select(ContinuingThreadMembership, Message.sent_at)
                 .join(Message, Message.id == ContinuingThreadMembership.message_id)
-                .where(ContinuingThreadMembership.thread_id == thread.id)
+                .where(ContinuingThreadMembership.thread_id.in_(chunk))
                 .order_by(ContinuingThreadMembership.position_in_thread.asc())
-            ).all()
-            links = self.session.scalars(
-                select(ContinuingThreadLink).where(ContinuingThreadLink.thread_id == thread.id)
-            ).all()
+            ).all():
+                members_by_thread[mem.thread_id].append((mem, sent_at))
+            for lk in self.session.scalars(
+                select(ContinuingThreadLink).where(ContinuingThreadLink.thread_id.in_(chunk))
+            ).all():
+                links_by_thread[lk.thread_id].append(lk)
+
+        summaries: list[dict[str, Any]] = []
+        for thread in ordered_threads:
+            member_rows = members_by_thread.get(thread.id, [])
+            links = links_by_thread.get(thread.id, [])
             ep_bounds: dict[int, list[datetime]] = defaultdict(list)
             branches: set[str] = set()
             for mem, sent_at in member_rows:
@@ -1011,10 +1051,48 @@ class AtlasService:
             "unresolved_branch": "unresolved_branches",
         }
 
+        # Batch-load all member turns with strict corpus/snapshot verification (eliminating N+1)
+        member_msg_ids = list(dict.fromkeys(m.message_id for m in members))
+        scoped_turns_by_msg: dict[str, tuple[Message, MessageRevision, Participant | None]] = {}
+        for idx in range(0, len(member_msg_ids), 500):
+            chunk = member_msg_ids[idx : idx + 500]
+            turn_rows = self.session.execute(
+                select(Message, MessageRevision, Participant)
+                .select_from(SnapshotMessageRevision)
+                .join(Message, Message.id == SnapshotMessageRevision.message_id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+                .outerjoin(
+                    Participant,
+                    and_(
+                        Participant.id == Message.sender_id,
+                        Participant.corpus_id == corpus_id,
+                    ),
+                )
+                .where(
+                    SnapshotMessageRevision.snapshot_id == thread.snapshot_id,
+                    SnapshotMessageRevision.message_id.in_(chunk),
+                    Conversation.corpus_id == corpus_id,
+                    MessageRevision.message_id == Message.id,
+                )
+            ).all()
+            for msg, rev, participant in turn_rows:
+                scoped_turns_by_msg[msg.id] = (msg, rev, participant)
+
         for m in members:
-            msg, rev, participant = self._load_scoped_turn(
-                corpus_id, thread.snapshot_id, m.message_id, m.revision_id
-            )
+            scoped_turn = scoped_turns_by_msg.get(m.message_id)
+            if scoped_turn is None:
+                raise InvestigationValidationError(
+                    f"Message '{m.message_id}' does not belong to corpus '{corpus_id}' "
+                    f"snapshot '{thread.snapshot_id}'."
+                )
+            msg, rev, participant = scoped_turn
+            if m.revision_id and rev.id != m.revision_id:
+                raise InvestigationConflictError(
+                    "revision_mismatch",
+                    f"Requested revision '{m.revision_id}' does not match snapshot "
+                    f"'{thread.snapshot_id}' revision '{rev.id}' for message '{m.message_id}'.",
+                )
             identity_status = _sender_identity_status(msg, participant)
             display_name = sender_display_name(msg, participant)
             if m.transition_kind in kind_to_counter:
@@ -1323,7 +1401,92 @@ class AtlasService:
         snapshot_id: str | None = None,
         limit: int = 50,
     ) -> dict[str, Any]:
+        payload, _etag = self.list_pairs_with_etag(
+            corpus_id,
+            snapshot_id=snapshot_id,
+            limit=limit,
+        )
+        return payload
+
+    def _allowed_snapshot_ids(self, corpus_id: str, snapshot: CorpusSnapshot) -> set[str]:
+        """Return snapshot.id and its ancestor lineage within corpus_id (never future snapshots)."""
+        snaps = list(
+            self.session.scalars(
+                select(CorpusSnapshot).where(CorpusSnapshot.corpus_id == corpus_id)
+            )
+        )
+        by_id = {s.id: s for s in snaps}
+        allowed: set[str] = set()
+        curr_id: str | None = snapshot.id
+        while curr_id and curr_id not in allowed and curr_id in by_id:
+            allowed.add(curr_id)
+            curr_id = by_id[curr_id].parent_snapshot_id
+        descendants: set[str] = set()
+        for s in snaps:
+            walk = s.parent_snapshot_id
+            seen_walk: set[str] = {s.id}
+            while walk and walk not in seen_walk and walk in by_id:
+                if walk == snapshot.id:
+                    descendants.add(s.id)
+                    break
+                seen_walk.add(walk)
+                walk = by_id[walk].parent_snapshot_id
+        target_key = (_as_utc(snapshot.created_at), snapshot.id)
+        for s in snaps:
+            if s.id in allowed or s.id in descendants:
+                continue
+            if s.parent_snapshot_id is None and (_as_utc(s.created_at), s.id) < target_key:
+                allowed.add(s.id)
+        return allowed
+
+    def list_pairs_cache_spec(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        limit: int = 50,
+    ) -> CachedJsonSpec:
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
+        clamped_limit = max(1, min(limit, 200))
+        bypass = has_uncommitted_writes(self.session)
+        epochs = read_snapshot_epochs(self.session, corpus_id, snapshot)
+        etag_parts = (corpus_id, snapshot.id, epochs.base, epochs.claims, clamped_limit)
+        etag = build_weak_etag("relationship-pairs-v2", *etag_parts)
+        cache_key = ("relationship-pairs-v2", db_cache_identity(self.session), etag_parts)
+        return CachedJsonSpec(
+            cache_key=cache_key,
+            etag=etag,
+            bypass_cache=bypass,
+            producer=lambda: self._compute_list_pairs(corpus_id, snapshot, limit=clamped_limit),
+            verify_commit=lambda: (
+                (after := read_snapshot_epochs(self.session, corpus_id, snapshot)).base
+                == epochs.base
+                and after.claims == epochs.claims
+            ),
+            l2_session=self.session,
+            l2_corpus_id=corpus_id,
+            l2_snapshot_id=snapshot.id,
+            l2_namespace="relationship-pairs-v2",
+            l2_key_parts=etag_parts,
+        )
+
+    def list_pairs_with_etag(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        limit: int = 50,
+    ) -> tuple[dict[str, Any], str]:
+        spec = self.list_pairs_cache_spec(corpus_id, snapshot_id=snapshot_id, limit=limit)
+        return resolve_cached_json_dict(spec), spec.etag
+
+    def _compute_list_pairs(
+        self,
+        corpus_id: str,
+        snapshot: CorpusSnapshot,
+        *,
+        limit: int,
+    ) -> dict[str, Any]:
         part_rows = self.session.execute(
             select(Participant.id, Participant.display_name)
             .where(Participant.corpus_id == corpus_id)
@@ -1483,21 +1646,30 @@ class AtlasService:
                 pair_counts[pkey]["b_to_a"] += count_int
             pair_counts[pkey]["total"] += count_int
 
-        # Include pairs with live interpretations even if explicit reply count is 0
-        claim_rows = self.session.execute(
-            select(InterpretationPlacement.subject_id, func.count())
-            .where(
-                InterpretationPlacement.corpus_id == corpus_id,
-                InterpretationPlacement.view_type == "pair",
-                InterpretationPlacement.subject_id.is_not(None),
-            )
-            .group_by(InterpretationPlacement.subject_id)
-        ).all()
+        # Include pairs with live interpretations scoped strictly to `snapshot` + ancestors
+        # (never leaking future-snapshot pair claims into historical snapshot pair lists).
+        allowed_snaps = self._allowed_snapshot_ids(corpus_id, snapshot)
         claim_counts: dict[str, int] = defaultdict(int)
-        for subj_id, cnt in claim_rows:
-            if subj_id:
-                claim_counts[subj_id] = int(cnt)
-                pair_counts.setdefault(subj_id, {"a_to_b": 0, "b_to_a": 0, "total": 0})
+        if allowed_snaps:
+            claim_rows = self.session.execute(
+                select(InterpretationPlacement.subject_id, func.count())
+                .join(
+                    InterpretationRevision,
+                    InterpretationRevision.id == InterpretationPlacement.active_revision_id,
+                )
+                .where(
+                    InterpretationPlacement.corpus_id == corpus_id,
+                    InterpretationPlacement.view_type == "pair",
+                    InterpretationPlacement.subject_id.is_not(None),
+                    InterpretationRevision.corpus_id == corpus_id,
+                    InterpretationRevision.snapshot_id.in_(allowed_snaps),
+                )
+                .group_by(InterpretationPlacement.subject_id)
+            ).all()
+            for subj_id, cnt in claim_rows:
+                if subj_id:
+                    claim_counts[subj_id] = int(cnt)
+                    pair_counts.setdefault(subj_id, {"a_to_b": 0, "b_to_a": 0, "total": 0})
 
         ordered_keys = sorted(
             pair_counts.keys(),
@@ -1569,32 +1741,149 @@ class AtlasService:
         topic_thread_key: str | None = None,
         lens: str | None = None,
     ) -> dict[str, Any]:
+        payload, _etag = self.get_pair_atlas_with_etag(
+            corpus_id,
+            participant_a_id,
+            participant_b_id,
+            snapshot_id=snapshot_id,
+            topic_thread_key=topic_thread_key,
+            lens=lens,
+        )
+        return payload
+
+    def get_pair_atlas_cache_spec(
+        self,
+        corpus_id: str,
+        participant_a_id: str,
+        participant_b_id: str,
+        *,
+        snapshot_id: str | None = None,
+        topic_thread_key: str | None = None,
+        lens: str | None = None,
+    ) -> CachedJsonSpec:
         snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
         if lens is not None and lens not in VALID_LENSES:
             raise InvestigationValidationError(f"Unsupported lens '{lens}'.")
         pkey = canonical_pair_key(participant_a_id, participant_b_id)
         a_id, b_id = pkey.split(":")
-        pa = self._require_participant(corpus_id, a_id)
-        pb = self._require_participant(corpus_id, b_id)
+        self._require_participant_exists(corpus_id, a_id)
+        self._require_participant_exists(corpus_id, b_id)
+        # Preserve original topic_thread_key validation semantics BEFORE 304 negotiation so
+        # unknown/whitespace thread keys always return 404 even with `If-None-Match: *`.
+        if topic_thread_key:
+            clean_topic: str | None = topic_thread_key.strip()
+            if not clean_topic:
+                raise InvestigationNotFoundError(
+                    f"ContinuingThread '{topic_thread_key}' not found in snapshot '{snapshot.id}'."
+                )
+            thread_exists = self.session.scalar(
+                select(ContinuingThread.id)
+                .where(
+                    ContinuingThread.corpus_id == corpus_id,
+                    ContinuingThread.snapshot_id == snapshot.id,
+                    ContinuingThread.thread_key == clean_topic,
+                )
+                .limit(1)
+            )
+            if thread_exists is None:
+                raise InvestigationNotFoundError(
+                    f"ContinuingThread '{topic_thread_key}' not found in snapshot '{snapshot.id}'."
+                )
+        else:
+            clean_topic = None
+        bypass = has_uncommitted_writes(self.session)
+        epochs = read_snapshot_epochs(self.session, corpus_id, snapshot)
+        etag_parts = (
+            corpus_id,
+            snapshot.id,
+            pkey,
+            epochs.base,
+            epochs.discourse,
+            epochs.claims,
+            clean_topic,
+            lens,
+        )
+        etag = build_weak_etag("relationship-pair-atlas-v3", *etag_parts)
+        cache_key = ("relationship-pair-atlas-v3", db_cache_identity(self.session), etag_parts)
+        return CachedJsonSpec(
+            cache_key=cache_key,
+            etag=etag,
+            bypass_cache=bypass,
+            producer=lambda: self._compute_pair_atlas(
+                corpus_id,
+                snapshot,
+                pkey=pkey,
+                a_id=a_id,
+                b_id=b_id,
+                topic_thread_key=clean_topic,
+                lens=lens,
+            ),
+            verify_commit=lambda: (
+                (after := read_snapshot_epochs(self.session, corpus_id, snapshot)).base
+                == epochs.base
+                and after.discourse == epochs.discourse
+                and after.claims == epochs.claims
+            ),
+            l2_session=self.session,
+            l2_corpus_id=corpus_id,
+            l2_snapshot_id=snapshot.id,
+            l2_namespace="relationship-pair-atlas-v3",
+            l2_key_parts=etag_parts,
+        )
 
+    def get_pair_atlas_with_etag(
+        self,
+        corpus_id: str,
+        participant_a_id: str,
+        participant_b_id: str,
+        *,
+        snapshot_id: str | None = None,
+        topic_thread_key: str | None = None,
+        lens: str | None = None,
+    ) -> tuple[dict[str, Any], str]:
+        spec = self.get_pair_atlas_cache_spec(
+            corpus_id,
+            participant_a_id,
+            participant_b_id,
+            snapshot_id=snapshot_id,
+            topic_thread_key=topic_thread_key,
+            lens=lens,
+        )
+        return resolve_cached_json_dict(spec), spec.etag
+
+    def _compute_pair_atlas(
+        self,
+        corpus_id: str,
+        snapshot: CorpusSnapshot,
+        *,
+        pkey: str,
+        a_id: str,
+        b_id: str,
+        topic_thread_key: str | None,
+        lens: str | None,
+    ) -> dict[str, Any]:
         # Lightweight metadata scan (no raw_metadata, no full-snapshot text hydration!)
         full_meta, part_by_id = self._snapshot_turn_meta(corpus_id, snapshot.id)
+        pa = part_by_id.get(a_id) or self._require_participant(corpus_id, a_id)
+        pb = part_by_id.get(b_id) or self._require_participant(corpus_id, b_id)
         full_edges = self._snapshot_explicit_replies_meta(snapshot.id, full_meta)
 
         latest_threads = self._latest_threads_map(corpus_id, snapshot.id)
         active_thread: ContinuingThread | None = None
         topic_member_ids: set[str] | None = None
 
-        # Batch-load memberships for ALL latest snapshot threads in one query (no N+1)
+        # Batch-load memberships for ALL latest snapshot threads in chunked queries (no N+1)
         members_by_thread: dict[str, list[ContinuingThreadMembership]] = defaultdict(list)
         if latest_threads:
             all_thread_ids = [t.id for t in latest_threads.values()]
-            for mem in self.session.scalars(
-                select(ContinuingThreadMembership).where(
-                    ContinuingThreadMembership.thread_id.in_(all_thread_ids)
-                )
-            ).all():
-                members_by_thread[mem.thread_id].append(mem)
+            for start in range(0, len(all_thread_ids), 400):
+                chunk = all_thread_ids[start : start + 400]
+                for mem in self.session.scalars(
+                    select(ContinuingThreadMembership).where(
+                        ContinuingThreadMembership.thread_id.in_(chunk)
+                    )
+                ).all():
+                    members_by_thread[mem.thread_id].append(mem)
 
         if topic_thread_key:
             active_thread = latest_threads.get(topic_thread_key.strip())
@@ -1749,6 +2038,8 @@ class AtlasService:
         if latest_cg_run_id is not None and scoped_meta:
             src_smr = aliased(SnapshotMessageRevision)
             tgt_smr = aliased(SnapshotMessageRevision)
+            src_msg = aliased(Message)
+            tgt_msg = aliased(Message)
             discourse_rows = list(
                 self.session.scalars(
                     select(DiscourseRelation)
@@ -1768,10 +2059,15 @@ class AtlasService:
                             tgt_smr.revision_id == DiscourseRelation.target_revision_id,
                         ),
                     )
+                    .join(src_msg, src_msg.id == src_smr.message_id)
+                    .join(tgt_msg, tgt_msg.id == tgt_smr.message_id)
                     .where(
                         DiscourseRelation.snapshot_id == snapshot.id,
                         DiscourseRelation.run_id == latest_cg_run_id,
                         DiscourseRelation.status != "rejected",
+                        src_msg.sender_id.in_((a_id, b_id)),
+                        tgt_msg.sender_id.in_((a_id, b_id)),
+                        src_msg.sender_id != tgt_msg.sender_id,
                     )
                     .order_by(DiscourseRelation.created_at.asc(), DiscourseRelation.id.asc())
                 ).all()
@@ -1852,13 +2148,19 @@ class AtlasService:
         )
         links_by_thread: dict[str, list[ContinuingThreadLink]] = defaultdict(list)
         if threads_to_scan:
-            for lk in self.session.scalars(
-                select(ContinuingThreadLink).where(
-                    ContinuingThreadLink.thread_id.in_([t.id for t in threads_to_scan]),
-                    ContinuingThreadLink.review_status != "rejected",
-                )
-            ).all():
-                links_by_thread[lk.thread_id].append(lk)
+            link_opts = {} if has_uncommitted_writes(self.session) else {"populate_existing": True}
+            scan_ids = [t.id for t in threads_to_scan]
+            for start in range(0, len(scan_ids), 400):
+                chunk = scan_ids[start : start + 400]
+                for lk in self.session.scalars(
+                    select(ContinuingThreadLink)
+                    .where(
+                        ContinuingThreadLink.thread_id.in_(chunk),
+                        ContinuingThreadLink.review_status != "rejected",
+                    )
+                    .execution_options(**link_opts)
+                ).all():
+                    links_by_thread[lk.thread_id].append(lk)
 
         for th in threads_to_scan:
             th_members = {m.message_id: m for m in members_by_thread.get(th.id, [])}
@@ -1922,22 +2224,51 @@ class AtlasService:
                     )
                 )
 
-        # Hydrate MessageRevision.text ONLY for revisions referenced by this pair!
-        needed_rev_ids: set[str] = set(pair_reply_rev_ids)
+        # Hydrate MessageRevision.text ONLY for displayed episode/triad/alignment excerpts!
+        # Compute substantive turn count from compact `snapshot_message_facts.char_count` when
+        # available instead of loading full text for every pair reply turn.
+        needed_rev_ids: set[str] = set()
         for first_meta, _last_meta, _cnt in raw_episodes[:25]:
             needed_rev_ids.add(first_meta.revision_id)
         for _direction, third_meta, _pair_meta in raw_triads:
             needed_rev_ids.add(third_meta.revision_id)
         for _bucket, _ep, rev_id in raw_alignment:
             needed_rev_ids.add(rev_id)
-        rev_texts = self._load_revision_texts(needed_rev_ids)
 
         total_pair_reply_turns = len(pair_reply_rev_ids)
-        substantive_turns = sum(
-            1
-            for rev_id in pair_reply_rev_ids
-            if len(rev_texts.get(rev_id, "").strip()) >= SUBSTANTIVE_MIN_CHARS
+        use_facts_for_substantive = bool(pair_reply_rev_ids) and ensure_snapshot_facts(
+            self.session,
+            corpus_id,
+            snapshot,
+            allow_backfill=not has_uncommitted_writes(self.session),
         )
+        if use_facts_for_substantive:
+            pair_reply_msg_ids = [s for s, _t in [*a_to_b_edges, *b_to_a_edges]]
+            fact_char_counts: dict[str, int] = {}
+            unique_reply_mids = list(dict.fromkeys(pair_reply_msg_ids))
+            for start in range(0, len(unique_reply_mids), 400):
+                chunk = unique_reply_mids[start : start + 400]
+                for mid, cc in self.session.execute(
+                    select(SnapshotMessageFact.message_id, SnapshotMessageFact.char_count).where(
+                        SnapshotMessageFact.snapshot_id == snapshot.id,
+                        SnapshotMessageFact.message_id.in_(chunk),
+                    )
+                ).all():
+                    fact_char_counts[mid] = int(cc)
+            substantive_turns = sum(
+                1
+                for mid in pair_reply_msg_ids
+                if fact_char_counts.get(mid, 0) >= SUBSTANTIVE_MIN_CHARS
+            )
+            rev_texts = self._load_revision_texts(needed_rev_ids)
+        else:
+            needed_rev_ids.update(pair_reply_rev_ids)
+            rev_texts = self._load_revision_texts(needed_rev_ids)
+            substantive_turns = sum(
+                1
+                for rev_id in pair_reply_rev_ids
+                if len(rev_texts.get(rev_id, "").strip()) >= SUBSTANTIVE_MIN_CHARS
+            )
 
         engagement_episodes: list[dict[str, Any]] = []
         for first_meta, last_meta, turn_count in raw_episodes[:25]:
@@ -2037,34 +2368,65 @@ class AtlasService:
             "вовлечённость (ответы) не следует трактовать как согласие."
         )
 
-        live_claims = InvestigationService(self.session).list_live_claims(
+        raw_live_claims_all = InvestigationService(self.session).list_live_claims(
             corpus_id,
             view_type="pair",
             subject_id=pkey,
-            lens=lens,
+            lens=None,
+            preloaded_participants=list(part_by_id.values()),
         )
+        allowed_snaps = self._allowed_snapshot_ids(corpus_id, snapshot)
+        scoped_all = [
+            item
+            for item in raw_live_claims_all.get("items", [])
+            if item.get("revision", {}).get("snapshot_id") in allowed_snaps
+        ]
+        lens_counts: dict[str, int] = {}
+        for item in scoped_all:
+            item_lens = item.get("lens") or item.get("revision", {}).get("lens")
+            if item_lens:
+                lens_counts[item_lens] = lens_counts.get(item_lens, 0) + 1
+        available_lenses = sorted(lens_counts.keys())
+        scoped_claim_items = (
+            [
+                item
+                for item in scoped_all
+                if (item.get("lens") or item.get("revision", {}).get("lens")) == lens
+            ]
+            if lens is not None
+            else scoped_all
+        )
+        live_claims = {
+            **raw_live_claims_all,
+            "lens": lens,
+            "items": scoped_claim_items,
+            "available_lenses": available_lenses,
+            "lens_counts": lens_counts,
+        }
         linked_comparison_ids = {
             item["revision"]["comparison_id"]
             for item in live_claims["items"]
             if item["revision"].get("comparison_id")
         }
-        pair_comparisons = (
-            [
-                InvestigationService(self.session)._serialize_comparison(c)
-                for c in self.session.scalars(
-                    select(ComparisonArtifact)
-                    .where(
-                        ComparisonArtifact.corpus_id == corpus_id,
-                        ComparisonArtifact.snapshot_id == snapshot.id,
-                        ComparisonArtifact.comparison_kind == "pair_baseline",
-                        ComparisonArtifact.id.in_(linked_comparison_ids),
-                    )
-                    .order_by(desc(ComparisonArtifact.created_at))
-                ).all()
-            ]
-            if linked_comparison_ids
-            else []
-        )
+        pair_comparisons: list[dict[str, Any]] = []
+        if linked_comparison_ids:
+            comp_rows: list[ComparisonArtifact] = []
+            sorted_comp_ids = sorted(linked_comparison_ids)
+            for start in range(0, len(sorted_comp_ids), 400):
+                chunk = sorted_comp_ids[start : start + 400]
+                comp_rows.extend(
+                    self.session.scalars(
+                        select(ComparisonArtifact).where(
+                            ComparisonArtifact.corpus_id == corpus_id,
+                            ComparisonArtifact.snapshot_id == snapshot.id,
+                            ComparisonArtifact.comparison_kind == "pair_baseline",
+                            ComparisonArtifact.id.in_(chunk),
+                        )
+                    ).all()
+                )
+            comp_rows.sort(key=lambda c: c.created_at, reverse=True)
+            inv_svc = InvestigationService(self.session)
+            pair_comparisons = [inv_svc._serialize_comparison(c) for c in comp_rows]
 
         linked_clusters = active_linked_clusters(self.session, corpus_id)
         return {

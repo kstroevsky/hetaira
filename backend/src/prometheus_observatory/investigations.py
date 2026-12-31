@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from fractions import Fraction
 from typing import Any
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -34,6 +34,7 @@ from .models import (
     new_id,
     now_utc,
 )
+from .read_cache import has_uncommitted_writes
 from .workspace import sender_display_name
 
 VALID_EVIDENCE_ROLES = frozenset({"support", "exception", "context", "absent_search"})
@@ -2299,6 +2300,129 @@ class InvestigationService:
     # Live Claims Read (Group & People views with read-time revalidation)
     # ------------------------------------------------------------------
 
+    def _preload_serialization_context(
+        self,
+        corpus_id: str,
+        *,
+        revision_ids: list[str],
+        interpretation_keys: list[str],
+        extra_evidence_set_ids: list[str] | None = None,
+        extra_comparison_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Batch-load entities for serializing live claims & saved investigations in O(1) SQL."""
+        revisions_by_id: dict[str, InterpretationRevision] = {}
+        uniq_rev_ids = list(dict.fromkeys(r for r in revision_ids if r))
+        for idx in range(0, len(uniq_rev_ids), 500):
+            chunk = uniq_rev_ids[idx : idx + 500]
+            for rev in self.session.scalars(
+                select(InterpretationRevision).where(InterpretationRevision.id.in_(chunk))
+            ).all():
+                revisions_by_id[rev.id] = rev
+
+        all_keys = list(
+            dict.fromkeys(
+                [k for k in interpretation_keys if k]
+                + [r.interpretation_key for r in revisions_by_id.values()]
+            )
+        )
+
+        placements_by_key: dict[str, list[InterpretationPlacement]] = {}
+        history_by_key: dict[str, list[InterpretationRevision]] = {}
+        refresh_opts = {} if has_uncommitted_writes(self.session) else {"populate_existing": True}
+        for idx in range(0, len(all_keys), 500):
+            chunk = all_keys[idx : idx + 500]
+            for pl in self.session.scalars(
+                select(InterpretationPlacement)
+                .where(
+                    InterpretationPlacement.corpus_id == corpus_id,
+                    InterpretationPlacement.interpretation_key.in_(chunk),
+                )
+                .order_by(
+                    InterpretationPlacement.view_type.asc(),
+                    InterpretationPlacement.subject_key.asc(),
+                    InterpretationPlacement.lens.asc(),
+                )
+                .execution_options(**refresh_opts)
+            ).all():
+                placements_by_key.setdefault(pl.interpretation_key, []).append(pl)
+            for rev in self.session.scalars(
+                select(InterpretationRevision)
+                .where(
+                    InterpretationRevision.corpus_id == corpus_id,
+                    InterpretationRevision.interpretation_key.in_(chunk),
+                )
+                .order_by(InterpretationRevision.version.asc())
+            ).all():
+                history_by_key.setdefault(rev.interpretation_key, []).append(rev)
+                revisions_by_id.setdefault(rev.id, rev)
+
+        # Ensure active revisions referenced by sibling placements are also loaded
+        missing_active_rev_ids = list(
+            dict.fromkeys(
+                pl.active_revision_id
+                for pls in placements_by_key.values()
+                for pl in pls
+                if pl.active_revision_id and pl.active_revision_id not in revisions_by_id
+            )
+        )
+        for idx in range(0, len(missing_active_rev_ids), 500):
+            chunk = missing_active_rev_ids[idx : idx + 500]
+            for rev in self.session.scalars(
+                select(InterpretationRevision).where(InterpretationRevision.id.in_(chunk))
+            ).all():
+                revisions_by_id[rev.id] = rev
+
+        ev_ids = list(
+            dict.fromkeys(
+                [r.evidence_set_id for r in revisions_by_id.values() if r.evidence_set_id]
+                + [eid for eid in (extra_evidence_set_ids or []) if eid]
+            )
+        )
+        evidence_sets_by_id: dict[str, EvidenceSet] = {}
+        for idx in range(0, len(ev_ids), 500):
+            chunk = ev_ids[idx : idx + 500]
+            for ev in self.session.scalars(
+                select(EvidenceSet).where(EvidenceSet.id.in_(chunk))
+            ).all():
+                evidence_sets_by_id[ev.id] = ev
+
+        cmp_ids = list(
+            dict.fromkeys(
+                [r.comparison_id for r in revisions_by_id.values() if r.comparison_id]
+                + [cid for cid in (extra_comparison_ids or []) if cid]
+            )
+        )
+        comparisons_by_id: dict[str, ComparisonArtifact] = {}
+        for idx in range(0, len(cmp_ids), 500):
+            chunk = cmp_ids[idx : idx + 500]
+            for cmp_row in self.session.scalars(
+                select(ComparisonArtifact).where(ComparisonArtifact.id.in_(chunk))
+            ).all():
+                comparisons_by_id[cmp_row.id] = cmp_row
+
+        challenges_by_rev_id: dict[str, list[InterpretationChallenge]] = {}
+        all_target_rev_ids = list(dict.fromkeys(uniq_rev_ids))
+        for idx in range(0, len(all_target_rev_ids), 500):
+            chunk = all_target_rev_ids[idx : idx + 500]
+            for ch in self.session.scalars(
+                select(InterpretationChallenge)
+                .where(InterpretationChallenge.interpretation_revision_id.in_(chunk))
+                .order_by(
+                    InterpretationChallenge.created_at.asc(),
+                    InterpretationChallenge.id.asc(),
+                )
+            ).all():
+                challenges_by_rev_id.setdefault(ch.interpretation_revision_id, []).append(ch)
+
+        return {
+            "revisions_by_id": revisions_by_id,
+            "placements_by_key": placements_by_key,
+            "history_by_key": history_by_key,
+            "evidence_sets_by_id": evidence_sets_by_id,
+            "comparisons_by_id": comparisons_by_id,
+            "challenges_by_rev_id": challenges_by_rev_id,
+        }
+
     def list_live_claims(
         self,
         corpus_id: str,
@@ -2306,6 +2430,7 @@ class InvestigationService:
         view_type: str | None = None,
         subject_id: str | None = None,
         lens: str | None = None,
+        preloaded_participants: list[Any] | None = None,
     ) -> dict[str, Any]:
         self._require_corpus(corpus_id)
         if view_type is not None and view_type not in VALID_SUBJECT_TYPES:
@@ -2319,8 +2444,6 @@ class InvestigationService:
         if view_type == "pair" and subject_id is not None:
             self._require_pair(corpus_id, subject_id)
 
-        latest_events = self._latest_invalidations_by_key(corpus_id)
-
         # Gather all placements in corpus (for available_lenses and subjects metadata)
         base_stmt = select(InterpretationPlacement).where(
             InterpretationPlacement.corpus_id == corpus_id
@@ -2330,6 +2453,10 @@ class InvestigationService:
         if subject_id is not None:
             base_stmt = base_stmt.where(InterpretationPlacement.subject_key == subject_id)
 
+        # Refresh clean InterpretationPlacement rows when the session has no uncommitted
+        # writes so a stale identity-map entry can never publish superseded versions.
+        if not has_uncommitted_writes(self.session):
+            base_stmt = base_stmt.execution_options(populate_existing=True)
         all_subject_placements = self.session.scalars(base_stmt).all()
         lens_counts: dict[str, int] = {}
         for placement in all_subject_placements:
@@ -2342,16 +2469,43 @@ class InvestigationService:
         ]
         filtered_placements.sort(key=lambda p: (p.updated_at, p.id), reverse=True)
 
-        items = [
-            self._serialize_live_placement(placement, latest_events)
-            for placement in filtered_placements
-        ]
+        if filtered_placements:
+            latest_events = self._latest_invalidations_by_key(corpus_id)
+            preload = self._preload_serialization_context(
+                corpus_id,
+                revision_ids=[p.active_revision_id for p in filtered_placements],
+                interpretation_keys=[p.interpretation_key for p in filtered_placements],
+            )
+            items = [
+                self._serialize_live_placement(placement, latest_events, preload=preload)
+                for placement in filtered_placements
+            ]
+        else:
+            items = []
 
-        participants = self.session.scalars(
-            select(Participant)
-            .where(Participant.corpus_id == corpus_id)
-            .order_by(Participant.display_name.asc(), Participant.id.asc())
-        ).all()
+        if preloaded_participants is not None:
+            participant_items = [
+                {
+                    "id": p.id,
+                    "display_name": p.display_name,
+                    "initials": _initials(p.display_name),
+                }
+                for p in preloaded_participants
+            ]
+        else:
+            part_rows = self.session.execute(
+                select(Participant.id, Participant.display_name)
+                .where(Participant.corpus_id == corpus_id)
+                .order_by(Participant.display_name.asc(), Participant.id.asc())
+            ).all()
+            participant_items = [
+                {
+                    "id": pid,
+                    "display_name": display_name,
+                    "initials": _initials(display_name),
+                }
+                for pid, display_name in part_rows
+            ]
 
         return {
             "corpus_id": corpus_id,
@@ -2368,14 +2522,7 @@ class InvestigationService:
                 "personal",
                 "historical",
             ],
-            "participants": [
-                {
-                    "id": p.id,
-                    "display_name": p.display_name,
-                    "initials": _initials(p.display_name),
-                }
-                for p in participants
-            ],
+            "participants": participant_items,
             "items": items,
         }
 
@@ -2383,25 +2530,34 @@ class InvestigationService:
         self,
         placement: InterpretationPlacement,
         latest_events: dict[tuple[str, str], DependencyInvalidation],
+        *,
+        preload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        revision = self.session.get(InterpretationRevision, placement.active_revision_id)
+        if preload is not None:
+            revision = preload["revisions_by_id"].get(placement.active_revision_id)
+        else:
+            revision = self.session.get(InterpretationRevision, placement.active_revision_id)
         if revision is None:
             raise InvestigationNotFoundError(
                 f"Active revision '{placement.active_revision_id}' missing."
             )
-        all_placements = self.session.scalars(
-            select(InterpretationPlacement)
-            .where(
-                InterpretationPlacement.corpus_id == placement.corpus_id,
-                InterpretationPlacement.interpretation_key == placement.interpretation_key,
-            )
-            .order_by(
-                InterpretationPlacement.view_type.asc(),
-                InterpretationPlacement.subject_key.asc(),
-                InterpretationPlacement.lens.asc(),
-            )
-        ).all()
-        ev_set = self.session.get(EvidenceSet, revision.evidence_set_id)
+        if preload is not None:
+            all_placements = preload["placements_by_key"].get(placement.interpretation_key, [])
+            ev_set = preload["evidence_sets_by_id"].get(revision.evidence_set_id)
+        else:
+            all_placements = self.session.scalars(
+                select(InterpretationPlacement)
+                .where(
+                    InterpretationPlacement.corpus_id == placement.corpus_id,
+                    InterpretationPlacement.interpretation_key == placement.interpretation_key,
+                )
+                .order_by(
+                    InterpretationPlacement.view_type.asc(),
+                    InterpretationPlacement.subject_key.asc(),
+                    InterpretationPlacement.lens.asc(),
+                )
+            ).all()
+            ev_set = self.session.get(EvidenceSet, revision.evidence_set_id)
         effective_deps = self._effective_dependencies_for_evaluation(
             consumed_dependencies=revision.consumed_dependencies or [],
             subject_type=revision.subject_type,
@@ -2431,7 +2587,7 @@ class InvestigationService:
         ):
             pending_event_ids.append(placement.invalidated_by_event_id)
 
-        bundle = self._serialize_revision_bundle(revision)
+        bundle = self._serialize_revision_bundle(revision, preload=preload)
         return {
             "placement_id": placement.id,
             "interpretation_key": placement.interpretation_key,
@@ -2466,30 +2622,51 @@ class InvestigationService:
         *,
         max_version: int | None = None,
         as_of_created_at: datetime | None = None,
+        preload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        evidence_set = self.session.get(EvidenceSet, revision.evidence_set_id)
-        comparison = (
-            self.session.get(ComparisonArtifact, revision.comparison_id)
-            if revision.comparison_id
-            else None
-        )
-        challenges = self.session.scalars(
-            select(InterpretationChallenge)
-            .where(InterpretationChallenge.interpretation_revision_id == revision.id)
-            .order_by(InterpretationChallenge.created_at.asc(), InterpretationChallenge.id.asc())
-        ).all()
+        if preload is not None:
+            evidence_set = preload["evidence_sets_by_id"].get(revision.evidence_set_id)
+            comparison = (
+                preload["comparisons_by_id"].get(revision.comparison_id)
+                if revision.comparison_id
+                else None
+            )
+            challenges = list(preload["challenges_by_rev_id"].get(revision.id, []))
+            history_all = preload["history_by_key"].get(revision.interpretation_key, [])
+            history = (
+                [h for h in history_all if h.version <= max_version]
+                if max_version is not None
+                else history_all
+            )
+        else:
+            evidence_set = self.session.get(EvidenceSet, revision.evidence_set_id)
+            comparison = (
+                self.session.get(ComparisonArtifact, revision.comparison_id)
+                if revision.comparison_id
+                else None
+            )
+            challenges = list(
+                self.session.scalars(
+                    select(InterpretationChallenge)
+                    .where(InterpretationChallenge.interpretation_revision_id == revision.id)
+                    .order_by(
+                        InterpretationChallenge.created_at.asc(),
+                        InterpretationChallenge.id.asc(),
+                    )
+                ).all()
+            )
+            history_stmt = select(InterpretationRevision).where(
+                InterpretationRevision.corpus_id == revision.corpus_id,
+                InterpretationRevision.interpretation_key == revision.interpretation_key,
+            )
+            if max_version is not None:
+                history_stmt = history_stmt.where(InterpretationRevision.version <= max_version)
+            history = self.session.scalars(
+                history_stmt.order_by(InterpretationRevision.version.asc())
+            ).all()
         if as_of_created_at is not None:
             cutoff = _as_utc(as_of_created_at)
             challenges = [c for c in challenges if _as_utc(c.created_at) <= cutoff]
-        history_stmt = select(InterpretationRevision).where(
-            InterpretationRevision.corpus_id == revision.corpus_id,
-            InterpretationRevision.interpretation_key == revision.interpretation_key,
-        )
-        if max_version is not None:
-            history_stmt = history_stmt.where(InterpretationRevision.version <= max_version)
-        history = self.session.scalars(
-            history_stmt.order_by(InterpretationRevision.version.asc())
-        ).all()
         return {
             "revision": {
                 "id": revision.id,
@@ -2687,14 +2864,157 @@ class InvestigationService:
         self.session.refresh(saved)
         return self._serialize_saved_investigation(saved)
 
-    def list_saved_investigations(self, corpus_id: str) -> list[dict[str, Any]]:
+    def list_saved_investigations(
+        self,
+        corpus_id: str,
+        *,
+        summary: bool = False,
+    ) -> list[dict[str, Any]]:
         self._require_corpus(corpus_id)
         rows = self.session.scalars(
             select(SavedInvestigation)
             .where(SavedInvestigation.corpus_id == corpus_id)
             .order_by(desc(SavedInvestigation.created_at), desc(SavedInvestigation.id))
         ).all()
-        return [self._serialize_saved_investigation(r) for r in rows]
+        if not rows:
+            return []
+        snap_ids = list(dict.fromkeys(r.pinned_snapshot_id for r in rows if r.pinned_snapshot_id))
+        snaps_by_id: dict[str, CorpusSnapshot] = {}
+        for start in range(0, len(snap_ids), 400):
+            chunk = snap_ids[start : start + 400]
+            for s in self.session.scalars(
+                select(CorpusSnapshot).where(CorpusSnapshot.id.in_(chunk))
+            ).all():
+                snaps_by_id[s.id] = s
+        latest_snap = self._latest_snapshot(corpus_id)
+        if summary:
+            return self._serialize_saved_investigation_summaries(
+                corpus_id,
+                rows,
+                snaps_by_id=snaps_by_id,
+                latest_snap=latest_snap,
+            )
+        latest_events = self._latest_invalidations_by_key(corpus_id)
+        preload = self._preload_serialization_context(
+            corpus_id,
+            revision_ids=[
+                rid for r in rows for rid in (r.pinned_interpretation_revision_ids or [])
+            ],
+            interpretation_keys=[],
+            extra_evidence_set_ids=[
+                eid for r in rows for eid in (r.pinned_evidence_set_ids or [])
+            ],
+            extra_comparison_ids=[
+                cid for r in rows for cid in (r.pinned_comparison_ids or [])
+            ],
+        )
+        return [
+            self._serialize_saved_investigation(
+                r,
+                snaps_by_id=snaps_by_id,
+                latest_snap=latest_snap,
+                latest_events=latest_events,
+                preload=preload,
+            )
+            for r in rows
+        ]
+
+    def _serialize_saved_investigation_summaries(
+        self,
+        corpus_id: str,
+        rows: list[SavedInvestigation],
+        *,
+        snaps_by_id: dict[str, CorpusSnapshot],
+        latest_snap: CorpusSnapshot | None,
+    ) -> list[dict[str, Any]]:
+        """Lightweight sidebar summary list without hydrating evidence sets or full revisions."""
+        all_rev_ids = list(
+            dict.fromkeys(
+                rid for r in rows for rid in (r.pinned_interpretation_revision_ids or [])
+            )
+        )
+        rev_key_and_ver: dict[str, tuple[str, int]] = {}
+        for start in range(0, len(all_rev_ids), 400):
+            chunk = all_rev_ids[start : start + 400]
+            for rid, ikey, ver in self.session.execute(
+                select(
+                    InterpretationRevision.id,
+                    InterpretationRevision.interpretation_key,
+                    InterpretationRevision.version,
+                ).where(
+                    InterpretationRevision.corpus_id == corpus_id,
+                    InterpretationRevision.id.in_(chunk),
+                )
+            ).all():
+                rev_key_and_ver[rid] = (ikey, int(ver))
+
+        keys = list(dict.fromkeys(ikey for ikey, _ in rev_key_and_ver.values()))
+        max_ver_by_key: dict[str, int] = {}
+        pending_keys: set[str] = set()
+        for start in range(0, len(keys), 400):
+            chunk = keys[start : start + 400]
+            for ikey, max_ver in self.session.execute(
+                select(
+                    InterpretationRevision.interpretation_key,
+                    func.max(InterpretationRevision.version),
+                )
+                .where(
+                    InterpretationRevision.corpus_id == corpus_id,
+                    InterpretationRevision.interpretation_key.in_(chunk),
+                )
+                .group_by(InterpretationRevision.interpretation_key)
+            ).all():
+                max_ver_by_key[ikey] = int(max_ver or 0)
+            for ikey in self.session.scalars(
+                select(InterpretationPlacement.interpretation_key)
+                .where(
+                    InterpretationPlacement.corpus_id == corpus_id,
+                    InterpretationPlacement.interpretation_key.in_(chunk),
+                    InterpretationPlacement.live_status == "pending_review",
+                )
+                .distinct()
+            ).all():
+                pending_keys.add(ikey)
+
+        summaries: list[dict[str, Any]] = []
+        for saved in rows:
+            pinned_snap = snaps_by_id.get(saved.pinned_snapshot_id)
+            newer_snapshot_available = bool(
+                latest_snap is not None and latest_snap.id != saved.pinned_snapshot_id
+            )
+            pinned_rids = [
+                rid
+                for rid in (saved.pinned_interpretation_revision_ids or [])
+                if rid in rev_key_and_ver
+            ]
+            any_live_changed = False
+            for rid in pinned_rids:
+                ikey, ver = rev_key_and_ver[rid]
+                if max_ver_by_key.get(ikey, ver) > ver or ikey in pending_keys:
+                    any_live_changed = True
+                    break
+            summaries.append(
+                {
+                    "id": saved.id,
+                    "corpus_id": saved.corpus_id,
+                    "title": saved.title,
+                    "question": saved.question,
+                    "scope": saved.scope or {},
+                    "notes": saved.notes,
+                    "pinned_snapshot_id": saved.pinned_snapshot_id,
+                    "pinned_snapshot_manifest_hash": (
+                        pinned_snap.manifest_hash if pinned_snap else None
+                    ),
+                    "latest_snapshot_id": latest_snap.id if latest_snap else None,
+                    "newer_snapshot_available": newer_snapshot_available,
+                    "pinned_revisions_count": len(pinned_rids),
+                    "pinned_evidence_sets_count": len(saved.pinned_evidence_set_ids or []),
+                    "pinned_comparisons_count": len(saved.pinned_comparison_ids or []),
+                    "live_claim_status_changed": any_live_changed,
+                    "created_at": _format_dt(saved.created_at),
+                }
+            )
+        return summaries
 
     def get_saved_investigation(self, corpus_id: str, investigation_id: str) -> dict[str, Any]:
         self._require_corpus(corpus_id)
@@ -2708,48 +3028,92 @@ class InvestigationService:
             raise InvestigationNotFoundError(
                 f"SavedInvestigation '{investigation_id}' not found in corpus '{corpus_id}'."
             )
-        return self._serialize_saved_investigation(saved)
-
-    def _serialize_saved_investigation(self, saved: SavedInvestigation) -> dict[str, Any]:
-        pinned_snap = self.session.get(CorpusSnapshot, saved.pinned_snapshot_id)
-        latest_snap = self._latest_snapshot(saved.corpus_id)
-        newer_snapshot_available = bool(
-            latest_snap is not None and latest_snap.id != saved.pinned_snapshot_id
+        preload = self._preload_serialization_context(
+            corpus_id,
+            revision_ids=list(saved.pinned_interpretation_revision_ids or []),
+            interpretation_keys=[],
+            extra_evidence_set_ids=list(saved.pinned_evidence_set_ids or []),
+            extra_comparison_ids=list(saved.pinned_comparison_ids or []),
         )
-        latest_events = self._latest_invalidations_by_key(saved.corpus_id)
+        return self._serialize_saved_investigation(saved, preload=preload)
+
+    def _serialize_saved_investigation(
+        self,
+        saved: SavedInvestigation,
+        *,
+        snaps_by_id: dict[str, CorpusSnapshot] | None = None,
+        latest_snap: CorpusSnapshot | None = None,
+        latest_events: dict[tuple[str, str], DependencyInvalidation] | None = None,
+        preload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        pinned_snap = (
+            snaps_by_id.get(saved.pinned_snapshot_id)
+            if snaps_by_id is not None
+            else self.session.get(CorpusSnapshot, saved.pinned_snapshot_id)
+        )
+        resolved_latest_snap = (
+            latest_snap if snaps_by_id is not None else self._latest_snapshot(saved.corpus_id)
+        )
+        newer_snapshot_available = bool(
+            resolved_latest_snap is not None
+            and resolved_latest_snap.id != saved.pinned_snapshot_id
+        )
+        resolved_events = (
+            latest_events
+            if latest_events is not None
+            else self._latest_invalidations_by_key(saved.corpus_id)
+        )
 
         pinned_revisions: list[dict[str, Any]] = []
         any_live_changed = False
         for rid in saved.pinned_interpretation_revision_ids:
-            rev = self.session.get(InterpretationRevision, rid)
+            rev = (
+                preload["revisions_by_id"].get(rid)
+                if preload is not None
+                else self.session.get(InterpretationRevision, rid)
+            )
             if rev is None:
                 continue
             bundle = self._serialize_revision_bundle(
                 rev,
                 max_version=rev.version,
                 as_of_created_at=saved.created_at,
+                preload=preload,
             )
-            latest_rev = self.session.scalar(
-                select(InterpretationRevision)
-                .where(
-                    InterpretationRevision.corpus_id == saved.corpus_id,
-                    InterpretationRevision.interpretation_key == rev.interpretation_key,
+            if preload is not None:
+                key_history = preload["history_by_key"].get(rev.interpretation_key, [])
+                latest_rev = key_history[-1] if key_history else rev
+                placements = preload["placements_by_key"].get(rev.interpretation_key, [])
+            else:
+                latest_rev = self.session.scalar(
+                    select(InterpretationRevision)
+                    .where(
+                        InterpretationRevision.corpus_id == saved.corpus_id,
+                        InterpretationRevision.interpretation_key == rev.interpretation_key,
+                    )
+                    .order_by(desc(InterpretationRevision.version))
+                    .limit(1)
                 )
-                .order_by(desc(InterpretationRevision.version))
-                .limit(1)
-            )
-            placements = self.session.scalars(
-                select(InterpretationPlacement).where(
-                    InterpretationPlacement.corpus_id == saved.corpus_id,
-                    InterpretationPlacement.interpretation_key == rev.interpretation_key,
-                )
-            ).all()
+                placements = self.session.scalars(
+                    select(InterpretationPlacement).where(
+                        InterpretationPlacement.corpus_id == saved.corpus_id,
+                        InterpretationPlacement.interpretation_key == rev.interpretation_key,
+                    )
+                ).all()
             live_statuses: list[str] = []
             live_reasons: list[str] = []
             for pl in placements:
-                active_rev = self.session.get(InterpretationRevision, pl.active_revision_id)
+                active_rev = (
+                    preload["revisions_by_id"].get(pl.active_revision_id)
+                    if preload is not None
+                    else self.session.get(InterpretationRevision, pl.active_revision_id)
+                )
                 active_ev = (
-                    self.session.get(EvidenceSet, active_rev.evidence_set_id)
+                    (
+                        preload["evidence_sets_by_id"].get(active_rev.evidence_set_id)
+                        if preload is not None
+                        else self.session.get(EvidenceSet, active_rev.evidence_set_id)
+                    )
                     if active_rev is not None
                     else None
                 )
@@ -2760,7 +3124,7 @@ class InvestigationService:
                         subject_id=active_rev.subject_id,
                         placements=list(placements),
                         evidence_items=active_ev.items if active_ev is not None else [],
-                        latest_events=latest_events,
+                        latest_events=resolved_events,
                     )
                     if active_rev is not None
                     else []
@@ -2768,7 +3132,7 @@ class InvestigationService:
                 eval_status, eval_reason, _ = self._evaluate_dependencies(
                     saved.corpus_id,
                     eff_deps,
-                    latest_events,
+                    resolved_events,
                 )
                 eff = (
                     "pending_review"
@@ -2799,12 +3163,26 @@ class InvestigationService:
         pinned_evidence_sets = [
             self._serialize_evidence_set(ev)
             for eid in saved.pinned_evidence_set_ids
-            if (ev := self.session.get(EvidenceSet, eid)) is not None
+            if (
+                ev := (
+                    preload["evidence_sets_by_id"].get(eid)
+                    if preload is not None
+                    else self.session.get(EvidenceSet, eid)
+                )
+            )
+            is not None
         ]
         pinned_comparisons = [
             self._serialize_comparison(cmp_row)
             for cid in saved.pinned_comparison_ids
-            if (cmp_row := self.session.get(ComparisonArtifact, cid)) is not None
+            if (
+                cmp_row := (
+                    preload["comparisons_by_id"].get(cid)
+                    if preload is not None
+                    else self.session.get(ComparisonArtifact, cid)
+                )
+            )
+            is not None
         ]
 
         return {
@@ -2818,7 +3196,9 @@ class InvestigationService:
             "pinned_snapshot_manifest_hash": (
                 pinned_snap.manifest_hash if pinned_snap is not None else ""
             ),
-            "latest_snapshot_id": latest_snap.id if latest_snap is not None else None,
+            "latest_snapshot_id": (
+                resolved_latest_snap.id if resolved_latest_snap is not None else None
+            ),
             "newer_snapshot_available": newer_snapshot_available,
             "live_claim_status_changed": any_live_changed,
             "pinned_revisions": pinned_revisions,
@@ -2861,16 +3241,55 @@ class InvestigationService:
         message_count_delta = target_snap.message_count - pinned_snap.message_count
         new_message_delta = max(0, message_count_delta)
 
-        # Build lookup of target snapshot message -> revision to detect edited/removed anchors
+        # Batch-load pinned revisions & evidence sets first so we only look up
+        # SnapshotMessageRevision rows for the concrete anchor message_ids (not all 100k+ rows!).
+        pinned_rev_ids = list(dict.fromkeys(saved.pinned_interpretation_revision_ids or []))
+        pinned_revs_by_id: dict[str, InterpretationRevision] = {}
+        for idx in range(0, len(pinned_rev_ids), 500):
+            chunk = pinned_rev_ids[idx : idx + 500]
+            for rev in self.session.scalars(
+                select(InterpretationRevision).where(InterpretationRevision.id.in_(chunk))
+            ).all():
+                pinned_revs_by_id[rev.id] = rev
+
+        pinned_ev_ids = list(
+            dict.fromkeys(
+                rev.evidence_set_id
+                for rev in pinned_revs_by_id.values()
+                if rev.evidence_set_id
+            )
+        )
+        pinned_evs_by_id: dict[str, EvidenceSet] = {}
+        for idx in range(0, len(pinned_ev_ids), 500):
+            chunk = pinned_ev_ids[idx : idx + 500]
+            for ev in self.session.scalars(
+                select(EvidenceSet).where(EvidenceSet.id.in_(chunk))
+            ).all():
+                pinned_evs_by_id[ev.id] = ev
+
+        # Build targeted lookup of target snapshot message -> revision for anchor messages only
         target_rev_by_msg: dict[str, str] = {}
         if snapshot_changed:
-            rows = self.session.execute(
-                select(
-                    SnapshotMessageRevision.message_id,
-                    SnapshotMessageRevision.revision_id,
-                ).where(SnapshotMessageRevision.snapshot_id == target_snap.id)
-            ).all()
-            target_rev_by_msg = {mid: rid for mid, rid in rows}
+            anchor_msg_ids: list[str] = []
+            for ev in pinned_evs_by_id.values():
+                for item in ev.items or []:
+                    raw_mid = item.get("message_id")
+                    if isinstance(raw_mid, str) and raw_mid.strip():
+                        anchor_msg_ids.append(raw_mid.strip())
+            uniq_anchors = list(dict.fromkeys(anchor_msg_ids))
+            for idx in range(0, len(uniq_anchors), 500):
+                chunk = uniq_anchors[idx : idx + 500]
+                rows = self.session.execute(
+                    select(
+                        SnapshotMessageRevision.message_id,
+                        SnapshotMessageRevision.revision_id,
+                    ).where(
+                        SnapshotMessageRevision.snapshot_id == target_snap.id,
+                        SnapshotMessageRevision.message_id.in_(chunk),
+                    )
+                ).all()
+                for mid, rid in rows:
+                    target_rev_by_msg[mid] = rid
 
         latest_events = self._latest_invalidations_by_key(corpus_id)
         saved_cutoff = _as_utc(saved.created_at)
@@ -2886,7 +3305,7 @@ class InvestigationService:
         }
 
         for rid in saved.pinned_interpretation_revision_ids:
-            pinned_rev = self.session.get(InterpretationRevision, rid)
+            pinned_rev = pinned_revs_by_id.get(rid)
             if pinned_rev is None:
                 continue
             # Resolve latest revision SCOPED to target_snap first (so refreshing onto S1 or an
@@ -2965,7 +3384,7 @@ class InvestigationService:
 
             # Check whether concrete message anchors changed or disappeared in target_snap
             # (skip absent_search items where message_id is None!).
-            ev_set = self.session.get(EvidenceSet, pinned_rev.evidence_set_id)
+            ev_set = pinned_evs_by_id.get(pinned_rev.evidence_set_id)
             edited_anchor_ids: list[str] = []
             missing_anchor_ids: list[str] = []
             if snapshot_changed and ev_set is not None:

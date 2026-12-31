@@ -1,12 +1,16 @@
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, ArrowRight, Link2 } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 
 import { fetchGroupPortrait } from '../api/client'
+import { IMMUTABLE_SNAPSHOT_QUERY, keepSameScopePlaceholder } from '../api/queryOptions'
+import type { LocalGroupPeriodResult } from '../workers/columnarMath'
+import { runLocalGroupPeriodCompare, useSnapshotFactsPack } from '../workers/columnarClient'
 import type {
   ComparisonComputedResult,
   EvidenceBasketItem,
   InterpretationLens,
+  LiveClaimsResponse,
   MessageItem,
   MissingnessBounds,
   SourceAnchorRef,
@@ -41,7 +45,11 @@ type GroupPortraitPanelProps = {
   onOpenTimeline?: () => void
   onOpenMessage?: (messageId: string) => void
   /** Shared group interpretations: a folded row, or an open section while a lens is on. */
-  renderFindings?: (layout: 'row' | 'section') => ReactNode
+  renderFindings?: (
+    layout: 'row' | 'section',
+    prefetchedClaims?: LiveClaimsResponse,
+    waitForPortrait?: boolean,
+  ) => ReactNode
 }
 
 function fmtInt(value: number | null | undefined): string {
@@ -87,30 +95,152 @@ export function GroupPortraitPanel({
   })
   /** Text being typed into the date field; applied only once it is a full, plausible date. */
   const [splitDraft, setSplitDraft] = useState<string | null>(null)
+  const [censorHoursState, setCensorHoursState] = useState<{ scopeKey: string; hours: number }>({
+    scopeKey: `${corpusId}:${snapshotId ?? 'latest'}`,
+    hours: 24,
+  })
+  const [localSlice, setLocalSlice] = useState<{
+    scopeKey: string
+    splitDate: string
+    censorHours: number
+    result: LocalGroupPeriodResult
+  } | null>(null)
   const [reviewerOpenScope, setReviewerOpenScope] = useState<string | null>(null)
   const currentScopeKey = `${corpusId}:${snapshotId ?? 'latest'}`
   const reviewerOpen = reviewerOpenScope === currentScopeKey
   const splitDate = splitDateState.corpusId === corpusId ? splitDateState.date : ''
+  const censorHours =
+    censorHoursState.scopeKey === currentScopeKey ? censorHoursState.hours : 24
   const splitAtIso = splitDate ? `${splitDate}T00:00:00Z` : undefined
 
+  // Track which exact `(corpusId, snapshotId)` has a loaded Worker+OPFS pack so scrubbing
+  // period boundaries & censor windows runs locally in <3ms with 0 server roundtrips while
+  // strictly preventing cross-snapshot drift when switching S1 <-> S2.
+  const [readyPackKey, setReadyPackKey] = useState<string>('')
+  // If the local Web Worker crashes or fails for a scope, fall back immediately to server
+  // `split_at` / `censor_window_hours` queries instead of displaying mismatched auto-split data.
+  const [workerFailedScope, setWorkerFailedScope] = useState<string | null>(null)
+  const needsCustomSlice = Boolean(splitDate || censorHours !== 24)
+  const packMatchesScope =
+    Boolean(readyPackKey) &&
+    (snapshotId
+      ? readyPackKey === `${corpusId}:${snapshotId}`
+      : readyPackKey.startsWith(`${corpusId}:`))
+  const useLocalWorker = packMatchesScope && workerFailedScope !== currentScopeKey
+  const serverSplitAtIso = useLocalWorker ? undefined : splitAtIso
+  const serverCensorHours =
+    useLocalWorker || censorHours === 24 ? undefined : censorHours
+  const portraitQueryKey =
+    serverCensorHours !== undefined
+      ? ([
+          'group-portrait',
+          corpusId,
+          snapshotId ?? 'latest',
+          serverSplitAtIso ?? '',
+          lens,
+          serverCensorHours,
+        ] as const)
+      : ([
+          'group-portrait',
+          corpusId,
+          snapshotId ?? 'latest',
+          serverSplitAtIso ?? '',
+          lens,
+        ] as const)
+
   const portraitQuery = useQuery({
-    queryKey: ['group-portrait', corpusId, snapshotId ?? 'latest', splitAtIso ?? '', lens],
+    queryKey: portraitQueryKey,
     queryFn: ({ signal }) =>
       fetchGroupPortrait(
         corpusId,
         {
           ...(snapshotId ? { snapshotId } : {}),
-          ...(splitAtIso ? { splitAt: splitAtIso } : {}),
+          ...(serverSplitAtIso ? { splitAt: serverSplitAtIso } : {}),
           ...(lens ? { lens } : {}),
+          ...(serverCensorHours !== undefined ? { censorWindowHours: serverCensorHours } : {}),
         },
         signal,
       ),
     enabled: Boolean(corpusId),
-    placeholderData: (prev) => (prev && prev.corpus_id === corpusId ? prev : undefined),
+    placeholderData: (prev, prevQuery) =>
+      keepSameScopePlaceholder(prev, prevQuery, {
+        corpusId,
+        enabled: Boolean(corpusId),
+        scopeKeyIndex: 2,
+        scopeKey: snapshotId ?? 'latest',
+      }),
+    ...IMMUTABLE_SNAPSHOT_QUERY,
   })
 
   const data = portraitQuery.data
-  if (portraitQuery.isPending) {
+  const factsPack = useSnapshotFactsPack(
+    corpusId,
+    data?.snapshot_id ?? '',
+    Boolean(
+      data &&
+        data.coverage.total_messages >= 4 &&
+        workerFailedScope !== currentScopeKey,
+    ),
+    portraitQuery.dataUpdatedAt,
+  )
+
+  useEffect(() => {
+    setReadyPackKey(
+      factsPack && workerFailedScope !== currentScopeKey ? factsPack.packKey : '',
+    )
+  }, [factsPack, workerFailedScope, currentScopeKey])
+
+  useEffect(() => {
+    if (
+      !useLocalWorker ||
+      !factsPack ||
+      !data ||
+      factsPack.packKey !== `${corpusId}:${data.snapshot_id}`
+    ) {
+      return
+    }
+    // Compute locally whenever user selects a custom split date or non-default censor window.
+    if (!needsCustomSlice) {
+      setLocalSlice(null)
+      return
+    }
+    let cancelled = false
+    void runLocalGroupPeriodCompare(
+      factsPack.packKey,
+      splitAtIso ?? null,
+      censorHours,
+    ).then((res) => {
+      if (cancelled) return
+      if (res) {
+        setLocalSlice({
+          scopeKey: currentScopeKey,
+          splitDate,
+          censorHours,
+          result: res,
+        })
+      } else {
+        // Worker crashed or pack was evicted: fall back immediately to authoritative server query.
+        setLocalSlice(null)
+        setReadyPackKey('')
+        setWorkerFailedScope(currentScopeKey)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [
+    useLocalWorker,
+    needsCustomSlice,
+    factsPack,
+    data,
+    corpusId,
+    splitDate,
+    splitAtIso,
+    censorHours,
+    currentScopeKey,
+  ])
+
+  if (!data && portraitQuery.isPending) {
     return (
       <section className="portrait-panel" aria-label="Живой портрет группы">
         <p className="ov-note" role="status">Загружаем портрет группы…</p>
@@ -118,8 +248,47 @@ export function GroupPortraitPanel({
     )
   }
 
-  const coverage = data?.coverage ?? null
-  const pc = data?.period_comparison ?? null
+  const activeLocal =
+    useLocalWorker &&
+    localSlice &&
+    localSlice.scopeKey === currentScopeKey &&
+    localSlice.splitDate === splitDate &&
+    localSlice.censorHours === censorHours
+      ? localSlice.result
+      : null
+  const localSlicePending = Boolean(
+    useLocalWorker &&
+      needsCustomSlice &&
+      data &&
+      factsPack &&
+      factsPack.packKey === `${corpusId}:${data.snapshot_id}` &&
+      !activeLocal,
+  )
+  const serverSplitMismatched = Boolean(
+    !useLocalWorker &&
+      data &&
+      ((splitDate && data.period_comparison.split_at?.slice(0, 10) !== splitDate) ||
+        (censorHours !== 24 && data.coverage.censor_window_hours !== censorHours)),
+  )
+  const comparisonPending =
+    !portraitQuery.isError &&
+    (localSlicePending ||
+      Boolean(
+        !useLocalWorker &&
+          needsCustomSlice &&
+          (portraitQuery.isFetching || serverSplitMismatched),
+      ))
+  const comparisonErrorStale = Boolean(portraitQuery.isError && serverSplitMismatched)
+  const coverage = data?.coverage
+    ? activeLocal
+      ? {
+          ...data.coverage,
+          right_censored_messages_count: activeLocal.right_censored_messages_count,
+          censor_window_hours: activeLocal.censor_window_hours,
+        }
+      : data.coverage
+    : null
+  const pc = activeLocal ? activeLocal.period_comparison : (data?.period_comparison ?? null)
   const allResult = pc?.all_participants?.result ?? null
   const kit = allResult?.kitagawa_decomposition ?? null
   const bounds = allResult?.missingness_bounds ?? null
@@ -131,9 +300,28 @@ export function GroupPortraitPanel({
   const lensCount = (item: InterpretationLens) =>
     (data?.live_claims.lens_counts?.[item] ?? 0) + (data?.lead_lens_counts?.[item] ?? 0)
 
+  const minDayMs = data?.archive_min_sent_at ? Date.parse(data.archive_min_sent_at.slice(0, 10)) : NaN
+  const maxDayMs = data?.archive_max_sent_at ? Date.parse(data.archive_max_sent_at.slice(0, 10)) : NaN
+  const spanDays =
+    Number.isFinite(minDayMs) && Number.isFinite(maxDayMs)
+      ? Math.max(0, Math.round((maxDayMs - minDayMs) / 86_400_000))
+      : 0
+  const activeDayStr = splitDate || autoDate
+  const activeDayOffset =
+    spanDays > 0 && activeDayStr
+      ? Math.max(
+          0,
+          Math.min(spanDays, Math.round((Date.parse(activeDayStr) - minDayMs) / 86_400_000)),
+        )
+      : 0
+
   const applySplitDate = (value: string) => {
     setSplitDraft(value)
-    if (/^(19|20)\d\d-/.test(value)) setSplitDateState({ corpusId, date: value })
+    if (value === '') {
+      setSplitDateState({ corpusId, date: '' })
+    } else if (/^(19|20)\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(value)) {
+      setSplitDateState({ corpusId, date: value })
+    }
   }
 
   const openAnchor = (anchor: SourceAnchorRef) => {
@@ -177,17 +365,67 @@ export function GroupPortraitPanel({
             onChange={(e) => applySplitDate(e.target.value)}
             onBlur={() => setSplitDraft(null)}
           />
-          {splitDate ? (
+          {factsPack && spanDays > 1 ? (
+            <input
+              type="range"
+              aria-label="Сдвиг границы периодов по архиву"
+              min={1}
+              max={Math.max(1, spanDays - 1)}
+              step={1}
+              value={Math.max(1, Math.min(Math.max(1, spanDays - 1), activeDayOffset))}
+              onChange={(e) => {
+                const daysOffset = Number(e.target.value)
+                const nextIso = new Date(minDayMs + daysOffset * 86_400_000)
+                  .toISOString()
+                  .slice(0, 10)
+                setSplitDraft(null)
+                setSplitDateState({ corpusId, date: nextIso })
+              }}
+            />
+          ) : null}
+          {factsPack || censorHours !== 24 ? (
+            <label>
+              Окно отклика
+              <select
+                aria-label="Окно ожидания ответа (часов)"
+                value={censorHours}
+                onChange={(e) =>
+                  setCensorHoursState({
+                    scopeKey: currentScopeKey,
+                    hours: Number(e.target.value),
+                  })
+                }
+              >
+                <option value={6}>6 ч</option>
+                <option value={12}>12 ч</option>
+                <option value={24}>24 ч</option>
+                <option value={72}>72 ч</option>
+                <option value={168}>168 ч</option>
+              </select>
+            </label>
+          ) : null}
+          {splitDate || censorHours !== 24 ? (
             <button
               type="button"
               className="ov-link"
               onClick={() => {
                 setSplitDraft(null)
                 setSplitDateState({ corpusId, date: '' })
+                setCensorHoursState({ scopeKey: currentScopeKey, hours: 24 })
               }}
             >
               Авто-середина
             </button>
+          ) : null}
+          {activeLocal && !comparisonPending ? (
+            <span className="ov-note" data-local-columnar="true" role="status">
+              Локальный расчёт ({activeLocal.elapsed_ms.toFixed(1)} мс)
+            </span>
+          ) : null}
+          {comparisonPending || portraitQuery.isPlaceholderData ? (
+            <span className="ov-note" role="status" aria-live="polite">
+              {localSlicePending ? 'Пересчитываем…' : 'Обновляем…'}
+            </span>
           ) : null}
         </div>
       </header>
@@ -208,11 +446,20 @@ export function GroupPortraitPanel({
       {data && coverage && pc ? (
         <>
           {/* Hero Card: 1:1 Session Reply-Ribbon + 3-Column Kitagawa Breakdown */}
-          <article className="hx-fig hx-hero" aria-label="Сравнение периодов и состав группы">
+          <article
+            className="hx-fig hx-hero"
+            aria-label="Сравнение периодов и состав группы"
+            aria-busy={comparisonPending || undefined}
+          >
             {(() => {
-              const totals = allResult?.totals ?? null
+              const totals =
+                comparisonPending || comparisonErrorStale ? null : (allResult?.totals ?? null)
               const activity = data.reply_activity?.days.length ? data.reply_activity : null
-              const heroTitle = replyShiftTitle(totals, bounds)
+              const heroTitle = comparisonPending
+                ? 'Пересчитываем сравнение периодов…'
+                : comparisonErrorStale
+                  ? 'Не удалось обновить сравнение для выбранных параметров'
+                  : replyShiftTitle(totals, bounds)
 
               const withinVal = kit?.status === 'available' ? (kit.within_context_change_pp ?? 0) : 0
               const compVal = kit?.status === 'available' ? (kit.composition_change_pp ?? 0) : 0
@@ -250,7 +497,11 @@ export function GroupPortraitPanel({
                       key={`${data.corpus_id}:${data.snapshot_id}`}
                       activity={activity}
                       messages={messagesSnapshotId === data.snapshot_id ? messages : undefined}
-                      splitAtIso={pc.split_at}
+                      splitAtIso={
+                        comparisonPending || comparisonErrorStale
+                          ? (splitAtIso ?? pc.split_at)
+                          : pc.split_at
+                      }
                       totals={totals}
                       onSelectMessage={onOpenMessage}
                       onOpenMessage={(messageId) =>
@@ -283,7 +534,17 @@ export function GroupPortraitPanel({
                     </p>
                   ) : null}
 
-                  {!pc.available ? (
+                  {comparisonPending ? (
+                    <div className="search-banner info" role="status">
+                      {localSlicePending
+                        ? 'Пересчитываем сравнение периодов для выбранной границы…'
+                        : 'Обновляем сравнение периодов с сервера…'}
+                    </div>
+                  ) : comparisonErrorStale ? (
+                    <div className="search-banner error" role="alert">
+                      Сравнение для выбранных параметров недоступно из-за ошибки запроса.
+                    </div>
+                  ) : !pc.available ? (
                     <div className="search-banner info" role="status">
                       {pc.unavailable_reason ?? 'Сравнение периодов недоступно для этого снимка.'}
                     </div>
@@ -408,7 +669,14 @@ export function GroupPortraitPanel({
                   <details className="hx-dis">
                     <summary>Как посчитали</summary>
                     <div className="hx-dis-body">
-                      {pc.available ? (
+                      {comparisonPending ? (
+                        <span>Пересчитываем показатели периода и окна отклика…</span>
+                      ) : comparisonErrorStale ? (
+                        <span>
+                          Подробности сравнения скрыты, пока не удастся загрузить выбранные
+                          параметры.
+                        </span>
+                      ) : pc.available ? (
                         <>
                           <span>
                             Считаем долю реплик, на которые ответили: короткие реплики сравниваются
@@ -436,9 +704,15 @@ export function GroupPortraitPanel({
                       <span>
                         Автор установлен у {fmtInt(coverage.resolved_sender_messages)} из{' '}
                         {fmtInt(coverage.total_messages)} сообщений. Ответов, чья цель не найдена в
-                        архиве: {fmtInt(coverage.missing_reply_targets_count)}. Сообщений за
-                        последние {coverage.censor_window_hours} ч, ответ на которые мог не успеть
-                        попасть в архив: {fmtInt(coverage.right_censored_messages_count)}.
+                        архиве: {fmtInt(coverage.missing_reply_targets_count)}.
+                        {!comparisonPending && !comparisonErrorStale ? (
+                          <>
+                            {' '}
+                            Сообщений за последние {coverage.censor_window_hours} ч, ответ на
+                            которые мог не успеть попасть в архив:{' '}
+                            {fmtInt(coverage.right_censored_messages_count)}.
+                          </>
+                        ) : null}
                       </span>
                       <span>{coverage.archive_bounded_note}</span>
                     </div>
@@ -492,7 +766,7 @@ export function GroupPortraitPanel({
         </section>
       ) : null}
 
-      {lens || !ready ? renderFindings?.('section') : null}
+      {lens || !ready ? renderFindings?.('section', data?.live_claims, portraitQuery.isPending) : null}
 
       {ready && data ? (
         <PortraitPeopleRows
@@ -501,7 +775,7 @@ export function GroupPortraitPanel({
           onOpenAnchor={openAnchor}
           onNavigatePlacement={onNavigatePlacement}
           onPinEvidence={onPinEvidence}
-          findings={lens ? null : renderFindings?.('row')}
+          findings={lens ? null : renderFindings?.('row', data.live_claims, false)}
         />
       ) : null}
     </section>

@@ -9,9 +9,11 @@ type TopbarProps = {
   corpora: Corpus[]
   corpusId: string
   query: string
+  /** Incremented by parent when `query` is programmatically reset/restored. */
+  querySyncKey?: number
   onCorpusChange: (id: string) => void
   onQueryChange: (value: string) => void
-  onSearchSubmit: () => void
+  onSearchSubmit: (submittedQuery?: string) => void
   onSearchClear: () => void
   filtersOpen: boolean
   activeFilterCount: number
@@ -62,6 +64,7 @@ export function Topbar({
   corpora,
   corpusId,
   query,
+  querySyncKey = 0,
   onCorpusChange,
   onQueryChange,
   onSearchSubmit,
@@ -85,6 +88,13 @@ export function Topbar({
 }: TopbarProps) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [manageOpen, setManageOpen] = useState(false)
+  // Local draft keeps keystrokes from re-rendering the entire root workspace on every character.
+  const [draft, setDraft] = useState(query)
+  const [syncedProp, setSyncedProp] = useState({ query, querySyncKey })
+  if (syncedProp.query !== query || syncedProp.querySyncKey !== querySyncKey) {
+    setSyncedProp({ query, querySyncKey })
+    setDraft(query)
+  }
 
   const activeCorpus = corpora.find((c) => c.id === corpusId) ?? null
   const activeCorpusSubline = formatCorpusSubline(activeCorpus)
@@ -250,7 +260,7 @@ export function Topbar({
         role="search"
         onSubmit={(event) => {
           event.preventDefault()
-          onSearchSubmit()
+          onSearchSubmit(draft)
         }}
       >
         <Search aria-hidden="true" size={16} />
@@ -260,17 +270,24 @@ export function Topbar({
         <input
           id="archive-search-input"
           ref={inputRef}
-          value={query}
-          onChange={(event) => onQueryChange(event.target.value)}
+          value={draft}
+          onChange={(event) => {
+            const next = event.target.value
+            setDraft(next)
+            onQueryChange(next)
+          }}
           placeholder={onHome ? 'Поиск' : 'Поиск по всему снимку архива…'}
           autoComplete="off"
         />
-        {query ? (
+        {draft ? (
           <button
             className="plain-icon"
             type="button"
             aria-label="Очистить поиск"
-            onClick={onSearchClear}
+            onClick={() => {
+              setDraft('')
+              onSearchClear()
+            }}
           >
             <X aria-hidden="true" size={15} />
           </button>
