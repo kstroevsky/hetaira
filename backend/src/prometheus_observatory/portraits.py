@@ -308,8 +308,8 @@ def _median_person(
     }
 
 
-# The score plots the latest turns only; its totals cover the whole snapshot. These limits keep
-# the chart at about a hundred marks, the most that stay readable on one line.
+# The score plots one page of turns, the latest first; its totals cover the whole snapshot. These
+# limits keep the chart at about a hundred marks, the most that stay readable on one line.
 SCORE_OWN_LIMIT = 16
 SCORE_REPLIES_PER_TURN = 3
 
@@ -1173,9 +1173,11 @@ class PortraitService:
         return result
 
     def _build_participant_score(
-        self, ctx: dict[str, Any], person_ids: list[str]
+        self, ctx: dict[str, Any], person_ids: list[str], page: int = 0
     ) -> dict[str, Any]:
-        """The participant's latest turns, their reply links and the messages around them.
+        """A page of the participant's turns, their reply links and the messages around them.
+
+        Page 0 is the latest turns.
 
         Statuses come from the whole snapshot, so a turn is never drawn as unanswered only
         because its reply was not loaded.
@@ -1187,7 +1189,9 @@ class PortraitService:
             mid: _score_status(outcomes.get(mid, ("negative", None))) for mid in person_ids
         }
 
-        own = person_ids[-SCORE_OWN_LIMIT:]
+        offset = page * SCORE_OWN_LIMIT
+        end = max(len(person_ids) - offset, 0)
+        own = person_ids[max(end - SCORE_OWN_LIMIT, 0) : end]
         own_set = set(own)
         position = {mid: index for index, mid in enumerate(ordered_ids)}
         links: list[tuple[str, str]] = []  # (reply, the message it answers)
@@ -1207,7 +1211,7 @@ class PortraitService:
         for mid in own:
             index = position[mid]
             included.update(ordered_ids[max(index - 1, 0) : index + 2])
-        # Older turns of the participant would slip in as neighbours and break "the latest N".
+        # The participant's turns from other pages would slip in as neighbours.
         included -= set(person_ids) - own_set
         links = [link for link in links if included.issuperset(link)]
         shown = sorted(included, key=position.__getitem__)
@@ -1237,6 +1241,7 @@ class PortraitService:
         counts = Counter(statuses.values())
         return {
             "own_total": len(person_ids),
+            "own_offset": offset,
             "own_shown": sum(1 for message in messages if message["own"]),
             "own_answered": counts["answered"],
             "own_unanswered": counts["unanswered"],
@@ -2503,6 +2508,34 @@ class PortraitService:
             include_linked_accounts=include_linked_accounts,
         )
         return payload
+
+    def get_participant_score(
+        self,
+        corpus_id: str,
+        participant_id: str,
+        *,
+        snapshot_id: str | None = None,
+        page: int = 0,
+        censor_window_hours: float = 24.0,
+        include_linked_accounts: bool = False,
+    ) -> dict[str, Any]:
+        """One page of the score; the portrait itself already carries page 0."""
+        censor_hours = _validate_censor_window(censor_window_hours)
+        snapshot = self._resolve_snapshot(corpus_id, snapshot_id)
+        verified_id = self._require_participant_exists(corpus_id, participant_id)
+        ctx = self._load_snapshot_context(
+            corpus_id, snapshot, censor_window_hours=censor_hours, include_discourse=False
+        )
+        accounts = {verified_id}
+        if include_linked_accounts:
+            accounts = self._linked_clusters(corpus_id).get(verified_id, accounts)
+        msg_map = ctx["msg_map"]
+        person_ids = [
+            mid
+            for mid in ctx["ordered_ids"]
+            if (part := msg_map[mid][2]) is not None and part.id in accounts
+        ]
+        return self._build_participant_score(ctx, person_ids, page)
 
     def get_participant_portrait_cache_spec(
         self,

@@ -109,6 +109,9 @@ def test_an_excluded_person_leaves_every_portrait_of_every_archive(
                 assert f'"{NAMES["user2"]}"' not in text, name
         base = f"/api/corpora/{corpus.id}/participants"
         assert client.get(f"{base}/{boris[corpus.id]}/portrait").status_code == 404
+        assert client.get(f"{base}/{boris[corpus.id]}/score").status_code == 404
+        score = client.get(f"{base}/{anna[corpus.id]}/score").json()
+        assert score == after["person"]["score"]
         partner = {"dimension": "partner", "slice_a": boris[corpus.id]}
         assert client.get(f"{base}/{anna[corpus.id]}/compare", params=partner).status_code == 404
         # His messages stay as messages of an unnamed person.

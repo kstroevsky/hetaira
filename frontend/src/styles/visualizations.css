@@ -1546,6 +1546,18 @@
 }
 
 .hx-legend-key,
+/* One row on every screen, unlike the list pagers that share its buttons. */
+.hx-score-fig .hx-score-pager {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 8px 12px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
 .hx-ribbon-key {
   display: flex;
   flex-wrap: wrap;

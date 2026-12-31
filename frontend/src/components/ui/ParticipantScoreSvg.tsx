@@ -23,6 +23,15 @@ export type ParticipantScoreSvgProps = {
   score: ParticipantScore
   topPartners: PartnerEntry[]
   onOpenMessage?: (message: ParticipantScoreMessage) => void
+  /** Steps through older turns; without it only the given page is shown. */
+  pager?: {
+    atLatest: boolean
+    loading: boolean
+    error: boolean
+    onOlder: () => void
+    onNewer: () => void
+    onRetry: () => void
+  }
 }
 
 const UNKNOWN_LANE = '__unresolved__'
@@ -39,6 +48,7 @@ export function ParticipantScoreSvg({
   score,
   topPartners,
   onOpenMessage,
+  pager,
 }: ParticipantScoreSvgProps) {
   const model = useMemo(() => {
     const messages = score.messages
@@ -151,6 +161,16 @@ export function ParticipantScoreSvg({
 
   if (!model) return null
 
+  const last = score.own_total - score.own_offset
+  const first = last - score.own_shown + 1
+  const partial = score.own_shown < score.own_total
+  const shownTurns = `${intRu(score.own_shown)} ${pluralRu(score.own_shown, 'реплика', 'реплики', 'реплик')}`
+  const note = !partial
+    ? ''
+    : score.own_offset === 0
+      ? ` Показаны последние ${shownTurns} из ${intRu(score.own_total)} и сообщения рядом с ними.`
+      : ' Показаны более ранние реплики и сообщения рядом с ними.'
+
   const statusLabelOf = (node: ParticipantScoreMessage): string => {
     if (node.own) {
       if (node.status === 'unanswered') return 'Осталась без ответа'
@@ -172,11 +192,43 @@ export function ParticipantScoreSvg({
         <p className="hx-fig-sub">
           Верхняя дорожка — {participantName}, ниже собеседники, от частых к редким. Линия — явный
           ответ.
-          {score.own_shown < score.own_total
-            ? ` Показаны последние ${intRu(score.own_shown)} ${pluralRu(score.own_shown, 'реплика', 'реплики', 'реплик')} из ${intRu(score.own_total)} и сообщения рядом с ними.`
-            : ''}
+          {note}
         </p>
       </header>
+
+      {pager && partial ? (
+        <nav className="collection-pagination hx-score-pager" aria-label="Страницы: реплики участника">
+          <button
+            type="button"
+            className="vw-btn sm"
+            disabled={pager.loading || first <= 1}
+            onClick={pager.onOlder}
+          >
+            Раньше
+          </button>
+          <span aria-live="polite">
+            {pager.loading
+              ? 'Загружается…'
+              : `${intRu(first)}–${intRu(last)} из ${intRu(score.own_total)}`}
+          </span>
+          <button
+            type="button"
+            className="vw-btn sm"
+            disabled={pager.loading || pager.atLatest}
+            onClick={pager.onNewer}
+          >
+            Позже
+          </button>
+          {pager.error ? (
+            <span role="alert">
+              Не удалось загрузить.{' '}
+              <button type="button" className="vw-btn sm" onClick={pager.onRetry}>
+                Повторить
+              </button>
+            </span>
+          ) : null}
+        </nav>
+      ) : null}
 
       <ScrollArea className="hx-svg-scroll" label="Партитура ответов">
         <svg

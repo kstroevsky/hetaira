@@ -137,6 +137,7 @@ function makeParticipantPortrait(): ParticipantPortraitResponse {
     },
     score: {
       own_total: 0,
+      own_offset: 0,
       own_shown: 0,
       own_answered: 0,
       own_unanswered: 0,

@@ -2848,3 +2848,13 @@ def test_participant_score_reads_the_whole_snapshot(tmp_path: Path) -> None:
     for reply in score["replies"]:
         assert by_id[reply["source_id"]]["sender_name"] == "Борис"
         assert by_id[reply["target_id"]]["own"]
+
+    url = f"/api/corpora/{corpus.id}/participants/{anna}/score"
+    older = client.get(url, params={"page": 1}).json()
+    assert (older["own_total"], older["own_offset"], older["own_shown"]) == (31, 16, 15)
+    assert [m["excerpt"] for m in older["messages"] if m["own"]] == [
+        f"Реплика Анны {day}" for day in range(15)
+    ]
+    assert client.get(url).json() == score
+    assert client.get(url, params={"page": 2}).json()["messages"] == []
+    assert client.get(url, params={"page": -1}).status_code == 422

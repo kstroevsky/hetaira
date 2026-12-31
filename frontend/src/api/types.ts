@@ -3892,6 +3892,8 @@ export type ParticipantScoreMessage = {
 /** The latest turns of a participant with their context; the totals cover the whole snapshot. */
 export type ParticipantScore = {
   own_total: number
+  /** How many of the latest turns come after the ones sent here. */
+  own_offset: number
   own_shown: number
   own_answered: number
   own_unanswered: number

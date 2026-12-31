@@ -26,10 +26,10 @@ import { CollapsibleFold } from './ui/EpistemicMarks'
 import { countRu, intRu, shareRu } from './ui/formatRu'
 import {
   MeanTickComparison,
-  ParticipantScoreSvg,
   PartnerReplyWings,
 } from './ui/ParticipantScoreSvg'
 import { Skel, SkeletonBox, SkeletonDetail } from './ui/Skeleton'
+import { ParticipantScorePaged } from './ParticipantScorePaged'
 
 type ParticipantPortraitPanelProps = {
   corpusId: string
@@ -578,10 +578,14 @@ export function ParticipantPortraitPanel({
         </section>
       ) : null}
 
-      <ParticipantScoreSvg
+      <ParticipantScorePaged
+        key={`${scopeKey}:${data.snapshot_id}:${includeLinkedAccounts}`}
+        corpusId={corpusId}
+        snapshotId={data.snapshot_id}
+        includeLinkedAccounts={includeLinkedAccounts}
         participantId={participantId}
         participantName={name}
-        score={data.score}
+        latest={data.score}
         topPartners={data.top_partners}
         onOpenMessage={(message) =>
           onOpenSourceAnchor({

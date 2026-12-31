@@ -20,6 +20,7 @@ function message(id: number, own: boolean): ParticipantScoreMessage {
 
 const score: ParticipantScore = {
   own_total: 372,
+  own_offset: 0,
   own_shown: 2,
   own_answered: 300,
   own_unanswered: 72,
