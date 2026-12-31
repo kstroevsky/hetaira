@@ -7,11 +7,24 @@ import json
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from ..models import new_id, now_utc
-from ..models_profiles import ExperimentalLabRun, ExperimentalLabSettings
+from ..models_profiles import (
+    ExperimentalLabRun,
+    ExperimentalLabSettings,
+    LabArchetype,
+    LabArchetypeWeight,
+    LabBtScore,
+    LabClinicalWindow,
+    LabCognitiveIndicator,
+    LabCsdWindow,
+    LabMessageFact,
+    LabRankEstimate,
+    LabSensitivityRow,
+    SignedTriadDiagnostic,
+)
 from .e1_clinical import compute_clinical_windows, read_clinical_windows
 from .e2_cognitive import compute_cognitive_indicators, read_cognitive_indicators
 from .e3_sensitivity import compute_sensitivity_rows, read_sensitivity_rows
@@ -106,6 +119,8 @@ def update_lab_settings(
             if consent_text_version is not None
             else row.consent_text_version
         )
+        if version is not None:
+            version = str(version).strip()
         stamp = (
             _parse_consented_at(consented_at) if consented_at is not None else row.consented_at
         )
@@ -139,7 +154,10 @@ def update_lab_settings(
                 raise LabConsentError(f"{flag}_must_be_bool")
             setattr(row, flag, value)
     if consent_text_version is not None and not incoming_enabled:
-        row.consent_text_version = str(consent_text_version)[:40]
+        stripped = str(consent_text_version).strip()
+        if not stripped:
+            raise LabConsentError("consent_text_version_blank")
+        row.consent_text_version = stripped[:40]
     if consented_at is not None and not incoming_enabled:
         row.consented_at = _parse_consented_at(consented_at)
     row.updated_at = now
@@ -259,9 +277,71 @@ def get_latest_run(session: Session, corpus_id: str, snapshot_id: str) -> dict[s
     )
 
 
-def _require_latest_completed(
-    session: Session, corpus_id: str, snapshot_id: str
+def _latest_run_with_rows(
+    session: Session, corpus_id: str, snapshot_id: str, model: Any
 ) -> ExperimentalLabRun:
+    run_ids = list(
+        session.execute(
+            select(model.run_id)
+            .where(model.corpus_id == corpus_id, model.snapshot_id == snapshot_id)
+            .distinct()
+        ).scalars()
+    )
+    if not run_ids:
+        raise LabNotFoundError("run_not_found")
+    run = session.scalar(
+        select(ExperimentalLabRun)
+        .where(
+            ExperimentalLabRun.corpus_id == corpus_id,
+            ExperimentalLabRun.snapshot_id == snapshot_id,
+            ExperimentalLabRun.id.in_(run_ids),
+            ExperimentalLabRun.status == "completed",
+        )
+        .order_by(ExperimentalLabRun.started_at.desc(), ExperimentalLabRun.id.desc())
+    )
+    if run is None:
+        raise LabNotFoundError("run_not_found")
+    return run
+
+
+def _latest_completed_for_submodule(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    flag: str,
+    model: Any,
+) -> ExperimentalLabRun:
+    runs = list(
+        session.scalars(
+            select(ExperimentalLabRun)
+            .where(
+                ExperimentalLabRun.corpus_id == corpus_id,
+                ExperimentalLabRun.snapshot_id == snapshot_id,
+                ExperimentalLabRun.status == "completed",
+            )
+            .order_by(ExperimentalLabRun.started_at.desc(), ExperimentalLabRun.id.desc())
+        )
+    )
+    for run in runs:
+        submodules = run.submodules or []
+        if flag in submodules:
+            return run
+    return _latest_run_with_rows(session, corpus_id, snapshot_id, model)
+
+
+def _require_latest_completed(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    model: Any | None = None,
+    flag: str | None = None,
+) -> ExperimentalLabRun:
+    if model is not None and flag is not None:
+        return _latest_completed_for_submodule(
+            session, corpus_id, snapshot_id, flag, model
+        )
+    if model is not None:
+        return _latest_run_with_rows(session, corpus_id, snapshot_id, model)
     run = _latest_run(session, corpus_id, snapshot_id)
     if run is None or run.status != "completed":
         raise LabNotFoundError("run_not_found")
@@ -276,7 +356,9 @@ def get_clinical(
     require_submodule(session, corpus_id, "clinical_signals")
     require_snapshot(session, corpus_id, snapshot_id)
     require_person_readable(session, corpus_id, participant_id, snapshot_id)
-    run = _require_latest_completed(session, corpus_id, snapshot_id)
+    run = _require_latest_completed(
+        session, corpus_id, snapshot_id, LabClinicalWindow, "clinical_signals"
+    )
     items = read_clinical_windows(session, corpus_id, snapshot_id, run.id, participant_id)
     return sanitize_lab_payload({"run_id": run.id, "items": items})
 
@@ -287,7 +369,9 @@ def get_cognitive(
     require_submodule(session, corpus_id, "cognitive_complexity")
     require_snapshot(session, corpus_id, snapshot_id)
     require_person_readable(session, corpus_id, participant_id, snapshot_id)
-    run = _require_latest_completed(session, corpus_id, snapshot_id)
+    run = _require_latest_completed(
+        session, corpus_id, snapshot_id, LabCognitiveIndicator, "cognitive_complexity"
+    )
     items = read_cognitive_indicators(session, corpus_id, snapshot_id, run.id, participant_id)
     return sanitize_lab_payload({"run_id": run.id, "items": items})
 
@@ -298,7 +382,9 @@ def get_sensitivities(
     require_submodule(session, corpus_id, "sensitivity_triggers")
     require_snapshot(session, corpus_id, snapshot_id)
     require_person_readable(session, corpus_id, participant_id, snapshot_id)
-    run = _require_latest_completed(session, corpus_id, snapshot_id)
+    run = _require_latest_completed(
+        session, corpus_id, snapshot_id, LabSensitivityRow, "sensitivity_triggers"
+    )
     items = read_sensitivity_rows(session, corpus_id, snapshot_id, run.id, participant_id)
     return sanitize_lab_payload({"run_id": run.id, "items": items})
 
@@ -310,9 +396,44 @@ def get_rankings(
     require_snapshot(session, corpus_id, snapshot_id)
     if archetype_key not in ARCHETYPE_KEYS:
         raise LabNotFoundError("archetype_not_found")
-    run = _require_latest_completed(session, corpus_id, snapshot_id)
+    run = _require_latest_completed(
+        session, corpus_id, snapshot_id, LabRankEstimate, "comparative_rankings"
+    )
     items = read_rank_board(session, corpus_id, snapshot_id, run.id, archetype_key)
     return sanitize_lab_payload({"run_id": run.id, "archetype_key": archetype_key, "items": items})
+
+
+def delete_lab_derived(
+    session: Session, corpus_id: str, snapshot_id: str
+) -> dict[str, Any]:
+    require_lab_enabled(session, corpus_id)
+    require_snapshot(session, corpus_id, snapshot_id)
+    deleted = 0
+    for model in (
+        LabArchetypeWeight,
+        LabArchetype,
+        LabBtScore,
+        LabCsdWindow,
+        SignedTriadDiagnostic,
+        LabRankEstimate,
+        LabSensitivityRow,
+        LabCognitiveIndicator,
+        LabClinicalWindow,
+        LabMessageFact,
+        ExperimentalLabRun,
+    ):
+        result = session.execute(
+            delete(model).where(model.corpus_id == corpus_id, model.snapshot_id == snapshot_id)
+        )
+        deleted += int(result.rowcount or 0)
+    session.flush()
+    return sanitize_lab_payload(
+        {
+            "corpus_id": corpus_id,
+            "snapshot_id": snapshot_id,
+            "deleted": deleted,
+        }
+    )
 
 
 def assert_unresolved_excluded(session: Session, corpus_id: str, sender_id: str | None) -> None:
@@ -340,5 +461,6 @@ __all__ = [
     "get_sensitivities",
     "profile_is_off",
     "run_experimental_lab",
+    "delete_lab_derived",
     "update_lab_settings",
 ]
