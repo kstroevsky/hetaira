@@ -202,6 +202,10 @@ def test_submodule_gating_and_disable_blocks_reads(db_session: Session, tmp_path
         get_clinical(db_session, corpus.id, snapshot_id, person.id)
     with pytest.raises(LabDisabledError):
         run_experimental_lab(db_session, corpus.id, snapshot_id)
+    disabled = get_lab_settings(db_session, corpus.id)
+    assert disabled["consented_at"] is None
+    with pytest.raises(LabConsentError):
+        update_lab_settings(db_session, corpus.id, lab_enabled=True)
 
 
 def test_hard_ban_on_diagnosis_iq_and_suicide_risk() -> None:
@@ -217,6 +221,36 @@ def test_hard_ban_on_diagnosis_iq_and_suicide_risk() -> None:
         {"caveat": "наблюдаемый языковой сдвиг, не диагноз", "value": 0.2}
     )
     assert clean["value"] == 0.2
+    disclaimer = sanitize_lab_payload(
+        {
+            "caveat": (
+                "Измеряется наблюдаемая текстовая и аргументативная сложность "
+                "в этом чате, не клинический IQ и не g-фактор."
+            )
+        }
+    )
+    assert "IQ" in disclaimer["caveat"]
+    allowed_iq = sanitize_lab_payload({"note": "не клинический IQ"})
+    assert allowed_iq["note"] == "не клинический IQ"
+    for payload in (
+        {"note": "депресс ия"},
+        {"note": "dепрессия"},
+        {"note": "dерressия"},
+        {"note": "the IQ высокий"},
+        {"note": "she said IQ высокий"},
+        {"note": "he IQ высокий"},
+        {"note": "the IQ"},
+        {"note": "де́пре́ссия"},
+        {"note": "тревожный сдвиг"},
+        {"note": "выгорание в тексте"},
+        {"note": "биполярное описание"},
+        {"note": "шизофрения"},
+        {"kind": "iq", "score": 120},
+        {"ADHD": True},
+        {"iq": 1},
+    ):
+        with pytest.raises(LabBannedOutputError):
+            sanitize_lab_payload(payload)
 
 
 def test_profile_off_and_unresolved_sender_exclusion(

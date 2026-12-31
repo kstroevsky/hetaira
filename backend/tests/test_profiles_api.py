@@ -18,15 +18,24 @@ from prometheus_observatory.database import get_session
 from prometheus_observatory.importers.service import ImportService
 from prometheus_observatory.models import (
     Corpus,
+    ExcludedPerson,
     MultiplexPairEdge,
     MultiplexRoleSignature,
     Participant,
+    ParticipantAccountLink,
+    ParticipantIdentity,
     PersonProfileRun,
+    PersonProfileSettings,
     PortraitTrial,
+    ProfileNilCluster,
     new_id,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.person_profiles.fact_extract import DOMAINS
+from prometheus_observatory.person_profiles.stories import (
+    _canonical_map,
+    _expand_hidden_partners,
+)
 
 BASE = datetime(2024, 3, 1, 12, 0, tzinfo=UTC)
 
@@ -149,7 +158,7 @@ def test_profile_run_read_settings_and_corrections(
     for banned in ("person_share", "chat_share", "tone_share", "owner_reads"):
         assert banned not in dumped
     live = client.put(
-        f"/api/participants/{person.id}/profile-settings",
+        f"/api/corpora/{corpus.id}/participants/{person.id}/profile-settings",
         json={"profile_off": False, "local_portrait_llm": False},
     )
     assert live.status_code == 200
@@ -512,7 +521,7 @@ def test_foreign_ids_are_404(db_session: Session, tmp_path: Path) -> None:
         params={"snapshot_id": missing},
     ).status_code == 404
     assert client.put(
-        f"/api/participants/{missing}/profile-settings",
+        f"/api/corpora/{corpus.id}/participants/{missing}/profile-settings",
         json={"profile_off": True},
     ).status_code == 404
 
@@ -538,7 +547,7 @@ def test_sort_and_invalid_inputs_are_422(db_session: Session, tmp_path: Path) ->
     )
     assert invalid.status_code == 422
     empty_settings = client.put(
-        f"/api/participants/{person.id}/profile-settings",
+        f"/api/corpora/{corpus.id}/participants/{person.id}/profile-settings",
         json={},
     )
     assert empty_settings.status_code == 422
@@ -754,3 +763,144 @@ def test_visibility_and_multiplex_foreign_scope_are_404(
         params={"snapshot_id": other_snapshot},
     ).status_code == 404
     _ = snapshot_id
+
+
+def _exclude_person(session: Session, corpus_id: str, participant_id: str) -> None:
+    identity = session.scalar(
+        select(ParticipantIdentity).where(
+            ParticipantIdentity.corpus_id == corpus_id,
+            ParticipantIdentity.participant_id == participant_id,
+        )
+    )
+    assert identity is not None
+    session.add(
+        ExcludedPerson(id=new_id(), external_id=identity.external_id, checked_corpus_ids=[])
+    )
+    session.commit()
+
+
+def test_excluded_people_are_hidden_on_person_surfaces(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, snapshot_id, people = _prepare(db_session, tmp_path)
+    client = _client(db_session)
+    _start_profile(client, corpus.id, snapshot_id)
+    client.post(
+        f"/api/corpora/{corpus.id}/profile-fact-runs",
+        json={"snapshot_id": snapshot_id},
+    )
+    person = people["Борис"]
+    partner = people["Анна"]
+    _exclude_person(db_session, corpus.id, person.id)
+    stories = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/stories",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert stories.status_code == 200
+    assert stories.json()["reason"] == "excluded"
+    portrait = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/narrative-portrait",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert portrait.json()["reason"] == "excluded"
+    facts = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/facts",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert facts.json()["track_a"]["reason"] == "excluded"
+    attrs = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/community-attributes",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert attrs.json()["reason"] == "excluded"
+    visible_stories = client.get(
+        f"/api/corpora/{corpus.id}/participants/{partner.id}/stories",
+        params={"snapshot_id": snapshot_id},
+    )
+    partner_ids = {item["partner_id"] for item in visible_stories.json().get("pairs") or []}
+    assert person.id not in partner_ids
+    queue = client.get(
+        f"/api/corpora/{corpus.id}/profile-facts/review-queue",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert all(item["target_id"] != person.id for item in queue.json()["items"])
+    gone = client.put(
+        f"/api/participants/{person.id}/profile-settings",
+        json={"profile_off": True},
+    )
+    assert gone.status_code == 404
+    coerced = client.put(
+        f"/api/corpora/{corpus.id}/visibility-policy",
+        json={"public_safe_view": 1},
+    )
+    assert coerced.status_code == 422
+
+
+def test_nil_clusters_hide_excluded_and_profile_off_names(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, snapshot_id, people = _prepare(db_session, tmp_path)
+    client = _client(db_session)
+    excluded = people["Борис"]
+    off = people["Анна"]
+    visible = people["Алексей"]
+    _exclude_person(db_session, corpus.id, excluded.id)
+    db_session.add(
+        PersonProfileSettings(
+            corpus_id=corpus.id,
+            participant_id=off.id,
+            profile_off=True,
+            local_portrait_llm=False,
+            updated_at=datetime.now(UTC),
+        )
+    )
+    now = datetime.now(UTC)
+    for label in (excluded.display_name, off.display_name, "Неизвестный ярлык"):
+        db_session.add(
+            ProfileNilCluster(
+                id=new_id(),
+                corpus_id=corpus.id,
+                snapshot_id=snapshot_id,
+                nil_kind="unknown",
+                label_nfc=label,
+                speaker_id=None,
+                evidence_message_ids=[],
+                created_at=now,
+            )
+        )
+    db_session.commit()
+    listed = client.get(
+        f"/api/corpora/{corpus.id}/cpie/nil-clusters",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert listed.status_code == 200, listed.text
+    labels = {item["label_nfc"] for item in listed.json()["items"]}
+    assert excluded.display_name not in labels
+    assert off.display_name not in labels
+    assert "Неизвестный ярлык" in labels
+    _ = visible
+
+
+def test_hidden_story_partners_expand_through_canonical_links(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, _snapshot_id, people = _prepare(db_session, tmp_path)
+    left = people["Анна"]
+    right = people["Борис"]
+    db_session.add(
+        ParticipantAccountLink(
+            id=new_id(),
+            corpus_id=corpus.id,
+            participant_a_id=left.id,
+            participant_b_id=right.id,
+            relation_kind="same_person_confirmed",
+            status="active",
+            reason="invented-link",
+        )
+    )
+    db_session.commit()
+    mapping = _canonical_map(db_session, corpus.id)
+    expanded = _expand_hidden_partners(db_session, corpus.id, mapping, {right.id})
+    assert left.id in expanded
+    assert right.id in expanded
+    assert mapping[right.id] in expanded

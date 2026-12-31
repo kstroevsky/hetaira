@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from chat_rules.questions import URL
 
+from ..excluded_people import excluded_participants
 from ..identity import CONFIRMED_LINKS, active_linked_clusters
 from ..investigations import StratumInput, compute_comparison_result
 from ..models import (
@@ -105,6 +106,22 @@ def _canon(mapping: dict[str, str], participant_id: str | None) -> str | None:
     if participant_id is None:
         return None
     return mapping.get(participant_id, participant_id)
+
+
+def _expand_hidden_partners(
+    session: Session, corpus_id: str, mapping: dict[str, str], hidden: set[str]
+) -> set[str]:
+    clusters = active_linked_clusters(session, corpus_id, kinds=CONFIRMED_LINKS)
+    expanded = set(hidden)
+    for participant_id in hidden:
+        expanded.add(_canon(mapping, participant_id) or participant_id)
+        members = clusters.get(participant_id)
+        if not members:
+            continue
+        expanded.update(members)
+        for member in members:
+            expanded.add(_canon(mapping, member) or member)
+    return expanded
 
 
 def _suppressed_payload(participant_id: str, reason: str) -> dict[str, Any]:
@@ -380,11 +397,34 @@ def compute_f5_profile(
     _require_scope(session, corpus_id, snapshot_id, participant_id)
     if _profile_off(session, corpus_id, participant_id):
         return _suppressed_payload(participant_id, "profile_off")
+    if participant_id in excluded_participants(session, corpus_id):
+        return _suppressed_payload(participant_id, "excluded")
     if _reserved(session, corpus_id, snapshot_id, participant_id):
         return _suppressed_payload(participant_id, "reserved")
 
     mapping = _canonical_map(session, corpus_id)
     canonical = _canon(mapping, participant_id) or participant_id
+    hidden_partners = set(excluded_participants(session, corpus_id))
+    hidden_partners.update(
+        session.scalars(
+            select(PersonProfileSettings.participant_id).where(
+                PersonProfileSettings.corpus_id == corpus_id,
+                PersonProfileSettings.profile_off.is_(True),
+            )
+        )
+    )
+    hidden_partners.update(
+        session.scalars(
+            select(PortraitTrial.participant_id).where(
+                PortraitTrial.corpus_id == corpus_id,
+                PortraitTrial.snapshot_id == snapshot_id,
+                PortraitTrial.state == "reserved",
+            )
+        )
+    )
+    hidden_partners = _expand_hidden_partners(
+        session, corpus_id, mapping, hidden_partners
+    )
     joined = _load_joined(session, corpus_id, snapshot_id)
     rows = [row for _fact, row in joined]
     targets = _reply_targets(session, corpus_id, snapshot_id, rows)
@@ -407,7 +447,7 @@ def compute_f5_profile(
     usual_median = sorted(usual_words)[len(usual_words) // 2] if usual_words else 0
     for fact, row in own_rows:
         partner = _canon(mapping, targets.get(row.message_id))
-        if partner is None or partner == canonical:
+        if partner is None or partner == canonical or partner in hidden_partners:
             continue
         pair_days[partner].add(fact.day)
         pair_words[partner].append(fact.own_words)

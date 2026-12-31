@@ -41,7 +41,7 @@ NEW_ROUTER_PATHS = (
     "/api/corpora/{corpus_id}/profile-runs",
     "/api/corpora/{corpus_id}/multiplex/runs",
     "/api/corpora/{corpus_id}/multiplex/edges",
-    "/api/participants/{participant_id}/profile-settings",
+    "/api/corpora/{corpus_id}/participants/{participant_id}/profile-settings",
     "/api/corpora/{corpus_id}/psych/settings",
     "/api/corpora/{corpus_id}/psych-runs",
     "/api/corpora/{corpus_id}/experimental-lab/settings",
@@ -238,7 +238,7 @@ def test_live_app_smoke_across_four_mounted_routers(
     edges = client.get(f"/api/corpora/{corpus.id}/multiplex/edges", params=params)
     assert edges.status_code == 200, edges.text
     settings = client.put(
-        f"/api/participants/{person.id}/profile-settings",
+        f"/api/corpora/{corpus.id}/participants/{person.id}/profile-settings",
         json={"profile_off": False, "local_portrait_llm": False},
     )
     assert settings.status_code == 200, settings.text

@@ -23,7 +23,14 @@ from sqlalchemy.orm import Session
 
 from ..excluded_people import excluded_participants
 from ..identity import active_linked_clusters
-from ..models import Conversation, Message, Participant, SnapshotMessageRevision
+from ..models import (
+    Conversation,
+    Message,
+    Participant,
+    PersonProfileSettings,
+    PortraitTrial,
+    SnapshotMessageRevision,
+)
 from .calendar_dates import parse_calendar_expression
 from .session_state import ObservatorySessionState
 
@@ -367,7 +374,23 @@ def resolve_participant_fuzzy(
             steering_message="Не указано имя или алиас участника (например, @P1 или имя из чата).",
         )
 
-    hidden = excluded_participants(session, corpus_id)
+    hidden = set(excluded_participants(session, corpus_id))
+    hidden.update(
+        session.scalars(
+            select(PersonProfileSettings.participant_id).where(
+                PersonProfileSettings.corpus_id == corpus_id,
+                PersonProfileSettings.profile_off.is_(True),
+            )
+        )
+    )
+    hidden.update(
+        session.scalars(
+            select(PortraitTrial.participant_id).where(
+                PortraitTrial.corpus_id == corpus_id,
+                PortraitTrial.state == "reserved",
+            )
+        )
+    )
     if session_state is not None:
         bound = session_state.get_participant(query)
         if bound is not None and bound.participant_id not in hidden:

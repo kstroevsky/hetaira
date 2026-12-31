@@ -40,7 +40,9 @@ from prometheus_observatory.models import (
     PersonFinding,
     PortraitTrial,
     SnapshotMessageRevision,
+    new_id,
 )
+from prometheus_observatory.models_profiles import LabSensitivityRow, ProfileNilCluster
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.person_profiles.person_resolver import run_person_resolve
 from prometheus_observatory.person_profiles.service import run_profile_f1
@@ -154,6 +156,7 @@ PERSON_ID_COLUMNS = (
     "participant_a_id",
     "participant_b_id",
     "decided_target_id",
+    "condition_key",
 )
 
 CENSUS_KEEP_ON_PURGE = frozenset(
@@ -647,6 +650,33 @@ def test_v_del_w6_purge_person_and_delete_corpus(
     )
     assert int(survivor_measures_before or 0) > 0
     purged_ids = (target.id, speaker_only.id)
+    partner_row_id = new_id()
+    db_session.add(
+        LabSensitivityRow(
+            id=partner_row_id,
+            corpus_id=corpus_id,
+            run_id=new_id(),
+            snapshot_id=snapshot_id,
+            participant_id=survivor.id,
+            condition_kind="interlocutor",
+            condition_key=target.id,
+            shift_key="reply_rate",
+            state="shown",
+        )
+    )
+    db_session.add(
+        ProfileNilCluster(
+            id=new_id(),
+            corpus_id=corpus_id,
+            snapshot_id=snapshot_id,
+            nil_kind="unknown",
+            label_nfc=target.display_name,
+            speaker_id=None,
+            evidence_message_ids=[],
+            created_at=datetime.now(UTC),
+        )
+    )
+    db_session.commit()
     external_ids: list[str] = []
     for participant_id in purged_ids:
         identity = db_session.execute(
@@ -677,6 +707,18 @@ def test_v_del_w6_purge_person_and_delete_corpus(
                 leftovers.append(table.name)
                 break
     assert leftovers == [], leftovers
+    leftover_partner = db_session.get(LabSensitivityRow, partner_row_id)
+    assert leftover_partner is None
+    leftover_nil = list(
+        db_session.scalars(
+            select(ProfileNilCluster).where(
+                ProfileNilCluster.corpus_id == corpus_id,
+                ProfileNilCluster.speaker_id.is_(None),
+                ProfileNilCluster.label_nfc == target.display_name,
+            )
+        )
+    )
+    assert leftover_nil == []
     alias_rows = db_session.execute(
         text(
             "SELECT speaker_ids, proposed_participant_id FROM profile_alias_discoveries "
@@ -1030,6 +1072,9 @@ def test_v_el_5_lab_gate_and_derived_wipe(db_session: Session, tmp_path: Path) -
             response = client.delete(path, params={"snapshot_id": snapshot_id})
         else:
             response = client.post(path, json={"snapshot_id": snapshot_id})
+        if method == "DELETE" and suffix == "/derived":
+            assert response.status_code == 200, suffix
+            continue
         assert response.status_code == 404, suffix
     partial = _lab_enable_body()
     partial["consent_box_isolated_from_portraits"] = False

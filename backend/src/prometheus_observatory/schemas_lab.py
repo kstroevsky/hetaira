@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 
 class LabSettingsUpdate(BaseModel):
@@ -13,12 +13,12 @@ class LabSettingsUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    lab_enabled: bool | None = None
-    consent_box_signals_not_diagnoses: bool | None = None
-    consent_box_competing_explanations: bool | None = None
-    consent_box_default_off_and_erasable: bool | None = None
-    consent_box_isolated_from_portraits: bool | None = None
-    consent_boxes: list[bool] | None = Field(default=None, min_length=4, max_length=4)
+    lab_enabled: StrictBool | None = None
+    consent_box_signals_not_diagnoses: StrictBool | None = None
+    consent_box_competing_explanations: StrictBool | None = None
+    consent_box_default_off_and_erasable: StrictBool | None = None
+    consent_box_isolated_from_portraits: StrictBool | None = None
+    consent_boxes: list[StrictBool] | None = Field(default=None, min_length=4, max_length=4)
     consent_text_version: str | None = Field(default=None, max_length=40)
     consented_at: datetime | str | None = None
 
@@ -31,14 +31,14 @@ class LabSettingsUpdate(BaseModel):
         if not stripped:
             raise ValueError("consent_text_version_blank")
         return stripped
-    clinical_signals: bool | None = None
-    cognitive_complexity: bool | None = None
-    sensitivity_triggers: bool | None = None
-    comparative_rankings: bool | None = None
-    csd_patterns: bool | None = None
-    bradley_terry: bool | None = None
-    cutler_breiman: bool | None = None
-    signed_balance: bool | None = None
+    clinical_signals: StrictBool | None = None
+    cognitive_complexity: StrictBool | None = None
+    sensitivity_triggers: StrictBool | None = None
+    comparative_rankings: StrictBool | None = None
+    csd_patterns: StrictBool | None = None
+    bradley_terry: StrictBool | None = None
+    cutler_breiman: StrictBool | None = None
+    signed_balance: StrictBool | None = None
 
     def resolved_consent_boxes(self) -> list[bool] | None:
         named = (

@@ -6,11 +6,13 @@ module never writes tone tables and never ranks people on default reads.
 
 from __future__ import annotations
 
+import unicodedata
 from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .culture.service import (
@@ -21,6 +23,7 @@ from .culture.service import (
     run_culture_memory,
 )
 from .database import get_session
+from .excluded_people import excluded_participants
 from .models import (
     Corpus,
     CorpusSnapshot,
@@ -28,6 +31,7 @@ from .models import (
     MultiplexPairEdge,
     MultiplexRoleSignature,
     Participant,
+    ParticipantIdentity,
     PersonFinding,
     PersonProfileRun,
     PersonProfileSettings,
@@ -80,6 +84,7 @@ from .person_profiles.visibility import (
     domain_visible,
     filter_claims_for_read,
     get_visibility_policy,
+    hidden_person_ids,
     update_visibility_policy,
 )
 from .person_profiles.voice import KIND_OWN_WORD, KIND_P9, compute_voice_findings, persist_findings
@@ -155,6 +160,8 @@ def _map_error(error: Exception) -> None:
         raise error
     if isinstance(error, ProfileConflictError):
         raise HTTPException(409, error.message) from error
+    if isinstance(error, IntegrityError):
+        raise HTTPException(409, "integrity_conflict") from error
     if isinstance(error, CpieConflictError):
         code = str(error)
         status = 409 if code in _CPIE_CONFLICT else 422
@@ -165,7 +172,7 @@ def _map_error(error: Exception) -> None:
         raise HTTPException(404, str(error)) from error
     if isinstance(error, _UNPROCESSABLE):
         raise HTTPException(422, str(error)) from error
-    raise HTTPException(422, "invalid_request") from error
+    raise error
 
 
 def _require_corpus(session: Session, corpus_id: str) -> Corpus:
@@ -187,13 +194,6 @@ def _require_participant(session: Session, corpus_id: str, participant_id: str) 
     _require_corpus(session, corpus_id)
     participant = session.get(Participant, participant_id)
     if participant is None or participant.corpus_id != corpus_id:
-        raise HTTPException(404, "participant_not_found")
-    return participant
-
-
-def _participant_corpus(session: Session, participant_id: str) -> Participant:
-    participant = session.get(Participant, participant_id)
-    if participant is None:
         raise HTTPException(404, "participant_not_found")
     return participant
 
@@ -256,6 +256,13 @@ def _suppressed_person(
             "reason": "profile_off",
             "items": [],
         }
+    if participant_id in excluded_participants(session, corpus_id):
+        return {
+            "participant_id": participant_id,
+            "profile_off": False,
+            "reason": "excluded",
+            "items": [],
+        }
     if _reserved(session, corpus_id, snapshot_id, participant_id):
         return {
             "participant_id": participant_id,
@@ -267,26 +274,40 @@ def _suppressed_person(
 
 
 def _hidden_person_ids(session: Session, corpus_id: str, snapshot_id: str) -> set[str]:
-    off = {
-        row[0]
-        for row in session.execute(
-            select(PersonProfileSettings.participant_id).where(
-                PersonProfileSettings.corpus_id == corpus_id,
-                PersonProfileSettings.profile_off.is_(True),
-            )
+    return set(hidden_person_ids(session, corpus_id, snapshot_id))
+
+
+def _nfc_fold(text: str) -> str:
+    return unicodedata.normalize("NFC", text or "").casefold()
+
+
+def _hidden_person_labels(
+    session: Session, corpus_id: str, hidden_ids: set[str]
+) -> set[str]:
+    labels: set[str] = set()
+    if not hidden_ids:
+        return labels
+    people = session.execute(
+        select(Participant.display_name, Participant.pseudonym).where(
+            Participant.corpus_id == corpus_id,
+            Participant.id.in_(hidden_ids),
         )
-    }
-    reserved = {
-        row[0]
-        for row in session.execute(
-            select(PortraitTrial.participant_id).where(
-                PortraitTrial.corpus_id == corpus_id,
-                PortraitTrial.snapshot_id == snapshot_id,
-                PortraitTrial.state == "reserved",
-            )
+    )
+    for display_name, pseudonym in people:
+        if display_name:
+            labels.add(_nfc_fold(display_name))
+        if pseudonym:
+            labels.add(_nfc_fold(pseudonym))
+    identities = session.scalars(
+        select(ParticipantIdentity.display_name).where(
+            ParticipantIdentity.corpus_id == corpus_id,
+            ParticipantIdentity.participant_id.in_(hidden_ids),
         )
-    }
-    return off | reserved
+    )
+    for display_name in identities:
+        if display_name:
+            labels.add(_nfc_fold(display_name))
+    return labels
 
 
 def _run_payload(run: PersonProfileRun) -> dict[str, Any]:
@@ -485,6 +506,33 @@ def read_person_profile(
             _require_participant(session, corpus_id, compare_with)
             if compare_with == participant_id:
                 raise HTTPException(422, "compare_with_must_differ")
+        suppressed = _suppressed_person(session, corpus_id, snapshot_id, participant_id)
+        if suppressed is not None:
+            return {
+                "corpus_id": corpus_id,
+                "snapshot_id": snapshot_id,
+                "participant_id": participant_id,
+                "profile_off": suppressed.get("profile_off", False),
+                "reason": suppressed["reason"],
+                "measures": [],
+                "findings": [],
+            }
+        if compare_with is not None:
+            compare_hidden = _suppressed_person(
+                session, corpus_id, snapshot_id, compare_with
+            )
+            if compare_hidden is not None:
+                payload = get_person_profile(
+                    session,
+                    corpus_id,
+                    snapshot_id,
+                    participant_id,
+                    compare_with=None,
+                )
+                payload["compare_with"] = compare_with
+                payload["compare_reason"] = compare_hidden["reason"]
+                payload["compare_profile_off"] = compare_hidden.get("profile_off", False)
+                return _strip_prof05(payload)
         payload = get_person_profile(
             session,
             corpus_id,
@@ -514,23 +562,6 @@ def _write_profile_settings(
     )
     _commit(session)
     return result
-
-
-@router.put("/participants/{participant_id}/profile-settings")
-def put_profile_settings_live(
-    participant_id: str,
-    payload: ProfileSettingsUpdate,
-    request: Request,
-    session: Session = Depends(get_session),
-) -> dict[str, Any]:
-    _reject_ranking(request)
-    try:
-        participant = _participant_corpus(session, participant_id)
-        return _write_profile_settings(session, participant.corpus_id, participant_id, payload)
-    except Exception as error:
-        session.rollback()
-        _map_error(error)
-        raise
 
 
 @router.put("/corpora/{corpus_id}/participants/{participant_id}/profile-settings")
@@ -840,8 +871,11 @@ def read_fact_review_queue(
                     model.state == "queued",
                 )
             )
+            hidden = _hidden_person_ids(session, corpus_id, snapshot_id)
             for row in rows:
-                if _profile_off(session, corpus_id, row.target_id):
+                if row.target_id in hidden or (
+                    row.speaker_id is not None and row.speaker_id in hidden
+                ):
                     continue
                 items.append(
                     {
@@ -877,6 +911,19 @@ def create_fact_review(
     _reject_ranking(request)
     try:
         _require_snapshot(session, corpus_id, payload.snapshot_id)
+        model = ProfileSelfFactClaim if payload.claim_table == "self" else ProfilePeerFactClaim
+        claim = session.get(model, payload.claim_id)
+        if (
+            claim is None
+            or claim.corpus_id != corpus_id
+            or claim.snapshot_id != payload.snapshot_id
+        ):
+            raise HTTPException(404, "claim_not_found")
+        hidden = _hidden_person_ids(session, corpus_id, payload.snapshot_id)
+        if claim.target_id in hidden or (
+            claim.speaker_id is not None and claim.speaker_id in hidden
+        ):
+            raise HTTPException(409, "claim_suppressed")
         review = record_fact_review(
             session,
             corpus_id,
@@ -977,23 +1024,28 @@ def read_community_attributes(
                 )
             )
         )
-        items = [
-            {
-                "id": row.id,
-                "measure": row.measure,
-                "period": row.period,
-                "value": row.value,
-                "low": row.low,
-                "high": row.high,
-                "cases": row.cases,
-                "days": row.days,
-                "state": row.state,
-                "payload": row.payload,
-                "evidence": row.evidence,
-                "counter": row.counter,
-            }
-            for row in rows
-        ]
+        hidden = _hidden_person_ids(session, corpus_id, snapshot_id)
+        items = []
+        for row in rows:
+            blob = str(row.payload or "")
+            if any(person_id in blob for person_id in hidden):
+                continue
+            items.append(
+                {
+                    "id": row.id,
+                    "measure": row.measure,
+                    "period": row.period,
+                    "value": row.value,
+                    "low": row.low,
+                    "high": row.high,
+                    "cases": row.cases,
+                    "days": row.days,
+                    "state": row.state,
+                    "payload": row.payload,
+                    "evidence": row.evidence,
+                    "counter": row.counter,
+                }
+            )
         return {
             "corpus_id": corpus_id,
             "snapshot_id": snapshot_id,
@@ -1072,6 +1124,7 @@ def list_disambiguation_queue(
     _reject_ranking(request)
     try:
         _require_snapshot(session, corpus_id, snapshot_id)
+        hidden = _hidden_person_ids(session, corpus_id, snapshot_id)
         rows = list(
             session.scalars(
                 select(ProfileDisambiguationQueue)
@@ -1098,6 +1151,8 @@ def list_disambiguation_queue(
                 "decided_target_id": row.decided_target_id,
             }
             for row in rows
+            if (row.speaker_id is None or row.speaker_id not in hidden)
+            and (row.decided_target_id is None or row.decided_target_id not in hidden)
         ]
         return {"corpus_id": corpus_id, "snapshot_id": snapshot_id, "items": items}
     except Exception as error:
@@ -1144,6 +1199,7 @@ def list_alias_discoveries(
     _reject_ranking(request)
     try:
         _require_snapshot(session, corpus_id, snapshot_id)
+        hidden = _hidden_person_ids(session, corpus_id, snapshot_id)
         rows = list(
             session.scalars(
                 select(ProfileAliasDiscovery)
@@ -1154,17 +1210,23 @@ def list_alias_discoveries(
                 .order_by(ProfileAliasDiscovery.surface_nfc, ProfileAliasDiscovery.id)
             )
         )
-        items = [
-            {
-                "id": row.id,
-                "surface_nfc": row.surface_nfc,
-                "proposed_participant_id": row.proposed_participant_id,
-                "miner": row.miner,
-                "day_count": row.day_count,
-                "status": row.status,
-            }
-            for row in rows
-        ]
+        items = []
+        for row in rows:
+            speakers = row.speaker_ids if isinstance(row.speaker_ids, list) else []
+            if row.proposed_participant_id in hidden:
+                continue
+            if any(isinstance(item, str) and item in hidden for item in speakers):
+                continue
+            items.append(
+                {
+                    "id": row.id,
+                    "surface_nfc": row.surface_nfc,
+                    "proposed_participant_id": row.proposed_participant_id,
+                    "miner": row.miner,
+                    "day_count": row.day_count,
+                    "status": row.status,
+                }
+            )
         return {"corpus_id": corpus_id, "snapshot_id": snapshot_id, "items": items}
     except Exception as error:
         _map_error(error)
@@ -1181,6 +1243,7 @@ def list_merge_candidates(
     _reject_ranking(request)
     try:
         _require_snapshot(session, corpus_id, snapshot_id)
+        hidden = _hidden_person_ids(session, corpus_id, snapshot_id)
         rows = list(
             session.scalars(
                 select(IdentityMergeCandidate)
@@ -1200,6 +1263,7 @@ def list_merge_candidates(
                 "status": row.status,
             }
             for row in rows
+            if row.participant_a_id not in hidden and row.participant_b_id not in hidden
         ]
         return {"corpus_id": corpus_id, "snapshot_id": snapshot_id, "items": items}
     except Exception as error:
@@ -1217,6 +1281,8 @@ def list_nil_clusters(
     _reject_ranking(request)
     try:
         _require_snapshot(session, corpus_id, snapshot_id)
+        hidden = _hidden_person_ids(session, corpus_id, snapshot_id)
+        hidden_labels = _hidden_person_labels(session, corpus_id, hidden)
         rows = list(
             session.scalars(
                 select(ProfileNilCluster)
@@ -1235,6 +1301,10 @@ def list_nil_clusters(
                 "speaker_id": row.speaker_id,
             }
             for row in rows
+            if (row.speaker_id is None or row.speaker_id not in hidden)
+            and not (
+                row.speaker_id is None and _nfc_fold(row.label_nfc) in hidden_labels
+            )
         ]
         return {"corpus_id": corpus_id, "snapshot_id": snapshot_id, "items": items}
     except Exception as error:

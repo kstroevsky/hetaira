@@ -16,6 +16,7 @@ import pymorphy3
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..excluded_people import excluded_participants
 from ..models import (
     Conversation,
     Corpus,
@@ -180,6 +181,29 @@ def _reserved(session: Session, corpus_id: str, snapshot_id: str, participant_id
     return row is not None
 
 
+def hidden_person_ids(
+    session: Session, corpus_id: str, snapshot_id: str | None = None
+) -> frozenset[str]:
+    """excluded_participants ∪ profile_off ∪ reserved (snapshot-scoped when given)."""
+    hidden = set(excluded_participants(session, corpus_id))
+    hidden.update(
+        session.scalars(
+            select(PersonProfileSettings.participant_id).where(
+                PersonProfileSettings.corpus_id == corpus_id,
+                PersonProfileSettings.profile_off.is_(True),
+            )
+        )
+    )
+    reserved_query = select(PortraitTrial.participant_id).where(
+        PortraitTrial.corpus_id == corpus_id,
+        PortraitTrial.state == "reserved",
+    )
+    if snapshot_id is not None:
+        reserved_query = reserved_query.where(PortraitTrial.snapshot_id == snapshot_id)
+    hidden.update(session.scalars(reserved_query))
+    return frozenset(hidden)
+
+
 def _lemmas(text: str) -> str:
     normalized = unicodedata.normalize("NFC", text or "")
     lemmas: list[str] = []
@@ -256,6 +280,14 @@ def filter_claims_for_read(
             "reason": "profile_off",
             "items": [],
         }
+    if participant_id in excluded_participants(session, corpus_id):
+        return {
+            "participant_id": participant_id,
+            "provenance": provenance,
+            "profile_off": False,
+            "reason": "excluded",
+            "items": [],
+        }
     if _reserved(session, corpus_id, snapshot_id, participant_id):
         return {
             "participant_id": participant_id,
@@ -321,5 +353,6 @@ __all__ = [
     "domain_visible",
     "filter_claims_for_read",
     "get_visibility_policy",
+    "hidden_person_ids",
     "update_visibility_policy",
 ]

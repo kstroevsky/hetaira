@@ -6,14 +6,16 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from tone_archive import build_tone_archive
 
 from prometheus_observatory.api_tone import router
 from prometheus_observatory.codebooks import register_codebooks
 from prometheus_observatory.database import get_session
-from prometheus_observatory.models import new_id
-from prometheus_observatory.models_profiles import PersonProfileSettings
+from prometheus_observatory.models import ExcludedPerson, ParticipantIdentity, new_id
+from prometheus_observatory.models_profiles import PersonProfileSettings, PortraitTrial
+from prometheus_observatory.models_tone import SnapshotVoiceFact
 from prometheus_observatory.tone.signs import put_gloss
 
 
@@ -760,3 +762,98 @@ def test_play_cues_unknown_or_foreign_message_is_404(db_session: Session) -> Non
         },
     )
     assert mixed.status_code == 404, mixed.text
+
+
+def test_hidden_stance_and_warm_derived_gets_are_read_only(db_session: Session) -> None:
+    archive, client = _ready(db_session)
+    params = {"snapshot_id": archive.snapshot.id}
+    first = client.get(f"/api/corpora/{archive.corpus.id}/tone/voices", params=params)
+    assert first.status_code == 200, first.text
+    count_after = db_session.scalar(
+        select(func.count()).select_from(SnapshotVoiceFact).where(
+            SnapshotVoiceFact.corpus_id == archive.corpus.id,
+            SnapshotVoiceFact.snapshot_id == archive.snapshot.id,
+        )
+    )
+    second = client.get(f"/api/corpora/{archive.corpus.id}/tone/voices", params=params)
+    assert second.status_code == 200, second.text
+    count_warm = db_session.scalar(
+        select(func.count()).select_from(SnapshotVoiceFact).where(
+            SnapshotVoiceFact.corpus_id == archive.corpus.id,
+            SnapshotVoiceFact.snapshot_id == archive.snapshot.id,
+        )
+    )
+    assert int(count_after or 0) == int(count_warm or 0)
+    for path in ("irony-pairs", "chills", "cascades"):
+        cold = client.get(f"/api/corpora/{archive.corpus.id}/tone/{path}", params=params)
+        warm = client.get(f"/api/corpora/{archive.corpus.id}/tone/{path}", params=params)
+        assert cold.status_code == 200, cold.text
+        assert warm.status_code == 200, warm.text
+        assert cold.json()["form"] == warm.json()["form"]
+    src = archive.participants["Аня"]
+    dst = archive.participants["Борис"]
+    db_session.add(
+        PersonProfileSettings(
+            corpus_id=archive.corpus.id,
+            participant_id=src.id,
+            profile_off=True,
+            local_portrait_llm=False,
+            updated_at=datetime.now(UTC),
+        )
+    )
+    db_session.commit()
+    hidden = client.get(
+        f"/api/corpora/{archive.corpus.id}/tone/stance",
+        params={**params, "src": src.id, "dst": dst.id},
+    )
+    assert hidden.status_code == 200, hidden.text
+    assert hidden.json()["state"] == "suppressed"
+    assert hidden.json()["reason"] == "profile_off"
+    reserved_src = archive.participants["Вера"]
+    db_session.add(
+        PortraitTrial(
+            id=new_id(),
+            corpus_id=archive.corpus.id,
+            run_id=new_id(),
+            snapshot_id=archive.snapshot.id,
+            participant_id=reserved_src.id,
+            state="reserved",
+            with_topics=False,
+        )
+    )
+    db_session.commit()
+    reserved = client.get(
+        f"/api/corpora/{archive.corpus.id}/tone/stance",
+        params={
+            **params,
+            "src": reserved_src.id,
+            "dst": dst.id,
+        },
+    )
+    assert reserved.status_code == 200, reserved.text
+    assert reserved.json()["state"] == "suppressed"
+    assert reserved.json()["reason"] == "reserved"
+    db_session.add(
+        ParticipantIdentity(
+            participant_id=dst.id,
+            corpus_id=archive.corpus.id,
+            platform="telegram",
+            source_namespace="invented",
+            external_id="user9002",
+            display_name=dst.display_name,
+        )
+    )
+    db_session.add(
+        ExcludedPerson(id=new_id(), external_id="user9002", checked_corpus_ids=[])
+    )
+    db_session.commit()
+    excluded = client.get(
+        f"/api/corpora/{archive.corpus.id}/tone/stance",
+        params={
+            **params,
+            "src": archive.participants["Вера"].id,
+            "dst": dst.id,
+        },
+    )
+    assert excluded.status_code == 200, excluded.text
+    assert excluded.json()["state"] == "suppressed"

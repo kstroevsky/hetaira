@@ -137,6 +137,7 @@ def update_lab_settings(
         row.lab_enabled = True
     elif lab_enabled is False:
         row.lab_enabled = False
+        row.consented_at = None
 
     flag_updates = {
         "clinical_signals": clinical_signals,
@@ -158,8 +159,10 @@ def update_lab_settings(
         if not stripped:
             raise LabConsentError("consent_text_version_blank")
         row.consent_text_version = stripped[:40]
-    if consented_at is not None and not incoming_enabled:
+    if consented_at is not None and not incoming_enabled and lab_enabled is not False:
         row.consented_at = _parse_consented_at(consented_at)
+    if lab_enabled is False:
+        row.consented_at = None
     row.updated_at = now
     session.flush()
     return sanitize_lab_payload(settings_payload(row))
@@ -406,7 +409,7 @@ def get_rankings(
 def delete_lab_derived(
     session: Session, corpus_id: str, snapshot_id: str
 ) -> dict[str, Any]:
-    require_lab_enabled(session, corpus_id)
+    require_corpus(session, corpus_id)
     require_snapshot(session, corpus_id, snapshot_id)
     deleted = 0
     for model in (

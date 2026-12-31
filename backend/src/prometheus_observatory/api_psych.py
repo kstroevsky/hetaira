@@ -8,10 +8,19 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .database import get_session
-from .models import Corpus, CorpusSnapshot, PersonConsent, PersonProfileRun
+from .excluded_people import excluded_participants
+from .models import (
+    Corpus,
+    CorpusSnapshot,
+    Participant,
+    PersonConsent,
+    PersonProfileRun,
+    PortraitTrial,
+)
 from .person_profiles.psych.frontier_service import (
     FrontierNotFoundError,
     get_coping,
@@ -20,7 +29,6 @@ from .person_profiles.psych.frontier_service import (
     get_ipc_turns,
     get_johari,
     get_narrative,
-    reserved_ids,
     run_psych_frontier,
 )
 from .person_profiles.psych.questionnaires import (
@@ -43,6 +51,7 @@ from .person_profiles.psych.tier2 import TIER2_CAVEAT
 from .person_profiles.service import ProfileNotFoundError, get_profile_settings
 from .schemas_psych import (
     PsychConsentCreate,
+    PsychConsentListRead,
     PsychConsentRead,
     PsychConsentWithdrawRead,
     PsychCopingRead,
@@ -117,10 +126,10 @@ def _http_errors() -> Iterator[None]:
         raise HTTPException(status_code=422, detail=code) from error
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+    except IntegrityError as error:
+        raise HTTPException(status_code=409, detail="integrity_conflict") from error
     except (ValueError, TypeError, KeyError, OverflowError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    except Exception as error:
-        raise HTTPException(status_code=422, detail="unprocessable") from error
 
 
 def _require_corpus(session: Session, corpus_id: str) -> Corpus:
@@ -186,15 +195,52 @@ def _frontier_payload(
     return payload
 
 
+def _require_participant(session: Session, corpus_id: str, participant_id: str) -> Participant:
+    participant = session.get(Participant, participant_id)
+    if participant is None or participant.corpus_id != corpus_id:
+        raise PsychNotFoundError("participant_not_found")
+    return participant
+
+
+def _is_reserved(
+    session: Session,
+    corpus_id: str,
+    participant_id: str,
+    snapshot_id: str | None,
+) -> bool:
+    stmt = select(PortraitTrial.id).where(
+        PortraitTrial.corpus_id == corpus_id,
+        PortraitTrial.participant_id == participant_id,
+        PortraitTrial.state == "reserved",
+    )
+    if snapshot_id is not None:
+        stmt = stmt.where(PortraitTrial.snapshot_id == snapshot_id)
+    return session.execute(stmt).first() is not None
+
+
 def _person_block(
-    session: Session, corpus_id: str, snapshot_id: str, participant_id: str
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str | None,
+    participant_id: str,
 ) -> dict[str, Any] | None:
     settings = get_profile_settings(session, corpus_id, participant_id)
     if settings["profile_off"]:
         return {"reason": "profile_off", "profile_off": True}
-    if participant_id in reserved_ids(session, corpus_id, snapshot_id):
+    if participant_id in excluded_participants(session, corpus_id):
+        return {"reason": "excluded", "state": "excluded"}
+    if _is_reserved(session, corpus_id, participant_id, snapshot_id):
         return {"reason": "reserved", "state": "reserved"}
     return None
+
+
+def _refuse_hidden_write(
+    session: Session, corpus_id: str, participant_id: str, snapshot_id: str | None = None
+) -> None:
+    _require_participant(session, corpus_id, participant_id)
+    blocked = _person_block(session, corpus_id, snapshot_id, participant_id)
+    if blocked is not None:
+        raise HTTPException(status_code=409, detail=blocked["reason"])
 
 
 def _tier1_payload(raw: dict[str, Any]) -> dict[str, Any]:
@@ -292,6 +338,24 @@ def read_psych_tier1(
 ) -> dict[str, Any]:
     with _http_errors():
         _require_corpus(session, corpus_id)
+        blocked = _person_block(session, corpus_id, snapshot_id, participant_id)
+        if blocked is not None:
+            return _tier1_payload(
+                {
+                    "corpus_id": corpus_id,
+                    "snapshot_id": snapshot_id,
+                    "participant_id": participant_id,
+                    **blocked,
+                    "density": [],
+                    "caps": [],
+                    "ipc": None,
+                    "discourse": [],
+                    "discourse_hits": [],
+                    "pairs": [],
+                    "ipc_pairs": [],
+                    "lexicon_manifests": [],
+                }
+            )
         raw = get_psych_profile(session, corpus_id, snapshot_id, participant_id)
         return _tier1_payload(raw)
 
@@ -308,10 +372,24 @@ def read_psych_tier2(
 ) -> dict[str, Any]:
     with _http_errors():
         _require_corpus(session, corpus_id)
-        raw = get_psych_profile(session, corpus_id, snapshot_id, participant_id)
+        blocked_person = _person_block(session, corpus_id, snapshot_id, participant_id)
         settings = get_psych_settings(session, corpus_id)
+        if blocked_person is not None:
+            blocked = blocked_person["reason"]
+            return {
+                "corpus_id": corpus_id,
+                "snapshot_id": snapshot_id,
+                "participant_id": participant_id,
+                "run_id": None,
+                "tier2_on": bool(settings["tier2_on"]),
+                "state": blocked,
+                "reason": blocked,
+                "lenses": [],
+                "caveat": TIER2_CAVEAT,
+            }
+        raw = get_psych_profile(session, corpus_id, snapshot_id, participant_id)
         blocked = raw.get("reason")
-        if blocked in {"profile_off", "reserved"}:
+        if blocked in {"profile_off", "reserved", "excluded"}:
             return {
                 "corpus_id": corpus_id,
                 "snapshot_id": snapshot_id,
@@ -364,6 +442,16 @@ def read_psych_lore(
 ) -> dict[str, Any]:
     with _http_errors():
         _require_corpus(session, corpus_id)
+        blocked_person = _person_block(session, corpus_id, snapshot_id, participant_id)
+        if blocked_person is not None:
+            return {
+                "corpus_id": corpus_id,
+                "snapshot_id": snapshot_id,
+                "participant_id": participant_id,
+                "run_id": None,
+                "reason": blocked_person["reason"],
+                "items": [],
+            }
         raw = get_psych_profile(session, corpus_id, snapshot_id, participant_id)
         blocked = raw.get("reason")
         return {
@@ -372,7 +460,9 @@ def read_psych_lore(
             "participant_id": participant_id,
             "run_id": raw.get("run_id"),
             "reason": blocked,
-            "items": [] if blocked in {"profile_off", "reserved"} else list(raw.get("lore") or []),
+            "items": []
+            if blocked in {"profile_off", "reserved", "excluded"}
+            else list(raw.get("lore") or []),
         }
 
 
@@ -388,6 +478,7 @@ def create_consent(
 ) -> dict[str, Any]:
     with _http_errors():
         _require_corpus(session, corpus_id)
+        _refuse_hidden_write(session, corpus_id, participant_id)
         result = grant_consent(
             session,
             corpus_id,
@@ -398,6 +489,61 @@ def create_consent(
         )
         session.commit()
         return result
+
+
+@router.get(
+    "/corpora/{corpus_id}/participants/{participant_id}/psych/consents",
+    response_model=PsychConsentListRead,
+)
+def list_psych_consents(
+    corpus_id: str,
+    participant_id: str,
+    snapshot_id: str | None = Query(default=None, min_length=1, max_length=36),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    with _http_errors():
+        _require_corpus(session, corpus_id)
+        _require_participant(session, corpus_id, participant_id)
+        if snapshot_id is not None:
+            _require_snapshot(session, corpus_id, snapshot_id)
+        blocked = _person_block(session, corpus_id, snapshot_id, participant_id)
+        if blocked is not None:
+            return {
+                "corpus_id": corpus_id,
+                "participant_id": participant_id,
+                "items": [],
+                "active_consent_id": None,
+                "reason": blocked["reason"],
+            }
+        rows = list(
+            session.scalars(
+                select(PersonConsent)
+                .where(
+                    PersonConsent.corpus_id == corpus_id,
+                    PersonConsent.participant_id == participant_id,
+                )
+                .order_by(PersonConsent.given_at.desc(), PersonConsent.id.desc())
+            )
+        )
+        items = [
+            {
+                "id": row.id,
+                "instrument": row.purpose or "",
+                "granted_at": row.given_at.isoformat() if row.given_at is not None else None,
+                "withdrawn_at": (
+                    row.withdrawn_at.isoformat() if row.withdrawn_at is not None else None
+                ),
+                "active": row.withdrawn_at is None,
+            }
+            for row in rows
+        ]
+        active_consent_id = next((item["id"] for item in items if item["active"]), None)
+        return {
+            "corpus_id": corpus_id,
+            "participant_id": participant_id,
+            "items": items,
+            "active_consent_id": active_consent_id,
+        }
 
 
 @router.post(
@@ -431,6 +577,7 @@ def create_questionnaire(
 ) -> dict[str, Any]:
     with _http_errors():
         _require_corpus(session, corpus_id)
+        _refuse_hidden_write(session, corpus_id, participant_id)
         _require_owned_consent(session, corpus_id, participant_id, payload.consent_id)
         result = score_questionnaire(
             session,

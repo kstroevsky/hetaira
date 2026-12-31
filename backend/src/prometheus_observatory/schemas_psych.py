@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 
 class PsychModel(BaseModel):
@@ -23,9 +23,9 @@ class PsychSettingsRead(PsychReadModel):
 
 
 class PsychSettingsUpdate(PsychModel):
-    tier2_on: bool | None = None
-    llm_act_coding_on: bool | None = None
-    moral_discourse_others_on: bool | None = None
+    tier2_on: StrictBool | None = None
+    llm_act_coding_on: StrictBool | None = None
+    moral_discourse_others_on: StrictBool | None = None
 
 
 class PsychRunCreate(PsychModel):
@@ -221,13 +221,29 @@ class PsychConsentWithdrawRead(PsychReadModel):
     suppressed: bool = True
 
 
+class PsychConsentListItem(PsychReadModel):
+    id: str
+    instrument: str
+    granted_at: str | None = None
+    withdrawn_at: str | None = None
+    active: bool
+
+
+class PsychConsentListRead(PsychReadModel):
+    corpus_id: str
+    participant_id: str
+    items: list[PsychConsentListItem] = Field(default_factory=list)
+    active_consent_id: str | None = None
+    reason: str | None = None
+
+
 PsychInstrument = Literal["bfi2_ru", "hexaco_ru", "pvq_ru", "pvqrr_ru", "ipip50_ru"]
 
 
 class PsychQuestionnaireCreate(PsychModel):
     consent_id: str = Field(min_length=1, max_length=36)
     instrument: PsychInstrument
-    answers: list[int] | dict[str, int]
+    answers: list[StrictInt] | dict[str, StrictInt]
 
 
 class PsychBandRead(PsychReadModel):

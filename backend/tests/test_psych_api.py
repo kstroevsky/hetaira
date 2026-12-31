@@ -19,7 +19,9 @@ from prometheus_observatory.importers.service import ImportService
 from prometheus_observatory.models import (
     Base,
     Corpus,
+    ExcludedPerson,
     Participant,
+    ParticipantIdentity,
     PersonConsent,
     PortraitTrial,
     PsychQuestionnaire,
@@ -873,3 +875,128 @@ def test_foreign_consent_snapshot_and_frontier_prerequisite(tmp_path: Path) -> N
     )
     assert blocked.status_code == 409
     assert blocked.json()["detail"] == "profile_run_required"
+
+
+def test_excluded_psych_suppression_and_consent_list(tmp_path: Path) -> None:
+    session = _session()
+    corpus, snapshot_id = _ready(session, tmp_path, days=3)
+    person = _readable(session, corpus.id, snapshot_id)
+    client = _client(session)
+    granted = client.post(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/consents", json={}
+    )
+    assert granted.status_code == 200
+    listed = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/psych/consents"
+    )
+    assert listed.status_code == 200
+    body = listed.json()
+    assert body["active_consent_id"] == granted.json()["id"]
+    assert body["items"][0]["active"] is True
+    assert body["items"][0]["instrument"]
+    identity = session.scalar(
+        select(ParticipantIdentity).where(ParticipantIdentity.participant_id == person.id)
+    )
+    assert identity is not None
+    session.add(
+        ExcludedPerson(id=new_id(), external_id=identity.external_id, checked_corpus_ids=[])
+    )
+    session.commit()
+    hidden = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/psych",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert hidden.status_code == 200
+    assert hidden.json()["reason"] == "excluded"
+    consents = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/psych/consents"
+    )
+    assert consents.json()["items"] == []
+    assert consents.json()["active_consent_id"] is None
+    refused = client.post(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/consents", json={}
+    )
+    assert refused.status_code == 409
+    questions = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/questionnaires",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert questions.json()["reason"] == "excluded"
+    tier2 = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/psych/tier2",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert tier2.status_code == 200
+    assert tier2.json()["reason"] == "excluded"
+    assert tier2.json()["lenses"] == []
+    lore = client.get(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/psych/lore",
+        params={"snapshot_id": snapshot_id},
+    )
+    assert lore.status_code == 200
+    assert lore.json()["reason"] == "excluded"
+    assert lore.json()["items"] == []
+    coerced = client.put(
+        f"/api/corpora/{corpus.id}/psych/settings",
+        json={"tier2_on": 1},
+    )
+    assert coerced.status_code == 422
+    bool_answers = client.post(
+        f"/api/corpora/{corpus.id}/participants/{person.id}/questionnaires",
+        json={
+            "consent_id": granted.json()["id"],
+            "instrument": "bfi2_ru",
+            "answers": [True] * 60,
+        },
+    )
+    assert bool_answers.status_code == 422
+
+
+def test_reserved_without_snapshot_blocks_consents_and_questionnaires(
+    tmp_path: Path,
+) -> None:
+    session = _session()
+    corpus, snapshot_id = _ready(session, tmp_path, days=3, complete_reserved=False)
+    reserved = session.execute(
+        select(PortraitTrial).where(
+            PortraitTrial.snapshot_id == snapshot_id,
+            PortraitTrial.state == "reserved",
+        )
+    ).scalars().first()
+    if reserved is None:
+        person = _readable(session, corpus.id, snapshot_id)
+        reserved = PortraitTrial(
+            id=new_id(),
+            corpus_id=corpus.id,
+            run_id=new_id(),
+            snapshot_id=snapshot_id,
+            participant_id=person.id,
+            state="reserved",
+            with_topics=False,
+        )
+        session.add(reserved)
+        session.commit()
+    client = _client(session)
+    listed = client.get(
+        f"/api/corpora/{corpus.id}/participants/{reserved.participant_id}/psych/consents"
+    )
+    assert listed.status_code == 200
+    assert listed.json()["items"] == []
+    assert listed.json()["active_consent_id"] is None
+    assert listed.json()["reason"] == "reserved"
+    refused = client.post(
+        f"/api/corpora/{corpus.id}/participants/{reserved.participant_id}/consents",
+        json={},
+    )
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == "reserved"
+    blocked = client.post(
+        f"/api/corpora/{corpus.id}/participants/{reserved.participant_id}/questionnaires",
+        json={
+            "consent_id": "missing-consent",
+            "instrument": "bfi2_ru",
+            "answers": [3] * 60,
+        },
+    )
+    assert blocked.status_code == 409
+    assert blocked.json()["detail"] == "reserved"

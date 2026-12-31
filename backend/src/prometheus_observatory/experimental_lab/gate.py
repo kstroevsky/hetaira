@@ -39,22 +39,89 @@ WAVE4_SUBMODULES = (
     "comparative_rankings",
 )
 
+_LATIN_TO_CYRILLIC = str.maketrans(
+    {
+        "a": "а",
+        "c": "с",
+        "d": "д",
+        "e": "е",
+        "o": "о",
+        "p": "р",
+        "x": "х",
+        "y": "у",
+        "k": "к",
+        "m": "м",
+        "t": "т",
+        "h": "н",
+        "b": "в",
+        "A": "А",
+        "C": "С",
+        "D": "Д",
+        "E": "Е",
+        "O": "О",
+        "P": "Р",
+        "X": "Х",
+        "Y": "У",
+        "K": "К",
+        "M": "М",
+        "T": "Т",
+        "H": "Н",
+        "B": "В",
+    }
+)
+
+_CYRILLIC_TO_LATIN = str.maketrans(
+    {
+        "а": "a",
+        "с": "c",
+        "е": "e",
+        "о": "o",
+        "р": "p",
+        "х": "x",
+        "у": "y",
+        "к": "k",
+        "м": "m",
+        "т": "t",
+        "н": "h",
+        "в": "b",
+        "и": "i",
+        "А": "A",
+        "С": "C",
+        "Е": "E",
+        "О": "O",
+        "Р": "P",
+        "Х": "X",
+        "У": "Y",
+        "К": "K",
+        "М": "M",
+        "Т": "T",
+        "Н": "H",
+        "В": "B",
+        "И": "I",
+    }
+)
+
 BANNED_LABEL_PATTERNS = (
     re.compile(r"депресси", re.IGNORECASE),
+    re.compile(r"depress", re.IGNORECASE),
     re.compile(r"\bdepression\b", re.IGNORECASE),
     re.compile(r"anxiety disorder", re.IGNORECASE),
-    re.compile(r"тревожн\w*\s+расстрой", re.IGNORECASE),
-    re.compile(r"\badhd\b", re.IGNORECASE),
-    re.compile(r"\bсдвг\b", re.IGNORECASE),
+    re.compile(r"тревожн", re.IGNORECASE),
+    re.compile(r"выгоран", re.IGNORECASE),
+    re.compile(r"биполяр", re.IGNORECASE),
+    re.compile(r"шизофрен", re.IGNORECASE),
+    re.compile(r"adhd", re.IGNORECASE),
+    re.compile(r"сдвг", re.IGNORECASE),
     re.compile(r"hypomania", re.IGNORECASE),
     re.compile(r"гипомани", re.IGNORECASE),
     re.compile(r"burnout diagnosis", re.IGNORECASE),
     re.compile(r"диагноз\w*\s+выгоран", re.IGNORECASE),
-    re.compile(r"suicide", re.IGNORECASE),
+    re.compile(r"suicid", re.IGNORECASE),
     re.compile(r"суицид", re.IGNORECASE),
     re.compile(r"самоубий", re.IGNORECASE),
     re.compile(r"suicide[-_ ]?risk", re.IGNORECASE),
     re.compile(r"риск\w*\s+суицид", re.IGNORECASE),
+    re.compile(r"\biq\b", re.IGNORECASE),
     re.compile(r"\biq\s*[:=]?\s*\d", re.IGNORECASE),
     re.compile(r"\biq[-_ ]?(score|number|percentile)\b", re.IGNORECASE),
     re.compile(r"айкью\s*\d", re.IGNORECASE),
@@ -74,6 +141,26 @@ BANNED_KEYS = frozenset(
         "suicide_risk_score",
         "g_factor",
         "intelligence_percentile",
+        "adhd",
+        "сдвг",
+        "depression",
+        "suicide",
+    }
+)
+
+BANNED_KIND_VALUES = frozenset(
+    {
+        "iq",
+        "adhd",
+        "diagnosis",
+        "depression",
+        "suicide",
+        "suicide_risk",
+        "iq_score",
+        "сдвг",
+        "депрессия",
+        "биполяр",
+        "шизофрен",
     }
 )
 
@@ -176,6 +263,78 @@ def _as_utc(moment: datetime) -> datetime:
 
 def nfc(text: str) -> str:
     return unicodedata.normalize("NFC", text or "")
+
+
+def _strip_combining_marks(text: str) -> str:
+    return "".join(char for char in text if unicodedata.category(char) != "Mn")
+
+
+def sanitize_scan_text(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", text or "")
+    stripped = _strip_combining_marks(normalized)
+    return stripped.translate(_LATIN_TO_CYRILLIC)
+
+
+def _latin_scan_text(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", text or "")
+    stripped = _strip_combining_marks(normalized)
+    return stripped.translate(_CYRILLIC_TO_LATIN)
+
+
+def _scan_variants(text: str) -> tuple[str, ...]:
+    normalized = _strip_combining_marks(unicodedata.normalize("NFKC", text or ""))
+    cyrillic_folded = normalized.translate(_LATIN_TO_CYRILLIC)
+    latin_folded = normalized.translate(_CYRILLIC_TO_LATIN)
+    variants = [normalized, cyrillic_folded, latin_folded]
+    for item in (normalized, cyrillic_folded, latin_folded):
+        collapsed_space = " ".join(item.split())
+        alpha = "".join(char for char in item if char.isalpha())
+        variants.append(collapsed_space)
+        variants.append(alpha)
+    # Preserve order while dropping duplicates.
+    seen: set[str] = set()
+    unique: list[str] = []
+    for item in variants:
+        if item not in seen:
+            seen.add(item)
+            unique.append(item)
+    return tuple(unique)
+
+
+_IQ_DISCLAIMER_MARKERS = (
+    "не клинический",
+    "не является",
+    "не тест",
+    "не измеряет",
+    "not a clinical",
+    "not an iq",
+)
+
+
+def _base_scan_text(text: str) -> str:
+    return _strip_combining_marks(unicodedata.normalize("NFKC", text or ""))
+
+
+def _iq_disclaimer(base_text: str, start: int | None = None) -> bool:
+    folded = base_text.casefold()
+    window = (
+        folded
+        if start is None or start > len(folded)
+        else folded[max(0, start - 32) : start]
+    )
+    return any(marker in window for marker in _IQ_DISCLAIMER_MARKERS)
+
+
+def _banned_kind_value(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    candidates: set[str] = set()
+    for variant in _scan_variants(value):
+        folded = variant.casefold().strip()
+        candidates.add(folded)
+        candidates.add("".join(char for char in folded if char.isalpha()))
+        candidates.add(folded.replace("-", "_").replace(" ", "_"))
+    return any(item in BANNED_KIND_VALUES for item in candidates if item)
 
 
 def default_settings_payload() -> dict[str, Any]:
@@ -322,10 +481,22 @@ def enabled_submodules(row: ExperimentalLabSettings) -> list[str]:
 
 def _walk_banned(value: Any, path: str) -> None:
     if isinstance(value, Mapping):
+        if any(_banned_kind_value(item) for item in value.values()):
+            raise LabBannedOutputError(f"banned_kind:{path}")
         for key, item in value.items():
             key_text = str(key)
-            folded = key_text.casefold()
-            if folded in BANNED_KEYS or folded.replace("-", "_") in BANNED_KEYS:
+            folded = sanitize_scan_text(key_text).casefold()
+            latin_folded = _latin_scan_text(key_text).casefold()
+            compact = folded.replace("-", "_")
+            latin_compact = latin_folded.replace("-", "_")
+            if (
+                folded in BANNED_KEYS
+                or compact in BANNED_KEYS
+                or latin_folded in BANNED_KEYS
+                or latin_compact in BANNED_KEYS
+                or key_text.casefold() in BANNED_KEYS
+                or key_text.casefold().replace("-", "_") in BANNED_KEYS
+            ):
                 raise LabBannedOutputError(f"banned_key:{path}.{key_text}")
             _walk_banned(item, f"{path}.{key_text}")
         return
@@ -334,14 +505,21 @@ def _walk_banned(value: Any, path: str) -> None:
             _walk_banned(item, f"{path}[{index}]")
         return
     if isinstance(value, str):
-        text = nfc(value)
-        for pattern in BANNED_LABEL_PATTERNS:
-            if pattern.search(text):
+        base_text = _base_scan_text(value)
+        for variant in _scan_variants(value):
+            for pattern in BANNED_LABEL_PATTERNS:
+                match = pattern.search(variant)
+                if match is None:
+                    continue
+                if pattern.pattern == r"\biq\b":
+                    span = match.start() if len(variant) == len(base_text) else None
+                    if _iq_disclaimer(base_text, span):
+                        continue
                 raise LabBannedOutputError(f"banned_label:{path}")
         return
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         leaf = path.rsplit(".", 1)[-1].casefold()
-        if "iq" in leaf or "suicide" in leaf or "diagnos" in leaf:
+        if "iq" in leaf or "suicide" in leaf or "diagnos" in leaf or "adhd" in leaf:
             raise LabBannedOutputError(f"banned_numeric:{path}")
 
 

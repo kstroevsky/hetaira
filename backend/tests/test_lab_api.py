@@ -206,6 +206,9 @@ def test_default_off_settings_probe_and_every_other_route_404(
             snapshot_id=snapshot_id,
             participant_id=person.id,
         )
+        if method == "DELETE" and suffix == "/derived":
+            assert response.status_code == 200, suffix
+            continue
         assert response.status_code == 404, suffix
     alias = client.get(
         f"{_base(corpus.id)}/participants/{person.id}/clinical",
@@ -596,9 +599,20 @@ def test_plan_convenience_routes_latest_clinical_and_derived(
     assert missing.status_code == 404
     disabled = client.put(f"{_base(corpus.id)}/settings", json={"lab_enabled": False})
     assert disabled.status_code == 200
+    assert disabled.json()["consented_at"] is None
     assert (
         client.delete(
             f"{_base(corpus.id)}/derived", params={"snapshot_id": snapshot_id}
         ).status_code
-        == 404
+        == 200
     )
+    reenable = client.put(
+        f"{_base(corpus.id)}/settings",
+        json={"lab_enabled": True, "consent_text_version": CONSENT_TEXT_VERSION},
+    )
+    assert reenable.status_code == 422
+    coerced = client.put(
+        f"{_base(corpus.id)}/settings",
+        json={"lab_enabled": "yes"},
+    )
+    assert coerced.status_code == 422

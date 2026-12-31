@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .database import get_session
@@ -74,6 +75,12 @@ def _invoke[T](session: Session, work: Callable[[], T], *, commit: bool = False)
     except HTTPException:
         session.rollback()
         raise
+    except IntegrityError as error:
+        session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "lab_conflict", "message": "lab_integrity_conflict"},
+        ) from error
     except (TypeError, ValueError, KeyError, OverflowError) as error:
         session.rollback()
         raise HTTPException(
@@ -201,7 +208,6 @@ def wipe_lab_derived(
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     def work() -> dict[str, Any]:
-        require_lab_enabled(session, corpus_id)
         return delete_lab_derived(session, corpus_id, _require_snapshot_id(snapshot_id))
 
     return _invoke(session, work, commit=True)

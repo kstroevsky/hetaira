@@ -27,9 +27,11 @@ from prometheus_observatory.models import (
     Conversation,
     Corpus,
     CorpusSnapshot,
+    ExcludedPerson,
     Message,
     MessageRevision,
     Participant,
+    ParticipantIdentity,
     PersonFinding,
     PersonMeasure,
     PersonProfileSettings,
@@ -712,3 +714,29 @@ def test_profile_off_redacts_claim_value(db_session: Session) -> None:
     assert packet["barnum_specificity"]["score"] is None
     assert packet["split_half"]["n_early"] == 0
     assert packet["support"] == []
+
+
+def test_excluded_participant_packet_is_suppressed(db_session: Session) -> None:
+    archive = _stamp_archive(db_session)
+    finding = _finding(db_session, archive, person="Дина", token="стенд")
+    person = archive["people"]["Дина"]
+    db_session.add(
+        ParticipantIdentity(
+            participant_id=person.id,
+            corpus_id=archive["corpus"].id,
+            platform="telegram",
+            source_namespace="invented",
+            external_id="user9001",
+            display_name=person.display_name,
+        )
+    )
+    db_session.add(
+        ExcludedPerson(id=new_id(), external_id="user9001", checked_corpus_ids=[])
+    )
+    db_session.commit()
+    packet = build_challenge_packet(
+        db_session, archive["corpus"].id, archive["snapshot"].id, finding.id
+    )
+    assert packet["state"] == "suppressed"
+    assert packet["support"] == []
+    assert packet["support_n"] == 0

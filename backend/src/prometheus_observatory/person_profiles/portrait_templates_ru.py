@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..excluded_people import excluded_participants
 from ..models import (
     Conversation,
     CorpusSnapshot,
@@ -668,6 +669,14 @@ def synthesize_narrative_portrait(
             "participant_id": participant_id,
             "mode": "suppressed",
             "reason": "profile_off",
+            "local_portrait_llm": local_llm,
+            "sentences": [],
+        }
+    if participant_id in excluded_participants(session, corpus_id):
+        return {
+            "participant_id": participant_id,
+            "mode": "suppressed",
+            "reason": "excluded",
             "local_portrait_llm": local_llm,
             "sentences": [],
         }

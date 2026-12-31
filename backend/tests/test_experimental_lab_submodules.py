@@ -5,6 +5,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -45,7 +46,7 @@ from prometheus_observatory.models_tone import SnapshotToneFact
 from prometheus_observatory.object_store import ContentAddressedStore
 
 REPO = Path(__file__).resolve().parents[2]
-PYTHON = "/Users/kstroevsky/desktop/dev/hetaira/backend/.venv/bin/python"
+PYTHON = sys.executable
 
 
 def _import_json(

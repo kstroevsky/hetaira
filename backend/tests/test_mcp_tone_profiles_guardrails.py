@@ -5,6 +5,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.database import Base, create_configured_engine
@@ -19,7 +20,15 @@ from prometheus_observatory.mcp_observatory.tool_schemas import (
     community_tone_tool_definitions,
     mcp_person_scope_refusal,
 )
-from prometheus_observatory.models import Corpus
+from prometheus_observatory.models import (
+    Corpus,
+    ExcludedPerson,
+    Participant,
+    ParticipantIdentity,
+    PersonProfileSettings,
+    PortraitTrial,
+    new_id,
+)
 from prometheus_observatory.object_store import ContentAddressedStore
 from prometheus_observatory.tone.facts import build_tone_facts
 
@@ -244,4 +253,63 @@ def test_live_tools_list_and_sessionless_call_advertise_community_tone(
     )
     assert called is not None
     assert called["result"]["isError"] is False
+    session.close()
+
+
+def test_inspect_person_refuses_profile_off_reserved_and_excluded(tmp_path: Path) -> None:
+    session, corpus_id, snapshot_id = _archive(tmp_path)
+    toolbox = ObservatoryToolbox(
+        session, corpus_id, snapshot_id=snapshot_id, profile=ModelProfile.S_TIGHT
+    )
+    anna = session.scalar(
+        select(Participant).where(
+            Participant.corpus_id == corpus_id, Participant.display_name == "Анна"
+        )
+    )
+    boris = session.scalar(
+        select(Participant).where(
+            Participant.corpus_id == corpus_id, Participant.display_name == "Борис"
+        )
+    )
+    vera = session.scalar(
+        select(Participant).where(
+            Participant.corpus_id == corpus_id, Participant.display_name == "Вера"
+        )
+    )
+    assert anna is not None and boris is not None and vera is not None
+    session.add(
+        PersonProfileSettings(
+            corpus_id=corpus_id,
+            participant_id=anna.id,
+            profile_off=True,
+            local_portrait_llm=False,
+            updated_at=datetime.now(UTC),
+        )
+    )
+    session.add(
+        PortraitTrial(
+            id=new_id(),
+            corpus_id=corpus_id,
+            run_id=new_id(),
+            snapshot_id=snapshot_id,
+            participant_id=boris.id,
+            state="reserved",
+            with_topics=False,
+            candidates={"with_topics": False, "options": []},
+        )
+    )
+    identity = session.scalar(
+        select(ParticipantIdentity).where(ParticipantIdentity.participant_id == vera.id)
+    )
+    assert identity is not None
+    session.add(
+        ExcludedPerson(id=new_id(), external_id=identity.external_id, checked_corpus_ids=[])
+    )
+    session.commit()
+    for name in ("Анна", "Борис", "Вера"):
+        result = toolbox.call_tool("inspect_person", {"person": name})
+        assert result.is_error is True, name
+        blob = json.dumps(result.data, ensure_ascii=False)
+        assert "participant_id" not in blob
+        assert result.data.get("person_rows") in (None, [])
     session.close()

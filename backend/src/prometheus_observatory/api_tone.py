@@ -8,6 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .annotation_workbench import CENSUS_PROTOCOL, AnnotationWorkbenchService
@@ -31,6 +32,7 @@ from .models_tone import (
     ReactionGlossEntry,
     SnapshotIronyPair,
     SnapshotReactionCascade,
+    SnapshotReplyOpportunity,
     SnapshotSignUse,
     SnapshotVoiceFact,
 )
@@ -323,6 +325,8 @@ def _map_error(error: Exception) -> HTTPException:
         if any(marker in text for marker in _NOT_FOUND_MARKERS):
             return HTTPException(404, "resource not found")
         return HTTPException(422, "invalid epistemic request")
+    if isinstance(error, IntegrityError):
+        return HTTPException(409, "integrity_conflict")
     if isinstance(error, ValueError):
         if any(marker in text for marker in _NOT_FOUND_MARKERS):
             return HTTPException(404, "resource not found")
@@ -331,7 +335,9 @@ def _map_error(error: Exception) -> HTTPException:
         if "span" in text or "codepoint" in text:
             return HTTPException(422, "invalid codepoint span")
         return HTTPException(422, "invalid tone request")
-    return HTTPException(422, "invalid tone request")
+    if isinstance(error, (TypeError, KeyError, OverflowError)):
+        return HTTPException(422, "invalid tone request")
+    raise error
 
 
 def _envelope(corpus_id: str, snapshot_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -346,6 +352,18 @@ def _envelope(corpus_id: str, snapshot_id: str, payload: dict[str, Any]) -> dict
 
 def _commit(session: Session) -> None:
     session.commit()
+
+
+def _derived_rows_exist(
+    session: Session, model: type, corpus_id: str, snapshot_id: str
+) -> bool:
+    row = session.execute(
+        select(model.snapshot_id).where(
+            model.corpus_id == corpus_id,
+            model.snapshot_id == snapshot_id,
+        )
+    ).first()
+    return row is not None
 
 
 @router.post("/corpora/{corpus_id}/tone/facts/build")
@@ -933,8 +951,9 @@ def tone_voices(
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     _read_ready(session, corpus_id, snapshot_id, request)
-    snapshot_voice_facts(session, corpus_id, snapshot_id)
-    _commit(session)
+    if not _derived_rows_exist(session, SnapshotVoiceFact, corpus_id, snapshot_id):
+        snapshot_voice_facts(session, corpus_id, snapshot_id)
+        _commit(session)
     rows = session.execute(
         select(SnapshotVoiceFact.voice_kind, func.count())
         .where(
@@ -964,8 +983,9 @@ def tone_irony_pairs(
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     _read_ready(session, corpus_id, snapshot_id, request)
-    snapshot_irony_pairs(session, corpus_id, snapshot_id)
-    _commit(session)
+    if not _derived_rows_exist(session, SnapshotIronyPair, corpus_id, snapshot_id):
+        snapshot_irony_pairs(session, corpus_id, snapshot_id)
+        _commit(session)
     hidden = _hidden_person_ids(session, corpus_id, snapshot_id)
     rows = list(
         session.scalars(
@@ -1050,9 +1070,10 @@ def tone_chills(
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     _read_ready(session, corpus_id, snapshot_id, request)
-    snapshot_reply_opportunities(session, corpus_id, snapshot_id)
+    if not _derived_rows_exist(session, SnapshotReplyOpportunity, corpus_id, snapshot_id):
+        snapshot_reply_opportunities(session, corpus_id, snapshot_id)
+        _commit(session)
     items = talk_chills(session, corpus_id, snapshot_id)
-    _commit(session)
     return _envelope(
         corpus_id,
         snapshot_id,
@@ -1106,8 +1127,9 @@ def tone_cascades(
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     _read_ready(session, corpus_id, snapshot_id, request)
-    snapshot_reaction_cascades(session, corpus_id, snapshot_id)
-    _commit(session)
+    if not _derived_rows_exist(session, SnapshotReactionCascade, corpus_id, snapshot_id):
+        snapshot_reaction_cascades(session, corpus_id, snapshot_id)
+        _commit(session)
     rows = list(
         session.scalars(
             select(SnapshotReactionCascade).where(
@@ -1153,6 +1175,31 @@ def tone_stance(
         )
     _require_participant(session, corpus_id, src)
     _require_participant(session, corpus_id, dst)
+    hidden = _hidden_person_ids(session, corpus_id, snapshot_id)
+    if src in hidden or dst in hidden:
+        excluded = set(excluded_participants(session, corpus_id))
+        off_ids = set(profile_off_ids(session, corpus_id))
+        reserved = set(reserved_ids(session, corpus_id, snapshot_id))
+        reason = "reserved"
+        if src in excluded or dst in excluded:
+            reason = "excluded"
+        elif src in off_ids or dst in off_ids:
+            reason = "profile_off"
+        elif src in reserved or dst in reserved:
+            reason = "reserved"
+        return _envelope(
+            corpus_id,
+            snapshot_id,
+            {
+                "state": "suppressed",
+                "reason": reason,
+                "hard_pos": 0,
+                "hard_neg": 0,
+                "weak_pos": 0,
+                "weak_neg": 0,
+                "unresolved": 0,
+            },
+        )
     return _envelope(
         corpus_id, snapshot_id, pair_signs(session, corpus_id, snapshot_id, src, dst)
     )

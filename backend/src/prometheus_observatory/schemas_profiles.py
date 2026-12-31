@@ -74,9 +74,9 @@ class FactReviewCreate(StrictRequest):
 
 class VisibilityPolicyUpdate(StrictRequest):
     domains_visible: dict[str, bool] | None = None
-    public_safe_view: bool | None = None
-    hours_visible: bool | None = None
-    local_schema_extract: bool | None = None
+    public_safe_view: StrictBool | None = None
+    hours_visible: StrictBool | None = None
+    local_schema_extract: StrictBool | None = None
 
     @field_validator("domains_visible")
     @classmethod

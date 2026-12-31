@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..excluded_people import excluded_participants
 from ..models import (
     ChatDictionaryEntry,
     ClaimChallengePacket,
@@ -762,12 +763,16 @@ def build_challenge_packet(
     turns = load_snapshot_turns(session, corpus_id, snapshot_id)
     off_ids = profile_off_ids(session, corpus_id)
     held_ids = reserved_ids(session, corpus_id, snapshot_id)
-    excluded = set(off_ids) | set(held_ids)
+    banned_ids = set(excluded_participants(session, corpus_id))
+    excluded = set(off_ids) | set(held_ids) | banned_ids
     suppressed = False
     suppress_reason = None
     if claim.participant_id is not None and claim.participant_id in off_ids:
         suppressed = True
         suppress_reason = "profile_off"
+    if claim.participant_id is not None and claim.participant_id in banned_ids:
+        suppressed = True
+        suppress_reason = "excluded"
     if claim.participant_id is not None and claim.participant_id in held_ids:
         suppressed = True
         suppress_reason = "reserved"
@@ -946,6 +951,7 @@ def build_challenge_packet(
         "claim_table": claim.claim_table,
         "claim_id": claim.claim_id,
         "forcing_required": forcing_required,
+        "support_n": 0 if suppressed else len(support),
     }
     return built
 

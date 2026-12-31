@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 from collections.abc import Collection
 from typing import Any
 
@@ -159,6 +160,42 @@ def _refresh_adopter_counts(evidence: dict[str, Any]) -> None:
         values = evidence.get(key)
         if isinstance(values, list) and f"{key}_count" in evidence:
             evidence[f"{key}_count"] = len(values)
+
+
+def _nfc_fold(text: str) -> str:
+    return unicodedata.normalize("NFC", text or "").casefold()
+
+
+def _purged_labels_by_corpus(
+    session: Session, participant_ids: list[str]
+) -> dict[str, set[str]]:
+    labels: dict[str, set[str]] = {}
+    if not participant_ids:
+        return labels
+    people = session.execute(
+        select(
+            Participant.id,
+            Participant.corpus_id,
+            Participant.display_name,
+            Participant.pseudonym,
+        ).where(Participant.id.in_(participant_ids))
+    )
+    for _pid, corpus_id, display_name, pseudonym in people:
+        bucket = labels.setdefault(corpus_id, set())
+        if display_name:
+            bucket.add(_nfc_fold(display_name))
+        if pseudonym:
+            bucket.add(_nfc_fold(pseudonym))
+    identities = session.execute(
+        select(
+            ParticipantIdentity.corpus_id,
+            ParticipantIdentity.display_name,
+        ).where(ParticipantIdentity.participant_id.in_(participant_ids))
+    )
+    for corpus_id, display_name in identities:
+        if display_name:
+            labels.setdefault(corpus_id, set()).add(_nfc_fold(display_name))
+    return labels
 
 
 def _corpus_ids_for_participants(session: Session, participant_ids: list[str]) -> list[str]:
@@ -344,6 +381,15 @@ def _purge_person_scoped_rows(session: Session, participant_ids: list[str]) -> N
     _delete_where(session, LabClinicalWindow, LabClinicalWindow.participant_id.in_(person))
     _delete_where(session, LabCognitiveIndicator, LabCognitiveIndicator.participant_id.in_(person))
     _delete_where(session, LabSensitivityRow, LabSensitivityRow.participant_id.in_(person))
+    corpus_ids = _corpus_ids_for_participants(session, person)
+    if corpus_ids:
+        _delete_where(
+            session,
+            LabSensitivityRow,
+            LabSensitivityRow.corpus_id.in_(corpus_ids),
+            LabSensitivityRow.condition_kind == "interlocutor",
+            LabSensitivityRow.condition_key.in_(person),
+        )
     _delete_where(session, LabRankEstimate, LabRankEstimate.participant_id.in_(person))
     _delete_where(session, LabCsdWindow, LabCsdWindow.participant_id.in_(person))
     _delete_where(session, LabBtScore, LabBtScore.participant_id.in_(person))
@@ -370,6 +416,23 @@ def _purge_person_scoped_rows(session: Session, participant_ids: list[str]) -> N
         ProfileAliasDiscovery.proposed_participant_id.in_(person),
     )
     _delete_where(session, ProfileNilCluster, ProfileNilCluster.speaker_id.in_(person))
+    labels_by_corpus = _purged_labels_by_corpus(session, person)
+    for corpus_id, labels in labels_by_corpus.items():
+        if not labels:
+            continue
+        nil_rows = list(
+            session.scalars(
+                select(ProfileNilCluster).where(
+                    ProfileNilCluster.corpus_id == corpus_id,
+                    ProfileNilCluster.speaker_id.is_(None),
+                )
+            )
+        )
+        drop_ids = [
+            row.id for row in nil_rows if _nfc_fold(row.label_nfc) in labels
+        ]
+        if drop_ids:
+            _delete_where(session, ProfileNilCluster, ProfileNilCluster.id.in_(drop_ids))
     _delete_where(
         session,
         IdentityMergeCandidate,
