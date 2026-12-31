@@ -532,3 +532,352 @@ def test_effect_ranges_are_never_pooled_across_effect_groups(db_session: Session
     assert effects["groups"]["semantic_shift"]["sign_consistency"] == "positive"
     assert effects["groups"]["reply_behavior"]["sign_consistency"] == "negative"
     assert "minimum" not in effects
+
+
+def test_specification_family_freezes_live_domain_consumption_and_detects_drift(
+    db_session: Session,
+    tmp_path,
+) -> None:
+    import json
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from prometheus_observatory.analyzer import DeterministicAnalyzer
+    from prometheus_observatory.importers import ImportService
+    from prometheus_observatory.knowledge_flow import KnowledgeFlowService
+    from prometheus_observatory.models import DependencyFingerprint
+    from prometheus_observatory.object_store import ContentAddressedStore
+    from prometheus_observatory.outcomes import OutcomeService
+    from prometheus_observatory.populations import PopulationManifestService
+    from prometheus_observatory.semantic_identity import SemanticIdentityService
+
+    payload = {
+        "id": "spec-close05",
+        "name": "spec-close05",
+        "messages": [
+            {
+                "id": 1,
+                "type": "message",
+                "date": "2026-01-01T09:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Нужно проверить красный план?",
+            },
+            {
+                "id": 2,
+                "type": "message",
+                "date": "2026-01-01T09:02:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "reply_to_message_id": 1,
+                "text": "Анна подготовит красный план.",
+            },
+            {
+                "id": 3,
+                "type": "message",
+                "date": "2026-01-01T09:04:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Анна подготовит красный план.",
+            },
+            {
+                "id": 4,
+                "type": "message",
+                "date": "2026-01-01T09:06:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Борис подготовит красный план.",
+            },
+        ],
+    }
+    src = tmp_path / "spec-close05.json"
+    src.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    corpus = Corpus(name="Spec CLOSE-05", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(corpus)
+    db_session.commit()
+    with src.open("rb") as fh:
+        stored = ContentAddressedStore(tmp_path / "imp").put_stream(fh)
+    ImportService(db_session).import_object(
+        corpus, stored, src.name, "application/json", "telegram"
+    )
+    snapshot = db_session.scalar(
+        select(CorpusSnapshot).where(CorpusSnapshot.corpus_id == corpus.id)
+    )
+    assert snapshot is not None
+    pop_store = ContentAddressedStore(tmp_path / "pop")
+    population = PopulationManifestService(db_session, pop_store).build_snapshot_messages(
+        corpus.id, snapshot_id=snapshot.id
+    )
+
+    foundation_run = DeterministicAnalyzer(db_session).analyze(corpus.id)
+    identity_service = SemanticIdentityService(db_session)
+    identity_run = identity_service.create(corpus.id, foundation_run_id=foundation_run.id)
+    outcome_service = OutcomeService(db_session)
+    outcome_run = outcome_service.create(
+        corpus.id,
+        foundation_run_id=foundation_run.id,
+        semantic_identity_run_id=identity_run.id,
+    )
+    kf_service = KnowledgeFlowService(db_session)
+    kf_run = kf_service.create(
+        corpus.id,
+        semantic_identity_run_id=identity_run.id,
+        outcome_run_id=outcome_run.id,
+    )
+
+    spec_service = SpecificationFamilyService(db_session)
+    domain_members = [
+        {
+            "member_id": "outcome-spec",
+            "analysis_run_id": outcome_run.id,
+            "specification": {"domain": "outcome-events"},
+            "effect_scale": "rate",
+        },
+        {
+            "member_id": "knowledge-spec",
+            "analysis_run_id": kf_run.id,
+            "specification": {"domain": "knowledge-flow"},
+            "effect_scale": "rate",
+        },
+        {
+            "member_id": "identity-spec",
+            "analysis_run_id": identity_run.id,
+            "specification": {"domain": "semantic-identity"},
+            "effect_scale": "rate",
+        },
+    ]
+    family_v1 = register_basic_family(db_session, corpus, population, domain_members)
+    assert family_v1.members[0]["consumed_state_binding"]["dependency_type"] == (
+        "outcome_consumption_manifest"
+    )
+    assert family_v1.members[1]["consumed_state_binding"]["dependency_type"] == (
+        "knowledge_consumption_manifest"
+    )
+    assert family_v1.members[2]["consumed_state_binding"]["dependency_type"] == (
+        "semantic_identity_consumption_manifest"
+    )
+    assert "proposition_cluster_memberships" in (
+        family_v1.members[2]["consumed_state_binding"]["counts"]
+    )
+    assert "concept_cluster_memberships" in (
+        family_v1.members[2]["consumed_state_binding"]["counts"]
+    )
+    v1_results = [
+        {"member_id": "outcome-spec", "status": "available", "effect_value": 0.2},
+        {"member_id": "knowledge-spec", "status": "available", "effect_value": 0.3},
+        {"member_id": "identity-spec", "status": "available", "effect_value": 0.4},
+    ]
+    eval_v1 = spec_service.evaluate_family(family_v1.id, member_results=v1_results)
+    dep_rows = list(
+        db_session.scalars(
+            select(DependencyFingerprint).where(
+                DependencyFingerprint.dependency_type.in_(
+                    [
+                        "outcome_consumption_manifest",
+                        "knowledge_consumption_manifest",
+                        "semantic_identity_consumption_manifest",
+                    ]
+                )
+            )
+        )
+    )
+    assert len(dep_rows) == 3
+
+    # Also register an unevaluated family on a separate family_key before mutating live domain state
+    unevaluated_before_mutation = spec_service.register_family(
+        corpus.id,
+        population_manifest_id=population.id,
+        family_key="stale-domain-check",
+        family_version="0.1.0",
+        manifest_role=DEVELOPMENT,
+        estimand="domain state drift check",
+        budget=4,
+        dimensions={"domain": ["outcome-events"]},
+        members=[domain_members[0]],
+        selection_policy={"exploration": "predeclared_only"},
+        dependence_policy={"specifications": "correlated_sensitivity_analysis"},
+        negative_control_policy={"controls": "where_meaningful"},
+    )
+    frozen_before_mutation = spec_service.freeze_family(
+        unevaluated_before_mutation.id,
+        population_manifest_id=population.id,
+        members=[domain_members[0]],
+    )
+    # Re-freezing with identical state is idempotent; swapping run_id is rejected
+    assert (
+        spec_service.freeze_family(
+            unevaluated_before_mutation.id,
+            population_manifest_id=population.id,
+            members=[domain_members[0]],
+        ).id
+        == frozen_before_mutation.id
+    )
+    with pytest.raises(ValueError, match="cannot be iteratively redefined"):
+        spec_service.freeze_family(
+            unevaluated_before_mutation.id,
+            population_manifest_id=population.id,
+            members=[
+                {
+                    **domain_members[0],
+                    "analysis_run_id": kf_run.id,
+                }
+            ],
+        )
+
+    # Mutate live outcome, knowledge, and semantic-identity state
+    out_payload = outcome_service.payload(corpus.id, run_id=outcome_run.id)
+    episode_id = out_payload["objects"][0]["episode_id"]
+    outcome_service.append_episode_goal(
+        episode_id,
+        goal="planning",
+        action="ADD",
+        basis="HUMAN_DECLARED",
+        reviewer="reviewer-close05",
+        occurred_at=datetime(2026, 1, 1, 9, 1, tzinfo=UTC),
+    )
+    kf_payload = kf_service.payload(corpus.id, run_id=kf_run.id)
+    ev0 = kf_payload["events"][0]
+    kf_service.create_manual_event(
+        corpus.id,
+        run_id=kf_run.id,
+        event_type="EXPOSED",
+        subject_scope=ev0["subject_scope"],
+        subject_id=ev0["subject_id"],
+        actor_id=ev0["actor_id"],
+        exposure_level="OBSERVED",
+        reviewer="reviewer-close05",
+        evidence=[{"kind": "CONCEPT_SPECIFIC_EXPOSURE", "concept_specific": True}],
+    )
+    id_payload = identity_service.payload(corpus.id, run_id=identity_run.id)
+    assert id_payload["candidate_pairs"]
+    identity_service.review_candidate(
+        id_payload["candidate_pairs"][0]["id"],
+        reviewer="reviewer-close05",
+        decision="DISPUTED",
+    )
+
+    # Re-calling freeze_family after live domain-state drift must also be rejected
+    with pytest.raises(ValueError, match="cannot be iteratively redefined"):
+        spec_service.freeze_family(
+            unevaluated_before_mutation.id,
+            population_manifest_id=population.id,
+            members=[domain_members[0]],
+        )
+
+    # 1. Original evaluated family replays identically
+    replayed_payload = spec_service.family_payload(family_v1)
+    assert replayed_payload["evaluation"]["id"] == eval_v1.id
+    assert replayed_payload["evaluation"]["content_hash"] == eval_v1.content_hash
+    replayed_eval = spec_service.evaluate_family(family_v1.id, member_results=v1_results)
+    assert replayed_eval.id == eval_v1.id
+
+    # 2. Altered results on already-evaluated family remain rejected
+    with pytest.raises(ValueError, match="iterative tuning is forbidden"):
+        spec_service.evaluate_family(
+            family_v1.id,
+            member_results=[
+                {"member_id": "outcome-spec", "status": "available", "effect_value": 0.9},
+                {"member_id": "knowledge-spec", "status": "available", "effect_value": 0.3},
+                {"member_id": "identity-spec", "status": "available", "effect_value": 0.4},
+            ],
+        )
+
+    # 3. Newly registered family on the same analysis_run_ids gets distinct content/consumed hashes
+    family_v2 = register_basic_family(db_session, corpus, population, domain_members)
+    assert family_v2.id != family_v1.id
+    assert family_v2.content_hash != family_v1.content_hash
+    assert (
+        family_v2.members[0]["consumed_state_binding"]["state_hash"]
+        != family_v1.members[0]["consumed_state_binding"]["state_hash"]
+    )
+    assert (
+        family_v2.members[1]["consumed_state_binding"]["state_hash"]
+        != family_v1.members[1]["consumed_state_binding"]["state_hash"]
+    )
+    assert (
+        family_v2.members[2]["consumed_state_binding"]["state_hash"]
+        != family_v1.members[2]["consumed_state_binding"]["state_hash"]
+    )
+
+    # 4. Unevaluated stale family cannot be evaluated after live consumed domain state changed
+    with pytest.raises(ValueError, match="analysis run identity changed"):
+        spec_service.evaluate_family(
+            unevaluated_before_mutation.id,
+            member_results=[
+                {"member_id": "outcome-spec", "status": "available", "effect_value": 0.2}
+            ],
+        )
+
+    # 5. Pre-Slice-19 evaluated family (without consumed_state_binding) still replays idempotently
+    from prometheus_observatory.models import SpecificationEvaluation, SpecificationFamily
+    from prometheus_observatory.specification_families import (
+        SPECIFICATION_EVALUATION_VERSION,
+        _canonical_hash,
+        _run_identity,
+    )
+
+    legacy_identity = _run_identity(outcome_run)
+    legacy_member = {
+        "member_id": "legacy-out",
+        "specification": {"domain": "outcome-events"},
+        "effect_scale": "rate",
+        "effect_group": "primary",
+        "status": "bound",
+        "analysis_run_id": outcome_run.id,
+        "run_identity": legacy_identity,
+        "run_identity_hash": legacy_identity["content_hash"],
+        "negative_control": None,
+    }
+    legacy_family = SpecificationFamily(
+        id=new_id(),
+        corpus_id=corpus.id,
+        snapshot_id=snapshot.id,
+        population_manifest_id=population.id,
+        source_family_id=None,
+        family_key="legacy-pre-slice19",
+        family_version="0.1.0",
+        manifest_role=DEVELOPMENT,
+        estimand="legacy replay",
+        budget=1,
+        dimensions={"domain": ["outcome-events"]},
+        members=[legacy_member],
+        selection_policy={"predeclared_finite_family": True, "best_result_selection": "forbidden"},
+        dependence_policy={"correlated_specifications_are_independent_replications": False},
+        negative_control_policy={"same_source_constraints_required": True},
+        population_hash=population.population_hash,
+        content_hash=_canonical_hash({"legacy": outcome_run.id}),
+    )
+    db_session.add(legacy_family)
+    db_session.flush()
+    legacy_results = [{"member_id": "legacy-out", "status": "available", "effect_value": 0.25}]
+    normalized_legacy = spec_service._normalize_results(
+        legacy_family, legacy_results, allow_live_consumption_drift=True
+    )
+    summary_legacy = spec_service._summarize(legacy_family, normalized_legacy)
+    legacy_eval_hash = _canonical_hash(
+        {
+            "evaluation_version": SPECIFICATION_EVALUATION_VERSION,
+            "family_id": legacy_family.id,
+            "family_content_hash": legacy_family.content_hash,
+            "member_results": normalized_legacy,
+            "summary": summary_legacy,
+        }
+    )
+    legacy_eval_run = make_run(db_session, snapshot, window="legacy")
+    legacy_eval = SpecificationEvaluation(
+        id=new_id(),
+        corpus_id=corpus.id,
+        snapshot_id=snapshot.id,
+        family_id=legacy_family.id,
+        analysis_run_id=legacy_eval_run.id,
+        evaluation_version=SPECIFICATION_EVALUATION_VERSION,
+        member_results=normalized_legacy,
+        summary=summary_legacy,
+        content_hash=legacy_eval_hash,
+    )
+    db_session.add(legacy_eval)
+    db_session.commit()
+    assert spec_service.evaluate_family(legacy_family.id, member_results=legacy_results).id == (
+        legacy_eval.id
+    )

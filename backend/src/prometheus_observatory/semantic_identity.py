@@ -8,7 +8,7 @@ import unicodedata
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import numpy as np
@@ -44,6 +44,7 @@ from .models import (
     SemanticIdentityCandidate,
     SemanticIdentityRelation,
     SemanticIdentityReview,
+    SnapshotMessageRevision,
     Span,
     Utterance,
     new_id,
@@ -58,7 +59,7 @@ from .payload_storage import ImmutablePayloadStorage
 from .validity import provisional_validity_report
 
 ANALYSIS_VERSION = "semantic-identity@0.4.0"
-PROPOSITION_EXACT_KEY_VERSION = "proposition-exact-identity@0.1.0"
+PROPOSITION_EXACT_KEY_VERSION = "proposition-exact-identity@0.2.0"
 CONCEPT_EXACT_KEY_VERSION = "concept-exact-identity@0.1.0"
 CANDIDATE_POLICY_VERSION = "semantic-neighborhood-candidates@0.2.0"
 MAX_PRIOR_PROPOSITIONS = 50
@@ -83,6 +84,8 @@ TEMPORAL_LEMMAS = {
     "сегодня",
     "завтра",
     "вчера",
+    "позавчера",
+    "послезавтра",
     "сейчас",
     "позже",
     "раньше",
@@ -92,6 +95,67 @@ TEMPORAL_LEMMAS = {
     "неделя",
     "месяц",
     "год",
+}
+DEICTIC_DAY_OFFSETS: dict[str, int] = {
+    "позавчера": -2,
+    "позавчерашний": -2,
+    "вчера": -1,
+    "вчерашний": -1,
+    "сегодня": 0,
+    "сегодняшний": 0,
+    "завтра": 1,
+    "завтрашний": 1,
+    "послезавтра": 2,
+    "послезавтрашний": 2,
+}
+UNRESOLVABLE_DEICTIC_TOKENS = {
+    "сейчас",
+    "теперь",
+    "позже",
+    "попозже",
+    "раньше",
+    "пораньше",
+    "потом",
+    "скоро",
+    "вскоре",
+    "недавно",
+    "давеча",
+    "нынче",
+    "ныне",
+    "утром",
+    "днём",
+    "днем",
+    "вечером",
+    "ночью",
+}
+RELATIVE_TIME_MODIFIERS = {
+    "прошлый",
+    "прошлое",
+    "следующий",
+    "текущий",
+    "будущий",
+    "будущее",
+    "минувший",
+    "грядущий",
+    "этот",
+    "этом",
+    "этого",
+    "этим",
+    "этой",
+    "тот",
+    "назад",
+    "через",
+}
+RELATIVE_TIME_UNITS = {
+    "неделя",
+    "месяц",
+    "год",
+    "день",
+    "утро",
+    "вечер",
+    "ночь",
+    "квартал",
+    "сезон",
 }
 
 
@@ -274,21 +338,40 @@ class SemanticIdentityService:
             "resource_preflight": resource_preflight,
         }
         fingerprint = _canonical_hash({"snapshot_id": snapshot.id, **configuration})
-        existing = next(
-            (
-                run
-                for run in self.session.scalars(
-                    select(AnalysisRun).where(
-                        AnalysisRun.snapshot_id == snapshot.id,
-                        AnalysisRun.run_type == "semantic-identity",
-                    )
+        matching_runs = [
+            run
+            for run in self.session.scalars(
+                select(AnalysisRun)
+                .where(
+                    AnalysisRun.snapshot_id == snapshot.id,
+                    AnalysisRun.run_type == "semantic-identity",
                 )
-                if run.configuration.get("fingerprint") == fingerprint
-            ),
+                .order_by(
+                    AnalysisRun.completed_at.desc().nulls_last(),
+                    AnalysisRun.created_at.desc(),
+                    AnalysisRun.id.desc(),
+                )
+            )
+            if run.configuration.get("fingerprint") == fingerprint
+        ]
+        completed_existing = next(
+            (run for run in matching_runs if run.status == "completed"),
             None,
         )
-        if existing is not None:
-            return existing
+        if completed_existing is not None:
+            return completed_existing
+        running_existing = next(
+            (run for run in matching_runs if run.status == "running"),
+            None,
+        )
+        if running_existing is not None:
+            raise ValueError(
+                "semantic identity run is already in progress for this snapshot and configuration"
+            )
+        failed_attempts = sorted(
+            [run for run in matching_runs if run.status == "failed"],
+            key=lambda run: (utc(run.started_at or run.created_at), run.id),
+        )
         computed_at = datetime.now(UTC)
         temporal_scope = self._temporal_scope(
             source_availability,
@@ -305,6 +388,8 @@ class SemanticIdentityService:
                 **configuration,
                 "fingerprint": fingerprint,
                 "temporal_scope": temporal_scope,
+                "attempt_number": len(failed_attempts) + 1,
+                "recovered_from_failed_run_ids": [item.id for item in failed_attempts],
             },
             started_at=computed_at,
         )
@@ -416,6 +501,354 @@ class SemanticIdentityService:
         self.session.commit()
         return review
 
+    def list_runs(self, corpus_id: str) -> list[dict[str, Any]]:
+        corpus = self.session.get(Corpus, corpus_id)
+        if corpus is None:
+            raise LookupError("corpus not found")
+        runs = list(
+            self.session.scalars(
+                select(AnalysisRun)
+                .join(CorpusSnapshot, CorpusSnapshot.id == AnalysisRun.snapshot_id)
+                .where(
+                    CorpusSnapshot.corpus_id == corpus_id,
+                    AnalysisRun.run_type == "semantic-identity",
+                    AnalysisRun.status == "completed",
+                )
+                .order_by(
+                    AnalysisRun.completed_at.desc().nulls_last(),
+                    AnalysisRun.created_at.desc(),
+                    AnalysisRun.id.desc(),
+                )
+            )
+        )
+        return [
+            {
+                "id": run.id,
+                "snapshot_id": run.snapshot_id,
+                "run_type": run.run_type,
+                "status": run.status,
+                "analysis_version": run.configuration.get("analysis_version"),
+                "started_at": run.started_at,
+                "completed_at": run.completed_at,
+                "configuration": run.configuration,
+            }
+            for run in runs
+        ]
+
+    def _validate_run_review_id(
+        self,
+        run_id: str,
+        review_id: str | None,
+        *,
+        expected_scope: str | None = None,
+        allowed_member_ids: set[str] | None = None,
+        require_contesting: bool = False,
+    ) -> SemanticIdentityReview | None:
+        if review_id is None:
+            return None
+        review = self.session.get(SemanticIdentityReview, review_id)
+        if review is None:
+            raise ValueError("semantic identity review not found")
+        candidate = self.session.get(SemanticIdentityCandidate, review.candidate_id)
+        if candidate is None or candidate.run_id != run_id:
+            raise ValueError("review does not belong to this semantic identity run")
+        if expected_scope is not None and (
+            candidate.source_scope != expected_scope
+            or candidate.target_scope != expected_scope
+        ):
+            raise ValueError(
+                f"review candidate scope does not match expected {expected_scope}"
+            )
+        if allowed_member_ids is not None and not (
+            {candidate.source_id, candidate.target_id} <= allowed_member_ids
+        ):
+            raise ValueError(
+                "contesting_review_id candidate endpoints must belong to the cluster being split"
+            )
+        if require_contesting and review.decision not in {"REJECTED", "DISPUTED"}:
+            raise ValueError(
+                "contesting_review_id must reference a REJECTED or DISPUTED candidate review"
+            )
+        return review
+
+    def split_proposition_cluster(
+        self,
+        corpus_id: str,
+        cluster_id: str,
+        *,
+        reviewer: str,
+        rationale: str,
+        partitions: list[list[str]] | None = None,
+        contesting_review_id: str | None = None,
+    ) -> tuple[AnalysisRun, list[PropositionCluster]]:
+        if self.session.get(Corpus, corpus_id) is None:
+            raise LookupError("corpus not found")
+        cluster = self.session.get(PropositionCluster, cluster_id)
+        if cluster is None:
+            raise LookupError("proposition cluster not found")
+        run = self._run(cluster.run_id, expected_type="semantic-identity")
+        self._snapshot_for_corpus(corpus_id, run.snapshot_id)
+        if run.status != "completed":
+            raise ValueError("cannot split a cluster in an incomplete semantic identity run")
+        reviewer = reviewer.strip()
+        rationale = rationale.strip()
+        if not reviewer:
+            raise ValueError("reviewer is required")
+        if not rationale:
+            raise ValueError("rationale is required")
+        run_clusters = list(
+            self.session.scalars(
+                select(PropositionCluster).where(PropositionCluster.run_id == run.id)
+            )
+        )
+        superseded_ids = {
+            pid for item in run_clusters for pid in (item.predecessor_ids or [])
+        }
+        if cluster.id in superseded_ids:
+            raise ValueError("proposition cluster has already been superseded")
+        memberships = list(
+            self.session.scalars(
+                select(PropositionClusterMembership).where(
+                    PropositionClusterMembership.cluster_id == cluster.id
+                )
+            )
+        )
+        by_member = {m.proposition_id: m for m in memberships}
+        self._validate_run_review_id(
+            run.id,
+            contesting_review_id,
+            expected_scope="PROPOSITION_MENTION",
+            allowed_member_ids=set(by_member),
+            require_contesting=True,
+        )
+        current_members = sorted(by_member)
+        if len(current_members) < 2:
+            raise ValueError("cannot split a singleton proposition cluster")
+        resolved_partitions = (
+            [[member_id] for member_id in current_members]
+            if partitions is None
+            else partitions
+        )
+        if len(resolved_partitions) < 2:
+            raise ValueError("cluster split requires at least two partitions")
+        seen: set[str] = set()
+        normalized_partitions: list[list[str]] = []
+        for group in resolved_partitions:
+            if not group:
+                raise ValueError("cluster split partitions must be non-empty")
+            group_set = set(group)
+            if len(group_set) != len(group):
+                raise ValueError("cluster split partition contains duplicate members")
+            if seen & group_set:
+                raise ValueError("cluster split partitions must be disjoint")
+            seen |= group_set
+            normalized_partitions.append(sorted(group_set))
+        if seen != set(current_members):
+            raise ValueError(
+                "cluster split partitions must cover the exact member set of the predecessor"
+            )
+        other_active_cluster_ids = [
+            item.id
+            for item in run_clusters
+            if item.id != cluster.id and item.id not in superseded_ids
+        ]
+        other_active_exact_keys = (
+            set(
+                self.session.scalars(
+                    select(PropositionClusterMembership.exact_identity_key).where(
+                        PropositionClusterMembership.cluster_id.in_(other_active_cluster_ids),
+                        PropositionClusterMembership.exact_identity_key.is_not(None),
+                    )
+                )
+            )
+            if other_active_cluster_ids
+            else set()
+        )
+        key_partition_counts: dict[str, int] = defaultdict(int)
+        for group in normalized_partitions:
+            for key in {by_member[pid].exact_identity_key for pid in group} - {None}:
+                key_partition_counts[str(key)] += 1
+
+        recorded_at = datetime.now(UTC).isoformat()
+        split_provenance = {
+            "reviewer": reviewer,
+            "rationale": rationale,
+            "contesting_review_id": contesting_review_id,
+            "predecessor_cluster_id": cluster.id,
+            "recorded_at": recorded_at,
+        }
+        created: list[PropositionCluster] = []
+        for group in normalized_partitions:
+            exact_keys = {by_member[pid].exact_identity_key for pid in group}
+            sole_key = next(iter(exact_keys)) if len(exact_keys) == 1 else None
+            can_stay_exact = (
+                sole_key is not None
+                and key_partition_counts.get(str(sole_key), 0) == 1
+                and str(sole_key) not in other_active_exact_keys
+            )
+            identity_level = EXACT if can_stay_exact else REVIEWED
+            basis_map = {
+                pid: (
+                    EXACT if can_stay_exact else REVIEWED,
+                    by_member[pid].exact_identity_key,
+                    contesting_review_id or by_member[pid].review_id,
+                )
+                for pid in group
+            }
+            created.append(
+                self.append_proposition_cluster_version(
+                    run_id=run.id,
+                    predecessor_ids=[cluster.id],
+                    proposition_ids=group,
+                    decision_type="SPLIT",
+                    identity_level=identity_level,
+                    review_id=contesting_review_id,
+                    membership_basis=basis_map,
+                    split_provenance=split_provenance,
+                )
+            )
+        self.session.commit()
+        return run, created
+
+    def split_concept_cluster(
+        self,
+        corpus_id: str,
+        cluster_id: str,
+        *,
+        reviewer: str,
+        rationale: str,
+        partitions: list[list[str]] | None = None,
+        contesting_review_id: str | None = None,
+    ) -> tuple[AnalysisRun, list[ConceptCluster]]:
+        if self.session.get(Corpus, corpus_id) is None:
+            raise LookupError("corpus not found")
+        cluster = self.session.get(ConceptCluster, cluster_id)
+        if cluster is None:
+            raise LookupError("concept cluster not found")
+        run = self._run(cluster.run_id, expected_type="semantic-identity")
+        self._snapshot_for_corpus(corpus_id, run.snapshot_id)
+        if run.status != "completed":
+            raise ValueError("cannot split a cluster in an incomplete semantic identity run")
+        reviewer = reviewer.strip()
+        rationale = rationale.strip()
+        if not reviewer:
+            raise ValueError("reviewer is required")
+        if not rationale:
+            raise ValueError("rationale is required")
+        run_clusters = list(
+            self.session.scalars(
+                select(ConceptCluster).where(ConceptCluster.run_id == run.id)
+            )
+        )
+        superseded_ids = {
+            pid for item in run_clusters for pid in (item.predecessor_ids or [])
+        }
+        if cluster.id in superseded_ids:
+            raise ValueError("concept cluster has already been superseded")
+        memberships = list(
+            self.session.scalars(
+                select(ConceptClusterMembership).where(
+                    ConceptClusterMembership.cluster_id == cluster.id
+                )
+            )
+        )
+        by_member = {m.mention_id: m for m in memberships}
+        self._validate_run_review_id(
+            run.id,
+            contesting_review_id,
+            expected_scope="CONCEPT_MENTION",
+            allowed_member_ids=set(by_member),
+            require_contesting=True,
+        )
+        current_members = sorted(by_member)
+        if len(current_members) < 2:
+            raise ValueError("cannot split a singleton concept cluster")
+        resolved_partitions = (
+            [[member_id] for member_id in current_members]
+            if partitions is None
+            else partitions
+        )
+        if len(resolved_partitions) < 2:
+            raise ValueError("cluster split requires at least two partitions")
+        seen: set[str] = set()
+        normalized_partitions: list[list[str]] = []
+        for group in resolved_partitions:
+            if not group:
+                raise ValueError("cluster split partitions must be non-empty")
+            group_set = set(group)
+            if len(group_set) != len(group):
+                raise ValueError("cluster split partition contains duplicate members")
+            if seen & group_set:
+                raise ValueError("cluster split partitions must be disjoint")
+            seen |= group_set
+            normalized_partitions.append(sorted(group_set))
+        if seen != set(current_members):
+            raise ValueError(
+                "cluster split partitions must cover the exact member set of the predecessor"
+            )
+        other_active_cluster_ids = [
+            item.id
+            for item in run_clusters
+            if item.id != cluster.id and item.id not in superseded_ids
+        ]
+        other_active_exact_keys = (
+            set(
+                self.session.scalars(
+                    select(ConceptClusterMembership.exact_identity_key).where(
+                        ConceptClusterMembership.cluster_id.in_(other_active_cluster_ids),
+                        ConceptClusterMembership.exact_identity_key.is_not(None),
+                    )
+                )
+            )
+            if other_active_cluster_ids
+            else set()
+        )
+        key_partition_counts: dict[str, int] = defaultdict(int)
+        for group in normalized_partitions:
+            for key in {by_member[mid].exact_identity_key for mid in group} - {None}:
+                key_partition_counts[str(key)] += 1
+
+        recorded_at = datetime.now(UTC).isoformat()
+        split_provenance = {
+            "reviewer": reviewer,
+            "rationale": rationale,
+            "contesting_review_id": contesting_review_id,
+            "predecessor_cluster_id": cluster.id,
+            "recorded_at": recorded_at,
+        }
+        created: list[ConceptCluster] = []
+        for group in normalized_partitions:
+            exact_keys = {by_member[mid].exact_identity_key for mid in group}
+            sole_key = next(iter(exact_keys)) if len(exact_keys) == 1 else None
+            can_stay_exact = (
+                sole_key is not None
+                and key_partition_counts.get(str(sole_key), 0) == 1
+                and str(sole_key) not in other_active_exact_keys
+            )
+            identity_level = EXACT if can_stay_exact else REVIEWED
+            basis_map = {
+                mid: (
+                    EXACT if can_stay_exact else REVIEWED,
+                    by_member[mid].exact_identity_key,
+                    contesting_review_id or by_member[mid].review_id,
+                )
+                for mid in group
+            }
+            created.append(
+                self.append_concept_cluster_version(
+                    run_id=run.id,
+                    predecessor_ids=[cluster.id],
+                    mention_ids=group,
+                    decision_type="SPLIT",
+                    identity_level=identity_level,
+                    review_id=contesting_review_id,
+                    membership_basis=basis_map,
+                    split_provenance=split_provenance,
+                )
+            )
+        self.session.commit()
+        return run, created
+
     def append_proposition_cluster_version(
         self,
         *,
@@ -426,8 +859,9 @@ class SemanticIdentityService:
         identity_level: str,
         review_id: str | None = None,
         membership_basis: dict[str, tuple[str, str | None, str | None]] | None = None,
+        split_provenance: dict[str, Any] | None = None,
     ) -> PropositionCluster:
-        run = self._run(run_id)
+        run = self._run(run_id, expected_type="semantic-identity")
         decision_type = decision_type.upper()
         if decision_type not in {"CREATE", "REVISE", "MERGE", "SPLIT"}:
             raise ValueError("unsupported proposition cluster decision type")
@@ -438,13 +872,38 @@ class SemanticIdentityService:
         members = sorted(set(proposition_ids))
         if not members:
             raise ValueError("proposition cluster requires at least one member")
-        existing_members = set(
+        foundation_run_id = run.configuration.get("foundation_run_id")
+        if not isinstance(foundation_run_id, str) or not foundation_run_id:
+            raise ValueError("semantic identity run has no pinned foundation run")
+        valid_members = set(
             self.session.scalars(
-                select(PropositionMention.id).where(PropositionMention.id.in_(members))
+                select(PropositionMention.id)
+                .join(Annotation, Annotation.id == PropositionMention.annotation_id)
+                .join(Utterance, Utterance.id == PropositionMention.utterance_id)
+                .join(MessageRevision, MessageRevision.id == Utterance.revision_id)
+                .join(
+                    SnapshotMessageRevision,
+                    SnapshotMessageRevision.revision_id == MessageRevision.id,
+                )
+                .where(
+                    PropositionMention.id.in_(members),
+                    Annotation.run_id == foundation_run_id,
+                    SnapshotMessageRevision.snapshot_id == run.snapshot_id,
+                    SnapshotMessageRevision.message_id == MessageRevision.message_id,
+                )
             )
         )
-        if existing_members != set(members):
-            raise ValueError("proposition cluster contains an unknown proposition mention")
+        if valid_members != set(members):
+            raise ValueError(
+                "proposition cluster contains a member outside the pinned foundation or snapshot"
+            )
+        self._validate_run_review_id(
+            run.id, review_id, expected_scope="PROPOSITION_MENTION"
+        )
+        for _pid, (_basis, _ek, member_review_id) in (membership_basis or {}).items():
+            self._validate_run_review_id(
+                run.id, member_review_id, expected_scope="PROPOSITION_MENTION"
+            )
         predecessors = [self.session.get(PropositionCluster, item) for item in predecessor_ids]
         if any(item is None for item in predecessors):
             raise ValueError("proposition cluster predecessor not found")
@@ -480,6 +939,15 @@ class SemanticIdentityService:
                 }
             )
             version = 1
+        validation_evidence: dict[str, Any] = {
+            "human_review_does_not_establish_scientific_validation": True,
+            "required_independent_gates": [
+                "endpoint_pair_evaluation",
+                "cluster_level_evaluation",
+            ],
+        }
+        if split_provenance is not None:
+            validation_evidence["split_provenance"] = split_provenance
         payload = {
             "run_id": run.id,
             "cluster_key": cluster_key,
@@ -489,13 +957,7 @@ class SemanticIdentityService:
             "identity_level": identity_level,
             "identity_key_version": PROPOSITION_EXACT_KEY_VERSION,
             "validation_status": "UNEVALUATED",
-            "validation_evidence": {
-                "human_review_does_not_establish_scientific_validation": True,
-                "required_independent_gates": [
-                    "endpoint_pair_evaluation",
-                    "cluster_level_evaluation",
-                ],
-            },
+            "validation_evidence": validation_evidence,
             "members": members,
         }
         cluster = PropositionCluster(
@@ -551,8 +1013,9 @@ class SemanticIdentityService:
         identity_level: str,
         review_id: str | None = None,
         membership_basis: dict[str, tuple[str, str | None, str | None]] | None = None,
+        split_provenance: dict[str, Any] | None = None,
     ) -> ConceptCluster:
-        run = self._run(run_id)
+        run = self._run(run_id, expected_type="semantic-identity")
         decision_type = decision_type.upper()
         if decision_type not in {"CREATE", "REVISE", "MERGE", "SPLIT"}:
             raise ValueError("unsupported concept cluster decision type")
@@ -563,16 +1026,33 @@ class SemanticIdentityService:
         members = sorted(set(mention_ids))
         if not members:
             raise ValueError("concept cluster requires at least one member")
-        existing_members = {
-            mention.id: mention
-            for mention in self.session.scalars(
-                select(ConceptMention).where(ConceptMention.id.in_(members))
+        valid_members = set(
+            self.session.scalars(
+                select(ConceptMention.id)
+                .join(
+                    SnapshotMessageRevision,
+                    SnapshotMessageRevision.revision_id == ConceptMention.revision_id,
+                )
+                .where(
+                    ConceptMention.id.in_(members),
+                    ConceptMention.run_id == run.id,
+                    ConceptMention.snapshot_id == run.snapshot_id,
+                    SnapshotMessageRevision.snapshot_id == run.snapshot_id,
+                    SnapshotMessageRevision.message_id == ConceptMention.message_id,
+                )
             )
-        }
-        if set(existing_members) != set(members):
-            raise ValueError("concept cluster contains an unknown concept mention")
-        if any(mention.run_id != run.id for mention in existing_members.values()):
-            raise ValueError("concept cluster members must belong to the same run")
+        )
+        if valid_members != set(members):
+            raise ValueError(
+                "concept cluster contains a member outside the semantic identity run or snapshot"
+            )
+        self._validate_run_review_id(
+            run.id, review_id, expected_scope="CONCEPT_MENTION"
+        )
+        for _mid, (_basis, _ek, member_review_id) in (membership_basis or {}).items():
+            self._validate_run_review_id(
+                run.id, member_review_id, expected_scope="CONCEPT_MENTION"
+            )
         predecessors = [self.session.get(ConceptCluster, item) for item in predecessor_ids]
         if any(item is None for item in predecessors):
             raise ValueError("concept cluster predecessor not found")
@@ -609,6 +1089,15 @@ class SemanticIdentityService:
                 }
             )
             version = 1
+        validation_evidence: dict[str, Any] = {
+            "human_review_does_not_establish_scientific_validation": True,
+            "required_independent_gates": [
+                "endpoint_pair_evaluation",
+                "cluster_level_evaluation",
+            ],
+        }
+        if split_provenance is not None:
+            validation_evidence["split_provenance"] = split_provenance
         payload = {
             "run_id": run.id,
             "cluster_key": cluster_key,
@@ -618,13 +1107,7 @@ class SemanticIdentityService:
             "identity_level": identity_level,
             "identity_key_version": CONCEPT_EXACT_KEY_VERSION,
             "validation_status": "UNEVALUATED",
-            "validation_evidence": {
-                "human_review_does_not_establish_scientific_validation": True,
-                "required_independent_gates": [
-                    "endpoint_pair_evaluation",
-                    "cluster_level_evaluation",
-                ],
-            },
+            "validation_evidence": validation_evidence,
             "members": members,
         }
         cluster = ConceptCluster(
@@ -796,6 +1279,16 @@ class SemanticIdentityService:
                 .order_by(SemanticIdentityRelation.created_at, SemanticIdentityRelation.id)
             )
         )
+        superseded_prop_cluster_ids = {
+            predecessor_id
+            for cluster in clusters
+            for predecessor_id in (cluster.predecessor_ids or [])
+        }
+        superseded_concept_cluster_ids = {
+            predecessor_id
+            for cluster in concept_clusters
+            for predecessor_id in (cluster.predecessor_ids or [])
+        }
         return {
             "run": {
                 "id": run.id,
@@ -825,6 +1318,10 @@ class SemanticIdentityService:
                 "identity_union_relations": sorted(IDENTITY_UNION_RELATIONS),
                 "non_union_relations": sorted(ALLOWED_RELATIONS - IDENTITY_UNION_RELATIONS),
                 "human_confirmation_is_scientific_validation": False,
+                "review_conflict_policy": (
+                    "competing_judgments_require_explicit_cluster_retraction_or_split"
+                ),
+                "automatic_global_split_on_pair_rejection": False,
             },
             "proposition_mentions": [
                 self._proposition_payload(
@@ -853,6 +1350,9 @@ class SemanticIdentityService:
                     members_by_cluster[cluster.id],
                     run,
                     reviews_by_id,
+                    is_active=cluster.id not in superseded_prop_cluster_ids,
+                    candidates=candidates,
+                    reviews_by_candidate=reviews_by_candidate,
                 )
                 for cluster in clusters
             ],
@@ -862,6 +1362,9 @@ class SemanticIdentityService:
                     concept_members_by_cluster[cluster.id],
                     run,
                     reviews_by_id,
+                    is_active=cluster.id not in superseded_concept_cluster_ids,
+                    candidates=candidates,
+                    reviews_by_candidate=reviews_by_candidate,
                 )
                 for cluster in concept_clusters
             ],
@@ -1230,11 +1733,56 @@ class SemanticIdentityService:
             for modal in features.get("modals", [])
             if modal.get("token_id") in token_ids
         ]
-        temporal = [
-            self._token_signature(token)
-            for token in tokens
-            if token.get("lemma") in TEMPORAL_LEMMAS or TIME.fullmatch(str(token.get("text", "")))
-        ]
+        message: Message = item["message"]
+        local_date, date_resolution_status = self._resolve_message_local_date(message)
+        span_lemmas = {str(token.get("lemma") or "").casefold() for token in tokens}
+        span_surfaces = {str(token.get("text") or "").casefold() for token in tokens}
+        has_relative_modifier = bool(
+            (span_lemmas | span_surfaces) & RELATIVE_TIME_MODIFIERS
+        )
+        temporal: list[dict[str, Any]] = []
+        for token in tokens:
+            lemma = str(token.get("lemma") or "").casefold()
+            text_val = str(token.get("text") or "")
+            surface = text_val.casefold()
+            day_offset_key = (
+                lemma
+                if lemma in DEICTIC_DAY_OFFSETS
+                else (surface if surface in DEICTIC_DAY_OFFSETS else None)
+            )
+            is_unresolvable_deictic = (
+                lemma in UNRESOLVABLE_DEICTIC_TOKENS
+                or surface in UNRESOLVABLE_DEICTIC_TOKENS
+            )
+            is_relative_unit = has_relative_modifier and (
+                lemma in RELATIVE_TIME_UNITS or surface in RELATIVE_TIME_UNITS
+            )
+            if (
+                day_offset_key is None
+                and not is_unresolvable_deictic
+                and not is_relative_unit
+                and lemma not in TEMPORAL_LEMMAS
+                and not TIME.fullmatch(text_val)
+            ):
+                continue
+            sig = self._token_signature(token)
+            if sig is None:
+                continue
+            if day_offset_key is not None:
+                if local_date is not None:
+                    sig["resolved_reference_date"] = (
+                        local_date + timedelta(days=DEICTIC_DAY_OFFSETS[day_offset_key])
+                    ).isoformat()
+                    sig["deictic_resolution_status"] = date_resolution_status
+                else:
+                    sig["resolved_reference_date"] = None
+                    sig["deictic_resolution_status"] = "unresolved_unknown_timezone"
+                    unresolved.append("unresolved_deictic_time_unknown_timezone")
+            elif is_unresolvable_deictic or is_relative_unit:
+                sig["resolved_reference_date"] = None
+                sig["deictic_resolution_status"] = "unresolved_relative_time"
+                unresolved.append("unresolved_deictic_time")
+            temporal.append(sig)
         if parser:
             temporal.extend(
                 {
@@ -1821,8 +2369,11 @@ class SemanticIdentityService:
                     membership.exact_identity_key,
                     membership.review_id,
                 )
-        basis_map.setdefault(candidate.source_id, (REVIEWED, None, review.id))
-        basis_map.setdefault(candidate.target_id, (REVIEWED, None, review.id))
+        for endpoint_id in (candidate.source_id, candidate.target_id):
+            prev_basis, prev_exact_key, _prev_rev = basis_map.get(
+                endpoint_id, (REVIEWED, None, None)
+            )
+            basis_map[endpoint_id] = (prev_basis, prev_exact_key, review.id)
         decision = (
             "MERGE"
             if len(predecessor_ids) >= 2
@@ -1882,8 +2433,11 @@ class SemanticIdentityService:
                     membership.exact_identity_key,
                     membership.review_id,
                 )
-        basis_map.setdefault(candidate.source_id, (REVIEWED, None, review.id))
-        basis_map.setdefault(candidate.target_id, (REVIEWED, None, review.id))
+        for endpoint_id in (candidate.source_id, candidate.target_id):
+            prev_basis, prev_exact_key, _prev_rev = basis_map.get(
+                endpoint_id, (REVIEWED, None, None)
+            )
+            basis_map[endpoint_id] = (prev_basis, prev_exact_key, review.id)
         decision = (
             "MERGE"
             if len(predecessor_ids) >= 2
@@ -2117,7 +2671,110 @@ class SemanticIdentityService:
                 for alternative in candidate.alternatives
             ],
             "reviews": [self._semantic_review_payload(review) for review in reviews],
+            "review_conflict": self._candidate_review_conflict(reviews),
             **uncertainty_contract_payload(uncertainty),
+        }
+
+    @staticmethod
+    def _candidate_review_conflict(
+        reviews: list[SemanticIdentityReview],
+    ) -> dict[str, Any]:
+        confirmed_equiv = [
+            r
+            for r in reviews
+            if r.decision == "CONFIRMED" and r.relation_type in IDENTITY_UNION_RELATIONS
+        ]
+        confirmed_non_union = [
+            r
+            for r in reviews
+            if r.decision == "CONFIRMED"
+            and r.relation_type is not None
+            and r.relation_type not in IDENTITY_UNION_RELATIONS
+        ]
+        contesting = [r for r in reviews if r.decision in {"REJECTED", "DISPUTED"}]
+        latest_by_reviewer: dict[str, SemanticIdentityReview] = {}
+        for review in reviews:
+            if review.decision == "ABSTAIN":
+                continue
+            latest_by_reviewer[review.reviewer] = review
+        active_contesting = [
+            r
+            for r in latest_by_reviewer.values()
+            if r.decision in {"REJECTED", "DISPUTED"}
+        ]
+        active_confirmed_equiv = [
+            r
+            for r in latest_by_reviewer.values()
+            if r.decision == "CONFIRMED" and r.relation_type in IDENTITY_UNION_RELATIONS
+        ]
+        confirmed_reviewers = {r.reviewer for r in confirmed_equiv}
+        contesting_reviewers = {r.reviewer for r in contesting}
+        if confirmed_equiv and active_contesting:
+            status = "CONTESTED"
+        elif any(r.decision == "DISPUTED" for r in latest_by_reviewer.values()):
+            status = "DISPUTED"
+        else:
+            status = "CLEAR"
+        return {
+            "status": status,
+            "policy": "competing_judgments_require_explicit_cluster_retraction_or_split",
+            "confirmed_equivalence_review_ids": [r.id for r in confirmed_equiv],
+            "active_confirmed_equivalence_review_ids": [r.id for r in active_confirmed_equiv],
+            "contesting_review_ids": [r.id for r in active_contesting],
+            "has_non_union_confirmation_only": bool(confirmed_non_union and not confirmed_equiv),
+            "same_reviewer_reversal": bool(confirmed_reviewers & contesting_reviewers),
+        }
+
+    @classmethod
+    def _cluster_support_status(
+        cls,
+        *,
+        scope: str,
+        member_ids: set[str],
+        is_active: bool,
+        candidates: list[SemanticIdentityCandidate],
+        reviews_by_candidate: dict[str, list[SemanticIdentityReview]],
+    ) -> dict[str, Any]:
+        if not is_active:
+            return {
+                "is_active": False,
+                "support_status": "SUPERSEDED",
+                "contesting_candidate_ids": [],
+                "contesting_review_ids": [],
+                "remediation_action": None,
+            }
+        contesting_candidate_ids: list[str] = []
+        contesting_review_ids: list[str] = []
+        for candidate in candidates:
+            if candidate.source_scope != scope or candidate.target_scope != scope:
+                continue
+            if candidate.source_id not in member_ids or candidate.target_id not in member_ids:
+                continue
+            conflict = cls._candidate_review_conflict(
+                reviews_by_candidate.get(candidate.id, [])
+            )
+            active_objections = conflict["contesting_review_ids"]
+            is_contested_co_grouping = conflict["status"] == "CONTESTED" or (
+                bool(active_objections)
+                and not conflict["has_non_union_confirmation_only"]
+            )
+            if is_contested_co_grouping:
+                contesting_candidate_ids.append(candidate.id)
+                contesting_review_ids.extend(active_objections)
+        if contesting_candidate_ids:
+            return {
+                "is_active": True,
+                "support_status": "CONTESTED",
+                "contesting_candidate_ids": contesting_candidate_ids,
+                "contesting_review_ids": contesting_review_ids,
+                "remediation_action": "explicit_split_or_retract_required",
+            }
+        return {
+            "is_active": True,
+            "support_status": "UNCONTESTED",
+            "contesting_candidate_ids": [],
+            "contesting_review_ids": [],
+            "remediation_action": None,
         }
 
     @staticmethod
@@ -2254,7 +2911,18 @@ class SemanticIdentityService:
         memberships: list[PropositionClusterMembership],
         run: AnalysisRun,
         reviews_by_id: dict[str, SemanticIdentityReview],
+        *,
+        is_active: bool = True,
+        candidates: list[SemanticIdentityCandidate] | None = None,
+        reviews_by_candidate: dict[str, list[SemanticIdentityReview]] | None = None,
     ) -> dict[str, Any]:
+        support = self._cluster_support_status(
+            scope="PROPOSITION_MENTION",
+            member_ids={membership.proposition_id for membership in memberships},
+            is_active=is_active,
+            candidates=candidates or [],
+            reviews_by_candidate=reviews_by_candidate or {},
+        )
         return {
             "id": cluster.id,
             "cluster_key": cluster.cluster_key,
@@ -2265,6 +2933,7 @@ class SemanticIdentityService:
             "identity_key_version": cluster.identity_key_version,
             "validation_status": cluster.validation_status,
             "validation_evidence": cluster.validation_evidence,
+            **support,
             "availability": self._cluster_availability(
                 cluster,
                 memberships,
@@ -2288,7 +2957,18 @@ class SemanticIdentityService:
         memberships: list[ConceptClusterMembership],
         run: AnalysisRun,
         reviews_by_id: dict[str, SemanticIdentityReview],
+        *,
+        is_active: bool = True,
+        candidates: list[SemanticIdentityCandidate] | None = None,
+        reviews_by_candidate: dict[str, list[SemanticIdentityReview]] | None = None,
     ) -> dict[str, Any]:
+        support = self._cluster_support_status(
+            scope="CONCEPT_MENTION",
+            member_ids={membership.mention_id for membership in memberships},
+            is_active=is_active,
+            candidates=candidates or [],
+            reviews_by_candidate=reviews_by_candidate or {},
+        )
         return {
             "id": cluster.id,
             "cluster_key": cluster.cluster_key,
@@ -2299,6 +2979,7 @@ class SemanticIdentityService:
             "identity_key_version": cluster.identity_key_version,
             "validation_status": cluster.validation_status,
             "validation_evidence": cluster.validation_evidence,
+            **support,
             "availability": self._cluster_availability(
                 cluster,
                 memberships,
@@ -2481,12 +3162,7 @@ class SemanticIdentityService:
         reviews_by_id: dict[str, SemanticIdentityReview],
     ) -> dict[str, Any]:
         scope = self._payload_temporal_scope(run)
-        if cluster.identity_level == REVIEWED:
-            base_status = scope.get("availability_status")
-            base_available = self._parse_optional_datetime(scope.get("available_at"))
-        else:
-            base_status = scope.get("input_availability_status", scope.get("availability_status"))
-            base_available = self._parse_optional_datetime(scope.get("max_input_available_at"))
+        split_prov = (cluster.validation_evidence or {}).get("split_provenance")
         review_ids = sorted(
             {
                 membership.review_id
@@ -2494,23 +3170,44 @@ class SemanticIdentityService:
                 if membership.review_id is not None
             }
         )
+        has_human_intervention = (
+            cluster.identity_level == REVIEWED
+            or bool(review_ids)
+            or isinstance(split_prov, dict)
+        )
+        if has_human_intervention:
+            base_status = scope.get("availability_status")
+            base_available = self._parse_optional_datetime(scope.get("available_at"))
+        else:
+            base_status = scope.get("input_availability_status", scope.get("availability_status"))
+            base_available = self._parse_optional_datetime(scope.get("max_input_available_at"))
         review_times = [
-            self._parse_optional_datetime(self._review_availability(reviews_by_id[review_id])["available_at"])
+            self._parse_optional_datetime(
+                self._review_availability(reviews_by_id[review_id])["available_at"]
+            )
             for review_id in review_ids
             if review_id in reviews_by_id
         ]
         learned_at = None
         basis = "deterministic_full_snapshot_identity"
         status = base_status
-        if cluster.identity_level == REVIEWED:
+        if has_human_intervention:
             basis = "full_snapshot_identity_plus_human_review"
             if review_ids and len(review_times) != len(review_ids):
                 status = "UNKNOWN"
-            elif review_times:
-                learned_at = max(value for value in review_times if value is not None)
             else:
-                learned_at = utc(cluster.created_at)
-                basis = "full_snapshot_identity_plus_manual_cluster_revision"
+                candidates_times = [value for value in review_times if value is not None]
+                if cluster.created_at is not None:
+                    candidates_times.append(utc(cluster.created_at))
+                if not review_times:
+                    basis = "full_snapshot_identity_plus_manual_cluster_revision"
+                if isinstance(split_prov, dict):
+                    split_at = self._parse_optional_datetime(split_prov.get("recorded_at"))
+                    if split_at is not None:
+                        candidates_times.append(split_at)
+                    basis = "full_snapshot_identity_plus_human_cluster_split"
+                if candidates_times:
+                    learned_at = max(candidates_times)
         if status != KNOWN or base_available is None:
             available_at = None
             status = "UNKNOWN"
@@ -2696,6 +3393,21 @@ class SemanticIdentityService:
         return max(-1.0, min(1.0, value)) if math.isfinite(value) else None
 
     @staticmethod
+    def _resolve_message_local_date(message: Message) -> tuple[date | None, str]:
+        if message.source_timezone_assumption is not None:
+            return None, "unknown_timezone"
+        raw_local = (message.source_local_timestamp or "").strip()
+        if not raw_local or float(message.resolution_confidence or 0.0) < 1.0:
+            return None, "unknown_timezone"
+        try:
+            parsed = datetime.fromisoformat(raw_local.replace("Z", "+00:00"))
+        except ValueError:
+            return None, "unknown_timezone"
+        if parsed.tzinfo is None:
+            return None, "unknown_timezone"
+        return parsed.date(), "resolved_from_source_local_date"
+
+    @staticmethod
     def _token_signature(token: dict[str, Any] | None) -> dict[str, Any] | None:
         if not token:
             return None
@@ -2775,9 +3487,9 @@ class SemanticIdentityService:
                 AnalysisRun.status == "completed",
             )
             .order_by(
-                AnalysisRun.completed_at.desc(),
+                AnalysisRun.completed_at.desc().nulls_last(),
                 AnalysisRun.created_at.desc(),
-                AnalysisRun.id,
+                AnalysisRun.id.desc(),
             )
         )
 

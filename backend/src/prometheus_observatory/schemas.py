@@ -41,6 +41,37 @@ class ExecutionReplayComparisonCreate(BaseModel):
     numerical_comparisons: dict[str, ExecutionNumericalComparison] = Field(default_factory=dict)
 
 
+class ExecutionReplayCreate(BaseModel):
+    force_replay: bool = False
+    baseline_attempt_id: str | None = None
+
+
+class FoundationRunCreate(BaseModel):
+    snapshot_id: str | None = None
+
+
+class InteractionDynamicsRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    segmentation_run_id: str | None = None
+    opportunity_set_id: str | None = None
+    foundation_run_id: str | None = None
+    conversation_graph_run_id: str | None = None
+
+
+class StatisticalSynthesisRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    opportunity_set_id: str | None = None
+
+
+class ExperimentalDynamicsRunCreate(BaseModel):
+    snapshot_id: str | None = None
+
+
+class ObservatoryRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    force: bool = False
+
+
 class RecoveryThresholdSpec(BaseModel):
     operator: Literal["<=", ">="]
     value: float
@@ -240,6 +271,24 @@ class SemanticIdentityReviewCreate(BaseModel):
         if self.decision != "CONFIRMED" and self.relation_type is not None:
             raise ValueError("only confirmed semantic identity reviews can assign a relation_type")
         return self
+
+
+class SemanticClusterSplitCreate(BaseModel):
+    reviewer: str = Field(min_length=1, max_length=120)
+    rationale: str = Field(min_length=1, max_length=2000)
+    partitions: list[list[str]] | None = None
+    contesting_review_id: str | None = None
+
+
+class DomainAnalysisRunSummaryRead(BaseModel):
+    id: str
+    snapshot_id: str
+    run_type: str
+    status: str
+    analysis_version: str | None = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    configuration: dict[str, Any] = Field(default_factory=dict)
 
 
 class StanceTrajectoryRunCreate(BaseModel):
@@ -597,6 +646,17 @@ class CorpusRead(ORMModel):
     created_at: datetime
 
 
+class CorpusSnapshotRead(BaseModel):
+    id: str
+    corpus_id: str
+    parent_snapshot_id: str | None = None
+    manifest_hash: str
+    message_count: int
+    label: str
+    is_latest: bool
+    created_at: datetime
+
+
 class ImportResult(BaseModel):
     import_run_id: str
     corpus_id: str
@@ -606,6 +666,10 @@ class ImportResult(BaseModel):
     imported_messages: int
     imported_participants: int
     warnings: list[str] = Field(default_factory=list)
+
+
+class MergeImportResult(ImportResult):
+    merge_manifest: dict[str, Any] = Field(default_factory=dict)
 
 
 class ImportRunRead(ORMModel):
@@ -857,6 +921,7 @@ class EvidenceStage(BaseModel):
 
 class MicroscopeResponse(BaseModel):
     message: MessageListItem
+    snapshot_id: str | None = None
     revision_id: str
     text_hash: str
     sections: list[MicroscopeSection]
@@ -867,6 +932,7 @@ class MicroscopeResponse(BaseModel):
 
 class RunRead(ORMModel):
     id: str
+    snapshot_id: str | None = None
     run_type: str
     status: str
     progress: float
@@ -877,6 +943,9 @@ class RunRead(ORMModel):
 
 
 class ConversationGraphRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    linguistic_run_id: str | None = None
+    foundation_run_id: str | None = None
     include_encoder: bool = True
     execute: bool = True
     candidate_limit: int = Field(default=40, ge=1, le=200)
@@ -884,11 +953,15 @@ class ConversationGraphRunCreate(BaseModel):
 
 
 class LinguisticRunCreate(BaseModel):
+    snapshot_id: str | None = None
     include_local_parser: bool = True
     execute: bool = True
 
 
 class ReasoningRunCreate(BaseModel):
+    snapshot_id: str | None = None
+    foundation_run_id: str | None = None
+    conversation_graph_run_id: str | None = None
     include_nli: bool = True
 
 
@@ -899,3 +972,443 @@ class WorkspaceResponse(BaseModel):
     microscope: MicroscopeResponse
     run: RunRead | None
     overview: dict[str, Any]
+
+
+class ArchiveSearchRequest(BaseModel):
+    query: str = ""
+    mode: Literal["lexical", "phrase"] = "lexical"
+    limit: int = Field(default=20, ge=1, le=100)
+    candidate_cap: int = Field(default=2_000, ge=1, le=10_000)
+    participant_id: str | None = None
+    conversation_id: str | None = None
+    date_from: datetime | None = None
+    date_to_exclusive: datetime | None = None
+    snapshot_id: str | None = None
+    cursor: str | None = None
+
+
+class ArchiveSearchMatchSpanRead(BaseModel):
+    start_codepoint: int = Field(ge=0)
+    end_codepoint: int = Field(gt=0)
+    start_utf16: int = Field(ge=0)
+    end_utf16: int = Field(gt=0)
+    exact_text: str
+    exact_text_hash: str
+
+
+class ArchiveSearchHitRead(BaseModel):
+    message_id: str
+    revision_id: str
+    conversation_id: str
+    sender_id: str | None
+    sender_name: str
+    sender_initials: str
+    sender_identity_status: Literal["resolved", "unresolved", "service"]
+    sent_at: datetime
+    text: str
+    score: float
+    exact_match: bool
+    match_spans: list[ArchiveSearchMatchSpanRead] = Field(default_factory=list)
+
+
+class ArchiveSearchBoundsRead(BaseModel):
+    lexical_candidate_cap: int
+    phrase_candidate_cap: int
+    scan_cap: int | None
+
+
+class ArchiveSearchFiltersRead(BaseModel):
+    participant_id: str | None = None
+    conversation_id: str | None = None
+    date_from: str | None = None
+    date_to_exclusive: str | None = None
+
+
+class ArchiveSearchResponse(BaseModel):
+    trace_id: str | None
+    snapshot_id: str | None
+    snapshot_manifest_hash: str | None
+    status: Literal["empty_query", "complete", "partial", "unavailable"]
+    status_message: str | None
+    effective_mode: Literal["lexical", "phrase", "substring_fallback"]
+    strategy: str
+    policy_version: str
+    normalization_policy: str
+    index_status: str
+    scan_order: str
+    snapshot_message_count: int
+    indexed_revision_count: int | None
+    scanned_message_count: int | None
+    scan_complete: bool
+    candidate_count: int
+    lexical_candidate_count: int
+    phrase_candidate_count: int
+    candidate_set_complete: bool
+    truncation_reasons: list[str]
+    warnings: list[str]
+    bounds: ArchiveSearchBoundsRead
+    filters: ArchiveSearchFiltersRead
+    has_more: bool
+    next_cursor: str | None
+    page_size: int
+    hits: list[ArchiveSearchHitRead]
+
+
+class ArchiveSearchParticipantFacet(BaseModel):
+    id: str
+    display_name: str
+
+
+class ArchiveSearchConversationFacet(BaseModel):
+    id: str
+    title: str
+    message_count: int
+
+
+class ArchiveSearchDateBounds(BaseModel):
+    min_sent_at: str | None
+    max_sent_at: str | None
+
+
+class ArchiveSearchFacetsResponse(BaseModel):
+    snapshot_id: str
+    snapshot_manifest_hash: str
+    participants: list[ArchiveSearchParticipantFacet]
+    conversations: list[ArchiveSearchConversationFacet]
+    date_bounds: ArchiveSearchDateBounds
+
+
+class ArchiveSearchTraceSummaryRead(BaseModel):
+    trace_id: str
+    corpus_id: str
+    snapshot_id: str
+    snapshot_identity_status: str
+    strategy: str
+    query: str
+    filters: dict[str, Any]
+    candidate_count: int
+    returned_count: int
+    coverage: float
+    result_refs: list[dict[str, Any]]
+    created_at: datetime
+
+
+class ScopedSourceTurnRead(BaseModel):
+    message_id: str
+    external_id: str
+    revision_id: str
+    revision_number: int
+    revision_kind: str
+    conversation_id: str
+    sender_id: str | None
+    sender_name: str
+    sender_initials: str
+    sender_identity_status: Literal["resolved", "unresolved", "service"]
+    sent_at: datetime
+    text: str
+    text_hash: str
+    reply_to_external_id: str | None = None
+
+
+class ScopedSourceSpanRead(BaseModel):
+    start_codepoint: int = Field(ge=0)
+    end_codepoint: int = Field(gt=0)
+    start_utf16: int = Field(ge=0)
+    end_utf16: int = Field(gt=0)
+    exact_text: str
+    exact_text_hash: str
+    hash_algorithm: str
+    verified: bool
+
+
+class ScopedSourceProvenanceRead(BaseModel):
+    fidelity_level: Literal["stored_normalized_revision"]
+    normalization_applied: str
+    raw_export_verified: bool
+    edited_at: datetime | None = None
+    source_artifact_id: str | None = None
+    source_artifact_name: str | None = None
+    source_artifact_sha256: str | None = None
+    source_artifact_media_type: str | None = None
+
+
+class ScopedSourceLinkReviewRead(BaseModel):
+    id: str
+    decision: str
+    reviewer: str
+    reviewed_at: datetime
+
+
+class ScopedSourceProposedLinkRead(BaseModel):
+    relation_id: str
+    annotation_id: str | None
+    relation_type: str
+    scoring_method: str
+    confidence: float
+    status: str
+    review_scope: Literal["single_link", "shared_candidate_set", "none"] = "none"
+    reviewable: bool = False
+    target: ScopedSourceTurnRead
+    reviews: list[ScopedSourceLinkReviewRead] = Field(default_factory=list)
+
+
+class ScopedSourceResponse(BaseModel):
+    corpus_id: str
+    snapshot_id: str
+    snapshot_manifest_hash: str
+    is_latest_snapshot: bool
+    latest_snapshot_id: str
+    newer_revision_exists: bool
+    conversation_id: str
+    conversation_title: str
+    conversation_platform: str
+    anchor: ScopedSourceTurnRead
+    selected_span: ScopedSourceSpanRead | None = None
+    reply_target_status: Literal["resolved_in_snapshot", "missing_in_snapshot", "not_applicable"]
+    reply_target_external_id: str | None = None
+    reply_target: ScopedSourceTurnRead | None = None
+    neighbors_before: list[ScopedSourceTurnRead] = Field(default_factory=list)
+    neighbors_after: list[ScopedSourceTurnRead] = Field(default_factory=list)
+    provenance: ScopedSourceProvenanceRead
+    proposed_links: list[ScopedSourceProposedLinkRead] = Field(default_factory=list)
+
+
+# ----------------------------------------------------------------------
+# P1.5 Shared EvidenceSet, ComparisonArtifact, Interpretations & SavedInvestigations
+# ----------------------------------------------------------------------
+
+
+class ConsumedDependencyRef(BaseModel):
+    dependency_type: str = Field(min_length=1, max_length=40)
+    dependency_key: str = Field(min_length=1, max_length=160)
+    version_hash: str = Field(min_length=1, max_length=64)
+
+
+class EvidenceSetItemCreate(BaseModel):
+    role: Literal["support", "exception", "context", "absent_search"] = "support"
+    message_id: str | None = None
+    revision_id: str | None = None
+    start_codepoint: int | None = None
+    end_codepoint: int | None = None
+    exact_text_hash: str | None = None
+    note: str = ""
+
+
+class EvidenceSetCreate(BaseModel):
+    snapshot_id: str
+    title: str = Field(min_length=1, max_length=240)
+    items: list[EvidenceSetItemCreate] = Field(min_length=1)
+    selection_provenance: dict[str, Any] = Field(default_factory=dict)
+    consumed_dependencies: list[ConsumedDependencyRef] = Field(default_factory=list)
+
+
+class ComparisonStratumCreate(BaseModel):
+    stratum_key: str = Field(min_length=1, max_length=120)
+    label: str = Field(default="", max_length=240)
+    eligible: int = Field(ge=0)
+    confirmed: int = Field(ge=0)
+    unresolved: int = Field(default=0, ge=0)
+    evidence_message_ids: list[str] = Field(default_factory=list)
+
+
+class ComparisonCreate(BaseModel):
+    snapshot_id: str
+    evidence_set_id: str | None = None
+    question: str = Field(min_length=1, max_length=500)
+    comparison_kind: Literal["period_rates", "contextual_slices", "pair_baseline"] = (
+        "period_rates"
+    )
+    unit: str = Field(min_length=1, max_length=80)
+    before_label: str = Field(default="Ранний период", max_length=160)
+    after_label: str = Field(default="Поздний период", max_length=160)
+    before_strata: list[ComparisonStratumCreate] = Field(min_length=1)
+    after_strata: list[ComparisonStratumCreate] = Field(min_length=1)
+    consumed_dependencies: list[ConsumedDependencyRef] = Field(default_factory=list)
+
+
+class InterpretationPlacementSpec(BaseModel):
+    view_type: Literal["group", "participant", "pair", "idea"]
+    subject_id: str | None = None
+    lens: Literal["intellectual", "social", "relational", "cultural", "personal", "historical"]
+
+
+class InterpretationCreate(BaseModel):
+    interpretation_key: str = Field(min_length=1, max_length=80)
+    snapshot_id: str
+    evidence_set_id: str
+    comparison_id: str | None = None
+    lens: Literal["intellectual", "social", "relational", "cultural", "personal", "historical"]
+    subject_type: Literal["group", "participant", "pair", "idea"]
+    subject_id: str | None = None
+    claim: str = Field(min_length=1)
+    scope_statement: str = Field(min_length=1)
+    alternative_explanation: str = ""
+    next_question: str = ""
+    status: Literal[
+        "accepted",
+        "pending_review",
+        "narrowed",
+        "superseded",
+        "rejected",
+        "insufficient_evidence",
+    ] = "accepted"
+    producer_kind: str = "human"
+    reviewer: str = Field(default="operator", min_length=1, max_length=120)
+    placements: list[InterpretationPlacementSpec] | None = None
+    consumed_dependencies: list[ConsumedDependencyRef] = Field(default_factory=list)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class InterpretationSupersedeCreate(BaseModel):
+    predecessor_revision_id: str
+    snapshot_id: str | None = None
+    evidence_set_id: str | None = None
+    comparison_id: str | None = None
+    keep_comparison: bool = True
+    lens: (
+        Literal["intellectual", "social", "relational", "cultural", "personal", "historical"] | None
+    ) = None
+    claim: str = Field(min_length=1)
+    scope_statement: str = Field(min_length=1)
+    alternative_explanation: str = ""
+    next_question: str = ""
+    status: Literal[
+        "accepted",
+        "pending_review",
+        "narrowed",
+        "superseded",
+        "rejected",
+        "insufficient_evidence",
+    ] = "accepted"
+    producer_kind: str = "human"
+    reviewer: str = Field(default="operator", min_length=1, max_length=120)
+    consumed_dependencies: list[ConsumedDependencyRef] = Field(default_factory=list)
+    acknowledged_invalidation_ids: list[str] = Field(default_factory=list)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class InterpretationChallengeCreate(BaseModel):
+    outcome: Literal[
+        "support", "narrower_wording", "changed_interpretation", "insufficient_evidence"
+    ]
+    rationale: str = Field(min_length=1)
+    next_question: str = ""
+    contrary_evidence_set_id: str | None = None
+    reviewer: str = Field(default="operator", min_length=1, max_length=120)
+    create_superseding_revision: bool = False
+    updated_claim: str | None = None
+    updated_scope_statement: str | None = None
+    updated_alternative_explanation: str | None = None
+    updated_status: (
+        Literal[
+            "accepted",
+            "pending_review",
+            "narrowed",
+            "superseded",
+            "rejected",
+            "insufficient_evidence",
+        ]
+        | None
+    ) = None
+    updated_evidence_set_id: str | None = None
+    updated_consumed_dependencies: list[ConsumedDependencyRef] = Field(default_factory=list)
+    acknowledged_invalidation_ids: list[str] = Field(default_factory=list)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class DependencyInvalidationCreate(BaseModel):
+    dependency_type: str = Field(min_length=1, max_length=40)
+    dependency_key: str = Field(min_length=1, max_length=160)
+    previous_version_hash: str = Field(min_length=1, max_length=64)
+    new_version_hash: str = Field(min_length=1, max_length=64)
+    reason: str = Field(min_length=1)
+    actor: str = Field(default="operator", min_length=1, max_length=120)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class ParticipantIdentityCorrectionCreate(BaseModel):
+    display_name: str = Field(min_length=1, max_length=240)
+    reason: str = Field(min_length=1, max_length=1000)
+    actor: str = Field(default="operator", min_length=1, max_length=120)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class SavedInvestigationCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=240)
+    question: str = Field(min_length=1)
+    pinned_snapshot_id: str
+    pinned_interpretation_revision_ids: list[str] = Field(min_length=1)
+    pinned_evidence_set_ids: list[str] = Field(default_factory=list)
+    pinned_comparison_ids: list[str] = Field(default_factory=list)
+    scope: dict[str, Any] = Field(default_factory=dict)
+    notes: str = ""
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class SavedInvestigationRefreshRequest(BaseModel):
+    target_snapshot_id: str | None = None
+    replacement_revision_ids: list[str] = Field(default_factory=list)
+    title: str | None = Field(default=None, max_length=240)
+    notes: str | None = None
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class ContinuingThreadMemberInput(BaseModel):
+    message_id: str
+    revision_id: str | None = None
+    episode_index: int = Field(default=1, ge=1)
+    transition_kind: Literal[
+        "first_observed",
+        "formulation",
+        "objection",
+        "distinction",
+        "qualification",
+        "revision",
+        "repetition",
+        "reuse_without_endorsement",
+        "endorsement",
+        "unresolved_branch",
+        "context",
+    ] = "context"
+    branch_label: str = Field(default="main", min_length=1, max_length=120)
+    membership_status: Literal["primary", "plausible_alternative"] = "primary"
+    attribution_note: str = ""
+
+
+class ContinuingThreadLinkInput(BaseModel):
+    source_message_id: str
+    target_message_id: str
+    link_kind: Literal[
+        "native_reply",
+        "explicit_reference",
+        "cross_episode_continuation",
+        "branch",
+        "competing_continuation",
+    ] = "cross_episode_continuation"
+    evidence_rationale: str = ""
+    provenance: dict[str, Any] | None = None
+    review_status: Literal["provisional", "accepted", "rejected"] | None = None
+    reviewer: str | None = Field(default=None, max_length=120)
+    review_note: str = ""
+
+
+class ContinuingThreadCreate(BaseModel):
+    snapshot_id: str
+    thread_key: str = Field(min_length=1, max_length=160)
+    title: str = Field(min_length=1, max_length=240)
+    topic_summary: str = ""
+    debate_category: (
+        Literal["fact", "definition", "evidence_standard", "value", "practical_tradeoff"] | None
+    ) = None
+    memberships: list[ContinuingThreadMemberInput] = Field(min_length=1)
+    links: list[ContinuingThreadLinkInput] = Field(default_factory=list)
+    reviewer: str = Field(default="operator", min_length=1, max_length=120)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class ContinuingThreadLinkReviewRequest(BaseModel):
+    decision: Literal["accepted", "rejected"]
+    reviewer: str = Field(default="operator", min_length=1, max_length=120)
+    reason: str = ""
+    expected_version: int | None = Field(default=None, ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=120)

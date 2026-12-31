@@ -5,12 +5,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory.config import get_settings
+from prometheus_observatory.database import get_session
 from prometheus_observatory.importers import ImportService
 from prometheus_observatory.knowledge_flow import KnowledgeFlowService
+from prometheus_observatory.main import app
 from prometheus_observatory.models import (
     AnalysisRun,
     ConceptMention,
@@ -845,3 +848,536 @@ def test_old_knowledge_run_replays_pinned_identity_after_cluster_revision(
     assert first_payload["dependencies"]["semantic_identity_state_hash"] != refreshed[
         "dependencies"
     ]["semantic_identity_state_hash"]
+
+
+def test_later_snapshot_reply_does_not_leak_into_older_knowledge_run_exposure(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, _identity_service, service, _identity_run_id, run_id = _knowledge_fixture(
+        db_session, tmp_path
+    )
+    before = service.payload(corpus.id, run_id=run_id)
+    before_exposure_count = len(before["exposure_evidence"])
+    before_summary = next(
+        item
+        for item in before["uptake_summaries"]
+        if item["identity_reference"]["scope"] == "PROPOSITION"
+    )
+    before_unknown = next(
+        row for row in before_summary["strata"] if row["exposure_level"] == "UNKNOWN"
+    )
+
+    # Import a later snapshot S2 adding a brand-new participant's Jan 2 reply to old message #2
+    s2_messages = [
+        {
+            "id": 1,
+            "type": "message",
+            "date": "2026-01-01T08:59:00+00:00",
+            "from": "Карла",
+            "from_id": "carla",
+            "text": "Доброе утро.",
+        },
+        {
+            "id": 2,
+            "type": "message",
+            "date": "2026-01-01T09:00:00+00:00",
+            "from": "Анна",
+            "from_id": "anna",
+            "text": "Красный план нужен сегодня.",
+        },
+        {
+            "id": 3,
+            "type": "message",
+            "date": "2026-01-01T09:01:00+00:00",
+            "from": "Борис",
+            "from_id": "boris",
+            "reply_to_message_id": 2,
+            "text": "Понял.",
+        },
+        {
+            "id": 4,
+            "type": "message",
+            "date": "2026-01-01T09:02:00+00:00",
+            "from": "Борис",
+            "from_id": "boris",
+            "text": "Красный план нужен сегодня.",
+        },
+        {
+            "id": 5,
+            "type": "message",
+            "date": "2026-01-01T09:03:00+00:00",
+            "from": "Карла",
+            "from_id": "carla",
+            "text": "Продолжаем.",
+        },
+        {
+            "id": 6,
+            "type": "message",
+            "date": "2026-01-01T09:04:00+00:00",
+            "from": "Борис",
+            "from_id": "boris",
+            "text": "Красный план нужен сегодня.",
+        },
+        {
+            "id": 7,
+            "type": "message",
+            "date": "2026-01-01T09:05:00+00:00",
+            "from": "Карла",
+            "from_id": "carla",
+            "text": "Красный план нужен сегодня.",
+        },
+        {
+            "id": 8,
+            "type": "message",
+            "date": "2026-01-01T09:06:00+00:00",
+            "from": "Дмитрий",
+            "from_id": "dmitry",
+            "text": "Красный план нужен сегодня.",
+        },
+        {
+            "id": 9,
+            "type": "message",
+            "date": "2026-01-02T10:00:00+00:00",
+            "from": "Елена",
+            "from_id": "elena",
+            "reply_to_message_id": 2,
+            "text": "Увидела это сообщение на следующий день.",
+        },
+    ]
+    s2_path = tmp_path / "knowledge-flow-fixture-s2.json"
+    s2_path.write_text(
+        json.dumps(
+            {
+                "id": "knowledge-flow-fixture",
+                "name": "knowledge-flow-fixture",
+                "messages": s2_messages,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    with s2_path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "objects").put_stream(source)
+    ImportService(db_session).import_object(
+        corpus,
+        stored,
+        s2_path.name,
+        "application/json",
+        "telegram",
+    )
+
+    after = service.payload(corpus.id, run_id=run_id)
+    after_summary = next(
+        item
+        for item in after["uptake_summaries"]
+        if item["identity_reference"]["scope"] == "PROPOSITION"
+    )
+    after_unknown = next(
+        row for row in after_summary["strata"] if row["exposure_level"] == "UNKNOWN"
+    )
+    assert len(after["exposure_evidence"]) == before_exposure_count
+    assert after_unknown == before_unknown
+
+
+def test_manual_confirmation_on_existing_reused_span_does_not_inflate_repeat_uptake(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, _identity_service, service, _identity_run_id, run_id = _knowledge_fixture(
+        db_session, tmp_path
+    )
+    before = service.payload(corpus.id, run_id=run_id)
+    reused = next(
+        item
+        for item in before["events"]
+        if item["event_type"] == "REUSED"
+        and item["subject_scope"] == "PROPOSITION_MENTION"
+    )
+    before_summary = next(
+        item
+        for item in before["uptake_summaries"]
+        if item["identity_reference"]["scope"] == "PROPOSITION"
+    )
+    before_strata = {
+        row["exposure_level"]: (row["denominator"], row["first_uptake"], row["repeat_uptake"])
+        for row in before_summary["strata"]
+    }
+
+    service.create_manual_event(
+        corpus.id,
+        run_id=run_id,
+        event_type="REUSED",
+        subject_scope="PROPOSITION_MENTION",
+        subject_id=reused["subject_id"],
+        actor_id=reused["actor_id"],
+        source_revision_id=reused["source_revision_id"],
+        source_start_codepoint=reused["source_start_codepoint"],
+        source_end_codepoint=reused["source_end_codepoint"],
+        reviewer="reviewer-a",
+        review_state="CONFIRMED",
+        evidence=[{"kind": "human_review_note", "text": "confirmed existing reuse span"}],
+    )
+
+    after = service.payload(corpus.id, run_id=run_id)
+    after_summary = next(
+        item
+        for item in after["uptake_summaries"]
+        if item["identity_reference"]["scope"] == "PROPOSITION"
+    )
+    after_strata = {
+        row["exposure_level"]: (row["denominator"], row["first_uptake"], row["repeat_uptake"])
+        for row in after_summary["strata"]
+    }
+    assert after_strata == before_strata
+
+    # Rejecting an existing deterministic REUSED span suppresses that provisional uptake
+    service.create_manual_event(
+        corpus.id,
+        run_id=run_id,
+        event_type="REUSED",
+        subject_scope="PROPOSITION_MENTION",
+        subject_id=reused["subject_id"],
+        actor_id=reused["actor_id"],
+        source_revision_id=reused["source_revision_id"],
+        source_start_codepoint=reused["source_start_codepoint"],
+        source_end_codepoint=reused["source_end_codepoint"],
+        reviewer="reviewer-b",
+        review_state="REJECTED",
+        evidence=[{"kind": "human_review_note", "text": "false positive deterministic reuse"}],
+    )
+    rejected_after = service.payload(corpus.id, run_id=run_id)
+    rejected_summary = next(
+        item
+        for item in rejected_after["uptake_summaries"]
+        if item["identity_reference"]["scope"] == "PROPOSITION"
+    )
+    rejected_unknown = next(
+        row for row in rejected_summary["strata"] if row["exposure_level"] == "UNKNOWN"
+    )
+    before_unknown = next(
+        row for row in before_summary["strata"] if row["exposure_level"] == "UNKNOWN"
+    )
+    assert (
+        rejected_unknown["first_uptake"] + rejected_unknown["repeat_uptake"]
+        < before_unknown["first_uptake"] + before_unknown["repeat_uptake"]
+    )
+
+
+def test_list_knowledge_flow_runs_enforces_corpus_isolation_and_404(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus_a, _id_svc, _kf_svc, _id_run, run_a_id = _knowledge_fixture(db_session, tmp_path)
+    corpus_b = _import_payload(
+        db_session,
+        tmp_path,
+        [
+            {
+                "id": 301,
+                "type": "message",
+                "date": "2026-01-04T09:00:00+00:00",
+                "from": "Анна",
+                "from_id": "anna",
+                "text": "Синий план готов сегодня.",
+            },
+            {
+                "id": 302,
+                "type": "message",
+                "date": "2026-01-04T09:05:00+00:00",
+                "from": "Борис",
+                "from_id": "boris",
+                "text": "Синий план готов сегодня.",
+            },
+        ],
+        name="knowledge-corpus-b",
+    )
+    id_b = SemanticIdentityService(db_session).create(corpus_b.id)
+    run_b = KnowledgeFlowService(db_session).create(
+        corpus_b.id,
+        semantic_identity_run_id=id_b.id,
+    )
+
+    app.dependency_overrides[get_session] = lambda: db_session
+    client = TestClient(app)
+    try:
+        resp_a = client.get(f"/api/corpora/{corpus_a.id}/knowledge-flow/runs")
+        assert resp_a.status_code == 200
+        assert [row["id"] for row in resp_a.json()] == [run_a_id]
+
+        resp_b = client.get(f"/api/corpora/{corpus_b.id}/knowledge-flow/runs")
+        assert resp_b.status_code == 200
+        assert [row["id"] for row in resp_b.json()] == [run_b.id]
+
+        assert client.get("/api/corpora/missing-corpus/knowledge-flow/runs").status_code == 404
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+
+
+def test_knowledge_flow_ignores_superseded_concept_cluster_after_split(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, identity_service, kf_service, identity_run_id, _run_id = _knowledge_fixture(
+        db_session, tmp_path
+    )
+    concept_payload = identity_service.payload(corpus.id, run_id=identity_run_id)
+    concept_cand = next(
+        (
+            c
+            for c in concept_payload["candidate_pairs"]
+            if c["source_scope"] == "CONCEPT_MENTION"
+            and c["target_scope"] == "CONCEPT_MENTION"
+        ),
+        None,
+    )
+    if concept_cand is None:
+        pytest.skip("fixture produced no concept candidate pairs")
+    identity_service.review_candidate(
+        concept_cand["id"],
+        reviewer="reviewer-a",
+        decision="CONFIRMED",
+        relation_type="SEMANTICALLY_EQUIVALENT",
+    )
+    merged_payload = identity_service.payload(corpus.id, run_id=identity_run_id)
+    merged_cluster = next(
+        c
+        for c in merged_payload["concept_clusters"]
+        if c["is_active"]
+        and {m["mention_id"] for m in c["members"]}
+        >= {concept_cand["source_id"], concept_cand["target_id"]}
+    )
+    identity_service.split_concept_cluster(
+        corpus.id,
+        merged_cluster["id"],
+        reviewer="reviewer-a",
+        rationale="split concept cluster before knowledge-flow run",
+    )
+
+    new_kf = kf_service.create(corpus.id, semantic_identity_run_id=identity_run_id)
+    refreshed = kf_service.payload(corpus.id, run_id=new_kf.id)
+    used_concept_cluster_ids = {
+        ev["identity_reference"].get("cluster_id")
+        for ev in refreshed["events"]
+        if ev["subject_scope"] == "CONCEPT_MENTION"
+    }
+    assert merged_cluster["id"] not in used_concept_cluster_ids
+
+
+def test_knowledge_consumption_manifest_decision_reversal_and_availability(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    corpus, identity_service, kf_service, identity_run_id, _initial_run_id = _knowledge_fixture(
+        db_session, tmp_path
+    )
+    outcome_service = OutcomeService(db_session)
+    outcome_run = outcome_service.create(corpus.id, semantic_identity_run_id=identity_run_id)
+    kf_run = kf_service.create(
+        corpus.id,
+        semantic_identity_run_id=identity_run_id,
+        outcome_run_id=outcome_run.id,
+    )
+    before = kf_service.payload(corpus.id, run_id=kf_run.id)
+
+    assert before["consumption_manifest"]["schema"] == "hetaira.knowledge-consumption.v1"
+    assert before["consumption_manifest"]["outcome_run_id"] == outcome_run.id
+    assert before["consumption_manifest"]["outcome_consumption_hash"] is not None
+    assert before["temporal_scope"]["availability_status"] == "KNOWN"
+    assert before["temporal_scope"]["predictive_eligible"] is False
+    assert before["events"]
+    assert all(ev["availability"]["availability_status"] == "KNOWN" for ev in before["events"])
+
+    # Exposure evidence distinguishes retrospective future-bracket proxy from native reply
+    for row in before["exposure_evidence"]:
+        assert row["predictive_eligible"] is False
+        if row["basis"] == "ACTIVE_EPISODE_PARTICIPATION_BRACKETS_SOURCE":
+            assert row["retrospective_proxy_uses_future_bracket"] is True
+            assert row["temporal_scope_basis"] == "FULL_EPISODE_RETROSPECTIVE_BRACKET"
+        elif row["basis"] == "SOURCE_NATIVE_MESSAGE_INTERACTION_ONLY":
+            assert row["retrospective_proxy_uses_future_bracket"] is False
+            assert row["temporal_scope_basis"] == "SOURCE_NATIVE_REPLY_INTERACTION"
+
+    # Build Decision -> INCORPORATED_INTO_DECISION -> subsequent reversal
+    reuse_event = next(
+        ev
+        for ev in before["events"]
+        if ev["event_type"] == "REUSED" and ev["subject_scope"] == "PROPOSITION_MENTION"
+    )
+    decision = outcome_service.create_manual_object(
+        corpus.id,
+        run_id=outcome_run.id,
+        object_type="DECISION",
+        source_revision_id=reuse_event["source_revision_id"],
+        start_codepoint=reuse_event["source_start_codepoint"],
+        end_codepoint=reuse_event["source_end_codepoint"],
+        initial_status="reached",
+        reviewer="reviewer-close05",
+        proposition_id=reuse_event["subject_id"],
+        occurred_at=datetime(2026, 1, 1, 11, 0, tzinfo=UTC),
+    )
+    kf_service.create_manual_event(
+        corpus.id,
+        run_id=kf_run.id,
+        event_type="INCORPORATED_INTO_DECISION",
+        subject_scope=reuse_event["subject_scope"],
+        subject_id=reuse_event["subject_id"],
+        reviewer="reviewer-close05",
+        source_revision_id=reuse_event["source_revision_id"],
+        source_start_codepoint=reuse_event["source_start_codepoint"],
+        source_end_codepoint=reuse_event["source_end_codepoint"],
+        decision_outcome_object_id=decision.id,
+        event_at=datetime(2026, 1, 1, 11, 30, tzinfo=UTC),
+    )
+    incorporated = kf_service.payload(corpus.id, run_id=kf_run.id)
+    bindings_before = incorporated["consumption_manifest"]["decision_incorporation_bindings"]
+    assert len(bindings_before) == 1
+    assert bindings_before[0]["decision_at_incorporation"]["status"] == "reached"
+    assert bindings_before[0]["supporting_uptake_event_id"] == reuse_event["id"]
+    assert bindings_before[0]["decision_current_state"]["decision_currently_reversed"] is False
+    hash_before_reversal = incorporated["consumption_manifest"]["content_hash"]
+
+    # Reverse decision later: event-time state stays reached while current state discloses reversal
+    outcome_service.append_event(
+        decision.id,
+        status="reversed",
+        reviewer="reviewer-close05",
+        occurred_at=datetime(2026, 1, 1, 13, 0, tzinfo=UTC),
+        evidence=[{"kind": "human_review_note", "text": "decision reversed later"}],
+    )
+    after_reversal = kf_service.payload(corpus.id, run_id=kf_run.id)
+    assert after_reversal["consumption_manifest"]["content_hash"] != hash_before_reversal
+    assert (
+        after_reversal["consumption_manifest"]["outcome_consumption_hash"]
+        != incorporated["consumption_manifest"]["outcome_consumption_hash"]
+    )
+    binding_after = after_reversal["consumption_manifest"]["decision_incorporation_bindings"][0]
+    assert binding_after["decision_at_incorporation"]["status"] == "reached"
+    assert binding_after["decision_current_state"]["status"] == "reversed"
+    assert binding_after["decision_current_state"]["reversal_status"] == "REVERSED"
+    assert binding_after["decision_current_state"]["decision_currently_reversed"] is True
+    assert binding_after["decision_current_state"]["reversed_after_incorporation"] is True
+
+    # Tied latest confirmed decision statuses (reached vs reversed) disclose CONFLICTED, not False
+    outcome_service.append_event(
+        decision.id,
+        status="reached",
+        reviewer="reviewer-tie",
+        occurred_at=datetime(2026, 1, 1, 13, 0, tzinfo=UTC),
+        evidence=[{"kind": "human_review_note", "text": "tied competing confirmation"}],
+    )
+    after_tie = kf_service.payload(corpus.id, run_id=kf_run.id)
+    binding_tie = after_tie["consumption_manifest"]["decision_incorporation_bindings"][0]
+    assert binding_tie["decision_current_state"]["state"] == "CONFLICTED"
+    assert binding_tie["decision_current_state"]["reversal_status"] == "CONFLICTED"
+    assert binding_tie["decision_current_state"]["decision_currently_reversed"] is None
+    assert binding_tie["decision_current_state"]["reversed_after_incorporation"] is None
+
+    # External/missing uptake_event_id must report legacy_provenance_unknown=True
+    from prometheus_observatory.models import AnalysisRun, KnowledgeEvent, new_id
+
+    inc_row = db_session.scalar(
+        select(KnowledgeEvent).where(
+            KnowledgeEvent.analysis_run_id == kf_run.id,
+            KnowledgeEvent.event_type == "INCORPORATED_INTO_DECISION",
+        )
+    )
+    assert inc_row is not None
+    orphan_inc_id = new_id()
+    db_session.add(
+        KnowledgeEvent(
+            id=orphan_inc_id,
+            corpus_id=inc_row.corpus_id,
+            snapshot_id=inc_row.snapshot_id,
+            analysis_run_id=inc_row.analysis_run_id,
+            semantic_identity_run_id=inc_row.semantic_identity_run_id,
+            segmentation_run_id=inc_row.segmentation_run_id,
+            event_type="INCORPORATED_INTO_DECISION",
+            subject_scope=inc_row.subject_scope,
+            subject_id=inc_row.subject_id,
+            identity_reference=inc_row.identity_reference,
+            actor_id=inc_row.actor_id,
+            source_participant_id=None,
+            recipient_id=None,
+            source_message_id=inc_row.source_message_id,
+            source_revision_id=inc_row.source_revision_id,
+            source_start_codepoint=inc_row.source_start_codepoint,
+            source_end_codepoint=inc_row.source_end_codepoint,
+            decision_outcome_object_id=inc_row.decision_outcome_object_id,
+            event_at=datetime(2026, 1, 1, 11, 35, tzinfo=UTC),
+            observed_at=inc_row.observed_at,
+            exposure_level=inc_row.exposure_level,
+            exposure_basis=inc_row.exposure_basis,
+            uncertainty=inc_row.uncertainty,
+            producer="legacy-fixture",
+            review={"state": "CONFIRMED", "reviewer": "legacy"},
+            evidence=[
+                {
+                    "kind": "DECISION_INCORPORATION_SUPPORT",
+                    "uptake_event_id": "missing-uptake-id",
+                }
+            ],
+            alternatives=[],
+            content_hash="e" * 64,
+        )
+    )
+    db_session.commit()
+    missing_uptake_payload = kf_service.payload(corpus.id, run_id=kf_run.id)
+    missing_binding = next(
+        b
+        for b in missing_uptake_payload["consumption_manifest"]["decision_incorporation_bindings"]
+        if b["knowledge_event_id"] == orphan_inc_id
+    )
+    assert missing_binding["supporting_uptake_content_hash"] is None
+    assert missing_binding["legacy_provenance_unknown"] is True
+
+    # Unconsumed post-run semantic-identity DISPUTED review must NOT drift completed kf scope
+    id_payload = identity_service.payload(corpus.id, run_id=identity_run_id)
+    if id_payload["candidate_pairs"]:
+        scope_before_review = missing_uptake_payload["temporal_scope"]["available_at"]
+        identity_service.review_candidate(
+            id_payload["candidate_pairs"][0]["id"],
+            reviewer="post-run-kf-reviewer",
+            decision="DISPUTED",
+        )
+        after_unconsumed = kf_service.payload(corpus.id, run_id=kf_run.id)
+        assert after_unconsumed["temporal_scope"]["available_at"] == scope_before_review
+
+    # Unknown source edit availability (WhatsApp) propagates UNKNOWN into temporal_scope & validity
+    wa_corpus = Corpus(name="WhatsApp knowledge", language="ru", privacy_policy="LOCAL_ONLY")
+    db_session.add(wa_corpus)
+    db_session.commit()
+    wa_path = tmp_path / "whatsapp-kf.txt"
+    wa_path.write_text(
+        "[01/01/2026, 09:00] Anna: Красный план готов.\n"
+        "[01/01/2026, 09:05] Boris: Красный план готов.\n",
+        encoding="utf-8",
+    )
+    with wa_path.open("rb") as source:
+        stored = ContentAddressedStore(tmp_path / "wa-kf-objects").put_stream(source)
+    ImportService(db_session).import_object(
+        wa_corpus, stored, wa_path.name, "text/plain", "whatsapp"
+    )
+    from prometheus_observatory.analyzer import DeterministicAnalyzer
+
+    DeterministicAnalyzer(db_session).analyze(wa_corpus.id)
+    wa_id_run = SemanticIdentityService(db_session).create(wa_corpus.id)
+    wa_kf_run = KnowledgeFlowService(db_session).create(
+        wa_corpus.id, semantic_identity_run_id=wa_id_run.id
+    )
+    wa_payload = KnowledgeFlowService(db_session).payload(wa_corpus.id, run_id=wa_kf_run.id)
+    assert wa_payload["temporal_scope"]["availability_status"] == "UNKNOWN"
+    assert wa_payload["temporal_scope"]["available_at"] is None
+    assert "source_revision_availability_unknown" in wa_payload["temporal_scope"]["unknown_reasons"]
+    assert (
+        "source_revision_availability_unknown"
+        in wa_payload["validity_report"]["unavailable_reasons"]
+    )
+
+    # Foreign-corpus outcome_run_id must be rejected by consumption_manifest_for_run
+    wa_run_obj = db_session.get(AnalysisRun, wa_kf_run.id)
+    assert wa_run_obj is not None
+    wa_run_obj.configuration = {**wa_run_obj.configuration, "outcome_run_id": outcome_run.id}
+    db_session.commit()
+    with pytest.raises(ValueError, match="does not belong to the knowledge-flow snapshot"):
+        KnowledgeFlowService(db_session).consumption_manifest_for_run(wa_run_obj)

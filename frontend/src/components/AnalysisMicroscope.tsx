@@ -6,6 +6,7 @@ import { MethodTip } from './MethodTip'
 
 type AnalysisMicroscopeProps = {
   microscope: Microscope
+  onShowContext?: () => void
 }
 
 const labelTranslations: Record<string, string> = {
@@ -63,23 +64,28 @@ function EvidenceText({ microscope }: { microscope: Microscope }) {
   }, [microscope])
   const text = microscope.message.text
   if (!ranges.length) return <p>{text}</p>
+  const codepoints = Array.from(text)
   const parts: React.ReactNode[] = []
   let cursor = 0
   for (const range of ranges) {
-    if (range.start < cursor) continue
-    if (range.start > cursor) parts.push(text.slice(cursor, range.start))
-    parts.push(
-      <mark className={`highlight ${range.kind}`} key={`${range.start}-${range.end}`}>
-        {text.slice(range.start, range.end)}
-      </mark>,
-    )
-    cursor = range.end
+    const start = Math.max(0, Math.min(range.start, codepoints.length))
+    const end = Math.max(start, Math.min(range.end, codepoints.length))
+    if (start < cursor) continue
+    if (start > cursor) parts.push(codepoints.slice(cursor, start).join(''))
+    if (end > start) {
+      parts.push(
+        <mark className={`highlight ${range.kind}`} key={`${start}-${end}`}>
+          {codepoints.slice(start, end).join('')}
+        </mark>,
+      )
+    }
+    cursor = end
   }
-  if (cursor < text.length) parts.push(text.slice(cursor))
+  if (cursor < codepoints.length) parts.push(codepoints.slice(cursor).join(''))
   return <p>{parts}</p>
 }
 
-export function AnalysisMicroscope({ microscope }: AnalysisMicroscopeProps) {
+export function AnalysisMicroscope({ microscope, onShowContext }: AnalysisMicroscopeProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   const [compareOpen, setCompareOpen] = useState(false)
   const toggle = (key: string) => {
@@ -111,7 +117,9 @@ export function AnalysisMicroscope({ microscope }: AnalysisMicroscopeProps) {
         </div>
         <div className="source-foot">
           <span>SHA-256 · {microscope.text_hash.slice(0, 12)}…</span>
-          <button type="button">Показать в контексте</button>
+          <button type="button" onClick={onShowContext}>
+            Показать в контексте
+          </button>
         </div>
       </div>
       <div className="annotation-sections">

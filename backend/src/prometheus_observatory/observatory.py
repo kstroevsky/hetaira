@@ -4,6 +4,7 @@ import hashlib
 import itertools
 import json
 import math
+import random
 import re
 from collections import Counter
 from datetime import UTC, datetime
@@ -22,8 +23,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, aliased
 
 from .analysis_resources import AnalysisResourceService
-from .availability import retrospective_fit_scope, snapshot_availability
+from .availability import retrospective_fit_scope, snapshot_availability, utc
 from .config import get_settings
+from .execution_provenance import DEFAULT_COMPATIBILITY_FIELDS, ExecutionProvenanceService
 from .hypothesis_families import discovery_only_family
 from .models import (
     AnalysisRun,
@@ -49,6 +51,7 @@ from .models import (
     new_id,
 )
 from .ontology import CausalStatus, EpistemicLevel, RunStatus
+from .selectors import resolve_corpus_snapshot, select_analytical_artifact
 from .validity import provisional_validity_report
 
 ANALYSIS_VERSION = "observatory-overview@1.6.0"
@@ -187,17 +190,14 @@ class ObservatoryBuilder:
         self._morph: pymorphy3.MorphAnalyzer | None = None
         self._lemma_cache: dict[str, str] = {}
 
-    def build(self, corpus_id: str, *, force: bool = False) -> AnalyticalArtifact:
-        corpus = self.session.get(Corpus, corpus_id)
-        if corpus is None:
-            raise LookupError("corpus not found")
-        snapshot = self.session.scalar(
-            select(CorpusSnapshot)
-            .where(CorpusSnapshot.corpus_id == corpus.id)
-            .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
-        )
-        if snapshot is None:
-            raise ValueError("corpus has no snapshot")
+    def build(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        force: bool = False,
+    ) -> AnalyticalArtifact:
+        corpus, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
         source_availability = snapshot_availability(self.session, snapshot.id)
         family_population = {
             "snapshot_id": snapshot.id,
@@ -270,6 +270,16 @@ class ObservatoryBuilder:
         resource_preflight = AnalysisResourceService(self.session).require_allowed(
             snapshot, "observatory-overview"
         )
+        compatibility_policy = {
+            "version": "observatory-overview-compatibility@1",
+            "required_equal_fields": list(DEFAULT_COMPATIBILITY_FIELDS),
+            "allowed_difference_fields": [],
+            "numerical_tolerances": {
+                "message_count": {"absolute": 0.0},
+                "participant_count": {"absolute": 0.0},
+                "reply_edge_count": {"absolute": 0.0},
+            },
+        }
         run = AnalysisRun(
             id=new_id(),
             snapshot_id=snapshot.id,
@@ -278,11 +288,17 @@ class ObservatoryBuilder:
             progress=0,
             configuration={
                 "analysis_version": ANALYSIS_VERSION,
+                "fingerprint": fingerprint,
                 "snapshot_manifest_hash": snapshot.manifest_hash,
                 "language": corpus.language,
                 "activity_change_hypothesis_family": activity_change_family.model_dump(mode="json"),
                 "semantic_term_hypothesis_family": semantic_term_family.model_dump(mode="json"),
                 "semantic_change_hypothesis_family": semantic_change_family.model_dump(mode="json"),
+                "deterministic_expected": True,
+                "determinism_notes": (
+                    "fixed-seed SVD/KMeans overview dimensions and deterministic graph metrics"
+                ),
+                "environment_compatibility_policy": compatibility_policy,
                 "resource_preflight": resource_preflight,
             },
             started_at=datetime.now(UTC),
@@ -428,6 +444,15 @@ class ObservatoryBuilder:
             run.status = RunStatus.COMPLETED
             run.progress = 1
             run.completed_at = datetime.now(UTC)
+            ExecutionProvenanceService(self.session).record_completed_run_output(
+                run,
+                logical_specification_hash=fingerprint,
+                canonical_output={
+                    key: value
+                    for key, value in artifact_payload.items()
+                    if key not in {"findings", "measurement_result_ids"}
+                },
+            )
             self.session.commit()
             return artifact
         except Exception as error:
@@ -440,18 +465,94 @@ class ObservatoryBuilder:
                 self.session.commit()
             raise
 
-    def latest(self, corpus_id: str) -> AnalyticalArtifact | None:
-        return self.session.scalar(
-            select(AnalyticalArtifact)
-            .where(
-                AnalyticalArtifact.corpus_id == corpus_id,
-                AnalyticalArtifact.artifact_type == "observatory-overview",
-            )
-            .order_by(AnalyticalArtifact.created_at.desc())
+    def replay_compute(self, run: AnalysisRun) -> dict[str, Any]:
+        snapshot = self.session.get(CorpusSnapshot, run.snapshot_id)
+        if snapshot is None:
+            raise LookupError("corpus snapshot not found")
+        corpus = self.session.get(Corpus, snapshot.corpus_id)
+        if corpus is None:
+            raise LookupError("corpus not found")
+        source_availability = snapshot_availability(self.session, snapshot.id)
+        payloads, _evidence = self._compute(corpus, snapshot, None)
+        activity_family = run.configuration.get("activity_change_hypothesis_family")
+        semantic_term_family = run.configuration.get("semantic_term_hypothesis_family")
+        semantic_change_family = run.configuration.get("semantic_change_hypothesis_family")
+        payloads["temporal"].update(
+            {
+                "hypothesis_family": activity_family,
+                "inference_status": "unavailable",
+                "inference_reason": "search_aware_no_change_null_not_implemented_until_LAB-04",
+                "descriptive_only": True,
+            }
+        )
+        payloads["semantic_themes"].update(
+            {
+                "term_hypothesis_family": semantic_term_family,
+                "term_inference_status": "unavailable",
+                "term_inference_reason": (
+                    "outcome_dependent_theme_term_ranking_requires_registered_evaluation_"
+                    "family_or_selection_aware_null"
+                ),
+                "change_hypothesis_family": semantic_change_family,
+                "change_inference_status": "unavailable",
+                "change_inference_reason": (
+                    "search_aware_theme_change_null_not_implemented_until_LAB-04"
+                ),
+                "descriptive_only": True,
+            }
+        )
+        computed_at = datetime.now(UTC)
+        fitted_scope = retrospective_fit_scope(source_availability, computed_at=computed_at)
+        aggregate_scope = retrospective_fit_scope(
+            source_availability, computed_at=computed_at, fit_applicable=False
+        )
+        fitted_dimensions = {"network", "roles", "lexical_evolution", "semantic_themes"}
+        for dimension, payload in payloads.items():
+            if isinstance(payload, dict):
+                payload["temporal_scope"] = (
+                    fitted_scope if dimension in fitted_dimensions else aggregate_scope
+                )
+        return {
+            "schema": "hetaira.observatory-overview.v1",
+            "analysis_version": ANALYSIS_VERSION,
+            "corpus": {
+                "id": corpus.id,
+                "name": corpus.name,
+                "language": corpus.language,
+                "privacy_policy": corpus.privacy_policy,
+            },
+            "snapshot": {
+                "id": snapshot.id,
+                "manifest_hash": snapshot.manifest_hash,
+                "message_count": snapshot.message_count,
+                "created_at": snapshot.created_at.isoformat(),
+            },
+            "temporal_scope": aggregate_scope,
+            "snapshot_fit_temporal_scope": fitted_scope,
+            "dimensions": payloads,
+            "epistemic_status": "descriptive_provisional",
+            "generated_at": datetime.now(UTC).isoformat(),
+        }
+
+    def latest(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        artifact_id: str | None = None,
+        run_id: str | None = None,
+    ) -> AnalyticalArtifact | None:
+        return select_analytical_artifact(
+            self.session,
+            corpus_id=corpus_id,
+            artifact_type="observatory-overview",
+            snapshot_id=snapshot_id,
+            artifact_id=artifact_id,
+            run_id=run_id,
         )
 
     def _compute(
-        self, corpus: Corpus, snapshot: CorpusSnapshot, task: AnalysisTask
+        self, corpus: Corpus, snapshot: CorpusSnapshot, task: AnalysisTask | None
     ) -> tuple[dict[str, Any], dict[str, str]]:
         first_at, last_at = self.session.execute(
             select(func.min(Message.sent_at), func.max(Message.sent_at))
@@ -504,10 +605,11 @@ class ObservatoryBuilder:
                 participant_characters[row.sender_id] += len(row.text)
                 participant_questions[row.sender_id] += int("?" in row.text)
                 participant_sample.setdefault(row.sender_id, row.id)
-            unique_tokens = set(tokens(row.text))
+            unique_tokens = sorted(set(tokens(row.text)))
             token_documents.update(unique_tokens)
-        task.progress = 0.25
-        task.checkpoint = {"stage": "source_and_lexical_counts", "messages": message_count}
+        if task is not None:
+            task.progress = 0.25
+            task.checkpoint = {"stage": "source_and_lexical_counts", "messages": message_count}
         self.session.flush()
 
         participant_names = {
@@ -552,8 +654,9 @@ class ObservatoryBuilder:
             latency = (row.source_at - row.target_at).total_seconds() / 60
             if 0 <= latency <= 60 * 24 * 30:
                 reply_latencies.append(latency)
-        task.progress = 0.45
-        task.checkpoint = {"stage": "reply_network", "responses": response_count}
+        if task is not None:
+            task.progress = 0.45
+            task.checkpoint = {"stage": "reply_network", "responses": response_count}
         self.session.flush()
 
         temporal = self._temporal(monthly)
@@ -593,15 +696,7 @@ class ObservatoryBuilder:
             token_documents,
         )
         semantic_themes = self._semantic_themes(corpus, snapshot, temporal)
-        sessions = (
-            self.session.scalar(
-                select(func.count())
-                .select_from(ConversationSession)
-                .join(Conversation, Conversation.id == ConversationSession.conversation_id)
-                .where(Conversation.corpus_id == corpus.id)
-            )
-            or 0
-        )
+        sessions = self._snapshot_session_count(snapshot.id)
         attachments = list(
             self.session.scalars(
                 select(AttachmentRef.source_metadata)
@@ -645,8 +740,9 @@ class ObservatoryBuilder:
                 "goal_progress",
             ],
         }
-        task.progress = 0.8
-        task.checkpoint = {"stage": "dimension_assembly"}
+        if task is not None:
+            task.progress = 0.8
+            task.checkpoint = {"stage": "dimension_assembly"}
         self.session.flush()
         return (
             {
@@ -671,7 +767,12 @@ class ObservatoryBuilder:
             },
             {
                 "top_participant_message": participant_sample.get(
-                    participant_messages.most_common(1)[0][0] if participant_messages else "",
+                    sorted(
+                        participant_messages.items(),
+                        key=lambda item: (-item[1], item[0]),
+                    )[0][0]
+                    if participant_messages
+                    else "",
                     "",
                 ),
                 "busiest_month_message": self._message_in_month(
@@ -709,7 +810,8 @@ class ObservatoryBuilder:
             "monthly_activity": series,
             "busiest_month": busiest,
             "change_points": sorted(
-                change_points, key=lambda item: item["robust_score"], reverse=True
+                change_points,
+                key=lambda item: (-item["robust_score"], item["month"]),
             )[:6],
             "change_method": "robust_log_month_delta_mad",
             "partial_month_warning": True,
@@ -727,7 +829,10 @@ class ObservatoryBuilder:
                 "messages": count,
                 "share": count / total if total else 0,
             }
-            for participant_id, count in counts.most_common(20)
+            for participant_id, count in sorted(
+                counts.items(),
+                key=lambda item: (-item[1], item[0]),
+            )[:20]
         ]
         return {
             "entropy_bits": entropy,
@@ -756,7 +861,9 @@ class ObservatoryBuilder:
         )
         graph = ig.Graph(directed=True)
         graph.add_vertices(participant_ids)
-        weighted_edges = [(source, target, weight) for (source, target), weight in directed.items()]
+        weighted_edges = sorted(
+            (source, target, weight) for (source, target), weight in directed.items()
+        )
         if weighted_edges:
             graph.add_edges([(source, target) for source, target, _weight in weighted_edges])
             graph.es["weight"] = [weight for _source, _target, weight in weighted_edges]
@@ -764,7 +871,11 @@ class ObservatoryBuilder:
             distances = [1 / max(weight, 1) for weight in graph.es["weight"]]
             betweenness = graph.betweenness(directed=True, weights=distances)
             undirected = graph.as_undirected(combine_edges={"weight": "sum"})
-            communities = undirected.community_multilevel(weights="weight")
+            ig.set_random_number_generator(random.Random(42))
+            try:
+                communities = undirected.community_multilevel(weights="weight")
+            finally:
+                ig.set_random_number_generator(random)
         else:
             pagerank = [0 for _participant in participant_ids]
             betweenness = [0 for _participant in participant_ids]
@@ -777,8 +888,7 @@ class ObservatoryBuilder:
         }
         top_nodes = sorted(
             participant_ids,
-            key=lambda participant_id: page_by_id[participant_id],
-            reverse=True,
+            key=lambda participant_id: (-page_by_id[participant_id], participant_id),
         )[:20]
         community_payload = []
         for community_id, members in enumerate(communities):
@@ -791,8 +901,7 @@ class ObservatoryBuilder:
                         names.get(participant_id, "Неизвестный участник")
                         for participant_id in sorted(
                             member_ids,
-                            key=lambda value: page_by_id[value],
-                            reverse=True,
+                            key=lambda value: (-page_by_id[value], value),
                         )[:8]
                     ],
                 }
@@ -801,7 +910,8 @@ class ObservatoryBuilder:
             "participants": len(participant_ids),
             "directed_dyads": len(directed),
             "interaction_communities": sorted(
-                community_payload, key=lambda item: item["size"], reverse=True
+                community_payload,
+                key=lambda item: (-item["size"], item["community_id"]),
             ),
             "top_nodes": [
                 {
@@ -859,7 +969,13 @@ class ObservatoryBuilder:
                     "status": "provisional_behavioral_profile",
                 }
             )
-        roles.sort(key=lambda item: ("broker-like" not in item["profiles"], -item["messages"]))
+        roles.sort(
+            key=lambda item: (
+                "broker-like" not in item["profiles"],
+                -item["messages"],
+                item["participant_id"],
+            )
+        )
         return network, {"participant_profiles": roles[:30]}
 
     def _lexical(
@@ -867,7 +983,14 @@ class ObservatoryBuilder:
         snapshot: CorpusSnapshot,
         documents: Counter[str],
     ) -> dict[str, Any]:
-        vocabulary = [term for term, count in documents.most_common(80) if count >= 5]
+        vocabulary = [
+            term
+            for term, count in sorted(
+                documents.items(),
+                key=lambda item: (-item[1], item[0]),
+            )[:80]
+            if count >= 5
+        ]
         vocabulary_set = set(vocabulary)
         cooccurrence: Counter[tuple[str, str]] = Counter()
         statement = (
@@ -886,17 +1009,21 @@ class ObservatoryBuilder:
             cooccurrence.update(itertools.combinations(present, 2))
         graph = ig.Graph()
         graph.add_vertices(vocabulary)
-        edges = [
+        edges = sorted(
             (left, right, weight) for (left, right), weight in cooccurrence.items() if weight >= 3
-        ]
+        )
         themes = []
         if edges:
             graph.add_edges([(left, right) for left, right, _weight in edges])
             graph.es["weight"] = [weight for _left, _right, weight in edges]
-            communities = graph.community_multilevel(weights="weight")
+            ig.set_random_number_generator(random.Random(42))
+            try:
+                communities = graph.community_multilevel(weights="weight")
+            finally:
+                ig.set_random_number_generator(random)
             for theme_id, members in enumerate(communities):
                 terms = [vocabulary[index] for index in members]
-                ranked = sorted(terms, key=lambda term: documents[term], reverse=True)[:8]
+                ranked = sorted(terms, key=lambda term: (-documents[term], term))[:8]
                 if len(ranked) >= 2:
                     themes.append(
                         {
@@ -907,13 +1034,41 @@ class ObservatoryBuilder:
                     )
         return {
             "method": "russian_lexical_document_frequency_and_cooccurrence_v1",
-            "themes": sorted(themes, key=lambda item: item["document_frequency"], reverse=True)[
-                :10
-            ],
+            "themes": sorted(
+                themes,
+                key=lambda item: (
+                    -item["document_frequency"],
+                    item["terms"],
+                    item["theme_id"],
+                ),
+            )[:10],
             "guardrail": (
                 "Лексические кластеры — средство навигации, а не валидированные семантические темы."
             ),
         }
+
+    def _snapshot_session_count(self, snapshot_id: str) -> int:
+        gap_seconds = self.settings.default_session_gap_hours * 3600
+        rows = self.session.execute(
+            select(Message.conversation_id, Message.resolved_timestamp)
+            .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
+            .where(SnapshotMessageRevision.snapshot_id == snapshot_id)
+            .order_by(Message.conversation_id, Message.resolved_timestamp, Message.id)
+        ).all()
+        session_count = 0
+        previous_conversation: str | None = None
+        previous_timestamp: datetime | None = None
+        for conversation_id, sent_at in rows:
+            current_at = utc(sent_at)
+            if (
+                conversation_id != previous_conversation
+                or previous_timestamp is None
+                or (current_at - previous_timestamp).total_seconds() > gap_seconds
+            ):
+                session_count += 1
+            previous_conversation = conversation_id
+            previous_timestamp = current_at
+        return session_count
 
     def _semantic_themes(
         self,
@@ -1081,7 +1236,10 @@ class ObservatoryBuilder:
                         "messages": count,
                         "share": count / message_total if message_total else 0,
                     }
-                    for participant_id, count in participant_counts.most_common(8)
+                    for participant_id, count in sorted(
+                        participant_counts.items(),
+                        key=lambda item: (-item[1], item[0]),
+                    )[:8]
                 ],
                 "representative_message_ids": representative_ids,
             }
@@ -1097,8 +1255,10 @@ class ObservatoryBuilder:
                 }
                 for change in change_points
             )
-        themes.sort(key=lambda item: item["messages"], reverse=True)
-        all_changes.sort(key=lambda item: item["robust_score"], reverse=True)
+        themes.sort(key=lambda item: (-item["messages"], item["theme_id"]))
+        all_changes.sort(
+            key=lambda item: (-item["robust_score"], item["month"], item["theme_id"])
+        )
         separation_quality = self._separation_quality(silhouette)
         return {
             "method": "pymorphy3_tfidf_svd_kmeans_episode_window_v2",
@@ -1283,7 +1443,10 @@ class ObservatoryBuilder:
                     "persistence_months": persistence,
                 }
             )
-        return sorted(changes, key=lambda item: item["robust_score"], reverse=True)[:5]
+        return sorted(
+            changes,
+            key=lambda item: (-item["robust_score"], item["month"]),
+        )[:5]
 
     @staticmethod
     def _empty_semantic_themes(

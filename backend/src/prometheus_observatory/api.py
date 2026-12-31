@@ -1,14 +1,30 @@
 from __future__ import annotations
 
+import lzma
+import shutil
+import tarfile
+import tempfile
+import zlib
+from pathlib import Path
+from typing import Literal
+
+import ijson
 import yaml
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from lxml import etree
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .analysis_resources import AnalysisResourceService
 from .analyzer import DeterministicAnalyzer
 from .annotation_workbench import AnnotationWorkbenchService
-from .capabilities import CapabilityInventory, capability_inventory
+from .archive_search import ArchiveSearchRestartRequired, ArchiveSearchService
+from .atlas import AtlasService
+from .capabilities import (
+    CapabilityInventory,
+    capability_inventory,
+    capability_verification_summary,
+)
 from .config import get_settings
 from .conversation_graph import ConversationGraphService
 from .database import get_session
@@ -23,8 +39,14 @@ from .evaluation import (
 from .execution_provenance import ExecutionProvenanceService
 from .experimental_dynamics import ExperimentalDynamicsService
 from .identity import ParticipantIdentityService
-from .importers import ImportService
+from .importers import ExportInput, ExportMergeError, ImportService
 from .interaction_dynamics import InteractionDynamicsService
+from .investigations import (
+    InvestigationConflictError,
+    InvestigationNotFoundError,
+    InvestigationService,
+    InvestigationValidationError,
+)
 from .knowledge_flow import KnowledgeFlowService
 from .linguistic_analysis import LinguisticAnalysisService
 from .models import (
@@ -32,13 +54,16 @@ from .models import (
     AnalyticalArtifact,
     AnnotationSet,
     ChronologicalEvaluationManifest,
+    ChronologicalEvaluationResult,
     CodebookArtifact,
     CodebookRelease,
     Corpus,
     CorpusSnapshot,
     ImportRun,
+    PopulationManifest,
     ReferenceDriftProtocol,
     ReferencePromotionManifest,
+    RetrievalTrace,
     SplitUnitPolicy,
 )
 from .negative_controls import NegativeControlService
@@ -50,10 +75,16 @@ from .ontology import PrivacyPolicy
 from .opportunities import OpportunityPolicy, OpportunityService
 from .outcomes import OutcomeService
 from .populations import PopulationManifestService
+from .portraits import PortraitService
 from .reasoning_graph import ReasoningGraphService
 from .recovery_lab import RecoveryLabService
-from .reference_acquisition import ReferenceAcquisitionService
+from .reference_acquisition import (
+    ACTIVE_LEARNING_SELECTOR,
+    FROZEN_TEST_SELECTOR,
+    ReferenceAcquisitionService,
+)
 from .reference_validity import ReferenceValidityService
+from .replay import ExecutionReplayService
 from .research_planner import AnalysisPlan, BoundedPlannerRuntime
 from .retrieval import HybridRetriever
 from .schemas import (
@@ -61,31 +92,56 @@ from .schemas import (
     AnnotationReviewCreate,
     AnnotationSetCreate,
     AnnotationSetRead,
+    ArchiveSearchBoundsRead,
+    ArchiveSearchFacetsResponse,
+    ArchiveSearchFiltersRead,
+    ArchiveSearchHitRead,
+    ArchiveSearchMatchSpanRead,
+    ArchiveSearchRequest,
+    ArchiveSearchResponse,
+    ArchiveSearchTraceSummaryRead,
     ChronologicalEvaluationManifestCreate,
     ChronologicalEvaluationManifestRead,
+    ComparisonCreate,
+    ContinuingThreadCreate,
+    ContinuingThreadLinkReviewRequest,
     ConversationGraphRunCreate,
     CorpusCreate,
     CorpusRead,
+    CorpusSnapshotRead,
+    DependencyInvalidationCreate,
+    DomainAnalysisRunSummaryRead,
     EpisodeGoalCreate,
+    EvidenceSetCreate,
     ExecutionReplayComparisonCreate,
+    ExecutionReplayCreate,
+    ExperimentalDynamicsRunCreate,
+    FoundationRunCreate,
     ImportResult,
     ImportRunRead,
+    InteractionDynamicsRunCreate,
+    InterpretationChallengeCreate,
+    InterpretationCreate,
+    InterpretationSupersedeCreate,
     KnowledgeEventCreate,
     KnowledgeFlowRunCreate,
     LinguisticRunCreate,
     ManualAnnotationCreate,
     MeasurementAnalysisPayloadResponse,
+    MergeImportResult,
     MessageListItem,
     MicroscopeResponse,
     NegativeControlRunCreate,
     NetworkSequenceRunCreate,
     ObservationArtifactsRead,
     ObservationProfilesCreate,
+    ObservatoryRunCreate,
     OpportunitySetCreate,
     OpportunitySetRead,
     OutcomeEventCreate,
     OutcomeObjectCreate,
     OutcomeRunCreate,
+    ParticipantIdentityCorrectionCreate,
     PopulationManifestCreate,
     PopulationManifestRead,
     PopulationPageRead,
@@ -105,8 +161,12 @@ from .schemas import (
     ReferencePromotionManifestRead,
     RiskSetPageRead,
     RunRead,
+    SavedInvestigationCreate,
+    SavedInvestigationRefreshRequest,
+    ScopedSourceResponse,
     SegmentationRunCreate,
     SegmentationRunRead,
+    SemanticClusterSplitCreate,
     SemanticIdentityReviewCreate,
     SemanticIdentityRunCreate,
     SemanticStateRunCreate,
@@ -116,12 +176,14 @@ from .schemas import (
     SplitUnitPolicyFreezeCreate,
     SplitUnitPolicyRead,
     StanceTrajectoryRunCreate,
+    StatisticalSynthesisRunCreate,
     TaskJudgmentSubmit,
     WorkspaceResponse,
 )
 from .segmentation import SnapshotSegmentationService
 from .semantic_identity import SemanticIdentityService
 from .semantic_state import SemanticStateService
+from .source_reader import SourceReaderService, SourceRevisionMismatchError
 from .specification_families import SpecificationFamilyService
 from .stance_trajectories import StanceTrajectoryService
 from .statistical_synthesis import StatisticalSynthesisService
@@ -177,6 +239,11 @@ def health() -> dict:
 @router.get("/capabilities", response_model=CapabilityInventory)
 def get_capabilities() -> CapabilityInventory:
     return capability_inventory()
+
+
+@router.get("/capabilities/summary")
+def get_capabilities_summary() -> dict:
+    return capability_verification_summary(capability_inventory())
 
 
 @router.get("/recovery-lab/templates")
@@ -464,6 +531,41 @@ def compare_analysis_run_executions(
         raise HTTPException(404, str(error)) from error
 
 
+@router.post("/analysis-runs/{run_id}/replay")
+def replay_analysis_run(
+    run_id: str,
+    request: ExecutionReplayCreate | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    specification = request or ExecutionReplayCreate()
+    try:
+        return ExecutionReplayService(session).replay(
+            run_id,
+            force_replay=specification.force_replay,
+            baseline_attempt_id=specification.baseline_attempt_id,
+        )
+    except LookupError as error:
+        session.rollback()
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        session.rollback()
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get("/analysis-runs/{run_id}/executions/{attempt_id}/output")
+def get_analysis_execution_output(
+    run_id: str,
+    attempt_id: str,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return ExecutionProvenanceService(session).read_attempt_output(run_id, attempt_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
 @router.post(
     "/corpora/{corpus_id}/segmentations",
     response_model=SegmentationRunRead,
@@ -591,6 +693,50 @@ def get_population_exclusions(
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+
+
+def _visible_annotation_set_or_404(
+    session: Session, annotation_set_id: str
+) -> AnnotationSet:
+    annotation_set = session.get(AnnotationSet, annotation_set_id)
+    if annotation_set is None:
+        raise HTTPException(404, "annotation set not found")
+    raw_sampling = annotation_set.sampling_spec
+    sampling = raw_sampling if isinstance(raw_sampling, dict) else {}
+    if sampling.get("hidden_from_reference_listing"):
+        raise HTTPException(404, "annotation set not found")
+    return annotation_set
+
+
+@router.get("/annotation-sets/{annotation_set_id}/acquisition-manifests")
+def list_reference_acquisition_manifests(
+    annotation_set_id: str,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    annotation_set = _visible_annotation_set_or_404(session, annotation_set_id)
+    service = ReferenceAcquisitionService(
+        session, ContentAddressedStore(get_settings().object_store)
+    )
+    manifests = list(
+        session.scalars(
+            select(PopulationManifest)
+            .where(
+                PopulationManifest.snapshot_id == annotation_set.snapshot_id,
+                PopulationManifest.selector.in_(
+                    (ACTIVE_LEARNING_SELECTOR, FROZEN_TEST_SELECTOR)
+                ),
+            )
+            .order_by(PopulationManifest.created_at.desc(), PopulationManifest.id.desc())
+        )
+    )
+    results: list[dict] = []
+    for manifest in manifests:
+        lineage = manifest.source_lineage if isinstance(manifest.source_lineage, dict) else {}
+        raw_metadata = lineage.get("selector_metadata")
+        metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+        if metadata.get("source_annotation_set_id") == annotation_set.id:
+            results.append(service.payload(manifest.id))
+    return results
 
 
 @router.post(
@@ -825,6 +971,102 @@ def create_corpus(payload: CorpusCreate, session: Session = Depends(get_session)
     return corpus
 
 
+@router.get("/corpora/{corpus_id}/snapshots", response_model=list[CorpusSnapshotRead])
+def list_corpus_snapshots(
+    corpus_id: str,
+    session: Session = Depends(get_session),
+) -> list[CorpusSnapshotRead]:
+    corpus = session.get(Corpus, corpus_id)
+    if corpus is None:
+        raise HTTPException(404, "corpus not found")
+    rows = list(
+        session.scalars(
+            select(CorpusSnapshot)
+            .where(CorpusSnapshot.corpus_id == corpus_id)
+            .order_by(CorpusSnapshot.created_at.desc(), CorpusSnapshot.id.desc())
+        )
+    )
+    return [
+        CorpusSnapshotRead(
+            id=row.id,
+            corpus_id=row.corpus_id,
+            parent_snapshot_id=row.parent_snapshot_id,
+            manifest_hash=row.manifest_hash,
+            message_count=row.message_count,
+            label=row.label,
+            is_latest=(idx == 0),
+            created_at=row.created_at,
+        )
+        for idx, row in enumerate(rows)
+    ]
+
+
+def _safe_upload_suffix(filename: str) -> str:
+    lowered = filename.lower()
+    for suffix in (".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tar", ".json", ".html"):
+        if lowered.endswith(suffix):
+            return suffix
+    return ""
+
+
+@router.post("/corpora/{corpus_id}/imports/merge", response_model=MergeImportResult)
+def import_merged_corpus(
+    corpus_id: str,
+    files: list[UploadFile] = File(...),
+    platform: Literal["auto", "telegram", "telegram_html"] = "auto",
+    preserve_input_order: bool = False,
+    session: Session = Depends(get_session),
+) -> MergeImportResult:
+    corpus = session.get(Corpus, corpus_id)
+    if corpus is None:
+        raise HTTPException(404, "corpus not found")
+    if len(files) < 2:
+        raise HTTPException(422, "At least two export files are required for merge import.")
+    settings = get_settings()
+    store = ContentAddressedStore(settings.object_store)
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        try:
+            export_inputs: list[ExportInput] = []
+            for idx, upload in enumerate(files):
+                raw_name = Path(upload.filename or f"export_{idx + 1}.json").name
+                safe_label = raw_name[:120] or f"export_{idx + 1}.json"
+                suffix = _safe_upload_suffix(raw_name)
+                dest = Path(tmp_dir) / f"upload_{idx:03d}{suffix}"
+                with dest.open("wb") as out_fh:
+                    shutil.copyfileobj(upload.file, out_fh)
+                export_inputs.append(
+                    ExportInput(
+                        path=dest,
+                        platform=None if platform == "auto" else platform,
+                        label=safe_label,
+                    )
+                )
+            return ImportService(session).import_merged_exports(
+                corpus,
+                export_inputs,
+                store=store,
+                original_name=f"merged_{len(files)}_exports.json",
+                preserve_input_order=preserve_input_order,
+                include_filesystem_paths=False,
+            )
+        except (
+            ExportMergeError,
+            ValueError,
+            KeyError,
+            OverflowError,
+            OSError,
+            tarfile.TarError,
+            EOFError,
+            zlib.error,
+            lzma.LZMAError,
+            ijson.common.JSONError,
+            etree.Error,
+        ) as error:
+            session.rollback()
+            detail = str(error).replace(tmp_dir, "<upload>")
+            raise HTTPException(422, detail) from error
+
+
 @router.post("/corpora/{corpus_id}/imports/{platform}", response_model=ImportResult)
 def import_corpus(
     corpus_id: str,
@@ -876,9 +1118,16 @@ def resume_import(import_run_id: str, session: Session = Depends(get_session)) -
 
 
 @router.post("/corpora/{corpus_id}/analyze", response_model=RunRead)
-def analyze_corpus(corpus_id: str, session: Session = Depends(get_session)) -> AnalysisRun:
+def analyze_corpus(
+    corpus_id: str,
+    payload: FoundationRunCreate | None = None,
+    session: Session = Depends(get_session),
+) -> AnalysisRun:
     try:
-        return DeterministicAnalyzer(session).analyze(corpus_id)
+        return DeterministicAnalyzer(session).analyze(
+            corpus_id,
+            snapshot_id=payload.snapshot_id if payload is not None else None,
+        )
     except (LookupError, ValueError) as error:
         session.rollback()
         raise HTTPException(404 if isinstance(error, LookupError) else 422, str(error)) from error
@@ -894,6 +1143,9 @@ def create_conversation_graph_run(
         service = ConversationGraphService(session)
         run = service.create(
             corpus_id,
+            snapshot_id=payload.snapshot_id,
+            linguistic_run_id=payload.linguistic_run_id,
+            foundation_run_id=payload.foundation_run_id,
             include_encoder=payload.include_encoder,
             candidate_limit=payload.candidate_limit,
             result_limit=payload.result_limit,
@@ -989,6 +1241,7 @@ def create_linguistic_run(
         service = LinguisticAnalysisService(session)
         run = service.create(
             corpus_id,
+            snapshot_id=payload.snapshot_id,
             include_local_parser=payload.include_local_parser,
             execute=payload.execute,
         )
@@ -1055,7 +1308,13 @@ def create_reasoning_run(
 ) -> dict:
     try:
         service = ReasoningGraphService(session)
-        run = service.create(corpus_id, include_nli=payload.include_nli)
+        run = service.create(
+            corpus_id,
+            snapshot_id=payload.snapshot_id,
+            foundation_run_id=payload.foundation_run_id,
+            conversation_graph_run_id=payload.conversation_graph_run_id,
+            include_nli=payload.include_nli,
+        )
         return service.run_payload(run.id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
@@ -1103,6 +1362,20 @@ def create_semantic_identity_run(
 
 
 @router.get(
+    "/corpora/{corpus_id}/semantic-identity/runs",
+    response_model=list[DomainAnalysisRunSummaryRead],
+)
+def list_semantic_identity_runs(
+    corpus_id: str,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    try:
+        return SemanticIdentityService(session).list_runs(corpus_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+
+
+@router.get(
     "/corpora/{corpus_id}/semantic-identity",
     response_model=AnalysisPayloadResponse,
 )
@@ -1113,6 +1386,72 @@ def get_semantic_identity(
 ) -> dict:
     try:
         return SemanticIdentityService(session).payload(corpus_id, run_id=run_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/semantic-identity/proposition-clusters/{cluster_id}/split",
+    status_code=201,
+    response_model=AnalysisPayloadResponse,
+)
+def split_proposition_cluster(
+    corpus_id: str,
+    cluster_id: str,
+    payload: SemanticClusterSplitCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        service = SemanticIdentityService(session)
+        run, created = service.split_proposition_cluster(
+            corpus_id,
+            cluster_id,
+            reviewer=payload.reviewer,
+            rationale=payload.rationale,
+            partitions=payload.partitions,
+            contesting_review_id=payload.contesting_review_id,
+        )
+        result = service.payload(corpus_id, run_id=run.id)
+        result["split_result"] = {
+            "predecessor_cluster_id": cluster_id,
+            "created_cluster_ids": [item.id for item in created],
+        }
+        return result
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post(
+    "/corpora/{corpus_id}/semantic-identity/concept-clusters/{cluster_id}/split",
+    status_code=201,
+    response_model=AnalysisPayloadResponse,
+)
+def split_concept_cluster(
+    corpus_id: str,
+    cluster_id: str,
+    payload: SemanticClusterSplitCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        service = SemanticIdentityService(session)
+        run, created = service.split_concept_cluster(
+            corpus_id,
+            cluster_id,
+            reviewer=payload.reviewer,
+            rationale=payload.rationale,
+            partitions=payload.partitions,
+            contesting_review_id=payload.contesting_review_id,
+        )
+        result = service.payload(corpus_id, run_id=run.id)
+        result["split_result"] = {
+            "predecessor_cluster_id": cluster_id,
+            "created_cluster_ids": [item.id for item in created],
+        }
+        return result
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
@@ -1222,6 +1561,20 @@ def create_outcome_run(
 
 
 @router.get(
+    "/corpora/{corpus_id}/outcomes/runs",
+    response_model=list[DomainAnalysisRunSummaryRead],
+)
+def list_outcome_runs(
+    corpus_id: str,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    try:
+        return OutcomeService(session).list_runs(corpus_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+
+
+@router.get(
     "/corpora/{corpus_id}/outcomes",
     response_model=AnalysisPayloadResponse,
 )
@@ -1263,6 +1616,20 @@ def create_knowledge_flow_run(
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+
+
+@router.get(
+    "/corpora/{corpus_id}/knowledge-flow/runs",
+    response_model=list[DomainAnalysisRunSummaryRead],
+)
+def list_knowledge_flow_runs(
+    corpus_id: str,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    try:
+        return KnowledgeFlowService(session).list_runs(corpus_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
 
 
 @router.get(
@@ -1438,10 +1805,22 @@ def append_episode_goal(
     status_code=201,
     response_model=MeasurementAnalysisPayloadResponse,
 )
-def build_interaction_dynamics(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def build_interaction_dynamics(
+    corpus_id: str,
+    payload: InteractionDynamicsRunCreate | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     try:
         service = InteractionDynamicsService(session)
-        run = service.create(corpus_id)
+        specification = payload or InteractionDynamicsRunCreate()
+        run = service.create(
+            corpus_id,
+            snapshot_id=specification.snapshot_id,
+            segmentation_run_id=specification.segmentation_run_id,
+            opportunity_set_id=specification.opportunity_set_id,
+            foundation_run_id=specification.foundation_run_id,
+            conversation_graph_run_id=specification.conversation_graph_run_id,
+        )
         return service.result(corpus_id, run_id=run.id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
@@ -1456,12 +1835,17 @@ def build_interaction_dynamics(corpus_id: str, session: Session = Depends(get_se
 def get_interaction_dynamics(
     corpus_id: str,
     run_id: str | None = None,
+    snapshot_id: str | None = None,
     session: Session = Depends(get_session),
 ) -> dict:
     try:
-        return InteractionDynamicsService(session).result(corpus_id, run_id=run_id)
+        return InteractionDynamicsService(session).result(
+            corpus_id, run_id=run_id, snapshot_id=snapshot_id
+        )
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.post(
@@ -1535,10 +1919,23 @@ def build_network_sequence(
 
 
 @router.get("/corpora/{corpus_id}/network-sequence", response_model=AnalysisPayloadResponse)
-def get_network_sequence(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def get_network_sequence(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    artifact_id: str | None = None,
+    run_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     if session.get(Corpus, corpus_id) is None:
         raise HTTPException(404, "corpus not found")
-    artifact = NetworkSequenceService(session).latest(corpus_id)
+    try:
+        artifact = NetworkSequenceService(session).latest(
+            corpus_id, snapshot_id=snapshot_id, artifact_id=artifact_id, run_id=run_id
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     if artifact is None:
         raise HTTPException(404, "network and sequence dynamics have not been built")
     return _artifact_response(artifact, session)
@@ -1549,9 +1946,18 @@ def get_network_sequence(corpus_id: str, session: Session = Depends(get_session)
     status_code=201,
     response_model=AnalysisPayloadResponse,
 )
-def build_statistical_synthesis(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def build_statistical_synthesis(
+    corpus_id: str,
+    payload: StatisticalSynthesisRunCreate | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     try:
-        artifact = StatisticalSynthesisService(session).build(corpus_id)
+        specification = payload or StatisticalSynthesisRunCreate()
+        artifact = StatisticalSynthesisService(session).build(
+            corpus_id,
+            snapshot_id=specification.snapshot_id,
+            opportunity_set_id=specification.opportunity_set_id,
+        )
         return _artifact_response(artifact, session)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
@@ -1560,10 +1966,23 @@ def build_statistical_synthesis(corpus_id: str, session: Session = Depends(get_s
 
 
 @router.get("/corpora/{corpus_id}/statistical-synthesis", response_model=AnalysisPayloadResponse)
-def get_statistical_synthesis(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def get_statistical_synthesis(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    artifact_id: str | None = None,
+    run_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     if session.get(Corpus, corpus_id) is None:
         raise HTTPException(404, "corpus not found")
-    artifact = StatisticalSynthesisService(session).latest(corpus_id)
+    try:
+        artifact = StatisticalSynthesisService(session).latest(
+            corpus_id, snapshot_id=snapshot_id, artifact_id=artifact_id, run_id=run_id
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     if artifact is None:
         raise HTTPException(404, "statistical synthesis has not been built")
     return _artifact_response(artifact, session)
@@ -1574,9 +1993,17 @@ def get_statistical_synthesis(corpus_id: str, session: Session = Depends(get_ses
     status_code=201,
     response_model=AnalysisPayloadResponse,
 )
-def build_experimental_dynamics(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def build_experimental_dynamics(
+    corpus_id: str,
+    payload: ExperimentalDynamicsRunCreate | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     try:
-        artifact = ExperimentalDynamicsService(session).build(corpus_id)
+        specification = payload or ExperimentalDynamicsRunCreate()
+        artifact = ExperimentalDynamicsService(session).build(
+            corpus_id,
+            snapshot_id=specification.snapshot_id,
+        )
         return _artifact_response(artifact, session)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
@@ -1585,20 +2012,46 @@ def build_experimental_dynamics(corpus_id: str, session: Session = Depends(get_s
 
 
 @router.get("/corpora/{corpus_id}/experimental-dynamics", response_model=AnalysisPayloadResponse)
-def get_experimental_dynamics(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def get_experimental_dynamics(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    artifact_id: str | None = None,
+    run_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     if session.get(Corpus, corpus_id) is None:
         raise HTTPException(404, "corpus not found")
-    artifact = ExperimentalDynamicsService(session).latest(corpus_id)
+    try:
+        artifact = ExperimentalDynamicsService(session).latest(
+            corpus_id, snapshot_id=snapshot_id, artifact_id=artifact_id, run_id=run_id
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     if artifact is None:
         raise HTTPException(404, "experimental information and affect dynamics have not been built")
     return _artifact_response(artifact, session)
 
 
 @router.get("/corpora/{corpus_id}/observatory", response_model=AnalysisPayloadResponse)
-def get_observatory(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def get_observatory(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    artifact_id: str | None = None,
+    run_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     if session.get(Corpus, corpus_id) is None:
         raise HTTPException(404, "corpus not found")
-    artifact = ObservatoryBuilder(session).latest(corpus_id)
+    try:
+        artifact = ObservatoryBuilder(session).latest(
+            corpus_id, snapshot_id=snapshot_id, artifact_id=artifact_id, run_id=run_id
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     if artifact is None:
         raise HTTPException(404, "observatory overview has not been built")
     return {
@@ -1610,9 +2063,18 @@ def get_observatory(corpus_id: str, session: Session = Depends(get_session)) -> 
 @router.post(
     "/corpora/{corpus_id}/observatory", status_code=201, response_model=AnalysisPayloadResponse
 )
-def build_observatory(corpus_id: str, session: Session = Depends(get_session)) -> dict:
+def build_observatory(
+    corpus_id: str,
+    payload: ObservatoryRunCreate | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     try:
-        artifact = ObservatoryBuilder(session).build(corpus_id)
+        specification = payload or ObservatoryRunCreate()
+        artifact = ObservatoryBuilder(session).build(
+            corpus_id,
+            snapshot_id=specification.snapshot_id,
+            force=specification.force,
+        )
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
     except ValueError as error:
@@ -1679,12 +2141,234 @@ def search_corpus(
     }
 
 
+@router.post(
+    "/corpora/{corpus_id}/archive-search",
+    response_model=ArchiveSearchResponse,
+)
+def search_corpus_archive(
+    corpus_id: str,
+    payload: ArchiveSearchRequest,
+    session: Session = Depends(get_session),
+) -> ArchiveSearchResponse:
+    if session.get(Corpus, corpus_id) is None:
+        raise HTTPException(404, "corpus not found")
+    try:
+        page = ArchiveSearchService(session).search_page(
+            corpus_id,
+            payload.query,
+            mode=payload.mode,
+            limit=payload.limit,
+            candidate_cap=payload.candidate_cap,
+            participant_id=payload.participant_id,
+            conversation_id=payload.conversation_id,
+            date_from=payload.date_from,
+            date_to_exclusive=payload.date_to_exclusive,
+            snapshot_id=payload.snapshot_id,
+            cursor=payload.cursor,
+        )
+    except ArchiveSearchRestartRequired as error:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "search_restart_required",
+                "message": str(error),
+            },
+        ) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return ArchiveSearchResponse(
+        trace_id=page.trace.id if page.trace is not None else None,
+        snapshot_id=page.snapshot_id,
+        snapshot_manifest_hash=page.snapshot_manifest_hash,
+        status=page.status,
+        status_message=page.status_message,
+        effective_mode=page.effective_mode,
+        strategy=page.strategy,
+        policy_version=page.policy_version,
+        normalization_policy=page.normalization_policy,
+        index_status=page.index_status,
+        scan_order=page.scan_order,
+        snapshot_message_count=page.snapshot_message_count,
+        indexed_revision_count=page.indexed_revision_count,
+        scanned_message_count=page.scanned_message_count,
+        scan_complete=page.scan_complete,
+        candidate_count=page.candidate_count,
+        lexical_candidate_count=page.lexical_candidate_count,
+        phrase_candidate_count=page.phrase_candidate_count,
+        candidate_set_complete=page.candidate_set_complete,
+        truncation_reasons=page.truncation_reasons,
+        warnings=page.warnings,
+        bounds=ArchiveSearchBoundsRead(
+            lexical_candidate_cap=page.candidate_cap,
+            phrase_candidate_cap=page.phrase_cap,
+            scan_cap=page.scan_cap,
+        ),
+        filters=ArchiveSearchFiltersRead(**page.filters),
+        has_more=page.has_more,
+        next_cursor=page.next_cursor,
+        page_size=page.page_size,
+        hits=[
+            ArchiveSearchHitRead(
+                message_id=hit.message_id,
+                revision_id=hit.revision_id,
+                conversation_id=hit.conversation_id,
+                sender_id=hit.sender_id,
+                sender_name=hit.sender_name,
+                sender_initials=hit.sender_initials,
+                sender_identity_status=hit.sender_identity_status,
+                sent_at=hit.sent_at,
+                text=hit.text,
+                score=hit.lexical_score,
+                exact_match=hit.exact_match,
+                match_spans=[
+                    ArchiveSearchMatchSpanRead(
+                        start_codepoint=span.start_codepoint,
+                        end_codepoint=span.end_codepoint,
+                        start_utf16=span.start_utf16,
+                        end_utf16=span.end_utf16,
+                        exact_text=span.exact_text,
+                        exact_text_hash=span.exact_text_hash,
+                    )
+                    for span in hit.match_spans
+                ],
+            )
+            for hit in page.hits
+        ],
+    )
+
+
+@router.get(
+    "/corpora/{corpus_id}/archive-search/facets",
+    response_model=ArchiveSearchFacetsResponse,
+)
+def get_archive_search_facets(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> ArchiveSearchFacetsResponse:
+    if session.get(Corpus, corpus_id) is None:
+        raise HTTPException(404, "corpus not found")
+    try:
+        facets = ArchiveSearchService(session).facets(corpus_id, snapshot_id=snapshot_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return ArchiveSearchFacetsResponse(**facets)
+
+
+@router.get(
+    "/corpora/{corpus_id}/archive-search/traces/{trace_id}",
+    response_model=ArchiveSearchTraceSummaryRead,
+)
+def get_archive_search_trace(
+    corpus_id: str,
+    trace_id: str,
+    session: Session = Depends(get_session),
+) -> ArchiveSearchTraceSummaryRead:
+    if session.get(Corpus, corpus_id) is None:
+        raise HTTPException(404, "corpus not found")
+    trace = session.get(RetrievalTrace, trace_id)
+    if trace is None or trace.corpus_id != corpus_id:
+        raise HTTPException(404, "retrieval trace not found")
+    return ArchiveSearchTraceSummaryRead(
+        trace_id=trace.id,
+        corpus_id=trace.corpus_id,
+        snapshot_id=trace.snapshot_id,
+        snapshot_identity_status=trace.snapshot_identity_status,
+        strategy=trace.strategy,
+        query=trace.query,
+        filters=trace.filters,
+        candidate_count=trace.candidate_count,
+        returned_count=trace.returned_count,
+        coverage=trace.coverage,
+        result_refs=trace.result_refs,
+        created_at=trace.created_at,
+    )
+
+
 @router.get("/messages/{message_id}/microscope", response_model=MicroscopeResponse)
 def get_microscope(message_id: str, session: Session = Depends(get_session)) -> MicroscopeResponse:
     try:
         return WorkspaceService(session).microscope(message_id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+
+
+@router.get(
+    "/corpora/{corpus_id}/snapshots/{snapshot_id}/messages/{message_id}/microscope",
+    response_model=MicroscopeResponse,
+)
+def get_scoped_microscope(
+    corpus_id: str,
+    snapshot_id: str,
+    message_id: str,
+    revision_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> MicroscopeResponse:
+    try:
+        return WorkspaceService(session).microscope(
+            message_id,
+            corpus_id=corpus_id,
+            snapshot_id=snapshot_id,
+            revision_id=revision_id,
+        )
+    except SourceRevisionMismatchError as error:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "revision_snapshot_mismatch",
+                "message": str(error),
+            },
+        ) from error
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.get(
+    "/corpora/{corpus_id}/snapshots/{snapshot_id}/messages/{message_id}/source",
+    response_model=ScopedSourceResponse,
+)
+def get_scoped_source(
+    corpus_id: str,
+    snapshot_id: str,
+    message_id: str,
+    revision_id: str | None = None,
+    conversation_id: str | None = None,
+    start_codepoint: int | None = None,
+    end_codepoint: int | None = None,
+    span_hash: str | None = None,
+    context_before: int = 3,
+    context_after: int = 3,
+    session: Session = Depends(get_session),
+) -> ScopedSourceResponse:
+    try:
+        return SourceReaderService(session).read_scoped_source(
+            corpus_id,
+            snapshot_id,
+            message_id,
+            revision_id=revision_id,
+            conversation_id=conversation_id,
+            start_codepoint=start_codepoint,
+            end_codepoint=end_codepoint,
+            span_hash=span_hash,
+            context_before=context_before,
+            context_after=context_after,
+        )
+    except SourceRevisionMismatchError as error:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "revision_snapshot_mismatch",
+                "message": str(error),
+            },
+        ) from error
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("/workspace", response_model=WorkspaceResponse)
@@ -1698,8 +2382,18 @@ def get_workspace(
 
 
 @router.get("/runs", response_model=list[RunRead])
-def list_runs(session: Session = Depends(get_session)) -> list[AnalysisRun]:
-    return list(session.scalars(select(AnalysisRun).order_by(AnalysisRun.created_at.desc())))
+def list_runs(
+    snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> list[AnalysisRun]:
+    statement = (
+        select(AnalysisRun)
+        .where(AnalysisRun.run_type != "reference-drift-repeat")
+        .order_by(AnalysisRun.created_at.desc())
+    )
+    if snapshot_id is not None:
+        statement = statement.where(AnalysisRun.snapshot_id == snapshot_id)
+    return list(session.scalars(statement))
 
 
 @router.get("/codebooks")
@@ -1920,6 +2614,32 @@ def annotation_set_statistics(
         return AnnotationWorkbenchService(session).statistics(annotation_set_id)
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+
+
+@router.get("/annotation-sets/{annotation_set_id}/reference-drift-protocols")
+def list_reference_drift_protocols(
+    annotation_set_id: str,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    _visible_annotation_set_or_404(session, annotation_set_id)
+    workbench = AnnotationWorkbenchService(session)
+    protocols = list(
+        session.scalars(
+            select(ReferenceDriftProtocol)
+            .where(ReferenceDriftProtocol.source_annotation_set_id == annotation_set_id)
+            .order_by(
+                ReferenceDriftProtocol.created_at.desc(),
+                ReferenceDriftProtocol.id.desc(),
+            )
+        )
+    )
+    return [
+        {
+            **_reference_drift_protocol_response(protocol).model_dump(mode="json"),
+            "summary": workbench.reference_drift_summary(protocol.id),
+        }
+        for protocol in protocols
+    ]
 
 
 @router.post(
@@ -2211,6 +2931,53 @@ def evaluate_analysis_run(
         raise HTTPException(422, str(error)) from error
 
 
+@router.get("/annotation-sets/{annotation_set_id}/chronological-manifests")
+def list_chronological_manifests(
+    annotation_set_id: str,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    _visible_annotation_set_or_404(session, annotation_set_id)
+    manifests = list(
+        session.scalars(
+            select(ChronologicalEvaluationManifest)
+            .where(ChronologicalEvaluationManifest.annotation_set_id == annotation_set_id)
+            .order_by(
+                ChronologicalEvaluationManifest.created_at.desc(),
+                ChronologicalEvaluationManifest.id.desc(),
+            )
+        )
+    )
+    manifest_ids = [manifest.id for manifest in manifests]
+    results_by_manifest: dict[str, ChronologicalEvaluationResult] = {}
+    if manifest_ids:
+        for result in session.scalars(
+            select(ChronologicalEvaluationResult).where(
+                ChronologicalEvaluationResult.manifest_id.in_(manifest_ids)
+            )
+        ):
+            results_by_manifest[result.manifest_id] = result
+    payloads: list[dict] = []
+    for manifest in manifests:
+        evaluated = results_by_manifest.get(manifest.id)
+        payloads.append(
+            {
+                **ChronologicalEvaluationManifestRead.model_validate(manifest).model_dump(
+                    mode="json"
+                ),
+                "latest_result": (
+                    {
+                        "id": evaluated.id,
+                        "content_hash": evaluated.content_hash,
+                        "report": evaluated.report,
+                    }
+                    if evaluated is not None
+                    else None
+                ),
+            }
+        )
+    return payloads
+
+
 @router.post(
     "/annotation-sets/{annotation_set_id}/evaluations/{analysis_run_id}/chronological-manifests",
     response_model=ChronologicalEvaluationManifestRead,
@@ -2325,3 +3092,558 @@ def validate_research_plan(plan: AnalysisPlan) -> dict:
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return {"status": "valid", "plan": validated.model_dump(mode="json")}
+
+
+def _handle_investigation_error(error: Exception) -> None:
+    if isinstance(error, InvestigationNotFoundError):
+        raise HTTPException(404, str(error)) from error
+    if isinstance(error, InvestigationConflictError):
+        raise HTTPException(
+            409, {"code": error.code, "message": error.message}
+        ) from error
+    if isinstance(error, InvestigationValidationError):
+        raise HTTPException(422, str(error)) from error
+    raise error
+
+
+@router.post("/corpora/{corpus_id}/evidence-sets", status_code=201)
+def create_evidence_set(
+    corpus_id: str,
+    payload: EvidenceSetCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).create_evidence_set(
+            corpus_id,
+            snapshot_id=payload.snapshot_id,
+            title=payload.title,
+            items=[item.model_dump() for item in payload.items],
+            selection_provenance=payload.selection_provenance,
+            consumed_dependencies=[d.model_dump() for d in payload.consumed_dependencies],
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/evidence-sets")
+def list_evidence_sets(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    try:
+        return InvestigationService(session).list_evidence_sets(
+            corpus_id, snapshot_id=snapshot_id
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post("/corpora/{corpus_id}/comparisons", status_code=201)
+def create_comparison(
+    corpus_id: str,
+    payload: ComparisonCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).create_comparison(
+            corpus_id,
+            snapshot_id=payload.snapshot_id,
+            evidence_set_id=payload.evidence_set_id,
+            question=payload.question,
+            comparison_kind=payload.comparison_kind,
+            unit=payload.unit,
+            before_label=payload.before_label,
+            after_label=payload.after_label,
+            before_strata=[s.model_dump() for s in payload.before_strata],
+            after_strata=[s.model_dump() for s in payload.after_strata],
+            consumed_dependencies=[d.model_dump() for d in payload.consumed_dependencies],
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/comparisons")
+def list_comparisons(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    try:
+        return InvestigationService(session).list_comparisons(
+            corpus_id, snapshot_id=snapshot_id
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post("/corpora/{corpus_id}/interpretations", status_code=201)
+def create_interpretation(
+    corpus_id: str,
+    payload: InterpretationCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).create_interpretation(
+            corpus_id,
+            interpretation_key=payload.interpretation_key,
+            snapshot_id=payload.snapshot_id,
+            evidence_set_id=payload.evidence_set_id,
+            comparison_id=payload.comparison_id,
+            lens=payload.lens,
+            subject_type=payload.subject_type,
+            subject_id=payload.subject_id,
+            claim=payload.claim,
+            scope_statement=payload.scope_statement,
+            alternative_explanation=payload.alternative_explanation,
+            next_question=payload.next_question,
+            status=payload.status,
+            producer_kind=payload.producer_kind,
+            reviewer=payload.reviewer,
+            placements=(
+                [p.model_dump() for p in payload.placements]
+                if payload.placements is not None
+                else None
+            ),
+            consumed_dependencies=[d.model_dump() for d in payload.consumed_dependencies],
+            idempotency_key=payload.idempotency_key,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post(
+    "/corpora/{corpus_id}/interpretations/{interpretation_key}/supersede",
+    status_code=201,
+)
+def supersede_interpretation(
+    corpus_id: str,
+    interpretation_key: str,
+    payload: InterpretationSupersedeCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).supersede_interpretation(
+            corpus_id,
+            interpretation_key,
+            predecessor_revision_id=payload.predecessor_revision_id,
+            snapshot_id=payload.snapshot_id,
+            evidence_set_id=payload.evidence_set_id,
+            comparison_id=payload.comparison_id,
+            keep_comparison=payload.keep_comparison,
+            lens=payload.lens,
+            claim=payload.claim,
+            scope_statement=payload.scope_statement,
+            alternative_explanation=payload.alternative_explanation,
+            next_question=payload.next_question,
+            status=payload.status,
+            producer_kind=payload.producer_kind,
+            reviewer=payload.reviewer,
+            consumed_dependencies=[d.model_dump() for d in payload.consumed_dependencies],
+            acknowledged_invalidation_ids=payload.acknowledged_invalidation_ids,
+            idempotency_key=payload.idempotency_key,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post(
+    "/corpora/{corpus_id}/interpretations/{revision_id}/challenges",
+    status_code=201,
+)
+def create_interpretation_challenge(
+    corpus_id: str,
+    revision_id: str,
+    payload: InterpretationChallengeCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).create_challenge(
+            corpus_id,
+            revision_id,
+            outcome=payload.outcome,
+            rationale=payload.rationale,
+            next_question=payload.next_question,
+            contrary_evidence_set_id=payload.contrary_evidence_set_id,
+            reviewer=payload.reviewer,
+            create_superseding_revision=payload.create_superseding_revision,
+            updated_claim=payload.updated_claim,
+            updated_scope_statement=payload.updated_scope_statement,
+            updated_alternative_explanation=payload.updated_alternative_explanation,
+            updated_status=payload.updated_status,
+            updated_evidence_set_id=payload.updated_evidence_set_id,
+            updated_consumed_dependencies=[
+                d.model_dump() for d in payload.updated_consumed_dependencies
+            ],
+            acknowledged_invalidation_ids=payload.acknowledged_invalidation_ids,
+            idempotency_key=payload.idempotency_key,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post("/corpora/{corpus_id}/dependencies/invalidate", status_code=201)
+def invalidate_dependency(
+    corpus_id: str,
+    payload: DependencyInvalidationCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).invalidate_dependency(
+            corpus_id,
+            dependency_type=payload.dependency_type,
+            dependency_key=payload.dependency_key,
+            previous_version_hash=payload.previous_version_hash,
+            new_version_hash=payload.new_version_hash,
+            reason=payload.reason,
+            actor=payload.actor,
+            idempotency_key=payload.idempotency_key,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post(
+    "/corpora/{corpus_id}/participants/{participant_id}/identity-correction",
+    status_code=201,
+)
+def correct_participant_identity(
+    corpus_id: str,
+    participant_id: str,
+    payload: ParticipantIdentityCorrectionCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).correct_participant_identity(
+            corpus_id,
+            participant_id,
+            display_name=payload.display_name,
+            reason=payload.reason,
+            actor=payload.actor,
+            idempotency_key=payload.idempotency_key,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/live-claims")
+def list_live_claims(
+    corpus_id: str,
+    view_type: str | None = None,
+    subject_id: str | None = None,
+    lens: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).list_live_claims(
+            corpus_id,
+            view_type=view_type,
+            subject_id=subject_id,
+            lens=lens,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post("/corpora/{corpus_id}/saved-investigations", status_code=201)
+def create_saved_investigation(
+    corpus_id: str,
+    payload: SavedInvestigationCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).create_saved_investigation(
+            corpus_id,
+            title=payload.title,
+            question=payload.question,
+            pinned_snapshot_id=payload.pinned_snapshot_id,
+            pinned_interpretation_revision_ids=payload.pinned_interpretation_revision_ids,
+            pinned_evidence_set_ids=payload.pinned_evidence_set_ids,
+            pinned_comparison_ids=payload.pinned_comparison_ids,
+            scope=payload.scope,
+            notes=payload.notes,
+            idempotency_key=payload.idempotency_key,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/saved-investigations")
+def list_saved_investigations(
+    corpus_id: str,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    try:
+        return InvestigationService(session).list_saved_investigations(corpus_id)
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/saved-investigations/{investigation_id}")
+def get_saved_investigation(
+    corpus_id: str,
+    investigation_id: str,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).get_saved_investigation(
+            corpus_id, investigation_id
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/saved-investigations/{investigation_id}/diff")
+def diff_saved_investigation(
+    corpus_id: str,
+    investigation_id: str,
+    target_snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).diff_saved_investigation(
+            corpus_id,
+            investigation_id,
+            target_snapshot_id=target_snapshot_id,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post(
+    "/corpora/{corpus_id}/saved-investigations/{investigation_id}/refresh",
+    status_code=201,
+)
+def refresh_saved_investigation(
+    corpus_id: str,
+    investigation_id: str,
+    payload: SavedInvestigationRefreshRequest,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return InvestigationService(session).refresh_saved_investigation(
+            corpus_id,
+            investigation_id,
+            target_snapshot_id=payload.target_snapshot_id,
+            replacement_revision_ids=payload.replacement_revision_ids or None,
+            title=payload.title,
+            notes=payload.notes,
+            idempotency_key=payload.idempotency_key,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post("/corpora/{corpus_id}/threads", status_code=201)
+def create_continuing_thread(
+    corpus_id: str,
+    payload: ContinuingThreadCreate,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return AtlasService(session).create_thread(
+            corpus_id,
+            snapshot_id=payload.snapshot_id,
+            thread_key=payload.thread_key,
+            title=payload.title,
+            topic_summary=payload.topic_summary,
+            debate_category=payload.debate_category,
+            memberships=[item.model_dump() for item in payload.memberships],
+            links=[item.model_dump() for item in payload.links],
+            reviewer=payload.reviewer,
+            idempotency_key=payload.idempotency_key,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/threads")
+def list_continuing_threads(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    try:
+        return AtlasService(session).list_threads(corpus_id, snapshot_id=snapshot_id)
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/threads/{thread_id}")
+def get_continuing_thread(
+    corpus_id: str,
+    thread_id: str,
+    lens: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return AtlasService(session).get_thread(corpus_id, thread_id, lens=lens)
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/ideas/{thread_key}")
+def get_idea_history(
+    corpus_id: str,
+    thread_key: str,
+    version: int | None = None,
+    lens: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return AtlasService(session).get_thread_by_key(
+            corpus_id, thread_key, version=version, lens=lens
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.post("/corpora/{corpus_id}/threads/{thread_id}/links/{link_id}/review", status_code=201)
+def review_continuing_thread_link(
+    corpus_id: str,
+    thread_id: str,
+    link_id: str,
+    payload: ContinuingThreadLinkReviewRequest,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return AtlasService(session).review_thread_link(
+            corpus_id,
+            thread_id,
+            link_id,
+            decision=payload.decision,
+            reviewer=payload.reviewer,
+            reason=payload.reason,
+            expected_version=payload.expected_version,
+            idempotency_key=payload.idempotency_key,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/relationships")
+def list_relationship_pairs(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    limit: int = 50,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return AtlasService(session).list_pairs(corpus_id, snapshot_id=snapshot_id, limit=limit)
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/relationships/{participant_a_id}/{participant_b_id}")
+def get_relationship_pair_atlas(
+    corpus_id: str,
+    participant_a_id: str,
+    participant_b_id: str,
+    snapshot_id: str | None = None,
+    topic_thread_key: str | None = None,
+    lens: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return AtlasService(session).get_pair_atlas(
+            corpus_id,
+            participant_a_id,
+            participant_b_id,
+            snapshot_id=snapshot_id,
+            topic_thread_key=topic_thread_key,
+            lens=lens,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/group-portrait")
+def get_group_portrait(
+    corpus_id: str,
+    snapshot_id: str | None = None,
+    split_at: str | None = None,
+    lens: str | None = None,
+    censor_window_hours: float = 24.0,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return PortraitService(session).get_group_portrait(
+            corpus_id,
+            snapshot_id=snapshot_id,
+            split_at=split_at,
+            lens=lens,
+            censor_window_hours=censor_window_hours,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/participants/{participant_id}/portrait")
+def get_participant_portrait(
+    corpus_id: str,
+    participant_id: str,
+    snapshot_id: str | None = None,
+    lens: str | None = None,
+    censor_window_hours: float = 24.0,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return PortraitService(session).get_participant_portrait(
+            corpus_id,
+            participant_id,
+            snapshot_id=snapshot_id,
+            lens=lens,
+            censor_window_hours=censor_window_hours,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise
+
+
+@router.get("/corpora/{corpus_id}/participants/{participant_id}/compare")
+def compare_participant_slices(
+    corpus_id: str,
+    participant_id: str,
+    dimension: str,
+    snapshot_id: str | None = None,
+    slice_a: str | None = None,
+    slice_b: str | None = None,
+    censor_window_hours: float = 24.0,
+    session: Session = Depends(get_session),
+) -> dict:
+    try:
+        return PortraitService(session).compare_participant_slices(
+            corpus_id,
+            participant_id,
+            dimension=dimension,
+            snapshot_id=snapshot_id,
+            slice_a=slice_a,
+            slice_b=slice_b,
+            censor_window_hours=censor_window_hours,
+        )
+    except Exception as error:
+        _handle_investigation_error(error)
+        raise

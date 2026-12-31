@@ -13,9 +13,16 @@ from .execution_provenance import ExecutionProvenanceService
 from .models import (
     AnalysisRun,
     AnalysisTask,
+    ConceptCluster,
+    ConceptClusterMembership,
     CorpusSnapshot,
     DependencyFingerprint,
     PopulationManifest,
+    PropositionCluster,
+    PropositionClusterMembership,
+    SemanticIdentityCandidate,
+    SemanticIdentityRelation,
+    SemanticIdentityReview,
     SpecificationEvaluation,
     SpecificationFamily,
     new_id,
@@ -53,13 +60,19 @@ def _canonical_hash(payload: Any) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _run_identity(run: AnalysisRun) -> dict[str, Any]:
-    identity = {
+def _run_identity(
+    run: AnalysisRun,
+    *,
+    consumed_state_binding: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    identity: dict[str, Any] = {
         "analysis_run_id": run.id,
         "snapshot_id": run.snapshot_id,
         "run_type": run.run_type,
         "configuration": run.configuration,
     }
+    if consumed_state_binding is not None:
+        identity["consumed_state_binding"] = consumed_state_binding
     return {**identity, "content_hash": _canonical_hash(identity)}
 
 
@@ -247,6 +260,26 @@ class SpecificationFamilyService:
                 _declaration_signature(item) for item in existing.members
             ]:
                 raise ValueError("frozen evaluation family cannot be iteratively redefined")
+            candidate_bindings = [
+                (
+                    item.get("status"),
+                    item.get("analysis_run_id"),
+                    item.get("run_identity_hash"),
+                    item.get("requested_run_identity_hash"),
+                )
+                for item in candidate
+            ]
+            existing_bindings = [
+                (
+                    item.get("status"),
+                    item.get("analysis_run_id"),
+                    item.get("run_identity_hash"),
+                    item.get("requested_run_identity_hash"),
+                )
+                for item in existing.members
+            ]
+            if candidate_bindings != existing_bindings:
+                raise ValueError("frozen evaluation family cannot be iteratively redefined")
             return existing
 
         return self.register_family(
@@ -272,7 +305,18 @@ class SpecificationFamilyService:
         member_results: list[dict[str, Any]],
     ) -> SpecificationEvaluation:
         family = self._family(family_id)
-        normalized_results = self._normalize_results(family, member_results)
+        existing = self.session.scalar(
+            select(SpecificationEvaluation).where(
+                SpecificationEvaluation.family_id == family.id,
+                SpecificationEvaluation.evaluation_version
+                == SPECIFICATION_EVALUATION_VERSION,
+            )
+        )
+        normalized_results = self._normalize_results(
+            family,
+            member_results,
+            allow_live_consumption_drift=existing is not None,
+        )
         summary = self._summarize(family, normalized_results)
         identity = {
             "evaluation_version": SPECIFICATION_EVALUATION_VERSION,
@@ -282,13 +326,6 @@ class SpecificationFamilyService:
             "summary": summary,
         }
         content_hash = _canonical_hash(identity)
-        existing = self.session.scalar(
-            select(SpecificationEvaluation).where(
-                SpecificationEvaluation.family_id == family.id,
-                SpecificationEvaluation.evaluation_version
-                == SPECIFICATION_EVALUATION_VERSION,
-            )
-        )
         if existing is not None:
             if existing.content_hash != content_hash:
                 raise ValueError(
@@ -363,6 +400,17 @@ class SpecificationFamilyService:
                         fingerprint=member["run_identity_hash"],
                     )
                 )
+            binding = member.get("consumed_state_binding")
+            if isinstance(binding, dict) and binding.get("state_hash"):
+                self.session.add(
+                    DependencyFingerprint(
+                        id=new_id(),
+                        task_id=task.id,
+                        dependency_type=str(binding["dependency_type"]),
+                        dependency_key=str(binding["dependency_key"]),
+                        fingerprint=str(binding["state_hash"]),
+                    )
+                )
 
         evaluation = SpecificationEvaluation(
             id=new_id(),
@@ -435,6 +483,199 @@ class SpecificationFamilyService:
     def get_family(self, family_id: str) -> SpecificationFamily:
         return self._family(family_id)
 
+    def _consumed_domain_state_binding(
+        self, run: AnalysisRun
+    ) -> dict[str, Any] | None:
+        if run.run_type == "outcome-events":
+            from .outcomes import OutcomeService
+
+            manifest = OutcomeService(self.session).consumption_manifest_for_run(run)
+            return {
+                "dependency_type": "outcome_consumption_manifest",
+                "dependency_key": run.id,
+                "state_hash": manifest["content_hash"],
+                "counts": {
+                    "objects": manifest["object_count"],
+                    "participants": manifest["participant_count"],
+                    "events": manifest["event_count"],
+                    "episode_goals": manifest["episode_goal_count"],
+                },
+            }
+        if run.run_type == "knowledge-flow":
+            from .knowledge_flow import KnowledgeFlowService
+
+            manifest = KnowledgeFlowService(self.session).consumption_manifest_for_run(run)
+            return {
+                "dependency_type": "knowledge_consumption_manifest",
+                "dependency_key": run.id,
+                "state_hash": manifest["content_hash"],
+                "counts": {
+                    "events": manifest["event_count"],
+                    "decision_incorporations": len(
+                        manifest["decision_incorporation_bindings"]
+                    ),
+                },
+                "outcome_consumption_hash": manifest["outcome_consumption_hash"],
+            }
+        if run.run_type == "semantic-identity":
+            candidates = list(
+                self.session.scalars(
+                    select(SemanticIdentityCandidate)
+                    .where(SemanticIdentityCandidate.run_id == run.id)
+                    .order_by(SemanticIdentityCandidate.id)
+                )
+            )
+            candidate_ids = [item.id for item in candidates]
+            reviews = (
+                list(
+                    self.session.scalars(
+                        select(SemanticIdentityReview)
+                        .where(SemanticIdentityReview.candidate_id.in_(candidate_ids))
+                        .order_by(
+                            SemanticIdentityReview.candidate_id,
+                            SemanticIdentityReview.review_sequence,
+                            SemanticIdentityReview.id,
+                        )
+                    )
+                )
+                if candidate_ids
+                else []
+            )
+            prop_clusters = list(
+                self.session.scalars(
+                    select(PropositionCluster)
+                    .where(PropositionCluster.run_id == run.id)
+                    .order_by(PropositionCluster.id)
+                )
+            )
+            prop_cluster_ids = [item.id for item in prop_clusters]
+            prop_memberships = (
+                list(
+                    self.session.scalars(
+                        select(PropositionClusterMembership)
+                        .where(PropositionClusterMembership.cluster_id.in_(prop_cluster_ids))
+                        .order_by(
+                            PropositionClusterMembership.cluster_id,
+                            PropositionClusterMembership.proposition_id,
+                            PropositionClusterMembership.id,
+                        )
+                    )
+                )
+                if prop_cluster_ids
+                else []
+            )
+            concept_clusters = list(
+                self.session.scalars(
+                    select(ConceptCluster)
+                    .where(ConceptCluster.run_id == run.id)
+                    .order_by(ConceptCluster.id)
+                )
+            )
+            concept_cluster_ids = [item.id for item in concept_clusters]
+            concept_memberships = (
+                list(
+                    self.session.scalars(
+                        select(ConceptClusterMembership)
+                        .where(ConceptClusterMembership.cluster_id.in_(concept_cluster_ids))
+                        .order_by(
+                            ConceptClusterMembership.cluster_id,
+                            ConceptClusterMembership.mention_id,
+                            ConceptClusterMembership.id,
+                        )
+                    )
+                )
+                if concept_cluster_ids
+                else []
+            )
+            relations = list(
+                self.session.scalars(
+                    select(SemanticIdentityRelation)
+                    .where(SemanticIdentityRelation.run_id == run.id)
+                    .order_by(SemanticIdentityRelation.id)
+                )
+            )
+            state_payload = {
+                "schema": "hetaira.semantic-identity-consumption.v1",
+                "semantic_identity_run_id": run.id,
+                "snapshot_id": run.snapshot_id,
+                "candidates": [
+                    {
+                        "id": item.id,
+                        "candidate_state": item.candidate_state,
+                        "content_hash": item.content_hash,
+                    }
+                    for item in candidates
+                ],
+                "reviews": [
+                    {
+                        "id": item.id,
+                        "candidate_id": item.candidate_id,
+                        "review_sequence": item.review_sequence,
+                        "content_hash": item.content_hash,
+                    }
+                    for item in reviews
+                ],
+                "proposition_clusters": [
+                    {
+                        "id": item.id,
+                        "status": item.status,
+                        "content_hash": item.content_hash,
+                    }
+                    for item in prop_clusters
+                ],
+                "proposition_cluster_memberships": [
+                    {
+                        "id": item.id,
+                        "cluster_id": item.cluster_id,
+                        "proposition_id": item.proposition_id,
+                        "membership_basis": item.membership_basis,
+                        "exact_identity_key": item.exact_identity_key,
+                        "review_id": item.review_id,
+                        "content_hash": item.content_hash,
+                    }
+                    for item in prop_memberships
+                ],
+                "concept_clusters": [
+                    {
+                        "id": item.id,
+                        "status": item.status,
+                        "content_hash": item.content_hash,
+                    }
+                    for item in concept_clusters
+                ],
+                "concept_cluster_memberships": [
+                    {
+                        "id": item.id,
+                        "cluster_id": item.cluster_id,
+                        "mention_id": item.mention_id,
+                        "membership_basis": item.membership_basis,
+                        "exact_identity_key": item.exact_identity_key,
+                        "review_id": item.review_id,
+                        "content_hash": item.content_hash,
+                    }
+                    for item in concept_memberships
+                ],
+                "relations": [
+                    {"id": item.id, "content_hash": item.content_hash}
+                    for item in relations
+                ],
+            }
+            return {
+                "dependency_type": "semantic_identity_consumption_manifest",
+                "dependency_key": run.id,
+                "state_hash": _canonical_hash(state_payload),
+                "counts": {
+                    "candidates": len(candidates),
+                    "reviews": len(reviews),
+                    "proposition_clusters": len(prop_clusters),
+                    "proposition_cluster_memberships": len(prop_memberships),
+                    "concept_clusters": len(concept_clusters),
+                    "concept_cluster_memberships": len(concept_memberships),
+                    "relations": len(relations),
+                },
+            }
+        return None
+
     def _normalize_member(
         self, member: dict[str, Any], population: PopulationManifest
     ) -> dict[str, Any]:
@@ -464,13 +705,22 @@ class SpecificationFamilyService:
                 raise ValueError(
                     f"member {member_id} run snapshot does not match population snapshot"
                 )
-            run_identity = _run_identity(run)
+            consumed_binding = self._consumed_domain_state_binding(run)
+            run_identity = _run_identity(
+                run,
+                consumed_state_binding=consumed_binding,
+            )
             normalized.update(
                 {
                     "status": "bound",
                     "analysis_run_id": run.id,
                     "run_identity": run_identity,
                     "run_identity_hash": run_identity["content_hash"],
+                    **(
+                        {"consumed_state_binding": consumed_binding}
+                        if consumed_binding is not None
+                        else {}
+                    ),
                 }
             )
             run_configuration = run.configuration
@@ -584,7 +834,11 @@ class SpecificationFamilyService:
         }
 
     def _normalize_results(
-        self, family: SpecificationFamily, member_results: list[dict[str, Any]]
+        self,
+        family: SpecificationFamily,
+        member_results: list[dict[str, Any]],
+        *,
+        allow_live_consumption_drift: bool = False,
     ) -> list[dict[str, Any]]:
         expected = {member["member_id"]: member for member in family.members}
         supplied_ids = [str(result.get("member_id", "")) for result in member_results]
@@ -624,7 +878,16 @@ class SpecificationFamilyService:
                 run = self.session.get(AnalysisRun, run_id)
                 if run is None:
                     raise LookupError(f"analysis run disappeared for member {member['member_id']}")
-                current_identity = _run_identity(run)
+                frozen_binding = member.get("consumed_state_binding")
+                current_binding = (
+                    frozen_binding
+                    if allow_live_consumption_drift
+                    else self._consumed_domain_state_binding(run)
+                )
+                current_identity = _run_identity(
+                    run,
+                    consumed_state_binding=current_binding,
+                )
                 if current_identity["content_hash"] != member["run_identity_hash"]:
                     raise ValueError(
                         f"analysis run identity changed for member {member['member_id']}"

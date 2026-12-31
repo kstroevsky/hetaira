@@ -62,6 +62,7 @@ from .populations import PopulationManifestService, PopulationMember
 from .reasoning_graph import ReasoningGraphService
 from .recovery_bindings import validated_engine_recovery_binding
 from .segmentation import SnapshotSegmentationService
+from .selectors import select_analytical_artifact
 from .validity import provisional_validity_report
 
 ANALYSIS_VERSION = "network-sequence-dynamics@0.14.0"
@@ -559,14 +560,21 @@ class NetworkSequenceService:
         self.session.commit()
         return artifact
 
-    def latest(self, corpus_id: str) -> AnalyticalArtifact | None:
-        return self.session.scalar(
-            select(AnalyticalArtifact)
-            .where(
-                AnalyticalArtifact.corpus_id == corpus_id,
-                AnalyticalArtifact.artifact_type == "network-sequence-dynamics",
-            )
-            .order_by(AnalyticalArtifact.created_at.desc())
+    def latest(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        artifact_id: str | None = None,
+        run_id: str | None = None,
+    ) -> AnalyticalArtifact | None:
+        return select_analytical_artifact(
+            self.session,
+            corpus_id=corpus_id,
+            artifact_type="network-sequence-dynamics",
+            snapshot_id=snapshot_id,
+            artifact_id=artifact_id,
+            run_id=run_id,
         )
 
     def _messages(self, snapshot_id: str) -> dict[str, dict[str, Any]]:

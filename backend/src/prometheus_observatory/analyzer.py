@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from .analysis_resources import AnalysisResourceService
@@ -17,6 +17,7 @@ from .models import (
     AnalysisRun,
     AnalysisTask,
     Annotation,
+    Conversation,
     Corpus,
     CorpusSnapshot,
     DependencyFingerprint,
@@ -33,6 +34,7 @@ from .models import (
     Utterance,
 )
 from .ontology import CausalStatus, EpistemicLevel, RunStatus
+from .selectors import resolve_corpus_snapshot
 from .text import sentence_spans, text_hash
 
 PATTERNS: dict[str, re.Pattern[str]] = {
@@ -66,17 +68,8 @@ class DeterministicAnalyzer:
         self.session = session
         self.settings = get_settings()
 
-    def analyze(self, corpus_id: str) -> AnalysisRun:
-        corpus = self.session.get(Corpus, corpus_id)
-        if corpus is None:
-            raise LookupError("corpus not found")
-        snapshot = self.session.scalar(
-            select(CorpusSnapshot)
-            .where(CorpusSnapshot.corpus_id == corpus_id)
-            .order_by(CorpusSnapshot.created_at.desc())
-        )
-        if snapshot is None:
-            raise ValueError("corpus has no snapshot")
+    def analyze(self, corpus_id: str, *, snapshot_id: str | None = None) -> AnalysisRun:
+        corpus, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
         codebook_release, codebook_hash = release_identity(
             self.session, "foundational-conversation-ru", "0.1.0"
         )
@@ -94,12 +87,30 @@ class DeterministicAnalyzer:
         idempotency_key = hashlib.sha256(
             "\n".join(f"{key}={value}" for key, value in sorted(dependencies.items())).encode()
         ).hexdigest()
+        existing_completed = next(
+            (
+                candidate
+                for candidate in self.session.scalars(
+                    select(AnalysisRun)
+                    .where(
+                        AnalysisRun.snapshot_id == snapshot.id,
+                        AnalysisRun.run_type == "deterministic-foundation",
+                        AnalysisRun.status == RunStatus.COMPLETED,
+                    )
+                    .order_by(AnalysisRun.created_at.desc(), AnalysisRun.id.desc())
+                )
+                if candidate.configuration.get("fingerprint") == idempotency_key
+            ),
+            None,
+        )
+        if existing_completed is not None:
+            return existing_completed
         existing_task = self.session.scalar(
             select(AnalysisTask).where(AnalysisTask.idempotency_key == idempotency_key)
         )
         if existing_task is not None:
             existing_run = self.session.get(AnalysisRun, existing_task.run_id)
-            if existing_run is not None:
+            if existing_run is not None and existing_run.status == RunStatus.COMPLETED:
                 return existing_run
         resource_preflight = AnalysisResourceService(self.session).require_allowed(
             snapshot, "deterministic-foundation"
@@ -113,6 +124,8 @@ class DeterministicAnalyzer:
                 "language": corpus.language,
                 "codebook": self.codebook_version,
                 "ontology_version": self.settings.ontology_version,
+                "snapshot_id": snapshot.id,
+                "fingerprint": idempotency_key,
                 "resource_preflight": resource_preflight,
             },
             started_at=datetime.now(UTC),
@@ -124,7 +137,11 @@ class DeterministicAnalyzer:
             task_key="foundational_annotations",
             status=RunStatus.RUNNING,
             progress=0,
-            idempotency_key=idempotency_key,
+            idempotency_key=(
+                f"{idempotency_key}:retry:{run.id}"
+                if existing_task is not None
+                else idempotency_key
+            ),
         )
         self.session.add(task)
         self.session.flush()
@@ -139,11 +156,27 @@ class DeterministicAnalyzer:
         )
         rows = self.session.execute(
             select(Message, MessageRevision, Participant)
+            .join(Conversation, Conversation.id == Message.conversation_id)
             .join(SnapshotMessageRevision, SnapshotMessageRevision.message_id == Message.id)
-            .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
-            .outerjoin(Participant, Participant.id == Message.sender_id)
-            .where(SnapshotMessageRevision.snapshot_id == snapshot.id)
-            .order_by(Message.sent_at)
+            .join(
+                MessageRevision,
+                and_(
+                    MessageRevision.id == SnapshotMessageRevision.revision_id,
+                    MessageRevision.message_id == Message.id,
+                ),
+            )
+            .outerjoin(
+                Participant,
+                and_(
+                    Participant.id == Message.sender_id,
+                    Participant.corpus_id == corpus_id,
+                ),
+            )
+            .where(
+                Conversation.corpus_id == corpus_id,
+                SnapshotMessageRevision.snapshot_id == snapshot.id,
+            )
+            .order_by(Message.sent_at, Message.id)
         ).all()
         total = max(len(rows), 1)
         proposition_by_message: dict[str, list[PropositionMention]] = defaultdict(list)

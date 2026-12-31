@@ -27,7 +27,6 @@ from .models import (
     AnalysisRun,
     AnalysisTask,
     Annotation,
-    Corpus,
     CorpusSnapshot,
     DependencyFingerprint,
     DerivationEdge,
@@ -42,6 +41,7 @@ from .models import (
     new_id,
 )
 from .ontology import PrivacyPolicy
+from .selectors import resolve_completed_dependency_run, resolve_corpus_snapshot
 from .validity import provisional_validity_report
 
 ANALYSIS_VERSION = "reasoning-graph-ru@0.4.0"
@@ -84,21 +84,45 @@ class ReasoningGraphService:
         self.session = session
         self.settings = get_settings()
 
-    def create(self, corpus_id: str, *, include_nli: bool = True) -> AnalysisRun:
-        corpus = self.session.get(Corpus, corpus_id)
-        if corpus is None:
-            raise LookupError("corpus not found")
-        snapshot = self._latest_snapshot(corpus_id)
+    def create(
+        self,
+        corpus_id: str,
+        *,
+        snapshot_id: str | None = None,
+        foundation_run_id: str | None = None,
+        conversation_graph_run_id: str | None = None,
+        include_nli: bool = True,
+    ) -> AnalysisRun:
+        _corpus, snapshot = resolve_corpus_snapshot(self.session, corpus_id, snapshot_id)
         resource_preflight = AnalysisResourceService(self.session).require_allowed(
             snapshot, "reasoning-graph"
         )
-        foundation = self._latest_run(snapshot.id, "deterministic-foundation")
+        foundation = resolve_completed_dependency_run(
+            self.session,
+            snapshot_id=snapshot.id,
+            run_type="deterministic-foundation",
+            run_id=foundation_run_id,
+            allow_missing=True,
+            require_unambiguous=True,
+        )
         if foundation is None:
-            foundation = DeterministicAnalyzer(self.session).analyze(corpus_id)
-        conversation = self._latest_run(snapshot.id, "conversation-graph")
+            foundation = DeterministicAnalyzer(self.session).analyze(
+                corpus_id, snapshot_id=snapshot.id
+            )
+        conversation = resolve_completed_dependency_run(
+            self.session,
+            snapshot_id=snapshot.id,
+            run_type="conversation-graph",
+            run_id=conversation_graph_run_id,
+            allow_missing=True,
+            require_unambiguous=True,
+        )
         if conversation is None:
             conversation = ConversationGraphService(self.session).create(
-                corpus_id, include_encoder=False
+                corpus_id,
+                snapshot_id=snapshot.id,
+                foundation_run_id=foundation.id,
+                include_encoder=False,
             )
         release, codebook_hash = release_identity(self.session, "reasoning-graph-ru", "0.2.0")
         configuration = {
@@ -126,6 +150,7 @@ class ReasoningGraphService:
                     select(AnalysisRun).where(
                         AnalysisRun.snapshot_id == snapshot.id,
                         AnalysisRun.run_type == "reasoning-graph",
+                        AnalysisRun.status == "completed",
                     )
                 )
                 if run.configuration.get("fingerprint") == fingerprint
