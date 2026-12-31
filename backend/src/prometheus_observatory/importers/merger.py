@@ -28,9 +28,7 @@ from typing import Any
 import ijson
 from lxml import etree
 
-from ..text import text_hash
-from .base import ConversationMetadata, NormalizedAttachment, NormalizedMessage
-from .reactions import (
+from ..reactions import (
     Reactor,
     align_custom_emoji,
     message_reactors,
@@ -41,6 +39,8 @@ from .reactions import (
     rename_reactors,
     unite_reactors,
 )
+from ..text import text_hash
+from .base import ConversationMetadata, NormalizedAttachment, NormalizedMessage
 from .telegram import TelegramParser, TimeBasis, telegram_time_basis
 from .telegram_html import PAGE_PATTERN, TelegramHTMLParser, page_order
 

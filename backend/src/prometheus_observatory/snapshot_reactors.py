@@ -11,7 +11,6 @@ from sqlalchemy import insert, select
 from sqlalchemy.orm import Session
 
 from .excluded_people import excluded_participants, list_excluded_ids
-from .importers.reactions import Reactor, extract_reactors, normalize_reactions, reactions_hash
 from .models import (
     CorpusSnapshot,
     Message,
@@ -21,6 +20,7 @@ from .models import (
     SnapshotMessageReactor,
     SnapshotMessageRevision,
 )
+from .reactions import Reactor, extract_reactors, normalize_reactions, reactions_hash
 
 BATCH = 1000
 

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -20,7 +23,6 @@ from prometheus_observatory.importers.merger import (
     reactions_hash,
     write_merged_telegram_json,
 )
-from prometheus_observatory.importers.reactions import extract_reactors
 from prometheus_observatory.importers.service import ImportService
 from prometheus_observatory.models import (
     Corpus,
@@ -31,6 +33,7 @@ from prometheus_observatory.models import (
     SnapshotMessageReactor,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.reactions import extract_reactors
 from prometheus_observatory.slicing import CorpusSliceService
 from prometheus_observatory.snapshot_reactors import backfill_reactors
 
@@ -375,3 +378,19 @@ def test_an_archive_without_names_says_so(
     assert (done.reactions.total, done.reactions.named) == (3, 0)
     observed = db_session.scalar(select(SnapshotMessageObservation.reactions))
     assert observed == [{"emoji": "👍", "count": 3, "type": "emoji"}]
+
+
+def test_the_command_that_fills_older_archives_starts(tmp_path: Path) -> None:
+    # A command loads the modules in its own order, so an import loop shows only here.
+    script = Path(__file__).resolve().parents[2] / "scripts" / "backfill_reactors.py"
+    source = Path(__file__).resolve().parents[1] / "src"
+    completed = subprocess.run(
+        [sys.executable, str(script), "--help"],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(source)},
+        timeout=60,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr

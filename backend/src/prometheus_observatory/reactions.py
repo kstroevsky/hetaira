@@ -12,9 +12,10 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .base import NormalizedMessage
+if TYPE_CHECKING:
+    from .importers.base import NormalizedMessage
 
 UNKNOWN_CUSTOM = "cemoji:unknown"
 CUSTOM = "custom_emoji"

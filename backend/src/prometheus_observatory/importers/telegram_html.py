@@ -12,9 +12,9 @@ from typing import Any, BinaryIO
 
 from lxml import html as lxml_html
 
+from ..reactions import CUSTOM, PAID_SIGN
 from ..text import normalize_text
 from .base import ConversationMetadata, NormalizedAttachment, NormalizedMessage
-from .reactions import CUSTOM, PAID_SIGN
 from .telegram import DELETED_ACCOUNT, UNIX_UTC, TimeBasis
 
 PAGE_PATTERN = re.compile(r"^messages(?P<number>\d*)\.html$")

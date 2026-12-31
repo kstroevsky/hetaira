@@ -41,6 +41,7 @@ from ..models import (
     new_id,
 )
 from ..object_store import ContentAddressedStore, StoredObject
+from ..reactions import Reactor, message_reactors
 from ..schemas import ImportResult, MergeImportResult, ReactionNamesRead
 from ..segmentation import SnapshotSegmentationService
 from ..snapshot_facts import populate_snapshot_facts_in_session
@@ -60,7 +61,6 @@ from .merger import (
     reactions_hash,
     write_merged_telegram_json,
 )
-from .reactions import Reactor, message_reactors
 from .telegram import UNIX_UTC, TelegramParser, TimeBasis, telegram_time_basis
 from .telegram_html import TelegramHTMLParser
 from .whatsapp import WhatsAppParser

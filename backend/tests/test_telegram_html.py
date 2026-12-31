@@ -14,7 +14,6 @@ from prometheus_observatory.importers import (
     ImportService,
     TimeBasisConflictError,
 )
-from prometheus_observatory.importers.reactions import message_reactors, normalize_reactions
 from prometheus_observatory.importers.telegram_html import TelegramHTMLParser
 from prometheus_observatory.models import (
     Corpus,
@@ -25,6 +24,7 @@ from prometheus_observatory.models import (
     SnapshotMessageReactor,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
+from prometheus_observatory.reactions import message_reactors, normalize_reactions
 from prometheus_observatory.schemas import ImportResult
 from prometheus_observatory.workspace import WorkspaceService
 
