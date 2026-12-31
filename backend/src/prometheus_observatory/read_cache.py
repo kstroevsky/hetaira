@@ -23,7 +23,7 @@ import time
 import weakref
 import zlib
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -253,6 +253,15 @@ class SingleFlightLRUCache:
             return result
 
         return producer()
+
+    def current_keys(self) -> frozenset[Any]:
+        with self._lock:
+            return frozenset(self._entries)
+
+    def discard(self, keys: Iterable[Any]) -> None:
+        with self._lock:
+            for key in keys:
+                self._entries.pop(key, None)
 
     def clear(self) -> None:
         with self._lock:
