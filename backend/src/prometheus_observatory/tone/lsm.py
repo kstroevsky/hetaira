@@ -1,0 +1,369 @@
+"""FORM-20 Russian LSM and accommodation. Form, not feeling. Never rank people."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from typing import Any
+
+import numpy as np
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..models import Conversation, CorpusSnapshot, Message, MessageRevision, SnapshotMessageRevision
+from ..models_profiles import PersonProfileSettings
+from ..models_tone import SnapshotToneFact
+from ..shared_rules.own_words import own_text
+from ..snapshot_facts import OWN_WORDS_COLUMNS, _as_utc
+from ..text import text_hash
+from .tokens import nfc, split_tokens, word_tokens
+
+EPSILON = 1e-6
+DAY_FLOOR = 2
+SHUFFLE_DRAWS = 200
+PRE_REGISTERED_P = 0.05
+
+FUNCTION_CLASSES: dict[str, frozenset[str]] = {
+    "prepositions": frozenset(
+        {
+            "в",
+            "во",
+            "на",
+            "с",
+            "со",
+            "к",
+            "ко",
+            "от",
+            "ото",
+            "из",
+            "изо",
+            "у",
+            "за",
+            "по",
+            "о",
+            "об",
+            "обо",
+            "про",
+            "для",
+            "без",
+            "до",
+            "при",
+            "через",
+            "над",
+            "под",
+            "между",
+            "перед",
+            "около",
+        }
+    ),
+    "conjunctions": frozenset(
+        {
+            "и",
+            "а",
+            "но",
+            "или",
+            "либо",
+            "что",
+            "чтобы",
+            "если",
+            "когда",
+            "пока",
+            "хотя",
+            "потому",
+            "зато",
+            "однако",
+        }
+    ),
+    "particles": frozenset(
+        {
+            "же",
+            "ли",
+            "бы",
+            "б",
+            "ведь",
+            "вот",
+            "даже",
+            "уже",
+            "ещё",
+            "еще",
+            "только",
+            "лишь",
+            "ну",
+            "то",
+            "ка",
+            "де",
+            "мол",
+        }
+    ),
+    "pronouns": frozenset(
+        {
+            "я",
+            "ты",
+            "он",
+            "она",
+            "оно",
+            "мы",
+            "вы",
+            "они",
+            "меня",
+            "тебя",
+            "его",
+            "её",
+            "ее",
+            "нас",
+            "вас",
+            "их",
+            "мне",
+            "тебе",
+            "ему",
+            "ей",
+            "нам",
+            "вам",
+            "им",
+            "мой",
+            "твой",
+            "свой",
+            "наш",
+            "ваш",
+            "этот",
+            "тот",
+            "кто",
+            "что",
+            "какой",
+            "чей",
+        }
+    ),
+    "negations": frozenset({"не", "нет", "ни", "нельзя"}),
+    "auxiliaries": frozenset(
+        {"быть", "есть", "был", "была", "было", "были", "буду", "будет", "будем", "будут"}
+    ),
+    "hedges": frozenset(
+        {
+            "кажется",
+            "наверное",
+            "возможно",
+            "вроде",
+            "пожалуй",
+            "может",
+            "похоже",
+            "видимо",
+            "вероятно",
+        }
+    ),
+}
+
+
+def _profile_off_ids(session: Session, corpus_id: str) -> set[str]:
+    rows = session.scalars(
+        select(PersonProfileSettings.participant_id).where(
+            PersonProfileSettings.corpus_id == corpus_id,
+            PersonProfileSettings.profile_off.is_(True),
+        )
+    )
+    return {str(item) for item in rows}
+
+
+def class_rates(text: str) -> dict[str, float]:
+    tokens = [token.text.casefold() for token in word_tokens(split_tokens(nfc(text)))]
+    total = len(tokens)
+    rates = {name: 0.0 for name in FUNCTION_CLASSES}
+    if total <= 0:
+        return rates
+    for name, words in FUNCTION_CLASSES.items():
+        rates[name] = sum(1 for token in tokens if token in words) / total
+    return rates
+
+
+def lsm_score(prev: str, reply: str) -> float:
+    left = class_rates(prev)
+    right = class_rates(reply)
+    parts = []
+    for name in FUNCTION_CLASSES:
+        p_c = left[name]
+        r_c = right[name]
+        parts.append(abs(p_c - r_c) / (p_c + r_c + EPSILON))
+    return 1.0 - (sum(parts) / len(parts))
+
+
+def _rows(session: Session, corpus_id: str, snapshot_id: str) -> list[dict[str, Any]]:
+    snapshot = session.get(CorpusSnapshot, snapshot_id)
+    if snapshot is None or snapshot.corpus_id != corpus_id:
+        return []
+    statement = (
+        select(
+            Message.id,
+            Message.sender_id,
+            Message.sent_at,
+            MessageRevision.text,
+            SnapshotToneFact.talk_id,
+            SnapshotToneFact.activity_day,
+            SnapshotToneFact.answers_message_id,
+            *OWN_WORDS_COLUMNS,
+        )
+        .select_from(SnapshotMessageRevision)
+        .join(Message, Message.id == SnapshotMessageRevision.message_id)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .join(MessageRevision, MessageRevision.id == SnapshotMessageRevision.revision_id)
+        .join(CorpusSnapshot, CorpusSnapshot.id == SnapshotMessageRevision.snapshot_id)
+        .outerjoin(
+            SnapshotToneFact,
+            (SnapshotToneFact.message_id == Message.id)
+            & (SnapshotToneFact.snapshot_id == snapshot_id)
+            & (SnapshotToneFact.corpus_id == corpus_id),
+        )
+        .where(
+            SnapshotMessageRevision.snapshot_id == snapshot_id,
+            CorpusSnapshot.corpus_id == corpus_id,
+            Conversation.corpus_id == corpus_id,
+            MessageRevision.message_id == Message.id,
+        )
+        .order_by(Message.conversation_id, Message.sent_at, Message.id)
+    )
+    rows: list[dict[str, Any]] = []
+    for item in session.execute(statement):
+        (
+            message_id,
+            sender_id,
+            sent_at,
+            body,
+            talk_id,
+            activity_day,
+            answers_message_id,
+            forwarded_from,
+            forwarded_from_id,
+            spans,
+            spans_of,
+        ) = item
+        forwarded = bool(forwarded_from or forwarded_from_id)
+        if not isinstance(spans, list) or spans_of != text_hash(body or ""):
+            spans = ()
+        own = nfc(own_text(body or "", forwarded=forwarded, spans=spans))
+        rows.append(
+            {
+                "message_id": message_id,
+                "sender_id": sender_id,
+                "sent_at": _as_utc(sent_at),
+                "text": own,
+                "talk_id": talk_id or message_id,
+                "activity_day": int(activity_day or 0),
+                "answers_message_id": answers_message_id,
+            }
+        )
+    return rows
+
+
+def _eligible_pair(
+    prev: dict[str, Any],
+    reply: dict[str, Any],
+    blocked: set[str],
+) -> bool:
+    if prev["sender_id"] is None or reply["sender_id"] is None:
+        return False
+    if prev["sender_id"] in blocked or reply["sender_id"] in blocked:
+        return False
+    return prev["sender_id"] != reply["sender_id"]
+
+
+def linguistic_style_matching(
+    session: Session,
+    corpus_id: str,
+    snapshot_id: str,
+    *,
+    seed: int = 20,
+) -> dict[str, Any]:
+    rows = _rows(session, corpus_id, snapshot_id)
+    by_id = {row["message_id"]: row for row in rows}
+    blocked = _profile_off_ids(session, corpus_id)
+    pairs: list[dict[str, Any]] = []
+    for reply in rows:
+        prev_id = reply["answers_message_id"]
+        if not prev_id or prev_id not in by_id:
+            continue
+        prev = by_id[prev_id]
+        if not _eligible_pair(prev, reply, blocked):
+            continue
+        pairs.append(
+            {
+                "prev_id": prev["message_id"],
+                "reply_id": reply["message_id"],
+                "prev_sender": prev["sender_id"],
+                "reply_sender": reply["sender_id"],
+                "activity_day": reply["activity_day"],
+                "lsm": lsm_score(prev["text"], reply["text"]),
+                "prev_text": prev["text"],
+                "reply_text": reply["text"],
+            }
+        )
+    days = {item["activity_day"] for item in pairs}
+    if len(days) < DAY_FLOOR or not pairs:
+        return {
+            "status": "hidden",
+            "reason": "day_floor" if pairs else "no_eligible_pairs",
+            "form": "FORM-20",
+            "shown": False,
+            "pair_count": len(pairs),
+            "day_count": len(days),
+            "person_ranking": None,
+            "emotional_contagion": False,
+            "null_senders_excluded": True,
+            "profile_off_excluded": True,
+        }
+    real_mean = float(sum(item["lsm"] for item in pairs) / len(pairs))
+    by_day: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for item in pairs:
+        by_day[item["activity_day"]].append(item)
+    rng = np.random.default_rng(seed)
+    null_means: list[float] = []
+    for _ in range(SHUFFLE_DRAWS):
+        scores: list[float] = []
+        for day_pairs in by_day.values():
+            replies = [item["reply_text"] for item in day_pairs]
+            order = rng.permutation(len(replies))
+            for item, index in zip(day_pairs, order, strict=True):
+                scores.append(lsm_score(item["prev_text"], replies[int(index)]))
+        if scores:
+            null_means.append(float(sum(scores) / len(scores)))
+    if not null_means:
+        return {
+            "status": "hidden",
+            "reason": "shuffle_unavailable",
+            "form": "FORM-20",
+            "shown": False,
+            "person_ranking": None,
+            "null_senders_excluded": True,
+            "profile_off_excluded": True,
+        }
+    exceed = sum(1 for item in null_means if item >= real_mean)
+    p_value = (1 + exceed) / (1 + len(null_means))
+    accommodation = real_mean - float(sum(null_means) / len(null_means))
+    beaten = p_value <= PRE_REGISTERED_P and accommodation > 0
+    dyads: dict[tuple[str, str], list[float]] = defaultdict(list)
+    for item in pairs:
+        key = tuple(sorted((item["prev_sender"], item["reply_sender"])))
+        dyads[key].append(item["lsm"])  # type: ignore[arg-type]
+    return {
+        "status": "available" if beaten else "hidden",
+        "shown": beaten,
+        "reason": None if beaten else "shuffle_not_beaten",
+        "form": "FORM-20",
+        "pair_count": len(pairs),
+        "day_count": len(days),
+        "mean_lsm": real_mean,
+        "shuffle_mean_lsm": float(sum(null_means) / len(null_means)),
+        "accommodation": accommodation,
+        "p": p_value,
+        "dyads": [
+            {
+                "pair": list(key),
+                "mean_lsm": float(sum(values) / len(values)),
+                "n": len(values),
+            }
+            for key, values in sorted(dyads.items())
+        ],
+        "group_mean_lsm": real_mean,
+        "person_ranking": None,
+        "emotional_contagion": False,
+        "null_senders_excluded": True,
+        "profile_off_excluded": True,
+        "function_classes": sorted(FUNCTION_CLASSES),
+        "particles_preserved": True,
+    }
