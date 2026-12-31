@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
+from prometheus_observatory.excluded_people import ExcludedPeopleService
 from prometheus_observatory.importers.merger import (
     ExportInput,
     ExportMergeService,
@@ -300,6 +301,26 @@ def test_a_date_slice_takes_the_people_and_a_deleted_archive_leaves_none(
 
 
 # A person who must go
+
+
+def test_an_excluded_person_leaves_all_reactions_at_once(
+    db_session: Session, corpus: Corpus, tmp_path: Path
+) -> None:
+    done = load(
+        db_session,
+        corpus,
+        export(tmp_path / "a.json", {1: [like(3, 2, 3, 77)], 2: [like(1, 1)], 3: [like(1, 2)]}),
+    )
+    people = ExcludedPeopleService(db_session)
+    people.add(external_id="user2")
+    assert rows(db_session, done.snapshot_id) == [("1", "👍", "user3"), ("1", "👍", "user77")]
+
+    only_reacted = people.add(external_id="user77")["stored"][0]
+    assert rows(db_session, done.snapshot_id) == [("1", "👍", "user3")]
+    # The stored export still names them, so the archive stays on the list to delete.
+    (place,) = people.places(only_reacted["id"])["places"]
+    assert place["corpus_id"] == corpus.id
+    assert (place["message_count"], place["reaction_count"]) == (0, 1)
 
 
 def test_an_import_does_not_store_an_excluded_person(

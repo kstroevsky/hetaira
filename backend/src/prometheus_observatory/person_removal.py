@@ -4,10 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Collection
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select, union
 from sqlalchemy.orm import Session
 
-from .models import CorpusReadEpoch, ParticipantIdentity, SnapshotReadCache
+from .models import (
+    CorpusReadEpoch,
+    CorpusSnapshot,
+    Message,
+    ParticipantIdentity,
+    SnapshotMessageReactor,
+    SnapshotReadCache,
+)
 
 
 def purge_person(session: Session, external_ids: Collection[str]) -> None:
@@ -17,11 +24,27 @@ def purge_person(session: Session, external_ids: Collection[str]) -> None:
     session.execute(
         select(CorpusReadEpoch.corpus_id).order_by(CorpusReadEpoch.corpus_id).with_for_update()
     ).all()
-    archives = select(ParticipantIdentity.corpus_id).where(
-        ParticipantIdentity.external_id.in_(sorted(external_ids))
+    ids = sorted(external_ids)
+    reacted = SnapshotMessageReactor.reactor_external_id.in_(ids)
+    # Somebody can stand in an archive only through reactions, without a message of their own.
+    archives = union(
+        select(ParticipantIdentity.corpus_id).where(ParticipantIdentity.external_id.in_(ids)),
+        select(CorpusSnapshot.corpus_id)
+        .join(SnapshotMessageReactor, SnapshotMessageReactor.snapshot_id == CorpusSnapshot.id)
+        .where(reacted),
     )
     session.execute(
         delete(SnapshotReadCache)
         .where(SnapshotReadCache.corpus_id.in_(archives))
+        .execution_options(synchronize_session=False)
+    )
+    own_messages = (
+        select(Message.id)
+        .join(ParticipantIdentity, ParticipantIdentity.participant_id == Message.sender_id)
+        .where(ParticipantIdentity.external_id.in_(ids))
+    )
+    session.execute(
+        delete(SnapshotMessageReactor)
+        .where(or_(reacted, SnapshotMessageReactor.message_id.in_(own_messages)))
         .execution_options(synchronize_session=False)
     )

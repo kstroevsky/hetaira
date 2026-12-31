@@ -73,6 +73,50 @@ def _filter_reactions(reactions: Any, excluded: frozenset[str]) -> tuple[Any, in
     return cleaned, removed
 
 
+def _filter_merge_details(merged: Any, excluded: frozenset[str]) -> tuple[Any, int]:
+    """Clean what a merged export keeps about reactions. Counts stay: they name nobody."""
+    if not isinstance(merged, dict):
+        return merged, 0
+    cleaned = dict(merged)
+    removed = 0
+    reactors = merged.get("reactors")
+    if isinstance(reactors, list):
+        cleaned["reactors"] = [
+            entry
+            for entry in reactors
+            if not isinstance(entry, dict) or _as_id(entry.get("from_id")) not in excluded
+        ]
+        removed += len(reactors) - len(cleaned["reactors"])
+    history = merged.get("reaction_history")
+    if isinstance(history, list):
+        cleaned["reaction_history"] = []
+        for step in history:
+            if isinstance(step, dict):
+                reactions, dropped = _filter_reactions(step.get("reactions"), excluded)
+                removed += dropped
+                step = {**step, "reactions": reactions} if dropped else step
+            cleaned["reaction_history"].append(step)
+    return (cleaned, removed) if removed else (merged, 0)
+
+
+def names_in_reactions(raw: Any) -> set[str]:
+    """Numbers of the people whom the stored raw data of a message names for a reaction."""
+    if not isinstance(raw, dict):
+        return set()
+    source = raw.get("source")
+    merged = source.get("hetaira_merge") if isinstance(source, dict) else None
+    entries: list[Any] = []
+    if isinstance(merged, dict) and isinstance(merged.get("reactors"), list):
+        entries.extend(merged["reactors"])
+    for holder in (raw, source):
+        reactions = holder.get("reactions") if isinstance(holder, dict) else None
+        for item in reactions if isinstance(reactions, list) else []:
+            if isinstance(item, dict) and isinstance(item.get("recent"), list):
+                entries.extend(item["recent"])
+    ids = {_as_id(entry.get("from_id")) for entry in entries if isinstance(entry, dict)}
+    return {external_id for external_id in ids if external_id}
+
+
 def _message_ids(raw: dict[str, Any]) -> tuple[str | None, str | None]:
     return _as_id(raw.get("from_id")), _as_id(raw.get("actor_id"))
 
@@ -132,10 +176,16 @@ def write_without_people(
                                 removed_messages += 1
                             continue
                         reactions, dropped = _filter_reactions(raw.get("reactions"), excluded_ids)
-                        if dropped:
+                        merge_details, hidden = _filter_merge_details(
+                            raw.get("hetaira_merge"), excluded_ids
+                        )
+                        if dropped or hidden:
                             raw = dict(raw)
-                            raw["reactions"] = reactions
-                            removed_reactions += dropped
+                            if dropped:
+                                raw["reactions"] = reactions
+                            if hidden:
+                                raw["hetaira_merge"] = merge_details
+                            removed_reactions += dropped + hidden
                         if not first_message:
                             out.write(",")
                         first_message = False

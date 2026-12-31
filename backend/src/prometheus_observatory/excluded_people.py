@@ -6,10 +6,10 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import Text, cast, func, or_, select
 from sqlalchemy.orm import Session
 
-from .export_filter import is_numbered_external_id
+from .export_filter import is_numbered_external_id, names_in_reactions
 from .models import (
     Conversation,
     Corpus,
@@ -168,10 +168,11 @@ class ExcludedPeopleService:
         unfinished = False
         for corpus in self.session.scalars(select(Corpus).order_by(Corpus.created_at, Corpus.id)):
             count = self._message_count(corpus.id, row.external_id)
+            reactions = self._reaction_count(corpus.id, row.external_id)
             cannot_verify = self._cannot_verify(corpus.id)
             marked = corpus.id in checked
             show_note = cannot_verify and not marked
-            if count == 0 and not show_note:
+            if count == 0 and reactions == 0 and not show_note:
                 continue
             latest_label = self.session.scalar(
                 select(CorpusSnapshot.label)
@@ -189,6 +190,7 @@ class ExcludedPeopleService:
                     "corpus_id": corpus.id,
                     "corpus_name": corpus.name,
                     "message_count": count,
+                    "reaction_count": reactions,
                     "cannot_verify": show_note,
                     "cannot_verify_note": CANNOT_VERIFY if show_note else None,
                     "checked": marked,
@@ -280,6 +282,22 @@ class ExcludedPeopleService:
             )
             or 0
         )
+
+    def _reaction_count(self, corpus_id: str, external_id: str) -> int:
+        """Messages whose stored export still names the person among those who reacted.
+
+        The rows of `snapshot_message_reactors` go at once. The raw data stays until the archive
+        is deleted, also when the person never wrote a message there.
+        """
+        found = self.session.execute(
+            select(Message.raw_metadata)
+            .join(Conversation, Message.conversation_id == Conversation.id)
+            .where(
+                Conversation.corpus_id == corpus_id,
+                cast(Message.raw_metadata, Text).contains(f'"{external_id}"', autoescape=True),
+            )
+        )
+        return sum(external_id in names_in_reactions(raw) for (raw,) in found)
 
     def _cannot_verify(self, corpus_id: str) -> bool:
         rows = self.session.execute(
