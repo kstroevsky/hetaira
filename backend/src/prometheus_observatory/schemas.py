@@ -706,6 +706,15 @@ class CorpusSnapshotRead(BaseModel):
     created_at: datetime
 
 
+class ReactionNamesRead(BaseModel):
+    """Telegram names at most the last three people of each kind of reaction."""
+
+    total: int
+    named: int
+    messages: int
+    messages_all_named: int
+
+
 class ImportResult(BaseModel):
     import_run_id: str
     corpus_id: str
@@ -715,6 +724,7 @@ class ImportResult(BaseModel):
     imported_messages: int
     imported_participants: int
     warnings: list[str] = Field(default_factory=list)
+    reactions: ReactionNamesRead | None = None
 
 
 class MergeImportResult(ImportResult):
@@ -1803,6 +1813,7 @@ class ExcludedPersonPlaceRead(BaseModel):
     corpus_id: str
     corpus_name: str
     message_count: int
+    reaction_count: int = 0
     cannot_verify: bool
     cannot_verify_note: str | None = None
     checked: bool

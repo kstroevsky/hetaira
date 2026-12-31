@@ -1,4 +1,4 @@
-"""The derived message facts are rebuilt, not converted, when their columns change."""
+"""Migrations of the tables that are derived from the messages of a snapshot."""
 
 from __future__ import annotations
 
@@ -8,8 +8,11 @@ from pathlib import Path
 from sqlalchemy import MetaData, Table, create_engine, func, inspect, select
 from test_migration_reliability import _alembic
 
+from prometheus_observatory.models import SnapshotMessageReactor
+
 BEFORE = "c9d0e1f2a3b4"
 OWN_WORDS = "d2e3f4a5b6c7"
+REACTORS = "e3f4a5b6c7d8"
 
 
 def _tables(url: str) -> tuple[Table, Table]:
@@ -77,3 +80,30 @@ def test_facts_and_stored_answers_are_emptied_in_both_directions(tmp_path: Path)
     _alembic(url, "downgrade", BEFORE)
     assert not {"is_forwarded", "own_char_count"} & _columns(url)
     assert _counts(url) == [0, 0]
+
+
+def test_the_table_of_people_who_reacted_comes_and_goes_with_data(tmp_path: Path) -> None:
+    url = f"sqlite:///{tmp_path / 'reactors.db'}"
+    _alembic(url, "upgrade", REACTORS)
+    engine = create_engine(url)
+    table = Table("snapshot_message_reactors", MetaData(), autoload_with=engine, resolve_fks=False)
+    model = SnapshotMessageReactor.__table__
+    assert [column.name for column in table.primary_key] == [c.name for c in model.primary_key]
+    stored, declared = (
+        {column.name: column.nullable for column in side.columns} for side in (table, model)
+    )
+    assert stored == declared
+    assert {index.name for index in table.indexes} == {index.name for index in model.indexes}
+    with engine.begin() as connection:
+        connection.execute(
+            table.insert().values(
+                snapshot_id="s", message_id="m", reaction_key="👍", reactor_external_id="user1",
+                source="json_recent", may_be_withdrawn=False,
+            )
+        )  # fmt: skip
+    engine.dispose()
+    _alembic(url, "downgrade", OWN_WORDS)
+    engine = create_engine(url)
+    assert not inspect(engine).has_table("snapshot_message_reactors")
+    engine.dispose()
+    _alembic(url, "upgrade", "head")

@@ -33,6 +33,7 @@ from .models import (
 )
 from .selectors import resolve_corpus_snapshot
 from .snapshot_facts import populate_snapshot_facts_in_session
+from .snapshot_reactors import copy_reactors
 
 
 def _parse_iso_bound(
@@ -445,6 +446,13 @@ class CorpusSliceService:
             )
         self.session.flush()
         populate_snapshot_facts_in_session(self.session, slice_corpus.id, slice_snapshot.id)
+        copy_reactors(
+            self.session,
+            source_snapshot.id,
+            slice_snapshot.id,
+            {old_id: new_msg.id for old_id, new_msg in msg_id_map.items()},
+            {old_id: new_p.id for old_id, new_p in part_map.items()},
+        )
         self.session.commit()
 
         if self.session.bind is not None and self.session.bind.dialect.name == "postgresql":
@@ -453,6 +461,7 @@ class CorpusSliceService:
                 "message_revisions",
                 "snapshot_message_revisions",
                 "snapshot_message_facts",
+                "snapshot_message_reactors",
                 "response_relations",
                 "participants",
             ):
@@ -678,14 +687,12 @@ class CorpusSliceService:
             # Explicitly clear Phase 2 read-model tables lacking an `id` column (do not rely
             # solely on ON DELETE CASCADE if foreign keys are disabled or deferred).
             conn_inspector = inspect(self.session.connection())
+            snapshot_ids = list(ids_by_table.get("corpus_snapshots", set()))
             for aux_name, col_name, target_ids in (
                 ("snapshot_read_cache", "corpus_id", [corpus_id]),
                 ("corpus_read_epochs", "corpus_id", [corpus_id]),
-                (
-                    "snapshot_message_facts",
-                    "snapshot_id",
-                    list(ids_by_table.get("corpus_snapshots", set())),
-                ),
+                ("snapshot_message_facts", "snapshot_id", snapshot_ids),
+                ("snapshot_message_reactors", "snapshot_id", snapshot_ids),
             ):
                 aux_tbl = Base.metadata.tables.get(aux_name)
                 if aux_tbl is None or not target_ids or not conn_inspector.has_table(aux_name):
