@@ -543,24 +543,31 @@ def person_in_period(
         )
     others = [mid for mid in scope.ids if scope.sender(mid) not in account_ids | {None}]
 
-    def part(ids: list[str], predicate: Callable[[Any], bool]) -> float | None:
-        if not ids:
+    def wrote(ids: list[str]) -> list[Any]:
+        """Forwarded messages are somebody else's words."""
+        return [rev for rev in (scope.messages[mid][1] for mid in ids) if not rev.is_forwarded]
+
+    def part(revisions: list[Any], predicate: Callable[[Any], bool]) -> float | None:
+        if not revisions:
             return None
-        return sum(1 for mid in ids if predicate(scope.messages[mid][1])) / len(ids)
+        return sum(1 for rev in revisions if predicate(rev)) / len(revisions)
 
     def is_question(rev: Any) -> bool:
         return bool(rev.is_question)
 
     def is_substantive(rev: Any) -> bool:
-        return bool(rev.char_count >= SUBSTANTIVE_MIN_CHARS)
+        return bool(rev.own_char_count >= SUBSTANTIVE_MIN_CHARS)
 
-    length = median(scope.messages[mid][1].char_count for mid in own)
-    questions, others_questions = part(own, is_question), part(others, is_question)
-    substantive, others_substantive = part(own, is_substantive), part(others, is_substantive)
+    own_words, others_words = wrote(own), wrote(others)
+    length = median(rev.own_char_count for rev in own_words) if own_words else 0
+    questions = part(own_words, is_question)
+    others_questions = part(others_words, is_question)
+    substantive = part(own_words, is_substantive)
+    others_substantive = part(others_words, is_substantive)
     outcomes, others_outcomes = scope.outcomes(own), scope.outcomes(others)
     facts = [
         f"За {scope.label} {subject}: {len(own)} сообщ. из {archive_total} в архиве "
-        f"(сообщений со знаком «?» {pct(questions)}, у других за тот же период "
+        f"(вопросов {pct(questions)}, у других за тот же период "
         f"{pct(others_questions)}; содержательных {pct(substantive)}, у других "
         f"{pct(others_substantive)}; медиана длины {length:g} симв.).",
         f"На сообщения участника за период {outcomes.describe()}; "

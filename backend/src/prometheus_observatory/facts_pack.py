@@ -7,12 +7,13 @@ Web Worker and persistent caching in OPFS.
 
 Wire layout (little-endian):
   - Header (32 bytes): `<4sIIIIIII`
-      magic="HFP1", version=1, n_messages, n_edges, n_thread_memberships,
+      magic="HFP1", version=2, n_messages, n_edges, n_thread_memberships,
       meta_json_len, reserved0=0, reserved1=0
   - Metadata JSON block: `meta_json_len` UTF-8 bytes, space-padded (`0x20`) to 8-byte alignment
   - `sent_at_us`:    `int64[n_messages]`  (exact UTC microseconds since Unix epoch)
   - `sender_idx`:    `int32[n_messages]`  (-1 for unresolved sender)
-  - `char_count`:    `int32[n_messages]`  (trimmed length; determines length stratum & >=60)
+  - `char_count`:    `int32[n_messages]`  (trimmed length as shown; determines length stratum)
+  - `own_char_count`: `int32[n_messages]` (length of the sender's own words; -1 = forwarded)
   - `flags`:         `uint8[n_messages]`  padded to 4-byte alignment
       bit 0 (1): is_question
       bit 1 (2): has_other_resolved_reply
@@ -37,7 +38,7 @@ import numpy as np
 from fastapi import Request, Response
 from sqlalchemy.orm import Session
 
-from .identity import active_linked_clusters
+from .identity import CONFIRMED_LINKS, active_linked_clusters
 from .models import CorpusSnapshot
 from .portraits import PortraitService
 from .read_cache import (
@@ -58,7 +59,7 @@ from .read_cache import (
 )
 
 FACTS_PACK_MAGIC = b"HFP1"
-FACTS_PACK_VERSION = 1
+FACTS_PACK_VERSION = 2
 _HEADER_STRUCT = struct.Struct("<4sIIIIIII")
 _UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -107,6 +108,7 @@ def encode_facts_pack(
     sent_at_us = np.empty(n_messages, dtype="<i8")
     sender_idx = np.full(n_messages, -1, dtype="<i4")
     char_count = np.empty(n_messages, dtype="<i4")
+    own_char_count = np.empty(n_messages, dtype="<i4")
     flags = np.zeros(n_messages, dtype=np.uint8)
 
     for idx, mid in enumerate(ordered_ids):
@@ -115,6 +117,7 @@ def encode_facts_pack(
         if part is not None:
             sender_idx[idx] = part_idx_by_id.get(part.id, -1)
         char_count[idx] = rev.char_count
+        own_char_count[idx] = -1 if rev.is_forwarded else rev.own_char_count
         f = 0
         if rev.is_question:
             f |= FLAG_IS_QUESTION
@@ -211,6 +214,7 @@ def encode_facts_pack(
             sent_at_us.tobytes(),
             sender_idx.tobytes(),
             char_count.tobytes(),
+            own_char_count.tobytes(),
             _pad_bytes(flags.tobytes(), 4),
             edge_src_idx.tobytes(),
             edge_tgt_idx.tobytes(),
@@ -237,7 +241,7 @@ class FactsPackService:
         snapshot = portraits._resolve_snapshot(corpus_id, resolved_snap_id)
         epochs = read_snapshot_epochs(self.session, corpus_id, snapshot)
         etag_parts = (corpus_id, snapshot.id, epochs.base)
-        etag = build_weak_etag("facts-pack-v2", *etag_parts)
+        etag = build_weak_etag("facts-pack-v3", *etag_parts)
         ctx = portraits._load_snapshot_context(
             corpus_id,
             snapshot,
@@ -245,7 +249,7 @@ class FactsPackService:
             include_discourse=False,
             base_epoch=epochs.base,
         )
-        linked = active_linked_clusters(self.session, corpus_id)
+        linked = active_linked_clusters(self.session, corpus_id, kinds=CONFIRMED_LINKS)
         return encode_facts_pack(corpus_id, snapshot, ctx, linked), etag, snapshot
 
     def serve_pack(
@@ -261,7 +265,7 @@ class FactsPackService:
         bypass = has_uncommitted_writes(self.session)
         epochs = read_snapshot_epochs(self.session, corpus_id, snapshot)
         etag_parts = (corpus_id, snapshot.id, epochs.base)
-        etag = build_weak_etag("facts-pack-v2", *etag_parts)
+        etag = build_weak_etag("facts-pack-v3", *etag_parts)
         cache_control = "private, max-age=0, must-revalidate"
 
         if not bypass and _etag_matches(request.headers.get("if-none-match"), etag):
@@ -275,8 +279,8 @@ class FactsPackService:
                 },
             )
 
-        cache_key = ("facts-pack-v2", db_cache_identity(self.session), etag_parts)
-        l2_key = None if bypass else _hash_tokens("l2-v1", "facts-pack-v2", *etag_parts)
+        cache_key = ("facts-pack-v3", db_cache_identity(self.session), etag_parts)
+        l2_key = None if bypass else _hash_tokens("l2-v1", "facts-pack-v3", *etag_parts)
         l2_spec = CachedJsonSpec(
             cache_key=cache_key,
             etag=etag,
@@ -285,7 +289,7 @@ class FactsPackService:
             l2_session=self.session,
             l2_corpus_id=corpus_id,
             l2_snapshot_id=snapshot.id,
-            l2_namespace="facts-pack-v2",
+            l2_namespace="facts-pack-v3",
             l2_key_parts=etag_parts,
             read_session=self.session,
         )
@@ -303,7 +307,7 @@ class FactsPackService:
                 include_discourse=False,
                 base_epoch=epochs.base,
             )
-            linked = active_linked_clusters(self.session, corpus_id)
+            linked = active_linked_clusters(self.session, corpus_id, kinds=CONFIRMED_LINKS)
             raw_bytes = encode_facts_pack(corpus_id, snapshot, ctx, linked)
             entry = _build_cached_entry_from_raw(raw_bytes)
             produced_fresh.append(entry)

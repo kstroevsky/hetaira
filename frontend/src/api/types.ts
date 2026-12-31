@@ -3909,6 +3909,9 @@ export type ParticipantPortraitResponse = {
   outgoing_contributions: {
     messages_sent: number
     share_of_resolved_messages: number | null
+    /** Forwards stay in `messages_sent`, but the measures of text leave them out. */
+    forwarded_messages: number
+    own_messages: number
     questions_asked: number
     question_rate: number | null
     explicit_replies_sent: number
@@ -3920,7 +3923,9 @@ export type ParticipantPortraitResponse = {
     conversations_active_in: number
     group_baseline: {
       available: boolean
-      other_resolved_messages: number
+      /** The baseline is the median of this many other people; 0 when there are too few. */
+      people: number
+      min_own_messages: number
       question_rate: number | null
       substantive_rate: number | null
       median_message_chars: number | null
@@ -3960,6 +3965,7 @@ export type ParticipantSliceDimension = 'period' | 'partner' | 'topic' | 'purpos
 export type ParticipantSliceSummary = {
   label: string
   eligible_messages: number
+  own_messages: number
   sparse_warning: boolean
   questions_count: number
   question_rate: number | null

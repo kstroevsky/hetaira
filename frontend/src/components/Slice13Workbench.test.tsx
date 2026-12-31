@@ -88,6 +88,8 @@ function makeParticipantPortrait(): ParticipantPortraitResponse {
     outgoing_contributions: {
       messages_sent: 15,
       share_of_resolved_messages: 0.39,
+      forwarded_messages: 0,
+      own_messages: 15,
       questions_asked: 4,
       question_rate: 0.27,
       explicit_replies_sent: 8,
@@ -99,7 +101,8 @@ function makeParticipantPortrait(): ParticipantPortraitResponse {
       conversations_active_in: 1,
       group_baseline: {
         available: true,
-        other_resolved_messages: 23,
+        people: 4,
+        min_own_messages: 10,
         question_rate: 0.2,
         substantive_rate: 0.5,
         median_message_chars: 60,

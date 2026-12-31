@@ -208,13 +208,14 @@ def test_account_links_lifecycle_symmetry_cluster_and_isolation(db_session: Sess
     p1_gp = next(
         row for row in gp["attention_and_roles"]["participants"] if row["participant_id"] == a["p1"]
     )
-    assert p1_gp["linked_accounts_count"] == 2
+    # Only the confirmed link joins accounts in a portrait; the suspected one does not.
+    assert p1_gp["linked_accounts_count"] == 1
 
     pp_single = client.get(
         f"/api/corpora/{a['corpus_id']}/participants/{a['p1']}/portrait"
     ).json()
     assert pp_single["scope_mode"] == "single_account"
-    assert pp_single["linked_accounts_count"] == 2
+    assert pp_single["linked_accounts_count"] == 1
     assert pp_single["coverage"]["participant_messages_count"] == 3
 
     pp_cluster = client.get(
@@ -222,8 +223,8 @@ def test_account_links_lifecycle_symmetry_cluster_and_isolation(db_session: Sess
         params={"include_linked_accounts": "true"},
     ).json()
     assert pp_cluster["scope_mode"] == "linked_cluster"
-    assert pp_cluster["coverage"]["participant_messages_count"] == 6
-    assert len(pp_cluster["included_accounts"]) == 3
+    assert pp_cluster["coverage"]["participant_messages_count"] == 5
+    assert {acc["id"] for acc in pp_cluster["included_accounts"]} == {a["p1"], a["p2"]}
 
     # Symmetric view from p2 shows both direct links (p1 and p3)
     p2_view = client.get(

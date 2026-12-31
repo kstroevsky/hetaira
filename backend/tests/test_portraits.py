@@ -635,8 +635,8 @@ def test_bidirectional_participant_portrait_and_alignment_separation(tmp_path: P
     assert out["questions_asked"] == 1
     assert out["explicit_replies_sent"] == 1
     assert out["unsolicited_or_opening_messages"] == 2
-    assert out["group_baseline"]["available"] is True
-    assert out["group_baseline"]["other_resolved_messages"] == 3
+    # Two other people with one or two messages each are not enough for a median person.
+    assert out["group_baseline"]["available"] is False
     assert inc["explicit_replies_received"] == 2
     assert inc["questions_received_from_others"] == 1
     assert inc["messages_with_at_least_one_reply"] == 1

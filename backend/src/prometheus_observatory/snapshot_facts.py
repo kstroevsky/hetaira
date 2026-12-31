@@ -1,8 +1,8 @@
 """Immutable compact per-message scalar facts (`snapshot_message_facts`) builder & lazy backfill.
 
-Computes `day_utc`, `char_count`, `length_stratum`, and `is_question` once per immutable
-`(snapshot_id, message_id, revision_id)` so snapshot-wide portraits and slice comparisons never
-need to fetch or retain `MessageRevision.text` blobs in Python memory.
+Computes the length, the forward mark, the length of the sender's own words and the question mark
+once per immutable `(snapshot_id, message_id, revision_id)` so snapshot-wide portraits and slice
+comparisons never need to fetch or retain `MessageRevision.text` blobs in Python memory.
 """
 
 from __future__ import annotations
@@ -12,12 +12,14 @@ import sqlite3
 import threading
 from collections import OrderedDict
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 from weakref import WeakKeyDictionary
 
 from sqlalchemy import DateTime, bindparam, func, inspect, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+
+from chat_rules import is_question, own_text
 
 from .database import is_memory_sqlite_engine
 from .models import (
@@ -51,9 +53,30 @@ def _as_utc(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
-def compute_message_fact_fields(sent_at: datetime, body_text: str) -> tuple[str, int, str, bool]:
-    """Compute exact scalar metrics matching `portraits.py` invariants."""
-    day_utc = _as_utc(sent_at).date().isoformat()
+class MessageFacts(NamedTuple):
+    day_utc: str
+    char_count: int  # the text as shown, forwards and quotes included
+    length_stratum: str
+    is_question: bool
+    is_forwarded: bool
+    own_char_count: int  # the sender's own words only
+
+
+# What the import noted about a message, in the order `compute_message_facts` takes it.
+OWN_WORDS_COLUMNS = (
+    Message.raw_metadata["forwarded_from"].as_string(),
+    Message.raw_metadata[("source", "forwarded_from_id")].as_string(),
+    Message.raw_metadata["spans"],
+)
+
+
+def compute_message_facts(
+    sent_at: datetime,
+    body_text: str,
+    forwarded_from: str | None = None,
+    forwarded_from_id: str | None = None,
+    spans: Any = None,
+) -> MessageFacts:
     char_count = len(body_text.strip())
     if char_count < 50:
         length_stratum = "short_lt50"
@@ -61,8 +84,19 @@ def compute_message_fact_fields(sent_at: datetime, body_text: str) -> tuple[str,
         length_stratum = "medium_50_199"
     else:
         length_stratum = "long_ge200"
-    is_question = "?" in body_text
-    return day_utc, char_count, length_stratum, is_question
+    # The import keeps only the number of the first sender when that account was deleted.
+    forwarded = bool(forwarded_from or forwarded_from_id)
+    own = own_text(
+        body_text, forwarded=forwarded, spans=spans if isinstance(spans, list) else ()
+    )
+    return MessageFacts(
+        day_utc=_as_utc(sent_at).date().isoformat(),
+        char_count=char_count,
+        length_stratum=length_stratum,
+        is_question=is_question(own),
+        is_forwarded=forwarded,
+        own_char_count=len(own),
+    )
 
 
 def has_snapshot_facts_table(session: Session) -> bool:
@@ -117,6 +151,7 @@ def populate_snapshot_facts_in_session(
             Message.external_id,
             Message.reply_to_external_id,
             MessageRevision.text,
+            *OWN_WORDS_COLUMNS,
         )
         .select_from(SnapshotMessageRevision)
         .join(Message, Message.id == SnapshotMessageRevision.message_id)
@@ -132,10 +167,11 @@ def populate_snapshot_facts_in_session(
     insert_sql = text(
         "INSERT INTO snapshot_message_facts "
         "(snapshot_id, message_id, revision_id, conversation_id, sent_at, day_utc, "
-        "char_count, length_stratum, is_question, message_type, external_id, reply_to_external_id) "
+        "char_count, length_stratum, is_question, is_forwarded, own_char_count, message_type, "
+        "external_id, reply_to_external_id) "
         "VALUES (:snapshot_id, :message_id, :revision_id, :conversation_id, :sent_at, :day_utc, "
-        ":char_count, :length_stratum, :is_question, :message_type, :external_id, "
-        ":reply_to_external_id) "
+        ":char_count, :length_stratum, :is_question, :is_forwarded, :own_char_count, "
+        ":message_type, :external_id, :reply_to_external_id) "
         "ON CONFLICT (snapshot_id, message_id) DO NOTHING"
     ).bindparams(bindparam("sent_at", type_=DateTime(timezone=True)))
     conn = session.connection()
@@ -150,10 +186,8 @@ def populate_snapshot_facts_in_session(
         ext_id,
         reply_to_ext,
         rev_text,
+        *own_words,
     ) in rows:
-        day_utc, char_count, length_stratum, is_question = compute_message_fact_fields(
-            sent_at, rev_text or ""
-        )
         batch.append(
             {
                 "snapshot_id": snapshot_id,
@@ -161,10 +195,7 @@ def populate_snapshot_facts_in_session(
                 "revision_id": rev_id,
                 "conversation_id": conv_id,
                 "sent_at": sent_at,
-                "day_utc": day_utc,
-                "char_count": char_count,
-                "length_stratum": length_stratum,
-                "is_question": is_question,
+                **compute_message_facts(sent_at, rev_text or "", *own_words)._asdict(),
                 "message_type": msg_type,
                 "external_id": ext_id,
                 "reply_to_external_id": reply_to_ext,

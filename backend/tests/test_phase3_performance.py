@@ -373,7 +373,7 @@ def test_l2_worker_auto_restarts_after_unexpected_base_exception(
 
         with SessionFactory() as s:
             l2_namespaces = set(s.scalars(select(SnapshotReadCache.namespace)))
-            assert "participants-roster-v3" in l2_namespaces
+            assert "participants-roster-v4" in l2_namespaces
     finally:
         engine.dispose()
 
@@ -592,7 +592,7 @@ def test_facts_pack_binary_layout_etag_isolation_and_delete_corpus_cleanup(
             assert len(meta["participants"]) == 3
 
             # Verify flags contain both questions and confirmed replies
-            flags_off = 32 + meta_len + n_msgs * (8 + 4 + 4)
+            flags_off = 32 + meta_len + n_msgs * (8 + 4 + 4 + 4)
             flags = raw[flags_off : flags_off + n_msgs]
             assert any(f & FLAG_IS_QUESTION for f in flags)
             assert any(f & FLAG_HAS_OTHER_RESOLVED_REPLY for f in flags)
@@ -680,7 +680,7 @@ def test_explicit_response_relation_uses_sqlite_partial_index_and_facts_pack_edg
             raw = gzip.decompress(r.content) if r.content[:2] == b"\x1f\x8b" else r.content
             _, _, n_msgs, n_edges, _, meta_len, _, _ = struct.unpack_from("<4sIIIIIII", raw, 0)
             flags_pad = ((n_msgs + 3) // 4) * 4
-            src_off = 32 + meta_len + n_msgs * 16 + flags_pad
+            src_off = 32 + meta_len + n_msgs * 20 + flags_pad
             tgt_off = src_off + n_edges * 4
             srcs = struct.unpack_from(f"<{n_edges}I", raw, src_off)
             tgts = struct.unpack_from(f"<{n_edges}I", raw, tgt_off)

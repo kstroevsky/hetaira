@@ -17,7 +17,7 @@ import type {
  */
 
 export const FACTS_PACK_MAGIC = 'HFP1'
-export const FACTS_PACK_VERSION = 1
+export const FACTS_PACK_VERSION = 2
 
 export const FLAG_IS_QUESTION = 1
 export const FLAG_HAS_OTHER_RESOLVED_REPLY = 2
@@ -50,7 +50,10 @@ export type ParsedFactsPack = {
   nThreadMemberships: number
   sentAtUs: BigInt64Array
   senderIdx: Int32Array
+  /** Length of the text as shown. */
   charCount: Int32Array
+  /** Length of the sender's own words; -1 marks a forwarded message. */
+  ownCharCount: Int32Array
   flags: Uint8Array
   edgeSrcIdx: Uint32Array
   edgeTgtIdx: Uint32Array
@@ -108,7 +111,7 @@ export function parseFactsPack(buffer: ArrayBuffer): ParsedFactsPack {
   const threadIdxBytes = alignUp(nThreadMemberships * 2, 4)
   const threadMsgBytes = nThreadMemberships * 4
   const expectedTotal =
-    offset + sentBytes + senderBytes + charBytes + flagsBytes + edgeBytes * 2 + threadIdxBytes + threadMsgBytes
+    offset + sentBytes + senderBytes + charBytes * 2 + flagsBytes + edgeBytes * 2 + threadIdxBytes + threadMsgBytes
   if (expectedTotal > buffer.byteLength) {
     throw new Error(
       `Invalid HFP1 facts-pack: expected ${expectedTotal} bytes, received ${buffer.byteLength}.`,
@@ -120,6 +123,8 @@ export function parseFactsPack(buffer: ArrayBuffer): ParsedFactsPack {
   const senderIdx = new Int32Array(buffer, offset, nMessages)
   offset += senderBytes
   const charCount = new Int32Array(buffer, offset, nMessages)
+  offset += charBytes
+  const ownCharCount = new Int32Array(buffer, offset, nMessages)
   offset += charBytes
   const flags = new Uint8Array(buffer, offset, nMessages)
   offset += flagsBytes
@@ -155,6 +160,7 @@ export function parseFactsPack(buffer: ArrayBuffer): ParsedFactsPack {
     sentAtUs,
     senderIdx,
     charCount,
+    ownCharCount,
     flags,
     edgeSrcIdx,
     edgeTgtIdx,
@@ -940,6 +946,7 @@ export function computeGroupPeriodComparisonLocal(
 
 export type LocalParticipantSliceNumericSummary = {
   eligible_messages: number
+  own_messages: number
   questions_count: number
   question_rate: number | null
   substantive_count: number
@@ -991,10 +998,12 @@ export function computeParticipantSliceLocal(
     options.censorWindowHours !== undefined && Number.isFinite(options.censorWindowHours)
       ? Math.max(0, options.censorWindowHours)
       : 24.0
-  const { nMessages, sentAtUs, senderIdx, charCount, flags, edgeSrcIdx, edgeTgtIdx } = pack
+  const { nMessages, sentAtUs, senderIdx, charCount, ownCharCount, flags, edgeSrcIdx, edgeTgtIdx } =
+    pack
   const pIdx = pack.participantIndexById.get(options.participantId)
   const emptySummary: LocalParticipantSliceNumericSummary = {
     eligible_messages: 0,
+    own_messages: 0,
     questions_count: 0,
     question_rate: null,
     substantive_count: 0,
@@ -1188,11 +1197,13 @@ export function computeParticipantSliceLocal(
     let unresTotal = 0
     const lengths: number[] = []
     for (const m of ids) {
-      const cc = charCount[m]
-      lengths.push(cc)
-      if ((flags[m] & FLAG_IS_QUESTION) !== 0) qCnt += 1
-      if (cc >= SUBSTANTIVE_MIN_CHARS) subCnt += 1
-      const s = stratumIndex(cc)
+      const own = ownCharCount[m]
+      if (own >= 0) {
+        lengths.push(own)
+        if ((flags[m] & FLAG_IS_QUESTION) !== 0) qCnt += 1
+        if (own >= SUBSTANTIVE_MIN_CHARS) subCnt += 1
+      }
+      const s = stratumIndex(charCount[m])
       elig[s] += 1
       const st = classifyOutcome(m, responders)
       if (st === 'confirmed') {
@@ -1219,10 +1230,11 @@ export function computeParticipantSliceLocal(
     return {
       summary: {
         eligible_messages: n,
+        own_messages: lengths.length,
         questions_count: qCnt,
-        question_rate: ratio4(qCnt, n),
+        question_rate: ratio4(qCnt, lengths.length),
         substantive_count: subCnt,
-        substantive_rate: ratio4(subCnt, n),
+        substantive_rate: ratio4(subCnt, lengths.length),
         median_chars: medianOf(lengths),
         confirmed_replied_to: confTotal,
         unresolved_replied_to: unresTotal,

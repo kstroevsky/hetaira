@@ -2446,6 +2446,8 @@ class SnapshotMessageFact(Base):
     char_count: Mapped[int] = mapped_column(Integer, nullable=False)
     length_stratum: Mapped[str] = mapped_column(String(16), nullable=False)
     is_question: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    is_forwarded: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    own_char_count: Mapped[int] = mapped_column(Integer, nullable=False)
     message_type: Mapped[str] = mapped_column(String(40), default="message", nullable=False)
     external_id: Mapped[str] = mapped_column(String(240), nullable=False)
     reply_to_external_id: Mapped[str | None] = mapped_column(String(240), nullable=True)

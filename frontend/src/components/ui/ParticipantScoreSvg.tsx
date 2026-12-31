@@ -620,14 +620,14 @@ export function MeanTickComparison({
                   <span
                     className="hx-vs-mean-tick"
                     style={{ left: `${base}%` }}
-                    title={`У остальных участников: ${pctRu(base)}`}
+                    title={`Медиана участников: ${pctRu(base)}`}
                   />
                 ) : null}
               </div>
               <span className="hx-vs-val">
                 <b>{row.countText}</b>
                 <small>{pctText}</small>
-                {base !== null ? <small>у других {pctRu(base)}</small> : null}
+                {base !== null ? <small>медиана {pctRu(base)}</small> : null}
               </span>
             </div>
           )

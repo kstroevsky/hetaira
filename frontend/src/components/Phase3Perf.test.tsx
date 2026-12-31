@@ -34,6 +34,7 @@ function buildTestHfp1Buffer(params: {
     sentAtIso: string
     senderIdx: number
     charCount: number
+    ownCharCount?: number
     flags: number
   }>
   edges?: Array<[number, number]>
@@ -60,6 +61,7 @@ function buildTestHfp1Buffer(params: {
     32 +
     paddedMetaLen +
     nMessages * 8 +
+    nMessages * 4 +
     nMessages * 4 +
     nMessages * 4 +
     flagsPad +
@@ -89,6 +91,8 @@ function buildTestHfp1Buffer(params: {
   off += nMessages * 4
   const charArr = new Int32Array(buf, off, nMessages)
   off += nMessages * 4
+  const ownCharArr = new Int32Array(buf, off, nMessages)
+  off += nMessages * 4
   const flagsArr = new Uint8Array(buf, off, nMessages)
   off += flagsPad
   const edgeSrcArr = new Uint32Array(buf, off, edges.length)
@@ -103,6 +107,7 @@ function buildTestHfp1Buffer(params: {
     sentArr[i] = BigInt(Date.parse(params.messages[i].sentAtIso)) * 1000n
     senderArr[i] = params.messages[i].senderIdx
     charArr[i] = params.messages[i].charCount
+    ownCharArr[i] = params.messages[i].ownCharCount ?? params.messages[i].charCount
     flagsArr[i] = params.messages[i].flags
   }
   for (let i = 0; i < edges.length; i += 1) {
@@ -231,6 +236,36 @@ describe('Phase 3 columnar engine, WindowedList hardening, and UI regression fix
     })
     expect(topicSlice.available).toBe(true)
     expect(topicSlice.slice_a.eligible_messages).toBe(2)
+  })
+
+  it('leaves forwarded messages and quoted text out of the text measures, not out of the replies', () => {
+    const at = (day: number) => `2025-01-0${day}T10:00:00Z`
+    const pack = parseFactsPack(
+      buildTestHfp1Buffer({
+        participants: ['p-anna', 'p-boris'],
+        messages: [
+          { sentAtIso: at(1), senderIdx: 0, charCount: 26, flags: FLAG_IS_QUESTION },
+          { sentAtIso: at(2), senderIdx: 0, charCount: 240, ownCharCount: 12, flags: 0 },
+          {
+            sentAtIso: at(3),
+            senderIdx: 0,
+            charCount: 300,
+            ownCharCount: -1,
+            flags: FLAG_HAS_OTHER_RESOLVED_REPLY,
+          },
+        ],
+      }),
+    )
+    const rest = computeParticipantSliceLocal(pack, {
+      participantId: 'p-anna',
+      dimension: 'purpose',
+      censorWindowHours: 0,
+    }).slice_b
+    expect(rest.eligible_messages).toBe(2)
+    expect(rest.own_messages).toBe(1)
+    expect(rest.substantive_count).toBe(0)
+    expect(rest.median_chars).toBe(12)
+    expect(rest.confirmed_replied_to).toBe(1)
   })
 
   it('WindowedList renders all items natively on compact viewports (<=900px) and auto-scrolls selectedKey on desktop', () => {

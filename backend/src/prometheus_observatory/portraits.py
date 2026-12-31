@@ -15,7 +15,8 @@ import heapq
 import math
 import statistics
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -31,7 +32,7 @@ from .atlas import (
     AtlasService,
     canonical_pair_key,
 )
-from .identity import active_linked_clusters
+from .identity import CONFIRMED_LINKS, active_linked_clusters
 from .investigations import (
     VALID_LENSES,
     InvestigationNotFoundError,
@@ -71,11 +72,14 @@ from .read_cache import (
     snapshot_base_epoch,
     snapshot_discourse_epoch,
 )
-from .snapshot_facts import compute_message_fact_fields, ensure_snapshot_facts
+from .snapshot_facts import OWN_WORDS_COLUMNS, compute_message_facts, ensure_snapshot_facts
 
 VALID_COMPARE_DIMENSIONS = frozenset({"period", "partner", "topic", "purpose"})
 SPARSE_SLICE_THRESHOLD = 5
 MAX_CENSOR_WINDOW_HOURS = 720.0
+# A person is compared with the median of at least this many others who wrote enough.
+BASELINE_MIN_PEOPLE = 3
+BASELINE_MIN_OWN_MESSAGES = 10
 
 LENGTH_STRATA: tuple[tuple[str, str], ...] = (
     ("short_lt50", "Короткие (<50 симв.)"),
@@ -157,23 +161,6 @@ def _initials(name: str) -> str:
     return (parts[0][0] + parts[1][0]).upper()
 
 
-def _length_stratum(text: str) -> tuple[str, str]:
-    length = len(text.strip())
-    if length < 50:
-        return LENGTH_STRATA[0]
-    if length < 200:
-        return LENGTH_STRATA[1]
-    return LENGTH_STRATA[2]
-
-
-def _is_question(text: str) -> bool:
-    return "?" in text
-
-
-def _is_substantive(text: str) -> bool:
-    return len(text.strip()) >= SUBSTANTIVE_MIN_CHARS
-
-
 def _ratio(numerator: int, denominator: int) -> float | None:
     if denominator <= 0:
         return None
@@ -197,6 +184,8 @@ class _LightRev:
     char_count: int
     length_stratum: str
     is_question: bool
+    is_forwarded: bool
+    own_char_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,6 +247,62 @@ def _make_turn_card(
             "snapshot_id": snapshot_id,
             "message_id": msg.id,
             "revision_id": rev.id,
+        },
+    }
+
+
+def _text_measures(revisions: Iterable[_LightRev]) -> dict[str, Any]:
+    """Measures of what a person wrote. Forwarded messages are somebody else's words."""
+    own = [rev for rev in revisions if not rev.is_forwarded]
+    questions = sum(1 for rev in own if rev.is_question)
+    substantive = sum(1 for rev in own if rev.own_char_count >= SUBSTANTIVE_MIN_CHARS)
+    return {
+        "own_messages": len(own),
+        "questions_count": questions,
+        "question_rate": _ratio(questions, len(own)),
+        "substantive_count": substantive,
+        "substantive_rate": _ratio(substantive, len(own)),
+        "median_chars": (
+            round(float(statistics.median(rev.own_char_count for rev in own)), 1) if own else None
+        ),
+    }
+
+
+def _median_person(
+    ctx: dict[str, Any], message_ids: list[str], linked_clusters: dict[str, set[str]]
+) -> dict[str, Any]:
+    """The middle value over people, so that nobody counts more for writing more."""
+    msg_map = ctx["msg_map"]
+    outcomes = ctx["reply_outcome_by_msg"]
+    by_person: dict[str, list[str]] = defaultdict(list)
+    for mid in message_ids:
+        account = msg_map[mid][2].id
+        by_person[min(linked_clusters.get(account, {account}))].append(mid)
+    people: list[dict[str, Any]] = []
+    for ids in by_person.values():
+        measures = _text_measures(msg_map[mid][1] for mid in ids)
+        if measures["own_messages"] < BASELINE_MIN_OWN_MESSAGES:
+            continue
+        states = Counter(outcomes.get(mid, ("negative", None))[0] for mid in ids)
+        measures["reply_rate_confirmed"] = _ratio(states["confirmed"], len(ids))
+        measures["reply_rate_upper_bound"] = _ratio(
+            states["confirmed"] + states["unresolved"], len(ids)
+        )
+        people.append(measures)
+    enough = len(people) >= BASELINE_MIN_PEOPLE
+    return {
+        "people": len(people) if enough else 0,
+        **{
+            key: round(float(statistics.median(person[key] for person in people)), digits)
+            if enough
+            else None
+            for key, digits in (
+                ("question_rate", 4),
+                ("substantive_rate", 4),
+                ("median_chars", 1),
+                ("reply_rate_confirmed", 4),
+                ("reply_rate_upper_bound", 4),
+            )
         },
     }
 
@@ -384,6 +429,8 @@ class PortraitService:
                     SnapshotMessageFact.char_count,
                     SnapshotMessageFact.length_stratum,
                     SnapshotMessageFact.is_question,
+                    SnapshotMessageFact.is_forwarded,
+                    SnapshotMessageFact.own_char_count,
                 )
                 .select_from(SnapshotMessageFact)
                 .join(Message, Message.id == SnapshotMessageFact.message_id)
@@ -415,6 +462,8 @@ class PortraitService:
                 char_count,
                 length_stratum,
                 is_question,
+                is_forwarded,
+                own_char_count,
             ) in fact_rows:
                 if msg_type == "service":
                     continue
@@ -436,6 +485,8 @@ class PortraitService:
                         char_count=int(char_count),
                         length_stratum=intern(length_stratum),
                         is_question=bool(is_question),
+                        is_forwarded=bool(is_forwarded),
+                        own_char_count=int(own_char_count),
                     ),
                     part,
                 )
@@ -455,6 +506,7 @@ class PortraitService:
                     Message.sender_id,
                     MessageRevision.id,
                     MessageRevision.text,
+                    *OWN_WORDS_COLUMNS,
                 )
                 .select_from(SnapshotMessageRevision)
                 .join(Message, Message.id == SnapshotMessageRevision.message_id)
@@ -476,13 +528,12 @@ class PortraitService:
                 sender_id,
                 rev_id,
                 rev_text,
+                *own_words,
             ) in rows:
                 if msg_type == "service":
                     continue
                 sent_utc = _as_utc(sent_at)
-                day_utc, char_count, length_stratum, is_question = compute_message_fact_fields(
-                    sent_utc, rev_text or ""
-                )
+                facts = compute_message_facts(sent_utc, rev_text or "", *own_words)
                 part = part_by_id.get(sender_id) if sender_id is not None else None
                 conv_i = intern(conv_id)
                 msg_map[msg_id] = (
@@ -491,15 +542,17 @@ class PortraitService:
                         conversation_id=conv_i,
                         external_id=ext_id,
                         sent_at=sent_utc,
-                        day_utc=intern(day_utc),
+                        day_utc=intern(facts.day_utc),
                         reply_to_external_id=reply_to_ext,
                         message_type=intern(msg_type),
                     ),
                     _LightRev(
                         id=rev_id,
-                        char_count=char_count,
-                        length_stratum=intern(length_stratum),
-                        is_question=is_question,
+                        char_count=facts.char_count,
+                        length_stratum=intern(facts.length_stratum),
+                        is_question=facts.is_question,
+                        is_forwarded=facts.is_forwarded,
+                        own_char_count=facts.own_char_count,
                     ),
                     part,
                 )
@@ -783,7 +836,7 @@ class PortraitService:
             else snapshot_base_epoch(self.session, corpus_id, snapshot)
         )
         base_key = (
-            "portrait-base-ctx-v4",
+            "portrait-base-ctx-v5",
             db_id,
             corpus_id,
             snapshot.id,
@@ -804,7 +857,7 @@ class PortraitService:
             evict_prefix_fn=lambda k: (
                 isinstance(k, tuple)
                 and len(k) == 5
-                and k[0] == "portrait-base-ctx-v4"
+                and k[0] == "portrait-base-ctx-v5"
                 and k[1] == db_id
                 and k[2] == corpus_id
                 and k[3] == snapshot.id
@@ -1245,8 +1298,8 @@ class PortraitService:
         bypass = has_uncommitted_writes(self.session)
         epochs = read_snapshot_epochs(self.session, corpus_id, snapshot)
         etag_parts = (corpus_id, snapshot.id, epochs.base, epochs.claims)
-        etag = build_weak_etag("participants-roster-v3", *etag_parts)
-        cache_key = ("participants-roster-v3", db_cache_identity(self.session), etag_parts)
+        etag = build_weak_etag("participants-roster-v4", *etag_parts)
+        cache_key = ("participants-roster-v4", db_cache_identity(self.session), etag_parts)
         return CachedJsonSpec(
             cache_key=cache_key,
             etag=etag,
@@ -1260,7 +1313,7 @@ class PortraitService:
             l2_session=self.session,
             l2_corpus_id=corpus_id,
             l2_snapshot_id=snapshot.id,
-            l2_namespace="participants-roster-v3",
+            l2_namespace="participants-roster-v4",
             l2_key_parts=etag_parts,
         )
 
@@ -1340,7 +1393,9 @@ class PortraitService:
                 if subj_id:
                     claim_counts[subj_id] = int(cnt)
 
-        linked_clusters = active_linked_clusters(self.session, corpus_id)
+        linked_clusters = active_linked_clusters(
+            self.session, corpus_id, kinds=CONFIRMED_LINKS
+        )
         return {
             "corpus_id": corpus_id,
             "snapshot_id": snapshot.id,
@@ -1408,12 +1463,8 @@ class PortraitService:
             lens,
             censor_hours,
         )
-        # Small snapshots carry the words of each conversation since they were added; the stored
-        # portraits of large ones have not changed and stay valid.
-        if snapshot.message_count <= REPLY_ACTIVITY_MESSAGE_DETAIL_LIMIT:
-            etag_parts = (*etag_parts, "talk-words")
-        etag = build_weak_etag("group-portrait-v2", *etag_parts)
-        cache_key = ("group-portrait-v2", db_cache_identity(self.session), etag_parts)
+        etag = build_weak_etag("group-portrait-v3", *etag_parts)
+        cache_key = ("group-portrait-v3", db_cache_identity(self.session), etag_parts)
         return CachedJsonSpec(
             cache_key=cache_key,
             etag=etag,
@@ -1434,7 +1485,7 @@ class PortraitService:
             l2_session=self.session,
             l2_corpus_id=corpus_id,
             l2_snapshot_id=snapshot.id,
-            l2_namespace="group-portrait-v2",
+            l2_namespace="group-portrait-v3",
             l2_key_parts=etag_parts,
         )
 
@@ -1636,7 +1687,9 @@ class PortraitService:
                 p_stats[tgt_part.id]["replies_received"] += 1
                 p_stats[tgt_part.id]["partners"].add(src_part.id)
 
-        linked_clusters = active_linked_clusters(self.session, corpus_id)
+        linked_clusters = active_linked_clusters(
+            self.session, corpus_id, kinds=CONFIRMED_LINKS
+        )
         participant_rows: list[dict[str, Any]] = []
         for st in p_stats.values():
             if st["messages_sent"] == 0 and st["replies_received"] == 0:
@@ -2375,8 +2428,8 @@ class PortraitService:
             censor_hours,
             bool(include_linked_accounts),
         )
-        etag = build_weak_etag("participant-portrait-v2", *etag_parts)
-        cache_key = ("participant-portrait-v2", db_cache_identity(self.session), etag_parts)
+        etag = build_weak_etag("participant-portrait-v3", *etag_parts)
+        cache_key = ("participant-portrait-v3", db_cache_identity(self.session), etag_parts)
         return CachedJsonSpec(
             cache_key=cache_key,
             etag=etag,
@@ -2400,7 +2453,7 @@ class PortraitService:
             l2_session=self.session,
             l2_corpus_id=corpus_id,
             l2_snapshot_id=snapshot.id,
-            l2_namespace="participant-portrait-v2",
+            l2_namespace="participant-portrait-v3",
             l2_key_parts=etag_parts,
         )
 
@@ -2453,7 +2506,9 @@ class PortraitService:
         outgoing_by_msg = ctx["outgoing_by_msg"]
         outcomes = ctx["reply_outcome_by_msg"]
 
-        linked_clusters = active_linked_clusters(self.session, corpus_id)
+        linked_clusters = active_linked_clusters(
+            self.session, corpus_id, kinds=CONFIRMED_LINKS
+        )
         cluster_ids = linked_clusters.get(participant.id, {participant.id})
         linked_accounts_count = max(len(cluster_ids) - 1, 0)
         using_cluster = bool(include_linked_accounts and linked_accounts_count > 0)
@@ -2479,14 +2534,13 @@ class PortraitService:
         unresolved_count = len(ordered_ids) - len(resolved_ids)
         person_ids = [mid for mid in resolved_ids if msg_map[mid][2].id in target_ids]
         person_set = set(person_ids)
-        other_resolved_ids = [mid for mid in resolved_ids if msg_map[mid][2].id not in target_ids]
+        # The person's other confirmed accounts are not "other people", joined view or not.
+        others_ids = [mid for mid in resolved_ids if msg_map[mid][2].id not in cluster_ids]
 
         # Direction 1: Outgoing contributions
-        p_questions = [mid for mid in person_ids if msg_map[mid][1].is_question]
-        p_substantive = [
-            mid for mid in person_ids if msg_map[mid][1].char_count >= SUBSTANTIVE_MIN_CHARS
-        ]
-        p_lengths = [msg_map[mid][1].char_count for mid in person_ids]
+        own_ids = [mid for mid in person_ids if not msg_map[mid][1].is_forwarded]
+        own_measures = _text_measures(msg_map[mid][1] for mid in own_ids)
+        p_questions = [mid for mid in own_ids if msg_map[mid][1].is_question]
         p_opening = [
             mid
             for mid in person_ids
@@ -2527,24 +2581,7 @@ class PortraitService:
                         questions_received_from_others += 1
                         partner_stats[src_part.id]["questions_from_partner"] += 1
 
-        # Group baseline (strictly OTHER resolved participants so person isn't compared to self)
-        other_questions = sum(1 for mid in other_resolved_ids if msg_map[mid][1].is_question)
-        other_substantive = sum(
-            1
-            for mid in other_resolved_ids
-            if msg_map[mid][1].char_count >= SUBSTANTIVE_MIN_CHARS
-        )
-        other_lengths = [msg_map[mid][1].char_count for mid in other_resolved_ids]
-        other_confirmed_replied = sum(
-            1
-            for mid in other_resolved_ids
-            if outcomes.get(mid, ("negative", None))[0] == "confirmed"
-        )
-        other_unresolved_replied = sum(
-            1
-            for mid in other_resolved_ids
-            if outcomes.get(mid, ("negative", None))[0] == "unresolved"
-        )
+        baseline = _median_person(ctx, others_ids, linked_clusters)
 
         # Incoming reception stats on participant's own messages
         confirmed_replied = 0
@@ -2559,15 +2596,15 @@ class PortraitService:
                 if reason == "right_censored_end_of_archive":
                     right_censored_p += 1
 
-        # Representative & atypical outgoing turns (source-linked; resolved other replies only!)
+        # Representative & atypical outgoing turns: own words only, resolved other replies only.
         used_rep_ids: set[str] = set()
         rep_specs: list[tuple[str, str, int]] = []
-        if person_ids:
+        if own_ids:
             top_substantive = max(
-                person_ids,
+                own_ids,
                 key=lambda mid: (
                     self._resolved_other_reply_count(mid, target_ids, ctx),
-                    msg_map[mid][1].char_count,
+                    msg_map[mid][1].own_char_count,
                     mid,
                 ),
             )
@@ -2581,13 +2618,11 @@ class PortraitService:
             )
             q_candidates = [mid for mid in p_questions if mid not in used_rep_ids]
             if q_candidates:
-                # Tie-break uniformly on trimmed char_count (matching snapshot_message_facts
-                # and all other turn-card selectors in this service).
                 best_q = max(
                     q_candidates,
                     key=lambda mid: (
                         self._resolved_other_reply_count(mid, target_ids, ctx),
-                        msg_map[mid][1].char_count,
+                        msg_map[mid][1].own_char_count,
                         mid,
                     ),
                 )
@@ -2599,11 +2634,15 @@ class PortraitService:
                         self._resolved_other_reply_count(best_q, target_ids, ctx),
                     )
                 )
-            open_candidates = [mid for mid in p_opening if mid not in used_rep_ids]
+            open_candidates = [
+                mid
+                for mid in p_opening
+                if mid not in used_rep_ids and not msg_map[mid][1].is_forwarded
+            ]
             if open_candidates:
                 best_open = max(
                     open_candidates,
-                    key=lambda mid: (msg_map[mid][1].char_count, mid),
+                    key=lambda mid: (msg_map[mid][1].own_char_count, mid),
                 )
                 used_rep_ids.add(best_open)
                 rep_specs.append(
@@ -2615,21 +2654,19 @@ class PortraitService:
                 )
 
         atypical_specs: list[tuple[str, str, int]] = []
-        if len(person_ids) >= 2:
+        if len(own_ids) >= 2:
             unanswered_p = [
                 mid
-                for mid in person_ids
+                for mid in own_ids
                 if mid not in used_rep_ids
                 and outcomes.get(mid, ("negative", None))[0] == "negative"
             ]
             if unanswered_p:
-                # Tie-break uniformly on trimmed char_count (matching snapshot_message_facts
-                # and all other turn-card selectors in this service).
                 pick = max(
                     unanswered_p,
                     key=lambda mid: (
                         msg_map[mid][1].is_question,
-                        msg_map[mid][1].char_count,
+                        msg_map[mid][1].own_char_count,
                         mid,
                     ),
                 )
@@ -2637,13 +2674,13 @@ class PortraitService:
                 atypical_specs.append(
                     (pick, "Реплика без наблюдаемого явного ответа в снимке", 0)
                 )
-            remaining = [mid for mid in person_ids if mid not in used_rep_ids]
-            non_empty_remaining = [mid for mid in remaining if msg_map[mid][1].char_count > 0]
+            remaining = [mid for mid in own_ids if mid not in used_rep_ids]
+            non_empty_remaining = [mid for mid in remaining if msg_map[mid][1].own_char_count > 0]
             brief_candidates = non_empty_remaining or remaining
             if brief_candidates:
                 shortest = min(
                     brief_candidates,
-                    key=lambda mid: (msg_map[mid][1].char_count, mid),
+                    key=lambda mid: (msg_map[mid][1].own_char_count, mid),
                 )
                 atypical_specs.append(
                     (
@@ -2657,7 +2694,7 @@ class PortraitService:
         incoming_reply_pairs.sort(
             key=lambda pair: (
                 not msg_map[pair[1]][1].is_question,
-                -msg_map[pair[1]][1].char_count,
+                -msg_map[pair[1]][1].own_char_count,
                 _as_utc(msg_map[pair[1]][0].sent_at),
                 pair[1],
             )
@@ -2673,10 +2710,10 @@ class PortraitService:
                 break
 
         unack_candidates: list[tuple[bool, int, str]] = []
-        for mid in person_ids:
+        for mid in own_ids:
             if outcomes.get(mid, ("negative", None))[0] == "negative":
                 _, r, _ = msg_map[mid]
-                unack_candidates.append((not r.is_question, -r.char_count, mid))
+                unack_candidates.append((not r.is_question, -r.own_char_count, mid))
         top_unack_ids = [mid for _not_q, _neg_len, mid in heapq.nsmallest(2, unack_candidates)]
 
         # Batch-load revision texts ONLY for the selected ~13 turn cards.
@@ -2906,29 +2943,26 @@ class PortraitService:
             "outgoing_contributions": {
                 "messages_sent": len(person_ids),
                 "share_of_resolved_messages": _ratio(len(person_ids), len(resolved_ids)),
+                "forwarded_messages": len(person_ids) - len(own_ids),
+                "own_messages": len(own_ids),
                 "questions_asked": len(p_questions),
-                "question_rate": _ratio(len(p_questions), len(person_ids)),
+                "question_rate": own_measures["question_rate"],
                 "explicit_replies_sent": replies_sent_to_others,
                 "unsolicited_or_opening_messages": len(p_opening),
-                "substantive_messages_count": len(p_substantive),
-                "substantive_rate": _ratio(len(p_substantive), len(person_ids)),
-                "median_message_chars": (
-                    round(float(statistics.median(p_lengths)), 1) if p_lengths else None
-                ),
+                "substantive_messages_count": own_measures["substantive_count"],
+                "substantive_rate": own_measures["substantive_rate"],
+                "median_message_chars": own_measures["median_chars"],
                 "distinct_partners_addressed": sum(
                     1 for st in partner_stats.values() if st["sent_to_partner"] > 0
                 ),
                 "conversations_active_in": len(conv_counts),
                 "group_baseline": {
-                    "available": len(other_resolved_ids) > 0,
-                    "other_resolved_messages": len(other_resolved_ids),
-                    "question_rate": _ratio(other_questions, len(other_resolved_ids)),
-                    "substantive_rate": _ratio(other_substantive, len(other_resolved_ids)),
-                    "median_message_chars": (
-                        round(float(statistics.median(other_lengths)), 1)
-                        if other_lengths
-                        else None
-                    ),
+                    "available": baseline["people"] > 0,
+                    "people": baseline["people"],
+                    "min_own_messages": BASELINE_MIN_OWN_MESSAGES,
+                    "question_rate": baseline["question_rate"],
+                    "substantive_rate": baseline["substantive_rate"],
+                    "median_message_chars": baseline["median_chars"],
                 },
                 "representative_turns": representative_turns,
                 "atypical_or_exception_turns": atypical_turns,
@@ -2949,13 +2983,8 @@ class PortraitService:
                 "incoming_reply_rate_upper_bound": _ratio(
                     confirmed_replied + unresolved_outcome, len(person_ids)
                 ),
-                "group_baseline_reply_rate_confirmed": _ratio(
-                    other_confirmed_replied, len(other_resolved_ids)
-                ),
-                "group_baseline_reply_rate_upper_bound": _ratio(
-                    other_confirmed_replied + other_unresolved_replied,
-                    len(other_resolved_ids),
-                ),
+                "group_baseline_reply_rate_confirmed": baseline["reply_rate_confirmed"],
+                "group_baseline_reply_rate_upper_bound": baseline["reply_rate_upper_bound"],
                 "expressed_alignment_received": alignment_received,
                 "incoming_examples": incoming_examples,
                 "unacknowledged_examples": unacknowledged_examples,
@@ -3033,9 +3062,9 @@ class PortraitService:
                 )
             partner_subject_ids = (
                 set(
-                    active_linked_clusters(self.session, corpus_id).get(
-                        verified_participant_id, {verified_participant_id}
-                    )
+                    active_linked_clusters(
+                        self.session, corpus_id, kinds=CONFIRMED_LINKS
+                    ).get(verified_participant_id, {verified_participant_id})
                 )
                 if include_linked_accounts
                 else {verified_participant_id}
@@ -3107,8 +3136,8 @@ class PortraitService:
             censor_hours,
             bool(include_linked_accounts),
         )
-        etag = build_weak_etag("participant-compare-v3", *etag_parts)
-        cache_key = ("participant-compare-v3", db_cache_identity(self.session), etag_parts)
+        etag = build_weak_etag("participant-compare-v4", *etag_parts)
+        cache_key = ("participant-compare-v4", db_cache_identity(self.session), etag_parts)
         return CachedJsonSpec(
             cache_key=cache_key,
             etag=etag,
@@ -3133,7 +3162,7 @@ class PortraitService:
             l2_session=self.session,
             l2_corpus_id=corpus_id,
             l2_snapshot_id=snapshot.id,
-            l2_namespace="participant-compare-v3",
+            l2_namespace="participant-compare-v4",
             l2_key_parts=etag_parts,
         )
 
@@ -3186,7 +3215,9 @@ class PortraitService:
         participant = ctx["part_by_id"].get(participant_id) or self._require_participant(
             corpus_id, participant_id
         )
-        linked_clusters = active_linked_clusters(self.session, corpus_id)
+        linked_clusters = active_linked_clusters(
+            self.session, corpus_id, kinds=CONFIRMED_LINKS
+        )
         subject_ids: set[str] = (
             set(linked_clusters.get(participant.id, {participant.id}))
             if include_linked_accounts
@@ -3335,8 +3366,8 @@ class PortraitService:
                         slice_b_ids.append(mid)
 
         else:  # purpose
-            label_a = "Вопросы (реплики с «?»)"
-            label_b = "Утверждения и объяснения (без «?»)"
+            label_a = "Вопросы и просьбы о совете"
+            label_b = "Остальные реплики"
             for mid in person_ids:
                 if msg_map[mid][1].is_question:
                     slice_a_ids.append(mid)
@@ -3444,13 +3475,14 @@ class PortraitService:
         def _pick_slice_examples(
             ids: list[str], responders_by_msg: dict[str, set[str]] | None
         ) -> tuple[list[str], list[str]]:
+            ids = [mid for mid in ids if not msg_map[mid][1].is_forwarded]
             if not ids:
                 return [], []
             by_engagement = sorted(
                 ids,
                 key=lambda mid: (
                     -_slice_reply_count(mid, responders_by_msg),
-                    -msg_map[mid][1].char_count,
+                    -msg_map[mid][1].own_char_count,
                     mid,
                 ),
             )
@@ -3479,11 +3511,7 @@ class PortraitService:
             comp_ids: list[str],
         ) -> dict[str, Any]:
             n = len(ids)
-            q_cnt = sum(1 for mid in ids if msg_map[mid][1].is_question)
-            sub_cnt = sum(
-                1 for mid in ids if msg_map[mid][1].char_count >= SUBSTANTIVE_MIN_CHARS
-            )
-            lengths = [msg_map[mid][1].char_count for mid in ids]
+            own = _text_measures(msg_map[mid][1] for mid in ids)
             replies_sent_cnt = sum(
                 1
                 for mid in ids
@@ -3543,11 +3571,7 @@ class PortraitService:
                 "label": label,
                 "eligible_messages": n,
                 "sparse_warning": n < SPARSE_SLICE_THRESHOLD,
-                "questions_count": q_cnt,
-                "question_rate": _ratio(q_cnt, n),
-                "substantive_count": sub_cnt,
-                "substantive_rate": _ratio(sub_cnt, n),
-                "median_chars": round(float(statistics.median(lengths)), 1) if lengths else None,
+                **own,
                 "replies_sent_count": replies_sent_cnt,
                 "confirmed_replied_to": confirmed_cnt,
                 "unresolved_replied_to": unresolved_cnt,

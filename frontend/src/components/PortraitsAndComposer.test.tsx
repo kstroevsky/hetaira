@@ -400,6 +400,8 @@ function makeParticipantPortrait(
     outgoing_contributions: {
       messages_sent: 18,
       share_of_resolved_messages: 0.45,
+      forwarded_messages: 2,
+      own_messages: 16,
       questions_asked: 5,
       question_rate: 0.2778,
       explicit_replies_sent: 6,
@@ -411,7 +413,8 @@ function makeParticipantPortrait(
       conversations_active_in: 1,
       group_baseline: {
         available: true,
-        other_resolved_messages: 22,
+        people: 5,
+        min_own_messages: 10,
         question_rate: 0.1818,
         substantive_rate: 0.4091,
         median_message_chars: 62.0,
@@ -593,8 +596,9 @@ function makeSliceCompare(
             ? 'Тема: Критерии доказательности'
             : dimension === 'period'
               ? 'Ранний период'
-              : 'Вопросы (реплики с «?»)',
+              : 'Вопросы и просьбы о совете',
       eligible_messages: 3,
+      own_messages: 3,
       sparse_warning: true,
       questions_count: 3,
       question_rate: 1.0,
@@ -626,8 +630,9 @@ function makeSliceCompare(
             ? 'Вне темы «Критерии доказательности»'
             : dimension === 'period'
               ? 'Поздний период'
-              : 'Утверждения и объяснения (без «?»)',
+              : 'Остальные реплики',
       eligible_messages: 6,
+      own_messages: 6,
       sparse_warning: false,
       questions_count: 0,
       question_rate: 0.0,
@@ -1055,6 +1060,47 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
     expect(onNavigatePlacement).toHaveBeenCalledWith('idea', 'criteria-debate', '')
   })
 
+  it('compares a person with the median person and says how many people that is', async () => {
+    const portrait = makeParticipantPortrait()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      return jsonResponse(url.includes('/compare') ? makeSliceCompare('purpose') : portrait)
+    })
+    const panel = (
+      <ParticipantPortraitPanel
+        corpusId="corpus-1"
+        participantId="p-alice"
+        snapshotId="snap-1"
+        lens=""
+        onOpenSourceAnchor={vi.fn()}
+        onNavigatePlacement={vi.fn()}
+      />
+    )
+    renderWithQuery(panel)
+
+    expect(await screen.findByText(/медиана: у половины из 5\sдругих участников/)).toBeVisible()
+    expect(screen.queryByText(/среднее/)).toBeNull()
+    expect(screen.getByText(/Пересланных сообщений 2/)).toBeVisible()
+    expect(screen.getByText('5 из 16')).toBeVisible()
+
+    cleanup()
+    const out = portrait.outgoing_contributions
+    out.group_baseline = {
+      available: false,
+      people: 0,
+      min_own_messages: 10,
+      question_rate: null,
+      substantive_rate: null,
+      median_message_chars: null,
+    }
+    portrait.incoming_reception.group_baseline_reply_rate_confirmed = null
+    portrait.incoming_reception.group_baseline_reply_rate_upper_bound = null
+    renderWithQuery(panel)
+
+    expect(await screen.findByText(/Сравнить не с кем: слишком мало других участников/)).toBeVisible()
+    expect(screen.getByText('Реплики участника в числах')).toBeVisible()
+  })
+
   it('switches within-person slice comparison across purpose, partner, topic, and period with sparse warnings & empty-slice honesty', async () => {
     const compareUrls: string[] = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
@@ -1094,7 +1140,7 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
     )
 
     // Default purpose comparison loads with sparse warning
-    expect(await screen.findByText('Вопросы (реплики с «?»)')).toBeVisible()
+    expect(await screen.findByText('Вопросы и просьбы о совете')).toBeVisible()
     expect(screen.getAllByText(/Разреженный срез/i).length).toBeGreaterThanOrEqual(1)
     expect(screen.getAllByText(/−50,0\sп\.п\./).length).toBeGreaterThanOrEqual(1)
 
