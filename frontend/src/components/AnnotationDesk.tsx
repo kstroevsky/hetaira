@@ -17,6 +17,7 @@ import { countRu, dateTimeRu, intRu, shareRu } from './ui/formatRu'
 import { MethodFigure } from './ui/MethodFrame'
 import { ReviewButtons } from './ui/ReviewButtons'
 import { revealCard } from './ui/revealCard'
+import { Skel, SkeletonBox } from './ui/Skeleton'
 
 const ROLES = {
   reply_target: 'на неё отвечают',
@@ -95,7 +96,7 @@ export function AnnotationDesk(props: AnnotationDeskProps) {
     <>
       <DeskToolbar {...props} />
       <Progress {...props} />
-      {props.unitsLoading ? <p role="status">Загружаем реплики…</p> : null}
+      {props.unitsLoading ? <SkeletonBox label="Загружаем реплики…"><Skel h={180} r={8} /></SkeletonBox> : null}
       {props.selectedUnit ? (
         <div className="an-desk">
           <UnitQueue

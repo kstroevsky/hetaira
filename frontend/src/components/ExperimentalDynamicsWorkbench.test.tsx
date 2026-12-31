@@ -34,6 +34,7 @@ it('renders the registered TE family and retained unavailable members', async ()
   })))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><ExperimentalDynamicsWorkbench corpusId="c1" /></QueryClientProvider>)
+  expect(await screen.findByText('порог 20')).toBeInTheDocument()
 
   expect(await screen.findByText(/Передачу информации удалось оценить у 1 из 2 пар/)).toBeVisible()
   expect(techValue('Проверок в семействе')).toBe('2')

@@ -29,6 +29,7 @@ import { IdeaGlyph } from './ui/IdeaGlyph'
 import { IdeaMatrixSvg } from './ui/IdeaMatrixSvg'
 import { branchLabel, TRANSITION_META } from './ui/ideaTransitions'
 import { QuoteItem } from './ui/ReadingKit'
+import { SkeletonDetail, SkeletonPicks } from './ui/Skeleton'
 
 const CATEGORY_LABELS: Record<DebateCategory, string> = {
   fact: 'Факт',
@@ -274,7 +275,7 @@ export function IdeaHistoryView({
     <main className="vw-page" aria-label="История идей, дискуссий и сквозных веток">
       <div className="vw-list">
         <h2>
-          Ветки <small>{threads.length}</small>
+          Ветки {listQuery.isSuccess ? <small>{threads.length}</small> : null}
         </h2>
         {!hideLocalHistoricalBanner &&
         snapshotId &&
@@ -295,7 +296,7 @@ export function IdeaHistoryView({
             {listQuery.error instanceof Error ? listQuery.error.message : String(listQuery.error)}
           </div>
         ) : listQuery.isLoading ? (
-          <p className="ov-note">Загружаем…</p>
+          <SkeletonPicks label="Загружаем ветки…" rows={4} />
         ) : null}
         {noThreads ? <p className="ov-note">В этом снимке веток пока нет.</p> : null}
         {threads.length > 0 ? (
@@ -327,20 +328,23 @@ export function IdeaHistoryView({
             ))}
           </div>
         ) : null}
-        {onOpenThreadComposer ? (
+        {/* What stands below the list appears with it instead of moving. */}
+        {onOpenThreadComposer && !listQuery.isLoading ? (
           <button type="button" className="vw-btn" onClick={onOpenThreadComposer}>
             <Plus aria-hidden="true" size={16} /> Собрать ветку спора{basketNote}
           </button>
         ) : null}
-        <button
-          type="button"
-          className="vw-sugg"
-          aria-expanded={suggestionsOpen}
-          onClick={() => setSuggestionsOpen((prev) => !prev)}
-        >
-          <b>Предложенные ветки</b>
-          <small>Найдены на компьютере, где запущена Hetaira, на проверку</small>
-        </button>
+        {listQuery.isLoading ? null : (
+          <button
+            type="button"
+            className="vw-sugg"
+            aria-expanded={suggestionsOpen}
+            onClick={() => setSuggestionsOpen((prev) => !prev)}
+          >
+            <b>Предложенные ветки</b>
+            <small>Найдены на компьютере, где запущена Hetaira, на проверку</small>
+          </button>
+        )}
       </div>
 
       <div className="vw-main">
@@ -364,10 +368,8 @@ export function IdeaHistoryView({
               : String(detailQuery.error)}
           </div>
         ) : null}
-        {detailQuery.isLoading && !detail ? (
-          <p className="ov-note" role="status">
-            Загружаем ветку…
-          </p>
+        {(detailQuery.isLoading || listQuery.isLoading) && !detail ? (
+          <SkeletonDetail label="Загружаем ветку…" />
         ) : null}
 
         {noThreads && !suggestionsOpen ? (

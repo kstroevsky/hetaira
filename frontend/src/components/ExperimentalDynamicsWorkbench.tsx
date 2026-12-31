@@ -73,6 +73,7 @@ export function ExperimentalDynamicsWorkbench({ corpusId }: { corpusId: string }
   const estimated = pairs.filter((item) => item.status !== 'unavailable')
   const most = pairs[0]?.complete_transitions ?? 0
   const scale = Math.max(NEEDED, most)
+  const neededAt = (NEEDED / scale) * 100
   const decompositions = information.partial_information ?? []
 
   const silent = affect.messages - affect.messages_with_nonzero_signal
@@ -101,7 +102,7 @@ export function ExperimentalDynamicsWorkbench({ corpusId }: { corpusId: string }
               <MethodTip tip="transferEntropy" />
             </>
           }
-          sub={`Сколько полных переходов между неделями у каждой пары. Нужно не меньше ${NEEDED}.`}
+          sub={`Сколько полных переходов между неделями у каждой пары. Нужно не меньше ${NEEDED}, штриховкой показано, сколько не хватает.`}
           cap={`Показано пар: ${listed.shown.length} из ${pairs.length}. Метод чувствителен к размеру выборки и к тому, как текст разбит на состояния.`}
         >
           <div className="mt-bars">
@@ -113,13 +114,24 @@ export function ExperimentalDynamicsWorkbench({ corpusId }: { corpusId: string }
                     {nameOf(item.source_id)} → {nameOf(item.target_id)}
                   </span>
                   <span className="mt-bar">
+                    <s style={{ width: `${neededAt}%` }} />
                     <i style={{ width: `${((count ?? 0) / scale) * 100}%` }} />
-                    <em style={{ left: `${(NEEDED / scale) * 100}%` }} />
+                    {scale > NEEDED ? <em style={{ left: `${neededAt}%` }} /> : null}
                   </span>
                   <b>{count ?? '—'}</b>
                 </div>
               )
             })}
+            <div aria-hidden="true">
+              <span />
+              <span className="mt-scale">
+                <span>{neededAt > 15 ? 0 : null}</span>
+                <span style={neededAt > 40 ? { right: `${100 - neededAt}%` } : { left: `${neededAt}%` }}>
+                  порог {NEEDED}
+                </span>
+              </span>
+              <span />
+            </div>
           </div>
           <MoreButton list={listed} />
         </MethodFigure>

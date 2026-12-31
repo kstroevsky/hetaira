@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, Fingerprint } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import {
   correctParticipantIdentity,
@@ -30,6 +30,7 @@ import {
   ParticipantScoreSvg,
   PartnerReplyWings,
 } from './ui/ParticipantScoreSvg'
+import { Skel, SkeletonBox, SkeletonDetail } from './ui/Skeleton'
 
 type ParticipantPortraitPanelProps = {
   corpusId: string
@@ -48,6 +49,8 @@ type ParticipantPortraitPanelProps = {
   messages?: MessageItem[]
   hasWorkspaceMessages?: boolean
   onOpenMessage?: (messageId: string) => void
+  /** Goes below the portrait and waits for it, so that it is not pushed down later. */
+  children?: ReactNode
 }
 
 const DIMENSION_LABELS: Record<ParticipantSliceDimension, string> = {
@@ -76,6 +79,7 @@ export function ParticipantPortraitPanel({
   messages,
   hasWorkspaceMessages = false,
   onOpenMessage,
+  children,
 }: ParticipantPortraitPanelProps) {
   const queryClient = useQueryClient()
   const scopeKey = `${corpusId}:${participantId}`
@@ -298,10 +302,9 @@ export function ParticipantPortraitPanel({
               : String(portraitQuery.error)}
           </div>
         ) : portraitQuery.isLoading ? (
-          <p className="ov-note" role="status">
-            Загружаем портрет…
-          </p>
+          <SkeletonDetail label="Загружаем портрет…" title={!participantName} />
         ) : null}
+        {portraitQuery.isLoading ? null : children}
       </section>
     )
   }
@@ -755,9 +758,9 @@ export function ParticipantPortraitPanel({
               : String(compareQuery.error)}
           </div>
         ) : compareQuery.isLoading ? (
-          <p className="ov-note" role="status">
-            Сравниваем…
-          </p>
+          <SkeletonBox label="Сравниваем…">
+            <Skel h={132} r={8} />
+          </SkeletonBox>
         ) : compareQuery.data ? (
           <ParticipantSliceComparison
             compare={compareQuery.data}
@@ -811,6 +814,8 @@ export function ParticipantPortraitPanel({
           onNavigatePlacement('participant', nextParticipantId, lens)
         }
       />
+
+      {children}
     </section>
   )
 }

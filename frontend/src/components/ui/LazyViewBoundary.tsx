@@ -1,9 +1,12 @@
 import { Component, createContext, type ReactNode, Suspense } from 'react'
+import { SkeletonPage } from './Skeleton'
 
 export const LazyRetryContext = createContext(0)
 
 type LazyViewBoundaryProps = {
   resetKey: string
+  /** The section has a list on the left; its placeholder then has one too. */
+  list?: boolean
   children: ReactNode
 }
 
@@ -11,14 +14,6 @@ type LazyViewBoundaryState = {
   error: Error | null
   retryNonce: number
 }
-
-const DEFAULT_FALLBACK = (
-  <div className="overview-with-findings">
-    <p className="ov-note" role="status">
-      Загружаем раздел…
-    </p>
-  </div>
-)
 
 /**
  * ErrorBoundary + Suspense wrapper around lazy-loaded route chunks.
@@ -75,7 +70,7 @@ export class LazyViewBoundary extends Component<LazyViewBoundaryProps, LazyViewB
       <LazyRetryContext.Provider value={this.state.retryNonce}>
         <Suspense
           key={`${this.props.resetKey}:${this.state.retryNonce}`}
-          fallback={DEFAULT_FALLBACK}
+          fallback={<SkeletonPage label="Загружаем раздел…" list={this.props.list} />}
         >
           {this.props.children}
         </Suspense>

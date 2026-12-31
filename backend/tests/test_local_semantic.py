@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from prometheus_observatory.api import router
 from prometheus_observatory.database import get_session
+from prometheus_observatory.local_semantic import distinctive_words
 from prometheus_observatory.models import (
     ContinuingThread,
     Conversation,
@@ -354,3 +355,16 @@ def test_thread_suggestions_preserve_all_member_refs_and_merge_cross_episode_cha
     assert any(k in {"миграция", "очередь", "стенд", "база"} for k in merged["keywords"])
     for stop in ("не", "на", "мы", "по", "за"):
         assert stop not in merged["keywords"]
+
+
+def test_distinctive_words_are_relative_repeated_and_skip_names() -> None:
+    talks = [
+        ["Миграция упала на стенде, миграцию чиним.", "Анна, стенд снова упал. Релиз ждёт."],
+        ["Релиз готов, метрики поиска растут.", "Метрики смотрели: Анна и Анна. Релиз!"],
+        ["Просто привет."],
+    ]
+    words = distinctive_words(talks, skip=frozenset({"анна"}))
+    assert words[0] == ["миграция", "стенд"]  # inflected forms are one word
+    assert words[1] == ["метрика", "релиз"]  # used in both talks, but more often here
+    assert words[2] == []  # nothing is repeated
+    assert distinctive_words([talks[0]]) == [[]]  # nothing to compare with

@@ -404,3 +404,114 @@
 .cs-cols:not(.fills) .sr-ribbon-block {
   display: none;
 }
+
+/* Suggestions under the search field of the header */
+.search-field {
+  position: relative;
+}
+.sp-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: -1px;
+  z-index: 50;
+  box-sizing: border-box;
+  width: max(100% + 2px, 460px);
+  max-height: min(520px, calc(100vh - 100px));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 12px 36px var(--sh);
+}
+.sp-hit {
+  display: grid;
+  gap: 2px;
+  padding: 9px 11px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.sp-hit[aria-selected='true'],
+.sp-all[aria-selected='true'] {
+  background: var(--wash);
+}
+.sp-who {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--ink-3);
+}
+.sp-who b {
+  overflow: hidden;
+  font-weight: 600;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sp-who time {
+  flex: none;
+}
+.sp-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 14.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.sp-text mark {
+  border-radius: 2px;
+  background: var(--hit);
+  color: inherit;
+}
+.sp-all {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 5px;
+  padding: 10px 11px;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 6px 6px;
+  color: var(--accent-2);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.sp-note {
+  margin: 0;
+  padding: 10px 11px;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+.sp-wait {
+  padding: 10px 11px;
+}
+.sp-pop .sk-lines {
+  gap: 7px;
+}
+@media (max-width: 700px) {
+  .topbar {
+    position: relative;
+  }
+  .search-field {
+    position: static;
+  }
+  .sp-pop {
+    top: calc(100% + 4px);
+    left: 16px;
+    right: 16px;
+    width: auto;
+    max-height: 60dvh;
+  }
+  .sp-hit,
+  .sp-all {
+    min-height: 44px;
+  }
+  .sp-all kbd {
+    display: none;
+  }
+}

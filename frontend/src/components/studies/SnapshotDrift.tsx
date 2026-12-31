@@ -5,6 +5,7 @@ import type { GroupPortraitResponse, MessageItem } from '../../api/types'
 import { DotCiForestChart } from '../charts/D3ScientificCharts'
 import { archiveTalks } from '../search/archiveTalks'
 import { countRu, dayRu, intRu, pctFixedRu, ppRu } from '../ui/formatRu'
+import { ScrollArea } from '../ui/ScrollArea'
 
 /** More bars than this cannot be told apart, so the two snapshots are then shown as totals. */
 const MAX_BARS = 400
@@ -31,7 +32,7 @@ function Ribbon({
       .join(` ${gap} `)
   const wide = columns('52px', (length) => Math.max(72, length * 4))
   return (
-    <div className="lg-scroll">
+    <ScrollArea className="lg-scroll" label={label}>
       <div
         className="lg-talks st-ribbon"
         role="img"
@@ -61,7 +62,7 @@ function Ribbon({
           </div>,
         ])}
       </div>
-    </div>
+    </ScrollArea>
   )
 }
 

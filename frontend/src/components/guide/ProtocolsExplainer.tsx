@@ -1,6 +1,7 @@
 import { Tags } from 'lucide-react'
 
 import { ExampleRibbon, Figure, Units } from './parts'
+import { ScrollArea } from '../ui/ScrollArea'
 
 const SETS = [
   ['Ноябрь', 16, 'dev', 'настройка'],
@@ -46,7 +47,7 @@ export function ProtocolsExplainer({ onOpenAnnotations }: { onOpenAnnotations: (
         lead="Размечают 80 реплик из 89. Соседние реплики не могут оказаться одновременно в обучении и в проверке."
         caption="9 реплик в набор не вошли. Число реплик в столбцах показано по архиву, числа внизу — по набору."
       >
-        <div className="gd-scroll">
+        <ScrollArea className="gd-scroll" label="Деление реплик на наборы">
           <div className="gd-sets">
             {SETS.map(([month, size, kind, name]) => (
               <div key={month}>
@@ -57,7 +58,7 @@ export function ProtocolsExplainer({ onOpenAnnotations }: { onOpenAnnotations: (
               </div>
             ))}
           </div>
-        </div>
+        </ScrollArea>
         <div className="gd-three">
           {TOTALS.map(([count, name, text]) => (
             <div key={name}>
@@ -93,7 +94,7 @@ export function ProtocolsExplainer({ onOpenAnnotations }: { onOpenAnnotations: (
         lead="Пять контрольных реплик незаметно возвращаются в очередь. Если решения разошлись, сместился аннотатор или кодбук."
         caption="Сроки задают в форме протокола. Интерфейс никогда не сообщает, что реплика повторная."
       >
-        <div className="gd-scroll">
+        <ScrollArea className="gd-scroll" label="Повторный контроль по времени">
           <svg
             className="gd-svg"
             viewBox="0 0 1040 180"
@@ -153,7 +154,7 @@ export function ProtocolsExplainer({ onOpenAnnotations }: { onOpenAnnotations: (
               )
             })}
           </svg>
-        </div>
+        </ScrollArea>
       </Figure>
 
       <Figure

@@ -25,6 +25,7 @@ import {
 } from './ui/MethodFrame'
 import { numRu } from './ui/methodLabels'
 import { useMore } from './ui/useMore'
+import { ScrollArea } from './ui/ScrollArea'
 
 const LABEL = 'Лаборатория восстановления'
 
@@ -223,7 +224,7 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
           title={`${countRu(templates.data.length, 'испытание', 'испытания', 'испытаний')} для ${countRu(engines.length, 'метода', 'методов', 'методов')}. Пустые клетки — непроверенные условия`}
           cap="Зёрна контрольных прогонов намеренно скрыты, виден только хеш. Повторный контрольный прогон вернёт первый результат."
         >
-          <div className="ov-table-wrap">
+          <ScrollArea className="ov-table-wrap" label="Испытания методов по условиям">
             <table className="lab-matrix">
               <thead>
                 <tr>
@@ -253,7 +254,7 @@ export function RecoveryLabWorkbench({ corpusId }: { corpusId: string }) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollArea>
           <ul className="lab-key">
             {used.map((state) => (
               <li key={state}>

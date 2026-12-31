@@ -282,6 +282,7 @@ engine.dispose()
     // Check 1: Cold boot on Обзор (>200 messages)
     await page.goto(appUrl, { waitUntil: 'networkidle' })
     await page.waitForSelector('text=Портрет сообщества', { timeout: 15_000 })
+    await page.locator('.sk-hero').waitFor({ state: 'detached', timeout: 15_000 })
     assert.ok(apiLog.some((r) => r.url.startsWith('/api/bootstrap') && r.status === 200), 'bootstrap must load')
     assert.ok(apiLog.some((r) => r.url.includes('/group-portrait') && r.status === 200), 'group-portrait must load')
     assert.ok(!apiLog.some((r) => r.url.startsWith('/api/workspace')), 'must NOT call /api/workspace on cold boot')
@@ -309,6 +310,7 @@ engine.dispose()
     const beforeReloadLen = apiLog.length
     await page.reload({ waitUntil: 'networkidle' })
     await page.waitForSelector('text=Портрет сообщества', { timeout: 15_000 })
+    await page.locator('.sk-hero').waitFor({ state: 'detached', timeout: 15_000 })
     await page.getByRole('slider', { name: 'Сдвиг границы периодов по архиву' }).waitFor({
       state: 'visible',
       timeout: 10_000,

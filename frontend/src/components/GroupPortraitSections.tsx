@@ -11,6 +11,7 @@ import type {
 } from '../api/types'
 import { CollapsibleFold, RangeBar } from './ui/EpistemicMarks'
 import { pluralRu } from './ui/pluralRu'
+import { ScrollArea } from './ui/ScrollArea'
 
 type NavigatePlacement = (
   viewType: 'group' | 'participant' | 'pair' | 'idea',
@@ -293,8 +294,8 @@ function ParticipantTable({
         Сплошная часть шкалы известна точно. Штриховка показывает, насколько доля может вырасти
         из-за неизвестных ответов.
       </p>
-      <div className="ov-table-wrap">
-        <table className="ov-table">
+      <ScrollArea className="ov-table-wrap" label="Участники: сообщения и ответы">
+        <table className="ov-table named">
           <thead>
             <tr>
               <th scope="col">Участник</th>
@@ -354,7 +355,7 @@ function ParticipantTable({
             })}
           </tbody>
         </table>
-      </div>
+      </ScrollArea>
       {total > rows.length ? (
         <p>
           Показаны {integer.format(rows.length)} из {integer.format(total)}: у них больше всего

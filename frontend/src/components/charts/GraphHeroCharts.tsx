@@ -10,6 +10,8 @@ import { MarkHint } from '../ui/MarkHint'
 import { QuoteStrip } from '../ui/QuoteStrip'
 import { useRovingMarks } from '../ui/useRovingMarks'
 import { LargeArchiveFlowChart } from './LargeArchiveFlowChart'
+import { Skel, SkeletonBox } from '../ui/Skeleton'
+import { ScrollArea } from '../ui/ScrollArea'
 
 type ExplicitReplyEdge = {
   source_message_id: string
@@ -294,27 +296,24 @@ export function GraphHeroCharts({
           </p>
         </div>
 
-        <div className="vw-seg" role="tablist" aria-label="Вид графика графа диалога">
+        <div className="vw-seg" role="group" aria-label="Вид графика графа диалога">
           <button
             type="button"
-            role="tab"
-            aria-selected={tab === 'score'}
+            aria-pressed={tab === 'score'}
             onClick={() => setTab('score')}
           >
             Партитура
           </button>
           <button
             type="button"
-            role="tab"
-            aria-selected={tab === 'chains'}
+            aria-pressed={tab === 'chains'}
             onClick={() => setTab('chains')}
           >
             Длины цепочек
           </button>
           <button
             type="button"
-            role="tab"
-            aria-selected={tab === 'flow'}
+            aria-pressed={tab === 'flow'}
             onClick={() => setTab('flow')}
           >
             Лента по дням
@@ -324,7 +323,7 @@ export function GraphHeroCharts({
 
       {tab === 'score' && scoreModel ? (
         <>
-          <div className="hx-svg-scroll" tabIndex={0} role="group" aria-label="Партитура явных ответов">
+          <ScrollArea className="hx-svg-scroll" label="Партитура явных ответов">
             <svg
               viewBox={`0 0 ${scoreModel.W} ${scoreModel.H}`}
               className="hx-score-svg"
@@ -419,7 +418,7 @@ export function GraphHeroCharts({
                 )
               })}
             </svg>
-          </div>
+          </ScrollArea>
 
           <QuoteStrip
             floating
@@ -514,7 +513,13 @@ function GraphReplyActivity({
   query: UseQueryResult<GroupPortraitResponse | null>
   onOpenMessage?: (messageId: string) => void
 }) {
-  if (query.isPending) return <p role="status">Считаем ответы по дням…</p>
+  if (query.isPending) {
+    return (
+      <SkeletonBox label="Считаем ответы по дням…">
+        <Skel h={200} r={8} />
+      </SkeletonBox>
+    )
+  }
   if (query.isError) {
     return (
       <div className="mt-error" role="alert">

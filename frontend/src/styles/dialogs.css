@@ -131,44 +131,6 @@
   cursor: not-allowed;
 }
 
-/* Tabs */
-.dl-tabs {
-  display: flex;
-  gap: 4px;
-  /* A scrolling row has no height of its own in a grid that is itself too tall. */
-  min-height: 43px;
-  overflow: auto hidden;
-  border-bottom: 1px solid var(--line);
-  scrollbar-width: none;
-}
-.dl-tabs button {
-  flex: none;
-  min-height: 42px;
-  padding: 8px 12px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: none;
-  color: var(--ink-2);
-  font: inherit;
-  font-size: 15px;
-  cursor: pointer;
-}
-.dl-tabs button[aria-selected='true'] {
-  border-bottom-color: var(--accent);
-  color: var(--ink);
-  font-weight: 600;
-}
-.dl-tabs button:hover:not(:disabled) {
-  color: var(--ink);
-}
-.dl-tabs button:disabled:not([aria-selected='true']) {
-  color: var(--ink-3);
-  cursor: not-allowed;
-}
-.dl-tabs button:focus-visible {
-  outline-offset: -2px;
-}
-
 /* Fields */
 .dl-fields {
   display: grid;

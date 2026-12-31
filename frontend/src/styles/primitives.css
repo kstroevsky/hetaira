@@ -1,5 +1,120 @@
 /* Hetaira Observatory — Core UI Primitives & Epistemic Grammar */
 
+/* Native controls: our arrow and calendar icon, the browser's own list and calendar.
+ * `:root` and both `:not()` outrank page rules that reset the background or the padding. */
+:root select:not([multiple]):not([size]) {
+  appearance: none;
+  padding-right: 32px;
+  background-image: var(--ctl-arrow);
+  background-position: right 11px center;
+  background-size: 12px 7px;
+  background-repeat: no-repeat;
+  text-overflow: ellipsis;
+}
+
+input:is([type='date'], [type='datetime-local'])::-webkit-calendar-picker-indicator {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  background: var(--ink-3);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 2v4M16 2v4M3 10h18'/%3E%3Crect width='18' height='18' x='3' y='4' rx='2'/%3E%3C/svg%3E")
+    center / 16px no-repeat;
+  cursor: pointer;
+}
+
+input:is([type='date'], [type='datetime-local'])::-webkit-calendar-picker-indicator:hover {
+  background: var(--ink);
+}
+
+/* Chrome draws the arrow of a field with suggestions through the same part */
+input[list]::-webkit-calendar-picker-indicator {
+  display: block !important; /* Chrome hides it until hover */
+  width: 12px;
+  height: 7px;
+  padding: 0;
+  background: var(--ctl-arrow) center / 12px 7px no-repeat;
+  opacity: 1;
+  cursor: pointer;
+}
+
+/* The opened list in our own style. The browser still runs it: keyboard, typing to find, focus.
+ * Only with a mouse: phones keep their large system picker. Older browsers keep their own list. */
+@supports (appearance: base-select) {
+  @media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+    :root select:not([multiple]):not([size]) {
+      appearance: base-select;
+      align-items: center;
+    }
+    select::picker-icon {
+      display: none;
+    }
+    select::picker(select) {
+      appearance: base-select;
+      box-sizing: border-box;
+      min-width: max(anchor-size(self-inline), 160px);
+      max-width: min(560px, calc(100vw - 32px));
+      max-height: min(420px, 60vh);
+      margin-block: 4px;
+      padding: 5px;
+      border: 1px solid var(--line-2);
+      border-radius: 9px;
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: 0 12px 32px var(--sh);
+      scrollbar-width: thin;
+    }
+    select option {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      min-height: 34px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      font: 400 14.5px/1.35 var(--sans);
+      white-space: normal;
+      overflow-wrap: anywhere;
+      cursor: pointer;
+    }
+    select option:is(:hover, :focus-visible) {
+      outline: none;
+      background: var(--sunk);
+    }
+    select option:focus-visible {
+      box-shadow: inset 0 0 0 2px var(--accent);
+    }
+    select option:checked {
+      background: var(--wash);
+      color: var(--accent-2);
+      font-weight: 600;
+    }
+    select option:disabled {
+      color: var(--ink-3);
+      cursor: default;
+    }
+    select option::checkmark {
+      order: 1;
+      width: 14px;
+      height: 14px;
+      content: '';
+      background: currentColor;
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7.5'/%3E%3C/svg%3E")
+        center / 14px no-repeat;
+    }
+  }
+}
+
+/* System high-contrast colours: only the browser's own arrow and icon follow them */
+@media (forced-colors: active) {
+  :root select:not([multiple]):not([size]) {
+    appearance: auto;
+    background-image: none;
+  }
+  input:is([type='date'], [type='datetime-local'])::-webkit-calendar-picker-indicator {
+    background: ButtonText;
+  }
+}
+
 /* Figures & editorial cards */
 .hx-fig {
   background: var(--surface);
@@ -208,4 +323,86 @@
   .hx-fsec > summary { grid-template-columns: 16px minmax(0, 1fr); }
   .hx-fsec > summary .hx-fsec-takeaway { grid-column: 2; }
   .hx-fsec > .hx-fsec-body { padding-left: 12px; }
+}
+
+/* A wide table or chart: the edge fades while there is more on that side (ScrollArea) */
+.hx-scroll {
+  position: relative; /* keeps hidden labels inside the scroller */
+  min-width: 0;
+  overflow-x: auto;
+}
+.hx-scroll[data-overflow='start']:not(:focus-visible) {
+  mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent);
+}
+.hx-scroll[data-overflow='middle']:not(:focus-visible) {
+  mask-image: linear-gradient(to right, transparent, #000 44px calc(100% - 44px), transparent);
+}
+.hx-scroll[data-overflow='end']:not(:focus-visible) {
+  mask-image: linear-gradient(to left, #000 calc(100% - 44px), transparent);
+}
+.hx-scroll:focus-visible {
+  outline-offset: -2px;
+}
+/* Rows of numbers keep their name in sight while the columns scroll */
+.hx-scroll[data-overflow] .named :is(th:first-child, td:first-child, .hx-hmat-row-lbl) {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 96px;
+  max-width: 150px;
+  background: var(--paper);
+}
+.hx-fig .hx-scroll[data-overflow] .named :is(th:first-child, td:first-child, .hx-hmat-row-lbl) {
+  background: var(--surface);
+}
+.hx-scroll[data-overflow] .hx-hmat-row-lbl {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  box-shadow: 0 0 0 2px var(--surface); /* the gaps of the grid */
+}
+.hx-scroll[data-overflow='middle']:has(.named):not(:focus-visible) {
+  mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent);
+}
+.hx-scroll[data-overflow='end']:has(.named) {
+  mask-image: none;
+}
+
+/* Tabs */
+.hx-tabs {
+  display: flex;
+  gap: 4px;
+  /* A scrolling row has no height of its own in a grid that is itself too tall. */
+  min-height: 43px;
+  overflow: auto hidden;
+  border-bottom: 1px solid var(--line);
+  scrollbar-width: none;
+}
+.hx-tabs button {
+  flex: none;
+  min-height: 42px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 15px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.hx-tabs button[aria-selected='true'] {
+  border-bottom-color: var(--accent);
+  color: var(--ink);
+  font-weight: 600;
+}
+.hx-tabs button:hover:not(:disabled) {
+  color: var(--ink);
+}
+.hx-tabs button:disabled:not([aria-selected='true']) {
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+.hx-tabs button:focus-visible {
+  outline-offset: -2px;
 }

@@ -25,6 +25,7 @@ import { UnresolvedSendersReviewer } from './UnresolvedSendersReviewer'
 import { monthSpanRu, pctFixedRu, ppRu } from './ui/formatRu'
 import { ALL_LENSES, LENS_LABELS } from './ui/lenses'
 import { LensRow } from './ui/ReadingKit'
+import { PortraitSkeleton, SkeletonSplitControls } from './ui/Skeleton'
 
 type GroupPortraitPanelProps = {
   corpusId: string
@@ -173,6 +174,8 @@ export function GroupPortraitPanel({
   })
 
   const data = portraitQuery.data
+  // Until the pack has arrived or failed, its controls keep their place in the header.
+  const [settledPackKey, setSettledPackKey] = useState('')
   const factsPack = useSnapshotFactsPack(
     corpusId,
     data?.snapshot_id ?? '',
@@ -182,6 +185,7 @@ export function GroupPortraitPanel({
         workerFailedScope !== currentScopeKey,
     ),
     portraitQuery.dataUpdatedAt,
+    setSettledPackKey,
   )
 
   useEffect(() => {
@@ -241,11 +245,7 @@ export function GroupPortraitPanel({
   ])
 
   if (!data && portraitQuery.isPending) {
-    return (
-      <section className="portrait-panel" aria-label="Живой портрет группы">
-        <p className="ov-note" role="status">Загружаем портрет группы…</p>
-      </section>
-    )
+    return <PortraitSkeleton />
   }
 
   const activeLocal =
@@ -306,6 +306,15 @@ export function GroupPortraitPanel({
     Number.isFinite(minDayMs) && Number.isFinite(maxDayMs)
       ? Math.max(0, Math.round((maxDayMs - minDayMs) / 86_400_000))
       : 0
+  const packPending = Boolean(
+    ready &&
+      !factsPack &&
+      censorHours === 24 &&
+      spanDays > 1 &&
+      (coverage?.total_messages ?? 0) >= 4 &&
+      workerFailedScope !== currentScopeKey &&
+      settledPackKey !== `${corpusId}:${data?.snapshot_id}`,
+  )
   const activeDayStr = splitDate || autoDate
   const activeDayOffset =
     spanDays > 0 && activeDayStr
@@ -384,7 +393,7 @@ export function GroupPortraitPanel({
             />
           ) : null}
           {factsPack || censorHours !== 24 ? (
-            <label>
+            <label className="ov-window">
               Окно отклика
               <select
                 aria-label="Окно ожидания ответа (часов)"
@@ -404,6 +413,7 @@ export function GroupPortraitPanel({
               </select>
             </label>
           ) : null}
+          {packPending ? <SkeletonSplitControls /> : null}
           {splitDate || censorHours !== 24 ? (
             <button
               type="button"

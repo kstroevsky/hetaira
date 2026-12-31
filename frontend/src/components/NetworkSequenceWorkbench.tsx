@@ -32,6 +32,7 @@ import {
   signedRu,
 } from './ui/methodLabels'
 import { useMore } from './ui/useMore'
+import { ScrollArea } from './ui/ScrollArea'
 
 const LABEL = 'Сети и последовательности'
 /** The backend returns only this many most frequent transitions. */
@@ -322,30 +323,32 @@ export function NetworkSequenceWorkbench({ corpusId }: { corpusId: string }) {
               )
               .join(' ')} ${calibrated ? '' : 'Порог преемственности не откалиброван: такая смена может быть случайной.'}`}
           >
-            <div className="mt-months">
-              {months.map((month) => {
-                const item = groupsByMonth.get(month)
-                const count = item?.status === 'unavailable' ? undefined : item?.communities?.length
-                return (
-                  <div key={month} title={`${monthRu(month)}: ${count === undefined ? 'нет данных' : countRu(count, 'группа', 'группы', 'групп')}`}>
-                    <div aria-hidden="true">
-                      {count === undefined ? (
-                        <i className="none" />
-                      ) : (
-                        Array.from({ length: Math.min(count, GROUPS_DRAWN) }, (_, i) => <i key={i} />)
-                      )}
-                    </div>
-                    <span>
-                      <span className="sr-only">
-                        {count === undefined ? 'нет данных' : `групп: ${count}`},{' '}
+            <ScrollArea label="Группы по месяцам">
+              <div className="mt-months">
+                {months.map((month) => {
+                  const item = groupsByMonth.get(month)
+                  const count = item?.status === 'unavailable' ? undefined : item?.communities?.length
+                  return (
+                    <div key={month} title={`${monthRu(month)}: ${count === undefined ? 'нет данных' : countRu(count, 'группа', 'группы', 'групп')}`}>
+                      <div aria-hidden="true">
+                        {count === undefined ? (
+                          <i className="none" />
+                        ) : (
+                          Array.from({ length: Math.min(count, GROUPS_DRAWN) }, (_, i) => <i key={i} />)
+                        )}
+                      </div>
+                      <span>
+                        <span className="sr-only">
+                          {count === undefined ? 'нет данных' : `групп: ${count}`},{' '}
+                        </span>
+                        {monthShortRu(month)}
+                        {count !== undefined && count > GROUPS_DRAWN ? ` (${count})` : ''}
                       </span>
-                      {monthShortRu(month)}
-                      {count !== undefined && count > GROUPS_DRAWN ? ` (${count})` : ''}
-                    </span>
-                  </div>
-                )
-              })}
-            </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </ScrollArea>
           </MethodFigure>
         ) : null}
       </div>

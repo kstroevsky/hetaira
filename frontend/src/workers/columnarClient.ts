@@ -208,6 +208,8 @@ export function useSnapshotFactsPack(
   snapshotId: string,
   enabled: boolean,
   refreshVersion = 0,
+  /** Called with `corpus:snapshot` once loading has ended, with or without a pack. */
+  onSettled?: (key: string) => void,
 ): LoadedFactsPackInfo | null {
   const [packInfo, setPackInfo] = useState<LoadedFactsPackInfo | null>(null)
   const expectedKey = corpusId && snapshotId ? `${corpusId}:${snapshotId}` : ''
@@ -216,12 +218,14 @@ export function useSnapshotFactsPack(
     if (!enabled || !corpusId || !snapshotId) return
     let cancelled = false
     void loadSnapshotFactsPack(corpusId, snapshotId).then((info) => {
-      if (!cancelled) setPackInfo(info)
+      if (cancelled) return
+      setPackInfo(info)
+      onSettled?.(`${corpusId}:${snapshotId}`)
     })
     return () => {
       cancelled = true
     }
-  }, [corpusId, snapshotId, enabled, refreshVersion])
+  }, [corpusId, snapshotId, enabled, refreshVersion, onSettled])
 
   return packInfo && packInfo.packKey === expectedKey ? packInfo : null
 }

@@ -30,7 +30,7 @@ import { GraphHeroCharts } from './charts/GraphHeroCharts'
 import { MethodTip } from './MethodTip'
 import { decisionRu, valueRu } from './ui/annotationLabels'
 import { SourceQuote } from './ui/DomainKit'
-import { EpistemicMark } from './ui/EpistemicMarks'
+import { EpistemicMark, MarkLegend } from './ui/EpistemicMarks'
 import { countRu, intRu, pctRu, shareRu } from './ui/formatRu'
 import {
   Fold,
@@ -88,39 +88,89 @@ function ReplyText({
   )
 }
 
-function ModesFigure({ children }: { children: ReactNode }) {
-  const known = <EpistemicMark kind="solid" showLabel label="Есть" />
-  const guess = <EpistemicMark kind="dashed" showLabel label="Есть, на проверку" />
+const KNOWN = <EpistemicMark kind="solid" showLabel label="Есть" />
+const GUESS = <EpistemicMark kind="dashed" showLabel label="Есть, на проверку" />
+const NOT_DONE = <EpistemicMark kind="hollow" showLabel label="Не ищет" />
+
+function Compared({ count, text }: { count: number; text: string }) {
   return (
-    <MethodFigure
-      title="Полный граф добавляет догадки, потоковый проход снимает предел размера"
-      sub="Оба способа считают на компьютере, где запущена Hetaira."
-    >
-      <MethodTable
-        head={['Что сравниваем', 'Полный граф', 'Потоковый проход']}
-        minWidth={600}
-        rows={[
-          { key: 'explicit', cells: ['Явные ответы из источника', known, known] },
-          { key: 'discourse', cells: ['Согласие, возражение, уточнение', guess, guess] },
-          {
-            key: 'guesses',
-            cells: [
-              'Догадки о неотмеченных ответах',
-              guess,
-              <EpistemicMark key="none" kind="hollow" showLabel label="Не ищет" />,
-            ],
-          },
-          {
-            key: 'pairs',
-            cells: ['Сравнений на одну реплику', 'До 40 предыдущих реплик', 'Одно: только адресат'],
-          },
-          {
-            key: 'size',
-            cells: ['Размер архива', 'До 10 000 сообщений', '100 000 и больше, пачками по 2 000'],
-          },
+    <span className="gr-fact">
+      <span className="gr-dots" aria-hidden="true">
+        {Array.from({ length: count }, (_, index) => (
+          <i key={index} />
+        ))}
+      </span>
+      {text}
+    </span>
+  )
+}
+
+function Capacity({ share, text }: { share: number; text: string }) {
+  return (
+    <span className="gr-fact">
+      <span className="gr-cap" aria-hidden="true">
+        <i className={share === 100 ? 'open' : ''} style={{ width: `${share}%` }} />
+      </span>
+      {text}
+    </span>
+  )
+}
+
+const MODE_ROWS: Array<[name: string, note: string, full: ReactNode, streaming: ReactNode]> = [
+  ['Явные ответы', 'Кто кому ответил по данным источника', KNOWN, KNOWN],
+  ['Согласие, возражение, уточнение', 'Открывают раздел «Отношения»', GUESS, GUESS],
+  ['Догадки о неотмеченных ответах', 'На что ещё могла отвечать реплика', GUESS, NOT_DONE],
+  [
+    'Сравнений на одну реплику',
+    'От этого зависит скорость',
+    <Compared key="full" count={40} text="До 40 предыдущих реплик" />,
+    <Compared key="stream" count={1} text="Одно: только адресат ответа" />,
+  ],
+  [
+    'Размер архива',
+    'Полоса — число сообщений',
+    <Capacity key="full" share={10} text="До 10 000" />,
+    <Capacity key="stream" share={100} text="100 000 и больше, пачками по 2 000" />,
+  ],
+]
+
+function ModesFigure({ children }: { children: ReactNode }) {
+  return (
+    <MethodFigure title="Полный граф добавляет догадки, потоковый проход снимает предел размера">
+      <div className="gr-duel" role="table" aria-label="Сравнение двух способов расчёта">
+        <div role="row">
+          <div role="columnheader">
+            <span className="sr-only">Что сравниваем</span>
+          </div>
+          <div role="columnheader">
+            <b>Полный граф</b>
+            <span>Найти и неотмеченные ответы</span>
+          </div>
+          <div role="columnheader">
+            <b>Потоковый проход</b>
+            <span>Узнать, кто согласен, а кто возражает</span>
+          </div>
+        </div>
+        {MODE_ROWS.map(([name, note, full, streaming]) => (
+          <div key={name} role="row">
+            <div role="rowheader">
+              <b>{name}</b>
+              <span>{note}</span>
+            </div>
+            <div role="cell">{full}</div>
+            <div role="cell">{streaming}</div>
+          </div>
+        ))}
+      </div>
+      <MarkLegend
+        items={[
+          { kind: 'solid', label: 'Взято из источника' },
+          { kind: 'dashed', label: 'Не подтверждено, ждёт проверки' },
+          { kind: 'hollow', label: 'Не считается' },
         ]}
       />
-      <div className="vw-acts">{children}</div>
+      <p className="ov-note">Оба способа считают на компьютере, где запущена Hetaira.</p>
+      {children ? <div className="vw-acts">{children}</div> : null}
     </MethodFigure>
   )
 }

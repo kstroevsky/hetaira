@@ -1,6 +1,8 @@
 import { ArrowRight } from 'lucide-react'
 import type { CSSProperties, ReactNode } from 'react'
 
+import { ScrollArea } from '../ui/ScrollArea'
+
 /** A framed picture: the heading is the finding, the caption says what to keep in mind. */
 export function Figure({
   title,
@@ -108,7 +110,7 @@ export function ExampleRibbon({
   const columns = (gap: string, min: number) =>
     TALKS.map(({ size }) => `minmax(${min}px, ${size}fr)`).join(` ${gap} `)
   return (
-    <div className="lg-scroll">
+    <ScrollArea className="lg-scroll" label={label}>
       <div
         className="lg-talks st-ribbon"
         role="img"
@@ -142,6 +144,6 @@ export function ExampleRibbon({
           ]
         })}
       </div>
-    </div>
+    </ScrollArea>
   )
 }

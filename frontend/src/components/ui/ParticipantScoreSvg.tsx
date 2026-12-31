@@ -9,6 +9,7 @@ import { MarkHint } from './MarkHint'
 import { QuoteStrip } from './QuoteStrip'
 import { pctRangeRu, pctRu } from './formatRu'
 import { useRovingMarks } from './useRovingMarks'
+import { ScrollArea } from './ScrollArea'
 
 type PartnerEntry = {
   participant_id: string
@@ -387,7 +388,7 @@ export function ParticipantScoreSvg({
         </p>
       </header>
 
-      <div className="hx-svg-scroll" tabIndex={0} role="group" aria-label="Прокручиваемая партитура">
+      <ScrollArea className="hx-svg-scroll" label="Партитура ответов">
         <svg
           viewBox={`0 0 ${model.W} ${model.H}`}
           className="hx-score-svg"
@@ -520,7 +521,7 @@ export function ParticipantScoreSvg({
             )
           })}
         </svg>
-      </div>
+      </ScrollArea>
 
       <QuoteStrip
         floating

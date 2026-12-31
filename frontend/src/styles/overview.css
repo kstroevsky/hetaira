@@ -57,14 +57,31 @@
 .ov-split label {
   font-weight: 500;
 }
-.ov-split input {
+.ov-split :is(input, select) {
   width: 100%;
-  min-height: 38px;
+  min-height: 40px;
   padding: 0 11px;
   border: 1px solid var(--ctl);
   border-radius: 6px;
   font: inherit;
   font-size: 15px;
+}
+.ov-split input[type='range'] {
+  min-height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  accent-color: var(--accent);
+}
+.ov-window {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  white-space: nowrap;
+}
+.sk-split {
+  width: 100%;
 }
 
 .hx-fig > .ov-hero-head {
@@ -423,9 +440,6 @@
   overflow-wrap: anywhere;
 }
 
-.ov-table-wrap {
-  overflow-x: auto;
-}
 .ov-table {
   width: 100%;
   border-collapse: collapse;
@@ -859,7 +873,7 @@
     grid-template-columns: minmax(0, 1fr);
     justify-items: start;
   }
-  .ov-split input {
+  .ov-split :is(input:not([type='range']), select) {
     min-height: 44px;
     font-size: 16px;
   }

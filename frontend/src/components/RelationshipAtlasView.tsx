@@ -31,6 +31,7 @@ import {
   PairIsotypeSummary,
 } from './ui/PairsVisuals'
 import { WindowedList } from './ui/WindowedList'
+import { Skel, SkeletonBox, SkeletonDetail, SkeletonPicks } from './ui/Skeleton'
 
 const FIRST_PAIRS = 9
 const FIRST_THIRD_PARTY = 4
@@ -261,7 +262,7 @@ export function RelationshipAtlasView({
     <main className="vw-page" aria-label="Атлас отношений и парных взаимодействий">
       <div className="vw-list">
         <h2>
-          Пары <small>{pairs.length} с ответами</small>
+          Пары {listQuery.isSuccess ? <small>{pairs.length} с ответами</small> : null}
         </h2>
         {listQuery.isError ? (
           <div className="search-banner error" role="alert">
@@ -269,7 +270,13 @@ export function RelationshipAtlasView({
             {listQuery.error instanceof Error ? listQuery.error.message : String(listQuery.error)}
           </div>
         ) : listQuery.isLoading ? (
-          <p className="ov-note">Загружаем…</p>
+          <>
+            <SkeletonBox label="Загружаем пары…">
+              <Skel h={40} r={6} />
+              <Skel h={214} r={6} />
+            </SkeletonBox>
+            <SkeletonPicks />
+          </>
         ) : null}
 
         {pairs.length > 3 ? (
@@ -397,10 +404,8 @@ export function RelationshipAtlasView({
             ) : null}
           </div>
         ) : null}
-        {detailQuery.isLoading && !atlas ? (
-          <p className="ov-note" role="status">
-            Загружаем пару…
-          </p>
+        {(detailQuery.isLoading || listQuery.isLoading) && !atlas ? (
+          <SkeletonDetail label="Загружаем пару…" />
         ) : null}
         {listQuery.isSuccess && !effectivePairKey ? (
           <div className="vw-none">

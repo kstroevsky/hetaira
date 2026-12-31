@@ -20,6 +20,7 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    setupFiles: './src/test/setup.ts',
   },
   server: {
     port: 5173,

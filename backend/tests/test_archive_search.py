@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from prometheus_observatory import archive_search
@@ -30,6 +30,7 @@ from prometheus_observatory.models import (
     Message,
     MessageRevision,
     Participant,
+    RetrievalTrace,
     SnapshotMessageRevision,
 )
 from prometheus_observatory.object_store import ContentAddressedStore
@@ -1039,3 +1040,36 @@ def test_empty_corpus_still_validates_dates_and_utc_overflow_returns_422(
         },
     )
     assert overflow.status_code == 422
+
+
+def test_preview_finds_partial_words_and_stores_nothing(
+    db_session: Session, tmp_path: Path
+) -> None:
+    corpus, other, _store, _rows, snapshot_id, lookup = _build_204_corpus(db_session, tmp_path)
+    client = _make_client(db_session)
+    url = f"/api/corpora/{corpus.id}/archive-search"
+    payload = {"query": "редк", "limit": 5, "snapshot_id": snapshot_id, "preview": True}
+
+    body = client.post(url, json=payload).json()
+    assert [(hit["message_id"], hit["revision_id"]) for hit in body["hits"]] == [lookup[204]]
+    assert body["trace_id"] is None
+
+    many = client.post(url, json={**payload, "query": "обсуж"}).json()
+    assert len(many["hits"]) == 5
+    assert many["has_more"] is True
+    assert many["next_cursor"] is None
+    # 203 messages match; the preview stops early and says so.
+    assert many["status"] == "partial"
+    assert many["candidate_set_complete"] is False
+    assert many["candidate_count"] <= 2 * archive_search.PREVIEW_CANDIDATE_CAP
+    assert db_session.scalar(select(func.count()).select_from(RetrievalTrace)) == 0
+
+    # The same results come first in the full search, which does store its trace.
+    full = client.post(url, json={**payload, "query": "обсуж", "preview": False}).json()
+    assert [h["message_id"] for h in full["hits"]] == [h["message_id"] for h in many["hits"]]
+    assert db_session.scalar(select(func.count()).select_from(RetrievalTrace)) == 1
+
+    paged = client.post(url, json={**payload, "cursor": full["next_cursor"]})
+    assert paged.status_code == 422
+    foreign = client.post(f"/api/corpora/{other.id}/archive-search", json=payload)
+    assert foreign.status_code == 422

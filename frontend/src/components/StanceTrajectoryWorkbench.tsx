@@ -24,6 +24,7 @@ import {
 } from './ui/MethodFrame'
 import { calendarMonths, monthRu, monthShortRu, numRu } from './ui/methodLabels'
 import { useMore } from './ui/useMore'
+import { ScrollArea } from './ui/ScrollArea'
 
 const LABEL = 'Позиции'
 
@@ -185,12 +186,12 @@ export function StanceTrajectoryWorkbench({
             <MethodTip tip="stanceTrajectories" />
           </>
         }
-        sub="Каждый знак — реплика с выраженным отношением. Штриховка — месяц, где человек отношения не высказал."
+        sub="Каждый знак — реплика с выраженным отношением. Чёрточка — месяц, где человек отношения не высказал."
         cap="Каждая реплика относится к своему утверждению, поэтому знаки в одной строке нельзя читать как смену мнения. Последнее «за» не переносится вперёд."
       >
         {stances.length ? (
           <>
-            <div className="ov-table-wrap">
+            <ScrollArea className="ov-table-wrap" label="Позиции участников по месяцам">
               <table className="st-grid" style={{ minWidth: months.length > 9 ? 170 + months.length * 60 : undefined }}>
                 <thead>
                   <tr>
@@ -246,7 +247,7 @@ export function StanceTrajectoryWorkbench({
                   ))}
                 </tbody>
               </table>
-            </div>
+            </ScrollArea>
             <ul className="lab-key">
               {signs.map((sign) => (
                 <li key={sign.name}>
@@ -254,7 +255,7 @@ export function StanceTrajectoryWorkbench({
                 </li>
               ))}
               <li>
-                <span className="lab-cell unknown" aria-hidden="true" /> Не высказывался
+                <span className="st-cell none" aria-hidden="true" /> Не высказывался
               </li>
             </ul>
             <p className="ov-note">Нажмите на знак, чтобы открыть реплику.</p>

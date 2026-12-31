@@ -11,6 +11,7 @@ import { MethodTip } from './MethodTip'
 import { DEFAULT_COLLECTION_PAGE_SIZE, usePagedItems } from './pagedCollection'
 import { countRu } from './ui/formatRu'
 import { Fold, MethodFigure, MethodLoading, MethodPage, MethodTable } from './ui/MethodFrame'
+import { Tabs } from './ui/Tabs'
 
 const LABEL = 'Возможности и зрелость'
 
@@ -223,27 +224,19 @@ export function CapabilitiesWorkbench({
       ) : null}
 
       <section className="ov-sec" aria-label="Записи реестра">
-        <div className="vw-seg" role="group" aria-label="Какие записи показать">
-          {(
-            [
-              ['active', 'Текущие'],
-              ['deferred', 'Отложенные'],
-              ['historical', 'Исторические'],
-            ] as const
-          ).map(([key, name]) => (
-            <button
-              key={key}
-              type="button"
-              aria-pressed={view === key}
-              onClick={() => {
-                reset(setView)(key)
-                setParent('')
-              }}
-            >
-              {name} ({lists[key].length})
-            </button>
-          ))}
-        </div>
+        <Tabs
+          label="Какие записи показать"
+          value={view}
+          tabs={[
+            { id: 'active', label: `Текущие (${lists.active.length})` },
+            { id: 'deferred', label: `Отложенные (${lists.deferred.length})` },
+            { id: 'historical', label: `Исторические (${lists.historical.length})` },
+          ]}
+          onChange={(key) => {
+            reset(setView)(key)
+            setParent('')
+          }}
+        />
         {view === 'deferred' ? (
           <p>Эти методы сознательно не включены. У каждого есть условие, которое откроет работу.</p>
         ) : null}

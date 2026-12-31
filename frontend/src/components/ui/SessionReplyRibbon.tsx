@@ -1,14 +1,18 @@
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import type { MessageItem, ReplyActivity, ReplyActivityState } from '../../api/types'
 import { LargeArchiveFlowChart } from '../charts/LargeArchiveFlowChart'
+import { QuoteStrip } from './QuoteStrip'
+import { ScrollArea } from './ScrollArea'
 
 export type RibbonSession = {
   id: number
   label: string
   gapDaysBefore: number | null
+  words: string[]
   messages: Array<{
     msg: MessageItem
+    early: boolean
     status: 'replied-early' | 'replied-late' | 'unanswered' | 'unknown'
     stateLabel: string
     tooltip: string
@@ -52,10 +56,11 @@ const STATE_LABEL: Record<ReplyActivityState, string> = {
 /** Null when the loaded messages do not cover every message of the snapshot. */
 function buildRibbonSessions(
   messages: MessageItem[],
-  outcomes: ReplyActivity['message_outcomes'],
+  { message_outcomes: outcomes, talk_words: talkWords }: ReplyActivity,
   splitAtIso: string | null | undefined,
 ): RibbonSession[] | null {
   if (!outcomes) return null
+  const wordsByFirst = new Map(talkWords?.map((talk) => [talk.first_message_id, talk.words]))
   const byId = new Map(messages.map((msg) => [msg.id, msg]))
   const splitTs = splitAtIso ? new Date(splitAtIso).getTime() : null
   const sessions: RibbonSession[] = []
@@ -70,13 +75,15 @@ function buildRibbonSessions(
         label: formatDayRu(msg.sent_at),
         gapDaysBefore:
           prevTs === null ? null : Math.max(1, Math.round((ts - prevTs) / 86_400_000)),
+        words: wordsByFirst.get(id) ?? [],
         messages: [],
       })
     }
     prevTs = ts
+    const early = splitTs !== null && ts < splitTs
     const status =
       state === 'answered'
-        ? splitTs !== null && ts < splitTs
+        ? early
           ? 'replied-early'
           : 'replied-late'
         : state === 'unanswered'
@@ -84,6 +91,7 @@ function buildRibbonSessions(
           : 'unknown'
     sessions[sessions.length - 1].messages.push({
       msg,
+      early,
       status,
       stateLabel: STATE_LABEL[state],
       tooltip: `#${msg.external_id} · ${msg.sender_name} (${formatDayRu(msg.sent_at)}): ${STATE_LABEL[state]}`,
@@ -93,6 +101,33 @@ function buildRibbonSessions(
 }
 
 type RibbonItem = RibbonSession['messages'][number]
+
+/** Narrower than this, the numbers under a bracket no longer fit on their lines. */
+const MIN_BRACKET_PX = 190
+
+/**
+ * Puts the ends of the two brackets under the marks of their periods. Without a usable place for
+ * both, the numbers stay two equal columns.
+ */
+function alignBrackets(rib: HTMLElement, brackets: HTMLElement, earlyCount: number) {
+  const marks = rib.querySelectorAll('.hx-tick')
+  const last = marks.length - 1
+  let columns = ''
+  let gap = ''
+  if (earlyCount > 0 && earlyCount <= last) {
+    const left = rib.getBoundingClientRect().left
+    const earlyEnd = marks[earlyCount - 1].getBoundingClientRect().right - left
+    const lateStart = marks[earlyCount].getBoundingClientRect().left - left
+    const lateWidth = marks[last].getBoundingClientRect().right - left - lateStart
+    if (earlyEnd >= MIN_BRACKET_PX && lateWidth >= MIN_BRACKET_PX && lateStart > earlyEnd) {
+      columns = `${earlyEnd}px ${lateWidth}px`
+      gap = `${lateStart - earlyEnd}px`
+    }
+  }
+  brackets.classList.toggle('aligned', columns !== '')
+  brackets.style.gridTemplateColumns = columns
+  brackets.style.columnGap = gap
+}
 
 type SessionReplyRibbonProps = {
   activity: ReplyActivity
@@ -113,19 +148,37 @@ export function SessionReplyRibbon({
   onOpenMessage,
 }: SessionReplyRibbonProps) {
   const sessions = useMemo(
-    () => buildRibbonSessions(messages ?? [], activity.message_outcomes, splitAtIso),
-    [messages, activity.message_outcomes, splitAtIso],
+    () => buildRibbonSessions(messages ?? [], activity, splitAtIso),
+    [messages, activity, splitAtIso],
   )
   const [hovered, setHovered] = useState<RibbonItem | null>(null)
   const [viewMode, setViewMode] = useState<'auto' | 'messages' | 'days'>('auto')
-
-  if (activity.days.length === 0) return null
+  const ribRef = useRef<HTMLDivElement>(null)
+  const bracketsRef = useRef<HTMLDivElement>(null)
 
   const messageCount = activity.message_outcomes?.length ?? 0
   const byDay =
     sessions === null ||
     viewMode === 'days' ||
     (viewMode === 'auto' && (messageCount > 180 || sessions.length > 12))
+
+  const earlyCount = (sessions ?? []).reduce(
+    (total, ses) => total + ses.messages.filter((item) => item.early).length,
+    0,
+  )
+  useLayoutEffect(() => {
+    const rib = ribRef.current
+    const brackets = bracketsRef.current
+    if (byDay || !rib || !brackets) return
+    const align = () => alignBrackets(rib, brackets, earlyCount)
+    align()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(align)
+    observer.observe(rib)
+    return () => observer.disconnect()
+  }, [byDay, earlyCount, sessions, totals])
+
+  if (activity.days.length === 0) return null
 
   const colTemplate = (sessions ?? [])
     .flatMap((ses, idx, all) => {
@@ -135,12 +188,44 @@ export function SessionReplyRibbon({
     .join(' ')
 
   const splitDateLabel = splitAtIso ? formatDayRu(splitAtIso) : 'середины архива'
+  // A boundary set after the last message of its day leaves that whole day in the earlier period
+  const splitDay = splitAtIso?.slice(0, 10)
+  const onSplitDay = (sessions ?? [])
+    .flatMap((ses) => ses.messages)
+    .filter((item) => item.msg.sent_at.slice(0, 10) === splitDay)
+  const wholeDayEarly = onSplitDay.length > 0 && onSplitDay.every((item) => item.early)
   const periods = totals
     ? ([
-        ['early', 'До', totals.before],
+        ['early', wholeDayEarly ? 'По' : 'До', totals.before],
         ['late', 'После', totals.after],
       ] as const)
     : []
+  const brackets =
+    periods.length > 0 ? (
+      <div className="hx-rib-brackets" ref={byDay ? undefined : bracketsRef} key={String(byDay)}>
+        {periods.map(([tone, word, p]) => {
+          const unanswered = p.eligible - p.confirmed - p.unresolved
+          return (
+            <div key={tone} className={`hx-rib-bracket ${tone}`}>
+              <p>
+                <strong className="mono-num">
+                  {unanswered.toLocaleString('ru-RU')} из {p.eligible.toLocaleString('ru-RU')}
+                </strong>{' '}
+                <span>
+                  без ответа
+                  {p.eligible > 0 ? `, это ${Math.round((unanswered / p.eligible) * 100)} %` : ''}
+                </span>
+              </p>
+              <small>
+                {word} {splitDateLabel}. Ответ есть у {p.confirmed.toLocaleString('ru-RU')},
+                неизвестно {p.unresolved.toLocaleString('ru-RU')}
+              </small>
+            </div>
+          )
+        })}
+      </div>
+    ) : null
+  const hasWords = !byDay && (sessions ?? []).some((ses) => ses.words.length > 0)
 
   return (
     <div className="hx-ribbon-wrap">
@@ -176,9 +261,10 @@ export function SessionReplyRibbon({
           onOpenMessage={onOpenMessage}
         />
       ) : (
-        <div className="hx-rib-scroll">
+        <ScrollArea className="hx-rib-scroll" label="Лента реплик">
           <div
             className="hx-rib"
+            ref={ribRef}
             style={{ gridTemplateColumns: colTemplate }}
             role="group"
             aria-label={`Лента отклика: реплик ${messageCount}, сессий ${sessions.length}`}
@@ -197,7 +283,6 @@ export function SessionReplyRibbon({
                         key={item.msg.id}
                         type="button"
                         className={`hx-tick ${item.status}${hovered?.msg.id === item.msg.id ? ' focused' : ''}`}
-                        title={item.tooltip}
                         aria-label={item.tooltip}
                         onMouseEnter={() => setHovered(item)}
                         onMouseLeave={() => setHovered(null)}
@@ -208,49 +293,51 @@ export function SessionReplyRibbon({
                     ))}
                   </div>
                   <div className="hx-rib-meta">
-                    <b>{ses.label}</b>
+                    <b>
+                      {onSelectMessage ? (
+                        <button
+                          type="button"
+                          aria-label={`Открыть разговор: ${ses.label}`}
+                          onClick={() => onSelectMessage(ses.messages[0].msg.id)}
+                        >
+                          {ses.label}
+                        </button>
+                      ) : (
+                        ses.label
+                      )}
+                    </b>
+                    {ses.words.length > 0 ? (
+                      <span className="hx-rib-words">{ses.words.join(', ')}</span>
+                    ) : null}
                     <span>{ses.messages.length} репл.</span>
                   </div>
                 </div>
               </div>
             ))}
           </div>
-        </div>
+          {brackets}
+        </ScrollArea>
       )}
 
-      {hovered && !byDay ? (
-        <div className="hx-chart-hover-strip hx-quote-strip">
-          <b>{hovered.msg.sender_name}</b> · № {hovered.msg.external_id} ·{' '}
-          <span>{formatDayRu(hovered.msg.sent_at)}</span> ·{' '}
-          <span className="hx-chip">{hovered.stateLabel}</span>
-          <p className="hx-quote-strip-text">{hovered.msg.text || '(сообщение без текста)'}</p>
-        </div>
-      ) : null}
-
-      {periods.length > 0 ? (
-        <div className="hx-rib-brackets">
-          {periods.map(([tone, word, p]) => {
-            const unanswered = p.eligible - p.confirmed - p.unresolved
-            return (
-              <div key={tone} className={`hx-rib-bracket ${tone}`}>
-                <p>
-                  <strong className="mono-num">
-                    {unanswered.toLocaleString('ru-RU')} из {p.eligible.toLocaleString('ru-RU')}
-                  </strong>{' '}
-                  <span>
-                    без ответа
-                    {p.eligible > 0 ? `, это ${Math.round((unanswered / p.eligible) * 100)} %` : ''}
-                  </span>
-                </p>
-                <small>
-                  {word} {splitDateLabel}. Ответ есть у {p.confirmed.toLocaleString('ru-RU')},
-                  неизвестно {p.unresolved.toLocaleString('ru-RU')}
-                </small>
-              </div>
-            )
-          })}
-        </div>
-      ) : null}
+      {!byDay ? (
+        <QuoteStrip
+          floating
+          quote={
+            hovered && {
+              head: (
+                <>
+                  <b>{hovered.msg.sender_name}</b> · № {hovered.msg.external_id} ·{' '}
+                  <span>{formatDayRu(hovered.msg.sent_at)}</span> ·{' '}
+                  <span className="hx-chip">{hovered.stateLabel}</span>
+                </>
+              ),
+              text: hovered.msg.text,
+            }
+          }
+        />
+      ) : (
+        brackets
+      )}
 
       <div className="hx-key" aria-label="Обозначения ленты откликов">
         <span className="hx-key-item">
@@ -264,6 +351,19 @@ export function SessionReplyRibbon({
         <span className="hx-key-item">
           <i className="hx-mk unknown" aria-hidden="true" /> Неизвестно / без автора
         </span>
+        {!byDay ? (
+          <span className="hx-key-hint">
+            <span className="hx-hint-mouse">
+              Наведите на черту, чтобы прочитать реплику; нажмите, чтобы открыть
+            </span>
+            <span className="hx-hint-touch">Нажмите на дату, чтобы открыть разговор</span>
+          </span>
+        ) : null}
+        {hasWords ? (
+          <span className="hx-rib-words-note">
+            Слова под датой звучат в этом разговоре чаще, чем в других. Это подсказка, а не тема.
+          </span>
+        ) : null}
       </div>
     </div>
   )

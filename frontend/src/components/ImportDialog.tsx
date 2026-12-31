@@ -2,7 +2,8 @@ import { CheckCircle2, ChevronDown, ChevronUp, Copy, Trash2 } from 'lucide-react
 import { useEffect, useRef, useState } from 'react'
 
 import type { ImportPlatform, MergeImportResult } from '../api/types'
-import { CheckField, Dialog, DialogTabs, Field, LocalOnlyNote } from './dialogs/Dialog'
+import { CheckField, Dialog, Field, LocalOnlyNote } from './dialogs/Dialog'
+import { Tabs } from './ui/Tabs'
 import { FileDrop } from './dialogs/FileDrop'
 import { sizeRu } from './ui/formatRu'
 
@@ -241,7 +242,7 @@ export function ImportDialog({
       }
     >
       {onSubmitMerge ? (
-        <DialogTabs
+        <Tabs
           label="Режим импорта"
           value={mode}
           tabs={[

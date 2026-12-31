@@ -2341,6 +2341,8 @@ export type ArchiveSearchRequest = {
   date_to_exclusive?: string | null
   snapshot_id?: string | null
   cursor?: string | null
+  /** Suggestions while typing: one page, and the server does not store the query. */
+  preview?: boolean
 }
 
 export type ArchiveSearchResponse = {
@@ -3755,6 +3757,8 @@ export type ReplyActivity = {
   day_basis: 'stored_sent_at_utc'
   days: ReplyActivityDay[]
   message_outcomes: Array<{ message_id: string; state: ReplyActivityState }> | null
+  /** Words that each conversation uses more often than the others; null without message detail. */
+  talk_words?: Array<{ first_message_id: string; words: string[] }> | null
 }
 
 export type GroupPortraitResponse = {

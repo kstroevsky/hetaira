@@ -14,6 +14,12 @@ import { GroupPortraitPanel } from './GroupPortraitPanel'
 import { InvestigationComposerModal } from './InvestigationComposerModal'
 import { ParticipantPortraitPanel } from './ParticipantPortraitPanel'
 
+/** The title is on screen from the first moment, so wait for the placeholder to leave. */
+async function loadedPortrait() {
+  await waitFor(() => expect(screen.queryByText('Загружаем портрет группы…')).toBeNull())
+  return screen.findByRole('heading', { name: 'Портрет сообщества' })
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -741,7 +747,7 @@ describe('Group Portrait replies over time', () => {
         ]}
       />,
     )
-    expect(await screen.findByRole('heading', { name: 'Портрет сообщества' })).toBeVisible()
+    expect(await loadedPortrait()).toBeVisible()
     expect(screen.queryAllByRole('button', { name: /#1 · Анна/ })).toHaveLength(drawn ? 1 : 0)
   })
 
@@ -751,7 +757,7 @@ describe('Group Portrait replies over time', () => {
     renderWithQuery(
       <GroupPortraitPanel corpusId="corpus-1" lens="" onOpenSourceAnchor={vi.fn()} onNavigatePlacement={vi.fn()} />,
     )
-    expect(await screen.findByRole('heading', { name: 'Портрет сообщества' })).toBeVisible()
+    expect(await loadedPortrait()).toBeVisible()
     expect(screen.queryByRole('slider')).toBeNull()
   })
 })
@@ -811,7 +817,7 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
       />,
     )
 
-    expect(await screen.findByRole('heading', { name: 'Портрет сообщества' })).toBeVisible()
+    expect(await loadedPortrait()).toBeVisible()
     expect(screen.getByText(/2 реплики без установленного автора/)).toBeVisible()
     expect(screen.getAllByText(/парадокс Симпсона/i)[0]).toBeVisible()
 
@@ -1315,7 +1321,7 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
     // Navigate to Group Overview ("Обзор") and pin a welcome turn into Evidence Basket
     const overviewNav = await screen.findByRole('button', { name: 'Обзор' })
     fireEvent.click(overviewNav)
-    expect(await screen.findByRole('heading', { name: 'Портрет сообщества' })).toBeVisible()
+    expect(await loadedPortrait()).toBeVisible()
 
     openRow('Первые реплики')
     const pinBtn = screen.getAllByRole('button', { name: /В доказательства/i })[0]
@@ -1356,7 +1362,7 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
       />,
     )
 
-    expect(await screen.findByRole('heading', { name: 'Портрет сообщества' })).toBeVisible()
+    expect(await loadedPortrait()).toBeVisible()
     // Lens switcher is accessible on Обзор even when live_claims.items is empty!
     fireEvent.click(screen.getByRole('button', { name: 'Культурная' }))
     expect(onLensChange).toHaveBeenCalledWith('cultural')
@@ -1585,7 +1591,7 @@ describe('Slice 10 · P1.1 Group Portrait, P1.2 Bidirectional Participant Portra
 
     renderWithQuery(<App />)
     fireEvent.click(await screen.findByRole('button', { name: 'Обзор' }))
-    await screen.findByRole('heading', { name: 'Портрет сообщества' })
+    await loadedPortrait()
     fireEvent.click(screen.getAllByRole('button', { name: /В доказательства/i })[0])
     fireEvent.click(await screen.findByRole('button', { name: /Корзина доказательств \(1\)/i }))
 

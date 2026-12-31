@@ -224,6 +224,10 @@ describe('Phase 2 frontend boot decoupling, lazy folds, and windowed lists', () 
 
   it('PeopleInvestigationsView uses lightweight /participants roster instead of full /live-claims', async () => {
     const urls: string[] = []
+    let answerPortrait = () => {}
+    const portraitAsked = new Promise<void>((resolve) => {
+      answerPortrait = resolve
+    })
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -246,6 +250,7 @@ describe('Phase 2 frontend boot decoupling, lazy folds, and windowed lists', () 
           })
         }
         if (url.includes('/participants/p1/portrait')) {
+          await portraitAsked
           return jsonResponse({ detail: 'loading' }, 404)
         }
         if (url.includes('/live-claims')) {
@@ -286,6 +291,11 @@ describe('Phase 2 frontend boot decoupling, lazy folds, and windowed lists', () 
     expect(urls.some((u) => u.includes('/corpora/c1/participants?snapshot_id=s1'))).toBe(true)
     // Must NEVER issue the unscoped participant-roster /live-claims fetch!
     expect(urls.some((u) => u.includes('/live-claims?view_type=participant') && !u.includes('subject_id='))).toBe(false)
+
+    // The conclusions stand below the portrait, so they wait for it instead of being pushed down.
+    expect(screen.queryByLabelText('Живые выводы об участнике')).toBeNull()
+    answerPortrait()
+    expect(await screen.findByLabelText('Живые выводы об участнике')).toBeVisible()
   })
 
   it('SavedInvestigationsView requests ?summary=true list and fetches detail for selected study', async () => {

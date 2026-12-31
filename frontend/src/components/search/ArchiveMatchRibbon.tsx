@@ -2,6 +2,7 @@ import type { MessageItem } from '../../api/types'
 import { countRu, dayRu } from '../ui/formatRu'
 import { useRovingMarks } from '../ui/useRovingMarks'
 import { archiveTalks } from './archiveTalks'
+import { ScrollArea } from '../ui/ScrollArea'
 
 /** Every message of the snapshot in order, one bar each, with the found ones coloured. */
 export function ArchiveMatchRibbon({
@@ -26,7 +27,7 @@ export function ArchiveMatchRibbon({
     onOpen ?? (() => {}),
   )
   return (
-    <div className="lg-scroll">
+    <ScrollArea className="lg-scroll" label={label}>
       <div
         className={tall ? 'lg-talks sr-ribbon tall' : 'lg-talks sr-ribbon'}
         role={onOpen ? 'group' : 'img'}
@@ -77,6 +78,6 @@ export function ArchiveMatchRibbon({
           </div>,
         ])}
       </div>
-    </div>
+    </ScrollArea>
   )
 }

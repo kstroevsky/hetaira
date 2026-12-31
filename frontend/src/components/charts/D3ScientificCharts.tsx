@@ -3,7 +3,9 @@ import { scaleLinear, scalePoint } from 'd3-scale'
 import { area, curveStepAfter, line } from 'd3-shape'
 import { useMemo, useState } from 'react'
 
+import { MarkHint } from '../ui/MarkHint'
 import { numRu } from '../ui/methodLabels'
+import { ScrollArea } from '../ui/ScrollArea'
 
 export type DotCiRow = {
   id: string
@@ -144,15 +146,20 @@ export function DotCiForestChart({
         <span />
       </div>
 
-      {activeRow ? (
-        <div className="hx-chart-hover-strip" role="status">
-          <b>{activeRow.label}</b>: <span className="hx-num">{activeRow.valueText}</span>
-          {typeof activeRow.low === 'number' && typeof activeRow.high === 'number'
-            ? ` · интервал от ${numRu(activeRow.low, 3)} до ${numRu(activeRow.high, 3)}`
-            : ' · точечная диагностика без доверительного интервала'}
-          {activeRow.detail ? ` · ${activeRow.detail}` : ''}
-        </div>
-      ) : null}
+      {/* Always here, so pointing at a mark does not move the page. */}
+      <div className="hx-chart-hover-strip" role="status">
+        {activeRow ? (
+          <>
+            <b>{activeRow.label}</b>: <span className="hx-num">{activeRow.valueText}</span>
+            {typeof activeRow.low === 'number' && typeof activeRow.high === 'number'
+              ? ` · интервал от ${numRu(activeRow.low, 3)} до ${numRu(activeRow.high, 3)}`
+              : ' · точечная диагностика без доверительного интервала'}
+            {activeRow.detail ? ` · ${activeRow.detail}` : ''}
+          </>
+        ) : (
+          <MarkHint on="на строку" what="точное значение" opens={false} />
+        )}
+      </div>
     </div>
   )
 }
@@ -232,81 +239,87 @@ export function KaplanMeierCurveChart({
 
   return (
     <div className="hx-km-wrap">
-      <svg viewBox={`0 0 ${chart.W} ${chart.H}`} className="hx-km-svg" role="img" aria-label={ariaLabel}>
-        {[0, 0.25, 0.5, 0.75, 1].map((s) => (
-          <g key={s}>
-            <line x1={chart.L} x2={chart.W - chart.R} y1={chart.y(s)} y2={chart.y(s)} stroke="var(--line)" />
-            <text x={chart.L - 8} y={chart.y(s) + 6} textAnchor="end" fontSize="17" fill="var(--ink-3)">
-              {Math.round(s * 100)}%
+      <ScrollArea label={ariaLabel}>
+        <svg viewBox={`0 0 ${chart.W} ${chart.H}`} className="hx-km-svg" role="img" aria-label={ariaLabel}>
+          {[0, 0.25, 0.5, 0.75, 1].map((s) => (
+            <g key={s}>
+              <line x1={chart.L} x2={chart.W - chart.R} y1={chart.y(s)} y2={chart.y(s)} stroke="var(--line)" />
+              <text x={chart.L - 8} y={chart.y(s) + 6} textAnchor="end" fontSize="17" fill="var(--ink-3)">
+                {Math.round(s * 100)}%
+              </text>
+            </g>
+          ))}
+
+          {chart.areaPath ? <path d={chart.areaPath} fill="var(--wash)" opacity="0.85" /> : null}
+          <path d={chart.linePath} fill="none" stroke="var(--accent)" strokeWidth="2.8" />
+
+          {typeof medianMinutes === 'number' && !Number.isNaN(medianMinutes) ? (
+            <g>
+              <line
+                x1={chart.x(medianMinutes)}
+                x2={chart.x(medianMinutes)}
+                y1={chart.y(0.5)}
+                y2={chart.y(0)}
+                stroke="var(--ink)"
+                strokeDasharray="3 3"
+              />
+              <circle cx={chart.x(medianMinutes)} cy={chart.y(0.5)} r={4.5} fill="var(--ink)" />
+              <text
+                x={Math.min(chart.x(medianMinutes) + 10, chart.W - 180)}
+                y={chart.y(0.5) - 8}
+                fontSize="17"
+                fontWeight="600"
+                fill="var(--ink)"
+              >
+                половина: {numRu(medianMinutes, 0)} мин
+              </text>
+            </g>
+          ) : null}
+
+          {chart.xTicks.map((t) => (
+            <text key={t} x={chart.x(t)} y={chart.H - 32} textAnchor="middle" fontSize="17" fill="var(--ink-3)">
+              {t}
             </text>
-          </g>
-        ))}
-
-        {chart.areaPath ? <path d={chart.areaPath} fill="var(--wash)" opacity="0.85" /> : null}
-        <path d={chart.linePath} fill="none" stroke="var(--accent)" strokeWidth="2.8" />
-
-        {typeof medianMinutes === 'number' && !Number.isNaN(medianMinutes) ? (
-          <g>
-            <line
-              x1={chart.x(medianMinutes)}
-              x2={chart.x(medianMinutes)}
-              y1={chart.y(0.5)}
-              y2={chart.y(0)}
-              stroke="var(--ink)"
-              strokeDasharray="3 3"
-            />
-            <circle cx={chart.x(medianMinutes)} cy={chart.y(0.5)} r={4.5} fill="var(--ink)" />
-            <text
-              x={Math.min(chart.x(medianMinutes) + 10, chart.W - 180)}
-              y={chart.y(0.5) - 8}
-              fontSize="17"
-              fontWeight="600"
-              fill="var(--ink)"
-            >
-              половина: {numRu(medianMinutes, 0)} мин
-            </text>
-          </g>
-        ) : null}
-
-        {chart.xTicks.map((t) => (
-          <text key={t} x={chart.x(t)} y={chart.H - 32} textAnchor="middle" fontSize="17" fill="var(--ink-3)">
-            {t}
+          ))}
+          <text x={(chart.L + chart.W - chart.R) / 2} y={chart.H - 7} textAnchor="middle" fontSize="17" fill="var(--ink-3)">
+            минут после реплики
           </text>
-        ))}
-        <text x={(chart.L + chart.W - chart.R) / 2} y={chart.H - 7} textAnchor="middle" fontSize="17" fill="var(--ink-3)">
-          минут после реплики
-        </text>
 
-        {/* Interactive points */}
-        {chart.series.map((pt, idx) => (
-          <circle
-            key={`${pt.timeMinutes}-${idx}`}
-            cx={chart.x(pt.timeMinutes)}
-            cy={chart.y(pt.survival)}
-            r={hoverIdx === idx ? 5.5 : 3.2}
-            fill={hoverIdx === idx ? 'var(--accent)' : 'var(--surface)'}
-            stroke="var(--accent)"
-            strokeWidth="2"
-            style={{ cursor: 'pointer' }}
-            onMouseEnter={() => setHoverIdx(idx)}
-            onMouseLeave={() => setHoverIdx(null)}
-          >
-            <title>
-              {numRu(pt.timeMinutes, 1)} мин, ждут ответа {numRu(pt.survival * 100, 1)} %
-            </title>
-          </circle>
-        ))}
-      </svg>
+          {/* Interactive points */}
+          {chart.series.map((pt, idx) => (
+            <circle
+              key={`${pt.timeMinutes}-${idx}`}
+              cx={chart.x(pt.timeMinutes)}
+              cy={chart.y(pt.survival)}
+              r={hoverIdx === idx ? 5.5 : 3.2}
+              fill={hoverIdx === idx ? 'var(--accent)' : 'var(--surface)'}
+              stroke="var(--accent)"
+              strokeWidth="2"
+              style={{ cursor: 'pointer' }}
+              onMouseEnter={() => setHoverIdx(idx)}
+              onMouseLeave={() => setHoverIdx(null)}
+            >
+              <title>
+                {numRu(pt.timeMinutes, 1)} мин, ждут ответа {numRu(pt.survival * 100, 1)} %
+              </title>
+            </circle>
+          ))}
+        </svg>
+      </ScrollArea>
 
-      {activePt ? (
-        <div className="hx-chart-hover-strip" role="status">
-          Через <b>{numRu(activePt.timeMinutes, 1)} мин</b> всё ещё ждут ответа{' '}
-          <b className="hx-num">{numRu(activePt.survival * 100, 1)} %</b>
-          {typeof activePt.ciLow === 'number' && typeof activePt.ciHigh === 'number'
-            ? `, интервал от ${numRu(activePt.ciLow * 100, 1)} до ${numRu(activePt.ciHigh * 100, 1)} %`
-            : ''}
-        </div>
-      ) : null}
+      <div className="hx-chart-hover-strip" role="status">
+        {activePt ? (
+          <>
+            Через <b>{numRu(activePt.timeMinutes, 1)} мин</b> всё ещё ждут ответа{' '}
+            <b className="hx-num">{numRu(activePt.survival * 100, 1)} %</b>
+            {typeof activePt.ciLow === 'number' && typeof activePt.ciHigh === 'number'
+              ? `, интервал от ${numRu(activePt.ciLow * 100, 1)} до ${numRu(activePt.ciHigh * 100, 1)} %`
+              : ''}
+          </>
+        ) : (
+          <MarkHint on="на точку" what="точное значение" opens={false} />
+        )}
+      </div>
     </div>
   )
 }
@@ -352,7 +365,8 @@ function heatShade(ratio: number, tone: 'accent' | 'pro', isDark: boolean) {
 }
 
 /**
- * Interactive WCAG-shaded Matrix Heatmap (null cells render hatched = unknown/empty month).
+ * WCAG-shaded matrix heatmap (null cells render hatched = unknown/empty month).
+ * The cells open nothing, so it is a plain table: no stops for Tab except the scrolling itself.
  */
 export function InteractiveHeatmapGrid({
   rows,
@@ -361,7 +375,6 @@ export function InteractiveHeatmapGrid({
   tone = 'accent',
   formatCell,
   ariaLabel,
-  onCellClick,
   minColumnWidth = 40,
 }: {
   rows: string[]
@@ -370,7 +383,6 @@ export function InteractiveHeatmapGrid({
   tone?: 'accent' | 'pro'
   formatCell?: (v: number) => string
   ariaLabel: string
-  onCellClick?: (rowIdx: number, colIdx: number, value: number | null) => void
   /** Wide enough for the column names. */
   minColumnWidth?: number
 }) {
@@ -379,82 +391,90 @@ export function InteractiveHeatmapGrid({
     1,
     ...values.flatMap((row) => row.filter((v): v is number => typeof v === 'number' && !Number.isNaN(v))),
   )
+  const formatted = (v: number) => (formatCell ? formatCell(v) : v)
 
   return (
     <div className="hx-hmat-wrap">
-      <div
-        className="hx-hmat"
-        style={{ gridTemplateColumns: `minmax(120px, 1.4fr) repeat(${cols.length}, minmax(${minColumnWidth}px, 1fr))` }}
-        role="grid"
-        aria-label={ariaLabel}
-      >
-        <span />
-        {cols.map((c, idx) => (
-          <span key={`c-${idx}`} className="hx-hmat-col">
-            {c}
-          </span>
-        ))}
+      <ScrollArea className="hx-hmat-scroll" label={ariaLabel}>
+        <div
+          className="hx-hmat named"
+          style={{
+            gridTemplateColumns: `minmax(120px, 1.4fr) repeat(${cols.length}, minmax(${minColumnWidth}px, 1fr))`,
+          }}
+          role="table"
+          aria-label={ariaLabel}
+          onMouseLeave={() => setHoverCell(null)}
+        >
+          <div className="hx-dm-row" role="row">
+            <span className="hx-hmat-row-lbl" role="columnheader" />
+            {cols.map((c, idx) => (
+              <span key={idx} className="hx-hmat-col" role="columnheader">
+                {c}
+              </span>
+            ))}
+          </div>
 
-        {rows.map((r, ri) => (
-          <div className="hx-dm-row" key={`r-${ri}`} role="row">
-            <span className="hx-hmat-row-lbl" title={r}>
-              {r}
-            </span>
-            {cols.map((c, ci) => {
-              const v = values[ri]?.[ci] ?? null
-              if (v === null) {
+          {rows.map((r, ri) => (
+            <div className="hx-dm-row" key={ri} role="row">
+              <span className="hx-hmat-row-lbl" role="rowheader" title={r}>
+                {r}
+              </span>
+              {cols.map((_, ci) => {
+                const v = values[ri]?.[ci] ?? null
+                const point = () => setHoverCell({ r: ri, c: ci, v })
+                if (v === null) {
+                  return (
+                    <span key={ci} role="cell" className="hx-hmat-cell hatched" onMouseEnter={point}>
+                      <span className="sr-only">нет данных</span>
+                    </span>
+                  )
+                }
+                const light = v > 0 ? heatShade(v / maxVal, tone, false) : null
+                const dark = v > 0 ? heatShade(v / maxVal, tone, true) : null
                 return (
                   <span
-                    key={`${ri}-${ci}`}
-                    className="hx-hmat-cell hatched"
-                    title={`${r} · ${c}: нет данных`}
-                    onMouseEnter={() => setHoverCell({ r: ri, c: ci, v: null })}
-                    onMouseLeave={() => setHoverCell(null)}
+                    key={ci}
+                    role="cell"
+                    className={`hx-hmat-cell${v > 0 ? ` hx-hc tone-${tone}` : ' zero'}`}
+                    style={
+                      light && dark
+                        ? ({
+                            '--k': light.pct,
+                            '--kt': light.fg,
+                            '--kd': dark.pct,
+                            '--kdt': dark.fg,
+                          } as React.CSSProperties)
+                        : undefined
+                    }
+                    onMouseEnter={point}
                   >
-                    <span className="sr-only">нет данных</span>
+                    {v > 0 ? (
+                      formatted(v)
+                    ) : (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="sr-only">0</span>
+                      </>
+                    )}
                   </span>
                 )
-              }
-              const light = v > 0 ? heatShade(v / maxVal, tone, false) : null
-              const dark = v > 0 ? heatShade(v / maxVal, tone, true) : null
-              return (
-                <button
-                  key={`${ri}-${ci}`}
-                  type="button"
-                  className={`hx-hmat-cell${v > 0 ? ` hx-hc tone-${tone}` : ' zero'}`}
-                  title={`${r} · ${c}: ${formatCell ? formatCell(v) : v}`}
-                  style={
-                    light && dark
-                      ? ({
-                          '--k': light.pct,
-                          '--kt': light.fg,
-                          '--kd': dark.pct,
-                          '--kdt': dark.fg,
-                        } as React.CSSProperties)
-                      : undefined
-                  }
-                  onMouseEnter={() => setHoverCell({ r: ri, c: ci, v })}
-                  onMouseLeave={() => setHoverCell(null)}
-                  onClick={onCellClick ? () => onCellClick(ri, ci, v) : undefined}
-                >
-                  {v > 0 ? (formatCell ? formatCell(v) : v) : '·'}
-                </button>
-              )
-            })}
-          </div>
-        ))}
-      </div>
-
-      {hoverCell ? (
-        <div className="hx-chart-hover-strip" role="status">
-          <b>{rows[hoverCell.r]}</b> · {cols[hoverCell.c]}:{' '}
-          {hoverCell.v === null
-            ? 'нет сообщений / наблюдений'
-            : formatCell
-              ? formatCell(hoverCell.v)
-              : hoverCell.v}
+              })}
+            </div>
+          ))}
         </div>
-      ) : null}
+      </ScrollArea>
+
+      {/* Always here, so pointing at a cell does not move the page. */}
+      <p className="hx-chart-hover-strip">
+        {hoverCell ? (
+          <>
+            <b>{rows[hoverCell.r]}</b> · {cols[hoverCell.c]}:{' '}
+            {hoverCell.v === null ? 'нет данных' : formatted(hoverCell.v)}
+          </>
+        ) : (
+          <MarkHint on="на клетку" what="её строку и столбец" opens={false} />
+        )}
+      </p>
     </div>
   )
 }

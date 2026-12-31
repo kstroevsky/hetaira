@@ -35,6 +35,7 @@ import {
 } from './ui/MethodFrame'
 import { revealCard } from './ui/revealCard'
 import { RunProgress } from './ui/RunProgress'
+import { SkeletonBox, SkeletonLines } from './ui/Skeleton'
 
 type LinguisticWorkbenchProps = {
   corpusId: string
@@ -285,7 +286,7 @@ export function LinguisticWorkbench({
             Разбор реплики не загрузился: {analysisQuery.error.message}
           </p>
         ) : (
-          <p role="status">Загружаем разбор реплики…</p>
+          <SkeletonBox label="Загружаем разбор реплики…"><SkeletonLines rows={4} /></SkeletonBox>
         )}
         {validSummary ? (
           <ArchiveWords

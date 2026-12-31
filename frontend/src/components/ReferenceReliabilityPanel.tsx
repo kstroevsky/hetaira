@@ -31,6 +31,8 @@ import { SourceQuote } from './ui/DomainKit'
 import { countRu, dateRu, dateTimeRu, dayYearRu, intRu } from './ui/formatRu'
 import { Fold, MethodFigure, MethodTable } from './ui/MethodFrame'
 import { numRu } from './ui/methodLabels'
+import { ScrollArea } from './ui/ScrollArea'
+import { Tabs } from './ui/Tabs'
 
 type ReferencePanelTab = 'splits' | 'acquisition' | 'drift' | 'chronological'
 
@@ -159,22 +161,24 @@ function SplitFigure({ units, totalUnits }: { units: AnnotationUnit[]; totalUnit
         .filter(Boolean)
         .join(' ')}
     >
-      <ul className="an-sessions">
-        {sessions.slice(0, SESSIONS_SHOWN).map((session) => (
-          <li key={session.id}>
-            <i
-              className={session.splits.length > 1 ? 'mixed' : session.splits[0]}
-              style={{ height: 24 + (session.count / most) * 100 }}
-            />
-            <b>{dayYearRu(session.from)}</b>
-            <span>
-              {countRu(session.count, 'реплика', 'реплики', 'реплик')}
-              <br />
-              {session.splits.map((split) => SPLITS[split].toLowerCase()).join(', ')}
-            </span>
-          </li>
-        ))}
-      </ul>
+      <ScrollArea label="Сессии набора">
+        <ul className="an-sessions">
+          {sessions.slice(0, SESSIONS_SHOWN).map((session) => (
+            <li key={session.id}>
+              <i
+                className={session.splits.length > 1 ? 'mixed' : session.splits[0]}
+                style={{ height: 24 + (session.count / most) * 100 }}
+              />
+              <b>{dayYearRu(session.from)}</b>
+              <span>
+                {countRu(session.count, 'реплика', 'реплики', 'реплик')}
+                <br />
+                {session.splits.map((split) => SPLITS[split].toLowerCase()).join(', ')}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </ScrollArea>
       {waiting ? null : (
         <ul className="an-three">
           {SPLIT_ORDER.map((split) => (
@@ -569,19 +573,12 @@ export function ReferenceReliabilityPanel({
           Четыре протокола. Слепая очередь скрывает причины отбора и повторный контроль.
         </p>
       </header>
-      <div className="vw-seg" role="tablist" aria-label="Протоколы надёжности">
-        {tabs.map(([id, name, count]) => (
-          <button
-            key={id}
-            role="tab"
-            type="button"
-            aria-selected={tab === id}
-            onClick={() => setTab(id)}
-          >
-            {name} ({count})
-          </button>
-        ))}
-      </div>
+      <Tabs
+        label="Протоколы надёжности"
+        value={tab}
+        tabs={tabs.map(([id, name, count]) => ({ id, label: `${name} (${count})` }))}
+        onChange={setTab}
+      />
       {loadError ? (
         <p className="mt-error" role="alert">
           Протоколы не загрузились: {loadError.message}

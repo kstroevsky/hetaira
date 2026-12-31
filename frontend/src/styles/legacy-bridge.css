@@ -86,7 +86,7 @@ select,
 textarea {
   background-color: var(--surface);
   color: var(--ink);
-  border-color: var(--line-2);
+  border-color: var(--ctl);
 }
 
 input::placeholder,

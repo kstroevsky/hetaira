@@ -14,6 +14,7 @@ import { type SourceDeepLink, buildSourceDeepLinkHref } from '../sourceLinkState
 import { valueRu } from './ui/annotationLabels'
 import { dateTimeRu } from './ui/formatRu'
 import { MessageAttachments, MessageWords } from './ui/MessageAttachments'
+import { Skel, SkeletonBox, SkeletonLines } from './ui/Skeleton'
 
 type SourceContextReaderProps = {
   source?: ScopedSource
@@ -217,9 +218,11 @@ export function SourceContextReader({
       </header>
 
       {loading && !activeLink.invalidSpanReason ? (
-        <p className="ov-note" role="status">
-          Загружаем закреплённую ревизию и контекст…
-        </p>
+        <SkeletonBox label="Загружаем закреплённую ревизию и контекст…">
+          <SkeletonLines rows={3} />
+          <Skel h={96} r={8} />
+          <SkeletonLines rows={3} />
+        </SkeletonBox>
       ) : null}
 
       {effectiveErrorMessage ? (

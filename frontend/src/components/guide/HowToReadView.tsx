@@ -1,6 +1,6 @@
 import '../../styles/guide.css'
 import '../../styles/studies.css'
-import { DialogTabs } from '../dialogs/Dialog'
+import { Tabs } from '../ui/Tabs'
 import { AuthorsExplainer } from './AuthorsExplainer'
 import { ChainExplainer } from './ChainExplainer'
 import { KitagawaExplainer } from './KitagawaExplainer'
@@ -78,7 +78,7 @@ export function HowToReadView({
           </div>
         </header>
         <div className="gd-tabs">
-          <DialogTabs
+          <Tabs
             label="Главы руководства"
             value={activeMeta.id}
             tabs={CHAPTERS}

@@ -40,6 +40,7 @@ from .investigations import (
     StratumInput,
     compute_comparison_result,
 )
+from .local_semantic import distinctive_words
 from .models import (
     AnalysisRun,
     ContinuingThread,
@@ -86,6 +87,7 @@ LENGTH_STRATA_LABELS: dict[str, str] = dict(LENGTH_STRATA)
 
 # Same bound as WorkspaceService.messages(): the by-message view joins these two lists.
 REPLY_ACTIVITY_MESSAGE_DETAIL_LIMIT = 200
+REPLY_ACTIVITY_TALK_GAP = timedelta(hours=8)
 _REPLY_ACTIVITY_STATE = {
     "confirmed": "answered",
     "negative": "unanswered",
@@ -1119,7 +1121,30 @@ class PortraitService:
             "day_basis": "stored_sent_at_utc",
             "days": list(days.values()),
             "message_outcomes": message_outcomes if with_detail else None,
+            "talk_words": self._talk_words(ctx) if with_detail else None,
         }
+
+    def _talk_words(self, ctx: dict[str, Any]) -> list[dict[str, Any]]:
+        """Words that set each conversation of the by-message view apart from the others."""
+        msg_map = ctx["msg_map"]
+        talks: list[list[str]] = []
+        previous_at = None
+        for mid in ctx["ordered_ids"]:
+            sent_at = msg_map[mid][0].sent_at
+            if previous_at is None or sent_at - previous_at > REPLY_ACTIVITY_TALK_GAP:
+                talks.append([])
+            previous_at = sent_at
+            talks[-1].append(mid)
+        texts = self._load_revision_texts({msg_map[mid][1].id for mid in ctx["ordered_ids"]})
+        names = {part.display_name for _msg, _rev, part in msg_map.values() if part is not None}
+        words = distinctive_words(
+            [[texts.get(msg_map[mid][1].id, "") for mid in talk] for talk in talks],
+            skip=frozenset(word.strip("().,").lower() for name in names for word in name.split()),
+        )
+        return [
+            {"first_message_id": talk[0], "words": own}
+            for talk, own in zip(talks, words, strict=True)
+        ]
 
     def _compute_alignment_summary(
         self,
@@ -1373,6 +1398,10 @@ class PortraitService:
             lens,
             censor_hours,
         )
+        # Small snapshots carry the words of each conversation since they were added; the stored
+        # portraits of large ones have not changed and stay valid.
+        if snapshot.message_count <= REPLY_ACTIVITY_MESSAGE_DETAIL_LIMIT:
+            etag_parts = (*etag_parts, "talk-words")
         etag = build_weak_etag("group-portrait-v1", *etag_parts)
         cache_key = ("group-portrait-v1", db_cache_identity(self.session), etag_parts)
         return CachedJsonSpec(
