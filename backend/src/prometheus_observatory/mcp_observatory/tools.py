@@ -3,9 +3,9 @@
 Exposes scale-adaptive tool surfaces over one immutable-snapshot-pinned session:
 - ZERO_LLM (0B): 0 MCP tools (deterministic Fact Cards directly)
 - XS_HARNESS (1B-4B, 4k-8k): 2 ultra-flat tools (ask_community, read_alias)
-- S_TIGHT (7B-14B, 4k-16k): 7 flat compound dossier tools (<=5 scalar params each)
-- M_BALANCED (24B-32B, 16k-32k): 9 tools (+ combine_handles, query_observatory_views)
-- L_DEEP (70B+, 64k-128k+): 10 tools (+ ask_community one-shot dossier/verifier)
+- S_TIGHT (7B-14B, 4k-16k): 8 flat compound dossier tools (<=5 scalar params each)
+- M_BALANCED (24B-32B, 16k-32k): 10 tools (+ combine_handles, query_observatory_views)
+- L_DEEP (70B+, 64k-128k+): 11 tools (+ ask_community one-shot dossier/verifier)
 
 Strictly READ-ONLY over immutable snapshots, LOCAL_ONLY, with composite corpus/snapshot
 isolation and unresolved-sender exclusion from person/dyad aggregates.
@@ -34,10 +34,12 @@ from ..models import (
     MessageRevision,
     Participant,
     SnapshotMessageRevision,
+    SnapshotToneFact,
 )
 from ..portraits import PortraitService
 from ..selectors import resolve_corpus_snapshot
 from ..source_reader import SourceReaderService, SourceRevisionMismatchError
+from ..tone.cues import CUE_BITS
 from .analytical_views import execute_observatory_view
 from .grounding import (
     as_utc,
@@ -84,11 +86,13 @@ from .structured_results import change, points, reply_rate, sample, share
 from .structured_results import period as period_numbers
 from .structured_results import person as person_ref
 from .tool_schemas import (
-    TOOL_RETURN_SHAPES as _TOOL_RETURN_SHAPES,
-)
-from .tool_schemas import (
+    MCP_IN_APP_ONLY,
     all_tool_definitions,
     list_tool_definitions_for_profile,
+    mcp_person_scope_refusal,
+)
+from .tool_schemas import (
+    TOOL_RETURN_SHAPES as _TOOL_RETURN_SHAPES,
 )
 from .tool_schemas import (
     parse_bool as _parse_bool,
@@ -111,7 +115,7 @@ from .tool_schemas import (
 from .tool_schemas import (
     to_float as _to_float,
 )
-from .topics import TopicIndex, load_topic_index
+from .topics import TopicIndex, load_topic_index, topic_words
 from .verifier import verify_draft_against_skeleton
 
 
@@ -230,6 +234,10 @@ class ObservatoryToolbox:
             return self._steering_error(name, "Аргументы инструмента должны быть JSON-объектом.")
         args = dict(arguments or {})
 
+        refusal = mcp_person_scope_refusal(name, args)
+        if refusal is not None:
+            return self._privacy_refusal(name, refusal)
+
         allowed_names = {d["name"] for d in self.list_tool_definitions()}
         all_known = set(self._all_tool_definitions().keys())
         if name not in all_known or (strict_profile and name not in allowed_names):
@@ -241,6 +249,16 @@ class ObservatoryToolbox:
             )
 
         try:
+            if name == "inspect_community_tone":
+                snapshot_id = (
+                    _parse_str(args.get("snapshot_id"), "snapshot_id") or self.snapshot.id
+                )
+                return self.inspect_community_tone(
+                    snapshot_id=snapshot_id,
+                    period=_parse_str(args.get("period"), "period"),
+                    topic=_parse_str(args.get("topic"), "topic"),
+                )
+
             if name == "ask_community":
                 question = _parse_str(args.get("question"), "question", required=True)
                 assert question is not None
@@ -407,6 +425,15 @@ class ObservatoryToolbox:
                 f"[STEERING_ERROR tool={tool_name}]: "
                 f"{sanitize_inline_label(message, max_chars=260)}"
             ),
+            is_error=True,
+        )
+
+    def _privacy_refusal(self, tool_name: str, code: str) -> ToolExecutionResult:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name=tool_name,
+            text=f"[MCP_REFUSAL code={code}]: {MCP_IN_APP_ONLY}",
+            data={"refusal": code, "reason": MCP_IN_APP_ONLY, "person_rows": []},
             is_error=True,
         )
 
@@ -2861,3 +2888,169 @@ class ObservatoryToolbox:
         if isinstance(skeleton, str):
             return self._steering_error("review_owner_plan", skeleton)
         return self._pack_and_record("review_owner_plan", skeleton)
+
+    def inspect_community_tone(
+        self,
+        *,
+        snapshot_id: str,
+        period: str | None = None,
+        topic: str | None = None,
+    ) -> ToolExecutionResult:
+        """Community/period/topic tone shares. Never person rows or message badges."""
+        if snapshot_id != self.snapshot.id:
+            return self._steering_error(
+                "inspect_community_tone",
+                "snapshot_id должен совпадать с закреплённым снимком этой сессии.",
+            )
+        stmt = (
+            select(
+                SnapshotToneFact.message_id,
+                SnapshotToneFact.cues,
+                SnapshotToneFact.cue_class,
+                SnapshotToneFact.activity_day,
+                SnapshotToneFact.talk_id,
+                SnapshotToneFact.feeling,
+                Message.sent_at,
+                Message.sender_id,
+            )
+            .join(Message, Message.id == SnapshotToneFact.message_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(
+                SnapshotMessageRevision,
+                (SnapshotMessageRevision.message_id == Message.id)
+                & (SnapshotMessageRevision.revision_id == SnapshotToneFact.revision_id),
+            )
+            .join(
+                MessageRevision,
+                (MessageRevision.id == SnapshotToneFact.revision_id)
+                & (MessageRevision.message_id == Message.id),
+            )
+            .where(
+                SnapshotToneFact.corpus_id == self.corpus.id,
+                SnapshotToneFact.snapshot_id == self.snapshot.id,
+                SnapshotMessageRevision.snapshot_id == self.snapshot.id,
+                Conversation.corpus_id == self.corpus.id,
+            )
+            .order_by(Message.sent_at.asc(), Message.id.asc())
+        )
+        rows = list(self.session.execute(stmt).all())
+        period_key = (period or "").strip()
+        topic_key = (topic or "").strip()
+        topic_ids: set[str] | None = None
+        topic_filter = "none"
+        if topic_key:
+            try:
+                if self._topic_index is None:
+                    names = [
+                        row[0]
+                        for row in self.session.execute(
+                            select(Participant.display_name).where(
+                                Participant.corpus_id == self.corpus.id
+                            )
+                        ).all()
+                    ]
+                    self._topic_index = load_topic_index(
+                        self.session,
+                        self.corpus.id,
+                        self.snapshot.id,
+                        names=names,
+                    )
+                needle = topic_key.casefold()
+                lemmas = topic_words(topic_key) or {needle}
+                topic_ids = {
+                    message_id
+                    for message_id, message in self._topic_index.messages.items()
+                    if lemmas & message.words or needle in message.words
+                }
+                topic_filter = "topic_index"
+            except Exception:
+                topic_ids = None
+                topic_filter = "topic_index_unavailable"
+        filtered: list[Any] = []
+        for row in rows:
+            sent_at = as_utc(row.sent_at)
+            if period_key:
+                stamp = sent_at.strftime("%Y-%m") if sent_at is not None else ""
+                year = sent_at.strftime("%Y") if sent_at is not None else ""
+                if period_key not in {stamp, year} and not stamp.startswith(period_key):
+                    continue
+            if topic_ids is not None and row.message_id not in topic_ids:
+                continue
+            filtered.append(row)
+
+        total = len(filtered)
+        class_counts: dict[str, int] = {}
+        cue_counts: dict[str, int] = {name: 0 for name in CUE_BITS}
+        feeling_named = 0
+        unresolved = 0
+        for row in filtered:
+            class_counts[row.cue_class] = class_counts.get(row.cue_class, 0) + 1
+            bits = int(row.cues or 0)
+            for cue_name, bit in CUE_BITS.items():
+                if bits & (1 << bit):
+                    cue_counts[cue_name] += 1
+            if row.feeling:
+                feeling_named += 1
+            if row.sender_id is None:
+                unresolved += 1
+
+        shares = {
+            key: (count / total if total else None) for key, count in sorted(class_counts.items())
+        }
+        cue_shares = {
+            key: (count / total if total else None)
+            for key, count in sorted(cue_counts.items())
+            if count
+        }
+        facts = [
+            f"Сообщений с тоновыми фактами: {total}.",
+            "Доли считаются по сообществу, периоду или теме, без колонок участников.",
+            "Ярлык тона к одному сообщению не ставится.",
+        ]
+        if total == 0:
+            facts.append("Тоновых фактов в этом срезе нет: доли не подставляются нулём.")
+        if topic_filter == "topic_index_unavailable":
+            facts.append("Индекс тем недоступен: фильтр topic не применялся к talk_id.")
+        elif topic_filter == "topic_index":
+            facts.append("Срез ограничен сообщениями темы из TopicIndex.")
+        skeleton = FactSkeleton(
+            title="Тон сообщества",
+            corpus_id=self.corpus.id,
+            snapshot_id=self.snapshot.id,
+            epistemic_level="L2_MEASUREMENT",
+            causal_status="descriptive",
+            facts=facts,
+            limitations=[
+                "PROF-05: доли тона, названные чувства и чтения владельца об одном человеке "
+                "через MCP не выдаются.",
+                MCP_IN_APP_ONLY,
+            ],
+            structured_payload={
+                "messages": total,
+                "class_shares": shares,
+                "cue_shares": cue_shares,
+                "named_feeling_messages": feeling_named,
+                "unresolved_sender_messages": unresolved,
+                "single_message_badges": False,
+                "person_columns": False,
+                "period": period_key or None,
+                "topic": topic_key or None,
+                "topic_filter": topic_filter,
+            },
+        )
+        return self._pack_and_record(
+            "inspect_community_tone",
+            skeleton,
+            data={
+                "messages": total,
+                "class_shares": shares,
+                "cue_shares": cue_shares,
+                "named_feeling_messages": feeling_named,
+                "unresolved_sender_messages": unresolved,
+                "single_message_badges": False,
+                "person_columns": False,
+                "period": period_key or None,
+                "topic": topic_key or None,
+                "topic_filter": topic_filter,
+            },
+        )

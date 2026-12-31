@@ -18,6 +18,9 @@ TOOL_RETURN_SHAPES: dict[str, str] = {
     "inspect_community": (
         "LeanMarkdown(period_shift, kitagawa, manski_bounds, cohort, @M*, @H*, next_steps)"
     ),
+    "inspect_community_tone": (
+        "LeanMarkdown(community_tone_shares, cue_summaries, period, topic, next_steps)"
+    ),
     "inspect_person": (
         "LeanMarkdown(outgoing, incoming_bounds, slice_compare, rep+atypical @M*, next_steps)"
     ),
@@ -41,6 +44,7 @@ _TOOL_TITLES: dict[str, str] = {
     "read_alias": "Открыть сообщение или выборку",
     "find_evidence": "Найти сообщения",
     "inspect_community": "Показать сводку по сообществу",
+    "inspect_community_tone": "Показать тон сообщества",
     "inspect_person": "Показать портрет участника",
     "inspect_pair": "Показать общение двух участников",
     "trace_idea_or_term": "Проследить тему во времени",
@@ -265,6 +269,33 @@ def _tool_inputs() -> dict[str, dict[str, Any]]:
                     },
                 },
                 "required": ["query"],
+                "additionalProperties": False,
+            },
+        },
+        "inspect_community_tone": {
+            "name": "inspect_community_tone",
+            "description": (
+                "Read-only community, period, and topic tone shares and cue summaries "
+                "for one pinned snapshot. Person-level tone, facts, psych, and lab "
+                "payloads are refused. snapshot_id is required and must match the session."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "snapshot_id": {
+                        "type": "string",
+                        "description": "Required pinned snapshot id.",
+                    },
+                    "period": {
+                        "type": "string",
+                        "description": "Optional period: YYYY or YYYY-MM.",
+                    },
+                    "topic": {
+                        "type": "string",
+                        "description": "Optional TopicIndex topic key.",
+                    },
+                },
+                "required": ["snapshot_id"],
                 "additionalProperties": False,
             },
         },
@@ -535,6 +566,7 @@ def tool_names_for_profile(profile: ModelProfile) -> tuple[str, ...]:
         return (
             "find_evidence",
             "inspect_community",
+            "inspect_community_tone",
             "inspect_person",
             "inspect_pair",
             "trace_idea_or_term",
@@ -545,6 +577,7 @@ def tool_names_for_profile(profile: ModelProfile) -> tuple[str, ...]:
         return (
             "find_evidence",
             "inspect_community",
+            "inspect_community_tone",
             "inspect_person",
             "inspect_pair",
             "trace_idea_or_term",
@@ -556,6 +589,7 @@ def tool_names_for_profile(profile: ModelProfile) -> tuple[str, ...]:
     return (
         "find_evidence",
         "inspect_community",
+        "inspect_community_tone",
         "inspect_person",
         "inspect_pair",
         "trace_idea_or_term",
@@ -579,3 +613,80 @@ def list_tool_definitions_for_profile(profile: ModelProfile) -> list[dict[str, A
         for tool in offered:
             del tool["outputSchema"]
     return offered
+
+
+COMMUNITY_TONE_TOOL_NAMES = ("inspect_community_tone",)
+MCP_REFUSAL_CODE = "mcp_person_scope_forbidden"
+MCP_IN_APP_ONLY = "Это есть только в приложении: Участники → имя."
+_PERSON_SCOPE_KEYS = frozenset(
+    {
+        "person",
+        "person_a",
+        "person_b",
+        "participant_id",
+        "participant",
+        "about_person",
+    }
+)
+_FORBIDDEN_TOOL_MARKERS = (
+    "person_tone",
+    "inspect_person_tone",
+    "person_feeling",
+    "person_facts",
+    "inspect_facts",
+    "track_a",
+    "track_b",
+    "psych",
+    "experimental_lab",
+    "inspect_lab",
+    "lab_",
+)
+_FORBIDDEN_FOCUS = frozenset(
+    {
+        "person_tone",
+        "tone_person",
+        "feelings",
+        "facts",
+        "psych",
+        "lab",
+        "experimental_lab",
+        "portrait",
+    }
+)
+
+
+def community_tone_tool_definitions() -> dict[str, dict[str, Any]]:
+    """Read-only community/period/topic tone shares. Never person-scoped."""
+    return {"inspect_community_tone": all_tool_definitions()["inspect_community_tone"]}
+
+
+def mcp_person_scope_refusal(tool_name: str, arguments: dict[str, Any] | None) -> str | None:
+    """Return a typed refusal reason when a call asks for person-scoped private payloads."""
+    name = (tool_name or "").strip().lower()
+    args = arguments or {}
+    if any(marker in name for marker in _FORBIDDEN_TOOL_MARKERS):
+        return MCP_REFUSAL_CODE
+    focus = str(args.get("question_focus") or args.get("focus") or args.get("scope") or "")
+    if focus.strip().lower() in _FORBIDDEN_FOCUS:
+        return MCP_REFUSAL_CODE
+    wants_tone = any(
+        str(args.get(key) or "").strip()
+        for key in ("tone", "feeling", "feelings", "mood", "tone_share")
+    )
+    wants_private = any(
+        str(args.get(key) or "").strip()
+        for key in ("facts", "psych", "lab", "experimental_lab", "track")
+    )
+    has_person = any(args.get(key) not in (None, "", False) for key in _PERSON_SCOPE_KEYS)
+    if name in COMMUNITY_TONE_TOOL_NAMES and has_person:
+        return MCP_REFUSAL_CODE
+    if (wants_tone or wants_private) and has_person:
+        return MCP_REFUSAL_CODE
+    if name == "inspect_person" and (wants_tone or wants_private):
+        return MCP_REFUSAL_CODE
+    if name == "inspect_pair" and (wants_tone or wants_private):
+        return MCP_REFUSAL_CODE
+    view = str(args.get("view") or "").strip().lower()
+    if view in {"person_tone", "facts", "psych", "lab", "experimental_lab"}:
+        return MCP_REFUSAL_CODE
+    return None

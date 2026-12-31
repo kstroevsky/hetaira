@@ -189,9 +189,9 @@ def test_profile_tool_surfaces_and_all_compound_tools(tmp_path: Path) -> None:
         expected_counts = {
             ModelProfile.ZERO_LLM: 0,
             ModelProfile.XS_HARNESS: 2,
-            ModelProfile.S_TIGHT: 7,
-            ModelProfile.M_BALANCED: 9,
-            ModelProfile.L_DEEP: 10,
+            ModelProfile.S_TIGHT: 8,
+            ModelProfile.M_BALANCED: 10,
+            ModelProfile.L_DEEP: 11,
         }
         for prof, count in expected_counts.items():
             tb = ObservatoryToolbox(session, corpus_id, snapshot_id=s1_id, profile=prof)
@@ -475,7 +475,7 @@ def test_stdio_jsonrpc_mcp_server_and_cli_one_shot(
         assert by_id[1]["result"]["protocolVersion"] == "2025-03-26"
         assert by_id[1]["result"]["serverInfo"]["name"] == "hetaira-adaptive-mcp-observatory"
         assert by_id[2]["result"] == {}
-        assert len(by_id[3]["result"]["tools"]) == 7
+        assert len(by_id[3]["result"]["tools"]) == 8
         assert by_id[4]["result"]["isError"] is False
         assert "Портрет сообщества" in by_id[4]["result"]["content"][0]["text"]
         assert len(by_id[5]["result"]["resources"]) == 4
